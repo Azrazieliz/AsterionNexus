@@ -93,8 +93,18 @@ internal object NexusEpisodeFallback {
     }
     fun load(context:Context,title:String,ids:List<String>):Plan?{
         val file=receipt(context,title,ids)
-        val bytes=try{file.readFully()}catch(_:FileNotFoundException){return null}
-        require(bytes.size<=256*1024){"Assembly plan exceeds its retained extent"}
+        val bytes=try{file.openRead().use{input->
+            val limit=256*1024
+            val out=java.io.ByteArrayOutputStream()
+            val block=ByteArray(8192)
+            while(true){
+                val n=input.read(block)
+                if(n<0)break
+                require(n<=limit-out.size()){"Assembly plan exceeds its retained extent"}
+                out.write(block,0,n)
+            }
+            out.toByteArray()
+        }}catch(_:FileNotFoundException){return null}
         return decode(JSONObject(bytes.toString(Charsets.UTF_8)),title,ids)
     }
     @Synchronized fun prepare(context:Context,title:String,ids:List<String>,

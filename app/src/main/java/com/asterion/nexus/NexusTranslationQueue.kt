@@ -123,8 +123,9 @@ class NexusTranslationQueue(context:Context){
     fun schedule(continuation:Boolean=false){
         val scheduler=app.getSystemService(JobScheduler::class.java)?:return
         if(!continuation&&scheduler.getPendingJob(JOB_ID)!=null)return
+        val generation=android.os.PersistableBundle().apply{putString("translation_generation",java.util.UUID.randomUUID().toString())}
         scheduler.schedule(JobInfo.Builder(JOB_ID,ComponentName(app,NexusTranslationJob::class.java))
-            .setPersisted(true).setRequiredNetworkType(JobInfo.NETWORK_TYPE_NONE)
+            .setExtras(generation).setPersisted(true).setRequiredNetworkType(JobInfo.NETWORK_TYPE_NONE)
             .setRequiresBatteryNotLow(true).setRequiresStorageNotLow(true).setMinimumLatency(5000L).build())
     }
     data class ActivityEntry(val sha:String,val name:String,val language:String,val state:String,

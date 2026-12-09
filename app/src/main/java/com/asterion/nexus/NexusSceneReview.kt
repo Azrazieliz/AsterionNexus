@@ -29,23 +29,36 @@ internal object NexusSceneReview {
     private fun matches(a:Frame,b:Frame):Boolean=distance(a,b)<=12.0
     /** Exact sample cadence and visually varying runs; avoid matches from black or static footage. */
     fun common(episodes:List<List<Frame>>,early:Boolean):Group?=aligned(episodes,early,3)
-    private fun aligned(episodes:List<List<Frame>>,early:Boolean,minimum:Int):Group?{
-        if(episodes.size<minimum||episodes.any{it.size<8})return null
-        val first=episodes.first()
-        val alignments=episodes.drop(1).map{other->
-            val best=Array(first.size){0 to -1}
-            val dp=Array(first.size+1){IntArray(other.size+1)}
-            for(i in first.lastIndex downTo 0)for(j in other.lastIndex downTo 0){
+    private fun checkStop(stop:()->Boolean){
+        if(stop()||Thread.currentThread().isInterrupted)throw InterruptedException("Scene review cancelled")
+    }
+    private fun alignment(first:List<Frame>,other:List<Frame>,stop:()->Boolean):Array<Pair<Int,Int>>{
+        val best=Array(first.size){0 to -1}
+        val dp=Array(first.size+1){IntArray(other.size+1)}
+        for(i in first.lastIndex downTo 0){
+            checkStop(stop)
+            for(j in other.lastIndex downTo 0){
                 if(matches(first[i],other[j])){
                     val continuous=i<first.lastIndex&&j<other.lastIndex&&first[i+1].time-first[i].time==STEP&&other[j+1].time-other[j].time==STEP
                     dp[i][j]=1+if(continuous)dp[i+1][j+1]else 0
                     if(dp[i][j]>best[i].first)best[i]=dp[i][j] to j
                 }
             }
-            best
         }
+        return best
+    }
+    private fun aligned(episodes:List<List<Frame>>,early:Boolean,minimum:Int,stop:()->Boolean={false}):Group?{
+        if(episodes.size<minimum||episodes.any{it.size<8})return null
+        val first=episodes.first()
+        return selectAligned(episodes,episodes.drop(1).map{alignment(first,it,stop)},early,stop)
+    }
+    private fun selectAligned(episodes:List<List<Frame>>,alignments:List<Array<Pair<Int,Int>>>,
+        early:Boolean,stop:()->Boolean):Group?{
+        if(episodes.size<2||alignments.isEmpty())return null
+        val first=episodes.first()
         var best:Group?=null
         for(i in first.indices){
+            checkStop(stop)
             val count=alignments.minOf{it[i].first}
             if(count<8||count<=(best?.samples?:0)||i+count>first.size)continue
             val varied=(i+1 until i+count).count{distance(first[it-1],first[it])>10}
@@ -61,15 +74,45 @@ internal object NexusSceneReview {
         }
         return best
     }
+    /** Each contiguous edition of an opening/ending can have its own
+     * independent witness. An unmatched episode breaks a group; an isolated
+     * similar pair does not justify an opening/ending cut. */
+    fun variants(episodes:List<List<Frame>>,early:Boolean,stop:()->Boolean={false}):List<Group>{
+        val out=mutableListOf<Group>()
+        var start=0
+        while(start+2<episodes.size){
+            checkStop(stop)
+            val first=episodes[start]
+            if(first.size<8){start++;continue}
+            val alignments=mutableListOf<Array<Pair<Int,Int>>>()
+            var best:Group?=null
+            for(end in start+1 until episodes.size){
+                checkStop(stop)
+                if(episodes[end].size<8)break
+                alignments.add(alignment(first,episodes[end],stop))
+                val g=selectAligned(episodes.subList(start,end+1),alignments,early,stop)?:break
+                if(end>=start+2)best=g
+            }
+            if(best==null){start++;continue}
+            val group=best
+            val spans=group.spans.map{it.copy(index=it.index+start)}
+            out.add(group.copy(spans=spans,retainedIndex=group.retainedIndex+start,
+                label=if(early)"Repeated early scene · episodes ${spans.first().index+1}–${spans.last().index+1}"
+                    else "Repeated late scene · episodes ${spans.first().index+1}–${spans.last().index+1}"))
+            start+=spans.size
+        }
+        return out
+    }
     /** Adjacent episode matches cover re-encoded recaps and previews.
      * These are suggestions, not semantic proof. Ambiguous end/start matches
      * are retained and can be inspected without losing a witness. */
-    fun adjacent(early:List<List<Frame>>,late:List<List<Frame>>):List<Group>{
+    fun adjacent(early:List<List<Frame>>,late:List<List<Frame>>,stop:()->Boolean={false}):List<Group>{
         require(early.size==late.size)
         val out=mutableListOf<Group>()
         for(i in 0 until early.lastIndex){
             val a=late[i];val b=early[i+1]
-            val match=aligned(listOf(a,b),true,2)?:continue
+            checkStop(stop)
+            val match=aligned(listOf(a,b),true,2,stop)?:continue
             val left=match.spans[0].copy(index=i)
             val right=match.spans[1].copy(index=i+1)
             val leftInterior=left.end+STEP*2<(a.lastOrNull()?.time?:0L)
@@ -104,12 +147,14 @@ internal object NexusSceneReview {
         if(cursor<end)out.add(cursor to end)
         return out
     }
-    fun scan(context:Context,sources:List<NexusVideoExport.Source>):List<Group>{
-        require(sources.size in 2..20&&sources.map{it.item.sha256}.distinct().size==sources.size)
-        val registry=NexusRegistry(context)
+    fun scan(context:Context,sources:List<NexusVideoExport.Source>,stop:()->Boolean={false},
+             progress:(Int,Int)->Unit={_,_->}):List<Group>{
+        require(sources.size in 2..100&&sources.map{it.item.sha256}.distinct().size==sources.size)
         val early=mutableListOf<List<Frame>>()
         val late=mutableListOf<List<Frame>>()
-        for(source in sources){
+        for((index,source) in sources.withIndex()){
+            checkStop(stop)
+            progress(index+1,sources.size)
             check(NexusOriginalStore.matches(source.file,source.item.length,source.item.sha256)){"Original verification failed"}
             val duration=source.duration
             val window=min(180000L,duration/4)
@@ -120,7 +165,7 @@ internal object NexusSceneReview {
                     val frames=mutableListOf<Frame>()
                     var time=start
                     while(time<end){
-                        if(Thread.currentThread().isInterrupted)throw InterruptedException()
+                        checkStop(stop)
                         val bitmap=retriever.getScaledFrameAtTime(time*1000,MediaMetadataRetriever.OPTION_CLOSEST,WIDTH,HEIGHT)
                         if(bitmap!=null){
                             try{
@@ -141,7 +186,8 @@ internal object NexusSceneReview {
             }finally{retriever.release()}
             check(NexusOriginalStore.matches(source.file,source.item.length,source.item.sha256)){"Original changed during scene review"}
         }
-        val groups=listOfNotNull(common(early,true),common(late,false))+adjacent(early,late)
+        checkStop(stop)
+        val groups=variants(early,true,stop)+variants(late,false,stop)+adjacent(early,late,stop)
         if(groups.isEmpty())return groups
         // Model evidence is attached to a retained witness, not extrapolated to
         // other episodes. Decode at most six temporal windows per review.
@@ -149,12 +195,13 @@ internal object NexusSceneReview {
         return model.use{engine->
             var remaining=6
             groups.map{g->
+                checkStop(stop)
                 val witness=g.spans.firstOrNull{it.index==g.retainedIndex}
                 if(witness==null||remaining<2)g else{
                     remaining-=2
                     val boundaries=runCatching{
                         engine.around(sources[witness.index],witness.start)+engine.around(sources[witness.index],witness.end)
-                    }.getOrElse{if(Thread.currentThread().isInterrupted)throw InterruptedException();emptyList()}
+                    }.getOrElse{checkStop(stop);emptyList()}
                     g.copy(shotEvidence=boundaries.distinctBy{it.timeMs})
                 }
             }

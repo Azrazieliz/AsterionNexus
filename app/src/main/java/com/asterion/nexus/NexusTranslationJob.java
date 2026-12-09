@@ -40,7 +40,11 @@ public final class NexusTranslationJob extends JobService {
     }
     @Override public boolean onStopJob(JobParameters params){
         Run run=active;
-        if(run!=null&&run.params.getJobId()==params.getJobId()){
+        // All schedules use the same Android job ID. A delayed onStopJob
+        // from a replaced generation must not interrupt the new invocation.
+        String stopped=params.getExtras().getString("translation_generation");
+        String current=run==null?null:run.params.getExtras().getString("translation_generation");
+        if(run!=null&&run.params.getJobId()==params.getJobId()&&java.util.Objects.equals(stopped,current)){
             active=null;run.stop.set(true);if(run.future!=null)run.future.cancel(true);
         }
         return true;

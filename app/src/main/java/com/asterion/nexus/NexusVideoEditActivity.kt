@@ -51,6 +51,8 @@ class NexusVideoEditActivity:Activity(){
     private var draftKey=""
     private var initialRows=emptyList<Row>()
     private var reviewLog=org.json.JSONArray()
+    private var sceneTask:java.util.concurrent.Future<*>?=null
+    private var reviewingScenes=false
     private lateinit var repeatsButton:Button
     private fun saveDraft(synchronous:Boolean=false):Boolean{
         if(!ready||draftKey.isEmpty()||draftProblem!=null)return false
@@ -111,7 +113,7 @@ class NexusVideoEditActivity:Activity(){
         val layout=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(16,16,16,16);setBackgroundColor(0xff101216.toInt())}
         fun heading(s:String)=TextView(this).apply{text=s;setTextColor(-1);textSize=16f}
         fun choices(values:List<String>)=Spinner(this).apply{adapter=ArrayAdapter(this@NexusVideoEditActivity,android.R.layout.simple_spinner_dropdown_item,values)}
-        layout.addView(heading("Video timeline"))
+        layout.addView(heading(if(intent.getBooleanExtra("automatic",false))"Episode Assembly review" else "Video timeline"))
         titleField=EditText(this).apply{hint="Output title";setSingleLine(true);setText(intent.getStringExtra("title").orEmpty().ifBlank{"Edited video"});setTextColor(-1)}
         layout.addView(titleField)
         layout.addView(Button(this).apply{text="Reset timeline draft";setOnClickListener{if(ready&&!running){android.app.AlertDialog.Builder(this@NexusVideoEditActivity).setMessage("Reset edits to the initial timeline?").setPositiveButton("Reset"){_,_->rows.clear();rows.addAll(initialRows.map{it.copy()});reviewLog=org.json.JSONArray();draftProblem=null;acceptTrackSelection.isChecked=false;renderRows();saveDraft(true);status.text="Initial timeline restored"}.setNegativeButton("Cancel",null).show()}}})
@@ -132,12 +134,13 @@ class NexusVideoEditActivity:Activity(){
         status=heading("Verifying sources…")
         exportButton=Button(this).apply{text="Export MP4";isEnabled=false;setOnClickListener{startExport()}}
         highlightButton=Button(this).apply{text="Suggest motion montage";isEnabled=false;setOnClickListener{suggestHighlights()}}
-        layout.addView(highlightButton)
+        if(!intent.getBooleanExtra("automatic",false))layout.addView(highlightButton)
         repeatsButton=Button(this).apply{text="Review similar episode-edge scenes";isEnabled=false;setOnClickListener{reviewRepeats()}}
         if(intent.getBooleanExtra("automatic",false))layout.addView(repeatsButton)
         cancelButton=Button(this).apply{text="Cancel processing";isEnabled=false;setOnClickListener{
             cancel.set(true);isEnabled=false
-            if(!ready){initialTask?.cancel(true);status.text="Preparation cancelled; originals unchanged"}
+            if(reviewingScenes)status.text="Cancelling scene review; originals unchanged"
+            else if(!ready){initialTask?.cancel(true);status.text="Preparation cancelled; originals unchanged"}
         }}
         val root=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setBackgroundColor(0xff101216.toInt())}
         root.addView(ScrollView(this).apply{isFillViewport=true;addView(layout)},LinearLayout.LayoutParams(-1,0,1f))
@@ -251,7 +254,7 @@ class NexusVideoEditActivity:Activity(){
                     initialRows=items.map{it.copy()}
                     rows.addAll(restoreDraft(items));renderRows()
                     status.text=draftProblem?:if(intent.getBooleanExtra("automatic",false))"Verified repeated segments only; uncertain footage retained" else "Trim and reorder clips"
-                    exportButton.isEnabled=true;ready=true;highlightButton.isEnabled=true;repeatsButton.isEnabled=items.map{it.source.item.sha256}.distinct().size in 2..20
+                    exportButton.isEnabled=true;ready=true;highlightButton.isEnabled=true;repeatsButton.isEnabled=items.map{it.source.item.sha256}.distinct().size in 2..100
                     // If lossless assembly was impossible, keep the full
                     // editable timeline available and avoid silently choosing
                     // a lower output resolution or dropping extra tracks.
@@ -354,15 +357,20 @@ class NexusVideoEditActivity:Activity(){
     override fun onPause(){saveDraft(true);super.onPause()}
     private fun reviewRepeats(){
         val sources=initialRows.map{it.source}.distinctBy{it.item.sha256}
-        if(running||!ready||sources.size !in 2..20)return
+        if(running||!ready||sources.size !in 2..100)return
         sync()
-        running=true;renderRows();exportButton.isEnabled=false;highlightButton.isEnabled=false;repeatsButton.isEnabled=false
+        cancel.set(false);reviewingScenes=true
+        running=true;renderRows();exportButton.isEnabled=false;highlightButton.isEnabled=false;repeatsButton.isEnabled=false;cancelButton.isEnabled=true
         status.text="Comparing decoded edge scenes across ${sources.size} episodes…"
-        worker.execute{
-            val result=runCatching{NexusSceneReview.scan(applicationContext,sources)}
+        sceneTask=worker.submit{
+            val result=runCatching{NexusSceneReview.scan(applicationContext,sources,{cancel.get()}){index,total->
+                runOnUiThread{if(!isDestroyed&&!isFinishing&&!cancel.get())status.text="Inspecting episode $index of $total"}
+            }}
             runOnUiThread{
                 if(isDestroyed||isFinishing)return@runOnUiThread
-                running=false;renderRows();exportButton.isEnabled=true;highlightButton.isEnabled=true;repeatsButton.isEnabled=true
+                reviewingScenes=false;sceneTask=null;running=false;renderRows();exportButton.isEnabled=true
+                highlightButton.isEnabled=true;repeatsButton.isEnabled=true;cancelButton.isEnabled=false
+                if(cancel.getAndSet(false)){status.text="Scene review cancelled; timeline unchanged";return@runOnUiThread}
                 result.onFailure{status.text="Scene review unavailable: "+it.message}.onSuccess{groups->
                     status.text=if(groups.isEmpty())"No reliable repeated visual scene candidates found; footage retained" else "Review suggested scenes before choosing cuts"
                     if(groups.isNotEmpty())showRepeatReview(sources,groups)
@@ -407,8 +415,11 @@ class NexusVideoEditActivity:Activity(){
                 if(witnesses.any{w->next.none{r->r.source.item.sha256==sources[w.index].item.sha256&&r.start.toLong()<=w.start&&r.end.toLong()>=w.end}}){
                     status.text="A matching retained scene is outside the proposed timeline; no change";return@setPositiveButton
                 }
+                // Apply the timeline and all its evidence together; never
+                // silently discard a cut receipt when the retained log is full.
+                val updatedLog=org.json.JSONArray(reviewLog.toString())
                 selected.forEach{(group,span)->
-                    if(reviewLog.length()<200)reviewLog.put(org.json.JSONObject().put("method","visual-edge-review-v1")
+                    updatedLog.put(org.json.JSONObject().put("method","visual-edge-review-v1")
                         .put("decision","OWNER_CUT").put("edge",if(group.early)"early" else "late")
                         .put("source_sha",sources[span.index].item.sha256).put("start_ms",span.start).put("end_ms",span.end)
                         .put("matched_samples",group.samples).put("sample_interval_ms",NexusSceneReview.STEP)
@@ -416,6 +427,8 @@ class NexusVideoEditActivity:Activity(){
                         .put("witness_shot_boundaries",org.json.JSONArray().apply{group.shotEvidence.forEach{put(org.json.JSONObject().put("time_ms",it.timeMs).put("confidence",it.confidence))}})
                         .put("retained_source_sha",sources[group.retainedIndex].item.sha256).put("candidate",group.label))
                 }
+                if(updatedLog.toString().length>128*1024){status.text="Review evidence exceeds the retained limit; timeline unchanged";return@setPositiveButton}
+                reviewLog=updatedLog
                 rows.clear();rows.addAll(next);renderRows();saveDraft()
                 status.text="Checked cuts applied; review joins before exporting"
             }.setNegativeButton("Keep footage",null).show()
@@ -488,7 +501,7 @@ class NexusVideoEditActivity:Activity(){
             }
             runOnUiThread{
                 if(isDestroyed||isFinishing)return@runOnUiThread
-                running=false;renderRows();exportButton.isEnabled=true;highlightButton.isEnabled=rows.isNotEmpty();repeatsButton.isEnabled=initialRows.map{it.source.item.sha256}.distinct().size in 2..20;cancelButton.isEnabled=false
+                running=false;renderRows();exportButton.isEnabled=true;highlightButton.isEnabled=rows.isNotEmpty();repeatsButton.isEnabled=initialRows.map{it.source.item.sha256}.distinct().size in 2..100;cancelButton.isEnabled=false
                 for(control in listOf(titleField,resolution,bitrate,codec,mute,acceptTrackSelection))control.isEnabled=true
                 result.onSuccess{item->
                     status.text=NexusCloudPublication.status(applicationContext,item)
@@ -502,5 +515,5 @@ class NexusVideoEditActivity:Activity(){
             .setPositiveButton("Open"){_,_->NexusFileOpen.open(this,NexusLibraryProvider.uriFor(this,item.sha256),item.mime,item.displayName)}
             .setNegativeButton("Close",null).show()
     }
-    override fun onDestroy(){cancel.set(true);initialTask?.cancel(true);worker.shutdown();if(lease){val app=applicationContext;Thread{try{worker.awaitTermination(Long.MAX_VALUE,java.util.concurrent.TimeUnit.MILLISECONDS)}finally{NexusVideoInputs.end(app)}}.start()};super.onDestroy()}
+    override fun onDestroy(){cancel.set(true);initialTask?.cancel(true);sceneTask?.cancel(true);worker.shutdown();if(lease){val app=applicationContext;Thread{try{worker.awaitTermination(Long.MAX_VALUE,java.util.concurrent.TimeUnit.MILLISECONDS)}finally{NexusVideoInputs.end(app)}}.start()};super.onDestroy()}
 }
