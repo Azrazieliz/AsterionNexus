@@ -321,6 +321,7 @@ object AsterionSearchHub {
         require(requested.length in 2..180) { "Search query must contain 2–180 characters" }
         require(mode in 0..MODELS && page >= 0) { "Unsupported source search mode/page" }
         val answer=externalResults(a,search(a,requested,mode,page,pagedCatalog=true,saveManualHistory=false,externalOnly=true))
+        if(Thread.currentThread().isInterrupted)throw InterruptedException("Public search stopped")
         runCatching{
             saveDiscovery(a.applicationContext,requested,mode,answer)
             if(page==0)SourceIndexDb(a).use{it.rememberDiscoverySearch(mode,requested,answer.searched>0)}

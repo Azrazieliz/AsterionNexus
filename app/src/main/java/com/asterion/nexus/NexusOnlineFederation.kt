@@ -1,0 +1,271 @@
+package com.asterion.nexus
+
+import android.app.Activity
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
+import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
+import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridItemSpan
+import androidx.compose.foundation.lazy.staggeredgrid.items
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.azrael.pixivdumpsync.AsterionSearchHub
+import com.azrael.pixivdumpsync.SearchPageCoverage
+import com.azrael.pixivdumpsync.SearchRanking
+import com.azrael.pixivdumpsync.SearchRoutePage
+import com.azrael.pixivdumpsync.SourceIndex
+import kotlinx.coroutines.*
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** All content uses the actual existing independent public search adapters.
+ * Registered website catalogue matches are local evidence, never sent to
+ * a publisher as a private source list, note, or account credential. */
+internal object NexusOnlineFederationPolicy{
+    const val ALL=7
+    fun modes(mode:Int):List<Int>{
+        require(mode in 0..ALL)
+        return if(mode==ALL)listOf(0,3,4,AsterionSearchHub.COMICS,AsterionSearchHub.MODELS)else listOf(mode)
+    }
+    fun label(mode:Int)=when(mode){
+        0->"Videos";1->"Adult videos";2->"Animation videos";3->"Games";4->"Books"
+        AsterionSearchHub.COMICS->"Comics";AsterionSearchHub.MODELS->"3D assets";else->"All content"
+    }
+    fun area(mode:Int)=when(mode){
+        1->"ADULT";2->"HENTAI";3->"GAMES";4->"BOOKS"
+        AsterionSearchHub.COMICS->"COMICS";AsterionSearchHub.MODELS->"ASSETS";else->"VIDEOS"
+    }
+    fun accepts(mode:Int,area:String):Boolean=when(mode){
+        ALL->true
+        0->area in setOf("VIDEOS","ADULT","HENTAI")
+        AsterionSearchHub.MODELS->area in setOf("ASSETS","KOIKATSU","STUDIO","LIVE2D","ANIMATION","MODS")
+        else->area==NexusOnlineFederationPolicy.area(mode)
+    }
+    fun nextPage(previous:Int,requested:Int,successful:Boolean):Int{
+        require(requested>=0&&previous>=-1)
+        return if(successful)maxOf(previous,requested)else previous
+    }
+    fun merge(old:List<NexusUnifiedEntry>,incoming:List<NexusUnifiedEntry>):List<NexusUnifiedEntry>{
+        val byKey=old.associateByTo(linkedMapOf()){SearchRanking.canonicalKey(requireNotNull(it.web))}
+        for(row in incoming){
+            val key=SearchRanking.canonicalKey(requireNotNull(row.web));val prior=byKey[key]
+            byKey[key]=prior?.copy(preview=prior.preview?:row.preview,
+                creators=(prior.creators+row.creators).distinct(),sources=(prior.sources+row.sources).distinct())?:row
+        }
+        return byKey.values.toList()
+    }
+    fun decode(mode:Int,row:JSONObject):NexusUnifiedEntry?{
+        val url=row.optString("url")
+        if(!url.startsWith("https://")&&!url.startsWith("magnet:?xt=urn:btih:",true))return null
+        fun strings(name:String):List<String>{
+            val values=row.optJSONArray(name)?:JSONArray()
+            return (0 until values.length()).map{values.optString(it)}.filter{it.isNotBlank()}.distinct()
+        }
+        return NexusUnifiedEntry(row.optString("title",url),row.optString("detail"),row.optString("source","Web"),
+            web=url,preview=row.optString("thumbnail").takeIf{it.isNotBlank()},area=area(mode),
+            kind=row.optString("kind").ifBlank{if(mode<=2)"video" else ""},origin=row.optString("referer"),
+            filename=row.optString("filename").takeIf{it.isNotBlank()},creators=strings("creators"),
+            sources=strings("sources").ifEmpty{listOf(row.optString("source","Web"))})
+    }
+}
+private class OnlinePages(val mode:Int,private val activity:Activity,private val query:String,
+    private val scope:CoroutineScope,private val lanes:Semaphore){
+    var hits by mutableStateOf<List<NexusUnifiedEntry>>(emptyList());private set
+    var last by mutableIntStateOf(-1);private set
+    var more by mutableStateOf(true);private set
+    var busy by mutableStateOf(false);private set
+    var errors by mutableStateOf<Map<Int,List<String>>>(emptyMap());private set
+    var pages by mutableStateOf<Map<Int,List<SearchRoutePage>>>(emptyMap());private set
+    var responded by mutableIntStateOf(0);private set
+    var stopped by mutableStateOf(false);private set
+    private var job:Job?=null
+    private var epoch=0L
+    fun load(page:Int=last+1){
+        if(busy||page<0)return
+        busy=true;stopped=false
+        val token=++epoch
+        job=scope.launch{
+            try{
+                val result=lanes.withPermit{
+                    runInterruptible(Dispatchers.IO){AsterionSearchHub.searchForNexus(activity,query,mode,page)}
+                }
+                if(token!=epoch)return@launch
+                check(result.optString("query")==query&&result.optInt("mode")==mode&&result.optInt("page")==page){"Search response belongs to a different request"}
+                val count=result.optInt("searched")
+                val problems=result.optJSONArray("errors")?:JSONArray()
+                val reported=(0 until problems.length()).map{problems.optString(it)}.filter{it.isNotBlank()}.distinct()
+                val rows=result.optJSONArray("items")?:JSONArray()
+                val incoming=(0 until rows.length()).mapNotNull{rows.optJSONObject(it)?.let{row->NexusOnlineFederationPolicy.decode(mode,row)}}
+                val routes=result.optJSONArray("route_pages")?:JSONArray()
+                val observed=(0 until routes.length()).mapNotNull{i->
+                    val row=routes.optJSONObject(i)?:return@mapNotNull null
+                    val id=row.optString("id");val fingerprint=row.optString("fingerprint")
+                    if(id.isBlank()||fingerprint.isBlank())null else SearchRoutePage(id,row.optBoolean("paged"),row.optInt("count"),fingerprint,row.optString("label",id))
+                }
+                pages=pages+(page to (pages[page].orEmpty()+observed).associateBy{it.id}.values.toList())
+                errors=if(reported.isNotEmpty()||count==0)errors+(page to reported.ifEmpty{listOf("No provider responded")})else errors-page
+                responded=maxOf(responded,count)
+                if(count>0||incoming.isNotEmpty()){
+                    hits=NexusOnlineFederationPolicy.merge(hits,incoming)
+                    val previous=last
+                    last=NexusOnlineFederationPolicy.nextPage(last,page,true)
+                    if(last==page||last!=previous)more=if(mode<=2||mode==AsterionSearchHub.MODELS)SearchPageCoverage.hasMore(pages,last) else result.optBoolean("has_more")
+                }
+            }catch(e:CancellationException){throw e}
+            catch(e:Exception){if(token==epoch)errors=errors+(page to listOf(e.message?:"Provider search unavailable"))}
+            finally{if(token==epoch)busy=false}
+        }
+    }
+    fun retry(){val page=errors.keys.minOrNull()?:if(last<0)0 else last+1;load(page)}
+    fun stop(){
+        if(busy){epoch++;job?.cancel();busy=false;stopped=true}
+    }
+}
+private class RetainedWebsitePages(private val activity:Activity,private val query:String,private val mode:Int,
+    private val scope:CoroutineScope){
+    var rows by mutableStateOf<List<NexusUnifiedEntry>>(emptyList());private set
+    var scanned by mutableIntStateOf(0);private set
+    var busy by mutableStateOf(false);private set
+    var more by mutableStateOf(true);private set
+    var problem by mutableStateOf("");private set
+    var stopped by mutableStateOf(false);private set
+    private var cursor:SourceIndex.NexusCatalogueCursor?=null
+    private var job:Job?=null
+    private var epoch=0L
+    fun load(reset:Boolean=false){
+        if(busy||!more&&!reset)return
+        val old=if(reset)null else cursor
+        busy=true;problem="";stopped=false
+        val token=++epoch
+        job=scope.launch{
+            try{
+                val slice=runInterruptible(Dispatchers.IO){
+                    SourceIndex.nexusCatalogueSlice(activity.applicationContext,query,"ALL",null,old,64)
+                }
+                if(token!=epoch)return@launch
+                check(slice.next==null||slice.next!=old){"Website catalogue cursor did not advance"}
+                val incoming=slice.entries.filter{NexusOnlineFederationPolicy.accepts(mode,it.area)}.map{it.nexusEntry()}
+                rows=NexusOnlineFederationPolicy.merge(if(reset)emptyList()else rows,incoming)
+                scanned=(if(reset)0 else scanned)+slice.scanned
+                cursor=slice.next;more=cursor!=null
+            }catch(e:CancellationException){throw e}
+            catch(e:Exception){if(token==epoch)problem=e.message?:"Retained website catalogue unavailable"}
+            finally{if(token==epoch)busy=false}
+        }
+    }
+    fun stop(){if(busy){epoch++;job?.cancel();busy=false;stopped=true}}
+}
+@Composable
+internal fun NexusOnlineFederation(query:String,mode:Int,stopEpoch:Int,onBusy:(Boolean)->Unit,onLibraryRefresh:()->Unit){
+    val activity=LocalContext.current as Activity
+    val scope=rememberCoroutineScope()
+    val notifyBusy by rememberUpdatedState(onBusy)
+    val refresh by rememberUpdatedState(onLibraryRefresh)
+    val lanes=remember{Semaphore(2)}
+    val websites=remember(query,mode){RetainedWebsitePages(activity,query,mode,scope)}
+    val public=remember(query,mode){NexusOnlineFederationPolicy.modes(mode).map{OnlinePages(it,activity,query,scope,lanes)}}
+    var acquisition by remember{mutableStateOf("")}
+    var acquiring by remember{mutableStateOf(false)}
+    var filter by remember{mutableStateOf("All sources")}
+    var filterMenu by remember{mutableStateOf(false)}
+    var details by remember{mutableStateOf<OnlinePages?>(null)}
+    val busy=websites.busy||public.any{it.busy}
+    DisposableEffect(websites,public){
+        websites.load();public.forEach{it.load()}
+        onDispose{websites.stop();public.forEach{it.stop()};notifyBusy(false)}
+    }
+    LaunchedEffect(busy){notifyBusy(busy)}
+    var observedStop by remember{mutableIntStateOf(stopEpoch)}
+    LaunchedEffect(stopEpoch){
+        if(stopEpoch!=observedStop){observedStop=stopEpoch;websites.stop();public.forEach{it.stop()}}
+    }
+    fun acquire(item:NexusUnifiedEntry){
+        if(acquiring)return
+        acquiring=true;acquisition="Resolving selected original"
+        scope.launch{
+            try{acquisition=withContext(Dispatchers.IO){acquireNexusEntry(activity,item)};refresh()}
+            catch(e:CancellationException){throw e}
+            catch(e:Exception){acquisition=e.message?:"Selected acquisition unavailable"}
+            finally{acquiring=false}
+        }
+    }
+    Column(Modifier.fillMaxSize()){
+        Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically){
+            Box{
+                TextButton(onClick={filterMenu=true}){Text(filter)}
+                DropdownMenu(filterMenu,{filterMenu=false}){
+                    (listOf("All sources","Connected websites")+public.map{NexusOnlineFederationPolicy.label(it.mode)}).forEach{choice->
+                        DropdownMenuItem(text={Text(choice)},onClick={filter=choice;filterMenu=false})
+                    }
+                }
+            }
+            Text((websites.rows.size+public.sumOf{it.hits.size}).toString()+" candidates loaded",fontSize=12.sp,color=NexusVisual.muted,modifier=Modifier.weight(1f))
+        }
+        if(busy)LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
+        if(acquisition.isNotBlank())Text(acquisition,modifier=Modifier.padding(8.dp),fontSize=12.sp)
+        LazyVerticalStaggeredGrid(columns=StaggeredGridCells.Fixed(2),modifier=Modifier.weight(1f).fillMaxWidth(),
+            horizontalArrangement=Arrangement.spacedBy(4.dp),verticalItemSpacing=4.dp,contentPadding=PaddingValues(start=6.dp,end=6.dp,bottom=72.dp)){
+            if(filter=="All sources"||filter=="Connected websites"){
+                item(key="retained-heading",span=StaggeredGridItemSpan.FullLine){
+                    Column(Modifier.fillMaxWidth().padding(8.dp)){
+                        Text("Connected websites · "+websites.rows.size,fontWeight=FontWeight.Medium)
+                        Text("Retained catalogue · "+websites.scanned+" entries inspected",fontSize=12.sp,color=NexusVisual.muted)
+                        if(websites.busy)Text("Searching retained catalogue",fontSize=12.sp,color=NexusVisual.muted)
+                        if(websites.stopped)Text("Search stopped; matches retained",fontSize=12.sp,color=NexusVisual.muted)
+                        if(websites.problem.isNotBlank())Text(websites.problem,color=MaterialTheme.colorScheme.error,fontSize=12.sp)
+                        if(!websites.busy&&websites.rows.isEmpty()&&!websites.more&&websites.problem.isBlank())Text("No matching indexed items",fontSize=12.sp,color=NexusVisual.muted)
+                        TextButton(enabled=!websites.busy,onClick={websites.load(true)}){Text("Refresh catalogue search")}
+                    }
+                }
+                items(websites.rows,key={"retained:"+it.web},span={if(it.area=="VIDEOS"||it.kind=="video")StaggeredGridItemSpan.FullLine else StaggeredGridItemSpan.SingleLane}){item->
+                    NexusSearchTile(item){acquire(item)}
+                }
+                if(websites.more)item(key="retained-more",span=StaggeredGridItemSpan.FullLine){
+                    TextButton(onClick={websites.load()},enabled=!websites.busy){Text(if(websites.problem.isNotBlank())"Retry catalogue page" else "More connected website results")}
+                }
+            }
+            for(group in public){
+                val label=NexusOnlineFederationPolicy.label(group.mode)
+                if(filter!="All sources"&&filter!=label)continue
+                item(key="public-heading:"+group.mode,span=StaggeredGridItemSpan.FullLine){
+                    Column(Modifier.fillMaxWidth().padding(8.dp)){
+                        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                            Text(label+" · "+group.hits.size,fontWeight=FontWeight.Medium,modifier=Modifier.weight(1f))
+                            if(group.responded>0||group.errors.isNotEmpty())TextButton(onClick={details=group}){Text("Sources")}
+                        }
+                        if(group.busy)Text("Searching providers",color=NexusVisual.muted,fontSize=12.sp)
+                        else if(group.errors.isNotEmpty())Text("Incomplete provider coverage",color=MaterialTheme.colorScheme.error,fontSize=12.sp)
+                        else if(group.stopped)Text("Search stopped; matches retained",color=NexusVisual.muted,fontSize=12.sp)
+                        else if(group.hits.isEmpty()&&!group.more)Text("No matching candidates",color=NexusVisual.muted,fontSize=12.sp)
+                        if(group.errors.isNotEmpty())TextButton(enabled=!group.busy,onClick={group.retry()}){Text("Retry incomplete source page")}
+                    }
+                }
+                items(group.hits,key={"public:"+group.mode+":"+it.web},span={if(group.mode<=2)StaggeredGridItemSpan.FullLine else StaggeredGridItemSpan.SingleLane}){item->
+                    NexusSearchTile(item){acquire(item)}
+                }
+                if(group.more)item(key="public-more:"+group.mode,span=StaggeredGridItemSpan.FullLine){
+                    TextButton(enabled=!group.busy,onClick={group.load()}){Text("More "+label.lowercase()+" results")}
+                }
+            }
+        }
+    }
+    details?.let{group->
+        AlertDialog(onDismissRequest={details=null},title={Text(NexusOnlineFederationPolicy.label(group.mode)+" sources")},
+            text={androidx.compose.foundation.lazy.LazyColumn(Modifier.heightIn(max=420.dp)){
+                item{Text(group.responded.toString()+" routes responded on the most covered page")}
+                group.pages.toSortedMap().forEach{(page,rows)->
+                    item{Text("Page "+(page+1),fontWeight=FontWeight.Medium,modifier=Modifier.padding(top=10.dp))}
+                    rows.forEach{route->item{Text(route.label+" · "+route.count+" candidates"+if(route.paged)"" else " · single or final page",fontSize=12.sp,color=NexusVisual.muted)}}
+                }
+                group.errors.toSortedMap().forEach{(page,errors)->errors.forEach{problem->item{Text("Page "+(page+1)+": "+problem,color=MaterialTheme.colorScheme.error,fontSize=12.sp,modifier=Modifier.padding(vertical=4.dp))}}}
+            }},confirmButton={TextButton(onClick={details=null}){Text("Close")}},
+            dismissButton={if(group.errors.isNotEmpty())TextButton(enabled=!group.busy,onClick={details=null;group.retry()}){Text("Retry")}})
+    }
+}

@@ -459,7 +459,7 @@ object NexusCloudPublication {
 
     private fun independentEdition(item:NexusRegistry.Item)=item.sourceKind in setOf(
         "nexus-comic","nexus-novel","nexus-assembly","nexus-video-edit","nexus-derivative",
-        "nexus-translation","nexus-extraction","nexus-extraction-folder","office-edit")
+        "nexus-translation","nexus-extraction","nexus-extraction-folder","office-edit","pdf-edit")
     fun enqueueIfConnected(context:Context,item:NexusRegistry.Item):Boolean=withArtworkIntakeLock(context){
         if(item.sourceKind=="nexus-extraction-folder")return@withArtworkIntakeLock false
         val registry=NexusRegistry(context)

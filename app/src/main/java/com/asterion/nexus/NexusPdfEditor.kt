@@ -84,7 +84,8 @@ internal object NexusPdfEditor{
                 is PDButton->field !is PDPushButton
                 else->false
             }
-            Field(key,field.valueAsString.orEmpty(),choices,supported&&!field.isReadOnly)
+            val value=if(field is PDChoice&&!field.isMultiSelect)field.value.singleOrNull().orEmpty() else field.valueAsString.orEmpty()
+            Field(key,value,choices,supported&&!field.isReadOnly)
         }.also{require(it.map{f->f.key}.distinct().size==it.size){"Ambiguous PDF form field names"}}
     }
     private fun inspect(c:Context,file:File,stop:AtomicBoolean):Original=document(c,file).use{doc->

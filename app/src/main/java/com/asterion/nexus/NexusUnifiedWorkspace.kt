@@ -424,7 +424,11 @@ private fun NexusUnifiedSearch(
     val ctx=LocalContext.current
     val scope=rememberCoroutineScope()
     var term by rememberSaveable{mutableStateOf("")}
-    var onlineMode by rememberSaveable{mutableStateOf(0)}
+    var onlineMode by rememberSaveable{mutableStateOf(NexusOnlineFederationPolicy.ALL)}
+    var onlineQuery by remember{mutableStateOf("")}
+    var onlineRequest by remember{mutableIntStateOf(0)}
+    var onlineStop by remember{mutableIntStateOf(0)}
+    var onlineSearching by remember{mutableStateOf(false)}
     var searchScope by rememberSaveable{mutableStateOf("Library")}
     var submittedPrivate by rememberSaveable{mutableStateOf("")}
     var privateRequest by rememberSaveable{mutableIntStateOf(0)}
@@ -666,6 +670,14 @@ private fun NexusUnifiedSearch(
             return
         }
         val requestedMode=onlineMode
+        if(!providerUrl&&!directAddress){
+            // One textual acquisition search uses independent retained
+            // catalogue and public-category cursors. No adaptive enrollment
+            // or network query is initiated by the private Library pane.
+            onlineQuery=query;onlineRequest++;onlineSearching=false
+            loading=false;status=""
+            return
+        }
         activeSearch=scope.launch{
             try{
                 providerPage(query,requestedMode,0,token)
@@ -715,6 +727,7 @@ private fun NexusUnifiedSearch(
     }
     fun invalidateSearch(){
         submittedPrivate=""
+        onlineQuery="";onlineSearching=false
         generation.incrementAndGet();activeSearch?.cancel();loading=false;hits=emptyList();providerErrors=emptyList();coverageByPage=emptyMap();routePages=emptyMap();autoContinue=false;providerCount=0
         providerCursor = null
         providerSource = null
@@ -755,7 +768,7 @@ private fun NexusUnifiedSearch(
     var modesOpen by remember{mutableStateOf(false)}
     var sourcesOpen by remember{mutableStateOf(false)}
     var diagnostics by remember{mutableStateOf(false)}
-    val modes=listOf(0 to "Videos",1 to "Adult videos",2 to "Adult animation",3 to "Games",4 to "Books",
+    val modes=listOf(NexusOnlineFederationPolicy.ALL to "All content",0 to "Videos",1 to "Adult videos",2 to "Adult animation",3 to "Games",4 to "Books",
         AsterionSearchHub.COMICS to "Comics",AsterionSearchHub.MODELS to "3D assets")
     val providers=hits.flatMap{it.sources}.distinct().sorted()
     val creators=hits.flatMap{it.creators}.distinct().sorted()
@@ -777,7 +790,7 @@ private fun NexusUnifiedSearch(
             OutlinedTextField(value=term,onValueChange={if(it!=term){term=it;invalidateSearch()}},singleLine=true,
                 placeholder={Text(if(searchScope=="Library")"Search Library" else "Search or enter a provider URL",color=C_MUTED)},modifier=Modifier.weight(1f),
                 shape=RoundedCornerShape(24.dp),keyboardOptions=KeyboardOptions(imeAction=ImeAction.Search),
-                keyboardActions=KeyboardActions(onSearch={if(!loading){focus.clearFocus();submit()}}),
+                keyboardActions=KeyboardActions(onSearch={if(!loading&&!onlineSearching){focus.clearFocus();submit()}}),
                 trailingIcon={Row(verticalAlignment=Alignment.CenterVertically){
                     if(searchScope!="Library")Box{
                         NexusFloatingAction("Filter","Public search type and filters"){modesOpen=true}
@@ -798,8 +811,9 @@ private fun NexusUnifiedSearch(
                             creators.forEach{creator->DropdownMenuItem(text={Text(creator)},onClick={creatorFilter=creator;sourcesOpen=false})}
                         }
                     }
-                    NexusFloatingAction(if(loading)"Close" else "Search",if(loading)"Stop search" else "Search"){
-                        if(loading){generation.incrementAndGet();activeSearch?.cancel();loading=false;status="Search stopped"}
+                    NexusFloatingAction(if(loading||onlineSearching)"Close" else "Search",if(loading||onlineSearching)"Stop search" else "Search"){
+                        if(onlineSearching){onlineStop++}
+                        else if(loading){generation.incrementAndGet();activeSearch?.cancel();loading=false;status="Search stopped"}
                         else{focus.clearFocus();submit()}
                     }
                 }})
@@ -833,7 +847,16 @@ private fun NexusUnifiedSearch(
                 Text("Search connected Library sources",color=C_MUTED)
             }
         }
-        if(searchScope!="Library"&&resultPane=="Public"){
+        if(searchScope!="Library"&&onlineQuery.isNotBlank()){
+            val visible=resultPane=="Public"
+            Box(if(visible)Modifier.weight(1f).fillMaxWidth() else Modifier.size(0.dp)){
+                key(onlineQuery,onlineRequest,onlineMode){
+                    NexusOnlineFederation(onlineQuery,onlineMode,onlineStop,
+                        onBusy={onlineSearching=it},onLibraryRefresh=onLibraryRefresh)
+                }
+            }
+        }
+        if(searchScope!="Library"&&resultPane=="Public"&&onlineQuery.isBlank()){
         val resultGrid=rememberLazyStaggeredGridState()
         val lastResult by remember{derivedStateOf{resultGrid.layoutInfo.visibleItemsInfo.lastOrNull()?.index?:-1}}
         LaunchedEffect(lastResult,shown.size,loading,moreOnline,nextPageFailed,autoContinue){
@@ -951,7 +974,7 @@ internal fun NexusSearchTile(entry:NexusUnifiedEntry,onDismissRecommendation:(()
         dismissButton={TextButton(onClick={details=false}){Text("Close")}})
 }
 
-private fun IndexedItem.nexusEntry()=NexusUnifiedEntry(title,
+internal fun IndexedItem.nexusEntry()=NexusUnifiedEntry(title,
     if(queued)"Already submitted to native engine" else kind,providerName?:source,web=url,
     preview=preview,area=area,kind=kind,origin=referer?:source,queued=queued,
     filename=filename,creators=creators)
