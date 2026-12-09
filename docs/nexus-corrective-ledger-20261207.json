@@ -3,12 +3,12 @@
   "recorded_date": "2026-12-09",
   "branch": "work/nexus-production-correction-20261206",
   "starting_checkpoint": "7b8e30bccc38824171794af904583e063e34c8f7",
-  "code_candidate": "d2543e300ee76e3575f17fd7ab41acbd25b28b11",
+  "code_candidate": "3c860533dab9edcbdf2bb4586cfde826796e0890",
   "release_ready": false,
   "completion": false,
   "owner_accepted": false,
   "authority": "Asterion_Nexus_Complete_Corrective_Roadmap.md; newest explicit owner directive controls",
-  "status_note": "Corrective source continuation through C106. C102–C106 named subrequirements implemented awaiting testing; broad A–H and native interoperability remain open. No build/test execution, deployment, corpus acquisition, training or migration initiated in this continuation.",
+  "status_note": "Corrective source continuation through C116. C107–C116 named source subrequirements implemented awaiting testing; broad A–H and native interoperability remain open. No build/test execution, installation, deployment, corpus acquisition, training or migration initiated in this continuation.",
   "source_registers": [
     {
       "path": "docs/nexus-execution-evidence-20261202.json",
@@ -105,7 +105,7 @@
     "total_samples": 6433,
     "recordings": "Historical private evidence retained; remaining annotations and donor-wide crosswalk not fully reconciled.",
     "continuation_full_roadmap_reread": false,
-    "continuation_specification_scope": "Selected governing sections and actual upstream APIs inspected; not a new complete architecture or recording reread. WP09 contract and actual relevant implementation inspected at 1682607deec030a3fd6dbe8dabcad02765bf2fdc."
+    "continuation_specification_scope": "Selected governing sections and actual upstream APIs inspected; not a new complete architecture or recording reread. WP09 contract and actual relevant implementation inspected at 1682607deec030a3fd6dbe8dabcad02765bf2fdc. C107–C116 selected acquisition, transfer, following, book and 3D source paths inspected; no full source/recording reread."
   },
   "workstreams": [
     {
@@ -125,9 +125,12 @@
         "C76",
         "C77",
         "C86",
-        "C89"
+        "C89",
+        "C108",
+        "C113",
+        "C116"
       ],
-      "remaining": "Registered website URLs now reuse their existing catalogue; generic adaptation is available in shared controls. Native video/torrent acquisition routing tightened. Complete provider catalogues, actual authorized region, all transport qualification and rollback evidence remain outstanding."
+      "remaining": "Registered website URLs now reuse their existing catalogue; generic adaptation is available in shared controls. Native video/torrent acquisition routing tightened. Complete provider catalogues, actual authorized region, all transport qualification and rollback evidence remain outstanding. C108 adds validator-bound original resume; C113 separates fresh discovery from retained retry failures; C116 wires ordered illustrated page selections to ZIP output. Complete adaptation, actual provider catalogues and rollback qualification remain open."
     },
     {
       "scope": "B",
@@ -146,9 +149,13 @@
         "C78",
         "C89",
         "C94",
-        "C95"
+        "C95",
+        "C110",
+        "C111",
+        "C112",
+        "C113"
       ],
-      "remaining": "Account-bound Pixiv resumable following observation and X preserved completed identity receipts implemented (C94), with new follows saved metadata-only. Actual Pixiv/X following imports, external search relevance, coverage and previews remain unqualified. Offset pagination cannot prove an immutable provider snapshot."
+      "remaining": "Account-bound Pixiv resumable following observation and X preserved completed identity receipts implemented (C94), with new follows saved metadata-only. Actual Pixiv/X following imports, external search relevance, coverage and previews remain unqualified. Offset pagination cannot prove an immutable provider snapshot. C110–C112 bind X subscriptions/continuations/previews to numeric identity, preserve reimported frontiers and expose Pixiv/X artwork in Following; C113 avoids stale unbound X preview fallback. Live imports, service availability, search quality and complete provider history remain open."
     },
     {
       "scope": "C",
@@ -176,9 +183,14 @@
         "C84",
         "C86",
         "C88",
-        "C92"
+        "C92",
+        "C107",
+        "C108",
+        "C109",
+        "C111",
+        "C116"
       ],
-      "remaining": "Exact transient native original-verification retry, admitted video/torrent route binding and actual PDF derivative output routing implemented. Actual unrestricted authorized egress, native/OS-service lockdown, TeraBox publication, interruption/retry and RC08 remain outstanding."
+      "remaining": "Exact transient native original-verification retry, admitted video/torrent route binding and actual PDF derivative output routing implemented. Actual unrestricted authorized egress, native/OS-service lockdown, TeraBox publication, interruption/retry and RC08 remain outstanding. C107–C109 and C116 retain complete originals, strong-validator range proofs, PDF page/edition and illustrated ZIP checkpoints across transfer failures. Actual publication, authorized egress, storage lifecycle and interruption qualification remain open."
     },
     {
       "scope": "D",
@@ -211,9 +223,10 @@
         "C74",
         "C77",
         "C84",
-        "C89"
+        "C89",
+        "C112"
       ],
-      "remaining": "Existing Home/navigation corrections retained; shared registered-site catalogue routing and offline translation language controls connected. Remaining Home and action-route/backstack audit plus visual/physical acceptance open. C89 removes standalone Creators navigation and active catch-all enrolment; retained historical source identities need explicit content-module reassignment where ambiguous."
+      "remaining": "Existing Home/navigation corrections retained; shared registered-site catalogue routing and offline translation language controls connected. Remaining Home and action-route/backstack audit plus visual/physical acceptance open. C89 removes standalone Creators navigation and active catch-all enrolment; retained historical source identities need explicit content-module reassignment where ambiguous. C112 renders identity-scoped Following artwork; full visual/navigation acceptance remains open."
     },
     {
       "scope": "E",
@@ -296,9 +309,12 @@
         "C92",
         "C95",
         "C100",
-        "C101"
+        "C101",
+        "C109",
+        "C111",
+        "C116"
       ],
-      "remaining": "Written EPUB and illustrated ZIP/CBZ acquisition policy, vertical reading and unchanged PDF reader retained. Native PDF source-to-edition conversion now implemented (C92) with real text extraction when supported, visual reference pages, SHA-256 source receipts and ordered raster pages. Scanned text remains raster; actual format/rendering/reading-order/provider and translation qualification, recovery efficiency and all specialist routes remain open. C100–C101 retain actual EPUB language metadata and distinguish conflicting/multilingual evidence; translation layout and actual output qualification remain open."
+      "remaining": "Written EPUB and illustrated ZIP/CBZ acquisition policy, vertical reading and unchanged PDF reader retained. Native PDF source-to-edition conversion now implemented (C92) with real text extraction when supported, visual reference pages, SHA-256 source receipts and ordered raster pages. Scanned text remains raster; actual format/rendering/reading-order/provider and translation qualification, recovery efficiency and all specialist routes remain open. C100–C101 retain actual EPUB language metadata and distinguish conflicting/multilingual evidence; translation layout and actual output qualification remain open. C109 adds checkpointed PDF page/edition recovery and conservative reading-order reconstruction; C111 bounds dense layout reconstruction; C116 connects verified ordered comic images to ZIP publication. Ambiguous source layouts retained, no universal OCR/translation or reading-order claim."
     },
     {
       "scope": "G",
@@ -337,9 +353,11 @@
         "C84",
         "C86",
         "C96",
-        "C97"
+        "C97",
+        "C114",
+        "C115"
       ],
-      "remaining": "C96 adds authorized local SAF sibling resolution and external GLB dependencies; C97 implements actual static PMX/PMD surface rendering with diffuse textures. Rigging, animation, physics, MMD-specific shading, complete specialist editors, additional formats, archive variants and physical rendering qualification remain open."
+      "remaining": "C96 adds authorized local SAF sibling resolution and external GLB dependencies; C97 implements actual static PMX/PMD surface rendering with diffuse textures. Rigging, animation, physics, MMD-specific shading, complete specialist editors, additional formats, archive variants and physical rendering qualification remain open. C114–C115 add actual glTF structural/index validation and superseded model open cancellation. Native rendering, compressed format coverage, MMD rigging/animation/physics and complete specialist editing remain open."
     },
     {
       "scope": "H",
@@ -378,7 +396,7 @@
         "C105",
         "C106"
       ],
-      "remaining": "C98 persists inherited inventory journals and captures complete retained TeraBox metadata; C99 updates provenance/eligibility assessments incrementally from exact source assertion and verification changes. Upstream WP09 inspected at 17146d593441712b0e28fba51314e9866bb01a23; registered-original native admission still outstanding. Pinned runtime retained. Native one-pass orchestration, incremental target selection, complete multimodal preparation, embedded-child/mutable URI, query/delta, E08 results, E09 signed closure, K07 sole authority transition/rollback and actual evidence/qualification remain open. C102 exact derivative graph stamps, C103 cross-source reconciliation, C105 standalone pass continuation, C106 independent assessment backoff. Native WP09 checkpoint 1682607deec030a3fd6dbe8dabcad02765bf2fdc still rejects registry-all observed admission. Upstream issue #2 follow-up posted."
+      "remaining": "C98 persists inherited inventory journals and captures complete retained TeraBox metadata; C99 updates provenance/eligibility assessments incrementally from exact source assertion and verification changes. Upstream WP09 inspected at 17146d593441712b0e28fba51314e9866bb01a23; registered-original native admission still outstanding. Pinned runtime retained. Native one-pass orchestration, incremental target selection, complete multimodal preparation, embedded-child/mutable URI, query/delta, E08 results, E09 signed closure, K07 sole authority transition/rollback and actual evidence/qualification remain open. C102 exact derivative graph stamps, C103 cross-source reconciliation, C105 standalone pass continuation, C106 independent assessment backoff. Native WP09 checkpoint 1682607deec030a3fd6dbe8dabcad02765bf2fdc still rejects registry-all observed admission. Upstream issue #2 follow-up posted. WP09 branch rechecked unchanged at 1682607deec030a3fd6dbe8dabcad02765bf2fdc; registered-original admission, inherited embedded-child Library binding and mutable URI-backed prepared sessions remain external implementation dependencies."
     }
   ],
   "source_changes": [
@@ -2019,6 +2037,153 @@
       ],
       "tests": [],
       "limits": "Retained per-inventory failures/backoff, unrelated candidate assessments continue, source coverage rechecked after releasing the journal lock; no live corpus scan or acquisition."
+    },
+    {
+      "id": "C107",
+      "commit": "655ddf5280b07d1ad92b8fbe12613e94a72d3f19",
+      "scope": "Durable complete gallery original recovery",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/azrael/galleryflow/GalleryTransferJournal.kt",
+        "app/src/main/java/com/azrael/galleryflow/MediaStoreFiles.kt"
+      ],
+      "tests": [],
+      "limits": "Retain verified payload and source-bound SHA-256 receipt until registry handoff; avoid redownload after conversion/publication failure. Actual TeraBox handoff, storage lifecycle and crash qualification remain open."
+    },
+    {
+      "id": "C108",
+      "commit": "79133b8c53f643eab651d45807e78e27f4b7b338",
+      "scope": "Proof-bound interrupted HTTP original continuation",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/azrael/galleryflow/AdaptiveProviderTransport.kt",
+        "app/src/main/java/com/azrael/galleryflow/GalleryRangePolicy.kt",
+        "app/src/main/java/com/azrael/galleryflow/GalleryTransferJournal.kt",
+        "app/src/main/java/com/azrael/galleryflow/HttpClient.kt",
+        "app/src/main/java/com/azrael/galleryflow/MediaStoreFiles.kt"
+      ],
+      "tests": [
+        "app/src/test/java/com/azrael/galleryflow/GalleryRangePolicyTest.kt"
+      ],
+      "limits": "Persist 8 MiB chunk receipts and validate strong ETag, effective URL, identity encoding and exact entity range; truncate uncommitted tail. Sources lacking compatible validators require a verified replacement. Live provider and interruption qualification remain open."
+    },
+    {
+      "id": "C109",
+      "commit": "db8794cb9f5c7db8ce1eea2cd7cde16744841d8c",
+      "scope": "Recoverable PDF-to-edition conversion and supported geometric reading order",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/azrael/galleryflow/MediaStoreFiles.kt",
+        "app/src/main/java/com/azrael/pixivdumpsync/NexusDownloadStaging.kt",
+        "app/src/main/java/com/azrael/pixivdumpsync/NexusPdfBookConversion.kt",
+        "app/src/main/java/com/azrael/pixivdumpsync/NexusPdfEditionJournal.kt",
+        "app/src/main/java/com/azrael/pixivdumpsync/NexusPdfReadingOrder.kt"
+      ],
+      "tests": [
+        "app/src/test/java/com/azrael/pixivdumpsync/NexusPdfReadingOrderTest.kt"
+      ],
+      "limits": "Source-bound per-page and finished-edition receipts, preserve actual visual source and extracted text on ambiguous layouts, supported single/two-column reconstruction. No universal reading-order or OCR claim; translation, live conversion and rendering qualification remain open."
+    },
+    {
+      "id": "C110",
+      "commit": "1c72255983100a11b2398bb055312791a23634d1",
+      "scope": "Bind X subscriptions and timeline frontiers to observed numeric identities",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/azrael/pixivdumpsync/AsterionUnifiedFollowing.kt",
+        "app/src/main/java/com/azrael/pixivdumpsync/XFollowIdentityStore.kt",
+        "app/src/main/java/com/azrael/pixivdumpsync/XPhotoEngine.kt",
+        "app/src/main/java/com/azrael/pixivdumpsync/XPhotoQueue.kt"
+      ],
+      "tests": [],
+      "limits": "Authenticated observed identity, preserve legacy keys, numeric endpoint requests, author checks, durable endpoint-specific cursor receipts and atomic page updates. Actual provider availability, authenticated imports and historic completeness remain unqualified."
+    },
+    {
+      "id": "C111",
+      "commit": "98e7ce81b0a7e4636f7ec22dfcdb6586d1e7b1dc",
+      "scope": "Reimported identity recovery and bounded local work",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/azrael/galleryflow/GalleryTransferJournal.kt",
+        "app/src/main/java/com/azrael/pixivdumpsync/NexusPdfReadingOrder.kt",
+        "app/src/main/java/com/azrael/pixivdumpsync/XFollowIdentityStore.kt",
+        "app/src/main/java/com/azrael/pixivdumpsync/XPhotoEngine.kt",
+        "app/src/main/java/com/azrael/pixivdumpsync/XPhotoQueue.kt"
+      ],
+      "tests": [],
+      "limits": "Preserve old identity/frontier on reimport, avoid reassignment by mutable handle, improve short-read hashing and dense PDF reading-order fallback. No live evidence or qualification."
+    },
+    {
+      "id": "C112",
+      "commit": "4447774d4bf1a21d557e8e917599d20c8d2071a5",
+      "scope": "Identity-scoped following artwork presentation",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/asterion/nexus/NexusFollowingPane.kt",
+        "app/src/main/java/com/azrael/pixivdumpsync/AsterionUnifiedFollowing.kt",
+        "app/src/main/java/com/azrael/pixivdumpsync/PixivUnifiedFeatures.kt",
+        "app/src/main/java/com/azrael/pixivdumpsync/XCreatorProfiles.kt"
+      ],
+      "tests": [],
+      "limits": "Render actual Pixiv and X artwork strips in existing following interface, validate X numeric profile/author binding and filter Pixiv artist identity. Provider availability, preview completeness and physical navigation qualification remain open."
+    },
+    {
+      "id": "C113",
+      "commit": "9748a1dec544bba1a82c524bc0625f11f45b9ae7",
+      "scope": "Separate adaptive catalogue progress from retained failures",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/azrael/galleryflow/SyncEngine.kt",
+        "app/src/main/java/com/azrael/galleryflow/SyncForegroundService.kt",
+        "app/src/main/java/com/azrael/pixivdumpsync/XCreatorProfiles.kt"
+      ],
+      "tests": [
+        "app/src/test/java/com/azrael/galleryflow/GalleryBackfillBudgetTest.kt"
+      ],
+      "limits": "Older gallery retry no longer blocks fresh page advancement and progressing manual continuation; new failing work still yields. Unbound X previews avoid stale cached identity on lookup failure. Full provider adaptation and catalogue qualification remain open."
+    },
+    {
+      "id": "C114",
+      "commit": "71a6d8e03dc0be24de45697de52e6057b1a51c47",
+      "scope": "Native glTF structural admission before rendering",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/asterion/nexus/NexusGltfAdmission.java",
+        "app/src/main/java/com/asterion/nexus/NexusGltfStructure.java"
+      ],
+      "tests": [
+        "app/src/test/java/com/asterion/nexus/NexusGltfAdmissionTest.java"
+      ],
+      "limits": "Validate accessor bounds, sparse streams and scene relationships, reference validity and compressed byte extents before native handoff. No claim of complete glTF/MMD format implementation or physical renderer verification."
+    },
+    {
+      "id": "C115",
+      "commit": "cfa2b0072a72c5cf26337af49bd485d044b8928f",
+      "scope": "Validate actual primitive index streams and cancel obsolete model openings",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/asterion/nexus/NexusGltfActivity.kt",
+        "app/src/main/java/com/asterion/nexus/NexusGltfStructure.java"
+      ],
+      "tests": [
+        "app/src/test/java/com/asterion/nexus/NexusGltfAdmissionTest.java"
+      ],
+      "limits": "Uncompressed index values with sparse overrides checked; correct last matrix padding and cancel obsolete model openings. Compressed decode remains native, MMD rig/morph/animation/physics and specialist editor closure remain open."
+    },
+    {
+      "id": "C116",
+      "commit": "3c860533dab9edcbdf2bb4586cfde826796e0890",
+      "scope": "Wire adaptive illustrated originals to one recoverable verified ZIP publication",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/azrael/galleryflow/AdaptiveGalleryAdapter.kt",
+        "app/src/main/java/com/azrael/galleryflow/GalleryIllustratedSelection.kt",
+        "app/src/main/java/com/azrael/galleryflow/MediaStoreFiles.kt"
+      ],
+      "tests": [
+        "app/src/test/java/com/azrael/galleryflow/GalleryIllustratedSelectionTest.kt"
+      ],
+      "limits": "Ordered page identities produce one derived ZIP selection, preserve original identities and page/finished archive receipts with source-bound checksums. Reuse verified page transfer and finished output across interruption. Actual chapter completeness, provider resolution, rendering and publication qualification remain open."
     }
   ],
   "requirements": [
@@ -11148,7 +11313,7 @@
       "new_workflow_runs_observed": 0,
       "all_prior_branch_runs_completed": true,
       "validation_required_after_source_corrections": true,
-      "current_source_candidate": "d2543e300ee76e3575f17fd7ab41acbd25b28b11",
+      "current_source_candidate": "3c860533dab9edcbdf2bb4586cfde826796e0890",
       "training_started": false,
       "corpus_acquisition_executed": false,
       "migration_executed": false,
@@ -11404,6 +11569,76 @@
       "requirement": "Isolated inventory assessment failure frontiers and safe cross-journal locking",
       "status": "source implementation completed, awaiting testing",
       "limits": "Retained per-inventory failures/backoff, unrelated candidate assessments continue, source coverage rechecked after releasing the journal lock; no live corpus scan or acquisition."
+    },
+    {
+      "id": "C107",
+      "commit": "655ddf5280b07d1ad92b8fbe12613e94a72d3f19",
+      "requirement": "Durable complete gallery original recovery",
+      "status": "source implementation completed, awaiting testing",
+      "limits": "Retain verified payload and source-bound SHA-256 receipt until registry handoff; avoid redownload after conversion/publication failure. Actual TeraBox handoff, storage lifecycle and crash qualification remain open."
+    },
+    {
+      "id": "C108",
+      "commit": "79133b8c53f643eab651d45807e78e27f4b7b338",
+      "requirement": "Proof-bound interrupted HTTP original continuation",
+      "status": "source implementation completed, awaiting testing",
+      "limits": "Persist 8 MiB chunk receipts and validate strong ETag, effective URL, identity encoding and exact entity range; truncate uncommitted tail. Sources lacking compatible validators require a verified replacement. Live provider and interruption qualification remain open."
+    },
+    {
+      "id": "C109",
+      "commit": "db8794cb9f5c7db8ce1eea2cd7cde16744841d8c",
+      "requirement": "Recoverable PDF-to-edition conversion and supported geometric reading order",
+      "status": "source implementation completed, awaiting testing",
+      "limits": "Source-bound per-page and finished-edition receipts, preserve actual visual source and extracted text on ambiguous layouts, supported single/two-column reconstruction. No universal reading-order or OCR claim; translation, live conversion and rendering qualification remain open."
+    },
+    {
+      "id": "C110",
+      "commit": "1c72255983100a11b2398bb055312791a23634d1",
+      "requirement": "Bind X subscriptions and timeline frontiers to observed numeric identities",
+      "status": "source implementation completed, awaiting testing",
+      "limits": "Authenticated observed identity, preserve legacy keys, numeric endpoint requests, author checks, durable endpoint-specific cursor receipts and atomic page updates. Actual provider availability, authenticated imports and historic completeness remain unqualified."
+    },
+    {
+      "id": "C111",
+      "commit": "98e7ce81b0a7e4636f7ec22dfcdb6586d1e7b1dc",
+      "requirement": "Reimported identity recovery and bounded local work",
+      "status": "source implementation completed, awaiting testing",
+      "limits": "Preserve old identity/frontier on reimport, avoid reassignment by mutable handle, improve short-read hashing and dense PDF reading-order fallback. No live evidence or qualification."
+    },
+    {
+      "id": "C112",
+      "commit": "4447774d4bf1a21d557e8e917599d20c8d2071a5",
+      "requirement": "Identity-scoped following artwork presentation",
+      "status": "source implementation completed, awaiting testing",
+      "limits": "Render actual Pixiv and X artwork strips in existing following interface, validate X numeric profile/author binding and filter Pixiv artist identity. Provider availability, preview completeness and physical navigation qualification remain open."
+    },
+    {
+      "id": "C113",
+      "commit": "9748a1dec544bba1a82c524bc0625f11f45b9ae7",
+      "requirement": "Separate adaptive catalogue progress from retained failures",
+      "status": "source implementation completed, awaiting testing",
+      "limits": "Older gallery retry no longer blocks fresh page advancement and progressing manual continuation; new failing work still yields. Unbound X previews avoid stale cached identity on lookup failure. Full provider adaptation and catalogue qualification remain open."
+    },
+    {
+      "id": "C114",
+      "commit": "71a6d8e03dc0be24de45697de52e6057b1a51c47",
+      "requirement": "Native glTF structural admission before rendering",
+      "status": "source implementation completed, awaiting testing",
+      "limits": "Validate accessor bounds, sparse streams and scene relationships, reference validity and compressed byte extents before native handoff. No claim of complete glTF/MMD format implementation or physical renderer verification."
+    },
+    {
+      "id": "C115",
+      "commit": "cfa2b0072a72c5cf26337af49bd485d044b8928f",
+      "requirement": "Validate actual primitive index streams and cancel obsolete model openings",
+      "status": "source implementation completed, awaiting testing",
+      "limits": "Uncompressed index values with sparse overrides checked; correct last matrix padding and cancel obsolete model openings. Compressed decode remains native, MMD rig/morph/animation/physics and specialist editor closure remain open."
+    },
+    {
+      "id": "C116",
+      "commit": "3c860533dab9edcbdf2bb4586cfde826796e0890",
+      "requirement": "Wire adaptive illustrated originals to one recoverable verified ZIP publication",
+      "status": "source implementation completed, awaiting testing",
+      "limits": "Ordered page identities produce one derived ZIP selection, preserve original identities and page/finished archive receipts with source-bound checksums. Reuse verified page transfer and finished output across interruption. Actual chapter completeness, provider resolution, rendering and publication qualification remain open."
     }
   ]
 }
