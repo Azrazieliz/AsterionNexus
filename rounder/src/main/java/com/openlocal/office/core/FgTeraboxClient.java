@@ -1355,6 +1355,32 @@ public final class FgTeraboxClient {
     public InputStream open(String path) throws Exception{
         return originalStream(path,-1,-1L,null);
     }
+    /** A non-ranged GET is necessary for an empty original: bytes=0-
+     * cannot address a zero-length object. Metadata alone proves no bytes. */
+    public long verifyEmptyOriginal(String scope,String path,long expectedId)throws Exception{
+        requireScope(scope);
+        if(expectedId<=0)throw new IllegalArgumentException("Expected empty object identity required");
+        String safe=safePath(path);
+        JSONObject before=fileDetails(safe);
+        requireMovedIdentity(before,safe,0L,expectedId,"");
+        String md5=before.optString("md5");
+        if(!md5.isEmpty()&&!"d41d8cd98f00b204e9800998ecf8427e".equalsIgnoreCase(md5))
+            throw new IOException("Empty original checksum differs");
+        long modified=FgCloudRevision.fromProviderSeconds(before.optLong("server_mtime",-1));
+        FgCloudRevision.Selection revision=new FgCloudRevision.Selection(safe,expectedId,0L,modified);
+        requireScope(scope);
+        try(InputStream input=originalStream(safe,-1,0L,revision)){
+            if(input.read()!=-1)throw new IOException("Empty original returned nonempty bytes");
+        }
+        requireScope(scope);
+        JSONObject after=fileDetails(safe);
+        revision.requireDetails(after);
+        String afterMd5=after.optString("md5");
+        if(!afterMd5.isEmpty()&&!"d41d8cd98f00b204e9800998ecf8427e".equalsIgnoreCase(afterMd5))
+            throw new IOException("Empty original changed during readback");
+        requireScope(scope);
+        return System.currentTimeMillis();
+    }
     /**
      * Read a cloud-provided thumbnail without downloading a full image.
      * Returned stream is closed by the WebResourceResponse consumer.

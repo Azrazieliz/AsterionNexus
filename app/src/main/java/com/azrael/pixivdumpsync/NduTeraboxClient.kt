@@ -182,6 +182,31 @@ class NduTeraboxClient(private val ndus: String,
         }
     }
 
+    /** A zero-length original has no chunks. Use the existing provider
+     * precreate/finalize protocol, without introducing any placeholder bytes.
+     * This response alone is NOT an empty-file publication receipt. */
+    internal fun createEmptyStagedFile(folder:String,name:String,checkDestination:()->Unit){
+        val directory=NduSettings.validateDirectory(folder)
+        require(name==safeFileName(name)&&name.matches(Regex("nexus-folder-[0-9a-f]{64}")))
+        val path="$directory/$name"
+        checkDestination()
+        val pre=request("/api/precreate","POST",emptyMap(),mapOf(
+            "path" to path,"autoinit" to "1","target_path" to directory,
+            "block_list" to JSONArray(listOf(DUMMY_MD5_A)).toString(),
+            "local_mtime" to (System.currentTimeMillis()/1000).toString(),
+            "file_limit_switch_v34" to "true"))
+        ok(pre,"Empty-file precreate")
+        checkDestination()
+        if(pre.opt("return_type")?.toString()=="2")return
+        val id=pre.optString("uploadid").takeIf{it.isNotBlank()&&it.length<=1024&&it.none{c->c.isISOControl()}}
+            ?:throw java.io.IOException("TeraBox did not negotiate an empty-file upload")
+        val created=request("/api/create","POST",mapOf("isdir" to "0","rtype" to "0"),mapOf(
+            "path" to path,"size" to "0","uploadid" to id,"target_path" to directory,
+            "block_list" to "[]","local_mtime" to (System.currentTimeMillis()/1000).toString()))
+        ok(created,"Empty-file finalize")
+        checkDestination()
+    }
+
     /** Do not mark an upload complete just because /api/create accepted the request.
      * Check that the remote object exists at the expected path with exact file size.
      * When a remote whole-file hash is available, require it to match as well.

@@ -139,9 +139,6 @@ internal object NexusCloudArchiveExtraction {
         }
     }
     private fun validatePlan(plan:NexusArchiveSession.Plan,root:String){
-        // No zero-byte receipt exists in the current uploader. Refuse before
-        // folder creation instead of dropping a member or claiming success.
-        check(plan.files.all{it.length>0}){"This archive contains empty files. Extract to a connected device folder to preserve every member."}
         for(path in plan.directories+plan.files.map{it.originalPath}){
             var parent=root
             for(part in path.split('/'))parent=childPath(parent,part)
@@ -151,11 +148,102 @@ internal object NexusCloudArchiveExtraction {
             check(NduTeraboxClient.safeFileName(name)==name){"TeraBox cannot retain the exact filename: "+member.originalPath}
         }
     }
+    internal const val EMPTY_SHA="e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+
+    /** Empty files are real archive entries but not nonempty corpus originals.
+     * Keep their independent exact-object receipt in the extraction journal.
+     * Never enqueue fictitious bytes or declare success from create alone. */
+    private fun materializeEmpty(c:Context,source:NexusArchiveSource.Lease,d:Destination,cloud:FgTeraboxClient,
+        folder:Folder,member:NexusArchiveSession.Member,session:NexusArchiveSession,siblingNames:Set<String>,
+        scratch:File,file:AtomicFile,identity:String,stop:AtomicBoolean):Boolean{
+        val name=member.originalPath.substringAfterLast('/')
+        val stageName=NexusCloudPublication.pinnedStageName(folder.id,EMPTY_SHA,name)
+        check(fold(stageName) !in siblingNames){"Archive member conflicts with the exact publication staging name"}
+        val target=childPath(folder.path,name)
+        val stage=childPath(folder.path,stageName)
+        val proof=session.stageOne(member,scratch,stop::get)
+        try{
+            check(proof.sha256==EMPTY_SHA&&proof.file.isFile&&proof.file.length()==0L){"Empty archive member proof failed"}
+        }finally{proof.file.delete()}
+        return NexusPublicationLock.withFolderLock(c.filesDir,d.browser,folder.path,stop::get){
+            val account=NduSettings.uploadAccounts(c).singleOrNull{it.scope==d.upload&&it.browserScope==d.browser}
+                ?:error("Reconnect the reserved TeraBox publication account")
+            fun active(){
+                check(NduSettings.enabled(c)&&NduSettings.cloudOnly(c)&&NduSettings.stillAuthorized(c,account)){
+                    "Reserved TeraBox publication authorization changed"
+                }
+                source.authority(stop);exact(c,d,cloud,folder,stop)
+            }
+            active()
+            val old=read(file)
+            if(old!=null)check(old.getString("path")==member.originalPath&&old.getString("identity")==identity&&
+                old.getString("folder")==folder.path&&old.getLong("folderId")==folder.id&&old.getLong("bytes")==0L&&
+                old.getLong("crc")==member.crc&&old.getString("sha")==EMPTY_SHA&&
+                old.getString("stage")==stage&&old.getString("target")==target&&
+                old.getString("state") in setOf("EMPTY_CREATE_INTENT","EMPTY_STAGE_BOUND","EMPTY_MOVE_INTENT","VERIFIED")){
+                "Retained empty member identity differs"
+            }
+            val row=old?:JSONObject().put("path",member.originalPath).put("identity",identity)
+                .put("folder",folder.path).put("folderId",folder.id).put("bytes",0L).put("crc",member.crc)
+                .put("sha",EMPTY_SHA).put("stage",stage).put("target",target).put("state","EMPTY_CREATE_INTENT")
+            var known=row.optLong("remoteId",0L)
+            fun observe(leaf:String)=child(c,d,cloud,folder,leaf,stop)
+            fun verify(location:Child,path:String,id:Long):Long{
+                check(!location.directory&&location.folder.path==path&&location.folder.id==id){
+                    "Empty member destination is occupied by a different object"
+                }
+                active();val at=cloud.verifyEmptyOriginal(d.browser,path,id);active();return at
+            }
+            fun finish(location:Child):Boolean{
+                check(known>0){"Empty member has no retained remote identity"}
+                val at=verify(location,target,known)
+                check(observe(stageName)==null){"Empty staging object still exists; retained for review"}
+                active();row.put("state","VERIFIED").put("readbackAt",at);write(file,row)
+                return true
+            }
+            observe(name)?.let{existing->
+                check(old!=null&&row.optString("state") in setOf("EMPTY_MOVE_INTENT","VERIFIED")){
+                    "Existing archive member was not modified: "+target
+                }
+                return@withFolderLock finish(existing)
+            }
+            check(row.optString("state")!="VERIFIED"){"Previously published empty file moved or was removed; review its location"}
+            var staged=observe(stageName)
+            if(staged!=null){
+                check(old!=null){"Existing staging object was not modified: "+stage}
+            }else{
+                check(known==0L&&row.optString("state")=="EMPTY_CREATE_INTENT"){
+                    "Retained empty staging object moved or was removed"
+                }
+                write(file,row)
+                val uploader=NduTeraboxClient(account.token,account.host)
+                uploader.connect();active()
+                // If transport fails after creation, the retained intent is
+                // reconciled by exact listing/readback on explicit retry.
+                uploader.createEmptyStagedFile(folder.path,stageName,::active)
+                staged=observe(stageName)?:error("TeraBox has not created the empty original")
+            }
+            val actual=checkNotNull(staged)
+            if(known==0L)known=actual.folder.id
+            verify(actual,stage,known)
+            row.put("remoteId",known).put("state","EMPTY_STAGE_BOUND");write(file,row)
+            check(observe(name)==null){"Existing archive member was not modified: "+target}
+            active();row.put("state","EMPTY_MOVE_INTENT");write(file,row)
+            var moveFailure:Exception?=null
+            try{cloud.moveFileChecked(stage,folder.path,name,0L,known,"")}
+            catch(e:Exception){moveFailure=e}
+            active()
+            val final=observe(name)?:throw moveFailure?:IOException("Empty file move has not been verified")
+            finish(final)
+        }
+    }
+
     private fun materialize(c:Context,source:NexusArchiveSource.Lease,d:Destination,cloud:FgTeraboxClient,
         folder:Folder,member:NexusArchiveSession.Member,session:NexusArchiveSession,siblingNames:Set<String>,
         scratch:File,file:AtomicFile,job:String,stop:AtomicBoolean):Boolean{
         val registry=NexusRegistry(c);val name=member.originalPath.substringAfterLast('/')
         val identity="nexus-cloud-archive/1:"+job+":"+member.originalPath
+        if(member.length==0L)return materializeEmpty(c,source,d,cloud,folder,member,session,siblingNames,scratch,file,identity,stop)
         val old=read(file)
         if(old!=null)check(old.getString("path")==member.originalPath&&old.getString("identity")==identity&&
             old.getString("folder")==folder.path&&old.getLong("folderId")==folder.id&&old.getLong("bytes")==member.length&&
