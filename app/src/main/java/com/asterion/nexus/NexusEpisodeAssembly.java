@@ -359,6 +359,33 @@ public final class NexusEpisodeAssembly {
         try{stream.write(project.toString(2).getBytes(java.nio.charset.StandardCharsets.UTF_8));atomic.finishWrite(stream);}
         catch(Exception e){atomic.failWrite(stream);throw e;}
     }
+    private static void requireProject(JSONObject project,String id,String name,List<String> ids,boolean complete)throws Exception{
+        require(id.equals(project.getString("project_id"))&&name.equals(project.getString("title"))&&
+            "exact_repeated_edges_only".equals(project.getString("policy")),"Assembly receipt belongs to another request");
+        JSONArray rows=project.getJSONArray("sources");
+        require(rows.length()<=ids.size()&&(!complete||rows.length()==ids.size()),"Assembly source extent differs");
+        for(int i=0;i<rows.length();i++)
+            require(ids.get(i).equals(rows.getJSONObject(i).getString("sha256")),"Assembly source order differs");
+    }
+    private static NexusRegistry.Item registerPrepared(NexusRegistry registry,String identity,String name,
+            List<String> ids,File output,File manifest,JSONObject project)throws Exception{
+        NexusMediaOutputProof.Proof proof=NexusMediaOutputProof.read(project);
+        require("exact-packet-equality/1".equals(project.getString("validation"))&&project.getLong("duration_us")>0,
+            "No completed exact-packet validation receipt");
+        NexusMediaOutputProof.requireExact(output,proof,()->Thread.currentThread().isInterrupted());
+        checkpoint();
+        registry.job(identity,"VERIFIED",proof.bytes(),null);
+        NexusRegistry.Item item;
+        try(InputStream in=new FileInputStream(output)){
+            item=registry.ingestForPublication(in,name.replaceFirst("(?i)\\.mp4$","")+".mp4","video/mp4","nexus-assembly","device",identity,proof.bytes(),proof.sha256());
+        }
+        require(item.sha256.equals(proof.sha256())&&item.length==proof.bytes()&&registry.verifyOriginal(item),
+            "Registered assembly does not match verified output");
+        for(String sha:ids)registry.linkDerivative(item.sha256,sha,"assembled_from","exact-packet-assembly");
+        project.put("state","INDEXED");journal(manifest,project);
+        registry.job(identity,"INDEXED",item.length,null);
+        return item;
+    }
     public static synchronized NexusRegistry.Item assemble(Context context,String title,List<String> ids)throws Exception{
         return assemble(context,title,ids,(stage,episode,total,time)->{});
     }
@@ -370,27 +397,40 @@ public final class NexusEpisodeAssembly {
         checkpoint();
         progress.report("preparing",0,ids.size(),0);
         Context app=context.getApplicationContext();NexusRegistry registry=new NexusRegistry(app);
-        File projects=new File(app.getFilesDir(),"nexus-assemblies");
+        File projects=new File(app.getFilesDir(),"nexus-assemblies").getCanonicalFile();
         require(projects.isDirectory()||projects.mkdirs(),"Assembly storage unavailable");
         String identity="assembly-v2:"+name+":"+String.join(",",ids);
         String projectId=NexusOriginalStore.sourceKey(identity);
         File manifest=new File(projects,projectId+".json");
-        if(manifest.isFile()){
-            JSONObject previous=new JSONObject(new String(java.nio.file.Files.readAllBytes(manifest.toPath()),java.nio.charset.StandardCharsets.UTF_8));
-            if("INDEXED".equals(previous.optString("state"))){
-                NexusRegistry.Item existing=registry.find(previous.optString("output_sha256"));
-                if(existing!=null){
+        File preparedFile=new File(projects,projectId+".complete.mp4");
+        JSONObject previous=null;
+        try{previous=new JSONObject(new String(new AtomicFile(manifest).readFully(),java.nio.charset.StandardCharsets.UTF_8));}
+        catch(FileNotFoundException missing){/* new assembly */}
+        if(previous!=null){
+            String state=previous.optString("state");
+            requireProject(previous,projectId,name,ids,"INDEXED".equals(state)||"VERIFIED".equals(state));
+            if("INDEXED".equals(state)){
+                NexusRegistry.Item existing=registry.findSourceIdentity("nexus-assembly","device",identity);
+                if(existing!=null&&existing.sha256.equals(previous.optString("output_sha256"))&&
+                    (!previous.has("output_bytes")||existing.length==previous.getLong("output_bytes"))){
                     try{NexusCloudRetention.requireProcessingSource(app,existing);return existing;}
-                    catch(Exception unavailable){preserveOrCancel(unavailable);/* Rebuild only if neither verified location is readable. */}
+                    catch(Exception unavailable){preserveOrCancel(unavailable);}
                 }
             }
+            if(("VERIFIED".equals(state)||"INDEXED".equals(state))&&
+                "complete-sha256/1".equals(previous.optString("output_proof"))&&preparedFile.isFile()){
+                progress.report("saving",ids.size(),ids.size(),0);
+                NexusRegistry.Item restored=registerPrepared(registry,identity,name,ids,preparedFile,manifest,previous);
+                preparedFile.delete();return restored;
+            }
         }
+        if(preparedFile.exists())require(preparedFile.delete(),"Incomplete assembly staging could not be cleared");
         JSONArray sources=new JSONArray();ArrayList<File> inputs=new ArrayList<>();
         long bytes=0;
         JSONObject project=new JSONObject().put("project_id",projectId).put("title",name)
             .put("policy","exact_repeated_edges_only").put("state","QUEUED").put("sources",sources);
         journal(manifest,project);registry.job(identity,"QUEUED",0,null);
-        File output=null;MediaMuxer muxer=null;boolean started=false;
+        File output=null;MediaMuxer muxer=null;boolean started=false,prepared=false;
         NexusVideoInputs.begin(app);
         try{
             Layout expected=null;
@@ -453,7 +493,7 @@ public final class NexusEpisodeAssembly {
                 project.put("cut_plan_status","unproven_boundaries_preserved");
             }else project.put("cut_plan_status","validated_sample_boundaries");
             require(projects.getUsableSpace()>Math.addExact(Math.multiplyExact(bytes,2),64L*1024*1024),"Insufficient free space for verified output");
-            output=File.createTempFile("assembly-",".mp4",projects);
+            output=preparedFile;
             muxer=new MediaMuxer(output.getAbsolutePath(),MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
             int[] tracks={-1,-1};
             for(int k=0;k<2;k++)if(expected.tracks[k]>=0)tracks[k]=muxer.addTrack(expected.formats[k]);
@@ -497,28 +537,33 @@ public final class NexusEpisodeAssembly {
                     time->progress.report("verifying",ids.size(),ids.size(),time));
                 evidence.verify(actual);require(Math.abs(duration-offset)<=1000000,"Output duration verification failed");
             }finally{check.release();}
-            registry.job(identity,"VERIFIED",output.length(),null);
+            // The input bytes were independently admitted and are checked
+            // again after the packet transfer before recording a recoverable
+            // complete output. Recovery does not repeat the expensive remux.
+            for(int i=0;i<inputs.size();i++){
+                checkpoint();
+                require(NexusOriginalStore.matches(inputs.get(i),sources.getJSONObject(i).getLong("bytes"),ids.get(i)),
+                    "Assembly source changed during packet transfer");
+            }
+            NexusMediaOutputProof.Proof proof=NexusMediaOutputProof.capture(output,()->Thread.currentThread().isInterrupted());
+            NexusMediaOutputProof.bind(project,proof);
+            project.put("state","VERIFIED").put("duration_us",offset).put("validation","exact-packet-equality/1");
+            journal(manifest,project);prepared=true;
             checkpoint();
             progress.report("saving",ids.size(),ids.size(),0);
-            NexusRegistry.Item result;
-            try(InputStream in=new FileInputStream(output)){
-                result=registry.ingestForPublication(in,name.replaceFirst("(?i)\\.mp4$","")+".mp4","video/mp4","nexus-assembly","device",identity,output.length(),null);
-            }
-            for(String sha:ids)registry.linkDerivative(result.sha256,sha,"assembled_from","exact-packet-assembly");
-            project.put("state","INDEXED").put("output_sha256",result.sha256).put("duration_us",offset);
-            journal(manifest,project);registry.job(identity,"INDEXED",result.length,null);
-            return result;
+            NexusRegistry.Item result=registerPrepared(registry,identity,name,ids,output,manifest,project);
+            prepared=false;return result;
         }catch(Exception e){
             boolean cancelled=Thread.currentThread().isInterrupted()||e instanceof InterruptedIOException||e instanceof InterruptedException;
-            project.put("state",cancelled?"INTERRUPTED":e instanceof TranscodingRequiredException?"TRANSCODE_REQUIRED":"FAILED")
+            project.put("state",prepared?"VERIFIED":cancelled?"INTERRUPTED":e instanceof TranscodingRequiredException?"TRANSCODE_REQUIRED":"FAILED")
                 .put("error",e.getMessage()==null?e.getClass().getSimpleName():e.getMessage());
-            try{journal(manifest,project);registry.job(identity,"FAILED",0,
+            try{journal(manifest,project);registry.job(identity,prepared?"VERIFIED":"FAILED",prepared&&output!=null?output.length():0,
                 cancelled?"AssemblyInterrupted":e.getClass().getSimpleName());}
             catch(Exception journalFailure){e.addSuppressed(journalFailure);}
             throw e;
         }finally{
             if(muxer!=null){if(started)try{muxer.stop();}catch(Exception ignored){}try{muxer.release();}catch(Exception ignored){}}
-            if(output!=null)output.delete();
+            if(output!=null&&!prepared)output.delete();
             NexusVideoInputs.end(app);
         }
     }

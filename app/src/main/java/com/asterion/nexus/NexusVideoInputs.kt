@@ -70,9 +70,14 @@ object NexusVideoInputs{
         cancelled()
         check(!stop()&&mime.startsWith("video/")){"Video preparation cancelled"}
         val remote=NexusCloudIdentity.selected(context,uri)
-        val fields=identity.split(':')
-        if(fields.size==4&&fields[0]==remote.account){
-            check(fields[1]==remote.fsId.toString()&&fields[2].toLongOrNull()==remote.bytes){"Selected episode changed; reopen the folder"}
+        val selectedItem=NexusFileOpen.PlaybackItem(uri,mime,title,identity)
+        val selectedRevision=if(identity!=uri.toString()){
+            NexusPlaybackHistory.bind(context,selectedItem,identity)
+                ?:error("Selected episode revision cannot be established")
+        }else null
+        fun checkSelection(){
+            check(!stop()&&NexusCloudIdentity.selected(context,uri)==remote){"Selected episode changed"}
+            if(selectedRevision!=null)NexusPlaybackHistory.bind(context,selectedItem,selectedRevision.identity())
         }
         val registry=NexusRegistry(context)
         val folder=folder(context)
@@ -82,7 +87,7 @@ object NexusVideoInputs{
         }==true){
             val target=File(folder,previous.sha256+".media")
             if(retained(target,previous,InputProgress{_,bytes->progress(bytes,remote.bytes)})!=null){
-                check(!stop()&&NexusCloudIdentity.selected(context,uri)==remote){"Selected episode changed"}
+                checkSelection()
                 progress(remote.bytes,remote.bytes);return@locked previous
             }
         }
@@ -94,7 +99,7 @@ object NexusVideoInputs{
                 NexusCloudIdentity.verifySelectedTo(context,uri,title,mime,remote,output,stop,progress)
                     .also{output.fd.sync()}
             }
-            cancelled();check(!stop()){"Video preparation cancelled"}
+            cancelled();checkSelection()
             check(part.length()==item.length){"Incomplete temporary original"}
             val target=File(folder,item.sha256+".media")
             if(retained(target,item,null)==null){

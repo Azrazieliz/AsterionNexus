@@ -138,41 +138,74 @@ object NexusVideoExport {
         if(review.length()>0)spec.put("review_evidence",review)
         val identity="video-edl-v2:"+NexusOriginalStore.sourceKey(spec.toString())
         check(identity !in draining){"Previous codec cancellation is still finishing; retry shortly"}
-        val dir=File(context.filesDir,"nexus-video-projects")
-        check(dir.isDirectory||dir.mkdirs())
+        val dir=File(context.filesDir,"nexus-video-projects").canonicalFile
+        check(dir.isDirectory||dir.mkdirs()||dir.isDirectory)
         val receipt=File(dir,identity.substringAfter(':')+".json")
-        val prior=if(receipt.isFile&&receipt.length()<1024*1024)runCatching{JSONObject(receipt.readText())}.getOrNull() else null
+        val prior=try{
+            JSONObject(AtomicFile(receipt).readFully().toString(Charsets.UTF_8))
+        }catch(_:java.io.FileNotFoundException){null}
         if(prior!=null){
-            if(prior?.optString("state")=="INDEXED"){
-                val item=registry.find(prior.optString("output_sha256"))
-                if(item!=null&&runCatching{NexusCloudRetention.requireProcessingSource(context,item)}.isSuccess)return item
+            require(spec.keys().asSequence().all{
+                prior.has(it)&&NexusCorpusProtocol.canonical(prior.get(it))==NexusCorpusProtocol.canonical(spec.get(it))
+            }){"Retained video receipt belongs to a different edit"}
+            if(prior.optString("state")=="INDEXED"){
+                val item=registry.findSourceIdentity("nexus-video-edit","device",identity)
+                if(item!=null&&item.sha256==prior.optString("output_sha256")&&
+                    (!prior.has("output_bytes")||item.length==prior.getLong("output_bytes"))&&
+                    runCatching{NexusCloudRetention.requireProcessingSource(context,item)}.isSuccess)return item
+                stopped(cancel)
             }
         }
         var preserveComplete=false
+        var durableState="PROCESSING"
+        var proof:NexusMediaOutputProof.Proof?=null
+        fun journal(state:String,error:String?=null){
+            val row=JSONObject(spec.toString()).put("state",state)
+            proof?.let{NexusMediaOutputProof.bind(row,it)}
+            if(state in setOf("VERIFIED","INDEXED"))row.put("validation","track, duration and representative decode")
+            if(error!=null)row.put("error",error.take(500))
+            save(receipt,row)
+        }
         val estimate=Math.multiplyExact(duration,profile.bitrate.toLong()+512000)/8000
         val output=File(dir,identity.substringAfter(':')+".partial.mp4")
         val mime=if(profile.hevc)MimeTypes.VIDEO_H265 else MimeTypes.VIDEO_H264
         fun publish():NexusRegistry.Item{
-            validate(output,duration,profile,mime,hasAudio)
-            preserveComplete=true
-            sources.distinctBy{it.item.sha256}.forEach{stopped(cancel);check(NexusOriginalStore.matches(it.file,it.item.length,it.item.sha256)){"Original changed during export"}}
-            save(receipt,spec.put("state","VERIFIED"))
-            registry.job(identity,"VERIFIED",output.length(),null)
-            val item=output.inputStream().use{registry.ingestForPublication(it,title.trim().removeSuffix(".mp4")+".mp4","video/mp4","nexus-video-edit","device",identity,output.length(),null)}
+            val exact=checkNotNull(proof)
+            NexusMediaOutputProof.requireExact(output,exact,cancel::get)
+            if(durableState!="VERIFIED"){
+                validate(output,duration,profile,mime,hasAudio)
+                sources.distinctBy{it.item.sha256}.forEach{
+                    stopped(cancel);check(NexusOriginalStore.matches(it.file,it.item.length,it.item.sha256)){"Original changed during export"}
+                }
+                journal("VERIFIED");durableState="VERIFIED"
+            }
+            stopped(cancel)
+            registry.job(identity,"VERIFIED",exact.bytes(),null)
+            val item=output.inputStream().use{registry.ingestForPublication(it,title.trim().removeSuffix(".mp4")+".mp4","video/mp4","nexus-video-edit","device",identity,exact.bytes(),exact.sha256())}
+            check(item.sha256==exact.sha256()&&item.length==exact.bytes()&&registry.verifyOriginal(item)){"Registered video differs from the verified output"}
             clips.map{it.sha}.distinct().forEach{registry.linkDerivative(item.sha256,it,if(inputs.size>1)"assembled_from" else "derived_from","timeline-export")}
-            save(receipt,spec.put("state","INDEXED").put("output_sha256",item.sha256).put("validation","track, duration and representative decode"))
+            journal("INDEXED")
             preserveComplete=false
             registry.job(identity,"INDEXED",item.length,null)
             return item
         }
-        if(output.isFile&&prior?.optString("state") in setOf("BYTES_COMPLETE","VERIFIED")){
-            stopped(cancel)
-            val recovered=runCatching{publish()}
-            recovered.onSuccess{output.delete();File(dir,identity.substringAfter(':')+".staging").deleteRecursively();return it}
-            if(preserveComplete)throw IOException("Verified export awaits publication",recovered.exceptionOrNull())
-            stopped(cancel)
+        if(prior!=null&&prior.optString("state") in setOf("BYTES_COMPLETE","VERIFIED","INDEXED")&&output.isFile){
+            if(prior.optString("output_proof")=="complete-sha256/1"){
+                proof=NexusMediaOutputProof.read(prior)
+                preserveComplete=true
+                durableState=if(prior.optString("state")=="BYTES_COMPLETE")"BYTES_COMPLETE" else "VERIFIED"
+                // A failed validation or registration retains exact completed
+                // bytes; retry does not invoke a codec or overwrite them.
+                val recovered=publish()
+                output.delete();File(dir,identity.substringAfter(':')+".staging").deleteRecursively()
+                return recovered
+            }
+            // Legacy metadata-only completion cannot establish exact bytes.
+            // Retain the old candidate separately before a fresh encode.
+            val historical=File(dir,identity.substringAfter(':')+".unverified-"+java.util.UUID.randomUUID()+".mp4")
+            check(output.renameTo(historical)){"Historical output could not be preserved"}
         }
-        if(output.exists())check(output.delete()){"Old partial export cannot be cleared"}
+        if(output.exists())check(output.delete()){"Old incomplete export cannot be cleared"}
         check(dir.usableSpace>Math.addExact(Math.multiplyExact(estimate,3),64L*1024*1024)){"Insufficient export storage"}
         val stageDir=File(dir,identity.substringAfter(':')+".staging")
         val worker=HandlerThread("Nexus video codec").apply{start()}
@@ -186,7 +219,7 @@ object NexusVideoExport {
         NexusVideoInputs.begin(context)
         try{
             registry.job(identity,"QUEUED",0,null)
-            save(receipt,spec.put("state","PROCESSING"))
+            journal("PROCESSING")
             registry.job(identity,"RECEIVING",0,null)
             if(stageDir.exists())check(stageDir.deleteRecursively()){"Old staging files cannot be cleared"}
             val stageKeys=clips.indices.filter{selected[it]>=0&&sources[it].audioTracks.size>1}
@@ -243,12 +276,18 @@ object NexusVideoExport {
             }
             stopped(cancel);error.get()?.let{throw IOException("Codec export failed: "+it.message,it)}
             check(output.isFile&&output.length()>0){"Empty export"}
-            registry.job(identity,"BYTES_COMPLETE",output.length(),null)
-            save(receipt,spec.put("state","BYTES_COMPLETE"))
+            proof=NexusMediaOutputProof.capture(output,cancel::get)
+            journal("BYTES_COMPLETE")
+            preserveComplete=true;durableState="BYTES_COMPLETE"
+            registry.job(identity,"BYTES_COMPLETE",checkNotNull(proof).bytes(),null)
             return publish()
         }catch(e:Exception){
-            save(receipt,spec.put("state",if(preserveComplete)"VERIFIED" else if(cancel.get())"CANCELLED" else "FAILED").put("error",e.message.orEmpty().take(500)))
-            registry.job(identity,if(preserveComplete)"VERIFIED" else "FAILED",if(preserveComplete)output.length() else 0,e.javaClass.simpleName);throw e
+            try{
+                journal(if(preserveComplete)durableState else if(cancel.get()||Thread.currentThread().isInterrupted)"CANCELLED" else "FAILED",e.message.orEmpty())
+                registry.job(identity,if(preserveComplete)durableState else "FAILED",
+                    if(preserveComplete)checkNotNull(proof).bytes() else 0,e.javaClass.simpleName)
+            }catch(journalError:Exception){e.addSuppressed(journalError)}
+            throw e
         }finally{
             abort.set(true)
             handler.post{runCatching{transformer.get()?.cancel()};worker.quitSafely()}

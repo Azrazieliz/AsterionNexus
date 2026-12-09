@@ -39,6 +39,8 @@ class NexusVideoEditActivity:Activity(){
     private lateinit var bitrate:Spinner
     private lateinit var codec:Spinner
     private lateinit var mute:CheckBox
+    private lateinit var acceptTrackSelection:CheckBox
+    private var draftProblem:String?=null
     private val rows=mutableListOf<Row>()
     private data class Row(val source:NexusVideoExport.Source,var start:String="0",var end:String=source.duration.toString(),var audioTrack:Int=source.audioTracks.firstOrNull()?.index?:-1)
     private var lease=false
@@ -50,15 +52,17 @@ class NexusVideoEditActivity:Activity(){
     private var initialRows=emptyList<Row>()
     private var reviewLog=org.json.JSONArray()
     private lateinit var repeatsButton:Button
-    private fun saveDraft(){
-        if(!ready||draftKey.isEmpty())return
+    private fun saveDraft(synchronous:Boolean=false):Boolean{
+        if(!ready||draftKey.isEmpty()||draftProblem!=null)return false
         sync()
         val clips=org.json.JSONArray()
         rows.forEach{clips.put(org.json.JSONObject().put("sha",it.source.item.sha256).put("start",it.start).put("end",it.end).put("audio_track",it.audioTrack))}
         val draft=org.json.JSONObject().put("clips",clips).put("title",titleField.text.toString())
             .put("resolution",resolution.selectedItemPosition).put("bitrate",bitrate.selectedItemPosition)
             .put("codec",codec.selectedItemPosition).put("mute",mute.isChecked).put("repeat_review",reviewLog)
-        getSharedPreferences("nexus-video-drafts",MODE_PRIVATE).edit().putString(draftKey,draft.toString()).apply()
+            .put("track_selection_confirmed",acceptTrackSelection.isChecked)
+        val editor=getSharedPreferences("nexus-video-drafts",MODE_PRIVATE).edit().putString(draftKey,draft.toString())
+        return if(synchronous)editor.commit() else{editor.apply();true}
     }
     private fun restoreDraft(items:List<Row>):List<Row>{
         val raw=getSharedPreferences("nexus-video-drafts",MODE_PRIVATE).getString(draftKey,null)?:return items
@@ -80,9 +84,13 @@ class NexusVideoEditActivity:Activity(){
             bitrate.setSelection(d.optInt("bitrate").coerceIn(0,3))
             codec.setSelection(d.optInt("codec").coerceIn(0,1))
             mute.isChecked=d.optBoolean("mute")
+            acceptTrackSelection.isChecked=d.optBoolean("track_selection_confirmed")
             reviewLog=d.optJSONArray("repeat_review")?:org.json.JSONArray()
             restored
-        }.getOrElse{items}
+        }.getOrElse{
+            draftProblem="Retained timeline could not be restored. Reset explicitly to start another draft."
+            items
+        }
     }
     private lateinit var highlightButton:Button
     override fun onCreate(state:Bundle?){
@@ -106,7 +114,7 @@ class NexusVideoEditActivity:Activity(){
         layout.addView(heading("Video timeline"))
         titleField=EditText(this).apply{hint="Output title";setSingleLine(true);setText(intent.getStringExtra("title").orEmpty().ifBlank{"Edited video"});setTextColor(-1)}
         layout.addView(titleField)
-        layout.addView(Button(this).apply{text="Reset timeline draft";setOnClickListener{if(ready&&!running){android.app.AlertDialog.Builder(this@NexusVideoEditActivity).setMessage("Reset edits to the initial timeline?").setPositiveButton("Reset"){_,_->rows.clear();rows.addAll(initialRows.map{it.copy()});reviewLog=org.json.JSONArray();renderRows();saveDraft()}.setNegativeButton("Cancel",null).show()}}})
+        layout.addView(Button(this).apply{text="Reset timeline draft";setOnClickListener{if(ready&&!running){android.app.AlertDialog.Builder(this@NexusVideoEditActivity).setMessage("Reset edits to the initial timeline?").setPositiveButton("Reset"){_,_->rows.clear();rows.addAll(initialRows.map{it.copy()});reviewLog=org.json.JSONArray();draftProblem=null;acceptTrackSelection.isChecked=false;renderRows();saveDraft(true);status.text="Initial timeline restored"}.setNegativeButton("Cancel",null).show()}}})
         timeline=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL}
         layout.addView(timeline)
         layout.addView(heading("Resolution · preserve aspect with padding"))
@@ -115,7 +123,12 @@ class NexusVideoEditActivity:Activity(){
         bitrate=choices(listOf("4 Mbps","8 Mbps","16 Mbps","30 Mbps"));layout.addView(bitrate)
         codec=choices(listOf("H.264 / AAC MP4","HEVC / AAC MP4"));layout.addView(codec)
         mute=CheckBox(this).apply{text="Remove audio";setTextColor(-1)};layout.addView(mute)
-        layout.addView(heading("MP4 uses the main audio track. Original files stay unchanged."))
+        acceptTrackSelection=CheckBox(this).apply{
+            text="Export the chosen audio track only; alternate audio, subtitles and other tracks remain in the originals."
+            setTextColor(-1)
+        }
+        layout.addView(acceptTrackSelection)
+        layout.addView(heading("Choose the audio track for each clip. Original files stay unchanged."))
         status=heading("Verifying sources…")
         exportButton=Button(this).apply{text="Export MP4";isEnabled=false;setOnClickListener{startExport()}}
         highlightButton=Button(this).apply{text="Suggest motion montage";isEnabled=false;setOnClickListener{suggestHighlights()}}
@@ -232,7 +245,7 @@ class NexusVideoEditActivity:Activity(){
                 result.onSuccess{items->
                     initialRows=items.map{it.copy()}
                     rows.addAll(restoreDraft(items));renderRows()
-                    status.text=if(intent.getBooleanExtra("automatic",false))"Verified repeated edges only; uncertain footage retained" else "Trim and reorder clips"
+                    status.text=draftProblem?:if(intent.getBooleanExtra("automatic",false))"Verified repeated edges only; uncertain footage retained" else "Trim and reorder clips"
                     exportButton.isEnabled=true;ready=true;highlightButton.isEnabled=true;repeatsButton.isEnabled=items.size in 2..20
                     // If lossless assembly was impossible, keep the full
                     // editable timeline available and avoid silently choosing
@@ -257,12 +270,29 @@ class NexusVideoEditActivity:Activity(){
             val a=time("Start ms",row.start);val b=time("End ms",row.end)
             fields.add(a to b);times.addView(a,LinearLayout.LayoutParams(0,-2,1f));times.addView(b,LinearLayout.LayoutParams(0,-2,1f));entry.addView(times)
             val controls=LinearLayout(this)
-            fun action(label:String,enabled:Boolean,fn:()->Unit){controls.addView(Button(this).apply{text=label;isEnabled=enabled&&!running;setOnClickListener{sync();fn();renderRows()}},LinearLayout.LayoutParams(0,-2,1f))}
+            fun action(label:String,enabled:Boolean,fn:()->Unit){controls.addView(Button(this).apply{text=label;isEnabled=enabled&&!running;setOnClickListener{sync();fn();renderRows();saveDraft()}},LinearLayout.LayoutParams(0,-2,1f))}
             action("↑",i>0){rows.add(i-1,rows.removeAt(i))}
             action("↓",i<rows.lastIndex){rows.add(i+1,rows.removeAt(i))}
             action("Duplicate",rows.size<100){rows.add(i+1,row.copy())}
             action("Remove",rows.size>1){rows.removeAt(i)}
             entry.addView(controls)
+            if(row.source.audioTracks.isNotEmpty()){
+                val choices=listOf(-1)+row.source.audioTracks.map{it.index}
+                val names=listOf("No audio")+row.source.audioTracks.map{"Track "+it.index+" · "+it.language+" · "+it.mime}
+                entry.addView(TextView(this).apply{text="Clip audio";setTextColor(-1)})
+                entry.addView(Spinner(this).apply{
+                    adapter=ArrayAdapter(this@NexusVideoEditActivity,android.R.layout.simple_spinner_dropdown_item,names)
+                    setSelection(choices.indexOf(row.audioTrack).coerceAtLeast(0))
+                    isEnabled=!running
+                    onItemSelectedListener=object:AdapterView.OnItemSelectedListener{
+                        override fun onNothingSelected(parent:AdapterView<*>?){}
+                        override fun onItemSelected(parent:AdapterView<*>?,view:android.view.View?,position:Int,id:Long){
+                            val chosen=choices[position]
+                            if(row.audioTrack!=chosen){row.audioTrack=chosen;saveDraft()}
+                        }
+                    }
+                })
+            }
             entry.addView(Button(this).apply{text="Preview / mark clip";isEnabled=!running;setOnClickListener{sync();preview(row)}})
             timeline.addView(entry)
         }
@@ -274,6 +304,7 @@ class NexusVideoEditActivity:Activity(){
         panel.addView(video,LinearLayout.LayoutParams(-1,(240*resources.displayMetrics.density).toInt()))
         val position=TextView(this)
         panel.addView(position)
+        if(source.audioTracks.size>1)panel.addView(TextView(this).apply{text="Preview uses the device's default audio. Export uses the selected timeline track."})
         val seek=SeekBar(this).apply{max=1000;isEnabled=false}
         panel.addView(seek)
         val controls=LinearLayout(this)
@@ -315,7 +346,7 @@ class NexusVideoEditActivity:Activity(){
         video.setVideoURI(android.net.Uri.fromFile(source.file))
         handler.post(ticker)
     }
-    override fun onPause(){saveDraft();super.onPause()}
+    override fun onPause(){saveDraft(true);super.onPause()}
     private fun reviewRepeats(){
         if(running||!ready||initialRows.size !in 2..20)return
         sync()
@@ -424,6 +455,10 @@ class NexusVideoEditActivity:Activity(){
     }
     private fun startExport(){
         if(!ready||running||rows.isEmpty())return
+        if(draftProblem!=null){status.text=draftProblem;return}
+        if(rows.any{it.source.otherTracks>0||it.source.audioTracks.size>1}&&!acceptTrackSelection.isChecked){
+            status.text="Confirm which tracks this edited copy will retain before exporting";return
+        }
         sync()
         val clips=runCatching{rows.map{
             val start=it.start.toLong();val end=it.end.toLong()
@@ -431,21 +466,24 @@ class NexusVideoEditActivity:Activity(){
             NexusVideoExport.Clip(it.source.item.sha256,start,end,it.audioTrack)
         }}.getOrElse{status.text="Correct clip boundaries before exporting";return}
         val dims=listOf(1280 to 720,1920 to 1080,1080 to 1920,3840 to 2160,854 to 480)[resolution.selectedItemPosition]
-        val profile=NexusVideoExport.Profile(dims.first,dims.second,listOf(4000000,8000000,16000000,30000000)[bitrate.selectedItemPosition],codec.selectedItemPosition==1,mute.isChecked,true)
+        val profile=NexusVideoExport.Profile(dims.first,dims.second,listOf(4000000,8000000,16000000,30000000)[bitrate.selectedItemPosition],codec.selectedItemPosition==1,mute.isChecked,acceptTrackSelection.isChecked)
         val name=titleField.text.toString().trim()
         if(name.isBlank()||name.length>150){titleField.error="Enter an output title (1–150 characters)";return}
-        saveDraft()
-        running=true;cancel.set(false);renderRows();exportButton.isEnabled=false;highlightButton.isEnabled=false;cancelButton.isEnabled=true
+        if(!saveDraft(true)){status.text="Could not retain the exact export timeline";return}
+        val reviewEvidence=reviewLog.toString()
+        running=true;cancel.set(false);renderRows();exportButton.isEnabled=false;highlightButton.isEnabled=false;repeatsButton.isEnabled=false;cancelButton.isEnabled=true
+        for(control in listOf(titleField,resolution,bitrate,codec,mute,acceptTrackSelection))control.isEnabled=false
         status.text="Preparing export…"
         worker.execute{
             val result=runCatching{
-                val item=NexusVideoExport.export(applicationContext,name,clips,profile,cancel,reviewLog.toString()){percent->runOnUiThread{if(!isDestroyed)status.text="Exporting · $percent%"}}
+                val item=NexusVideoExport.export(applicationContext,name,clips,profile,cancel,reviewEvidence){percent->runOnUiThread{if(!isDestroyed)status.text="Exporting · $percent%"}}
                 NexusCloudPublication.enqueueIfConnected(applicationContext,item)
                 item
             }
             runOnUiThread{
                 if(isDestroyed||isFinishing)return@runOnUiThread
-                running=false;renderRows();exportButton.isEnabled=true;highlightButton.isEnabled=rows.isNotEmpty();cancelButton.isEnabled=false
+                running=false;renderRows();exportButton.isEnabled=true;highlightButton.isEnabled=rows.isNotEmpty();repeatsButton.isEnabled=initialRows.size in 2..20;cancelButton.isEnabled=false
+                for(control in listOf(titleField,resolution,bitrate,codec,mute,acceptTrackSelection))control.isEnabled=true
                 result.onSuccess{item->
                     status.text=NexusCloudPublication.status(applicationContext,item)
                     showOutput(item)
