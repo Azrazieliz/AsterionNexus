@@ -43,9 +43,9 @@ internal object NexusCloudTreeOrganization {
                 j.getLong("bytes"),j.getLong("modified"),j.getString("md5"),j.getString("sha"))
         }
     }
-    private data class Child(val path:String,val id:Long,val folder:Boolean,val bytes:Long,val modified:Long)
-    private fun parent(path:String)=path.substringBeforeLast('/').ifEmpty{"/"}
-    private fun fold(name:String)=Normalizer.normalize(name,Normalizer.Form.NFC).lowercase(Locale.ROOT)
+    internal data class Child(val path:String,val id:Long,val folder:Boolean,val bytes:Long,val modified:Long)
+    internal fun parent(path:String)=path.substringBeforeLast('/').ifEmpty{"/"}
+    internal fun fold(name:String)=Normalizer.normalize(name,Normalizer.Form.NFC).lowercase(Locale.ROOT)
     private fun active(stop:AtomicBoolean,client:FgTeraboxClient,scope:String){
         if(stop.get()||Thread.currentThread().isInterrupted)throw InterruptedIOException("Organization stopped")
         client.requireScope(scope)
@@ -80,7 +80,7 @@ internal object NexusCloudTreeOrganization {
         require(paths.map(::fold).distinct().size==paths.size){"Selected filenames collide in the destination"}
         return paths
     }
-    private fun list(client:FgTeraboxClient,scope:String,directory:String,id:Long,stop:AtomicBoolean):List<Child>{
+    internal fun list(client:FgTeraboxClient,scope:String,directory:String,id:Long,stop:AtomicBoolean):List<Child>{
         active(stop,client,scope)
         check(client.directoryIdentity(scope,directory)==id){"Folder identity changed"}
         val result=ArrayList<Child>();val paths=HashSet<String>();val ids=HashSet<Long>()
@@ -103,14 +103,14 @@ internal object NexusCloudTreeOrganization {
         }
         error("Folder listing incomplete")
     }
-    private fun locate(client:FgTeraboxClient,scope:String,path:String,stop:AtomicBoolean):Child?{
+    internal fun locate(client:FgTeraboxClient,scope:String,path:String,stop:AtomicBoolean):Child?{
         val folder=parent(path);val id=client.directoryIdentity(scope,folder)
         val hits=list(client,scope,folder,id,stop).filter{fold(it.path.substringAfterLast('/'))==fold(path.substringAfterLast('/'))}
         check(hits.size<=1){"Ambiguous filename in destination"}
         return hits.singleOrNull()?.also{check(it.path==path){"Destination contains a colliding filename"}}
     }
     private fun hex(bytes:ByteArray)=bytes.joinToString(""){String.format(Locale.ROOT,"%02x",it.toInt() and 255)}
-    private fun fileNode(client:FgTeraboxClient,scope:String,child:Child,relative:String,
+    internal fun fileNode(client:FgTeraboxClient,scope:String,child:Child,relative:String,
                          hash:Boolean,stop:AtomicBoolean):Node{
         active(stop,client,scope)
         val before=client.fileDetails(child.path)
@@ -141,7 +141,7 @@ internal object NexusCloudTreeOrganization {
         active(stop,client,scope)
         return Node(relative,child.id,false,size,modified,md5,sha)
     }
-    private fun snapshot(client:FgTeraboxClient,scope:String,root:Child,hash:Boolean,stop:AtomicBoolean):List<Node>{
+    internal fun snapshot(client:FgTeraboxClient,scope:String,root:Child,hash:Boolean,stop:AtomicBoolean):List<Node>{
         val stack=ArrayDeque<Child>();stack.add(root)
         val rows=ArrayList<Node>();val seen=HashSet<Long>();val paths=HashSet<String>()
         while(stack.isNotEmpty()){
@@ -250,15 +250,15 @@ internal object NexusCloudTreeOrganization {
             reconcileLocked(c,j,client,stop,false)
         }
     }
-    private fun crossPath(root:String,relative:String):String=if(relative.isEmpty())root else root+"/"+relative
-    private fun crossRecord(c:Context,job:String,relative:String):AtomicFile{
+    internal fun crossPath(root:String,relative:String):String=if(relative.isEmpty())root else root+"/"+relative
+    internal fun crossRecord(c:Context,job:String,relative:String):AtomicFile{
         require(UUID.fromString(job).toString()==job)
         val dir=File(root(c),job).apply{check(isDirectory||mkdirs()||isDirectory)}
         return AtomicFile(File(dir,NexusOriginalStore.sourceKey(relative)+".json"))
     }
-    private fun readRecord(file:AtomicFile):JSONObject?=try{JSONObject(String(file.readFully(),Charsets.UTF_8))}
+    internal fun readRecord(file:AtomicFile):JSONObject?=try{JSONObject(String(file.readFully(),Charsets.UTF_8))}
         catch(e:java.io.FileNotFoundException){if(file.baseFile.exists()||File(file.baseFile.path+".bak").exists())throw e;null}
-    private fun writeRecord(file:AtomicFile,row:JSONObject){
+    internal fun writeRecord(file:AtomicFile,row:JSONObject){
         val out=file.startWrite()
         try{out.write(row.toString().toByteArray(Charsets.UTF_8));file.finishWrite(out)}
         catch(e:Exception){file.failWrite(out);throw e}
@@ -275,7 +275,7 @@ internal object NexusCloudTreeOrganization {
     }
     internal fun overlaps(first:String,second:String):Boolean=
         first=="/"||second=="/"||first==second||first.startsWith(second+"/")||second.startsWith(first+"/")
-    private fun conflicts(c:Context,scope:String,paths:List<String>,except:String?=null):Boolean=history(c).any{j->
+    internal fun conflicts(c:Context,scope:String,paths:List<String>,except:String?=null):Boolean=history(c).any{j->
         if(j.optString("id")==except||j.getString("state") !in setOf("REQUESTED","UNKNOWN","UNDO_REQUESTED","UNDO_UNKNOWN"))false
         else{
             val affected=ArrayList<String>()
@@ -390,57 +390,9 @@ internal object NexusCloudTreeOrganization {
                         (selected.modified<=0||selected.modified==node.modified)){"Selected source revision changed"}
                     check(fileNode(source,scope,selected,node.relative,false,stop).modified==node.modified){"Selected source revision changed"}
                     val uri=FgTeraboxDocumentsProvider.uriForAccountVersion(scope,original,node.bytes,node.id.toString(),node.modified)
-                    val operation=NexusOriginalStore.sourceKey(job+"\n"+node.relative)
-                    val stageName=NduBoundUpload.operationStageName(folderId,node.sha,name,operation)
-                    val stage=NexusCloudOperations.target(outputParent,stageName)
-                    check(fold(stage) !in outputPaths){"Selected output conflicts with its copy staging name"}
-                    val plan=if(node.bytes>0)NduBoundUpload.scan(c,uri,{authorized();false},node.sha,node.bytes)else null
                     if(node.bytes==0L)source.verifyEmptyOriginal(scope,original,node.id)
-                    if(saved==null){
-                        folderCheck()
-                        check(locate(dest,destinationScope,output,stop)==null&&locate(dest,destinationScope,stage,stop)==null){"Destination or operation stage is occupied"}
-                        row.put("stage",stage).put("state","UPLOAD_INTENT");writeRecord(file,row)
-                    }else check(row.getString("stage")==stage){"Recorded staging path changed"}
-                    fun verify(at:Child,expectedId:Long){
-                        check(!at.folder&&at.id==expectedId&&at.bytes==node.bytes){"Copied file identity changed"}
-                        folderCheck()
-                        check(fileNode(dest,destinationScope,at,node.relative,true,stop).sha==node.sha){"Copied bytes differ from selected original"}
-                        folderCheck()
-                    }
-                    fun finish(at:Child):Long{
-                        val id=row.optLong("id",0L)
-                        check(id>0&&row.getString("state") in setOf("MOVE_INTENT","VERIFIED")){"Existing final object is not bound to this copy"}
-                        verify(at,id)
-                        check(locate(dest,destinationScope,stage,stop)==null){"Operation stage remains; review before completion"}
-                        row.put("state","VERIFIED").put("readbackAt",System.currentTimeMillis());writeRecord(file,row)
-                        return id
-                    }
-                    val final=locate(dest,destinationScope,output,stop)
-                    if(final!=null){outputIds[node.relative]=finish(final);continue}
-                    check(row.getString("state")!="VERIFIED"){"Previously verified output is missing"}
-                    var staged=locate(dest,destinationScope,stage,stop)
-                    val known=row.optLong("id",0L)
-                    if(staged==null){
-                        check(known==0L&&row.getString("state")=="UPLOAD_INTENT"){"Recorded stage or final copy is missing"}
-                        folderCheck()
-                        if(plan!=null){
-                            val proof=upload().uploadOperationPinned(c,uri,stageName,outputParent,account.scope,plan,folderId,name,operation,
-                                {authorized();false},::folderCheck)
-                            check(proof.path==stage&&proof.size==node.bytes&&proof.fsId>0){"Upload returned a different stage"}
-                            row.put("id",proof.fsId).put("state","STAGE_BOUND");writeRecord(file,row)
-                        }else upload().createEmptyStagedFile(outputParent,stageName,::folderCheck)
-                        staged=locate(dest,destinationScope,stage,stop)?:error("Provider has not verified the created stage")
-                    }
-                    val actual=checkNotNull(staged)
-                    val id=row.optLong("id",0L).takeIf{it>0}?:actual.id
-                    verify(actual,id);row.put("id",id).put("state","STAGE_BOUND");writeRecord(file,row)
-                    folderCheck();check(locate(dest,destinationScope,output,stop)==null){"Final destination is occupied"}
-                    row.put("state","MOVE_INTENT");writeRecord(file,row)
-                    var failure:Exception?=null
-                    try{dest.moveFileChecked(stage,outputParent,name,node.bytes,id,if(plan!=null)plan.md5 else "")}
-                    catch(e:Exception){failure=e}
-                    val moved=locate(dest,destinationScope,output,stop)?:throw failure?:IOException("Copied stage move is not verified")
-                    outputIds[node.relative]=finish(moved)
+                    outputIds[node.relative]=publishCopyFile(c,dest,account,destinationScope,output,folderId,
+                        job,node.relative,node.bytes,node.sha,uri,outputPaths,file,row,saved!=null,stop,::authorized,::upload)
                 }
                 val selectedOutput=locate(dest,destinationScope,to,stop)?:error("Copied tree unavailable")
                 val copied=snapshot(dest,destinationScope,selectedOutput,true,stop)
@@ -469,6 +421,70 @@ internal object NexusCloudTreeOrganization {
                 write(c,j.put("state","UNKNOWN").put("error",e.message.orEmpty().take(240)))
             }
         }
+    }
+    /** Shared operation-owned publication for account/account and device/account
+     * copies. The caller retains the source manifest, bound parent identity,
+     * operation receipt and all relevant folder leases. */
+    internal fun publishCopyFile(c:Context,dest:FgTeraboxClient,account:NduSettings.UploadAccount,
+        destinationScope:String,output:String,folderId:Long,job:String,relative:String,bytes:Long,sha:String,
+        uri:android.net.Uri,outputPaths:Set<String>,file:AtomicFile,row:JSONObject,retained:Boolean,
+        stop:AtomicBoolean,authorized:()->Unit,uploader:()->NduTeraboxClient):Long{
+        val outputParent=parent(output);val name=output.substringAfterLast('/')
+        check(folderId>=0&&(folderId==0L)==(outputParent=="/")){"Destination folder has no exact identity"}
+        check(account.browserScope==destinationScope&&sha.matches(Regex("[0-9a-f]{64}"))&&bytes>=0L)
+        fun folderCheck(){
+            authorized();check(dest.directoryIdentity(destinationScope,outputParent)==folderId){"Recorded destination parent changed"}
+        }
+        val operation=NexusOriginalStore.sourceKey(job+"\n"+relative)
+        val stageName=NduBoundUpload.operationStageName(folderId,sha,name,operation)
+        val stage=NexusCloudOperations.target(outputParent,stageName)
+        check(fold(stage) !in outputPaths){"Selected output conflicts with its copy staging name"}
+        val plan=if(bytes>0)NduBoundUpload.scan(c,uri,{authorized();false},sha,bytes)else null
+        if(!retained){
+            folderCheck()
+            check(locate(dest,destinationScope,output,stop)==null&&locate(dest,destinationScope,stage,stop)==null){"Destination or operation stage is occupied"}
+            row.put("stage",stage).put("state","UPLOAD_INTENT");writeRecord(file,row)
+        }else check(row.getString("stage")==stage){"Recorded staging path changed"}
+        fun verify(at:Child,expectedId:Long){
+            check(!at.folder&&at.id==expectedId&&at.bytes==bytes){"Copied file identity changed"}
+            folderCheck()
+            check(fileNode(dest,destinationScope,at,relative,true,stop).sha==sha){"Copied bytes differ from selected original"}
+            folderCheck()
+        }
+        fun finish(at:Child):Long{
+            val id=row.optLong("id",0L)
+            check(id>0&&row.getString("state") in setOf("MOVE_INTENT","VERIFIED")){"Existing final object is not bound to this copy"}
+            verify(at,id)
+            check(locate(dest,destinationScope,stage,stop)==null){"Operation stage remains; review before completion"}
+            row.put("state","VERIFIED").put("readbackAt",System.currentTimeMillis());writeRecord(file,row)
+            return id
+        }
+        val final=locate(dest,destinationScope,output,stop)
+        if(final!=null)return finish(final)
+        check(row.getString("state")!="VERIFIED"){"Previously verified output is missing"}
+        var staged=locate(dest,destinationScope,stage,stop)
+        val known=row.optLong("id",0L)
+        if(staged==null){
+            check(known==0L&&row.getString("state")=="UPLOAD_INTENT"){"Recorded stage or final copy is missing"}
+            folderCheck()
+            if(plan!=null){
+                val proof=uploader().uploadOperationPinned(c,uri,stageName,outputParent,account.scope,plan,folderId,name,operation,
+                    {authorized();false},::folderCheck)
+                check(proof.path==stage&&proof.size==bytes&&proof.fsId>0){"Upload returned a different stage"}
+                row.put("id",proof.fsId).put("state","STAGE_BOUND");writeRecord(file,row)
+            }else uploader().createEmptyStagedFile(outputParent,stageName,::folderCheck)
+            staged=locate(dest,destinationScope,stage,stop)?:error("Provider has not verified the created stage")
+        }
+        val actual=checkNotNull(staged)
+        val id=row.optLong("id",0L).takeIf{it>0}?:actual.id
+        verify(actual,id);row.put("id",id).put("state","STAGE_BOUND");writeRecord(file,row)
+        folderCheck();check(locate(dest,destinationScope,output,stop)==null){"Final destination is occupied"}
+        row.put("state","MOVE_INTENT");writeRecord(file,row)
+        var failure:Exception?=null
+        try{dest.moveFileChecked(stage,outputParent,name,bytes,id,if(plan!=null)plan.md5 else "")}
+        catch(e:Exception){failure=e}
+        val moved=locate(dest,destinationScope,output,stop)?:throw failure?:IOException("Copied stage move is not verified")
+        return finish(moved)
     }
     private fun reconcileLocked(c:Context,j:JSONObject,client:FgTeraboxClient,stop:AtomicBoolean,undo:Boolean):JSONObject{
         val scope=j.getString("scope");val copy=j.getBoolean("copy");val rows=nodes(j)
