@@ -14,11 +14,11 @@ import com.azrael.galleryflow.GalleryDb
  * account-bound readback receipt. Pause and cancellation retain all evidence.
  */
 class NduCloudQueue(context: Context) :
-    SQLiteOpenHelper(context,"nocturne_ndus_queue.db",null,7) {
+    SQLiteOpenHelper(context,"nocturne_ndus_queue.db",null,8) {
     private val app=context.applicationContext
     data class Job(val category:String,val name:String,val uri:String,
                    val attempts:Int,val state:String,val accountScope:String="",val destination:String?=null,
-                   val obligationKey:String="")
+                   val obligationKey:String="",val destinationFolderId:Long?=null)
     internal data class RetainedPublication(val destination:String,val receiptPath:String,val remote:NduRemoteReceipt)
     data class Status(val pending:Int,val completed:Int,val lastError:String?,
                       val verificationPending:Int=0,val lastVerifiedPath:String?=null)
@@ -36,18 +36,25 @@ class NduCloudQueue(context: Context) :
             remote_sha256 TEXT,readback_at INTEGER,
             account_scope TEXT NOT NULL DEFAULT '',
             destination_folder TEXT,
+            destination_folder_id INTEGER,
             obligation_key TEXT NOT NULL DEFAULT '',
             PRIMARY KEY(category,content_uri,account_scope,obligation_key)
         )""")
         db.execSQL("CREATE INDEX jobs_scope_state ON jobs(account_scope,state,retry_after)")
     }
     override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int) {
-        check(oldVersion in 1..6&&newVersion==7){"Unsupported upload ledger migration"}
+        check(oldVersion in 1..7&&newVersion==8){"Unsupported upload ledger migration"}
+        if(oldVersion==7){
+            // Old paths remain exactly as assigned. Never invent a folder ID.
+            db.execSQL("ALTER TABLE jobs ADD COLUMN destination_folder_id INTEGER")
+            return
+        }
         if(oldVersion==6){
             // Preserve all existing obligation keys, destination pins and
             // receipts. Metadata-only receipts remain history, not byte proof.
             db.execSQL("ALTER TABLE jobs ADD COLUMN remote_sha256 TEXT")
             db.execSQL("ALTER TABLE jobs ADD COLUMN readback_at INTEGER")
+            db.execSQL("ALTER TABLE jobs ADD COLUMN destination_folder_id INTEGER")
             db.execSQL("UPDATE jobs SET state='VERIFY_PENDING' WHERE state='VERIFIED' AND ("+invalidReceipt("")+")")
             return
         }
@@ -76,7 +83,7 @@ class NduCloudQueue(context: Context) :
     @Synchronized fun enqueue(category:String,name:String,uri:Uri) {
         enqueueScoped(category,name,uri,NduSettings.accountScope(app))
     }
-    @Synchronized internal fun enqueueScoped(category:String,name:String,uri:Uri,scope:String,pinnedDestination:String?=null) {
+    @Synchronized internal fun enqueueScoped(category:String,name:String,uri:Uri,scope:String,pinnedDestination:String?=null,pinnedFolderId:Long?=null) {
         require(category in setOf("kuroha","kyora","x","comics","videos",
             "books","games","assets","koikatsu","images","torrents","creators","audio","originals"))
         NduTeraboxClient.safeFileName(name)
@@ -84,11 +91,13 @@ class NduCloudQueue(context: Context) :
         val destination=pinnedDestination?.let(NduSettings::validateDirectory)
             ?:if(app.packageName.startsWith("com.asterion.nexus"))
                 com.asterion.nexus.NexusPublicationFolders.configuredForJob(app,scope,category) else null
-        val obligation=com.asterion.nexus.NexusOriginalStore.sourceKey(name+"\n"+destination.orEmpty())
+        require(pinnedFolderId==null||pinnedFolderId>0&&pinnedDestination!=null&&scope.isNotBlank()){"Exact folder identity requires an account and destination"}
+        val obligation=publicationObligation(name,destination,pinnedFolderId)
         val row=ContentValues().apply {
             put("account_scope",scope)
             put("category",category);put("name",name);put("content_uri",uri.toString())
             destination?.let{put("destination_folder",it)}
+            pinnedFolderId?.let{put("destination_folder_id",it)}
             put("obligation_key",obligation)
             put("state","PENDING")
         }
@@ -101,11 +110,13 @@ class NduCloudQueue(context: Context) :
             // by SQLiteProgram.bindAllArgsAsStrings before SQL is evaluated.
             // Retain the previous SQL semantics without binding a null value.
             val predicate=when{
+                pinnedFolderId!=null->" AND destination_folder=? AND destination_folder_id=?"
                 destination==null->""
                 pinnedDestination!=null->" AND destination_folder=?"
                 else->" AND (destination_folder=? OR destination_folder IS NULL)"
             }
             val args=if(destination==null) arrayOf(category,uri.toString(),scope,name)
+                else if(pinnedFolderId!=null)arrayOf(category,uri.toString(),scope,name,destination,pinnedFolderId.toString())
                 else arrayOf(category,uri.toString(),scope,name,destination)
             val existing=db.rawQuery("SELECT 1 FROM jobs WHERE category=? AND content_uri=? AND account_scope=? AND name=?"+predicate+" LIMIT 1",
                 args).use{it.moveToFirst()}
@@ -113,13 +124,20 @@ class NduCloudQueue(context: Context) :
             db.setTransactionSuccessful()
         }finally{db.endTransaction()}
     }
+    companion object {
+        internal fun publicationObligation(name:String,destination:String?,folderId:Long?):String {
+            require(folderId==null||folderId>0&&destination!=null)
+            val key=name+"\n"+destination.orEmpty()+(folderId?.let{"\nfolder-id="+it}.orEmpty())
+            return com.asterion.nexus.NexusOriginalStore.sourceKey(key)
+        }
+    }
     @Synchronized fun nextBatch(limit:Int=100,nexusOnly:Boolean=false):List<Job> =
         nextBatchScoped(NduSettings.accountScope(app),limit,nexusOnly)
     @Synchronized internal fun nextBatchScoped(scope:String,limit:Int,nexusOnly:Boolean):List<Job> {
         if(scope.isBlank())return emptyList()
         val result=mutableListOf<Job>()
         readableDatabase.query("jobs",
-            arrayOf("category","name","content_uri","attempts","state","account_scope","destination_folder","obligation_key"),
+            arrayOf("category","name","content_uri","attempts","state","account_scope","destination_folder","obligation_key","destination_folder_id"),
             "state IN ('PENDING','VERIFY_PENDING') AND retry_after<=? AND account_scope=?"+
                 (if(nexusOnly)" AND content_uri LIKE 'content://"+app.packageName+".library/original/%'" else ""),
             arrayOf(System.currentTimeMillis().toString(),scope),null,null,
@@ -127,7 +145,8 @@ class NduCloudQueue(context: Context) :
             limit.coerceIn(1,250).toString()
         ).use { c ->
             while(c.moveToNext()) result+=Job(c.getString(0),c.getString(1),
-                c.getString(2),c.getInt(3),c.getString(4),c.getString(5),if(c.isNull(6))null else c.getString(6),c.getString(7))
+                c.getString(2),c.getInt(3),c.getString(4),c.getString(5),if(c.isNull(6))null else c.getString(6),c.getString(7),
+                if(c.isNull(8))null else c.getLong(8))
         }
         return result
     }
@@ -278,7 +297,7 @@ class NduCloudQueue(context: Context) :
     }
     internal fun receiptForScoped(uri:String,scope:String):NduRemoteReceipt?=receiptForPublication(uri,scope)
     internal fun receiptForPublication(uri:String,scope:String,category:String?=null,name:String?=null,
-                                       destination:String?=null):NduRemoteReceipt? {
+                                       destination:String?=null,folderId:Long?=null):NduRemoteReceipt? {
         // Android binds rawQuery selectionArgs via bindString; null is illegal.
         // Build only the optional predicates actually requested, identically in
         // the receipt and outstanding-obligation queries. Empty strings remain
@@ -287,6 +306,7 @@ class NduCloudQueue(context: Context) :
             category?.let{add("category" to it)}
             name?.let{add("name" to it)}
             destination?.let{add("destination_folder" to NduSettings.validateDirectory(it))}
+            folderId?.let{require(it>0&&destination!=null);add("destination_folder_id" to it.toString())}
         }
         fun predicates(alias:String)=filters.joinToString(""){(column,_)->" AND "+alias+"."+column+"=?"}
         val values=filters.map{it.second}
@@ -323,11 +343,13 @@ class NduCloudQueue(context: Context) :
     }
     internal fun hasScopedPublication(uri:String,scope:String):Boolean=readableDatabase.rawQuery("SELECT 1 FROM jobs WHERE content_uri=? AND account_scope=? LIMIT 1",arrayOf(uri,scope)).use{it.moveToFirst()}
     internal fun hasPublicationObligation(uri:String,scope:String,category:String,name:String,
-                                           destination:String?=null):Boolean{
-        val args=listOf(uri,scope,category,name)+listOfNotNull(destination?.let(NduSettings::validateDirectory))
+                                           destination:String?=null,folderId:Long?=null):Boolean{
+        require(folderId==null||folderId>0&&destination!=null)
+        val args=listOf(uri,scope,category,name)+listOfNotNull(destination?.let(NduSettings::validateDirectory),folderId?.toString())
         return readableDatabase.rawQuery(
             "SELECT 1 FROM jobs WHERE content_uri=? AND account_scope=? AND category=? AND name=?"+
-                (if(destination!=null)" AND destination_folder=?" else "")+" LIMIT 1",
+                (if(destination!=null)" AND destination_folder=?" else "")+
+                (if(folderId!=null)" AND destination_folder_id=?" else "")+" LIMIT 1",
             args.toTypedArray()).use{it.moveToFirst()}
     }
     /** State of one reservation, not the latest job sharing its bytes. */

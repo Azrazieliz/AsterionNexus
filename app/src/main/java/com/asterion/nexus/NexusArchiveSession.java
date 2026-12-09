@@ -53,8 +53,8 @@ public final class NexusArchiveSession implements Closeable {
         return n>=7&&b[0]==0x52&&b[1]==0x61&&b[2]==0x72&&b[3]==0x21&&b[4]==0x1a&&b[5]==0x07;
     }
     public static NexusArchiveSession open(File source,BooleanSupplier stop)throws Exception{
-        check(stop);byte[] marker=new byte[8];int n;
-        try(InputStream input=new FileInputStream(source)){n=input.read(marker);}
+        check(stop);byte[] marker=new byte[8];int n=(int)Math.min(source.length(),marker.length);
+        try(DataInputStream input=new DataInputStream(new FileInputStream(source))){input.readFully(marker,0,n);}
         if(rarMarker(marker,n)){
             require(marker[6]==0,"RAR generation is not supported by the installed decoder");
             Archive archive=NexusRarBook.extractionArchive(source,stop);

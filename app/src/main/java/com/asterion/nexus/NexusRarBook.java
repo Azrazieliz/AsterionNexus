@@ -88,13 +88,15 @@ public final class NexusRarBook implements Closeable {
             require(length>7&&(extraction||length<=MAX_ARCHIVE),"RAR source unavailable or exceeds reader staging budget");
             byte[] marker={0x52,0x61,0x72,0x21,0x1a,0x07,0x00};
             for(byte b:marker)require(file.read()==(b&255),"Unsupported RAR generation; RAR4 required");
-            long position=7;int headers=0;boolean main=false,end=false;
+            long position=7,metadataBytes=0;int headers=0;boolean main=false,end=false;
             while(position<length){
                 if(cancelled.getAsBoolean()||Thread.currentThread().isInterrupted())throw new InterruptedIOException("RAR opening cancelled");
                 require(++headers<=(extraction?250000:MAX_ENTRIES)+2&&length-position>=7,"RAR header count or bounds invalid");
                 file.setPosition(position);int expectedCrc=u16(file);
                 int type=unsignedByte(file),flags=u16(file),size=u16(file);
                 require(size>=7&&size<=length-position,"RAR header length invalid");
+                metadataBytes+=size;
+                require(metadataBytes<=120L*1024*1024,"RAR metadata budget exceeded");
                 file.setPosition(position+2);
                 byte[] header=new byte[size-2];
                 require(file.readFully(header,header.length)==header.length,"Truncated RAR header");

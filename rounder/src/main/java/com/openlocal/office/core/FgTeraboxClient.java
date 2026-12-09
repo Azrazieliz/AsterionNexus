@@ -1008,6 +1008,50 @@ public final class FgTeraboxClient {
      * download link. Some provider responses reject directory filemetas;
      * confirm existence by enumerating the actual parent in that case.
      * Only a successfully exhausted parent listing can prove absence. */
+    /** Exact directory object identity, not merely an existing path. A
+     * replaced folder must not inherit an older publication reservation.
+     * Root is account-scoped and uses identity zero; all real folders have a
+     * positive provider fs_id. An inconclusive response never grants access. */
+    public long directoryIdentity(String expectedScope,String path)throws Exception{
+        String folder=safePath(path);requireScope(expectedScope);
+        if("/".equals(folder))return 0L;
+        Map<String,String> args=new LinkedHashMap<>();
+        args.put("target",new JSONArray().put(folder).toString());args.put("dlink","0");
+        try{
+            JSONObject response=api("/api/filemetas",args);
+            JSONArray info=response.optJSONArray("info");
+            if(info!=null&&info.length()==1){
+                JSONObject row=info.optJSONObject(0);
+                if(row!=null&&row.optInt("errno",0)==0&&folder.equals(row.optString("path"))){
+                    if(row.optInt("isdir",-1)!=1)throw new IOException("Destination is not a directory");
+                    long id=row.optLong("fs_id",-1L);
+                    if(id>0){requireScope(expectedScope);return id;}
+                }
+            }
+        }catch(MetadataFailure rejected){if(rejected.sessionExpired)throw rejected;}
+        String parent=cloudParent(folder);
+        Set<String> seen=new java.util.HashSet<>();
+        long editedAt=directoryEditedAt(expectedScope,parent);
+        for(int page=1;page<=100000;page++){
+            if(Thread.currentThread().isInterrupted())throw new java.io.InterruptedIOException("Directory verification cancelled");
+            requireScope(expectedScope);
+            JSONArray rows=refreshDirectoryPage(parent,page);
+            if(directoryEditedAt(expectedScope,parent)!=editedAt)throw new DirectoryChanged();
+            for(int i=0;i<rows.length();i++){
+                JSONObject row=rows.optJSONObject(i);
+                if(row==null)throw new IOException("Incomplete destination directory listing");
+                String listed=row.optString("path","");
+                if(listed.isEmpty()||!seen.add(listed))throw new IOException("Unstable destination directory pagination");
+                if(folder.equals(listed)){
+                    long id=row.optLong("fs_id",-1L);
+                    if(row.optInt("isdir",-1)!=1||id<=0)throw new IOException("Directory identity unavailable");
+                    requireScope(expectedScope);return id;
+                }
+            }
+            if(rows.length()<pageSize())throw new IOException("The reserved directory is unavailable");
+        }
+        throw new IOException("Destination parent enumeration incomplete");
+    }
     public boolean existingDirectory(String path)throws Exception{
         String folder=safePath(path),scope=metadataScope();
         requireScope(scope);

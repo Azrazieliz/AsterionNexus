@@ -168,7 +168,7 @@ object NduUploadEngine {
                         val proof=if(retained!=null)com.asterion.nexus.NexusCloudPublication.reverifyRetained(
                             context,uri,account,retained,::stopped)
                         else if(nexus)com.asterion.nexus.NexusCloudPublication.publishScoped(
-                            context,client,uri,job.name,path,account,::stopped,progress)
+                            context,client,uri,job.name,path,account,::stopped,progress,job.destinationFolderId)
                         else com.asterion.nexus.NexusCloudPublication.publishDonorScoped(
                             context,client,uri,job.name,path,account,::stopped,progress)
                         fun retainProof()=if(retained!=null)queue.reverified(job,retained,proof) else queue.completed(job,proof)
