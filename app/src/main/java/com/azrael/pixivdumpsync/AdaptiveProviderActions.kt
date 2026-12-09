@@ -49,6 +49,8 @@ internal object AdaptiveProviderRouting {
 
 internal object AdaptiveProviderActions {
     const val ADAPTER = "adaptive"
+    const val PENDING = "adaptive_pending"
+    fun isRegistration(adapter:String)=adapter==ADAPTER||adapter==PENDING
     private const val ALBUM = "provider_album"
     private const val VIDEO = "provider_video"
     private const val FILE = "provider_file"
@@ -88,7 +90,7 @@ internal object AdaptiveProviderActions {
         val choices=if(exact.isNotEmpty())exact
             else if(candidate.encodedPath=="/"||candidate.encodedPath.isEmpty())sites
             else emptyList()
-        return choices.firstOrNull{it.adapter==ADAPTER}?:choices.firstOrNull()
+        return choices.firstOrNull{it.adapter==ADAPTER}?:choices.firstOrNull{it.adapter==PENDING}?:choices.firstOrNull()
     }
 
     /** Adding and repairing are deliberately different owner commands. */
@@ -109,6 +111,10 @@ internal object AdaptiveProviderActions {
      * are deleted. Other websites are not inspected or modified.
      */
     fun repairExisting(context:Context,site:IndexedSource,progress:(String)->Unit={}):Enrollment {
+        if(site.adapter==PENDING){
+            SourceIndex.retainAdaptationRequest(context,site.url)
+            return resumePending(context,site,progress=progress)
+        }
         check(AppPower.enabled(context)){"Resume downloads first"}
         require(canRepair(site)){"This provider is not eligible for automatic original adaptation"}
         check(repairing.add(site.url)){"This website is already being adapted"}
@@ -152,24 +158,66 @@ internal object AdaptiveProviderActions {
 
     fun isItem(kind: String): Boolean = kind in setOf(ALBUM,VIDEO,FILE)
 
+    /** Registration is durable before inspection. Only a verified catalogue
+     * transaction promotes the pending row to the acquisition adapter. */
     fun enroll(context:Context,address:String,area:String,progress:(String)->Unit={}):Enrollment {
-        check(AppPower.enabled(context)) { "Resume downloads first" }
-        require(supports(address)) { "Use this website's existing Nexus module" }
         require(area in AdaptiveProviderRouting.areas){"Select the provider's content module"}
         val seed=requireNotNull(AdaptiveProviderUrl.parse(address)).toString()
-        val catalog=AdaptiveGalleryAdapter(context.applicationContext).catalog(seed,
-            requestedArea=area,progress=progress)
-        val entity=catalog.entity
-        check(AdaptiveProviderRouting.accepts(area,catalog.kind,catalog.fileArea)){
-            "Provider did not expose a verified original for the selected module"
+        val existing=registeredWebsite(context,seed)
+        val site=if(existing!=null){
+            check(existing.adapter==PENDING){"Website already registered; use its existing provider controls"}
+            check(existing.area==area){"Website already registered in another module"}
+            existing
+        }else{
+            require(supports(seed)){"Use this website's existing Nexus module"}
+            SourceIndexDb(context).use{it.registerPendingAdaptive(seed,
+                requireNotNull(AdaptiveProviderUrl.parse(seed)).host,area)}
         }
-        val entries = index(context, catalog, area, register = true)
-            ?: error("The provider registration was not saved")
-        // SourceIndex is the authority for module ownership. GalleryFlow
-        // is the transfer engine only, and is recreated from the committed
-        // provider record if the process dies between these databases.
-        ensureTransferEntity(context,entity)
-        return Enrollment(entries, catalog.version, catalog.samples, catalog.next,area,entity.canonicalUrl)
+        // The database row itself is the durable fallback if killed before
+        // this existing catalogue request journal is written.
+        SourceIndex.retainAdaptationRequest(context,site.url)
+        return resumePending(context,site,progress=progress)
+    }
+
+    internal fun resumePending(context:Context,site:IndexedSource,stop:()->Boolean={false},
+                               progress:(String)->Unit={}):Enrollment{
+        require(site.adapter==PENDING && canRepair(site))
+        fun active()=!stop()&&!Thread.currentThread().isInterrupted&&AppPower.enabled(context)
+        check(active()){"Website registered; resume downloads to continue adaptation"}
+        check(repairing.add(site.url)){"This website is already being adapted"}
+        try{
+            val current=SourceIndexDb(context).use{db->db.sources().singleOrNull{it.url==site.url}}
+                ?:error("The website is no longer registered")
+            check(current.adapter==PENDING&&current.area==site.area&&current.historyEpoch==site.historyEpoch){
+                "Website registration changed; reopen its controls"
+            }
+            fun report(message:String){
+                SourceIndexDb(context).use{it.recordPendingAdaptation(current,message)}
+                progress(message)
+            }
+            try{
+                val catalog=AdaptiveGalleryAdapter(context.applicationContext)
+                    .catalogPending(current.url,current.area,::active,::report)
+                if(!active())throw InterruptedException("Adaptation interrupted")
+                check(catalog.samples>0&&catalog.entries.isNotEmpty()&&
+                    AdaptiveProviderRouting.accepts(current.area,catalog.kind,catalog.fileArea)){
+                    "Provider did not expose a verified original for the selected module"
+                }
+                report("Saving verified download procedure")
+                val entries=index(context,catalog,current.area,register=true,repairExpected=current)
+                    ?:error("Website registration changed during adaptation")
+                // Transfer registration is recoverable from the committed
+                // provider row. No automatic original download is started.
+                ensureTransferEntity(context,catalog.entity)
+                SiteControls.applyToEngines(context,current.url)
+                return Enrollment(entries,catalog.version,catalog.samples,catalog.next,current.area,current.url)
+            }catch(failure:Exception){
+                SourceIndexDb(context).use{it.recordPendingAdaptation(current,
+                    if(!active())"Adaptation interrupted; registration retained"
+                    else failure.message?:"Adaptation unavailable; registration retained")}
+                throw failure
+            }
+        }finally{repairing.remove(site.url)}
     }
 
     fun continueCatalogue(context:Context,source:String):Enrollment {

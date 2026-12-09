@@ -71,7 +71,7 @@ object SourceIndexPanel {
         }
         renderLive(a,parent){surface,refresh->
             val sources=areas.flatMap{SourceIndex.status(a,it)}
-                .filter{it.adapter==AdaptiveProviderActions.ADAPTER}.distinctBy{it.url}
+                .filter{AdaptiveProviderActions.isRegistration(it.adapter)}.distinctBy{it.url}
             if(sources.isEmpty()){
                 surface.addView(ui.text(a,"No added websites in this module",12f,ui.secondary),ui.lp(a,4))
                 return@renderLive
@@ -84,6 +84,14 @@ object SourceIndexPanel {
                         selectedSite=sources[which].url;refresh()
                     }.setNegativeButton("Cancel",null).show()
             },ui.lp(a,6))
+            if(site.adapter==AdaptiveProviderActions.PENDING){
+                val card=ui.card(a)
+                card.addView(ui.text(a,site.name,15f,ui.white,true))
+                card.addView(ui.text(a,"Registered · "+(site.error?:"Adaptation pending"),12f,ui.secondary),ui.lp(a,4))
+                card.addView(ui.action(a,"Retry adaptation",false){adaptRegistered(a,site,refresh)},ui.lp(a,5))
+                surface.addView(card,ui.lp(a,6))
+                return@renderLive
+            }
             run{
                 val card=ui.card(a)
                 card.addView(ui.text(a,site.name,15f,ui.white,true))
@@ -225,7 +233,7 @@ object SourceIndexPanel {
                             Toast.makeText(a,result.fold(
                                 {"Verified procedure v"+it.revision+" · "+it.entries.size+" selections indexed. Choose an original or Backfill."},
                                 {it.message?:"Provider adaptation failed"}),Toast.LENGTH_LONG).show()
-                            if(result.isSuccess)onSuccess()
+                            if(result.isSuccess||site.adapter==AdaptiveProviderActions.PENDING)onSuccess()
                         }
                     }
                 }
@@ -309,7 +317,7 @@ object SourceIndexPanel {
         val moduleSources=areas.flatMap{SourceIndex.status(a,it)}.distinctBy{it.url}
         val adaptiveHosts=moduleSources.filter{it.adapter==AdaptiveProviderActions.ADAPTER}
             .map{SiteControls.key(it.url)}.toSet()
-        val sources=moduleSources.filter{it.adapter!=AdaptiveProviderActions.ADAPTER&&
+        val sources=moduleSources.filter{!AdaptiveProviderActions.isRegistration(it.adapter)&&
             SiteControls.key(it.url) !in adaptiveHosts}
         val sourceUrls=sources.mapTo(hashSetOf()){it.url}
         val items=areas.flatMap{area->
@@ -633,6 +641,7 @@ object SourceIndexPanel {
                                  parent:android.view.ViewGroup?):android.view.View{
                 val (host,group)=sites[position]
                 val site=group.firstOrNull{it.adapter==AdaptiveProviderActions.ADAPTER}
+                    ?:group.firstOrNull{it.adapter==AdaptiveProviderActions.PENDING}
                     ?:group.firstOrNull{it.adapter=="native"}?:group.first()
                 val name=if(host=="4khd.com")"4KHD" else
                     AlohaSources.all.firstOrNull{SiteControls.key(it.url)==host}
@@ -675,6 +684,10 @@ object SourceIndexPanel {
                 root.addView(ui.text(a,progress,11f,
                     if(issues.isNotEmpty())ui.danger else ui.secondary),
                     ui.lp(a,3))
+                if(site.adapter==AdaptiveProviderActions.PENDING){
+                    root.addView(ui.action(a,"Retry adaptation",false){adaptRegistered(a,site)},ui.lp(a,5))
+                    return root
+                }
                 val flags=ui.row(a)
                 val sync=Switch(a).apply{
                     text="Sync"

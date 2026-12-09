@@ -35,6 +35,10 @@ internal class AdaptiveGalleryAdapter(private val context: Context) : SourceAdap
     fun repairCatalog(seed:String,requestedArea:String,progress:(String)->Unit={}):IndexedCatalog=
         catalogInternal(seed,null,{!Thread.currentThread().isInterrupted},progress,requestedArea,forceRepair=true)
 
+    fun catalogPending(seed:String,requestedArea:String,checkpoint:()->Boolean,
+                       progress:(String)->Unit={}):IndexedCatalog=
+        catalogInternal(seed,null,checkpoint,progress,requestedArea)
+
     private fun catalogInternal(
         seed: String,
         page: String?,
@@ -65,6 +69,7 @@ internal class AdaptiveGalleryAdapter(private val context: Context) : SourceAdap
         if(forceRepair)check(result.samples>0&&result.entries.isNotEmpty()){
             "Learned procedure did not reproduce representative selections"
         }
+        if(!checkpoint())throw SyncCancelledException()
         val stored=AdaptiveRecipeHistory.verifiedCatalog(context,id,canonical,snapshot,
             result.recipe,result.routes.values.toList(),result.samples,requireExpected=forceRepair)
         val entity = SourceEntity(source, id, result.title, canonical, "site")

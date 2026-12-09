@@ -97,7 +97,7 @@ object SiteControls {
         runCatching {
             SourceIndexDb(app).use{db->
                 db.sources().filter{controlKey(it.url)==host}.forEach{
-                    db.enable(it.url,active&&(adaptiveUrls.isEmpty()||it.url in adaptiveUrls))
+                    db.enable(it.url,it.adapter!=AdaptiveProviderActions.PENDING&&active&&(adaptiveUrls.isEmpty()||it.url in adaptiveUrls))
                 }
             }
         }

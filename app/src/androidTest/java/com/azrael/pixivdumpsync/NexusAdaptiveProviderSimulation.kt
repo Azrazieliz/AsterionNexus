@@ -291,7 +291,42 @@ internal object NexusAdaptiveProviderSimulation {
         }
     }
 
+    private fun pendingRegistration(context:Context){
+        val seed="https://pending-"+java.util.UUID.randomUUID()+".example.invalid/"
+        val original=seed+"original.epub"
+        try{
+            val pending=SourceIndexDb(context).use{it.registerPendingAdaptive(seed,"Pending fixture","BOOKS")}
+            check(pending.adapter==AdaptiveProviderActions.PENDING&&!pending.enabled)
+            SourceIndexDb(context).use{db->
+                check(db.recordPendingAdaptation(pending,"Interrupted fixture"))
+                check(runCatching{db.registerPendingAdaptive(seed,"Wrong module","ARTWORK")}.isFailure)
+            }
+            val reopened=SourceIndexDb(context).use{it.sources().single{site->site.url==seed}}
+            check(reopened.area=="BOOKS"&&reopened.error=="Interrupted fixture"&&!reopened.historyComplete)
+            check(AdaptiveProviderActions.registeredWebsite(context,seed)?.adapter==AdaptiveProviderActions.PENDING)
+            SourceIndexDb(context).use{db->
+                val item=IndexedItem(original,"Verified fixture",null,seed,"BOOKS","provider_file",
+                    System.currentTimeMillis(),false)
+                check(db.commitAdaptivePage(seed,"Verified fixture","BOOKS",listOf(item),register=true,
+                    rootObserved=true,repairExpected=reopened))
+                val verified=db.sources().single{it.url==seed}
+                check(verified.adapter==AdaptiveProviderActions.ADAPTER&&verified.area=="BOOKS"&&verified.historyComplete)
+                check(db.admittedAdaptiveItems(seed,listOf(original)).size==1)
+                check(!db.recordPendingAdaptation(reopened,"Stale worker failure"))
+                check(db.sources().single{it.url==seed}.error==null)
+            }
+        }finally{
+            SourceIndexDb(context).use{db->
+                db.writableDatabase.delete("adaptive_acquisition","source=?",arrayOf(seed))
+                db.writableDatabase.delete("adaptive_history_pages","source=?",arrayOf(seed))
+                db.writableDatabase.delete("entries","source=?",arrayOf(seed))
+                db.writableDatabase.delete("sources","url=?",arrayOf(seed))
+            }
+        }
+    }
+
     fun run(context: Context, status: (String) -> Unit) {
+        pendingRegistration(context)
         val seed = "https://nexus-test-gallery.example/fixture/"
         val item = seed + "album"
         val id = AdaptiveGalleryAdapter.entityId(seed)

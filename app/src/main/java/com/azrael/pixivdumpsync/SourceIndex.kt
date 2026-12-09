@@ -232,6 +232,39 @@ class SourceIndexDb(context:Context):
         }
         writableDatabase.insertWithOnConflict("sources",null,v,SQLiteDatabase.CONFLICT_IGNORE)
     }
+    /** Preserve the selected module and identity even if the first network
+     * inspection never returns. Pending rows have no acquisition authority. */
+    internal fun registerPendingAdaptive(url:String,name:String,area:String):IndexedSource{
+        require(area in AdaptiveProviderRouting.areas)
+        require(!ProviderRetirement.isRetired(url)&&com.azrael.galleryflow.AdaptiveProviderUrl.parse(url)!=null)
+        val db=writableDatabase
+        db.beginTransactionNonExclusive()
+        val site:IndexedSource
+        try{
+            db.insertWithOnConflict("sources",null,ContentValues().apply{
+                put("url",url);put("name",name);put("area",area);put("module_area",area)
+                put("adapter",AdaptiveProviderActions.PENDING);put("enabled",0)
+                put("error","Adaptation pending")
+            },SQLiteDatabase.CONFLICT_IGNORE)
+            site=sources().single{it.url==url}
+            check(site.adapter==AdaptiveProviderActions.PENDING&&site.area==area){
+                "Website already registered; existing provider and module retained"
+            }
+            db.setTransactionSuccessful()
+        }finally{db.endTransaction()}
+        DownloadStateSignals.catalogChanged(signalContext)
+        return site
+    }
+
+    internal fun recordPendingAdaptation(site:IndexedSource,message:String):Boolean{
+        val changed=writableDatabase.update("sources",ContentValues().apply{
+            put("error",message.take(280));put("last_check",System.currentTimeMillis())
+        },"url=? AND adapter=? AND area=? AND history_epoch=?",arrayOf(site.url,
+            AdaptiveProviderActions.PENDING,site.area,site.historyEpoch.toString()))==1
+        if(changed)DownloadStateSignals.catalogChanged(signalContext)
+        return changed
+    }
+
     /** Reclassify an owner-designated video source without deleting downloads,
      * indexed entries, selection flags, progress or saved pagination cursors.
      */
@@ -240,9 +273,9 @@ class SourceIndexDb(context:Context):
         val db=writableDatabase
         db.beginTransactionNonExclusive()
         try{
-            db.execSQL("UPDATE sources SET area=? WHERE url=? AND area<>? AND adapter<>'adaptive'",arrayOf(area,url,area))
+            db.execSQL("UPDATE sources SET area=? WHERE url=? AND area<>? AND adapter NOT IN ('adaptive','adaptive_pending')",arrayOf(area,url,area))
             db.execSQL("""UPDATE entries SET area=? WHERE source=? AND area<>?
-                AND EXISTS (SELECT 1 FROM sources s WHERE s.url=entries.source AND s.adapter<>'adaptive')""",
+                AND EXISTS (SELECT 1 FROM sources s WHERE s.url=entries.source AND s.adapter NOT IN ('adaptive','adaptive_pending'))""",
                 arrayOf(area,url,area))
             db.setTransactionSuccessful()
         }finally{db.endTransaction()}
@@ -338,7 +371,7 @@ class SourceIndexDb(context:Context):
         require(adapter in setOf("native","generic",AdultGalleryActions.INDEX_ADAPTER))
         writableDatabase.update("sources",ContentValues().apply{
             put("adapter",adapter)
-        },"url=? AND adapter<>'adaptive'",arrayOf(url))
+        },"url=? AND adapter NOT IN ('adaptive','adaptive_pending')",arrayOf(url))
     }
     fun enable(url:String,value:Boolean){
         val v=ContentValues().apply{put("enabled",if(value)1 else 0)}
@@ -425,6 +458,8 @@ class SourceIndexDb(context:Context):
             }
             if(promotedProvider){
                 db.execSQL("UPDATE sources SET area=?,adapter='adaptive' WHERE url=?",arrayOf(area,url))
+                if(state.adapter==AdaptiveProviderActions.PENDING)
+                    db.execSQL("UPDATE sources SET name=?,module_area=? WHERE url=?",arrayOf(name,area,url))
             }
             var fresh=0
             var admittedRepair=0
@@ -628,8 +663,14 @@ class SourceIndexDb(context:Context):
             val sites=sources().filter{SiteControls.key(it.url)==host&&!ProviderRetirement.isRetired(it.url)}
             require(sites.isNotEmpty()){"Register the website first"}
             for(site in sites){
-                assigned+=db.update("sources",ContentValues().apply{put("module_area",module)},
-                    "url=?",arrayOf(site.url))
+                assigned+=db.update("sources",ContentValues().apply{
+                    put("module_area",module)
+                    if(site.adapter==AdaptiveProviderActions.PENDING&&site.area!=module){
+                        require(module in AdaptiveProviderRouting.areas)
+                        put("area",module);put("history_epoch",Math.addExact(site.historyEpoch,1L))
+                        put("error","Adaptation pending")
+                    }
+                },"url=?",arrayOf(site.url))
             }
             db.setTransactionSuccessful()
         }finally{db.endTransaction()}
@@ -1500,10 +1541,30 @@ object SourceIndex {
         return if(prefs.getLong("stamp:"+address,-1L)==stamp)
             prefs.getLong("due:"+address,0L) else 0L
     }
+    internal fun retainAdaptationRequest(context:Context,address:String){
+        val prefs=requests(context)
+        synchronized(prefs){
+            if(!prefs.contains(address))check(prefs.edit().putLong(address,System.currentTimeMillis()).commit()){
+                "Website registration retained; catalogue scheduling unavailable"
+            }
+        }
+        if(AppPower.enabled(context))scheduleCatchup(context)
+    }
     private fun pendingChecks(context:Context,dueOnly:Boolean=true):List<Pair<String,Long>> {
         val prefs=requests(context)
         val now=System.currentTimeMillis()
+        // Recover an interrupted first enrollment even if it never reached
+        // the request journal. Do not reset a retained retry due time.
+        val pending=SourceIndexDb(context).use{db->db.sources().filter{
+            it.adapter==AdaptiveProviderActions.PENDING&&!ProviderRetirement.isRetired(it.url)
+        }.map{it.url}}
         return synchronized(prefs){
+            val missing=pending.filterNot{prefs.contains(it)}
+            if(missing.isNotEmpty()){
+                val edit=prefs.edit()
+                missing.forEach{edit.putLong(it,now)}
+                check(edit.commit()){"Unable to retain adaptation continuation"}
+            }
             prefs.all.mapNotNull{(address,value)->
                 if(!address.startsWith("https://")&&!address.startsWith("http://"))null
                 else (value as? Long)?.let{address to it}
@@ -2241,6 +2302,11 @@ object SourceIndex {
         if(ProviderRetirement.isRetired(source.url))return
         if(!AdultGalleryActions.automaticCatalogAllowed(source.url))
             throw IllegalStateException(AdultGalleryActions.AUTOMATION_RESTRICTED)
+        if(source.adapter==AdaptiveProviderActions.PENDING){
+            if(!stop()&&!Thread.currentThread().isInterrupted&&AppPower.enabled(context))
+                AdaptiveProviderActions.resumePending(context,source,stop=stop)
+            return
+        }
         if(source.adapter==AdaptiveProviderActions.ADAPTER){
             AdaptiveProviderActions.scan(context,source,stop,manual,previewOnly)
             return
@@ -2348,7 +2414,7 @@ object SourceIndex {
 
         }
     internal fun adaptiveAreas(context:Context):Set<String> = SourceIndexDb(context).use{db->
-        val active=db.sources().filter{it.adapter==AdaptiveProviderActions.ADAPTER&&
+        val active=db.sources().filter{AdaptiveProviderActions.isRegistration(it.adapter)&&
             !ProviderRetirement.isRetired(it.url)}
         active.map{it.area}.toSet()
     }
