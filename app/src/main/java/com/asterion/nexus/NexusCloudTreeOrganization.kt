@@ -264,16 +264,64 @@ internal object NexusCloudTreeOrganization {
                 .put("error",e.message.orEmpty().take(240)))
         }
     }
+    /** Journal creation separately: there is no moved source and an
+     * uncertain request cannot be retried without identifying its result. */
+    @Synchronized fun createFolder(c:Context,scope:String,directory:String,name:String,stop:AtomicBoolean):JSONObject{
+        val target=NexusCloudOperations.target(directory,name)
+        val client=FgTeraboxClient.forScope(c,scope)
+        val parentId=client.directoryIdentity(scope,directory)
+        return NexusPublicationLock.withFolderLocks(c.filesDir,scope,listOf(directory,target),stop::get){
+            active(stop,client,scope)
+            check(history(c).none{it.getString("scope")==scope&&it.getString("state") in setOf("REQUESTED","UNKNOWN","UNDO_REQUESTED","UNDO_UNKNOWN")&&
+                listOf(it.getString("source"),it.getString("target")).any{p->p==directory||p==target||target.startsWith(p+"/")||p.startsWith(target+"/")}
+            }){"Reconcile the affected operation in cloud organization history first"}
+            check(client.directoryIdentity(scope,directory)==parentId&&locate(client,scope,target,stop)==null){
+                "Parent identity changed or folder name already exists"
+            }
+            val j=JSONObject().put("version",1).put("id",UUID.randomUUID().toString()).put("scope",scope)
+                .put("source",directory).put("target",target).put("destinationId",parentId)
+                .put("kind","CREATE_FOLDER").put("copy",false).put("nodes",JSONArray())
+                .put("created",System.currentTimeMillis()).put("state","REQUESTED")
+            write(c,j)
+            try{
+                active(stop,client,scope)
+                val result=client.createDirectorySelected(scope,directory,parentId,name)
+                write(c,j.put("resultId",result))
+            }catch(e:Exception){return@withFolderLocks write(c,j.put("state","UNKNOWN").put("error",e.message.orEmpty().take(240)))}
+            reconcileCreated(c,j,client,stop)
+        }
+    }
+    private fun reconcileCreated(c:Context,j:JSONObject,client:FgTeraboxClient,stop:AtomicBoolean):JSONObject{
+        try{
+            val scope=j.getString("scope");val folder=j.getString("source");val target=j.getString("target")
+            active(stop,client,scope)
+            check(client.directoryIdentity(scope,folder)==j.getLong("destinationId")){"Reserved parent identity changed"}
+            val result=j.optLong("resultId",-1)
+            check(result>0){"Provider did not return a confirmed new folder identity"}
+            val actual=locate(client,scope,target,stop)
+            check(actual!=null&&actual.folder&&actual.id==result&&client.directoryIdentity(scope,target)==result){"Created folder identity is unconfirmed"}
+            check(list(client,scope,target,result,stop).isEmpty()){"Created folder was changed; review its contents"}
+            // Persist fresh metadata via the existing per-directory observation
+            // and index mechanism, without starting a whole-account scan.
+            for(page in 1..100000){
+                active(stop,client,scope)
+                if(client.refreshDirectoryPage(folder,page).length()<FgTeraboxClient.pageSize())break
+            }
+            return write(c,j.put("state","COMPLETED").put("error","").put("verifiedAt",System.currentTimeMillis()))
+        }catch(e:Exception){return write(c,j.put("state","UNKNOWN").put("error",e.message.orEmpty().take(240)))}
+    }
     @Synchronized fun reconcile(c:Context,id:String,stop:AtomicBoolean):JSONObject{
         val j=read(c,id);val scope=j.getString("scope");val client=FgTeraboxClient.forScope(c,scope)
         check(j.getString("state") in setOf("REQUESTED","UNKNOWN","UNDO_REQUESTED","UNDO_UNKNOWN"))
+        if(j.optString("kind")=="CREATE_FOLDER")return NexusPublicationLock.withFolderLocks(c.filesDir,scope,
+            listOf(j.getString("source"),j.getString("target")),stop::get){reconcileCreated(c,j,client,stop)}
         return NexusPublicationLock.withFolderLocks(c.filesDir,scope,
             locks(j.getString("source"),j.getString("target"),nodes(j)),stop::get){
             reconcileLocked(c,j,client,stop,j.getString("state").startsWith("UNDO"))
         }
     }
     @Synchronized fun undo(c:Context,id:String,stop:AtomicBoolean):JSONObject{
-        val j=read(c,id);check(j.getString("state")=="COMPLETED"&&!j.getBoolean("copy"))
+        val j=read(c,id);check(j.getString("state")=="COMPLETED"&&!j.getBoolean("copy")&&!j.has("kind"))
         val scope=j.getString("scope");val from=j.getString("target");val to=j.getString("source");val rows=nodes(j)
         val client=FgTeraboxClient.forScope(c,scope)
         return NexusPublicationLock.withFolderLocks(c.filesDir,scope,locks(from,to,rows),stop::get){
@@ -358,6 +406,21 @@ internal object NexusCloudTreeActions{
             dialog.show()
         }.setNegativeButton("Cancel",null).show()
     }
+    fun createFolder(a:Activity,scope:String,directory:String,changed:()->Unit){
+        val name=EditText(a).apply{setSingleLine();hint="Folder name"}
+        val dialog=AlertDialog.Builder(a).setTitle("Create cloud folder").setView(name).setNegativeButton("Cancel",null)
+            .setPositiveButton("Create",null).create()
+        dialog.setOnShowListener{
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener{
+                val entered=name.text.toString()
+                runCatching{NexusCloudOperations.target(directory,entered)}.getOrElse{name.error="Invalid folder name";return@setOnClickListener}
+                dialog.dismiss()
+                task(a,"Create folder",{stop->NexusCloudTreeOrganization.createFolder(a.applicationContext,scope,directory,entered,stop)},
+                    {detail(a,it,changed)},changed)
+            }
+        }
+        dialog.show()
+    }
     fun history(a:Activity,changed:()->Unit){
         task(a,"Read cloud organization history",{NexusCloudTreeOrganization.history(a.applicationContext)},{rows->
             if(rows.isEmpty())AlertDialog.Builder(a).setTitle("Organization history").setMessage("No recorded operations.").setPositiveButton("Close",null).show()
@@ -368,12 +431,16 @@ internal object NexusCloudTreeActions{
     }
     private fun detail(a:Activity,j:JSONObject,changed:()->Unit){
         val state=j.getString("state");val id=j.getString("id")
-        val builder=AlertDialog.Builder(a).setTitle(if(j.getBoolean("copy"))"Copy receipt" else "Move receipt")
+        val builder=AlertDialog.Builder(a).setTitle(when{
+            j.optString("kind")=="CREATE_FOLDER"->"Folder creation receipt"
+            j.getBoolean("copy")->"Copy receipt"
+            else->"Move receipt"
+        })
             .setMessage(j.getString("source")+" → "+j.getString("target")+"\n"+state+"\n"+j.optString("error"))
             .setPositiveButton("Close",null)
         if(state in setOf("REQUESTED","UNKNOWN","UNDO_REQUESTED","UNDO_UNKNOWN"))
             builder.setNeutralButton("Recheck"){_,_->task(a,"Reconcile",{NexusCloudTreeOrganization.reconcile(a.applicationContext,id,it)},{detail(a,it,changed)},changed)}
-        if(state=="COMPLETED"&&!j.getBoolean("copy"))
+        if(state=="COMPLETED"&&!j.getBoolean("copy")&&!j.has("kind"))
             builder.setNeutralButton("Undo"){_,_->AlertDialog.Builder(a).setTitle("Restore original location?")
                 .setMessage("Restore the exact verified object without overwriting an existing item.")
                 .setNegativeButton("Cancel",null).setPositiveButton("Undo"){_,_->task(a,"Rollback",{NexusCloudTreeOrganization.undo(a.applicationContext,id,it)},{detail(a,it,changed)},changed)}.show()}

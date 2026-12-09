@@ -820,6 +820,10 @@ internal fun NexusCloudMediaPane(
                                 }
                             }
                             DropdownMenuItem(text={Text("Manage TeraBox")},onClick={folderMenu=false;onManageSources()})
+                            val creationScope=activeAccount.ifBlank{accountScope}.ifBlank{selected.singleOrNull()?.scope.orEmpty()}
+                            if(browse.available&&creationScope.isNotBlank())DropdownMenuItem(text={Text("Create folder")},onClick={
+                                folderMenu=false;NexusCloudTreeActions.createFolder(activity,creationScope,path){requestMore(refresh=true)}
+                            })
                             DropdownMenuItem(text={Text("Organization history")},onClick={folderMenu=false;NexusCloudTreeActions.history(activity){requestMore(refresh=true)}})
                             DropdownMenuItem(text={Text("Refresh folder")},enabled=selected.isNotEmpty(),onClick={folderMenu=false;requestMore(refresh=true)})
                             DropdownMenuItem(text={Text("Prepare previews")},enabled=selected.isNotEmpty(),onClick={folderMenu=false;previewPreparation=true})

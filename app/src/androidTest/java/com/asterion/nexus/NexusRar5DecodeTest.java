@@ -1,17 +1,20 @@
 package com.asterion.nexus;
 
 import android.content.Context;
-import androidx.test.platform.app.InstrumentationRegistry;
-import org.junit.Test;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.zip.CRC32;
-import static org.junit.Assert.*;
+import java.util.Arrays;
 
 /** Synthetic, self-contained real RAR5 store-mode fixtures. No owner data,
  * provider session, or external network is needed for this test. */
 public class NexusRar5DecodeTest {
+    private static void check(boolean value,String reason){if(!value)throw new AssertionError(reason);}
+    public static void verify(Context context)throws Exception{
+        actualNativeDecoderExtractsKnownBytesAndZeroByteEntry(context);
+        corruptedMemberAndMissingEndCannotBeAccepted(context);
+    }
     private static void vint(ByteArrayOutputStream out,long n){
         do{int b=(int)(n&127);n>>>=7;out.write(b|(n==0?0:128));}while(n!=0);
     }
@@ -45,34 +48,32 @@ public class NexusRar5DecodeTest {
         if(end)block(out,new byte[]{5,0,0},new byte[0]);
         return out.toByteArray();
     }
-    @Test public void actualNativeDecoderExtractsKnownBytesAndZeroByteEntry()throws Exception{
-        Context context=InstrumentationRegistry.getInstrumentation().getTargetContext();
+    private static void actualNativeDecoderExtractsKnownBytesAndZeroByteEntry(Context context)throws Exception{
         File base=Files.createTempDirectory(context.getCacheDir().toPath(),"rar5-fixture").toFile();
         File source=new File(base,"fixture.rar");Files.write(source.toPath(),archive(false,true));
         try(NexusArchiveSession session=NexusArchiveSession.open(source,()->false)){
-            assertEquals("rar5",session.plan.format);
-            assertEquals(2,session.plan.files.size());assertEquals(5L,session.plan.bytes);
-            assertTrue(session.plan.directories.contains("chapter"));
+            check("rar5".equals(session.plan.format),"RAR5 plan format");
+            check(session.plan.files.size()==2&&session.plan.bytes==5L,"RAR5 plan extent");
+            check(session.plan.directories.contains("chapter"),"RAR5 nested directory");
             for(NexusArchiveSession.Member member:session.plan.files){
                 NexusArchiveSession.Verified proof=session.stageOne(member,base,()->false);
-                try{assertArrayEquals(member.length==0?new byte[0]:new byte[]{1,2,3,4,5},Files.readAllBytes(proof.file.toPath()));}
+                try{check(Arrays.equals(member.length==0?new byte[0]:new byte[]{1,2,3,4,5},Files.readAllBytes(proof.file.toPath())),"RAR5 original bytes differ");}
                 finally{proof.file.delete();}
             }
         }finally{source.delete();base.delete();}
     }
-    @Test public void corruptedMemberAndMissingEndCannotBeAccepted()throws Exception{
-        Context context=InstrumentationRegistry.getInstrumentation().getTargetContext();
+    private static void corruptedMemberAndMissingEndCannotBeAccepted(Context context)throws Exception{
         File base=Files.createTempDirectory(context.getCacheDir().toPath(),"rar5-corrupt").toFile();
         File source=new File(base,"fixture.rar");
         try{
             Files.write(source.toPath(),archive(false,false));
             try(NexusArchiveSession ignored=NexusArchiveSession.open(source,()->false)){
-                fail("Incomplete RAR5 accepted");
+                throw new AssertionError("Incomplete RAR5 accepted");
             }catch(IOException expected){}
             Files.write(source.toPath(),archive(true,true));
             try(NexusArchiveSession session=NexusArchiveSession.open(source,()->false)){
                 NexusArchiveSession.Verified proof=session.stageOne(session.plan.files.get(0),base,()->false);
-                proof.file.delete();fail("Corrupt RAR5 member accepted");
+                proof.file.delete();throw new AssertionError("Corrupt RAR5 member accepted");
             }catch(IOException expected){}
         }finally{source.delete();base.delete();}
     }

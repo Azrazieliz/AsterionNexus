@@ -551,6 +551,26 @@ public final class FgTeraboxClient {
         form.put("block_list","[]");
         postCloud("/api/create",query,form);
     }
+    /** Explicit creation under the selected folder identity. Return only an
+     * object identity supplied by the provider, not an assumed path match. */
+    public long createDirectorySelected(String scope,String parent,long parentId,String name)throws Exception {
+        String safeParent=safePath(parent),target=cloudJoin(safeParent,checkedCloudName(name));
+        requireScope(scope);
+        if(directoryIdentity(scope,safeParent)!=parentId)throw new IOException("Selected parent folder changed");
+        Map<String,String> query=new LinkedHashMap<>();
+        query.put("a","commit");
+        Map<String,String> form=new LinkedHashMap<>();
+        form.put("path",target);form.put("isdir","1");form.put("block_list","[]");
+        form.put("rtype","0");
+        JSONObject response;
+        try{response=postCloud("/api/create",query,form);}
+        finally{invalidateCloudFolder(safeParent);}
+        requireScope(scope);
+        long id=response.optLong("fs_id",-1L);
+        if(id<=0||!target.equals(response.optString("path","")))
+            throw new IOException("Folder creation response lacks exact new object identity");
+        return id;
+    }
     /** Fail-closed server-side move with source and destination verification. */
     public void moveFileChecked(String source,String directory,String name,
                                 long expectedSize)throws Exception {
@@ -572,12 +592,8 @@ public final class FgTeraboxClient {
         JSONArray files=new JSONArray();
         files.put(new JSONObject().put("path",from).put("dest",dest)
             .put("newname",name));
-        Map<String,String> query=new LinkedHashMap<>();
-        query.put("onnest","fail");query.put("opera","move");
-        Map<String,String> form=new LinkedHashMap<>();
-        form.put("async","0");form.put("filelist",files.toString());
-        form.put("ondup","fail");
-        postCloud("/api/filemanager",query,form);
+        try{manageCloudFile("move",files);}
+        finally{invalidateCloudFolder(cloudParent(from));invalidateCloudFolder(dest);}
         JSONObject readBack=fileDetails(target);
         if(!target.equals(readBack.optString("path","")))
             throw new IOException("Move response unverified: destination path");
