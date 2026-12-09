@@ -18,6 +18,7 @@ import org.asterion.runtime.PackageView
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -126,23 +127,41 @@ class NexusNativeAsterionActivity:Activity(){
             WindowInsetsCompat.CONSUMED
         }
         setContentView(root);ViewCompat.requestApplyInsets(root)
-        open(null,privateReview?.revision)
+        // A recreated Activity recovers the exact previously displayed
+        // revision, not whatever newer revision happens to be available.
+        // Never restore trust, signing, task or compute grants from a Bundle.
+        val retainedRevision=state?.getString("nexus.inspectedRevision")
+            ?.takeIf{it.matches(Regex("[0-9a-f]{64}"))}
+        open(null,privateReview?.revision?:retainedRevision)
     }
 
-    private fun releaseView(){
+    override fun onSaveInstanceState(outState:Bundle){
+        displayedRevision?.let{outState.putString("nexus.inspectedRevision",it)}
+        super.onSaveInstanceState(outState)
+    }
+
+    private fun releaseView():CountDownLatch{
         recognitionReview?.dismiss();recognitionReview=null
         if(::recognitionAction.isInitialized)recognitionAction.visibility=android.view.View.GONE
         inputSelection=null;outputChoice=null;sessionInputs.clear()
         artworkPins.forEach(NexusNativeArtworkProvider::revoke);artworkPins.clear()
-        view?.close();view=null
+        // PackageView owns a second serialized native worker. Cancelling
+        // its actions does not establish that it has returned all descriptors,
+        // media and native request handles. Never release the receiver session
+        // until its explicit worker-drained callback has fired.
+        val drained=CountDownLatch(1)
+        val old=view;view=null
+        if(old==null)drained.countDown() else old.closeWithRelease{drained.countDown()}
         panel.removeAllViews()
+        return drained
     }
 
     private fun open(grant:NexusNativeTaskOptions.Admission?,expected:String?,durable:Boolean=false){
         if(busy||disposed.get()||inputSelection!=null||outputChoice!=null||recognitionReview!=null)return
         if(privateReview!=null&&(grant!=null||durable))return
         val dependencies=if(grant!=null)dependencyUris.toList()else emptyList()
-        busy=true;action.isEnabled=false;dependencyAction.isEnabled=false;releaseView()
+        busy=true;action.isEnabled=false;dependencyAction.isEnabled=false
+        val drained=releaseView()
         status.text="Opening exact package revision…"
         val cancellation=CancellationSignal()
         signal=cancellation
@@ -152,6 +171,7 @@ class NexusNativeAsterionActivity:Activity(){
                 // A failed reopen must never leave the old compute grant
                 // active after the owner has requested revocation. Release
                 // the prior exact session before admitting a new one.
+                drained.await()
                 val previous=active;active=null
                 previous?.close()
                 cancellation.throwIfCanceled()
@@ -365,8 +385,12 @@ class NexusNativeAsterionActivity:Activity(){
 
     override fun onDestroy(){
         disposed.set(true);signal?.cancel()
-        if(::panel.isInitialized)releaseView()
-        io.execute{try{active?.close()}finally{active=null}}
+        val drained=if(::panel.isInitialized)releaseView() else CountDownLatch(0)
+        io.execute{
+            try{drained.await();active?.close()}
+            catch(failure:Exception){android.util.Log.w("NexusNativeAsterion","Native session release incomplete",failure)}
+            finally{active=null}
+        }
         io.shutdown()
         super.onDestroy()
     }

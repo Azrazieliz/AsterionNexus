@@ -62,19 +62,25 @@ internal class NexusNativeDocumentSession private constructor(
                     client,STAGING_LIMIT,signal)
                 document=opened
                 val native=opened.runtime()
-                val capabilities=JSONObject(native.request("{\"method\":\"capabilities\"}"))
-                if(capabilities.optString("protocol")!="asterion.native/1")
-                    throw IOException("Current neutral native package required")
-                val inspection=JSONObject(native.request("{\"method\":\"inspect\"}"))
-                if(expectedRevision!=null&&inspection.getString("revision")!=expectedRevision)
-                    throw IOException("The original changed. Reopen it before enabling computation.")
-                if(grant!=null&&!capabilities.optBoolean("compute"))
-                    throw IOException("Native runtime did not grant trusted computation")
-                if(inspectionTrust!=null&&(capabilities.optString("authority")!="Authorized"||
-                    capabilities.optBoolean("edit")||capabilities.optBoolean("compute")))
-                    throw IOException("Private review requires exact trusted read-only native inspection")
-                signal.throwIfCanceled()
-                return NexusNativeDocumentSession(client,opened,pins,inspection,capabilities.optBoolean("compute"),durable,grant?.resources?.getLong("read_bytes")?:0L)
+                // Inspection and capability requests may traverse actual
+                // native objects. Connect cancellation until opening finishes.
+                signal.setOnCancelListener(native::cancel)
+                try{
+                    signal.throwIfCanceled()
+                    val capabilities=JSONObject(native.request("{\"method\":\"capabilities\"}"))
+                    if(capabilities.optString("protocol")!="asterion.native/1")
+                        throw IOException("Current neutral native package required")
+                    val inspection=JSONObject(native.request("{\"method\":\"inspect\"}"))
+                    if(expectedRevision!=null&&inspection.getString("revision")!=expectedRevision)
+                        throw IOException("The original changed. Reopen it before enabling computation.")
+                    if(grant!=null&&(!capabilities.optBoolean("compute")||capabilities.optString("authority")!="Authorized"))
+                        throw IOException("Native runtime did not grant independently trusted computation")
+                    if(inspectionTrust!=null&&(capabilities.optString("authority")!="Authorized"||
+                        capabilities.optBoolean("edit")||capabilities.optBoolean("compute")))
+                        throw IOException("Private review requires exact trusted read-only native inspection")
+                    signal.throwIfCanceled()
+                    return NexusNativeDocumentSession(client,opened,pins,inspection,capabilities.optBoolean("compute"),durable,grant?.resources?.getLong("read_bytes")?:0L)
+                }finally{signal.setOnCancelListener(null)}
             }catch(failure:Throwable){
                 try{document?.close()}catch(cleanup:Throwable){failure.addSuppressed(cleanup)}
                 try{pins?.close()}catch(cleanup:Throwable){failure.addSuppressed(cleanup)}

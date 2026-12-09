@@ -19,6 +19,17 @@ class NativeRuntimeIntegration(unittest.TestCase):
         self.assertIn("choice.selection.selected(uri)", source)
         self.assertIn("inputSelection=null;outputChoice=null", source)
 
+    def test_native_view_worker_drains_before_session_release(self):
+        source = (ROOT / "app/src/main/java/com/asterion/nexus/NexusNativeAsterionActivity.kt").read_text()
+        self.assertIn("old.closeWithRelease{drained.countDown()}", source)
+        self.assertIn("drained.await()\n                val previous=active;active=null", source)
+        self.assertIn("try{drained.await();active?.close()}", source)
+        self.assertIn('outState.putString("nexus.inspectedRevision",it)', source)
+        self.assertIn("open(null,privateReview?.revision?:retainedRevision)", source)
+        session = (ROOT / "app/src/main/java/com/asterion/nexus/NexusNativeDocumentSession.kt").read_text()
+        self.assertIn("signal.setOnCancelListener(native::cancel)", session)
+        self.assertIn("signal.setOnCancelListener(null)", session)
+
     def test_contract_retains_source_only_boundary(self):
         contract = json.loads((ROOT / "spec/nexus-corpus-contract.v1.json").read_text())
         self.assertEqual(contract["reviewedConsumer"]["nexusPinnedRuntime"], subprocess.check_output(
