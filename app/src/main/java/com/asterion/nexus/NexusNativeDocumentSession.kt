@@ -20,7 +20,8 @@ internal class NexusNativeDocumentSession private constructor(
     private val dependencyPins:NexusNativeTaskOptions.DependencyPins?,
     val inspection:JSONObject,
     val compute:Boolean,
-    val durableTasks:Boolean
+    val durableTasks:Boolean,
+    val reviewReadBytes:Long
 ):Closeable{
     val runtime:NativePackage get()=document.runtime()
     val revision:String get()=inspection.getString("revision")
@@ -64,7 +65,7 @@ internal class NexusNativeDocumentSession private constructor(
                 if(grant!=null&&!capabilities.optBoolean("compute"))
                     throw IOException("Native runtime did not grant trusted computation")
                 signal.throwIfCanceled()
-                return NexusNativeDocumentSession(client,opened,pins,inspection,capabilities.optBoolean("compute"),durable)
+                return NexusNativeDocumentSession(client,opened,pins,inspection,capabilities.optBoolean("compute"),durable,grant?.resources?.getLong("read_bytes")?:0L)
             }catch(failure:Throwable){
                 try{document?.close()}catch(cleanup:Throwable){failure.addSuppressed(cleanup)}
                 try{pins?.close()}catch(cleanup:Throwable){failure.addSuppressed(cleanup)}

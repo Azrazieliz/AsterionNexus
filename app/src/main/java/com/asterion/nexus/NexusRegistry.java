@@ -19,7 +19,7 @@ public final class NexusRegistry {
     private static final String DB_NAME="nexus_registry_v1.sqlite";
 
     private static final class Database extends SQLiteOpenHelper {
-        Database(Context app){super(app,DB_NAME,null,20);setWriteAheadLoggingEnabled(true);}
+        Database(Context app){super(app,DB_NAME,null,21);setWriteAheadLoggingEnabled(true);}
         @Override public void onConfigure(SQLiteDatabase db){
             super.onConfigure(db);db.setForeignKeyConstraintsEnabled(true);
         }
@@ -29,7 +29,13 @@ public final class NexusRegistry {
             db.execSQL("CREATE INDEX idx_nexus_library_names ON locations(display_name COLLATE NOCASE)");
             db.execSQL("CREATE INDEX idx_nexus_library_sources ON locations(source_kind,account_key)");
             db.execSQL("CREATE TABLE jobs(job_key TEXT PRIMARY KEY,stage TEXT NOT NULL,received INTEGER NOT NULL DEFAULT 0,created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL,error_code TEXT)");
-            createFileRatings(db);createRemoteLocations(db);createCollections(db);createEvictions(db);createPlayback(db);createBookmarks(db);createCloudProofs(db);createPublicationStaging(db);createCloudProgress(db);createOrganizationReview(db);createCleanupAttempts(db);createGalleryRoutes(db);createDeviceProgress(db);createDeviceContentProofs(db);createPdfSourceReceipts(db);NexusRelationRevision.install(db);NexusRegistryInventoryRevision.install(db);NexusCorpusProofRevision.install(db);
+            createFileRatings(db);createRemoteLocations(db);createCollections(db);createEvictions(db);createPlayback(db);createBookmarks(db);createCloudProofs(db);createPublicationStaging(db);createCloudProgress(db);createOrganizationReview(db);createCleanupAttempts(db);createGalleryRoutes(db);createDeviceProgress(db);createDeviceContentProofs(db);createPdfSourceReceipts(db);NexusRelationRevision.install(db);NexusRegistryInventoryRevision.install(db);NexusCorpusProofRevision.install(db);createRecognitionReviews(db);
+        }
+        private void createRecognitionReviews(SQLiteDatabase db){
+            // Owner observations only, never a new taxonomy, canonical
+            // writer, rating, tag or implied learning authorization.
+            db.execSQL("CREATE TABLE IF NOT EXISTS native_recognition_reviews(id INTEGER PRIMARY KEY AUTOINCREMENT,event_id TEXT NOT NULL UNIQUE,source_key TEXT NOT NULL CHECK(length(source_key)=64),source_sha TEXT NOT NULL CHECK(length(source_sha)=64),source_bytes INTEGER NOT NULL CHECK(source_bytes>0),record_json TEXT NOT NULL,created_at INTEGER NOT NULL)");
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_native_recognition_reviews_source ON native_recognition_reviews(source_key,source_sha,source_bytes,id)");
         }
         private void createOrganizationReview(SQLiteDatabase db){
             db.execSQL("CREATE TABLE IF NOT EXISTS organization_review(account TEXT NOT NULL,path TEXT NOT NULL,fs_id INTEGER NOT NULL,bytes INTEGER NOT NULL,reason TEXT NOT NULL,proposed_folder TEXT NOT NULL,state TEXT NOT NULL DEFAULT 'pending',updated_at INTEGER NOT NULL,PRIMARY KEY(account,path))");
@@ -59,12 +65,12 @@ public final class NexusRegistry {
             db.execSQL("CREATE TABLE IF NOT EXISTS local_evictions(sha256 TEXT PRIMARY KEY REFERENCES originals(sha256),account TEXT NOT NULL,fs_id INTEGER NOT NULL,remote_md5 TEXT NOT NULL,bytes INTEGER NOT NULL,verified_at INTEGER NOT NULL,state TEXT NOT NULL CHECK(state IN ('PREPARED','EVICTED')))");
         }
         @Override public void onUpgrade(SQLiteDatabase db,int old,int current){
-            if(old<1||current!=20||old>=current)throw new IllegalStateException("Unsupported Nexus registry migration");
+            if(old<1||current!=21||old>=current)throw new IllegalStateException("Unsupported Nexus registry migration");
             if(old==1)createFileRatings(db);
             if(old<3)createRemoteLocations(db);
             else db.execSQL("CREATE INDEX IF NOT EXISTS idx_content_relation_source ON content_relations(source_sha,output_sha)");
             if(old<4)createCollections(db);
-            createEvictions(db);createPlayback(db);createBookmarks(db);createCloudProofs(db);createPublicationStaging(db);createCloudProgress(db);createOrganizationReview(db);createCleanupAttempts(db);createGalleryRoutes(db);createDeviceProgress(db);createDeviceContentProofs(db);createPdfSourceReceipts(db);NexusRelationRevision.install(db);NexusRegistryInventoryRevision.install(db);NexusCorpusProofRevision.install(db);
+            createEvictions(db);createPlayback(db);createBookmarks(db);createCloudProofs(db);createPublicationStaging(db);createCloudProgress(db);createOrganizationReview(db);createCleanupAttempts(db);createGalleryRoutes(db);createDeviceProgress(db);createDeviceContentProofs(db);createPdfSourceReceipts(db);NexusRelationRevision.install(db);NexusRegistryInventoryRevision.install(db);NexusCorpusProofRevision.install(db);createRecognitionReviews(db);
         }
         private void createPdfSourceReceipts(SQLiteDatabase db){
             // A converted edition does not invent a registered local copy
@@ -219,6 +225,45 @@ public final class NexusRegistry {
                     throw new IllegalStateException("Device receipt was not stored");
                 db.setTransactionSuccessful();
             }finally{db.endTransaction();}
+        }finally{helper.close();}
+    }
+
+    /** Append an explicitly reviewed, exact-source-bound observation.
+     * Retries with the same event ID may not replace prior evidence. */
+    long appendNativeRecognitionReview(String event,String source,String sha,long bytes,String record){
+        requireRatingIdentity(source);requireRatingIdentity(sha);
+        if(event==null||!event.matches("[0-9a-f-]{36}")||bytes<=0||record==null||record.length()>131072)
+            throw new IllegalArgumentException("Invalid recognition review receipt");
+        Database helper=new Database(app);
+        try{
+            SQLiteDatabase db=helper.getWritableDatabase();db.beginTransaction();
+            try{
+                ContentValues row=new ContentValues();
+                row.put("event_id",event);row.put("source_key",source);row.put("source_sha",sha);
+                row.put("source_bytes",bytes);row.put("record_json",record);row.put("created_at",System.currentTimeMillis());
+                db.insertWithOnConflict("native_recognition_reviews",null,row,SQLiteDatabase.CONFLICT_IGNORE);
+                long id;
+                try(Cursor c=db.rawQuery("SELECT id,source_key,source_sha,source_bytes,record_json FROM native_recognition_reviews WHERE event_id=?",new String[]{event})){
+                    if(!c.moveToFirst()||!source.equals(c.getString(1))||!sha.equals(c.getString(2))||bytes!=c.getLong(3)||!record.equals(c.getString(4)))
+                        throw new IllegalStateException("Recognition review event conflict");
+                    id=c.getLong(0);
+                }
+                db.setTransactionSuccessful();return id;
+            }finally{db.endTransaction();}
+        }finally{helper.close();}
+    }
+    List<String> nativeRecognitionReviews(String source,String sha,long bytes,long before,int limit){
+        requireRatingIdentity(source);requireRatingIdentity(sha);
+        if(bytes<=0||before<=0||limit<1||limit>32)throw new IllegalArgumentException("Invalid review page");
+        Database helper=new Database(app);
+        try(Cursor c=helper.getReadableDatabase().rawQuery("SELECT id,record_json FROM native_recognition_reviews WHERE source_key=? AND source_sha=? AND source_bytes=? AND id<? ORDER BY id DESC LIMIT ?",
+                new String[]{source,sha,Long.toString(bytes),Long.toString(before),Integer.toString(limit)})){
+            List<String> result=new ArrayList<>();
+            while(c.moveToNext()){
+                try{result.add(new org.json.JSONObject(c.getString(1)).put("localEventRow",c.getLong(0)).toString());}
+                catch(org.json.JSONException e){throw new IllegalStateException("Retained recognition review damaged",e);}
+            }
+            return result;
         }finally{helper.close();}
     }
 

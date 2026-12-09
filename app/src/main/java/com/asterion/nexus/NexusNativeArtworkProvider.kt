@@ -17,6 +17,7 @@ import com.openlocal.office.core.FgTeraboxClient
 import com.openlocal.office.core.FgTeraboxDocumentsProvider
 import java.io.FileNotFoundException
 import java.io.IOException
+import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Semaphore
@@ -32,7 +33,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 class NexusNativeArtworkProvider:ContentProvider(){
     private data class Metadata(val name:String,val mime:String,val bytes:Long,val modified:Long?)
     private data class Pin(val uri:Uri,val metadata:Metadata,val expectedSha:String?,val expectedMd5:String?,
-                           val check:()->Unit,val live:()->Unit,val expires:Long,
+                           val check:()->Unit,val live:()->Unit,val expires:Long,val sourceKey:String,
                            val active:AtomicBoolean=AtomicBoolean(true),val claimed:AtomicBoolean=AtomicBoolean(false))
     companion object{
         private val pins=ConcurrentHashMap<String,Pin>()
@@ -102,8 +103,46 @@ class NexusNativeArtworkProvider:ContentProvider(){
             for((id,pin) in pins)if(!pin.active.get()||pin.expires<now){pin.active.set(false);pins.remove(id,pin)}
             require(pins.size<32){"Too many active original input selections"}
             val id=UUID.randomUUID().toString()
-            pins[id]=Pin(uri,fixed,registered?.sha256,remote?.md5?.takeIf{it.isNotEmpty()},::check,::live,now+LIFETIME)
+            // Distinguish the exact selected location as well as the content.
+            // Retain a digest rather than a provider URI or account credential.
+            val location=org.json.JSONObject().put("uri",uri.toString())
+                .put("registeredLocation",registered?.locationId?:org.json.JSONObject.NULL)
+                .put("cloudAccount",remote?.account?:org.json.JSONObject.NULL)
+                .put("cloudPath",remote?.path?:org.json.JSONObject.NULL)
+            val sourceKey=NexusNativeRecognitionReview.digest(location)
+            pins[id]=Pin(uri,fixed,registered?.sha256,remote?.md5?.takeIf{it.isNotEmpty()},::check,::live,now+LIFETIME,sourceKey)
             return Uri.parse("content://"+app.packageName+".native-artwork/"+id)
+        }
+        /** Explicit owner review only: hash the same scoped original stream
+         * using its provider revision/permission checks. Ordinary Library
+         * reading never enters this verification path. */
+        internal fun reviewOriginal(c:Context,uri:Uri,name:String,maximum:Long,signal:CancellationSignal):NexusNativeRecognitionReview.Original{
+            require(maximum>0)
+            signal.throwIfCanceled()
+            val capture=pin(c,uri,name)
+            try{
+                val admitted=checkNotNull(pins[capture.lastPathSegment])
+                require(admitted.metadata.bytes<=maximum){"Original exceeds authorized review read budget"}
+                val fd=c.contentResolver.openFileDescriptor(capture,"r",signal)?:throw IOException("Original review capture unavailable")
+                val hash=MessageDigest.getInstance("SHA-256")
+                var total=0L
+                ParcelFileDescriptor.AutoCloseInputStream(fd).use{input->
+                    val block=ByteArray(64*1024)
+                    while(true){
+                        signal.throwIfCanceled()
+                        val n=input.read(block)
+                        if(n<0)break
+                        require(n>0&&n.toLong()<=maximum-total){"Original exceeds authorized review read budget"}
+                        hash.update(block,0,n);total+=n
+                    }
+                    fd.checkError()
+                }
+                signal.throwIfCanceled();admitted.check()
+                require(total>0&&(admitted.metadata.bytes<0||admitted.metadata.bytes==total)){"Original extent changed"}
+                val sha=hash.digest().joinToString(""){ "%02x".format(it.toInt() and 255) }
+                require(admitted.expectedSha==null||admitted.expectedSha==sha){"Registered original hash changed"}
+                return NexusNativeRecognitionReview.Original(admitted.sourceKey,sha,total)
+            }finally{revoke(capture)}
         }
         internal fun isActive(uri:Uri):Boolean{
             val pin=pins[uri.lastPathSegment]?:return false

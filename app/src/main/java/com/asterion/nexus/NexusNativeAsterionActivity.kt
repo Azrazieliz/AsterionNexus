@@ -38,6 +38,8 @@ class NexusNativeAsterionActivity:Activity(){
     private lateinit var status:TextView
     private lateinit var action:Button
     private lateinit var dependencyAction:Button
+    private lateinit var recognitionAction:Button
+    private var recognitionReview:NexusNativeRecognitionReviewDialog?=null
     private var dependencyUris:List<Uri> = emptyList()
     private val sessionInputs=linkedSetOf<Uri>()
     private val artworkPins=linkedSetOf<Uri>()
@@ -101,8 +103,10 @@ class NexusNativeAsterionActivity:Activity(){
             setPadding(12,4,12,4)
         }
         panel=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL}
+        recognitionAction=Button(this).apply{text="Review retained recognition";isAllCaps=false;visibility=android.view.View.GONE}
         root.addView(header,LinearLayout.LayoutParams(-1,-2))
         root.addView(status,LinearLayout.LayoutParams(-1,-2))
+        root.addView(recognitionAction,LinearLayout.LayoutParams(-1,-2))
         root.addView(panel,LinearLayout.LayoutParams(-1,0,1f))
         WindowCompat.setDecorFitsSystemWindows(window,false)
         ViewCompat.setOnApplyWindowInsetsListener(root){v,insets->
@@ -116,6 +120,8 @@ class NexusNativeAsterionActivity:Activity(){
     }
 
     private fun releaseView(){
+        recognitionReview?.dismiss();recognitionReview=null
+        if(::recognitionAction.isInitialized)recognitionAction.visibility=android.view.View.GONE
         inputSelection=null;outputChoice=null;sessionInputs.clear()
         artworkPins.forEach(NexusNativeArtworkProvider::revoke);artworkPins.clear()
         view?.close();view=null
@@ -123,7 +129,7 @@ class NexusNativeAsterionActivity:Activity(){
     }
 
     private fun open(grant:NexusNativeTaskOptions.Admission?,expected:String?,durable:Boolean=false){
-        if(busy||disposed.get()||inputSelection!=null||outputChoice!=null)return
+        if(busy||disposed.get()||inputSelection!=null||outputChoice!=null||recognitionReview!=null)return
         val dependencies=if(grant!=null)dependencyUris.toList()else emptyList()
         busy=true;action.isEnabled=false;dependencyAction.isEnabled=false;releaseView()
         status.text="Opening exact package revision…"
@@ -226,6 +232,24 @@ class NexusNativeAsterionActivity:Activity(){
         }
         view=surface
         panel.addView(surface,LinearLayout.LayoutParams(-1,-1))
+        val original=selectedArtwork
+        if(original!=null&&session.durableTasks&&session.compute&&session.inspection.optString("profile")=="E08"){
+            recognitionAction.visibility=android.view.View.VISIBLE
+            recognitionAction.setOnClickListener{
+                if(!disposed.get()&&!busy&&view===surface&&inputSelection==null&&outputChoice==null&&recognitionReview==null){
+                    action.isEnabled=false;dependencyAction.isEnabled=false;recognitionAction.isEnabled=false
+                    panel.visibility=android.view.View.INVISIBLE
+                    val review=NexusNativeRecognitionReviewDialog(this,io,session,original,selectedArtworkName){
+                        recognitionReview=null
+                        if(!disposed.get()&&view===surface){
+                            panel.visibility=android.view.View.VISIBLE
+                            action.isEnabled=true;dependencyAction.isEnabled=!compute;recognitionAction.isEnabled=true
+                        }
+                    }
+                    recognitionReview=review;review.show()
+                }
+            }
+        }
     }
 
     @Deprecated("Android document picker")
