@@ -3,12 +3,12 @@
   "recorded_date": "2026-12-09",
   "branch": "work/nexus-production-correction-20261206",
   "starting_checkpoint": "7b8e30bccc38824171794af904583e063e34c8f7",
-  "code_candidate": "df14359f3414ba4cf8080d21813680f73bfd021c",
+  "code_candidate": "6bd37985601352829f57bd1c6c1cb41348dd53c9",
   "release_ready": false,
   "completion": false,
   "owner_accepted": false,
   "authority": "Asterion_Nexus_Complete_Corrective_Roadmap.md; newest explicit owner directive controls",
-  "status_note": "Connected-system continuation after C170: UI/navigation/Library/Downloads, native retained E08 review, original publication/recovery, automatic metadata observation, and comic region review/regeneration source committed. Original 370 requirements and 170 historical corrective batches retained; no requirement physically accepted or falsely closed. Source-only hold remains; no tests/build/deployment/acquisition/migration executed. End-to-end source closure not achieved.",
+  "status_note": "Connected-system continuation after C170: previous UI/navigation/Library/Downloads, native retained E08 review, original publication/recovery, automatic metadata observation, and comic region review/regeneration source retained. Additional connected E09 acquisition and Creator continuation/actual file inspection, Pixiv and X account-following/authorization and durable Pixiv history recovery, and K07 signed staging verification/discrepancy inspection committed. All original 370 requirements and 170 historical corrective batches preserved; no requirement physically accepted or falsely closed. Source-only hold remains; no tests/build/deployment/acquisition/migration executed. End-to-end source closure not achieved.",
   "source_registers": [
     {
       "path": "docs/nexus-execution-evidence-20261202.json",
@@ -12473,11 +12473,11 @@
       "new_workflow_runs_observed": 0,
       "all_prior_branch_runs_completed": true,
       "validation_required_after_source_corrections": true,
-      "current_source_candidate": "2a1827468b7d15e14f64789f70e1fda87e6402bf",
+      "current_source_candidate": "6bd37985601352829f57bd1c6c1cb41348dd53c9",
       "training_started": false,
       "corpus_acquisition_executed": false,
       "migration_executed": false,
-      "latest_workflow_observation_note": "Branch Actions query: historical specification validation success 48191998039, UI contract failure 48191997980 at 10acf7fac19e30de37bda92ae282e8fe6957b698; UI job 147921971402 failed on obsolete showStorage anchor, corrected by C155, not rerun. No C145–C155 build, test dispatch, deployment, actual acquisition/training or migration started in this continuation. C156–C162 source-only [skip ci] commits; no new execution initiated. Current workflow state checked separately.",
+      "latest_workflow_observation_note": "Branch Actions query: historical specification validation success 48191998039, UI contract failure 48191997980 at 10acf7fac19e30de37bda92ae282e8fe6957b698; UI job 147921971402 failed on obsolete showStorage anchor, corrected by C155, not rerun. No C145–C155 build, test dispatch, deployment, actual acquisition/training or migration started in this continuation. C156–C162 source-only [skip ci] commits; no new execution initiated. Current workflow state checked separately. Subsequent connected-system source-only commits retained [skip ci]; no build/test dispatch, deployment, actual acquisition/training or migration invoked. Current native integration pin remains 1682607deec030a3fd6dbe8dabcad02765bf2fdc; this is not source or operational qualification.",
       "non_build_checks_20261209": [
         {
           "scope": "C135 parent-only directory move delta SQL",
@@ -13886,6 +13886,110 @@
         "General non-flat artwork restoration and difficult text masks are still unresolved; conservative safe-bubble reconstruction is not full artwork restoration.",
         "Complete OCR coverage, owner correction of unreadable regions, native-resolution arbitrary complex restoration, reading order/layout and lettering fidelity for actual full comics; general PDF/document editing and all remaining donor readers/editors.",
         "Source/API compatibility and real physical comparative review/quality acceptance remain unverified. No translation or rendering executed."
+      ]
+    },
+    {
+      "id": "SYS-E09-NATIVE-STAGING-20261209",
+      "scope": "Native E09 acquisition and Creator foreground continuation, exact candidate and published artifact inspection",
+      "commits": [
+        "ddf489e35af0929aa62e912bd1537ac3302b2a2b",
+        "d41c02749ea727cf65a3296ce6c0c6c7790bae33"
+      ],
+      "status": "partial_source_implementation_unverified",
+      "requirements": [
+        "RC02",
+        "RC04",
+        "RC07",
+        "OWNER-CANONICAL-KNOWLEDGE-ONLY"
+      ],
+      "implemented": [
+        "Retained exact signed acquisition and Creator foreground continuation, bounded native slices with per-operation durable intent, observed sequence/phase and source-index progress; unchanged/no-progress, terminal, authority and cancellation boundaries; separate explicit publication confirmation.",
+        "Structured actual native progress/inspection/verification and paginated detailed receipts; historical and selected grant/dependency contexts distinguished.",
+        "Private same-APK read-only native review provider pins candidate or reviewed published file identity, revision, byte extent and SHA-256 against the actual open descriptor. Shared native derivative renderer opens the real signed artifact with selected public trust, without editing, computation or publication authorization.",
+        "Foreground cancellation and explicit recovery of retained operations preserve actual committed native state; published registration and memory-enrollment continuation remain distinct from publication."
+      ],
+      "regression_sources": [
+        "app/src/test/java/com/asterion/nexus/NexusNativeAdvancePolicyTest.kt",
+        "app/src/test/java/com/asterion/nexus/NexusPrivateReviewSourceTest.kt"
+      ],
+      "remaining": [
+        "Native runtime WP09 remains at 1682607deec030a3fd6dbe8dabcad02765bf2fdc. Issue #2 documents missing targeted incremental acquisition, actual observed/verified native evidence and indexing contracts, inherited access for child packages, mutable URI-backed sessions, cancellation/inspection after source revocation and native full Library semantic operations.",
+        "Complete independent sealed evaluation, signed closure and owner acceptance/rejection, competence initialization, native reconstruction and canonical activation must be demonstrated by actual native operations; host staging is not acceptance.",
+        "Source/API compatibility and physical lifecycle, grant-expiry, interruption, recovery, actual candidate inspection and end-to-end acquisition/Creator verification remain unexecuted."
+      ]
+    },
+    {
+      "id": "SYS-PROVIDER-ACCOUNT-FOLLOWING-20261209",
+      "scope": "Pixiv account-specific subscriptions, following import and acquisition authorization; distinct X authenticated observations and public watches; durable Pixiv history request recovery",
+      "commits": [
+        "f439435588fd7f307639dbc8d437bd04964dfb74",
+        "71f6a105862907b59d16a0d182f3c5071db34525",
+        "eab4d4f49007cfc50d0b89fa70604ca32d105f3d",
+        "00f0ae0178ec48d1df5b5f664ee9105a5589c215",
+        "6bd37985601352829f57bd1c6c1cb41348dd53c9"
+      ],
+      "status": "partial_source_implementation_unverified",
+      "requirements": [
+        "NX-028",
+        "NX-040",
+        "A03",
+        "A17",
+        "D22",
+        "D28",
+        "D31",
+        "OWNER-IMPORT",
+        "nexus:ACQ-028",
+        "ACQ-028",
+        "nexus:M006",
+        "M006",
+        "control:9",
+        "control:10",
+        "workflow:7"
+      ],
+      "implemented": [
+        "Non-destructive Pixiv v7 database migration retains old globally scoped rows; previously proven membership admitted paused to exact original account only. Explicit owner adoption of unattributed subscription rows remains separate and paused. Per-account subscription controls, cursor, history, artwork preview and bookmark state; global downloaded original bytes remain shared rather than cloned.",
+        "Actual request cookie and numeric account are pinned together; worker, feed and source authorization, deferred publication, summaries, preview and feed continuation no longer silently inherit a different session. Durable DB authorization settings are the scheduler/UI settings; atomic work and account-bookmark receipt commit.",
+        "X directory distinguishes retained authenticated account observations (including incomplete imports) from device-local public watches; each exact numeric member and receipt remain independently inspectable. Explicit public-watch preparation defaults paused and cannot infer active account or transfer authority from a historical import.",
+        "Manual Pixiv backfill journal retains exact account and request through queued, running, held and completed transitions; explicit account-scoped recovery, foreground refusal and process-death retention. Scope-specific pending Live requests, exact archive ID terminal result counts, and engine-owned lease release avoid false completion or releasing an unrelated worker.",
+        "Updated and connected isolated SQLite/instrumentation fixture sources for account isolation, historical receipt readback upgrade, cancellation, X observation separation and durable request claims."
+      ],
+      "regression_sources": [
+        "app/src/test/java/com/azrael/pixivdumpsync/PixivAccountSyncScopeTest.kt",
+        "app/src/androidTest/java/com/azrael/pixivdumpsync/PixivPublicationSimulation.kt",
+        "app/src/androidTest/java/com/azrael/pixivdumpsync/XRetainedFollowingSimulation.kt"
+      ],
+      "remaining": [
+        "Actual provider authentication, import paging, large populations, provider response/identity changes, original retrieval, live/backfill recovery, foreground service lifetime, account switching and physical UI still require execution and owner review.",
+        "Remaining provider-specific catalogue, adaptive discovery, original-byte paths and inherited donor UI requirements are not closed by account isolation.",
+        "No provider network acquisition, actual owner database migration, test or device execution performed in source-only phase."
+      ]
+    },
+    {
+      "id": "SYS-K07-NATIVE-STAGING-20261209",
+      "scope": "Complete selected original archive retention and native staging verification continuation; independent typed discrepancy inspection",
+      "commits": [
+        "10ec265fb5683fa53eddf102fe5991f9a7332a9f"
+      ],
+      "status": "partial_source_implementation_unverified",
+      "requirements": [
+        "core:F01",
+        "core:F02",
+        "core:F03",
+        "core:Q03",
+        "OWNER-CANONICAL-KNOWLEDGE-ONLY"
+      ],
+      "implemented": [
+        "Exact owner archive retention and separately selected original correction files can continue through actual bounded native operations. Signed-head reopen after each successful step, original archive/frontier binding and explicit cancellation, no canonical activation.",
+        "Native verification continuation begins only with complete admitted projected source coverage and actual retained row counts; requires advancing native signed stage and terminal ready status, not fabricated host totals.",
+        "Structured typed independent installed-source discrepancy cards preserve field/relationship distinctions, exact source locators, and nested receipt evidence. Actual stage and population progress displayed without silently choosing conflicting values."
+      ],
+      "regression_sources": [
+        "app/src/test/java/com/asterion/nexus/NexusMigrationContinuationTest.kt"
+      ],
+      "remaining": [
+        "Native installed Fusion/ImportedKnowledge evidence admission and complete cross-source semantic reconciliation, stable-ID proof, signed owner acceptance, exclusive writer transfer, synchronization, interruption recovery and rollback remain dependent on actual upstream contracts and complete implementation. See upstream issue #2.",
+        "Projection pages remain separately selected from original evidence; no invented ordering, replacement JSON or parallel canonical authority. Full reconciliation and population completeness still require qualification.",
+        "No K07 migration, authority activation, legacy writer freeze or modification of installed owner data executed."
       ]
     }
   ]
