@@ -195,7 +195,10 @@ class NexusNativeAsterionActivity:Activity(){
                                         busy=false;action.isEnabled=true;dependencyAction.isEnabled=!compute
                                         captured.fold(onSuccess={uri->
                                             if(disposed.get()||view!==surface)NexusNativeArtworkProvider.revoke(uri)
-                                            else{artworkPins.add(uri);sessionInputs.add(original);selection.selected(listOf(uri))}
+                                            else{
+                                                artworkPins.removeAll{!NexusNativeArtworkProvider.isActive(it)}
+                                                artworkPins.add(uri);sessionInputs.add(original);selection.selected(listOf(uri))
+                                            }
                                         },onFailure={status.text=it.message?:"Selected artwork unavailable"})
                                     }
                                 }

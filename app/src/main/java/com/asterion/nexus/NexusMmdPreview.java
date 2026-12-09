@@ -319,7 +319,7 @@ final class NexusMmdPreview {
             SortedMap<Integer,Float> leaves=resolveMotionLeaves(declared,i,motionVisit,leafMaps,vertexLeaves,boneLeaves,0);
             if(leaves==null)continue;
             Map<Integer,Float> vertexWeights=new LinkedHashMap<>();
-            Map<BoneMorph,Float> boneWeights=new LinkedHashMap<>();
+            Map<BoneMorph,Float> boneWeights=new IdentityHashMap<>();
             for(var leaf:leaves.entrySet()){
                 if(vertexLeaves.containsKey(leaf.getKey()))vertexWeights.put(vertexLeaves.get(leaf.getKey()),leaf.getValue());
                 else boneWeights.put(boneLeaves.get(leaf.getKey()),leaf.getValue());
@@ -650,7 +650,7 @@ final class NexusMmdPreview {
         for(BoneMorph morph:boneMorphs)if(boneByName.putIfAbsent(morph.name,morph)!=null)ambiguousMorphs.add(morph.name);
         TreeSet<Integer> frames=new TreeSet<>();
         Map<Integer,List<WeightedMorphTrack>> mapped=new HashMap<>();
-        Map<BoneMorph,List<WeightedMorphTrack>> directBoneKeys=new HashMap<>();
+        Map<BoneMorph,List<WeightedMorphTrack>> directBoneKeys=new IdentityHashMap<>();
         long groupTrackWork=0;
         for(Map.Entry<String,NavigableMap<Integer,NexusMmdMotion.MorphKey>> entry:motion.morphs.entrySet()){
             String name=entry.getKey();

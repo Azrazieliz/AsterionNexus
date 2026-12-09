@@ -36,7 +36,9 @@ class NexusNativeArtworkProvider:ContentProvider(){
                            val active:AtomicBoolean=AtomicBoolean(true),val claimed:AtomicBoolean=AtomicBoolean(false))
     companion object{
         private val pins=ConcurrentHashMap<String,Pin>()
-        private val workers=ThreadPoolExecutor(2,2,30,TimeUnit.SECONDS,ArrayBlockingQueue(2))
+        private val workers=ThreadPoolExecutor(2,2,30,TimeUnit.SECONDS,ArrayBlockingQueue<Runnable>(2)).apply{
+            allowCoreThreadTimeOut(true)
+        }
         private val permits=Semaphore(2,true)
         private const val LIFETIME=30L*60*1000
         internal fun accepts(types:Array<String>,mime:String):Boolean=
@@ -46,8 +48,13 @@ class NexusNativeArtworkProvider:ContentProvider(){
             val mime=resolver.getType(uri)?:throw IOException("Selected original has no media type")
             require(mime.startsWith("image/"))
             var name=fallbackName;var size=-1L;var modified:Long?=null
-            resolver.query(uri,arrayOf(OpenableColumns.DISPLAY_NAME,OpenableColumns.SIZE,DocumentsContract.Document.COLUMN_LAST_MODIFIED),
-                null,null,null)?.use{rows->
+            // Last-modified is optional for general content providers.
+            // A projection rejection can fall back to standard OpenableColumns;
+            // security errors and unavailable originals are not hidden.
+            val basic=arrayOf(OpenableColumns.DISPLAY_NAME,OpenableColumns.SIZE)
+            val rows=try{resolver.query(uri,basic+DocumentsContract.Document.COLUMN_LAST_MODIFIED,null,null,null)}
+                catch(_:IllegalArgumentException){resolver.query(uri,basic,null,null,null)}
+            rows?.use{rows->
                 if(rows.moveToFirst()){
                     fun column(key:String)=rows.getColumnIndex(key).takeIf{it>=0&&!rows.isNull(it)}
                     column(OpenableColumns.DISPLAY_NAME)?.let{name=rows.getString(it)}
@@ -60,7 +67,7 @@ class NexusNativeArtworkProvider:ContentProvider(){
         }
         /** Capture only a current, selected content URI. Native recognition
          * retains the actual byte receipt, not a purported canonical tag. */
-        internal fun pin(c:Context,uri:Uri,name:String):Uri{
+        @Synchronized internal fun pin(c:Context,uri:Uri,name:String):Uri{
             require(uri.scheme=="content"&&uri.authority!=c.packageName+".native-artwork")
             val app=c.applicationContext
             val initial=metadata(app,uri,name)
@@ -97,6 +104,10 @@ class NexusNativeArtworkProvider:ContentProvider(){
             val id=UUID.randomUUID().toString()
             pins[id]=Pin(uri,fixed,registered?.sha256,remote?.md5?.takeIf{it.isNotEmpty()},::check,::live,now+LIFETIME)
             return Uri.parse("content://"+app.packageName+".native-artwork/"+id)
+        }
+        internal fun isActive(uri:Uri):Boolean{
+            val pin=pins[uri.lastPathSegment]?:return false
+            return pin.active.get()&&SystemClock.elapsedRealtime()<=pin.expires
         }
         internal fun revoke(uri:Uri){
             val id=uri.lastPathSegment?:return

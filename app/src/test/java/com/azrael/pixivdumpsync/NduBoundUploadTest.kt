@@ -17,6 +17,13 @@ class NduBoundUploadTest {
         NduBoundUpload.copyPart(ByteArrayInputStream(bytes),copied,p.parts.first()){false}
         assertArrayEquals("abcde".toByteArray(),copied.toByteArray())
     }
+    @Test fun identicalPrefixCannotStandInForCompleteCloudReadback(){
+        val bytes=ByteArray(16384){(it%251).toByte()}
+        val plan=NduBoundUpload.scan(ByteArrayInputStream(bytes),bytes.size.toLong(),4096,{false})
+        val differentTail=bytes.clone().also{it[12000]=(it[12000].toInt() xor 1).toByte()}
+        assertArrayEquals(bytes.copyOf(4096),differentTail.copyOf(4096))
+        assertTrue(runCatching{NduBoundUpload.verifyStream(ByteArrayInputStream(differentTail),plan){false}}.isFailure)
+    }
     @Test fun mutationShortReadExcessAndCancellationCannotReceiveProof(){
         val bytes="abcdef".toByteArray()
         val p=NduBoundUpload.scan(ByteArrayInputStream(bytes),6,3,{false})

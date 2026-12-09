@@ -226,7 +226,7 @@ class NexusGltfActivity : Activity() {
         val rig=if(f.optBoolean("linearSkin"))"linear rig" else "rest pose"
         val morph=f.optJSONArray("vertexMorphNames")?.length()?:0
         val motion=f.optJSONObject("motion")
-        val clip=if(motion!=null)" · VMD FK ${motion.optInt("boneTracks")} bone / ${motion.optInt("vertexMorphTracks")} vertex / ${motion.optInt("boneMorphTracks")} bone-morph tracks; ${motion.optInt("unappliedBoneTracks")+motion.optInt("unappliedMorphTracks")} unmatched or unsupported" else ""
+        val clip=if(motion!=null)" · VMD FK ${motion.optInt("boneTracks")} bone / ${motion.optInt("vertexMorphTracks")} vertex / ${motion.optInt("boneMorphTracks")} bone-morph / ${motion.optInt("groupMorphTracks")} complete group tracks; ${motion.optInt("unappliedBoneTracks")+motion.optInt("unappliedMorphTracks")} unmatched or unsupported" else ""
         val groups=f.optInt("vertexGroupMorphs")
         val unsupported=f.optInt("unsupportedMorphs")
         val boneMorphs=f.optInt("boneMorphPreviewCount")

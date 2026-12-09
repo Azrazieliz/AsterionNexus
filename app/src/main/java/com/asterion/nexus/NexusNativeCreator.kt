@@ -235,9 +235,14 @@ internal object NexusNativeCreator {
     private fun read(file:AtomicFile):JSONObject?{
         if(!file.baseFile.exists()&&!File(file.baseFile.path+".bak").exists())return null
         return file.openRead().use{input->
-            val bytes=input.readNBytes(5*1024*1024+1)
-            require(bytes.size<=5*1024*1024){"Creator host journal exceeds its bounded extent"}
-            JSONObject(bytes.toString(Charsets.UTF_8))
+            val bytes=java.io.ByteArrayOutputStream()
+            val block=ByteArray(8192);val limit=5*1024*1024
+            while(true){
+                val n=input.read(block);if(n<0)break
+                require(n>0&&n<=limit-bytes.size()){"Creator host journal exceeds its bounded extent"}
+                bytes.write(block,0,n)
+            }
+            JSONObject(bytes.toByteArray().toString(Charsets.UTF_8))
         }
     }
     private fun write(file:AtomicFile,state:JSONObject){
