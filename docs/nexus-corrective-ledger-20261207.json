@@ -3,12 +3,12 @@
   "recorded_date": "2026-12-09",
   "branch": "work/nexus-production-correction-20261206",
   "starting_checkpoint": "7b8e30bccc38824171794af904583e063e34c8f7",
-  "code_candidate": "175691083ae7ee3e93149e4cbbc441c5f14dbbf0",
+  "code_candidate": "ed691c6868c2778c84eace8ecc6a86260c806fb6",
   "release_ready": false,
   "completion": false,
   "owner_accepted": false,
   "authority": "Asterion_Nexus_Complete_Corrective_Roadmap.md; newest explicit owner directive controls",
-  "status_note": "Continued non-MMD connected implementation from verified live eca2b2db: exact root-bound publication, mixed cloud/device whole-tree copies, PDF native text/annotation and reference reconciliation, independent book provider cursors and pending operation conflict checks. Source closure and release qualification are not asserted; upstream native issue #2 remains deferred until the specified host obligations are complete. Protected PDF reading and a source-only encrypted original regression were also added. Continued standalone Nexus acquisition: persistent public search/route receipts, independent book-cursor recovery, exact registered provider transaction and manual backfill continuation; catalogue-only consent preserved. Native Asterion integration excluded. Source completion not asserted. Scoped Pixiv/X source continuation recorded at 175691083ae7ee3e93149e4cbbc441c5f14dbbf0; no qualification or broader completion asserted. Current explicit owner scope override recorded; historical descriptions are not operative where superseded. Source completion remains false.",
+  "status_note": "Continued non-MMD connected implementation from verified live eca2b2db: exact root-bound publication, mixed cloud/device whole-tree copies, PDF native text/annotation and reference reconciliation, independent book provider cursors and pending operation conflict checks. Source closure and release qualification are not asserted; upstream native issue #2 remains deferred until the specified host obligations are complete. Protected PDF reading and a source-only encrypted original regression were also added. Continued standalone Nexus acquisition: persistent public search/route receipts, independent book-cursor recovery, exact registered provider transaction and manual backfill continuation; catalogue-only consent preserved. Native Asterion integration excluded. Source completion not asserted. Scoped Pixiv/X source continuation recorded at 175691083ae7ee3e93149e4cbbc441c5f14dbbf0; no qualification or broader completion asserted. Current explicit owner scope override recorded; historical descriptions are not operative where superseded. Source completion remains false. The final application and Asterion interoperability directive now controls the scope; native interoperability is not excluded. The 2026-12-09 continuation below supersedes older progress descriptions, not original owner evidence. No complete source closure, build, acceptance or final WP09 pin is asserted.",
   "source_registers": [
     {
       "path": "docs/nexus-execution-evidence-20261202.json",
@@ -14748,5 +14748,140 @@
     ],
     "status": "source_adopted_not_compiled",
     "qualification": "No build, tests, merged manifest, signed APK, native execution or phone operation; final runtime pin and full APK host toolchain qualification remain outstanding."
+  },
+  "final_application_continuation_20261209": {
+    "status": "partial_source_implementation_unverified",
+    "starting_live_head": "b6dbf5b3417748bdfa806ed0e2d9e902ee9d094d",
+    "code_head": "ed691c6868c2778c84eace8ecc6a86260c806fb6",
+    "wp09_observed": "fc4f49f62711e91d18810e1e44b4110ce3d504e1",
+    "runtime_pin": "1682607deec030a3fd6dbe8dabcad02765bf2fdc",
+    "final_runtime_pin": false,
+    "commits": [
+      {
+        "sha": "9e3724dc13d138cfd2c57dc89ab7486798e95d61",
+        "scope": "Phone-native host build route, matching ARM64 filter, public FastRPC and extraction declarations"
+      },
+      {
+        "sha": "19d133e9890c3bb9e4cb4502c9c0e1ce67bb51b0",
+        "scope": "Explicit owner scope takes precedence; preserve historical records and legitimate donor functionality"
+      },
+      {
+        "sha": "26ebdedaeaa4e0a6374341dce6343a78177fffad",
+        "scope": "Durable module-bound pending website registration, recovery through existing catalogue journal, verified promotion and authored regression fixture"
+      },
+      {
+        "sha": "42a2f40aec3fccd5e45ab48e7da80f2776e774bc",
+        "scope": "Host-controlled inference scratch and session budgets, observed native process memory counters, Android thermal status forwarding and authored policy tests"
+      },
+      {
+        "sha": "ed691c6868c2778c84eace8ecc6a86260c806fb6",
+        "scope": "Adaptation contention handling, epoch-scoped errors, completed initial-request reconciliation without duplicate root fetch, pending provider dialog refresh"
+      }
+    ],
+    "requirement_dispositions": [
+      {
+        "id": "OWNER-WEBSITE",
+        "status": "partial_source_implementation_unverified",
+        "implemented": "Persist URL/module prior to inspection; resume existing pending record and commit verified catalogue atomically; preserve initial continuation; distinguish concurrent adaptation from source failure.",
+        "remaining": "Comprehensive automatic adaptation and repair capability, native provider integration and end-to-end coverage are not established."
+      },
+      {
+        "id": "workflow:24",
+        "status": "owner_scope_narrowed",
+        "operative": "Episode Assembly, original integrity/recovery and legitimate existing accepted operations. Independent montage, highlights, general-purpose video production/editor expansion is not required."
+      },
+      {
+        "id": "nexus:VID-001",
+        "status": "retained_active",
+        "operative": "Automatic episode assembly with reliable removal of redundant intermediate segments, preserving unique narrative scenes."
+      },
+      {
+        "id": "nexus:VID-002",
+        "status": "retained_active",
+        "operative": "Many episodes, cold opens, credits and restart recovery."
+      },
+      {
+        "id": "nexus:TXT-001",
+        "status": "retained_active",
+        "operative": "Approved offline Japanese/Korean book and comic translation; Chinese translation deferred. Comic lettering removal and local background reconstruction only as part of translated editions."
+      },
+      {
+        "id": "rounder:AR-007",
+        "status": "retained_active",
+        "operative": "Preserve approved donor office operations; no unrelated editing suite expansion."
+      },
+      {
+        "id": "core:R05",
+        "status": "retained_contextual_perception_requirement",
+        "operative": "Internal approved perception evidence processing, not a standalone crop/resize/editor feature."
+      },
+      {
+        "id": "core:R06",
+        "status": "retained_contextual_perception_requirement",
+        "operative": "Subject-specific evidence association, not standalone editing."
+      }
+    ],
+    "nxp": [
+      {
+        "id": "NXP-01",
+        "status": "open_final_upstream",
+        "implemented": "Existing same-APK runtime host retained; no competing engine introduced.",
+        "remaining": "Final verified WP09 source handoff, final gitlink and native host/API alignment; resolve collision between the existing Nexus Control bridge and upstream runtime asset output authority.",
+        "upstream_issue": "https://github.com/Azrazieliz/.asterion/issues/2#issuecomment-7564963001"
+      },
+      {
+        "id": "NXP-02",
+        "status": "existing_partial_source",
+        "implemented": "Existing inherited read access, TeraBox/local/SAF inventory and journal, stable source observations, original streams, retained proofs and owner evidence admission preserved.",
+        "remaining": "Complete final contract alignment, all authorized sources and multimodal derivative preparation coverage, native query/delta integration. No live inventory or bulk original retrieval initiated. Reported image count and verified automation-candidate count are different populations."
+      },
+      {
+        "id": "NXP-03",
+        "status": "existing_partial_source",
+        "implemented": "Existing signed K07 staging, evidence audit and migration machinery preserved.",
+        "remaining": "Final native admission, exclusive authority transfer and rollback reconciliation; real owner-approved source archive, corrections and allocation evidence. No activation or writer freeze performed."
+      },
+      {
+        "id": "NXP-04",
+        "status": "existing_partial_source",
+        "implemented": "Existing E09 exact grants, corpus partitions, producer/reviewer and acquisition machinery preserved; trusted compute resource configuration added.",
+        "remaining": "Final WP07/WP09 research, calibration, reviewer, committed-revision recovery and native acquisition contract adoption. No learning or research operation initiated."
+      },
+      {
+        "id": "NXP-05",
+        "status": "host_source_adopted_unverified",
+        "implemented": "Phone-native build profile with ARM64-only filter and licensed local QAIRT archive; retain existing NDK route.",
+        "remaining": "Final upstream toolchain, archive, dependency lock, full APK build/signer and target-device qualification."
+      },
+      {
+        "id": "NXP-06",
+        "status": "host_source_adopted_unverified",
+        "implemented": "Public optional FastRPC libraries, native extraction declaration and matched phone ABI.",
+        "remaining": "Final runtime assets, same-APK manifest reconciliation and actual QNN/HTP, Vulkan and CPU acceleration receipts."
+      },
+      {
+        "id": "NXP-07",
+        "status": "partial_source_implementation_unverified",
+        "implemented": "Host-owned scratch path and bounded storage/write grants, explicit session budgets for trusted compute, native process counters and thermal listener.",
+        "remaining": "Final ABI and full lifecycle/aggregate accounting and qualification. Preserve automatic runtime process admission to avoid disabling legitimate legacy indexed openings; native counters do not establish whole-process RSS or vendor-private allocation coverage."
+      }
+    ],
+    "authored_regression_sources": [
+      "app/src/androidTest/java/com/azrael/pixivdumpsync/NexusAdaptiveProviderSimulation.kt",
+      "app/src/test/java/com/asterion/nexus/NexusNativeResourcePolicyTest.kt"
+    ],
+    "validation": {
+      "builds": false,
+      "tests_executed": false,
+      "remote_ci_requested": false,
+      "physical_device_validation": false,
+      "owner_acceptance": false,
+      "actual_acquisition": false,
+      "bulk_traversal": false,
+      "actual_migration": false,
+      "training": false,
+      "deployment": false
+    },
+    "reconciliation_limit": "This continuation is not an exhaustive fresh acceptance audit of every original requirement or every historical document. Preserve the 370 original requirements and 170 historical corrective records; do not infer missing feature obligations or closure from their historical remaining fields."
   }
 }
