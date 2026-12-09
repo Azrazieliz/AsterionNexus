@@ -34,7 +34,7 @@ class NexusNativeReferenceActivity:ComponentActivity(){
     private val materialPicker=registerForActivityResult(ActivityResultContracts.OpenDocument()){uri->
         val g=grant
         if(uri!=null&&g!=null)work("Verify score-free source pair",{
-            JSONObject(NexusNativeResearch.readSelected(this,uri)).also{NexusNativeReference.matchMaterial(g,it)}
+            JSONObject(NexusNativeResearch.readSelected(this,uri,16*1024*1024)).also{NexusNativeReference.matchMaterial(g,it)}
         }){material=it;form("Exact score-free pair bound")}
     }
     private val packagePicker=registerForActivityResult(ActivityResultContracts.OpenDocument()){uri->
@@ -46,6 +46,17 @@ class NexusNativeReferenceActivity:ComponentActivity(){
     private val keyPicker=registerForActivityResult(ActivityResultContracts.OpenDocument()){uri->if(uri!=null){key=uri;form("Reviewer signing key selected")}}
     private val depsPicker=registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()){uris->dependencies=uris.distinct();form("Exact native source dependencies selected")}
     override fun onCreate(savedInstanceState:Bundle?){super.onCreate(savedInstanceState);form()}
+    private fun showContent(root:android.view.View){
+        androidx.core.view.WindowCompat.setDecorFitsSystemWindows(window,false)
+        androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(root){view,insets->
+            val bars=insets.getInsets(androidx.core.view.WindowInsetsCompat.Type.systemBars() or
+                androidx.core.view.WindowInsetsCompat.Type.displayCutout() or androidx.core.view.WindowInsetsCompat.Type.ime())
+            view.setPadding(bars.left,bars.top,bars.right,bars.bottom)
+            insets
+        }
+        setContentView(root)
+        androidx.core.view.ViewCompat.requestApplyInsets(root)
+    }
     private fun column()=LinearLayout(this).apply{
         orientation=LinearLayout.VERTICAL
         val pad=(16*resources.displayMetrics.density).toInt();setPadding(pad,pad,pad,pad)
@@ -68,7 +79,12 @@ class NexusNativeReferenceActivity:ComponentActivity(){
                 work("Find exact retained score-free pair",{s->
                     NexusNativeReference.retainedMaterial(this).firstNotNullOfOrNull{file->
                         s.throwIfCanceled()
-                        runCatching{JSONObject(file.readText()).also{NexusNativeReference.matchMaterial(g,it)}}.getOrNull()
+                        runCatching{JSONObject(file.inputStream().use{input->
+                            val out=java.io.ByteArrayOutputStream();val block=ByteArray(8192)
+                            while(true){s.throwIfCanceled();val n=input.read(block);if(n<0)break
+                                require(n<=16*1024*1024-out.size());out.write(block,0,n)}
+                            out.toByteArray().toString(Charsets.UTF_8)
+                        }).also{NexusNativeReference.matchMaterial(g,it)}}.getOrNull()
                     }?:throw java.io.IOException("No matching score-free pair retained")
                 }){material=it;form("Retained score-free pair bound")}
             }
@@ -91,13 +107,13 @@ class NexusNativeReferenceActivity:ComponentActivity(){
         }
         text(root,message)
         button(root,"Done"){finish()}
-        setContentView(ScrollView(this).apply{addView(root)})
+        showContent(ScrollView(this).apply{addView(root)})
     }
     private fun <T> work(label:String,action:(CancellationSignal)->T,done:(T)->Unit){
         if(operation!=null)return
         val s=CancellationSignal();operation=s
         val root=column();text(root,label)
-        button(root,"Cancel"){s.cancel()};setContentView(root)
+        button(root,"Cancel"){s.cancel()};showContent(root)
         worker.execute{
             try{
                 val value=action(s)
@@ -118,7 +134,7 @@ class NexusNativeReferenceActivity:ComponentActivity(){
         button(root,"Inspect and adjudicate assigned pair"){pane.openPortraitReference()}
         button(root,"Close reviewer"){closeNative();form("Independent signed reference receipts remain retained")}
         root.addView(pane,LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,0,1f))
-        setContentView(root);pane.refresh()
+        showContent(root);pane.refresh()
     }
     private fun closeNative(){
         val pane=view;view=null;val opened=session;session=null

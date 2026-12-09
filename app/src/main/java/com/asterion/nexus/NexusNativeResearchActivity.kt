@@ -52,6 +52,17 @@ class NexusNativeResearchActivity:ComponentActivity(){
         }){calibration=it;showForm("Calibration rights selected; native verification still required")}
     }
     override fun onCreate(savedInstanceState:Bundle?){super.onCreate(savedInstanceState);showForm()}
+    private fun showContent(root:android.view.View){
+        androidx.core.view.WindowCompat.setDecorFitsSystemWindows(window,false)
+        androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(root){view,insets->
+            val bars=insets.getInsets(androidx.core.view.WindowInsetsCompat.Type.systemBars() or
+                androidx.core.view.WindowInsetsCompat.Type.displayCutout() or androidx.core.view.WindowInsetsCompat.Type.ime())
+            view.setPadding(bars.left,bars.top,bars.right,bars.bottom)
+            insets
+        }
+        setContentView(root)
+        androidx.core.view.ViewCompat.requestApplyInsets(root)
+    }
     private fun column()=LinearLayout(this).apply{
         orientation=LinearLayout.VERTICAL
         val pad=(16*resources.displayMetrics.density).toInt();setPadding(pad,pad,pad,pad)
@@ -124,7 +135,7 @@ class NexusNativeResearchActivity:ComponentActivity(){
         }
         status=text(root,message)
         button(root,"Done"){finish()}
-        setContentView(ScrollView(this).apply{addView(root)})
+        showContent(ScrollView(this).apply{addView(root)})
     }
     private fun <T> runOwner(label:String,work:(CancellationSignal)->T,done:(T)->Unit){
         if(operation!=null)return
@@ -133,7 +144,7 @@ class NexusNativeResearchActivity:ComponentActivity(){
         text(root,label)
         status=text(root,"Working on the selected operation")
         button(root,"Cancel"){signal.cancel();status?.text="Cancelling at a safe boundary"}
-        setContentView(root)
+        showContent(root)
         worker.execute{
             try{
                 val result=work(signal)
@@ -159,7 +170,7 @@ class NexusNativeResearchActivity:ComponentActivity(){
             closeNative();showForm("Workspace closed. Native research journal retained.")
         }
         root.addView(view,LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,0,1f))
-        setContentView(root);view.refresh()
+        showContent(root);view.refresh()
     }
     private fun closeNative(){
         val view=nativeView;nativeView=null

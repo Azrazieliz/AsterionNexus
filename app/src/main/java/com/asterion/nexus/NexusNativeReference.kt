@@ -104,7 +104,7 @@ internal object NexusNativeReference{
             .flatMap{dir->
                 val folder=File(dir,"independent-review-material").canonicalFile
                 if(folder.parentFile!=dir.canonicalFile)emptyList()else folder.listFiles().orEmpty().filter{
-                    it.isFile&&P.sha.matches(it.name.removeSuffix(".json"))&&it.extension=="json"&&it.length() in 1..(2*MIB)&&it.canonicalFile.parentFile==folder
+                    it.isFile&&P.sha.matches(it.name.removeSuffix(".json"))&&it.extension=="json"&&it.length() in 1..(16*MIB)&&it.canonicalFile.parentFile==folder
                 }.toList()
             }.sortedBy{it.name}
     }

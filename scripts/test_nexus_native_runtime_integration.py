@@ -2,6 +2,7 @@
 """Source-only assertions for the exact shared native retained export bridge."""
 from pathlib import Path
 import json
+import subprocess
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -20,7 +21,10 @@ class NativeRuntimeIntegration(unittest.TestCase):
 
     def test_contract_retains_source_only_boundary(self):
         contract = json.loads((ROOT / "spec/nexus-corpus-contract.v1.json").read_text())
-        self.assertEqual(contract["reviewedConsumer"]["nexusPinnedRuntime"], "1682607deec030a3fd6dbe8dabcad02765bf2fdc")
+        self.assertEqual(contract["reviewedConsumer"]["nexusPinnedRuntime"], subprocess.check_output(
+            ["git", "rev-parse", "HEAD:vendor/asterion-format"], cwd=ROOT, text=True).strip())
+        self.assertIn("researchBegin", contract["methods"])
+        self.assertIn("researchCheck", contract["methods"])
         self.assertIn("source candidate only", contract["reviewedConsumer"]["runtimeStatus"])
         script = (ROOT / "scripts/build_asterion_runtime.sh").read_text()
         self.assertIn("ASTERION_QAIRT_LOCAL_LICENSE_ACK", script)

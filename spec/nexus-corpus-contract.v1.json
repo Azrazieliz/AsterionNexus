@@ -1,17 +1,17 @@
 {
   "contract": "asterion.nexus-corpus/1",
-  "implementationStatus": "partial-embedded-native-opening-and-live-library-source",
+  "implementationStatus": "partial-embedded-native-opening-live-library-and-separate-research-reference-source",
   "completeContractAdmission": false,
   "reviewedConsumer": {
     "repository": "Azrazieliz/.asterion",
     "branch": "implementation/checkpoint19-wp09-integration",
-    "latestInspected": "1682607deec030a3fd6dbe8dabcad02765bf2fdc",
+    "latestInspected": "8d7766e11062f067a7d8e5be5a0714dbaec96eb7",
     "firstContractInspected": "f5a66222c04f5e8526db542a8b15c7dee50e6efb",
-    "readOnly": true,
-    "nexusPinnedRuntime": "1682607deec030a3fd6dbe8dabcad02765bf2fdc",
+    "readOnly": false,
+    "nexusPinnedRuntime": "8d7766e11062f067a7d8e5be5a0714dbaec96eb7",
     "architectureReconciliationIssue": "https://github.com/Azrazieliz/.asterion/issues/2",
-    "previousNexusPinnedRuntime": "a198698bc555e6103b27a4c0e6107b3eccbe9b75",
-    "runtimeStatus": "integrated source candidate only; upstream WP04 and qualification open; known registry-all, child-library, mutable-URI and other native boundaries remain incomplete"
+    "previousNexusPinnedRuntime": "1682607deec030a3fd6dbe8dabcad02765bf2fdc",
+    "runtimeStatus": "integrated source candidate only; provisional WP09 integration pin, not final production handoff; no build or runtime qualification; remaining native child-library, mutable-URI, K07 authority migration and final specialist merge gates"
   },
   "authority": {
     "endpoint": "content://${applicationId}.corpus",
@@ -113,7 +113,8 @@
       "reply": [
         "snapshot"
       ],
-      "preparation": "PENDING typed response; repeat exact begin or use preparations; OS worker atomically publishes retained metadata only"
+      "preparation": "PENDING typed response; repeat exact begin or use preparations; OS worker atomically publishes retained metadata only",
+      "invariant": "Embedded ordinary begin is library_read only; use explicit researchBegin for research or separately granted construction."
     },
     "preparations": {
       "request": [],
@@ -399,6 +400,27 @@
         "asset"
       ],
       "coverage": "Live source-checked metadata, exact existing Fusion observations/associations/corrections, explicit personal rating and independent saved content rating. Retained digest may resolve existing rating; optional original stream digest to resolve unknown content identity. Explicit zero is distinct from unrated and unresolved."
+    },
+    "researchBegin": {
+      "request": [
+        "query",
+        "purposes",
+        "authorizationId"
+      ],
+      "reply": [
+        "snapshot"
+      ],
+      "invariant": "Same-APK explicit owner research authority only; exact verified selection, separate research and optional construction rights receipts, bounded expiry and request identity; no delegation of canonical authority."
+    },
+    "researchCheck": {
+      "request": [
+        "snapshot",
+        "optional exact original tuple: assetId,assetRevision,originalSha256,purpose"
+      ],
+      "reply": [
+        "live"
+      ],
+      "invariant": "Revalidates the retained research grant and original-use tuple without reading original bytes; ordinary library_read does not grant research."
     }
   },
   "identities": {
@@ -479,6 +501,7 @@
     "Complete original Knowledge/source population, owner ratings, evidence and correction reconciliation; large individual evidence-record pagination and actual installed data readback",
     "Native migration, independent population/revision comparison, exclusive authority cutover, rollback and qualified recognition/organization",
     "Actual live TeraBox/device provider and nonseekable stream behavior, source drift, source revocation and phone throughput; full provider-wide atomic revision not claimed",
-    "Remaining Nexus operational/UI defects; full video review and actual device acceptance"
+    "Remaining Nexus operational/UI defects; full video review and actual device acceptance",
+    "E09 research and independently signed reviewer source routes are connected; end-to-end live evidence, native committed-revision recovery, reference/calibration consumer qualification and final WP09 pin remain unqualified."
   ]
 }
