@@ -110,13 +110,13 @@ class NduCloudQueue(context: Context) :
             // by SQLiteProgram.bindAllArgsAsStrings before SQL is evaluated.
             // Retain the previous SQL semantics without binding a null value.
             val predicate=when{
-                pinnedFolderId!=null->" AND destination_folder=? AND destination_folder_id=?"
+                pinnedFolderId!=null->" AND destination_folder_id=?"
                 destination==null->""
                 pinnedDestination!=null->" AND destination_folder=?"
                 else->" AND (destination_folder=? OR destination_folder IS NULL)"
             }
             val args=if(destination==null) arrayOf(category,uri.toString(),scope,name)
-                else if(pinnedFolderId!=null)arrayOf(category,uri.toString(),scope,name,destination,pinnedFolderId.toString())
+                else if(pinnedFolderId!=null)arrayOf(category,uri.toString(),scope,name,pinnedFolderId.toString())
                 else arrayOf(category,uri.toString(),scope,name,destination)
             val existing=db.rawQuery("SELECT 1 FROM jobs WHERE category=? AND content_uri=? AND account_scope=? AND name=?"+predicate+" LIMIT 1",
                 args).use{it.moveToFirst()}
@@ -261,8 +261,41 @@ class NduCloudQueue(context: Context) :
             arrayOf(job.category,job.uri,job.accountScope,job.obligationKey))
     }
     internal fun isRunnable(job:Job):Boolean=readableDatabase.rawQuery(
-        "SELECT 1 FROM jobs WHERE category=? AND content_uri=? AND account_scope=? AND obligation_key=? AND state IN ('PENDING','VERIFY_PENDING')",
-        arrayOf(job.category,job.uri,job.accountScope,job.obligationKey)).use{it.moveToFirst()}
+        "SELECT destination_folder,destination_folder_id FROM jobs WHERE category=? AND content_uri=? AND account_scope=? AND obligation_key=? AND state IN ('PENDING','VERIFY_PENDING')",
+        arrayOf(job.category,job.uri,job.accountScope,job.obligationKey)).use{
+        it.moveToFirst()&&(job.destination==null||job.destination==it.getString(0))&&
+            (job.destinationFolderId==null||!it.isNull(1)&&job.destinationFolderId==it.getLong(1))
+    }
+    /** Acquire a real folder identity before the first provider mutation.
+     * The caller resolves the actual directory and holds its publication lane.
+     * Old receipt bindings are never rewritten to a new path. */
+    @Synchronized internal fun bindResolvedDestination(job:Job,folder:String,id:Long):Job{
+        require(id>0&&NduSettings.validateDirectory(folder)==folder)
+        val args=arrayOf(job.category,job.uri,job.accountScope,job.obligationKey)
+        val db=writableDatabase
+        db.beginTransactionNonExclusive()
+        try{
+            val bound=db.rawQuery("SELECT destination_folder,destination_folder_id,remote_path FROM jobs WHERE category=? AND content_uri=? AND account_scope=? AND obligation_key=?",args).use{
+                check(it.moveToFirst()&&it.getString(0)==folder&&it.isNull(2)){"Publication destination changed or has a retained receipt"}
+                if(it.isNull(1))null else it.getLong(1)
+            }
+            check(bound==null||bound==id){"Reserved folder identity changed"}
+            if(bound==null)check(db.update("jobs",ContentValues().apply{put("destination_folder_id",id)},
+                "category=? AND content_uri=? AND account_scope=? AND obligation_key=? AND destination_folder_id IS NULL",args)==1)
+            db.setTransactionSuccessful()
+            return job.copy(destination=folder,destinationFolderId=id)
+        }finally{db.endTransaction()}
+    }
+    /** A verified organization move preserves the same directory object.
+     * Pending obligations without a receipt follow that identity; the
+     * historical destination and receipt of a published file remain intact.
+     * Keep the original obligation key even across multiple moves/undo. */
+    @Synchronized internal fun relocatePinnedDestination(scope:String,folderId:Long,oldPath:String,newPath:String){
+        require(scope.isNotBlank()&&folderId>0&&oldPath!=newPath)
+        val old=NduSettings.validateDirectory(oldPath);val next=NduSettings.validateDirectory(newPath)
+        writableDatabase.execSQL("UPDATE jobs SET destination_folder=?,retry_after=0 WHERE account_scope=? AND destination_folder_id=? AND destination_folder=? AND remote_path IS NULL AND receipt_path IS NULL",
+            arrayOf(next,scope,folderId.toString(),old))
+    }
     internal fun pausePublication(uri:String,scope:String,identity:String)=holdPublication(uri,scope,identity,"PAUSED","Publication paused")
     internal fun cancelPublication(uri:String,scope:String,identity:String)=holdPublication(uri,scope,identity,"CANCELLED","Publication cancelled; retained original preserved")
     private fun holdPublication(uri:String,scope:String,identity:String,state:String,message:String){
@@ -305,7 +338,7 @@ class NduCloudQueue(context: Context) :
         val filters=buildList<Pair<String,String>>{
             category?.let{add("category" to it)}
             name?.let{add("name" to it)}
-            destination?.let{add("destination_folder" to NduSettings.validateDirectory(it))}
+            destination?.let{NduSettings.validateDirectory(it);if(folderId==null)add("destination_folder" to it)}
             folderId?.let{require(it>0&&destination!=null);add("destination_folder_id" to it.toString())}
         }
         fun predicates(alias:String)=filters.joinToString(""){(column,_)->" AND "+alias+"."+column+"=?"}
@@ -345,10 +378,11 @@ class NduCloudQueue(context: Context) :
     internal fun hasPublicationObligation(uri:String,scope:String,category:String,name:String,
                                            destination:String?=null,folderId:Long?=null):Boolean{
         require(folderId==null||folderId>0&&destination!=null)
-        val args=listOf(uri,scope,category,name)+listOfNotNull(destination?.let(NduSettings::validateDirectory),folderId?.toString())
+        val checked=destination?.let(NduSettings::validateDirectory)
+        val args=listOf(uri,scope,category,name)+listOfNotNull(checked?.takeIf{folderId==null},folderId?.toString())
         return readableDatabase.rawQuery(
             "SELECT 1 FROM jobs WHERE content_uri=? AND account_scope=? AND category=? AND name=?"+
-                (if(destination!=null)" AND destination_folder=?" else "")+
+                (if(checked!=null&&folderId==null)" AND destination_folder=?" else "")+
                 (if(folderId!=null)" AND destination_folder_id=?" else "")+" LIMIT 1",
             args.toTypedArray()).use{it.moveToFirst()}
     }
@@ -389,7 +423,7 @@ class NduCloudQueue(context: Context) :
 
     internal fun relocateVerified(scope:String,fsId:Long,oldPath:String,newPath:String,size:Long){
         require(scope.isNotBlank()&&fsId>0&&size>0)
-        writableDatabase.execSQL("UPDATE jobs SET remote_path=? WHERE account_scope=? AND remote_fs_id=? AND remote_path=? AND remote_size=? AND state IN ('VERIFIED','VERIFY_PENDING','PAUSED','CANCELLED')",
+        writableDatabase.execSQL("UPDATE jobs SET remote_path=?,state=CASE WHEN state='VERIFIED' THEN 'VERIFY_PENDING' ELSE state END,retry_after=0 WHERE account_scope=? AND remote_fs_id=? AND remote_path=? AND remote_size=? AND state IN ('VERIFIED','VERIFY_PENDING','PAUSED','CANCELLED')",
             arrayOf(newPath,scope,fsId,oldPath,size))
     }
 

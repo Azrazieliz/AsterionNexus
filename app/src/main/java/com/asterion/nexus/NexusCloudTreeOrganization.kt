@@ -186,6 +186,12 @@ internal object NexusCloudTreeOrganization {
     private fun note(c:Context,client:FgTeraboxClient,scope:String,from:String,to:String,rows:List<Node>){
         val registry=NexusRegistry(c);val upload=NduSettings.uploadAccount(c,scope)
         fun update(queue:NduCloudQueue?){
+            for(node in rows.filter{it.folder}){
+                val old=if(node.relative.isEmpty())from else "$from/${node.relative}"
+                val new=if(node.relative.isEmpty())to else "$to/${node.relative}"
+                check(client.directoryIdentity(scope,new)==node.id){"Relocated folder identity changed"}
+                queue?.relocatePinnedDestination(checkNotNull(upload).scope,node.id,old,new)
+            }
             for(node in rows.filter{!it.folder&&it.bytes>0L}){
                 val old=if(node.relative.isEmpty())from else "$from/${node.relative}"
                 val new=if(node.relative.isEmpty())to else "$to/${node.relative}"

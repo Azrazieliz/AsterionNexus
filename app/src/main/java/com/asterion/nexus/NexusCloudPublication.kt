@@ -523,10 +523,19 @@ object NexusCloudPublication {
         publishScoped(context,client,uri,name,folder,account,cancelled,progress,null)
     internal fun publishScoped(context:Context,client:NduTeraboxClient,uri:Uri,name:String,folder:String,
                 account:NduSettings.UploadAccount,cancelled:()->Boolean,progress:(Long,Long)->Unit,
-                destinationFolderId:Long?):NduRemoteReceipt{
+                destinationFolderId:Long?):NduRemoteReceipt =
+        publishScopedRecorded(context,client,uri,name,folder,account,cancelled,progress,destinationFolderId,{destinationFolderId},{})
+    /** Persist the receipt before releasing the exact provider folder lane.
+     * This prevents a concurrent organization move from losing an upload
+     * completion between remote verification and the outbox transaction. */
+    internal fun publishScopedRecorded(context:Context,client:NduTeraboxClient,uri:Uri,name:String,folder:String,
+                account:NduSettings.UploadAccount,cancelled:()->Boolean,progress:(Long,Long)->Unit,
+                destinationFolderId:Long?,bind:()->Long?,record:(NduRemoteReceipt)->Unit):NduRemoteReceipt{
         fun stop()=cancelled()||!NduSettings.enabled(context)||!NduSettings.cloudOnly(context)||!NduSettings.stillAuthorized(context,account)
         return NexusPublicationLock.withFolderLock(context.filesDir,account.browserScope,folder,{stop()}){
-            publishRegisteredLocked(context,client,uri,name,folder,account,::stop,progress,destinationFolderId)
+            val id=bind()
+            check(destinationFolderId==null||id==destinationFolderId){"Reserved folder changed"}
+            publishRegisteredLocked(context,client,uri,name,folder,account,::stop,progress,id).also(record)
         }
     }
     internal fun pinnedStageName(folderId:Long,sha:String,name:String):String{
@@ -585,7 +594,8 @@ object NexusCloudPublication {
             client.verifyPinned(plan,legacyName,legacyFolder,stop) else null
         val stageName=destinationFolderId?.let{pinnedStageName(it,sha,safeName)}?:("nexus-"+sha+"-"+safeName.takeLast(100))
         folderCheck()
-        val staged=legacy?:client.verifyPinned(plan,stageName,folder,stop)
+        val priorDirect=if(destinationFolderId!=null)client.verifyPinned(plan,"nexus-"+sha+"-"+safeName.takeLast(100),folder,stop)else null
+        val staged=legacy?:client.verifyPinned(plan,stageName,folder,stop)?:priorDirect
             ?:run{folderCheck();client.uploadPinned(context,uri,stageName,folder,account.scope,plan,stop,progress,
                 destinationFolderId,safeName,::folderCheck)}
         check(staged.size==item.length&&staged.fsId>0&&staged.hashVerified&&staged.remoteMd5.equals(plan.md5,true)){"Remote staging identity/length mismatch"}
@@ -658,7 +668,8 @@ object NexusCloudPublication {
      * retained remote location. Do not send an upload or recreate a path
      * that the owner moved after publication. */
     internal fun reverifyRetained(context:Context,uri:Uri,account:NduSettings.UploadAccount,
-            retained:NduCloudQueue.RetainedPublication,cancelled:()->Boolean):NduRemoteReceipt{
+            retained:NduCloudQueue.RetainedPublication,cancelled:()->Boolean,
+            record:(NduRemoteReceipt)->Unit={}):NduRemoteReceipt{
         fun stop()=cancelled()||!NduSettings.enabled(context)||!NduSettings.cloudOnly(context)||!NduSettings.stillAuthorized(context,account)
         return NexusPublicationLock.withFolderLock(context.filesDir,account.browserScope,retained.remote.path.substringBeforeLast('/').ifEmpty{"/"},{stop()}){
             check(!stop()){"Publication authorization changed"}
@@ -666,7 +677,7 @@ object NexusCloudPublication {
             val old=retained.remote
             val actual=NexusCloudOperations.inspect(context,account.browserScope,old.path)
             check(actual.fsId==old.fsId&&actual.bytes==old.size&&actual.md5.equals(old.remoteMd5,true)){"Retained remote object changed; original preserved"}
-            if(uri.authority==context.packageName+".library"){
+            val proof=if(uri.authority==context.packageName+".library"){
                 val item=NexusRegistry(context).find(uri.lastPathSegment?:error("Missing original identity"))?:error("Registered original unavailable")
                 val at=verifyKnownOriginal(context,cloud,account.browserScope,old,item.sha256,item.length,::stop)
                 recordLocation(context,item,account.browserScope,old,at)
@@ -680,6 +691,7 @@ object NexusCloudPublication {
                 }?:error("Original unavailable")
                 old.withReadback(plan.sha256,at)
             }
+            proof.also(record)
         }
     }
     /** Recheck a retained registered identity even if its temporary local
@@ -714,18 +726,27 @@ object NexusCloudPublication {
     /** Donor-owned content URIs retain the same fail-on-conflict publication
      * guarantee as registered Nexus originals. No replacement of user files. */
     internal fun publishDonorScoped(context:Context,client:NduTeraboxClient,uri:Uri,name:String,folder:String,
-                account:NduSettings.UploadAccount,cancelled:()->Boolean,progress:(Long,Long)->Unit):NduRemoteReceipt{
+                account:NduSettings.UploadAccount,cancelled:()->Boolean,progress:(Long,Long)->Unit):NduRemoteReceipt =
+        publishDonorRecorded(context,client,uri,name,folder,account,cancelled,progress,{null},{})
+    internal fun publishDonorRecorded(context:Context,client:NduTeraboxClient,uri:Uri,name:String,folder:String,
+                account:NduSettings.UploadAccount,cancelled:()->Boolean,progress:(Long,Long)->Unit,
+                bind:()->Long?,record:(NduRemoteReceipt)->Unit):NduRemoteReceipt{
         fun stop()=cancelled()||!NduSettings.enabled(context)||!NduSettings.cloudOnly(context)||
             !NduSettings.stillAuthorized(context,account)
         return NexusPublicationLock.withFolderLock(context.filesDir,account.browserScope,folder,{stop()}){
-            publishDonorLocked(context,client,uri,name,folder,account,::stop,progress)
+            publishDonorLocked(context,client,uri,name,folder,account,::stop,progress,bind()).also(record)
         }
     }
     private fun publishDonorLocked(context:Context,client:NduTeraboxClient,uri:Uri,name:String,folder:String,
-                account:NduSettings.UploadAccount,stop:()->Boolean,progress:(Long,Long)->Unit):NduRemoteReceipt{
+                account:NduSettings.UploadAccount,stop:()->Boolean,progress:(Long,Long)->Unit,folderId:Long?):NduRemoteReceipt{
         check(!stop()&&uri.scheme=="content"){"Original or account unavailable"}
         val cloud=FgTeraboxClient.forScope(context,account.browserScope)
-        NexusPublicationFolders.requireExisting(cloud,account.browserScope,folder)
+        fun folderCheck(){
+            check(!stop()){"Publication cancelled"}
+            cloud.requireScope(account.browserScope)
+            folderId?.let{check(cloud.directoryIdentity(account.browserScope,folder)==it){"Reserved folder changed"}}
+        }
+        NexusPublicationFolders.requireExisting(cloud,account.browserScope,folder);folderCheck()
         val safeName=NduTeraboxClient.safeFileName(name)
         val plan=com.azrael.pixivdumpsync.NduBoundUpload.scan(context,uri,stop)
         val size=plan.bytes
@@ -738,19 +759,23 @@ object NexusCloudPublication {
             context.contentResolver.openInputStream(uri)?.buffered()?.use{
                 com.azrael.pixivdumpsync.NduBoundUpload.verifyStream(it,plan,stop)
             }?:error("Original unavailable")
-            return verifyRemoteBytes(context,cloud,account.browserScope,receipt,plan,stop)
+            val at=verifyRemoteBytes(context,cloud,account.browserScope,receipt,plan,stop)
+            folderCheck();return at
         }
         val existing=client.verifyPinned(plan,safeName,folder,stop)
         if(existing!=null){
             return existing.withReadback(sha,requireReadable(existing))
         }
         check(!stop()){"Publication cancelled"}
-        val stageName="nexus-"+sha+"-"+safeName.takeLast(100)
-        val previous=client.verifyPinned(plan,stageName,folder,stop)
-        val staged=previous?:client.uploadPinned(context,uri,stageName,folder,account.scope,plan,stop,progress)
+        val legacyName="nexus-"+sha+"-"+safeName.takeLast(100)
+        val stageName=folderId?.let{pinnedStageName(it,sha,safeName)}?:legacyName
+        folderCheck()
+        val previous=client.verifyPinned(plan,stageName,folder,stop)?:
+            if(stageName!=legacyName)client.verifyPinned(plan,legacyName,folder,stop)else null
+        val staged=previous?:client.uploadPinned(context,uri,stageName,folder,account.scope,plan,stop,progress,folderId,safeName,::folderCheck)
         check(staged.size==size&&staged.fsId>0&&staged.hashVerified){"Remote donor bytes require matching hash evidence"}
         requireReadable(staged)
-        val final=finishMove(client,cloud,staged,plan,folder,safeName,account.browserScope,stop)
+        val final=finishMove(client,cloud,staged,plan,folder,safeName,account.browserScope,stop,::folderCheck)
         check(final.size==size&&final.hashVerified){"Remote donor original hash unverified"}
         return final.withReadback(sha,requireReadable(final))
     }

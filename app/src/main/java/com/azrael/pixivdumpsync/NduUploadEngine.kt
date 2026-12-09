@@ -136,7 +136,7 @@ object NduUploadEngine {
                 for(account in accounts){
                     if(attempted>=maximum||cancelled())break
                     if(account.scope in failedAccounts||!NduSettings.stillAuthorized(context,account))continue
-                    val job=queue.nextBatchScoped(account.scope,1,nexusOnly).firstOrNull()?:continue
+                    var job=queue.nextBatchScoped(account.scope,1,nexusOnly).firstOrNull()?:continue
                     advanced=true;attempted++
                     fun sourceAllowed():Boolean{
                         if(!job.uri.startsWith("content://"+context.packageName+".library/"))return true
@@ -165,21 +165,32 @@ object NduUploadEngine {
                         val progress:(Long,Long)->Unit={done,total->
                             report("TeraBox "+(if(total>0)done*100/total else 0)+"% / "+job.name)
                         }
-                        val proof=if(retained!=null)com.asterion.nexus.NexusCloudPublication.reverifyRetained(
-                            context,uri,account,retained,::stopped)
-                        else if(nexus)com.asterion.nexus.NexusCloudPublication.publishScoped(
-                            context,client,uri,job.name,path,account,::stopped,progress,job.destinationFolderId)
-                        else com.asterion.nexus.NexusCloudPublication.publishDonorScoped(
-                            context,client,uri,job.name,path,account,::stopped,progress)
-                        fun retainProof()=if(retained!=null)queue.reverified(job,retained,proof) else queue.completed(job,proof)
-                        if(stopped()){
-                            if(!queue.isRunnable(job))retainProof()
-                            else queue.deferSource(job)
-                            continue
+                        var accepted=false
+                        fun bind():Long?{
+                            if(stopped())throw java.io.InterruptedIOException("Publication stopped")
+                            val cloud=com.openlocal.office.core.FgTeraboxClient.forScope(context,account.browserScope)
+                            val id=cloud.directoryIdentity(account.browserScope,path)
+                            check(id>0){"Select an existing non-root publication folder"}
+                            job=queue.bindResolvedDestination(job,path,id)
+                            return id
                         }
-                        if(!retainProof())continue
-                        observePublication(context,account.browserScope,proof)
-                        if(!nexus)RounderOutbox(context).use{it.ack(uri,proof)}
+                        fun record(proof:NduRemoteReceipt){
+                            // Called under the same folder lease as transfer;
+                            // late user pause/cancel may retain evidence but
+                            // cannot silently change the queue to completed.
+                            accepted=if(retained!=null)queue.reverified(job,retained,proof) else queue.completed(job,proof)
+                            if(accepted){
+                                observePublication(context,account.browserScope,proof)
+                                if(!nexus)RounderOutbox(context).use{it.ack(uri,proof)}
+                            }
+                        }
+                        if(retained!=null)com.asterion.nexus.NexusCloudPublication.reverifyRetained(
+                            context,uri,account,retained,::stopped,::record)
+                        else if(nexus)com.asterion.nexus.NexusCloudPublication.publishScopedRecorded(
+                            context,client,uri,job.name,path,account,::stopped,progress,job.destinationFolderId,::bind,::record)
+                        else com.asterion.nexus.NexusCloudPublication.publishDonorRecorded(
+                            context,client,uri,job.name,path,account,::stopped,progress,::bind,::record)
+                        if(!accepted)continue
                         if(nexus&&job.category=="x")runCatching{XPhotoQueue(context).use{it.markPublished(job.uri,account.scope)}}
                         if(nexus&&job.category=="videos")
                             runCatching{com.asterion.videoflow.VideoDb(context).use{it.markPublished(job.uri)}}

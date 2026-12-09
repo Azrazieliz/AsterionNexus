@@ -238,7 +238,11 @@ internal object NexusPublicationFolders {
     internal fun forJob(context:Context,queue:NduCloudQueue,job:NduCloudQueue.Job,account:NduSettings.UploadAccount):String{
         check(job.accountScope==account.scope&&NduSettings.stillAuthorized(context,account)){"Publication account changed"}
         val cloud=FgTeraboxClient.forScope(context,account.browserScope)
-        job.destination?.let{return requireExisting(cloud,account.browserScope,it)}
+        job.destination?.let{path->
+            val result=requireExisting(cloud,account.browserScope,path)
+            job.destinationFolderId?.let{check(cloud.directoryIdentity(account.browserScope,result)==it){"Reserved publication folder changed"}}
+            return result
+        }
         val selected=resolveForAccount(context,account,job.category)
         check(NduSettings.stillAuthorized(context,account)){"Publication account changed"}
         val pinned=queue.pinDestination(job,selected)
