@@ -184,7 +184,8 @@ public class NexusMmdPreviewTest {
             }
         }
     }
-    private static byte[] pmxBoneMorphMotion(){
+    private static byte[] pmxBoneMorphMotion(){return pmxBoneMorphMotion(false);}
+    private static byte[] pmxBoneMorphMotion(boolean mixed){
         ByteBuffer b=ByteBuffer.allocate(1024).order(ByteOrder.LITTLE_ENDIAN);
         b.put("Vocaloid Motion Data 0002".getBytes(StandardCharsets.US_ASCII));b.position(30);
         b.put("fixture".getBytes(StandardCharsets.US_ASCII));b.position(50);b.putInt(2);
@@ -195,8 +196,8 @@ public class NexusMmdPreviewTest {
             byte[] curves=new byte[64];for(int i=0;i<4;i++){curves[i]=20;curves[i+4]=20;curves[i+8]=107;curves[i+12]=107;}
             b.put(curves);
         }
-        b.putInt(6);
-        for(String name:new String[]{"bone","child pose","vertex"})for(int frame:new int[]{0,30}){
+        b.putInt(mixed?8:6);
+        for(String name:mixed?new String[]{"bone","child pose","vertex","mixed"}:new String[]{"bone","child pose","vertex"})for(int frame:new int[]{0,30}){
             int end=b.position()+15;b.put(name.getBytes(StandardCharsets.US_ASCII));b.position(end);
             b.putInt(frame).putFloat(frame==0?0:1);
         }
@@ -240,6 +241,34 @@ public class NexusMmdPreviewTest {
             }
         }
         assertTrue(used.contains("1:translation")&&used.contains("2:rotation")&&used.contains("0:weights"));
+    }
+    @Test public void vmdMixedGroupAccumulatesDirectLeafWeightsBeforeBoneRotationAndVertexProjection()throws Exception{
+        byte[] result=NexusMmdPreview.asGlb(pmxGroups(1),null,pmxBoneMorphMotion(true));
+        NexusGltfAdmission.verify(result);
+        JSONObject feature=NexusMmdPreview.features(ByteBuffer.wrap(result)).getJSONObject("motion");
+        assertEquals(1,feature.getInt("groupMorphTracks"));
+        assertEquals(0,feature.getInt("unappliedMorphTracks"));
+        ByteBuffer b=ByteBuffer.wrap(result).order(ByteOrder.LITTLE_ENDIAN);b.position(12);
+        int length=b.getInt();b.getInt();byte[] json=new byte[length];b.get(json);b.getInt();b.getInt();int start=b.position();
+        JSONObject root=new JSONObject(new String(json,StandardCharsets.UTF_8));
+        JSONObject animation=root.getJSONArray("animations").getJSONObject(0);
+        JSONArray channels=animation.getJSONArray("channels"),samplers=animation.getJSONArray("samplers"),
+            access=root.getJSONArray("accessors"),views=root.getJSONArray("bufferViews");
+        boolean rotation=false,translation=false,weights=false;
+        for(int i=0;i<channels.length();i++){
+            JSONObject channel=channels.getJSONObject(i),target=channel.getJSONObject("target");
+            int node=target.getInt("node");String path=target.getString("path");
+            JSONObject output=access.getJSONObject(samplers.getJSONObject(channel.getInt("sampler")).getInt("output"));
+            int offset=start+views.getJSONObject(output.getInt("bufferView")).getInt("byteOffset");
+            if(node==1&&path.equals("translation")){
+                translation=true;assertEquals(2f,b.getFloat(offset+15*12),.0001f);
+            }else if(node==1&&path.equals("rotation")){
+                rotation=true;assertEquals(-.70710677f,b.getFloat(offset+15*16+4),.0001f);
+            }else if(node==0&&path.equals("weights")){
+                weights=true;assertEquals(2f,b.getFloat(offset+5*4),.0001f);
+            }
+        }
+        assertTrue(rotation&&translation&&weights);
     }
     @Test public void weightedBoneQuaternionSupportsSignedAuthoredWeights()throws Exception{
         float[] q={0,.70710677f,0,.70710677f};

@@ -11,8 +11,9 @@ import java.util.*;
  * transferred into a transient glTF rendering representation. Original
  * PMX/PMD bytes are never edited. Pure vertex group morphs are expanded
  * with their exact authored coefficients. Nonlinear SDEF/QDEF, MMD
- * constraints, nonvertex/mixed groups, physics and toon/sphere shading
- * are not approximated as complete MMD operation. */
+ * constraints, unsupported group descendants, physics and toon/sphere
+ * shading are not approximated as complete MMD operation. VMD can drive
+ * complete additive vertex/bone groups on the admitted linear skin. */
 final class NexusMmdPreview {
     private static final int LIMIT=NexusMesh.MAX_BYTES;
     private static final int MAX_VERTICES=500000,MAX_INDICES=900000;
@@ -33,7 +34,16 @@ final class NexusMmdPreview {
     private int unsupportedMorphs,vertexGroups;
     private record BoneOffset(float[] translation,float[] rotation){}
     private record BoneMorph(String name,SortedMap<Integer,BoneOffset> offsets){}
-    private long groupExpansionWork;
+    private long groupExpansionWork,motionGroupWork;
+    private record MotionGroup(Map<Integer,Float> vertices,Map<BoneMorph,Float> bones){}
+    private final Map<String,MotionGroup> motionGroups=new HashMap<>();
+    private record WeightedMorphTrack(NavigableMap<Integer,NexusMmdMotion.MorphKey> keys,float coefficient){}
+    private static float effectiveWeight(List<WeightedMorphTrack> tracks,int frame)throws IOException{
+        double weight=0;
+        for(var track:tracks)weight+=(double)track.coefficient*NexusMmdMotion.morph(track.keys,frame);
+        require(Double.isFinite(weight)&&Math.abs(weight)<=Float.MAX_VALUE,"PMX combined morph weight overflow");
+        return (float)weight;
+    }
     private record MorphLink(int target,float weight){}
     private record PmxMorph(String name,int type,SortedMap<Integer,float[]> offsets,List<MorphLink> links){}
     private record Bone(String local,String english,int parent,float[] position){}
@@ -240,6 +250,7 @@ final class NexusMmdPreview {
         int morphCount=count(16384,"morphs");
         long records=0;
         ArrayList<PmxMorph> declared=new ArrayList<>(morphCount);
+        Map<Integer,BoneMorph> boneLeaves=new HashMap<>();
         for(int i=0;i<morphCount;i++){
             cancelled();String local=text(),english=text();u8();int type=u8();
             int n=count(MAX_VERTICES,"morph offsets");
@@ -275,22 +286,72 @@ final class NexusMmdPreview {
             declared.add(new PmxMorph(morphName,type,offsets,links));
             // Multiple authored offsets on the same joint have composition semantics
             // that a single two-key quaternion channel cannot reproduce.
-            if(type==2&&!duplicateBoneOffset&&!boneOffsets.isEmpty())boneMorphs.add(new BoneMorph(morphName,boneOffsets));
+            if(type==2&&!duplicateBoneOffset&&!boneOffsets.isEmpty()){
+                BoneMorph leaf=new BoneMorph(morphName,boneOffsets);
+                boneMorphs.add(leaf);boneLeaves.put(i,leaf);
+            }
         }
         // Resolve the original index graph before admitting any targets.
         // Unsupported descendants invalidate the entire parent group rather
         // than silently dropping a bone/material/UV/flip/impulse effect.
         ArrayList<SortedMap<Integer,float[]>> resolved=new ArrayList<>(Collections.nCopies(morphCount,null));
         byte[] visit=new byte[morphCount];
+        Map<Integer,Integer> vertexLeaves=new HashMap<>();
         for(int i=0;i<morphCount;i++){
             cancelled();
             SortedMap<Integer,float[]> offsets=resolveVertexMorph(declared,i,visit,resolved,0);
             PmxMorph source=declared.get(i);
             if(offsets!=null&&!offsets.isEmpty()){
+                if(source.type==1)vertexLeaves.put(i,morphs.size());
                 morphs.add(new Morph(source.name,offsets));
                 if(source.type==0)vertexGroups++;
             }else unsupportedMorphs++;
         }
+        // Build a second, exact leaf-index expansion for group motion. Do
+        // not collapse several bone rotations into one endpoint quaternion:
+        // direct and group contributions must sum at the authored leaf
+        // before weighting that leaf's rotation in PMX declaration order.
+        ArrayList<SortedMap<Integer,Float>> leafMaps=new ArrayList<>(Collections.nCopies(morphCount,null));
+        byte[] motionVisit=new byte[morphCount];
+        for(int i=0;i<morphCount;i++){
+            PmxMorph row=declared.get(i);
+            if(row.type!=0||resolved.get(i)!=null)continue; // pure vertex already projected
+            SortedMap<Integer,Float> leaves=resolveMotionLeaves(declared,i,motionVisit,leafMaps,vertexLeaves,boneLeaves,0);
+            if(leaves==null)continue;
+            Map<Integer,Float> vertexWeights=new LinkedHashMap<>();
+            Map<BoneMorph,Float> boneWeights=new LinkedHashMap<>();
+            for(var leaf:leaves.entrySet()){
+                if(vertexLeaves.containsKey(leaf.getKey()))vertexWeights.put(vertexLeaves.get(leaf.getKey()),leaf.getValue());
+                else boneWeights.put(boneLeaves.get(leaf.getKey()),leaf.getValue());
+            }
+            if(!boneWeights.isEmpty())motionGroups.put(row.name,new MotionGroup(vertexWeights,boneWeights));
+        }
+    }
+    private SortedMap<Integer,Float> resolveMotionLeaves(List<PmxMorph> declared,int index,byte[] visit,
+            List<SortedMap<Integer,Float>> resolved,Map<Integer,Integer> vertices,
+            Map<Integer,BoneMorph> bones,int depth)throws IOException{
+        cancelled();
+        require(depth<=128&&visit[index]!=1,"Invalid PMX motion group graph");
+        if(visit[index]==2)return resolved.get(index);
+        visit[index]=1;PmxMorph row=declared.get(index);
+        SortedMap<Integer,Float> result=null;
+        if(vertices.containsKey(index)||bones.containsKey(index)){
+            result=new TreeMap<>();result.put(index,1f);
+        }else if(row.type==0){
+            result=new TreeMap<>();
+            for(MorphLink link:row.links){
+                var child=resolveMotionLeaves(declared,link.target,visit,resolved,vertices,bones,depth+1);
+                if(child==null){result=null;break;}
+                require((motionGroupWork+=child.size())<=1_000_000L,"PMX motion group expansion exceeds working extent");
+                for(var leaf:child.entrySet()){
+                    float coefficient=result.getOrDefault(leaf.getKey(),0f)+leaf.getValue()*link.weight;
+                    require(Float.isFinite(coefficient),"Invalid PMX group motion coefficient");
+                    result.put(leaf.getKey(),coefficient);
+                }
+            }
+        }
+        if(result!=null)result.values().removeIf(x->x==0);
+        resolved.set(index,result);visit[index]=2;return result;
     }
     /** Memoized, bounded graph traversal of additive PMX group weights.
      * Flip morphs are not linear group morphs and are never flattened. */
@@ -573,7 +634,7 @@ final class NexusMmdPreview {
             String name=bones.get(i).local;
             if(byName.putIfAbsent(name,i)!=null)ambiguous.add(name);
         }
-        int boneTracks=0,ignoredBones=0,morphTracks=0,boneMorphTracks=0,ignoredMorphs=0;
+        int boneTracks=0,ignoredBones=0,morphTracks=0,boneMorphTracks=0,groupMorphTracks=0,ignoredMorphs=0;
         // A joint has exactly one local transform channel pair. Direct PMX
         // bone morphs are sampled alongside the authored VMD bone curves;
         // do not send competing animations for the same glTF node.
@@ -588,27 +649,38 @@ final class NexusMmdPreview {
         Map<String,BoneMorph> boneByName=new HashMap<>();
         for(BoneMorph morph:boneMorphs)if(boneByName.putIfAbsent(morph.name,morph)!=null)ambiguousMorphs.add(morph.name);
         TreeSet<Integer> frames=new TreeSet<>();
-        Map<Integer,NavigableMap<Integer,NexusMmdMotion.MorphKey>> mapped=new HashMap<>();
-        Map<String,NavigableMap<Integer,NexusMmdMotion.MorphKey>> directBoneKeys=new HashMap<>();
+        Map<Integer,List<WeightedMorphTrack>> mapped=new HashMap<>();
+        Map<BoneMorph,List<WeightedMorphTrack>> directBoneKeys=new HashMap<>();
+        long groupTrackWork=0;
         for(Map.Entry<String,NavigableMap<Integer,NexusMmdMotion.MorphKey>> entry:motion.morphs.entrySet()){
             String name=entry.getKey();
             Integer index=morphIndices.get(name);BoneMorph boneMorph=boneByName.get(name);
+            MotionGroup group=motionGroups.get(name);
             if(ambiguousMorphs.contains(name)||pmxMorphNames.getOrDefault(name,1)>1||
                 (index!=null&&boneMorph!=null)){ignoredMorphs++;continue;}
             if(index!=null){
-                mapped.put(index,entry.getValue());frames.addAll(entry.getValue().keySet());morphTracks++;
+                mapped.computeIfAbsent(index,k->new ArrayList<>()).add(new WeightedMorphTrack(entry.getValue(),1));
+                frames.addAll(entry.getValue().keySet());morphTracks++;
             }else if(linear&&boneMorph!=null){
-                directBoneKeys.put(name,entry.getValue());boneMorphTracks++;
+                directBoneKeys.computeIfAbsent(boneMorph,k->new ArrayList<>()).add(new WeightedMorphTrack(entry.getValue(),1));boneMorphTracks++;
+            }else if(linear&&group!=null){
+                require((groupTrackWork+=group.vertices.size()+group.bones.size())<=1_000_000L,"PMX group motion track extent");
+                for(var leaf:group.vertices.entrySet())
+                    mapped.computeIfAbsent(leaf.getKey(),k->new ArrayList<>()).add(new WeightedMorphTrack(entry.getValue(),leaf.getValue()));
+                if(!group.vertices.isEmpty())frames.addAll(entry.getValue().keySet());
+                for(var leaf:group.bones.entrySet())
+                    directBoneKeys.computeIfAbsent(leaf.getKey(),k->new ArrayList<>()).add(new WeightedMorphTrack(entry.getValue(),leaf.getValue()));
+                groupMorphTracks++;
             }else ignoredMorphs++;
         }
-        record WeightedBoneOffset(BoneOffset offset,NavigableMap<Integer,NexusMmdMotion.MorphKey> keys){}
+        record WeightedBoneOffset(BoneOffset offset,List<WeightedMorphTrack> tracks){}
         Map<Integer,List<WeightedBoneOffset>> offsetsByJoint=new LinkedHashMap<>();
         // Iterate PMX declaration order, not hash order or VMD file order.
         // This is local FK only; append/IK/external parent constraints and
         // physics are still explicitly outside the admitted rendering subset.
         for(BoneMorph morph:boneMorphs){
             cancelled();
-            var keys=directBoneKeys.get(morph.name);
+            var keys=directBoneKeys.get(morph);
             if(keys==null)continue;
             for(var offset:morph.offsets.entrySet())
                 offsetsByJoint.computeIfAbsent(offset.getKey(),k->new ArrayList<>()).add(new WeightedBoneOffset(offset.getValue(),keys));
@@ -620,12 +692,13 @@ final class NexusMmdPreview {
             var keys=boneKeys.get(index);
             var offsets=offsetsByJoint.getOrDefault(index,Collections.emptyList());
             int first=keys==null?Integer.MAX_VALUE:keys.firstKey(),last=keys==null?-1:keys.lastKey();
-            for(var offset:offsets){
-                first=Math.min(first,offset.keys.firstKey());last=Math.max(last,offset.keys.lastKey());
+            long contributions=0;
+            for(var offset:offsets)for(var track:offset.tracks){
+                first=Math.min(first,track.keys.firstKey());last=Math.max(last,track.keys.lastKey());contributions++;
             }
             int n=last-first+1;
             require(n>0,"Empty VMD joint track");
-            sampledOffsets=Math.addExact(sampledOffsets,(long)n*offsets.size());
+            sampledOffsets=Math.addExact(sampledOffsets,Math.multiplyExact((long)n,contributions));
             require(sampledOffsets<=16_000_000L,"VMD bone-morph composition exceeds working extent");
             budget(binary,(long)n*32);
             ByteBuffer time=ByteBuffer.allocate(n*4).order(ByteOrder.LITTLE_ENDIAN),
@@ -638,7 +711,7 @@ final class NexusMmdPreview {
                 float[] t=rest.clone(),q=key==null?new float[]{0,0,0,1}:key.rotation().clone();
                 if(key!=null)for(int j=0;j<3;j++)t[j]+=key.translation()[j];
                 for(var offset:offsets){
-                    float weight=NexusMmdMotion.morph(offset.keys,frame);
+                    float weight=effectiveWeight(offset.tracks,frame);
                     for(int j=0;j<3;j++)t[j]+=weight*offset.offset.translation[j];
                     // Bone morph rotations are quaternion powers of the
                     // authored shortest-arc offset, composed in model order.
@@ -657,11 +730,14 @@ final class NexusMmdPreview {
         }
         if(!frames.isEmpty()){
             int n=frames.size(),count=names.length();
+            long contributions=0;
+            for(var tracks:mapped.values())contributions+=tracks.size();
+            require(Math.multiplyExact((long)n,contributions)<=16_000_000L,"VMD vertex group sampling exceeds working extent");
             budget(binary,(long)n*(4+count*4L));
             ByteBuffer time=ByteBuffer.allocate(n*4).order(ByteOrder.LITTLE_ENDIAN),weights=ByteBuffer.allocate(Math.multiplyExact(n,count)*4).order(ByteOrder.LITTLE_ENDIAN);
             for(int frame:frames){
                 cancelled();time.putFloat(frame/30f);
-                for(int j=0;j<count;j++)weights.putFloat(NexusMmdMotion.morph(mapped.get(j),frame));
+                for(int j=0;j<count;j++)weights.putFloat(effectiveWeight(mapped.getOrDefault(j,Collections.emptyList()),frame));
             }
             int t=floatAccessor(binary,views,accessors,time,n,"SCALAR");
             accessors.getJSONObject(t).put("min",new JSONArray().put(frames.first()/30f)).put("max",new JSONArray().put(frames.last()/30f));
@@ -670,12 +746,12 @@ final class NexusMmdPreview {
         require(channels.length()>0,"The selected VMD contains no exactly matched supported bone or morph tracks");
         features.put("motion",new JSONObject().put("modelName",motion.modelName)
             .put("boneTracks",boneTracks).put("vertexMorphTracks",morphTracks).put("boneMorphTracks",boneMorphTracks)
-            .put("composedJointTracks",affected.size())
+            .put("groupMorphTracks",groupMorphTracks).put("composedJointTracks",affected.size())
             .put("unappliedBoneTracks",ignoredBones).put("unappliedMorphTracks",ignoredMorphs)
             .put("unappliedCameraKeys",motion.cameras).put("unappliedLightKeys",motion.lights)
             .put("unappliedShadowKeys",motion.shadows).put("unappliedIkKeys",motion.ik)
             .put("boneInterpolation","VMD Bezier sampled at authored 30 Hz frames").put("sha256",digest(raw)));
-        features.put("unsupportedMorphs",Math.max(0,unsupportedMorphs-boneMorphTracks));
+        features.put("unsupportedMorphs",Math.max(0,unsupportedMorphs-boneMorphTracks-groupMorphTracks));
         return new JSONObject().put("name","VMD · "+motion.modelName).put("samplers",samplers).put("channels",channels);
     }
     private byte[] glb(NexusGltfEmbedded.Resource resource,byte[] motion)throws Exception{
@@ -736,7 +812,7 @@ final class NexusMmdPreview {
         }
         JSONObject features=new JSONObject().put("boneCount",bones.size()).put("linearSkin",skin!=null)
             .put("nonlinearDeform",nonlinearDeform).put("constraintsNotApplied",constrainedRig)
-            .put("vertexMorphNames",morphNames).put("vertexGroupMorphs",vertexGroups).put("unsupportedMorphs",unsupportedMorphs)
+            .put("vertexMorphNames",morphNames).put("vertexGroupMorphs",vertexGroups).put("motionBoneGroupCount",motionGroups.size()).put("unsupportedMorphs",unsupportedMorphs)
             .put("physicsApplied",false).put("mmdShadingApplied",false);
         features.put("boneMorphPreviewCount",0);
         JSONArray animations=motion!=null?new JSONArray().put(buildMotion(motion,skin!=null,morphNames,binary,views,accessors,features)):
