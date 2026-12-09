@@ -145,7 +145,7 @@ internal object NexusNativeAcquisition {
                                 val result=JSONObject(runtime.request(q.toString()))
                                 partition?.let{NexusCorpusPartition.assertCurrent(c,it)}
                                 NexusAcquisitionReceipts.validate(result,operation,g.job,g.namespace,g.revision,
-                                    g.request.getString("derivative"),g.request.getString("namespace"))
+                                    g.request,g.bindings,g.pageSize,owner.pkg,owner.signer)
                             }finally{signal.setOnCancelListener(null)}
                         }
                     }

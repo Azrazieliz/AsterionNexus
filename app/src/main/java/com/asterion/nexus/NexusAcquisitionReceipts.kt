@@ -65,6 +65,7 @@ internal object NexusAcquisitionReceipts {
     @Synchronized fun begin(c:Context,f:File,g:NexusNativeAcquisition.Grant,dependencies:List<Uri>,operation:String):String {
         val target=file(c,f,g);val previous=read(target)
         val digest=scope(g,dependencies)
+        requireRecoverableOperation(previous,operation)
         val id=UUID.randomUUID().toString()
         val record=JSONObject().put("job",g.job).put("sourceRevision",g.revision)
             .put("sourceNamespace",g.namespace).put("scopeDigest",digest)
@@ -107,16 +108,71 @@ internal object NexusAcquisitionReceipts {
             put("authoritativeLiveState",false)
         }
 
+    /** Start is idempotent in the native journal for the exact request;
+     * inspect and explicit cancel are also safe after interruption. Never
+     * implicitly execute another advancement or handoff after an uncertain return. */
+    internal fun requireRecoverableOperation(previous:JSONObject?,operation:String){
+        require(operation in setOf("start","advance","inspect","candidate","cancel"))
+        require(previous?.optString("state")!="pending-native-inspection"||
+            operation in setOf("start","inspect","cancel")){
+            "Inspect the native signed job before advancing or requesting a candidate after interruption"
+        }
+    }
+
     /** Match the actual upstream E09 result shapes. Index preparation is not
      * a numerical advance. Candidate metadata is not a signed target file;
      * its original projection remains in the upstream signed private work. */
     internal fun validate(result:JSONObject,operation:String,job:String,namespace:String,revision:String,
-                          derivative:String,targetNamespace:String):JSONObject {
+                          request:JSONObject,bindings:JSONObject,pageSize:Int,
+                          providerPackage:String,providerSigner:String):JSONObject {
+        require(operation in setOf("start","advance","inspect","candidate","cancel"))
+        val derivative=request.getString("derivative")
+        val targetNamespace=request.getString("namespace")
         require(result.get("job")==job){"Native acquisition job identity changed"}
         if(result.optString("protocol")=="asterion.nexus-acquisition-index-frontier/1"){
             require(operation=="advance"&&result.get("status")=="source-index-pending"&&
                 result.get("nativeAcquisitionAdvanced")==false&&result.get("complete")==false&&
-                result.get("originalMediaCopied")==false&&result.getJSONArray("indexes").length()>0)
+                result.get("originalMediaCopied")==false)
+            P.integer(result,"pagesAdvanced",0,32)
+            val indexes=result.getJSONArray("indexes")
+            require(indexes.length()==bindings.length()&&indexes.length()>0)
+            val seen=HashSet<String>()
+            var incomplete=false
+            for(i in 0 until indexes.length()){
+                val index=indexes.getJSONObject(i)
+                val name=index.getString("corpus")
+                require(seen.add(name)&&bindings.has(name)){"Unexpected or repeated native corpus index"}
+                val selected=bindings.getJSONObject(name)
+                val count=P.integer(index,"count",1,Long.MAX_VALUE)
+                val next=P.integer(index,"nextOrdinal",0,count)
+                require(index.get("protocol")=="asterion.nexus-acquisition-index/1"&&
+                    index.get("canonicalWrite")==false&&index.get("originalMediaCopied")==false&&
+                    count==selected.getLong("selectionCount")&&
+                    P.integer(index,"pageSize",1,512)==pageSize.toLong())
+                val done=index.get("complete")
+                require(done is Boolean)
+                if(done==true){
+                    require(next==count&&P.sha.matches(index.getString("indexDigest")))
+                }else{
+                    require(index.has("indexDigest")&&index.isNull("indexDigest"))
+                    incomplete=true
+                }
+                val source=index.getJSONObject("source")
+                val observed=source.getJSONObject("observedSelection")
+                require(source.get("contract")==P.CONTRACT&&source.get("sourceKind")=="NEXUS"&&
+                    source.get("providerPackage")==providerPackage&&source.get("providerSigner")==providerSigner&&
+                    source.get("snapshotId")==selected.getString("snapshotId")&&
+                    source.get("snapshotRevision")==selected.getString("snapshotRevision")&&
+                    source.get("transportPurpose")=="library_read"&&source.get("claimsCanonicalTruth")==false&&
+                    P.integer(source,"assetCount",1,Long.MAX_VALUE)==count&&
+                    P.integer(source,"snapshotAssetCount",count,Long.MAX_VALUE)>=count&&
+                    observed.get("inventoryId")==selected.getString("inventoryId")&&
+                    P.integer(observed,"count",1,Long.MAX_VALUE)==count&&
+                    observed.get("digest")==selected.getString("selectionDigest")){
+                    "Native index does not match the admitted source selection"
+                }
+            }
+            require(incomplete){"Index-pending reply contains no incomplete index"}
             return result
         }
         require(result.get("sourceRevision")==revision&&result.get("derivative")==derivative&&
@@ -127,8 +183,12 @@ internal object NexusAcquisitionReceipts {
         if(operation=="candidate"){
             require(result.get("state")=="unaccepted-native-closure"&&result.get("acquisitionPerformed")==true&&
                 P.sha.matches(result.getString("requestDigest"))&&
-                result.getJSONObject("constructionObjective").get("namespace")==targetNamespace)
+                P.same(result.getJSONObject("constructionObjective"),request.getJSONObject("constructionObjective")))
             val actual=result.getJSONObject("nativeCandidate")
+            require(actual.get("namespace")==targetNamespace&&actual.get("derivative")==derivative&&
+                actual.get("portableClosure")==true&&actual.getJSONArray("chunks").length()>0){
+                "Native candidate differs from the exact selected construction objective"
+            }
             // Hash the returned JSON projection, not a purported native
             // signature or final binary. Never persist its private span paths.
             result.put("returnedProjectionSha256",P.digest(actual.toString()))
@@ -138,7 +198,8 @@ internal object NexusAcquisitionReceipts {
         require(result.get("protocol")=="asterion.native-corpus-acquisition/1"&&
             result.get("sourceNamespace")==namespace&&result.get("targetNamespace")==targetNamespace)
         val phase=result.getString("phase")
-        require(phase.isNotBlank()&&result.get("candidateReady")== (phase=="complete"))
+        require(phase in setOf("proposal","acquisition","fitting","assembly","complete","cancelled","rejected")&&
+            result.get("candidateReady")== (phase=="complete"))
         P.integer(result,"sequence",0,Long.MAX_VALUE)
         if(operation=="cancel")require(phase=="cancelled"){"Native cancellation did not return a cancelled checkpoint"}
         return result

@@ -12,8 +12,24 @@ class NexusAcquisitionReceiptTest {
         .put("derivative","E08").put("targetNamespace","target").put("phase","proposal")
         .put("sequence",1).put("candidateReady",false).put("accepted",false)
         .put("canonicalWrite",false).put("qualityVerified",false).put("sealedTruthConsumed",false)
+    private val signer="d".repeat(64)
+    private val digest="e".repeat(64)
+    private val objective=JSONObject().put("namespace","target").put("identity","entity")
+    private val request=JSONObject().put("derivative","E08").put("namespace","target").put("constructionObjective",objective)
+    private val binding=JSONObject().put("snapshotId","snapshot").put("snapshotRevision","snapshot-revision")
+        .put("inventoryId","inventory").put("selectionDigest",digest).put("selectionCount",7L)
+    private val bindings=JSONObject().put("corpus",binding)
+    private fun source()=JSONObject().put("contract",NexusCorpusProtocol.CONTRACT).put("sourceKind","NEXUS")
+        .put("providerPackage","nexus").put("providerSigner",signer).put("snapshotId","snapshot")
+        .put("snapshotRevision","snapshot-revision").put("assetCount",7L).put("snapshotAssetCount",10L)
+        .put("transportPurpose","library_read").put("claimsCanonicalTruth",false)
+        .put("observedSelection",JSONObject().put("inventoryId","inventory").put("count",7L).put("digest",digest))
+    private fun index()=JSONObject().put("protocol","asterion.nexus-acquisition-index/1")
+        .put("corpus","corpus").put("source",source()).put("count",7L).put("nextOrdinal",4L)
+        .put("pageSize",4).put("complete",false).put("indexDigest",JSONObject.NULL)
+        .put("canonicalWrite",false).put("originalMediaCopied",false)
     private fun validate(result:JSONObject,operation:String)=
-        NexusAcquisitionReceipts.validate(result,operation,"job","source",revision,"E08","target")
+        NexusAcquisitionReceipts.validate(result,operation,"job","source",revision,request,bindings,4,"nexus",signer)
     private fun rejects(block:()->Unit){
         try{block();fail("Expected native receipt rejection")}catch(_:IllegalArgumentException){}
     }
@@ -28,21 +44,47 @@ class NexusAcquisitionReceiptTest {
     @Test fun sourceIndexPendingCannotBecomeAnAcquisitionAdvance(){
         val r=JSONObject().put("protocol","asterion.nexus-acquisition-index-frontier/1")
             .put("job","job").put("status","source-index-pending").put("nativeAcquisitionAdvanced",false)
-            .put("complete",false).put("originalMediaCopied",false).put("indexes",JSONArray().put(JSONObject()))
+            .put("complete",false).put("originalMediaCopied",false).put("pagesAdvanced",1).put("indexes",JSONArray().put(index()))
         assertFalse(validate(r,"advance").getBoolean("nativeAcquisitionAdvanced"))
         rejects{validate(r,"start")}
-        rejects{validate(r.put("nativeAcquisitionAdvanced",true),"advance")}
+        rejects{validate(JSONObject(r.toString()).put("nativeAcquisitionAdvanced",true),"advance")}
+        val retargeted=JSONObject(r.toString())
+        retargeted.getJSONArray("indexes").getJSONObject(0).getJSONObject("source").put("snapshotId","other")
+        rejects{validate(retargeted,"advance")}
+        val countChanged=JSONObject(r.toString())
+        countChanged.getJSONArray("indexes").getJSONObject(0).put("count",8)
+        rejects{validate(countChanged,"advance")}
+        val complete=JSONObject(r.toString())
+        complete.getJSONArray("indexes").getJSONObject(0).put("complete",true).put("nextOrdinal",7)
+            .put("indexDigest",digest)
+        rejects{validate(complete,"advance")}
     }
     @Test fun candidateKeepsActualProjectionReceiptWithoutPrivateSpanPaths(){
-        val r=summary().put("state","unaccepted-native-closure").put("acquisitionPerformed",true)
-            .put("requestDigest","b".repeat(64)).put("constructionObjective",JSONObject().put("namespace","target"))
-            .put("nativeCandidate",JSONObject().put("chunks",JSONArray().put(JSONObject().put("path","private-span"))))
+        // Candidate is a different actual upstream variant, not a phase summary.
+        val r=JSONObject().put("job","job").put("sourceRevision",revision).put("derivative","E08")
+            .put("accepted",false).put("canonicalWrite",false).put("qualityVerified",false).put("sealedTruthConsumed",false)
+            .put("state","unaccepted-native-closure").put("acquisitionPerformed",true)
+            .put("requestDigest","b".repeat(64)).put("constructionObjective",objective)
+            .put("nativeCandidate",JSONObject().put("namespace","target").put("derivative","E08")
+                .put("portableClosure",true).put("chunks",JSONArray().put(JSONObject().put("path","private-span"))))
+        val retargeted=JSONObject(r.toString())
+        retargeted.getJSONObject("nativeCandidate").put("namespace","wrong")
+        rejects{validate(retargeted,"candidate")}
         val digest=NexusCorpusProtocol.digest(r.getJSONObject("nativeCandidate").toString())
         val result=validate(r,"candidate")
         assertEquals(digest,result.getString("returnedProjectionSha256"))
         assertFalse(result.has("nativeCandidate"))
         assertFalse(result.getBoolean("candidateMaterialized"))
         assertFalse(result.getBoolean("qualityVerified"))
+    }
+    @Test fun interruptedOperationMustRecoverSignedStateBeforeAnotherAdvance(){
+        val pending=JSONObject().put("state","pending-native-inspection")
+        rejects{NexusAcquisitionReceipts.requireRecoverableOperation(pending,"advance")}
+        rejects{NexusAcquisitionReceipts.requireRecoverableOperation(pending,"candidate")}
+        NexusAcquisitionReceipts.requireRecoverableOperation(pending,"inspect")
+        NexusAcquisitionReceipts.requireRecoverableOperation(pending,"cancel")
+        NexusAcquisitionReceipts.requireRecoverableOperation(pending,"start")
+        NexusAcquisitionReceipts.requireRecoverableOperation(JSONObject().put("state","native-returned"),"advance")
     }
     @Test fun hostJobIdentitySeparatesBaselinesAndWorkingFiles(){
         val first=NexusAcquisitionReceipts.identity("source",revision,"job","first.asterion")
