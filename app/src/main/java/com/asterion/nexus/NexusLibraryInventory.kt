@@ -50,6 +50,38 @@ internal object NexusLibraryInventory {
         save(c,run)
         startMissing(c)
     }
+    /** Explicit single device observation, with the operation key retained
+     * before scheduling. No other source is enumerated by this action. */
+    @Synchronized fun observeDevice(c:Context,tree:android.net.Uri,folder:String?=null){
+        val owner=NexusPartnerBridge.embeddedOwner(c)
+        val collection=NexusCorpusConsent.inheritedId("device-tree","",tree.toString())
+        val source=NexusCorpusConsent.requireScope(c,owner,collection)
+        val run=load(c)?:JSONObject().put("sources",JSONArray())
+        val rows=run.getJSONArray("sources")
+        val index=(0 until rows.length()).firstOrNull{rows.getJSONObject(it).getString("collectionId")==collection}
+        val prior=index?.let{rows.getJSONObject(it)}
+        if(prior!=null&&!prior.has("inventoryId")){
+            startMissing(c);return
+        }
+        val baseline=if(folder!=null)NexusCorpusInventory.latestDeviceBaseline(c,owner,collection)
+            ?:throw IllegalStateException("Observe the whole device tree once to establish directory membership") else null
+        val current=prior?.optString("inventoryId")?.takeIf{it.isNotBlank()}
+        if(current!=null){
+            val status=NexusCorpusInventory.status(c,owner,current).getJSONObject("inventory").getString("state")
+            require(status !in setOf("PENDING","SCANNING")){"An observation is already running; recover it first"}
+        }
+        val next=row(source)
+        val history=prior?.optJSONArray("history")?:JSONArray()
+        if(current!=null)history.put(JSONObject().put("inventoryId",current).put("key",prior!!.getString("key")))
+        next.put("history",history)
+        if(baseline!=null)next.put("deviceRefresh",JSONObject().put("baseline",baseline).put("target",folder))
+        if(index==null)rows.put(next)else rows.put(index,next)
+        save(c,run)
+        startMissing(c)
+        val result=load(c)!!.getJSONArray("sources")
+        val actual=(0 until result.length()).map{result.getJSONObject(it)}.first{it.getString("collectionId")==collection}
+        require(actual.has("inventoryId")){actual.optString("error","Device observation unavailable")}
+    }
     private fun row(source:NexusCorpusConsent.Scope)=JSONObject().put("collectionId",source.id)
         .put("sourceLabel",when(source.kind){"registry-all"->"Registered originals";"terabox"->"TeraBox "+source.id.take(8);else->"Device tree "+source.id.take(8)})
         .put("key",UUID.randomUUID().toString())
@@ -69,7 +101,10 @@ internal object NexusLibraryInventory {
                 continue
             }
             try{
-                val actual=NexusCorpusInventory.begin(c,owner,JSONObject().put("collectionId",row.getString("collectionId"))
+                val targeted=row.optJSONObject("deviceRefresh")
+                val actual=if(targeted!=null)NexusCorpusInventory.beginDeviceRefresh(c,owner,row.getString("collectionId"),
+                    targeted.getString("baseline"),targeted.getString("target"),row.getString("key")).getJSONObject("inventory")
+                else NexusCorpusInventory.begin(c,owner,JSONObject().put("collectionId",row.getString("collectionId"))
                     .put("purpose","library_read").put("inventoryKey",row.getString("key"))).getJSONObject("inventory")
                 row.put("inventoryId",actual.getString("inventoryId"));row.remove("error")
             }catch(e:Exception){row.put("error",if(e is NexusCorpusProtocol.Denied)e.safeReason else "Source inventory unavailable")}

@@ -81,6 +81,7 @@ import kotlinx.coroutines.runInterruptible
         }
         pin?.let{p->
             Text("${p.covered} / ${p.sources.size} source observations complete · ${p.sources.sumOf{it.count}} observed locations",style=MaterialTheme.typography.bodySmall)
+            if(p.sources.any{it.capture.contains("device-targeted-subtree")})Text("Includes targeted device observations; untouched locations retain their historical metadata.",style=MaterialTheme.typography.bodySmall)
             if(p.covered!=p.sources.size)Text("Incomplete or missing sources: "+p.sources.filter{it.state!="READY"}.joinToString{it.kind+" "+it.collection.take(8)+" ("+it.state+")"},style=MaterialTheme.typography.bodySmall)
         }
         TextButton(enabled=!busy,onClick={

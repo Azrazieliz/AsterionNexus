@@ -47,7 +47,7 @@ internal object NexusDevicePreviewPreparation{
         val id=collection(tree)
         if(enabled)scope(c,id)
         val owner=NexusPartnerBridge.embeddedOwner(c)
-        val retained=if(enabled&&!refresh)NexusCorpusInventory.latestPreviewInventory(c,owner,id) else null
+        val retained=if(enabled)NexusCorpusInventory.latestPreviewInventory(c,owner,id) else null
         Db(c).use{h->
             val db=h.writableDatabase;db.beginTransactionNonExclusive()
             try{

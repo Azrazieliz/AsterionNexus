@@ -45,6 +45,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.launch
 
 /** Actual authorized device folders, not another import or content registry.
  * Existing indexed/pinned originals remain accessible at the root. */
@@ -114,6 +115,21 @@ internal fun NexusDeviceFolders(
     var refresh by remember{mutableIntStateOf(0)}
     var menu by remember{mutableStateOf(false)}
     var previewTree by remember{mutableStateOf<Uri?>(null)}
+    val tasks=rememberCoroutineScope()
+    var observationBusy by remember{mutableStateOf(false)}
+    var observationMessage by remember{mutableStateOf("")}
+    fun observe(tree:Uri,folder:String?){
+        if(observationBusy)return
+        observationBusy=true;observationMessage=""
+        tasks.launch{
+            try{
+                runInterruptible(Dispatchers.IO){NexusLibraryInventory.observeDevice(activity.applicationContext,tree,folder)}
+                observationMessage=if(folder==null)"Whole device-tree observation queued" else "Selected subtree observation queued; other metadata remains historical"
+            }catch(cancelled:CancellationException){throw cancelled}
+            catch(e:Exception){observationMessage=e.message?:"Device observation unavailable"}
+            finally{observationBusy=false}
+        }
+    }
     val chromeVisible=LocalNexusChromeVisible.current
     LaunchedEffect(chromeVisible){if(!chromeVisible)menu=false}
     val tree=roots.firstOrNull{it.toString()==treeText}
@@ -160,6 +176,8 @@ internal fun NexusDeviceFolders(
                     }
                     DropdownMenuItem(text={Text("Refresh folder")},onClick={menu=false;refresh++})
                     DropdownMenuItem(text={Text("Prepare device-tree previews")},onClick={menu=false;previewTree=tree})
+                    DropdownMenuItem(text={Text("Observe selected subtree incrementally")},enabled=!observationBusy,onClick={menu=false;observe(tree,history.last())})
+                    DropdownMenuItem(text={Text("Observe entire device tree")},enabled=!observationBusy,onClick={menu=false;observe(tree,null)})
                     DropdownMenuItem(text={Text("Disconnect folder")},onClick={
                         menu=false;registry.remove(tree)
                         roots=registry.roots().filter{it.authority!=FgTeraboxDocumentsProvider.AUTHORITY}
@@ -170,6 +188,8 @@ internal fun NexusDeviceFolders(
             }
         }
     }
+        if(observationBusy)LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
+        if(observationMessage.isNotBlank())Text(observationMessage,color=NexusVisual.muted,fontSize=12.sp,modifier=Modifier.padding(horizontal=10.dp,vertical=4.dp))
         if(tree==null||history.isEmpty()){
             if(roots.isNotEmpty())LazyRow(contentPadding=PaddingValues(horizontal=10.dp,vertical=4.dp),
                 horizontalArrangement=Arrangement.spacedBy(8.dp)){

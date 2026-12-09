@@ -41,6 +41,8 @@ object NexusCorpusInteropSimulation{
         status("NEXUS_REGISTRY_INVENTORY_DELTA_OK")
         proofRevision(c.cacheDir)
         status("NEXUS_CORPUS_PROOF_FRONTIER_OK")
+        deviceSubtreeDelta()
+        status("NEXUS_DEVICE_SUBTREE_DELTA_OK")
         // Replacing an edge at the same timestamp and population used to
         // reuse a completed audit. Check legacy reads and the writer epoch.
         val relationFile=java.io.File.createTempFile("corpus-relation-", ".sqlite",c.cacheDir)
@@ -220,6 +222,47 @@ object NexusCorpusInteropSimulation{
                 check(NexusCorpusProofRevision.tracked(NexusCorpusProofRevision.stamp(db)))
             }
         }finally{android.database.sqlite.SQLiteDatabase.deleteDatabase(f)}
+    }
+
+    private fun deviceSubtreeDelta(){
+        val D=NexusDeviceInventoryDelta
+        android.database.sqlite.SQLiteDatabase.create(null).use{db->
+            db.setForeignKeyConstraintsEnabled(true)
+            db.execSQL("CREATE TABLE inventory(id TEXT PRIMARY KEY)")
+            db.execSQL("CREATE TABLE folders(id INTEGER PRIMARY KEY AUTOINCREMENT,inventory_id TEXT,path TEXT,page INTEGER DEFAULT 1,complete INTEGER DEFAULT 0,boundary TEXT DEFAULT '',UNIQUE(inventory_id,path))")
+            db.execSQL("CREATE TABLE inventory_entries(inventory_id TEXT,ordinal INTEGER,asset_id TEXT,fs_id INTEGER,path TEXT,bytes INTEGER,md5 TEXT,mime TEXT,revision TEXT,display_name TEXT,modified INTEGER,registered_donor TEXT,PRIMARY KEY(inventory_id,ordinal),UNIQUE(inventory_id,asset_id),UNIQUE(inventory_id,path))")
+            D.install(db)
+            db.execSQL("INSERT INTO inventory VALUES('old'),('new')")
+            D.begin(db,"old","opaque-root")
+            D.member(db,"old","opaque-root","subtree",true)
+            D.member(db,"old","opaque-root","other",true)
+            D.member(db,"old","subtree","unchanged-name",false)
+            D.member(db,"old","subtree","removed",false)
+            D.member(db,"old","other","not-path-prefixed",false)
+            for(folder in listOf("opaque-root","subtree","other"))db.execSQL("INSERT INTO folders(inventory_id,path,complete) VALUES('old',?,1)",arrayOf(folder))
+            fun row(id:String,ordinal:Int,document:String,revision:String,name:String){
+                db.execSQL("INSERT INTO inventory_entries VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",arrayOf(id,ordinal,document,0,document,10,"","image/png",revision,name,1,""))
+            }
+            row("old",0,"unchanged-name","a","old.png");row("old",1,"removed","b","gone.png");row("old",2,"not-path-prefixed","c","keep.png")
+            D.complete(db,"old",3)
+            db.beginTransaction()
+            try{
+                check(D.seed(db,"new","old","subtree",3)==1L)
+                D.member(db,"new","subtree","unchanged-name",false)
+                D.member(db,"new","subtree","added",false)
+                row("new",1,"unchanged-name","d","new.png");row("new",2,"added","e","added.png")
+                db.execSQL("UPDATE folders SET complete=1 WHERE inventory_id='new' AND path='subtree'")
+                D.complete(db,"new",3)
+                db.setTransactionSuccessful()
+            }finally{db.endTransaction()}
+            val report=D.report(db,"new")!!
+            check(!report.getBoolean("untouchedMetadataReobserved")&&!report.getBoolean("providerAtomicRevision"))
+            val counts=report.getJSONObject("delta")
+            check(counts.getLong("added")==1L&&counts.getLong("updated")==1L&&counts.getLong("removed")==1L&&counts.getLong("unchanged")==1L)
+            check(db.rawQuery("SELECT COUNT(*) FROM inventory_entries WHERE inventory_id='old'",null).use{it.moveToFirst();it.getInt(0)}==3)
+            check(runCatching{D.member(db,"new","subtree","not-path-prefixed",false)}.isFailure)
+            check(runCatching{D.member(db,"new","subtree","opaque-root",true)}.isFailure)
+        }
     }
 
 }

@@ -38,7 +38,7 @@ import kotlinx.coroutines.withContext
             if(error.isNotBlank())Text(error,color=MaterialTheme.colorScheme.error)
             Button(enabled=!busy&&status?.enabled!=true,onClick={change(true)}){Text("Start / resume")}
             OutlinedButton(enabled=!busy&&status?.enabled==true,onClick={change(false)}){Text("Pause")}
-            OutlinedButton(enabled=!busy,onClick={change(true,true)}){Text("Observe source again and prepare")}
+            OutlinedButton(enabled=!busy,onClick={change(true,true)}){Text("Prepare latest retained observation")}
         }
     },confirmButton={TextButton(onClick=close){Text("Done")}})
 }
