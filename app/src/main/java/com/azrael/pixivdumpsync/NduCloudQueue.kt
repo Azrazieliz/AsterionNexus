@@ -14,7 +14,7 @@ import com.azrael.galleryflow.GalleryDb
  * account-bound readback receipt. Pause and cancellation retain all evidence.
  */
 class NduCloudQueue(context: Context) :
-    SQLiteOpenHelper(context,"nocturne_ndus_queue.db",null,6) {
+    SQLiteOpenHelper(context,"nocturne_ndus_queue.db",null,7) {
     private val app=context.applicationContext
     data class Job(val category:String,val name:String,val uri:String,
                    val attempts:Int,val state:String,val accountScope:String="",val destination:String?=null,
@@ -32,6 +32,7 @@ class NduCloudQueue(context: Context) :
             last_error TEXT,
             remote_path TEXT,remote_size INTEGER,remote_fs_id INTEGER,
             remote_md5 TEXT,verified_at INTEGER,receipt_path TEXT,
+            remote_sha256 TEXT,readback_at INTEGER,
             account_scope TEXT NOT NULL DEFAULT '',
             destination_folder TEXT,
             obligation_key TEXT NOT NULL DEFAULT '',
@@ -40,7 +41,15 @@ class NduCloudQueue(context: Context) :
         db.execSQL("CREATE INDEX jobs_scope_state ON jobs(account_scope,state,retry_after)")
     }
     override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int) {
-        check(oldVersion in 1..5&&newVersion==6){"Unsupported upload ledger migration"}
+        check(oldVersion in 1..6&&newVersion==7){"Unsupported upload ledger migration"}
+        if(oldVersion==6){
+            // Preserve all existing obligation keys, destination pins and
+            // receipts. Metadata-only receipts remain history, not byte proof.
+            db.execSQL("ALTER TABLE jobs ADD COLUMN remote_sha256 TEXT")
+            db.execSQL("ALTER TABLE jobs ADD COLUMN readback_at INTEGER")
+            db.execSQL("UPDATE jobs SET state='VERIFY_PENDING' WHERE state='VERIFIED' AND ("+invalidReceipt("")+")")
+            return
+        }
         val columns=mutableSetOf<String>()
         db.rawQuery("PRAGMA table_info(jobs)",null).use{c->while(c.moveToNext())columns.add(c.getString(1))}
         db.execSQL("ALTER TABLE jobs RENAME TO jobs_legacy")
@@ -140,6 +149,13 @@ class NduCloudQueue(context: Context) :
             (if(app.packageName.startsWith("com.asterion.nexus"))pinned!=null&&proof.path==pinned+suffix else pinned==null||proof.path==pinned+suffix)){
             "Cloud receipt does not match the queued file"
         }
+        if(app.packageName.startsWith("com.asterion.nexus")){
+            require(proof.fullReadbackVerified){"Complete remote byte readback required"}
+            val uri=Uri.parse(job.uri)
+            if(uri.authority==app.packageName+".library"){
+                require(uri.lastPathSegment==proof.readbackSha256){"Receipt content does not match registered original"}
+            }
+        }
         val db=writableDatabase
         db.beginTransactionNonExclusive()
         try{
@@ -148,6 +164,8 @@ class NduCloudQueue(context: Context) :
             put("receipt_path",proof.path)
             put("remote_fs_id",proof.fsId);put("remote_md5",proof.remoteMd5)
             put("verified_at",proof.verifiedAt);put("retry_after",0L)
+            if(proof.fullReadbackVerified){put("remote_sha256",proof.readbackSha256);put("readback_at",proof.readbackAt)}
+            else{putNull("remote_sha256");putNull("readback_at")}
         },"category=? AND content_uri=? AND account_scope=? AND obligation_key=?",arrayOf(job.category,job.uri,job.accountScope,job.obligationKey))
         check(changed==1){"Publication receipt did not match exactly one queued job"}
         // A late network reply is still useful evidence, but it cannot undo
@@ -212,7 +230,8 @@ class NduCloudQueue(context: Context) :
         val p=if(alias.isEmpty())"" else alias+"."
         return p+"remote_path IS NULL OR "+p+"remote_size IS NULL OR "+p+"remote_size<=0 OR "+p+"remote_fs_id IS NULL OR "+p+"remote_fs_id<=0 OR "+
             p+"remote_md5 IS NULL OR length("+p+"remote_md5)<>32 OR "+p+"remote_md5 GLOB '*[^0-9a-fA-F]*' OR "+p+"verified_at IS NULL OR "+p+"verified_at<=0"+
-            if(app.packageName.startsWith("com.asterion.nexus"))" OR "+p+"destination_folder IS NULL OR "+p+"receipt_path IS NULL OR "+p+"receipt_path<>"+p+"destination_folder||'/'||"+p+"name" else ""
+            if(app.packageName.startsWith("com.asterion.nexus"))" OR "+p+"destination_folder IS NULL OR "+p+"receipt_path IS NULL OR "+p+"receipt_path<>"+p+"destination_folder||'/'||"+p+"name"+
+                " OR "+p+"remote_sha256 IS NULL OR length("+p+"remote_sha256)<>64 OR "+p+"remote_sha256 GLOB '*[^0-9a-f]*' OR "+p+"readback_at IS NULL OR "+p+"readback_at<=0" else ""
     }
     internal fun reconcileReceiptEvidence(){
         writableDatabase.execSQL("UPDATE jobs SET state='VERIFY_PENDING',retry_after=0,last_error='Saved copy requires verification' WHERE state='VERIFIED' AND ("+invalidReceipt("")+")")
@@ -233,7 +252,7 @@ class NduCloudQueue(context: Context) :
         val values=filters.map{it.second}
         val args=(listOf(uri,scope)+values+values).toTypedArray()
         return readableDatabase.rawQuery(
-            "SELECT remote_path,remote_size,remote_fs_id,remote_md5,verified_at "+
+            "SELECT remote_path,remote_size,remote_fs_id,remote_md5,verified_at,remote_sha256,readback_at "+
                 "FROM jobs WHERE content_uri=? AND state='VERIFIED' AND account_scope=? AND account_scope<>'' "+
                 predicates("jobs")+
                 " AND NOT ("+invalidReceipt("jobs")+") "+
@@ -243,8 +262,9 @@ class NduCloudQueue(context: Context) :
                 "ORDER BY verified_at DESC",
             args).use{c->
                 while(c.moveToNext()){
-                    val receipt=NduRemoteReceipt(c.getString(0),c.getLong(1),c.getLong(2),c.getString(3),c.getLong(4))
-                    if(receipt.hashVerified)return@use receipt
+                    val receipt=NduRemoteReceipt(c.getString(0),c.getLong(1),c.getLong(2),c.getString(3),c.getLong(4),
+                        readbackSha256=if(c.isNull(5))null else c.getString(5),readbackAt=c.getLong(6))
+                    if(receipt.hashVerified&&(!app.packageName.startsWith("com.asterion.nexus")||receipt.fullReadbackVerified))return@use receipt
                 }
                 null
             }

@@ -126,6 +126,7 @@ object NduUploadEngine {
         var error:String?=null
         fun cancelled()=stop()||!AppPower.enabled(context)||!NduSettings.enabled(context)||!NduSettings.cloudOnly(context)||
             SystemClock.elapsedRealtime()-begin>=durationMs
+        runCatching{NduBoundUpload.Session.reapScratch(context,32)}
         NduCloudQueue(context).use{queue->
             queue.reconcileReceiptEvidence()
             val clients=mutableMapOf<String,NduTeraboxClient>()

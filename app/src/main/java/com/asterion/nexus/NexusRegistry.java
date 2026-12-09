@@ -813,7 +813,19 @@ public final class NexusRegistry {
         SQLiteDatabase db=helper.getWritableDatabase();
         db.beginTransaction();
         try{
-            if(!verifyOriginal(item))throw new IOException("Verified content required for remote binding");
+            if(!verifyOriginal(item)){
+                // Complete remote readback may recover a formerly verified
+                // original whose temporary local staging was evicted. A
+                // damaged present original or metadata-only binding never
+                // qualifies. Retain the registered immutable identity.
+                if(readbackAt<=0||localPresent(item))
+                    throw new IOException("Verified content required for remote binding");
+                try(Cursor c=db.rawQuery("SELECT byte_length FROM originals WHERE sha256=?",
+                    new String[]{item.sha256})){
+                    if(!c.moveToFirst()||c.getLong(0)!=bytes)
+                        throw new IOException("Registered original identity unavailable");
+                }
+            }
             try(Cursor c=db.rawQuery("SELECT sha256,bytes,remote_md5,pinned FROM remote_locations WHERE account=? AND fs_id=?",
                 new String[]{account,Long.toString(fsId)})){
                 if(c.moveToFirst()){

@@ -131,7 +131,7 @@ internal object NduBoundUpload {
         return next.put("retired",retired)
     }
     class Session private constructor(private val record:AtomicFile,private val handle:RandomAccessFile,
-        private val lease:FileLock,private val plan:Plan,private val binding:String):Closeable{
+        private val lease:FileLock,private val plan:Plan,private val binding:String,private val scratch:File):Closeable{
         private var value:JSONObject?=load()
         private fun load():JSONObject?{
             val bytes=try{record.readFully()}catch(_:FileNotFoundException){return null}
@@ -162,9 +162,49 @@ internal object NduBoundUpload {
             catch(e:Exception){record.failWrite(stream);throw e}
             value=next
         }
-        fun clear(){record.delete();value=null}
-        override fun close(){try{lease.release()}finally{handle.close()}}
+        /** Only the holder of this exact durable session can reuse its
+         * transient part file. Provider acknowledgement stays in the journal. */
+        fun partFile():File{
+            removeScratch(scratch)
+            require(scratch.createNewFile()){"Upload part scratch unavailable"}
+            return scratch
+        }
+        fun clear(){record.delete();value=null;removeScratch(scratch)}
+        override fun close(){try{removeScratch(scratch)}finally{try{lease.release()}finally{handle.close()}}}
         companion object{
+            private fun removeScratch(file:File){
+                val path=file.toPath()
+                if(java.nio.file.Files.exists(path,java.nio.file.LinkOption.NOFOLLOW_LINKS)){
+                    require(java.nio.file.Files.isRegularFile(path,java.nio.file.LinkOption.NOFOLLOW_LINKS)){"Unsafe upload scratch identity"}
+                    java.nio.file.Files.delete(path)
+                }
+            }
+            private fun scratchRoot(c:Context)=File(c.cacheDir,"nexus-upload-parts-v1").apply{
+                require(isDirectory||mkdirs()||isDirectory)
+            }
+            /** Recover scratch files left by process death, using the same
+             * OS session lease. Never delete a part held by an active writer. */
+            fun reapScratch(c:Context,maximum:Int){
+                val root=File(c.noBackupFilesDir,"nexus-upload-checkpoints-v1")
+                if(!root.isDirectory)return
+                val scratch=scratchRoot(c)
+                var visited=0
+                java.nio.file.Files.newDirectoryStream(scratch.toPath(),"*.part").use{paths->
+                    for(path in paths){
+                        if(visited++>=maximum)break
+                        val name=path.fileName.toString().removeSuffix(".part")
+                        if(!name.matches(Regex("[0-9a-f]{64}")))continue
+                        val lock=File(root,name+".lock")
+                        if(!lock.isFile)continue
+                        runCatching{
+                            RandomAccessFile(lock,"rw").use{handle->
+                                val lease=try{handle.channel.tryLock()}catch(_:OverlappingFileLockException){null}
+                                if(lease!=null)lease.use{removeScratch(path.toFile())}
+                            }
+                        }
+                    }
+                }
+            }
             fun open(c:Context,account:String,host:String,path:String,plan:Plan):Session{
                 require(account.matches(Regex("[A-Za-z0-9._:-]{1,128}")))
                 val binding=hex(MessageDigest.getInstance("SHA-256").digest(
@@ -177,7 +217,11 @@ internal object NduBoundUpload {
                 try{
                     val lease=try{handle.channel.tryLock()}catch(_:OverlappingFileLockException){null}
                         ?:throw IOException("This exact publication is already active")
-                    try{return Session(AtomicFile(File(root,binding+".json")),handle,lease,plan,binding)}
+                    try{
+                        val scratch=File(scratchRoot(c),binding+".part")
+                        removeScratch(scratch)
+                        return Session(AtomicFile(File(root,binding+".json")),handle,lease,plan,binding,scratch)
+                    }
                     catch(e:Throwable){lease.release();throw e}
                 }catch(e:Throwable){handle.close();throw e}
             }

@@ -8,9 +8,18 @@ data class NduRemoteReceipt(
     val remoteMd5:String?,
     val verifiedAt:Long,
     val remoteModifiedSeconds:Long=0,
-    val previewUnavailable:Boolean?=null
+    val previewUnavailable:Boolean?=null,
+    val readbackSha256:String?=null,
+    val readbackAt:Long=0
 ) {
     val hashVerified:Boolean get() = remoteMd5?.matches(Regex("[a-fA-F0-9]{32}"))==true
+    val fullReadbackVerified:Boolean get()=hashVerified&&size>0&&fsId>0&&
+        readbackSha256?.matches(Regex("[0-9a-f]{64}"))==true&&readbackAt>0
+    /** Call only after complete readback against the exact admitted source. */
+    internal fun withReadback(sha:String,at:Long):NduRemoteReceipt{
+        require(hashVerified&&size>0&&fsId>0&&sha.matches(Regex("[0-9a-f]{64}"))&&at>0)
+        return copy(verifiedAt=at,readbackSha256=sha,readbackAt=at)
+    }
 }
 
 /** Strict, deterministic checks before a cloud transfer can be called verified. */
