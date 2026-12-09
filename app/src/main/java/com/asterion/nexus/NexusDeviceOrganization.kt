@@ -1,0 +1,294 @@
+package com.asterion.nexus
+
+import android.app.Activity
+import android.app.AlertDialog
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.provider.DocumentsContract
+import android.provider.DocumentsContract.Document
+import android.util.AtomicFile
+import android.widget.EditText
+import org.json.JSONObject
+import java.io.File
+import java.io.InterruptedIOException
+import java.nio.ByteBuffer
+import java.security.MessageDigest
+import java.util.UUID
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+
+/** Owner-selected SAF organization. A provider mutation is never automatically
+ * repeated following an ambiguous response. No copy/delete fallback. */
+internal object NexusDeviceOrganization {
+    data class Pick(val id:String,val name:String,val mime:String,val size:Long,val modified:Long)
+    data class Doc(val pick:Pick,val flags:Int){
+        val folder get()=pick.mime==Document.MIME_TYPE_DIR
+    }
+    private data class Proof(val hash:String,val ids:Set<String>)
+    private val fields=arrayOf(Document.COLUMN_DOCUMENT_ID,Document.COLUMN_DISPLAY_NAME,
+        Document.COLUMN_MIME_TYPE,Document.COLUMN_SIZE,Document.COLUMN_LAST_MODIFIED,Document.COLUMN_FLAGS)
+
+    fun validName(name:String)=name.isNotBlank()&&name!="."&&name!=".."&&
+        name.none{it=='/'||it=='\\'||it.isISOControl()}
+    fun collision(name:String,others:List<Pick>,except:String?=null)=others.any{
+        it.id!=except&&it.name.equals(name,ignoreCase=true)
+    }
+    fun hasWrite(c:Context,tree:Uri)=tree in NexusSourceRegistry(c).roots()&&
+        c.contentResolver.persistedUriPermissions.any{it.uri==tree&&it.isReadPermission&&it.isWritePermission}
+    private fun access(c:Context,tree:Uri){check(hasWrite(c,tree)){"Organization permission is not available for this folder"}}
+    private fun uri(tree:Uri,id:String)=DocumentsContract.buildDocumentUriUsingTree(tree,id)
+    private fun checkpoint(cancel:AtomicBoolean){
+        if(cancel.get()||Thread.currentThread().isInterrupted)throw InterruptedIOException("Operation cancelled")
+    }
+    private fun rows(c:Context,uri:Uri):List<Doc>{
+        val out=ArrayList<Doc>()
+        c.contentResolver.query(uri,fields,null,null,null)?.use{cur->
+            check(!cur.extras.getBoolean("loading",false)){"Provider has not finished listing documents"}
+            val cols=fields.map{cur.getColumnIndexOrThrow(it)}
+            val seen=HashSet<String>()
+            while(cur.moveToNext()){
+                val id=cur.getString(cols[0])?:error("Missing document identity")
+                check(seen.add(id)){"Ambiguous document identity"}
+                out.add(Doc(Pick(id,cur.getString(cols[1])?:error("Missing name"),
+                    cur.getString(cols[2])?:error("Missing type"),
+                    if(cur.isNull(cols[3]))-1 else cur.getLong(cols[3]),
+                    if(cur.isNull(cols[4]))0 else cur.getLong(cols[4])),
+                    cur.getInt(cols[5])))
+            }
+        }?:error("Document provider unavailable")
+        return out
+    }
+    fun children(c:Context,tree:Uri,parent:String):List<Doc>{
+        access(c,tree)
+        check(rows(c,uri(tree,parent)).single().folder){"Destination is not a folder"}
+        return rows(c,DocumentsContract.buildChildDocumentsUriUsingTree(tree,parent))
+    }
+    private fun exact(c:Context,tree:Uri,parent:String,pick:Pick):Doc{
+        val doc=children(c,tree,parent).singleOrNull{it.pick.id==pick.id}
+            ?:error("Selected item is no longer in its original folder")
+        check(doc.pick==pick){"Selected item changed; select it again"}
+        return doc
+    }
+    private fun proof(c:Context,tree:Uri,root:Doc,cancel:AtomicBoolean):Proof{
+        access(c,tree)
+        val digest=MessageDigest.getInstance("SHA-256")
+        fun token(value:String){
+            val bytes=value.toByteArray(Charsets.UTF_8)
+            digest.update(ByteBuffer.allocate(4).putInt(bytes.size).array());digest.update(bytes)
+        }
+        val stack=java.util.ArrayDeque<Pair<Doc,String>>()
+        val seen=HashSet<String>()
+        stack.add(root to "")
+        val buffer=ByteArray(128*1024)
+        while(stack.isNotEmpty()){
+            checkpoint(cancel)
+            val (doc,path)=stack.removeLast()
+            check(seen.add(doc.pick.id)){"Repeated or cyclic document identity"}
+            token(path);token(doc.pick.mime)
+            val before=rows(c,uri(tree,doc.pick.id)).single()
+            check(before.pick==doc.pick){"Document changed during verification"}
+            if(doc.folder){
+                val kids=children(c,tree,doc.pick.id).sortedBy{it.pick.name}
+                check(kids.map{it.pick.name}.distinct().size==kids.size){"Ambiguous folder contents"}
+                token(kids.size.toString())
+                kids.asReversed().forEach{child->
+                    check(validName(child.pick.name)){"Unsupported document name"}
+                    stack.add(child to (if(path.isEmpty())child.pick.name else path+"/"+child.pick.name))
+                }
+            }else{
+                val content=MessageDigest.getInstance("SHA-256")
+                var bytes=0L
+                c.contentResolver.openInputStream(uri(tree,doc.pick.id))?.use{input->
+                    while(true){
+                        checkpoint(cancel)
+                        val n=input.read(buffer);if(n<0)break
+                        if(n>0){content.update(buffer,0,n);bytes+=n}
+                    }
+                }?:error("Original bytes unavailable")
+                check(doc.pick.size<0||bytes==doc.pick.size){"Document extent changed"}
+                token(bytes.toString());token(content.digest().joinToString(""){"%02x".format(it)})
+            }
+            check(rows(c,uri(tree,doc.pick.id)).single().pick==before.pick){"Document changed during verification"}
+        }
+        return Proof(digest.digest().joinToString(""){"%02x".format(it)},seen)
+    }
+    private fun directory(c:Context)=File(c.filesDir,"device-organization").apply{check(isDirectory||mkdirs())}
+    private fun write(c:Context,j:JSONObject){
+        val file=AtomicFile(File(directory(c),j.getString("id")+".json"))
+        val out=file.startWrite()
+        try{out.write(j.toString().toByteArray(Charsets.UTF_8));file.finishWrite(out)}
+        catch(e:Exception){file.failWrite(out);throw e}
+    }
+    private fun read(c:Context,id:String):JSONObject{
+        require(UUID.fromString(id).toString()==id)
+        return JSONObject(AtomicFile(File(directory(c),id+".json")).readFully().toString(Charsets.UTF_8))
+    }
+    @Synchronized fun history(c:Context,tree:Uri):List<JSONObject>{
+        access(c,tree)
+        return directory(c).listFiles().orEmpty().filter{it.name.endsWith(".json")}.map{
+            read(c,it.name.removeSuffix(".json"))
+        }.filter{it.getString("tree")==tree.toString()}.sortedByDescending{it.getLong("created")}
+    }
+    private fun findAfter(c:Context,tree:Uri,j:JSONObject,cancel:AtomicBoolean):Doc?{
+        val oldParent=j.getString("from");val newParent=j.getString("to")
+        val oldId=j.getString("originalId");val oldName=j.getString("oldName")
+        val newName=j.getString("newName")
+        val destination=children(c,tree,newParent)
+        val candidate=destination.singleOrNull{it.pick.name==newName}?:return null
+        val expected=j.optString("returnedId",oldId)
+        if(candidate.pick.id!=expected)return null
+        val original=children(c,tree,oldParent)
+        if(original.any{it.pick.id==oldId&&it.pick.name==oldName})return null
+        if(proof(c,tree,candidate,cancel).hash!=j.getString("proof"))return null
+        return candidate
+    }
+    @Synchronized fun perform(c:Context,tree:Uri,from:String,pick:Pick,to:String,name:String,
+        cancel:AtomicBoolean,undoOf:String?=null):JSONObject{
+        access(c,tree);checkpoint(cancel)
+        require(validName(name)){"Enter a valid document name"}
+        val doc=exact(c,tree,from,pick)
+        val moving=from!=to
+        require(moving||name!=pick.name){"No change requested"}
+        require(!moving||name==pick.name){"Move and rename are separate operations"}
+        val flag=if(moving)Document.FLAG_SUPPORTS_MOVE else Document.FLAG_SUPPORTS_RENAME
+        check(doc.flags and flag!=0){"The provider does not support this operation"}
+        check(!collision(name,children(c,tree,to).map{it.pick},if(moving)null else pick.id)){"A document with this name already exists"}
+        val verified=proof(c,tree,doc,cancel)
+        check(!moving||to !in verified.ids){"Cannot move a folder inside itself"}
+        exact(c,tree,from,pick)
+        check(!collision(name,children(c,tree,to).map{it.pick},if(moving)null else pick.id)){"Destination changed"}
+        checkpoint(cancel);access(c,tree)
+        val j=JSONObject().put("id",UUID.randomUUID().toString()).put("tree",tree.toString())
+            .put("created",System.currentTimeMillis()).put("state","PENDING")
+            .put("from",from).put("to",to).put("originalId",pick.id).put("oldName",pick.name)
+            .put("newName",name).put("proof",verified.hash)
+        if(undoOf!=null)j.put("undoOf",undoOf)
+        write(c,j)
+        try{
+            val result=if(moving)DocumentsContract.moveDocument(c.contentResolver,uri(tree,pick.id),
+                uri(tree,from),uri(tree,to)) else DocumentsContract.renameDocument(c.contentResolver,uri(tree,pick.id),name)
+            check(result!=null&&result.authority==tree.authority){"Provider did not return a confirmed document"}
+            j.put("returnedId",DocumentsContract.getDocumentId(result)).put("state","RETURNED");write(c,j)
+            val after=findAfter(c,tree,j,cancel)?:error("Provider outcome needs reconciliation")
+            j.put("returnedId",after.pick.id).put("state","COMPLETED");write(c,j)
+            if(undoOf!=null){val original=read(c,undoOf);original.put("state","UNDONE");write(c,original)}
+            return j
+        }catch(e:Exception){
+            if(j.optString("state")!="COMPLETED"){
+                j.put("state","UNCERTAIN").put("error",e.message?:"Provider operation unconfirmed")
+                runCatching{write(c,j)}
+            }
+            throw IllegalStateException("Operation receipt retained. Review move history before retrying.",e)
+        }
+    }
+    @Synchronized fun reconcile(c:Context,tree:Uri,id:String,cancel:AtomicBoolean):JSONObject{
+        access(c,tree)
+        val j=read(c,id)
+        check(j.getString("tree")==tree.toString())
+        check(j.getString("state") in setOf("PENDING","RETURNED","UNCERTAIN"))
+        val after=findAfter(c,tree,j,cancel)
+        if(after!=null){
+            j.put("state","COMPLETED").put("returnedId",after.pick.id);write(c,j)
+            if(j.has("undoOf")){val original=read(c,j.getString("undoOf"));original.put("state","UNDONE");write(c,original)}
+            return j
+        }
+        val source=children(c,tree,j.getString("from")).singleOrNull{
+            it.pick.id==j.getString("originalId")&&it.pick.name==j.getString("oldName")
+        }
+        if(source!=null&&children(c,tree,j.getString("to")).none{it.pick.name==j.getString("newName")}&&
+            proof(c,tree,source,cancel).hash==j.getString("proof")){
+            j.put("state","NOT_APPLIED");write(c,j)
+        }else error("Outcome remains uncertain. No further changes made.")
+        return j
+    }
+    @Synchronized fun undo(c:Context,tree:Uri,id:String,cancel:AtomicBoolean):JSONObject{
+        access(c,tree)
+        val j=read(c,id)
+        check(j.getString("tree")==tree.toString()&&j.getString("state")=="COMPLETED"&&!j.has("undoOf"))
+        val current=children(c,tree,j.getString("to")).singleOrNull{
+            it.pick.id==j.getString("returnedId")&&it.pick.name==j.getString("newName")
+        }?:error("Moved item no longer matches the receipt")
+        check(proof(c,tree,current,cancel).hash==j.getString("proof")){"Item contents changed; undo unavailable"}
+        return perform(c,tree,j.getString("to"),current.pick,j.getString("from"),j.getString("oldName"),cancel,id)
+    }
+}
+
+/** Explicit selection/confirmation. Scanning and provider I/O run off main. */
+internal object NexusDeviceOrganizationActions{
+    private val worker=Executors.newSingleThreadExecutor()
+    private fun <T> task(a:Activity,label:String,work:(AtomicBoolean)->T,done:(T)->Unit){
+        val cancel=AtomicBoolean(false)
+        val dialog=AlertDialog.Builder(a).setTitle(label).setMessage("Checking the selected documents. No overwrite or delete fallback.")
+            .setCancelable(false).setNegativeButton("Cancel"){_,_->cancel.set(true)}.create()
+        dialog.show()
+        worker.execute{
+            val result=runCatching{work(cancel)}
+            a.runOnUiThread{
+                if(a.isDestroyed||a.isFinishing)return@runOnUiThread
+                dialog.dismiss()
+                result.onSuccess{if(!cancel.get())done(it)}.onFailure{
+                    AlertDialog.Builder(a).setTitle("Organization not completed")
+                        .setMessage(it.message?:"Provider operation unavailable").setPositiveButton("OK",null).show()
+                }
+            }
+        }
+    }
+    fun show(a:Activity,tree:Uri,parent:String,picks:List<NexusDeviceOrganization.Pick>,changed:()->Unit){
+        if(picks.isEmpty())return
+        val options=if(picks.size==1)arrayOf("Rename","Move to folder")else arrayOf("Move to folder")
+        AlertDialog.Builder(a).setTitle("Organize "+picks.size+" selected").setItems(options){_,which->
+            if(options[which]=="Rename"){
+                val pick=picks.single();val name=EditText(a).apply{setSingleLine();setText(pick.name)}
+                AlertDialog.Builder(a).setTitle("Rename selected original").setView(name).setNegativeButton("Cancel",null)
+                    .setPositiveButton("Rename"){_,_->
+                        val next=name.text.toString()
+                        task(a,"Renaming",{cancel->NexusDeviceOrganization.perform(a,tree,parent,pick,parent,next,cancel)}){changed()}
+                    }.show()
+            }else browse(a,tree,listOf(DocumentsContract.getTreeDocumentId(tree)),parent,picks,changed)
+        }.setNegativeButton("Cancel",null).show()
+    }
+    private fun browse(a:Activity,tree:Uri,path:List<String>,parent:String,
+        picks:List<NexusDeviceOrganization.Pick>,changed:()->Unit){
+        val id=path.last()
+        task(a,"Choose destination",{_->NexusDeviceOrganization.children(a,tree,id).filter{it.folder}}){folders->
+            val options=ArrayList<String>()
+            options.add("Move here")
+            if(path.size>1)options.add("Parent folder")
+            options.addAll(folders.map{it.pick.name})
+            AlertDialog.Builder(a).setTitle("Choose destination folder").setItems(options.toTypedArray()){_,which->
+                if(which==0){
+                    AlertDialog.Builder(a).setTitle("Move "+picks.size+" selected originals?")
+                        .setMessage("Each item is verified and recorded separately. A failure stops the remaining moves. Review history to undo completed operations.")
+                        .setNegativeButton("Cancel",null).setPositiveButton("Move"){_,_->
+                            task(a,"Moving selected documents",{cancel->
+                                for(pick in picks)NexusDeviceOrganization.perform(a,tree,parent,pick,id,pick.name,cancel)
+                            }){changed()}
+                        }.show()
+                }else if(path.size>1&&which==1)browse(a,tree,path.dropLast(1),parent,picks,changed)
+                else browse(a,tree,path+folders[which-if(path.size>1)2 else 1].pick.id,parent,picks,changed)
+            }.setNegativeButton("Cancel",null).show()
+        }
+    }
+    fun history(a:Activity,tree:Uri,changed:()->Unit){
+        task(a,"Device move history",{_->NexusDeviceOrganization.history(a,tree)}){items->
+            AlertDialog.Builder(a).setTitle("Device move history")
+                .setItems(items.map{it.getString("oldName")+" → "+it.getString("newName")+" · "+it.getString("state")}.toTypedArray()){_,i->
+                    val j=items[i];val state=j.getString("state")
+                    val action=when{
+                        state=="COMPLETED"&&!j.has("undoOf")->"Undo"
+                        state in setOf("PENDING","RETURNED","UNCERTAIN")->"Reconcile"
+                        else->null
+                    }
+                    val details=AlertDialog.Builder(a).setTitle(state).setMessage(j.toString(2)).setNegativeButton("Close",null)
+                    if(action!=null)details.setPositiveButton(action){_,_->
+                        task(a,action,{cancel->
+                            if(action=="Undo")NexusDeviceOrganization.undo(a,tree,j.getString("id"),cancel)
+                            else NexusDeviceOrganization.reconcile(a,tree,j.getString("id"),cancel)
+                        }){changed()}
+                    }
+                    details.show()
+                }.setNegativeButton("Close",null).show()
+        }
+    }
+}

@@ -62,8 +62,13 @@ public final class NexusSourceRegistry {
         for(Uri existing:roots())if(!existing.equals(source))sources.add(existing.toString());
         save(sources);
         try{
-            app.getContentResolver().releasePersistableUriPermission(source,
-                android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            int flags=0;
+            for(UriPermission permission:app.getContentResolver().getPersistedUriPermissions()){
+                if(!source.equals(permission.getUri()))continue;
+                if(permission.isReadPermission())flags|=android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION;
+                if(permission.isWritePermission())flags|=android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION;
+            }
+            if(flags!=0)app.getContentResolver().releasePersistableUriPermission(source,flags);
         }catch(SecurityException ignored){}
     }
     private void save(Set<String> values){
