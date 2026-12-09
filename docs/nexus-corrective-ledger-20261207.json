@@ -3,12 +3,12 @@
   "recorded_date": "2026-12-09",
   "branch": "work/nexus-production-correction-20261206",
   "starting_checkpoint": "7b8e30bccc38824171794af904583e063e34c8f7",
-  "code_candidate": "7059194251304dbafb7bf6d3b7984b378b20d7e7",
+  "code_candidate": "ebcffc72b9df31e077ff8599ca03751784e7ebc7",
   "release_ready": false,
   "completion": false,
   "owner_accepted": false,
   "authority": "Asterion_Nexus_Complete_Corrective_Roadmap.md; newest explicit owner directive controls",
-  "status_note": "Corrective source continuation through C124; C117–C124 named source subrequirements implemented awaiting testing. Actual WP09 gitlink advanced. All broad A–H and native interoperability closure remain open. No build/test execution, installation, deployment, corpus acquisition, training, migration or activation initiated in this continuation.",
+  "status_note": "C125–C129 substantive source continuation committed; no source closure, operational qualification, build, activation or canonical transfer claimed.",
   "source_registers": [
     {
       "path": "docs/nexus-execution-evidence-20261202.json",
@@ -112,7 +112,7 @@
     "total_samples": 6433,
     "recordings": "Historical private evidence retained; remaining annotations and donor-wide crosswalk not fully reconciled.",
     "continuation_full_roadmap_reread": false,
-    "continuation_specification_scope": "Selected governing sections and actual upstream APIs inspected; not a new complete architecture or recording reread. WP09 contract and actual relevant implementation inspected at 1682607deec030a3fd6dbe8dabcad02765bf2fdc. C107–C116 selected acquisition, transfer, following, book and 3D source paths inspected; no full source/recording reread. C117–C124: reviewed selected Checkpoint 19 governing sections, Annex A and relevant gates; inspected actual native APIs at the existing and new integrated pins. Not a complete renewed architecture/O01–O08, source or recording review."
+    "continuation_specification_scope": "Selected governing sections and actual upstream APIs inspected; not a new complete architecture or recording reread. WP09 contract and actual relevant implementation inspected at 1682607deec030a3fd6dbe8dabcad02765bf2fdc. C107–C116 selected acquisition, transfer, following, book and 3D source paths inspected; no full source/recording reread. C117–C124: reviewed selected Checkpoint 19 governing sections, Annex A and relevant gates; inspected actual native APIs at the existing and new integrated pins. Not a complete renewed architecture/O01–O08, source or recording review. C125–C129: full available Checkpoint 19 Library copy retrieved in chunks (lines 1–1202), relevant sections and Annex A inspected, not a complete detailed reread; literal O01–O08 clauses not located in this copy. Both actual corpus contracts and relevant upstream implementation inspected. No additional continuous video review."
   },
   "workstreams": [
     {
@@ -283,9 +283,11 @@
         "C118",
         "C119",
         "C120",
-        "C122"
+        "C122",
+        "C125",
+        "C127"
       ],
-      "remaining": "Original-derived persistent WebP lane, adaptive cache quota, incremental shard accounting, retained folder opening and incremental upload observations implemented. Explicit background preview preparation over durable cloud revision frontiers (C91), fresh generation revision pin (C95). Actual cache population, local-source preparation, external-source change discovery, all legacy route reconciliation, device performance and acceptance remain open. C98 reuses complete retained TeraBox metadata for native inventories; live capture and lifecycle qualification remain outstanding. C103 reconciles known retained hashes across authorized source journals; C104 adds catalogue event and retry-deadline preview wake; C106 isolates failed assessments. Live counts, modality completeness and device qualification still open. C118/C119/C122 preserve exact original observations and scoped descriptors. C120 consumes retained root catalogue revisions without new complete provider enumeration where a compatible catalogue baseline exists. Live remote and device change discovery, all-source incremental indexing, preview coverage and native delta use remain open."
+      "remaining": "Original-derived persistent WebP lane, adaptive cache quota, incremental shard accounting, retained folder opening and incremental upload observations implemented. Explicit background preview preparation over durable cloud revision frontiers (C91), fresh generation revision pin (C95). Actual cache population, local-source preparation, external-source change discovery, all legacy route reconciliation, device performance and acceptance remain open. C98 reuses complete retained TeraBox metadata for native inventories; live capture and lifecycle qualification remain outstanding. C103 reconciles known retained hashes across authorized source journals; C104 adds catalogue event and retry-deadline preview wake; C106 isolates failed assessments. Live counts, modality completeness and device qualification still open. C118/C119/C122 preserve exact original observations and scoped descriptors. C120 consumes retained root catalogue revisions without new complete provider enumeration where a compatible catalogue baseline exists. Live remote and device change discovery, all-source incremental indexing, preview coverage and native delta use remain open. C125/C127 preserve real registered metadata and implement transactional registered revision/deltas; backing-provider change discovery, all-source live coverage and physical verification remain open."
     },
     {
       "scope": "F",
@@ -366,9 +368,11 @@
         "C96",
         "C97",
         "C114",
-        "C115"
+        "C115",
+        "C128",
+        "C129"
       ],
-      "remaining": "C96 adds authorized local SAF sibling resolution and external GLB dependencies; C97 implements actual static PMX/PMD surface rendering with diffuse textures. Rigging, animation, physics, MMD-specific shading, complete specialist editors, additional formats, archive variants and physical rendering qualification remain open. C114–C115 add actual glTF structural/index validation and superseded model open cancellation. Native rendering, compressed format coverage, MMD rigging/animation/physics and complete specialist editing remain open."
+      "remaining": "C96 adds authorized local SAF sibling resolution and external GLB dependencies; C97 implements actual static PMX/PMD surface rendering with diffuse textures. Rigging, animation, physics, MMD-specific shading, complete specialist editors, additional formats, archive variants and physical rendering qualification remain open. C114–C115 add actual glTF structural/index validation and superseded model open cancellation. Native rendering, compressed format coverage, MMD rigging/animation/physics and complete specialist editing remain open. C128/C129 add actual bounded linear skeletal rendering, vertex morph controls and VMD 0002 bone/morph playback. Nonlinear deformation, constraints/IK, physics, additional morphs, shading, complete editors, other format coverage and physical acceptance remain open."
     },
     {
       "scope": "H",
@@ -413,9 +417,12 @@
         "C121",
         "C122",
         "C123",
-        "C124"
+        "C124",
+        "C125",
+        "C126",
+        "C127"
       ],
-      "remaining": "C98 persists inherited inventory journals and captures complete retained TeraBox metadata; C99 updates provenance/eligibility assessments incrementally from exact source assertion and verification changes. Upstream WP09 inspected at 17146d593441712b0e28fba51314e9866bb01a23; registered-original native admission still outstanding. Pinned runtime retained. Native one-pass orchestration, incremental target selection, complete multimodal preparation, embedded-child/mutable URI, query/delta, E08 results, E09 signed closure, K07 sole authority transition/rollback and actual evidence/qualification remain open. C102 exact derivative graph stamps, C103 cross-source reconciliation, C105 standalone pass continuation, C106 independent assessment backoff. Native WP09 checkpoint 1682607deec030a3fd6dbe8dabcad02765bf2fdc still rejects registry-all observed admission. Upstream issue #2 follow-up posted. WP09 branch rechecked unchanged at 1682607deec030a3fd6dbe8dabcad02765bf2fdc; registered-original admission, inherited embedded-child Library binding and mutable URI-backed prepared sessions remain external implementation dependencies. C117–C124: native E09 recovery receipts, registered-original identity and inventory lease, bounded device streams, retained root catalogue deltas, signed K07 staging recovery/abort, exact cloud observation verification, current WP09 gitlink, native retained result/export host admission. These are source changes only. Native registry-all admission, child session inheritance, mutable URI work, full-Library search/filter/deltas, signed-job recovery after revocation, multimodal incremental/fused acquisition, E08/E09 structured operational effects and signed closure, independent K07 reconciliation and exclusive cutover/rollback remain open."
+      "remaining": "C98 persists inherited inventory journals and captures complete retained TeraBox metadata; C99 updates provenance/eligibility assessments incrementally from exact source assertion and verification changes. Upstream WP09 inspected at 17146d593441712b0e28fba51314e9866bb01a23; registered-original native admission still outstanding. Pinned runtime retained. Native one-pass orchestration, incremental target selection, complete multimodal preparation, embedded-child/mutable URI, query/delta, E08 results, E09 signed closure, K07 sole authority transition/rollback and actual evidence/qualification remain open. C102 exact derivative graph stamps, C103 cross-source reconciliation, C105 standalone pass continuation, C106 independent assessment backoff. Native WP09 checkpoint 1682607deec030a3fd6dbe8dabcad02765bf2fdc still rejects registry-all observed admission. Upstream issue #2 follow-up posted. WP09 branch rechecked unchanged at 1682607deec030a3fd6dbe8dabcad02765bf2fdc; registered-original admission, inherited embedded-child Library binding and mutable URI-backed prepared sessions remain external implementation dependencies. C117–C124: native E09 recovery receipts, registered-original identity and inventory lease, bounded device streams, retained root catalogue deltas, signed K07 staging recovery/abort, exact cloud observation verification, current WP09 gitlink, native retained result/export host admission. These are source changes only. Native registry-all admission, child session inheritance, mutable URI work, full-Library search/filter/deltas, signed-job recovery after revocation, multimodal incremental/fused acquisition, E08/E09 structured operational effects and signed closure, independent K07 reconciliation and exclusive cutover/rollback remain open. C125–C127 implement exact registry provenance, E09 reply/uncertainty binding and transactional registered inventory deltas; native registry-all admission still blocked, including observed SHA rejection. Upstream issue #2 follow-up posted. All broad native closure and operational qualification conditions remain outstanding."
     }
   ],
   "source_changes": [
@@ -2328,6 +2335,83 @@
         "scripts/test_nexus_native_runtime_integration.py"
       ],
       "limits": "Reject exact source/dependency/selected original URI and same-provider document-ID aliases; require both grants for native readback, retain session input identities, prevent reopening while picker active and recover picker-launch failure. Native export still owns byte verification. No assertion that arbitrary provider aliases or interrupted SAF publication are fully transactional."
+    },
+    {
+      "id": "C125",
+      "commit": "9bd0aa80e0d25a466da27d38961e7969b59e1459",
+      "scope": "Preserve registered-original identity, SHA-256, source groups, donor and revision in inventory projections",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/asterion/nexus/NexusCorpusInventory.kt",
+        "app/src/main/java/com/asterion/nexus/NexusRegisteredSource.kt",
+        "spec/nexus-corpus-contract.v1.json"
+      ],
+      "tests": [
+        "app/src/test/java/com/asterion/nexus/NexusRegisteredSourceTest.kt"
+      ],
+      "limits": "Additive v8 to v9 journal upgrade, exact registered-original provenance rather than fabricated MD5. Historical retained proof distinguished from fresh verification; preexisting rows cannot assert historical donor absent evidence. Native registry-all admission still rejected by pinned WP09, including non-null observed SHA."
+    },
+    {
+      "id": "C126",
+      "commit": "731910656801d2333298466b10880e390d3e9fd8",
+      "scope": "Bind actual native E09 index and candidate replies to admitted request and recover uncertainty",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/asterion/nexus/NexusAcquisitionReceipts.kt",
+        "app/src/main/java/com/asterion/nexus/NexusNativeAcquisition.kt"
+      ],
+      "tests": [
+        "app/src/test/java/com/asterion/nexus/NexusAcquisitionReceiptTest.kt"
+      ],
+      "limits": "Validate actual native index source selection and exact candidate identity, derivative, objective and closure flags. Uncertain replies require inspection before another advance/candidate request. Revoked-rights signed inspection/cancellation still requires upstream support."
+    },
+    {
+      "id": "C127",
+      "commit": "0024a667a9ee0fb75c1f50968dbd7ebf5ce67fae",
+      "scope": "Transactional registered-source metadata frontier and retained incremental inventory deltas",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/asterion/nexus/NexusRegistry.java",
+        "app/src/main/java/com/asterion/nexus/NexusRegistryInventoryRevision.java",
+        "app/src/main/java/com/asterion/nexus/NexusRegistryInventoryDelta.kt",
+        "app/src/main/java/com/asterion/nexus/NexusCorpusInventory.kt"
+      ],
+      "tests": [
+        "app/src/androidTest/java/com/asterion/nexus/NexusCorpusInteropSimulation.kt"
+      ],
+      "limits": "Additive registry v18 to v19 change frontier, exact epoch/revision and location tombstones with transactional writers; capture consistent pinned pages and reuse compatible journal baseline, preserve source identities and historical observations. Does not detect unobserved backing-provider changes or prove upstream native consumption."
+    },
+    {
+      "id": "C128",
+      "commit": "5382466bd00578e29263f5c6729df7a1cf17d2e6",
+      "scope": "Render actual MMD linear rig and vertex morphs through native Filament",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/asterion/nexus/NexusMmdPreview.java",
+        "app/src/main/java/com/asterion/nexus/NexusGltfActivity.kt"
+      ],
+      "tests": [
+        "app/src/test/java/com/asterion/nexus/NexusMmdPreviewTest.java"
+      ],
+      "limits": "Real hierarchy, weights, inverse bind matrices and sparse authored vertex offsets; direct morph controls. Bounded linear skin palette. Nonlinear SDEF/QDEF, constraints, nonvertex morphs, physics and full specialist shading are not implemented or qualified."
+    },
+    {
+      "id": "C129",
+      "commit": "ebcffc72b9df31e077ff8599ca03751784e7ebc7",
+      "scope": "Apply authorized VMD 0002 bone and vertex-morph tracks through actual model animation",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/asterion/nexus/NexusMmdMotion.java",
+        "app/src/main/java/com/asterion/nexus/NexusMmdPreview.java",
+        "app/src/main/java/com/asterion/nexus/NexusGltfBundle.java",
+        "app/src/main/java/com/asterion/nexus/NexusGltfSources.kt",
+        "app/src/main/java/com/asterion/nexus/NexusGltfLocalSources.kt",
+        "app/src/main/java/com/asterion/nexus/NexusGltfActivity.kt"
+      ],
+      "tests": [
+        "app/src/test/java/com/asterion/nexus/NexusMmdPreviewTest.java"
+      ],
+      "limits": "Exact-name mapped source motion, per-axis Bezier sampled bone translation/quaternion rotation, vertex-morph interpolation, bounded GLB animation and explicit URI selection, lifecycle and playback. Unsupported/unmatched tracks reported; no camera/light/shadow/IK application, physics, retargeting or device-qualified rendering."
     }
   ],
   "requirements": [
@@ -11457,11 +11541,11 @@
       "new_workflow_runs_observed": 0,
       "all_prior_branch_runs_completed": true,
       "validation_required_after_source_corrections": true,
-      "current_source_candidate": "7059194251304dbafb7bf6d3b7984b378b20d7e7",
+      "current_source_candidate": "ebcffc72b9df31e077ff8599ca03751784e7ebc7",
       "training_started": false,
       "corpus_acquisition_executed": false,
       "migration_executed": false,
-      "latest_workflow_observation_note": "No workflow dispatch, build, regression execution, deployment, corpus acquisition, training, migration or activation initiated in this continuation. Historical workflow observations preserved; no fresh workflow-run qualification asserted."
+      "latest_workflow_observation_note": "C125–C129 use [skip ci] and held workflow routing; no workflow dispatch, build, regression execution, deployment, corpus acquisition, training, migration or activation initiated. No fresh workflow-run qualification asserted."
     }
   },
   "owner_dependencies": [
@@ -11528,7 +11612,7 @@
     "authority": "Owner 2026-12-08: all embedded Asterion files inherit full Library read access, including metadata/rating/original content; Nexus actual operations; native Asterion intelligence and canonical authority",
     "consumer_checkpoint": "1682607deec030a3fd6dbe8dabcad02765bf2fdc",
     "starting_nexus_checkpoint": "a5e46e94807b6804cb6e6912dab1df363f21c9ae",
-    "code_candidate": "7059194251304dbafb7bf6d3b7984b378b20d7e7",
+    "code_candidate": "ebcffc72b9df31e077ff8599ca03751784e7ebc7",
     "contract": "spec/nexus-corpus-contract.v1.json",
     "complete": false,
     "commits": [
@@ -11584,7 +11668,10 @@
       "735c46854804fbbf17eea192287419028cf2a3ec",
       "31b6871c55dfed5d96c007a5235898b8937d6d32",
       "6a19944eaeae106ca31cd171acb6b0373d439f6a",
-      "7059194251304dbafb7bf6d3b7984b378b20d7e7"
+      "7059194251304dbafb7bf6d3b7984b378b20d7e7",
+      "9bd0aa80e0d25a466da27d38961e7969b59e1459",
+      "731910656801d2333298466b10880e390d3e9fd8",
+      "0024a667a9ee0fb75c1f50968dbd7ebf5ce67fae"
     ],
     "remaining": [
       "Upstream PackageView.openCreatedFile still constructs a NativePackage without the embedded Library client; no host extension hook at pinned revision. Must be corrected upstream, not by forking the runtime.",
@@ -11617,14 +11704,14 @@
     },
     "pinned_runtime": "1682607deec030a3fd6dbe8dabcad02765bf2fdc",
     "upstream_issue": "https://github.com/Azrazieliz/.asterion/issues/2",
-    "upstream_followup": "https://github.com/Azrazieliz/.asterion/issues/2#issuecomment-7535823596",
+    "upstream_followup": "https://github.com/Azrazieliz/.asterion/issues/2#issuecomment-7536452779",
     "previous_consumer_checkpoint": "a198698bc555e6103b27a4c0e6107b3eccbe9b75",
     "latest_upstream_contract_inspection": "1682607deec030a3fd6dbe8dabcad02765bf2fdc"
   },
   "final_native_corpus_20261208": {
     "authority": "Owner explicit final native corpus interoperability directive 2026-12-08",
     "starting_checkpoint": "d3be825e065941acfbf7b91d18f1d0afd3dc1469",
-    "code_candidate": "7059194251304dbafb7bf6d3b7984b378b20d7e7",
+    "code_candidate": "ebcffc72b9df31e077ff8599ca03751784e7ebc7",
     "complete": false,
     "commits": [
       "C79",
@@ -11645,7 +11732,10 @@
       "C121",
       "C122",
       "C123",
-      "C124"
+      "C124",
+      "C125",
+      "C126",
+      "C127"
     ],
     "upstream_inspected": {
       "implementation/checkpoint19-code-only": "b8b7ff2f50d851f56fc0aaafa3aaecdc05037504",
@@ -11684,7 +11774,7 @@
         "requirement": "Actual supported full-Library query/filter and revision-bound incremental traversal/delta consumption, targeted/fused acquisition and structured result/effect/closure integration."
       }
     ],
-    "upstream_followup": "https://github.com/Azrazieliz/.asterion/issues/2#issuecomment-7535823596",
+    "upstream_followup": "https://github.com/Azrazieliz/.asterion/issues/2#issuecomment-7536452779",
     "pinned_runtime": "1682607deec030a3fd6dbe8dabcad02765bf2fdc"
   },
   "owner_clarifications_20261208": {
@@ -11876,6 +11966,41 @@
       "requirement": "Protect native export originals and require readable/writable destination grants",
       "status": "source implementation completed, awaiting testing",
       "limits": "Reject exact source/dependency/selected original URI and same-provider document-ID aliases; require both grants for native readback, retain session input identities, prevent reopening while picker active and recover picker-launch failure. Native export still owns byte verification. No assertion that arbitrary provider aliases or interrupted SAF publication are fully transactional."
+    },
+    {
+      "id": "C125",
+      "commit": "9bd0aa80e0d25a466da27d38961e7969b59e1459",
+      "requirement": "Preserve registered-original identity, SHA-256, source groups, donor and revision in inventory projections",
+      "status": "source implementation completed, awaiting testing",
+      "limits": "Additive v8 to v9 journal upgrade, exact registered-original provenance rather than fabricated MD5. Historical retained proof distinguished from fresh verification; preexisting rows cannot assert historical donor absent evidence. Native registry-all admission still rejected by pinned WP09, including non-null observed SHA."
+    },
+    {
+      "id": "C126",
+      "commit": "731910656801d2333298466b10880e390d3e9fd8",
+      "requirement": "Bind actual native E09 index and candidate replies to admitted request and recover uncertainty",
+      "status": "source implementation completed, awaiting testing",
+      "limits": "Validate actual native index source selection and exact candidate identity, derivative, objective and closure flags. Uncertain replies require inspection before another advance/candidate request. Revoked-rights signed inspection/cancellation still requires upstream support."
+    },
+    {
+      "id": "C127",
+      "commit": "0024a667a9ee0fb75c1f50968dbd7ebf5ce67fae",
+      "requirement": "Transactional registered-source metadata frontier and retained incremental inventory deltas",
+      "status": "source implementation completed, awaiting testing",
+      "limits": "Additive registry v18 to v19 change frontier, exact epoch/revision and location tombstones with transactional writers; capture consistent pinned pages and reuse compatible journal baseline, preserve source identities and historical observations. Does not detect unobserved backing-provider changes or prove upstream native consumption."
+    },
+    {
+      "id": "C128",
+      "commit": "5382466bd00578e29263f5c6729df7a1cf17d2e6",
+      "requirement": "Render actual MMD linear rig and vertex morphs through native Filament",
+      "status": "source implementation completed, awaiting testing",
+      "limits": "Real hierarchy, weights, inverse bind matrices and sparse authored vertex offsets; direct morph controls. Bounded linear skin palette. Nonlinear SDEF/QDEF, constraints, nonvertex morphs, physics and full specialist shading are not implemented or qualified."
+    },
+    {
+      "id": "C129",
+      "commit": "ebcffc72b9df31e077ff8599ca03751784e7ebc7",
+      "requirement": "Apply authorized VMD 0002 bone and vertex-morph tracks through actual model animation",
+      "status": "source implementation completed, awaiting testing",
+      "limits": "Exact-name mapped source motion, per-axis Bezier sampled bone translation/quaternion rotation, vertex-morph interpolation, bounded GLB animation and explicit URI selection, lifecycle and playback. Unsupported/unmatched tracks reported; no camera/light/shadow/IK application, physics, retargeting or device-qualified rendering."
     }
   ],
   "continuation_native_20261209": {
@@ -11928,6 +12053,62 @@
       "Use retained exact compatible catalogue deltas, not new full provider enumeration; preserve old evidence snapshots.",
       "Allow only native unactivated K07 abort, exact signed history and conservative replay; no authority transfer.",
       "Require a separate explicit readable/writable output destination; native shared runtime retains export and verification authority."
+    ],
+    "remaining_priorities": [
+      "Finish native registry-all admission, created/copied/nested/restored child inheritance and mutable URI-backed native sessions, narrow revoked-job recovery; integrate actual supported upstream closure rather than duplicate intelligence.",
+      "Native whole-Library search/filter, revision-bound incremental traversal/deltas, all-source ordinary byte access and exact source revocation/recovery; qualify on actual connected Library.",
+      "Targeted multimodal acquisition, fused retrieval/verification/preparation/observation, independently partitioned evaluation, genuine initial competence and Knowledge construction; actual owner evidence/grants and signed closure needed.",
+      "E08 structured recognition and native authorized operational effect integration, owner review and abstention; E09 signed closure and candidate rejection/recovery; actual native organization decisions executed by Nexus.",
+      "Lossless independent owner archive versus installed SQLite comparison, complete native K07 staging, sole canonical writer activation, synchronization and rollback only after qualified authorized cutover.",
+      "All outstanding A–G acquisition/providers/following/downloads/navigation/gallery/previews/books/readers/editors/MMD/3D donor parity and defect evidence, including remaining 2317 unreconciled video samples.",
+      "After genuine source closure and owner-authorized qualification conditions, compile/regress/integrate and physically qualify actual Samsung SM-S948B with evidence; source-only hold remains."
+    ]
+  },
+  "complete": false,
+  "continuation_final_source_20261209": {
+    "starting_head": "de7f70e4e327de77794a25d60775435ecb614b0f",
+    "previous_substantive_head": "7059194251304dbafb7bf6d3b7984b378b20d7e7",
+    "substantive_head": "ebcffc72b9df31e077ff8599ca03751784e7ebc7",
+    "source_batches": [
+      {
+        "id": "C125",
+        "commit": "9bd0aa80e0d25a466da27d38961e7969b59e1459"
+      },
+      {
+        "id": "C126",
+        "commit": "731910656801d2333298466b10880e390d3e9fd8"
+      },
+      {
+        "id": "C127",
+        "commit": "0024a667a9ee0fb75c1f50968dbd7ebf5ce67fae"
+      },
+      {
+        "id": "C128",
+        "commit": "5382466bd00578e29263f5c6729df7a1cf17d2e6"
+      },
+      {
+        "id": "C129",
+        "commit": "ebcffc72b9df31e077ff8599ca03751784e7ebc7"
+      }
+    ],
+    "runtime_pin": "1682607deec030a3fd6dbe8dabcad02765bf2fdc",
+    "upstream_heads": {
+      "implementation/checkpoint19-wp09-integration": "1682607deec030a3fd6dbe8dabcad02765bf2fdc",
+      "implementation/checkpoint19-code-only": "b8b7ff2f50d851f56fc0aaafa3aaecdc05037504",
+      "implementation/wp08-06-intelligence": "7085f1ae7c5828db4a55266caba1f8ff0d44afef",
+      "implementation/wp08-native-completion": "e17de98b6f69bfbeca0d5720e257ef5f10a1943d",
+      "implementation/sm8850-native-acceleration": "335bc41b99907da518b38d95b6189cdd13837def"
+    },
+    "upstream_coordination": "https://github.com/Azrazieliz/.asterion/issues/2#issuecomment-7536452779",
+    "source_only": true,
+    "complete": false,
+    "requirements_conserved": 370,
+    "remaining_video_samples_continuous_review_not_done": 2317,
+    "decisions": [
+      "Preserve actual registry SHA and donor rather than make it appear as provider MD5 or hide native incompatibility.",
+      "Preserve historical observations; exact registry writer revisions do not establish remote backing freshness.",
+      "Use the existing Filament rendering path for supported actual linear skin and authored motion; explicitly distinguish unsupported MMD semantics.",
+      "Keep legacy canonical authorities intact until independent K07 qualification and authorized transfer."
     ],
     "remaining_priorities": [
       "Finish native registry-all admission, created/copied/nested/restored child inheritance and mutable URI-backed native sessions, narrow revoked-job recovery; integrate actual supported upstream closure rather than duplicate intelligence.",
