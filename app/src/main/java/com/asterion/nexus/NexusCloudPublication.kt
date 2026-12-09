@@ -114,7 +114,7 @@ object NexusCloudPublication {
                     // bytes is not evidence of another acquisition request.
                     if(!item.sourceKind.startsWith("downloader/")&&item.sourceKind !in setOf(
                             "downloader-direct","nexus-comic","nexus-novel","nexus-assembly",
-                            "nexus-video-edit","nexus-derivative","nexus-translation"))continue
+                            "nexus-video-edit","nexus-derivative","nexus-translation","nexus-extraction","office-edit"))continue
                     val uri=NexusLibraryProvider.uriFor(context,item.sha256)
                     if(!registry.localPresent(item))continue
                     if(registry.galleryRouteForLocation(item.locationId)!=null)continue
@@ -126,6 +126,7 @@ object NexusCloudPublication {
                     // is not proof of publication to this account.
                     val assigned=if(recordedUploadScope(item)!=null)
                         queue.hasPublicationObligation(uri.toString(),scope,category(item),item.displayName)
+                    else if(independentEdition(item))queue.publicationScopes(uri.toString(),category(item),item.displayName).isNotEmpty()
                     else queue.hasAnyPublication(uri.toString())
                     if(!assigned)withArtworkIntakeLock(context){queue.enqueueScoped(category(item),item.displayName,uri,scope)}
                 }
@@ -445,13 +446,26 @@ object NexusCloudPublication {
         return uploadScope(context)
     }
 
+    private fun independentEdition(item:NexusRegistry.Item)=item.sourceKind in setOf(
+        "nexus-comic","nexus-novel","nexus-assembly","nexus-video-edit","nexus-derivative",
+        "nexus-translation","nexus-extraction","office-edit")
     fun enqueueIfConnected(context:Context,item:NexusRegistry.Item):Boolean=withArtworkIntakeLock(context){
         val registry=NexusRegistry(context)
         val route=registry.galleryRouteForLocation(item.locationId)
-        val scope=route?.accountScope?:targetUploadScope(context,item) ?: return@withArtworkIntakeLock false
         val uri=NexusLibraryProvider.uriFor(context,item.sha256)
         runCatching{
-            NduCloudQueue(context).use{it.enqueueScoped(category(item),item.displayName,uri,scope,route?.destination)}
+            NduCloudQueue(context).use{queue->
+                // A recovered derivative is not a new account selection.
+                // Keep its exact content/category/name obligations, including
+                // paused or temporarily disconnected destinations.
+                if(route==null&&independentEdition(item)&&
+                    queue.publicationScopes(uri.toString(),category(item),item.displayName).isNotEmpty()){
+                    NduCloudScheduler.requestImmediate(context)
+                    return@withArtworkIntakeLock true
+                }
+                val scope=route?.accountScope?:targetUploadScope(context,item)?:return@withArtworkIntakeLock false
+                queue.enqueueScoped(category(item),item.displayName,uri,scope,route?.destination)
+            }
             if(route!=null)registry.markGalleryRouteQueued(route,item.locationId)
             NduCloudScheduler.requestImmediate(context)
             true
@@ -460,10 +474,15 @@ object NexusCloudPublication {
     fun status(context:Context,item:NexusRegistry.Item):String{
         val uri=NexusLibraryProvider.uriFor(context,item.sha256).toString()
         val route=NexusRegistry(context).galleryRouteForLocation(item.locationId)
-        val scope=route?.accountScope?:targetUploadScope(context,item)
-            ?:return "Waiting for TeraBox publication · "+item.displayName
         return runCatching{
             NduCloudQueue(context).use{
+                val assigned=if(route==null&&independentEdition(item))it.publicationScopes(uri,category(item),item.displayName)else emptyList()
+                if(assigned.size>1){
+                    val verified=assigned.count{scope->it.receiptForPublication(uri,scope,category(item),item.displayName)?.size==item.length}
+                    return@use "TeraBox: "+verified+" of "+assigned.size+" assigned accounts verified · "+item.displayName
+                }
+                val scope=route?.accountScope?:assigned.singleOrNull()?:targetUploadScope(context,item)
+                    ?:return@use "Waiting for TeraBox publication · "+item.displayName
                 val proof=it.receiptForPublication(uri,scope,category(item),item.displayName,route?.destination)
                 val state=it.publicationState(uri,scope,category(item),item.displayName,route?.destination)
                 when{

@@ -4,15 +4,10 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Context;
 import android.net.Uri;
-import android.util.AtomicFile;
 import android.widget.*;
 import com.openlocal.office.core.FgTeraboxClient;
 import com.openlocal.office.core.FgTeraboxDocumentsProvider;
-import org.json.*;
 import java.io.*;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -37,17 +32,6 @@ public final class NexusArchiveOperation {
         }
         if(!available(app,uri))throw new IOException("Verified archive unavailable");
         return NexusLibraryProvider.selectedOriginal(app,uri);
-    }
-    private static void write(AtomicFile file,JSONObject value)throws IOException{
-        FileOutputStream out=null;
-        try{
-            out=file.startWrite();
-            out.write(value.toString().getBytes(StandardCharsets.UTF_8));
-            file.finishWrite(out);
-        }catch(IOException|RuntimeException e){
-            if(out!=null)file.failWrite(out);
-            throw e;
-        }
     }
     private static void notify(Activity activity,String title,String message){
         activity.runOnUiThread(()->{
@@ -105,83 +89,16 @@ public final class NexusArchiveOperation {
         progress.setOnCancelListener(d->cancelled.set(true));
         progress.show();
         WORK.execute(()->{
-            String job="nexus-zip-extraction-v1:"+original.sha256;
-            NexusRegistry registry=new NexusRegistry(app);
-            File stage=null;int registered=0;long bytes=0;
-            AtomicFile receipt=null;JSONObject journal=new JSONObject();
             try{
-                registry.job(job,"QUEUED",0,null);
-                NexusZipExtraction.Plan plan;
-                List<NexusZipExtraction.Verified> files;
-                JSONArray entries=new JSONArray();
-                try(NexusCloudRetention.ProcessingFile input=NexusCloudRetention.processingFile(app,original,cancelled::get)){
-                    File archive=input.getFile();
-                    plan=NexusZipExtraction.inspect(archive);
-                    if(cancelled.get())throw new InterruptedIOException("Extraction cancelled");
-                    File root=new File(app.getFilesDir(),"nexus-extractions");
-                    if(!root.isDirectory()&&!root.mkdirs())throw new IOException("Receipt directory unavailable");
-                    receipt=new AtomicFile(new File(root,original.sha256+".json"));
-                    journal.put("version",1).put("archive_sha256",original.sha256)
-                        .put("archive_name",original.displayName).put("archive_bytes",original.length)
-                        .put("state","VERIFYING").put("member_count",plan.files.size()).put("members",entries);
-                    write(receipt,journal);
-                    stage=Files.createTempDirectory(app.getCacheDir().toPath(),"nexus-extract-").toFile();
-                    registry.job(job,"RECEIVING",0,null);
-                    files=NexusZipExtraction.stage(archive,stage,plan,cancelled::get);
-                    if(!NexusOriginalStore.matches(archive,original.length,original.sha256))
-                        throw new IOException("Archive source changed during extraction");
-                }
-                registry.job(job,"BYTES_COMPLETE",plan.bytes,null);
-                registry.job(job,"VERIFIED",plan.bytes,null);
-                for(NexusZipExtraction.Verified file:files){
-                    entries.put(new JSONObject().put("path",file.entry.path)
-                        .put("sha256",file.sha256).put("bytes",file.entry.length));
-                }
-                journal.put("state","REGISTERING");write(receipt,journal);
-                for(NexusZipExtraction.Verified file:files){
-                    if(cancelled.get())throw new InterruptedIOException("Extraction cancelled");
-                    String name=file.entry.path.substring(file.entry.path.lastIndexOf('/')+1);
-                    String type=FgTeraboxClient.mime(name);
-                    NexusRegistry.Item result;
-                    try(InputStream input=new FileInputStream(file.file)){
-                        result=registry.ingestForPublication(input,name,type,"nexus-extraction","device",
-                            job+":"+file.entry.path,file.entry.length,file.sha256);
-                    }
-                    if(!NexusOriginalStore.matches(registry.original(result),result.length,result.sha256))
-                        throw new IOException("Registered member readback failed");
-                    registry.linkDerivative(result.sha256,original.sha256,"extracted_from",job+":"+file.entry.path);
-                    registered++;bytes+=result.length;
-                    JSONObject member=entries.getJSONObject(registered-1);
-                    member.put("registered",true);
-                    // Keep each verified member recoverable even if extraction is interrupted.
-                    journal.put("registered",registered);write(receipt,journal);
-                    boolean queued=NexusCloudPublication.INSTANCE.enqueueIfConnected(app,result);
-                    member.put("publication_queued",queued);
-                    write(receipt,journal);
-                    final int completed=registered;
+                int count=NexusArchiveRecovery.run(app,original,cancelled,completed->
                     activity.runOnUiThread(()->{
-                        if(progress.isShowing())progress.setMessage(completed+" / "+files.size()+" files verified and registered");
-                    });
-                    file.file.delete();
-                }
-                journal.put("state","INDEXED");write(receipt,journal);
-                registry.job(job,"INDEXED",bytes,null);
-                // The normal recovery scheduler handles retained members whose
-                // publication destination was unavailable during registration.
-                final int count=registered;
+                        if(progress.isShowing())progress.setMessage(completed+" members verified and registered");
+                    }));
                 activity.runOnUiThread(()->{if(progress.isShowing())progress.dismiss();});
                 notify(activity,"Extraction complete",count+" files verified. Check activity for TeraBox publication.");
             }catch(Exception error){
-                boolean stopped=cancelled.get()||error instanceof InterruptedIOException||Thread.currentThread().isInterrupted();
-                try{registry.job(job,"FAILED",bytes,stopped?"ExtractionInterrupted":error.getClass().getSimpleName());}catch(Exception ignored){}
-                if(receipt!=null)try{
-                    journal.put("state",stopped?"INTERRUPTED":"INCOMPLETE").put("registered",registered)
-                        .put("error",error.getClass().getSimpleName());write(receipt,journal);
-                }catch(Exception ignored){}
                 activity.runOnUiThread(()->{if(progress.isShowing())progress.dismiss();});
-                notify(activity,"Extraction incomplete",registered+" files registered during this attempt. Retry is safe. "+error.getMessage());
-            }finally{
-                if(stage!=null){File[] files=stage.listFiles();if(files!=null)for(File f:files)f.delete();stage.delete();}
+                notify(activity,"Extraction incomplete","Verified member proofs and registered originals are retained. Reopen this exact archive to resume. "+error.getMessage());
             }
         });
     }
