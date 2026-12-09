@@ -19,6 +19,7 @@ class NduCloudQueue(context: Context) :
     data class Job(val category:String,val name:String,val uri:String,
                    val attempts:Int,val state:String,val accountScope:String="",val destination:String?=null,
                    val obligationKey:String="")
+    internal data class RetainedPublication(val destination:String,val receiptPath:String,val remote:NduRemoteReceipt)
     data class Status(val pending:Int,val completed:Int,val lastError:String?,
                       val verificationPending:Int=0,val lastVerifiedPath:String?=null)
     override fun onCreate(db:SQLiteDatabase) {
@@ -140,6 +141,51 @@ class NduCloudQueue(context: Context) :
         return readableDatabase.rawQuery("SELECT destination_folder FROM jobs WHERE category=? AND content_uri=? AND account_scope=? AND obligation_key=?",args)
             .use{c->check(c.moveToFirst()&&!c.isNull(0)){"Publication destination could not be retained"};c.getString(0)}
     }
+    internal fun retainedPublication(job:Job):RetainedPublication?{
+        val args=arrayOf(job.category,job.uri,job.accountScope,job.obligationKey)
+        return readableDatabase.rawQuery("SELECT destination_folder,receipt_path,remote_path,remote_size,remote_fs_id,remote_md5,verified_at,remote_sha256,readback_at FROM jobs WHERE category=? AND content_uri=? AND account_scope=? AND obligation_key=?",args).use{c->
+            if(!c.moveToFirst()||c.isNull(2))return@use null
+            val destination=if(c.isNull(0))error("Historical publication has no retained destination") else c.getString(0)
+            val receiptPath=if(c.isNull(1))error("Historical publication has no retained receipt path") else c.getString(1)
+            require(receiptPath==com.asterion.nexus.NexusCloudOperations.target(destination,NduTeraboxClient.safeFileName(job.name))){"Historical destination binding requires review"}
+            val remote=NduRemoteReceipt(c.getString(2),c.getLong(3),c.getLong(4),c.getString(5),c.getLong(6),
+                readbackSha256=if(c.isNull(7))null else c.getString(7),readbackAt=c.getLong(8))
+            require(remote.hashVerified&&remote.size>0&&remote.fsId>0){"Historical remote identity requires review"}
+            RetainedPublication(destination,receiptPath,remote)
+        }
+    }
+    private fun requireOriginalReadback(job:Job,proof:NduRemoteReceipt){
+        if(app.packageName.startsWith("com.asterion.nexus")){
+            require(proof.fullReadbackVerified){"Complete remote byte readback required"}
+            val uri=Uri.parse(job.uri)
+            if(uri.authority==app.packageName+".library"){
+                require(uri.lastPathSegment==proof.readbackSha256){"Receipt content does not match registered original"}
+            }
+        }
+    }
+    /** Reverify the retained exact remote object, including an owner-moved
+     * path. Never republish to the old pinned destination on this route. */
+    @Synchronized internal fun reverified(job:Job,prior:RetainedPublication,proof:NduRemoteReceipt):Boolean{
+        requireOriginalReadback(job,proof)
+        require(proof.path==prior.remote.path&&proof.fsId==prior.remote.fsId&&proof.size==prior.remote.size&&
+            proof.remoteMd5.equals(prior.remote.remoteMd5,true)&&
+            (prior.remote.readbackSha256==null||proof.readbackSha256==prior.remote.readbackSha256)){"Retained publication changed"}
+        val db=writableDatabase
+        val args=arrayOf(job.category,job.uri,job.accountScope,job.obligationKey,prior.destination,prior.receiptPath,
+            prior.remote.path,prior.remote.fsId.toString(),prior.remote.size.toString(),prior.remote.remoteMd5.orEmpty())
+        val where="category=? AND content_uri=? AND account_scope=? AND obligation_key=? AND destination_folder=? AND receipt_path=? AND remote_path=? AND remote_fs_id=? AND remote_size=? AND remote_md5=?"
+        db.beginTransactionNonExclusive()
+        try{
+            val changed=db.update("jobs",ContentValues().apply{
+                put("verified_at",proof.verifiedAt);put("remote_sha256",proof.readbackSha256);put("readback_at",proof.readbackAt);put("retry_after",0L)
+            },where,args)
+            if(changed!=1)return false
+            val accepted=db.update("jobs",ContentValues().apply{put("state","VERIFIED");putNull("last_error")},
+                where+" AND state IN ('PENDING','VERIFY_PENDING','VERIFIED')",args)==1
+            db.setTransactionSuccessful()
+            return accepted
+        }finally{db.endTransaction()}
+    }
     @Synchronized fun completed(job:Job,proof:NduRemoteReceipt):Boolean {
         val suffix="/"+NduTeraboxClient.safeFileName(job.name)
         val pinned=readableDatabase.rawQuery("SELECT destination_folder FROM jobs WHERE category=? AND content_uri=? AND account_scope=? AND obligation_key=?",
@@ -149,13 +195,7 @@ class NduCloudQueue(context: Context) :
             (if(app.packageName.startsWith("com.asterion.nexus"))pinned!=null&&proof.path==pinned+suffix else pinned==null||proof.path==pinned+suffix)){
             "Cloud receipt does not match the queued file"
         }
-        if(app.packageName.startsWith("com.asterion.nexus")){
-            require(proof.fullReadbackVerified){"Complete remote byte readback required"}
-            val uri=Uri.parse(job.uri)
-            if(uri.authority==app.packageName+".library"){
-                require(uri.lastPathSegment==proof.readbackSha256){"Receipt content does not match registered original"}
-            }
-        }
+        requireOriginalReadback(job,proof)
         val db=writableDatabase
         db.beginTransactionNonExclusive()
         try{
@@ -292,10 +332,10 @@ class NduCloudQueue(context: Context) :
     }
     /** State of one reservation, not the latest job sharing its bytes. */
     internal fun publicationState(uri:String,scope:String,category:String,name:String,
-                                  destination:String):String?=readableDatabase.rawQuery(
-        """SELECT state FROM jobs WHERE content_uri=? AND account_scope=? AND category=? AND name=?
-            AND destination_folder=? ORDER BY CASE WHEN state='VERIFIED' THEN 1 ELSE 0 END LIMIT 1""",
-        arrayOf(uri,scope,category,name,NduSettings.validateDirectory(destination))).use{
+                                  destination:String?=null):String?=readableDatabase.rawQuery(
+        "SELECT state FROM jobs WHERE content_uri=? AND account_scope=? AND category=? AND name=?"+
+            (if(destination!=null)" AND destination_folder=?" else "")+" ORDER BY CASE WHEN state='VERIFIED' THEN 1 ELSE 0 END LIMIT 1",
+        (listOf(uri,scope,category,name)+listOfNotNull(destination?.let(NduSettings::validateDirectory))).toTypedArray()).use{
         if(it.moveToFirst())it.getString(0)else null
     }
     internal fun publicationScopes(uri:String,category:String,name:String):List<String>{
@@ -327,14 +367,14 @@ class NduCloudQueue(context: Context) :
 
     internal fun relocateVerified(scope:String,fsId:Long,oldPath:String,newPath:String,size:Long){
         require(scope.isNotBlank()&&fsId>0&&size>0)
-        writableDatabase.execSQL("UPDATE jobs SET remote_path=?,verified_at=? WHERE account_scope=? AND remote_fs_id=? AND remote_path=? AND remote_size=? AND state='VERIFIED'",
-            arrayOf(newPath,System.currentTimeMillis(),scope,fsId,oldPath,size))
+        writableDatabase.execSQL("UPDATE jobs SET remote_path=? WHERE account_scope=? AND remote_fs_id=? AND remote_path=? AND remote_size=? AND state IN ('VERIFIED','VERIFY_PENDING','PAUSED','CANCELLED')",
+            arrayOf(newPath,scope,fsId,oldPath,size))
     }
 
     fun status():Status {
         var pending=0;var complete=0;var rechecking=0
         val scope=NduSettings.currentAccountScope(app)
-        readableDatabase.rawQuery("SELECT state,COUNT(*) FROM jobs WHERE account_scope=? AND account_scope<>'' GROUP BY state",arrayOf(scope)).use { c ->
+        readableDatabase.rawQuery("SELECT CASE WHEN state='VERIFIED' AND ("+invalidReceipt("")+") THEN 'VERIFY_PENDING' ELSE state END AS observed_state,COUNT(*) FROM jobs WHERE account_scope=? AND account_scope<>'' GROUP BY observed_state",arrayOf(scope)).use { c ->
             while(c.moveToNext()){
                 val state=c.getString(0)
                 if(state=="VERIFIED")complete+=c.getInt(1)

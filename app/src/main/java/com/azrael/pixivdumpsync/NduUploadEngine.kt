@@ -158,22 +158,26 @@ object NduUploadEngine {
                             it.connect();clients[account.scope]=it
                         }
                         if(stopped())continue
-                        val path=com.asterion.nexus.NexusPublicationFolders.forJob(context,queue,job,account)
+                        val retained=if(job.state=="VERIFY_PENDING")queue.retainedPublication(job) else null
+                        val path=retained?.destination?:com.asterion.nexus.NexusPublicationFolders.forJob(context,queue,job,account)
                         val uri=Uri.parse(job.uri)
                         val nexus=uri.authority==context.packageName+".library"
                         val progress:(Long,Long)->Unit={done,total->
                             report("TeraBox "+(if(total>0)done*100/total else 0)+"% / "+job.name)
                         }
-                        val proof=if(nexus)com.asterion.nexus.NexusCloudPublication.publishScoped(
+                        val proof=if(retained!=null)com.asterion.nexus.NexusCloudPublication.reverifyRetained(
+                            context,uri,account,retained,::stopped)
+                        else if(nexus)com.asterion.nexus.NexusCloudPublication.publishScoped(
                             context,client,uri,job.name,path,account,::stopped,progress)
                         else com.asterion.nexus.NexusCloudPublication.publishDonorScoped(
                             context,client,uri,job.name,path,account,::stopped,progress)
+                        fun retainProof()=if(retained!=null)queue.reverified(job,retained,proof) else queue.completed(job,proof)
                         if(stopped()){
-                            if(!queue.isRunnable(job))queue.completed(job,proof)
+                            if(!queue.isRunnable(job))retainProof()
                             else queue.deferSource(job)
                             continue
                         }
-                        if(!queue.completed(job,proof))continue
+                        if(!retainProof())continue
                         observePublication(context,account.browserScope,proof)
                         if(!nexus)RounderOutbox(context).use{it.ack(uri,proof)}
                         if(nexus&&job.category=="x")runCatching{XPhotoQueue(context).use{it.markPublished(job.uri,account.scope)}}

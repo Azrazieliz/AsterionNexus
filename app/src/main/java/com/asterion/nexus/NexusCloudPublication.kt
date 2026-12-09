@@ -465,8 +465,7 @@ object NexusCloudPublication {
         return runCatching{
             NduCloudQueue(context).use{
                 val proof=it.receiptForPublication(uri,scope,category(item),item.displayName,route?.destination)
-                val state=if(route!=null)it.publicationState(uri,scope,category(item),item.displayName,route.destination)
-                    else it.stateFor(category(item),uri)
+                val state=it.publicationState(uri,scope,category(item),item.displayName,route?.destination)
                 when{
                     proof!=null&&proof.size==item.length->"TeraBox verified · "+item.displayName
                     state=="PAUSED"->"TeraBox publication paused · "+item.displayName
@@ -597,6 +596,34 @@ object NexusCloudPublication {
         }
         current()
         return System.currentTimeMillis()
+    }
+    /** Existing receipt recovery is a read-only operation on the current
+     * retained remote location. Do not send an upload or recreate a path
+     * that the owner moved after publication. */
+    internal fun reverifyRetained(context:Context,uri:Uri,account:NduSettings.UploadAccount,
+            retained:NduCloudQueue.RetainedPublication,cancelled:()->Boolean):NduRemoteReceipt{
+        fun stop()=cancelled()||!NduSettings.enabled(context)||!NduSettings.cloudOnly(context)||!NduSettings.stillAuthorized(context,account)
+        return NexusPublicationLock.withFolderLock(context.filesDir,account.browserScope,retained.remote.path.substringBeforeLast('/').ifEmpty{"/"},{stop()}){
+            check(!stop()){"Publication authorization changed"}
+            val cloud=FgTeraboxClient.forScope(context,account.browserScope)
+            val old=retained.remote
+            val actual=NexusCloudOperations.inspect(context,account.browserScope,old.path)
+            check(actual.fsId==old.fsId&&actual.bytes==old.size&&actual.md5.equals(old.remoteMd5,true)){"Retained remote object changed; original preserved"}
+            if(uri.authority==context.packageName+".library"){
+                val item=NexusRegistry(context).find(uri.lastPathSegment?:error("Missing original identity"))?:error("Registered original unavailable")
+                val at=verifyKnownOriginal(context,cloud,account.browserScope,old,item.sha256,item.length,::stop)
+                recordLocation(context,item,account.browserScope,old,at)
+                old.withReadback(item.sha256,at)
+            }else{
+                val plan=com.azrael.pixivdumpsync.NduBoundUpload.scan(context,uri,::stop,old.readbackSha256,old.size)
+                check(plan.md5.equals(old.remoteMd5,true)){"Retained donor original changed"}
+                val at=verifyRemoteBytes(context,cloud,account.browserScope,old,plan,::stop)
+                context.contentResolver.openInputStream(uri)?.buffered()?.use{
+                    com.azrael.pixivdumpsync.NduBoundUpload.verifyStream(it,plan,::stop)
+                }?:error("Original unavailable")
+                old.withReadback(plan.sha256,at)
+            }
+        }
     }
     /** Recheck a retained registered identity even if its temporary local
      * source has already been safely evicted. No MD5-only completion. */
