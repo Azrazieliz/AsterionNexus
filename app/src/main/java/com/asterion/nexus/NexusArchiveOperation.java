@@ -21,17 +21,8 @@ public final class NexusArchiveOperation {
             &&uri.getPathSegments().size()==2&&"original".equals(uri.getPathSegments().get(0));
     }
     public static boolean extractable(Context context,Uri uri){
-        return available(context,uri)||uri!=null&&FgTeraboxDocumentsProvider.AUTHORITY.equals(uri.getAuthority());
-    }
-    private static NexusRegistry.Item source(Context app,Uri uri,String name,String mime,AtomicBoolean cancelled)throws IOException{
-        if(FgTeraboxDocumentsProvider.AUTHORITY.equals(uri.getAuthority())){
-            NexusRegistry.Item item=NexusCloudIdentity.INSTANCE.verifiedSelectedItem(app,uri);
-            if(item!=null)return item;
-            return NexusCloudIdentity.INSTANCE.verify(app,uri,name,mime,
-                ()->cancelled.get()||Thread.currentThread().isInterrupted(),(done,total)->kotlin.Unit.INSTANCE);
-        }
-        if(!available(app,uri))throw new IOException("Verified archive unavailable");
-        return NexusLibraryProvider.selectedOriginal(app,uri);
+        return available(context,uri)||uri!=null&&(FgTeraboxDocumentsProvider.AUTHORITY.equals(uri.getAuthority())||
+            NexusArchiveSource.deviceGrant(context,uri));
     }
     private static void notify(Activity activity,String title,String message){
         activity.runOnUiThread(()->{
@@ -51,25 +42,32 @@ public final class NexusArchiveOperation {
         loading.show();
         WORK.execute(()->{
             try{
-                NexusRegistry.Item original=source(app,uri,name,mime,cancelled);
+                NexusArchiveSource.Selection selection;
                 NexusZipExtraction.Plan plan;
-                try(NexusCloudRetention.ProcessingFile input=NexusCloudRetention.processingFile(app,original,
-                        cancelled::get)){
-                    plan=NexusZipExtraction.inspect(input.getFile());
+                try(NexusArchiveSource.Lease input=NexusArchiveSource.open(app,uri,name,mime,cancelled);
+                    NexusZipExtraction.Session session=NexusZipExtraction.open(input.getFile(),cancelled::get)){
+                    selection=input.getSelection();plan=session.plan;
                 }
                 StringBuilder summary=new StringBuilder()
-                    .append(plan.files.size()).append(" files · ")
+                    .append(plan.files.size()).append(" files · ").append(plan.directories.size()).append(" folders · ")
                     .append(android.text.format.Formatter.formatFileSize(app,plan.bytes)).append(" expanded\n\n");
                 for(int i=0;i<Math.min(plan.files.size(),30);i++)
                     summary.append(plan.files.get(i).path).append('\n');
                 if(plan.files.size()>30)summary.append("… ").append(plan.files.size()-30).append(" more\n");
-                summary.append("\nVerified files will be queued for TeraBox. The original archive is retained.");
+                summary.append("\nExtract to a connected folder to preserve paths and empty members. The original archive is retained.");
+                boolean flatAllowed=selection.getRegistered()!=null&&!plan.files.isEmpty()&&
+                    plan.files.stream().allMatch(member->member.length>0);
                 activity.runOnUiThread(()->{
                     if(activity.isFinishing()||activity.isDestroyed()||cancelled.get())return;
                     loading.dismiss();
-                    new AlertDialog.Builder(activity).setTitle("Extract verified files")
+                    AlertDialog.Builder choice=new AlertDialog.Builder(activity).setTitle("Extract archive")
                         .setMessage(summary.toString()).setNegativeButton("Cancel",null)
-                        .setPositiveButton("Extract",(dialog,which)->begin(activity,original)).show();
+                        .setPositiveButton("Extract to folder",(dialog,which)->NexusArchiveFolderExtraction.choose(activity,selection));
+                    if(flatAllowed)choice.setNeutralButton("Add files to Library",(dialog,which)->
+                        new AlertDialog.Builder(activity).setTitle("Add individual files?")
+                            .setMessage("Individual nonempty files are registered and queued for TeraBox. This does not create the archive's folder layout. Use Extract to folder to preserve it.")
+                            .setNegativeButton("Cancel",null).setPositiveButton("Add",(d,w)->begin(activity,selection.getRegistered())).show());
+                    choice.show();
                 });
             }catch(Exception e){
                 activity.runOnUiThread(()->{

@@ -1,0 +1,420 @@
+package com.asterion.nexus
+
+import android.app.Activity
+import android.app.AlertDialog
+import android.content.Context
+import android.net.Uri
+import android.provider.DocumentsContract
+import android.provider.DocumentsContract.Document
+import android.util.AtomicFile
+import android.widget.EditText
+import com.openlocal.office.core.FgTeraboxClient
+import com.openlocal.office.core.FgTeraboxDocumentsProvider
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.*
+import java.security.MessageDigest
+import java.text.Normalizer
+import java.util.Locale
+import java.util.UUID
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+
+/** Extract an exact archive to a newly named folder inside an explicitly
+ * selected connected writable SAF tree. All archive directories, including
+ * empty ones, and all member files, including empty files, are preserved.
+ * No global import, overwrite, deletion of owner files, or inferred cloud
+ * destination. Journal records use actual document IDs and per-file proofs. */
+internal object NexusArchiveFolderExtraction {
+    private val worker=Executors.newSingleThreadExecutor()
+    private fun fold(name:String)=Normalizer.normalize(name,Normalizer.Form.NFC).lowercase(Locale.ROOT)
+    internal fun validOutputName(name:String)=name.isNotBlank()&&name.length<=255&&name==name.trim()&&
+        name!="."&&name!=".."&&!name.endsWith(".")&&name.none{it=='/'||it=='\\'||it==':'||it.isISOControl()}
+    internal fun jobId(sha:String,sourceBinding:String,tree:String,parent:String,name:String):String{
+        require(NexusCorpusProtocol.sha.matches(sha)&&validOutputName(name)&&sourceBinding.isNotBlank()&&tree.isNotBlank()&&parent.isNotBlank())
+        return NexusOriginalStore.sourceKey(JSONArray(listOf("archive-folder-extraction-v1",sha,sourceBinding,tree,parent,name)).toString())
+    }
+    internal fun orderedDirectories(paths:Collection<String>):List<String> =
+        paths.distinct().sortedWith(compareBy<String>{it.count{c->c=='/'}}.thenBy{it})
+    internal fun ambiguousCreateCanBind(state:String,exactName:Boolean,emptyOrPrefix:Boolean,explicitResume:Boolean)=
+        state=="CREATE_INTENT"&&exactName&&emptyOrPrefix&&explicitResume
+
+    private fun checkpoint(c:Context,tree:Uri,stop:AtomicBoolean){
+        NexusArchiveSource.checkpoint(stop)
+        check(NexusDeviceOrganization.hasWrite(c,tree)){"The destination folder permission was revoked"}
+    }
+    private fun uri(tree:Uri,id:String)=DocumentsContract.buildDocumentUriUsingTree(tree,id)
+    private fun children(c:Context,tree:Uri,parent:String,stop:AtomicBoolean):List<NexusDeviceOrganization.Doc>{
+        checkpoint(c,tree,stop)
+        return NexusDeviceOrganization.children(c,tree,parent).also{checkpoint(c,tree,stop)}
+    }
+    private fun named(rows:List<NexusDeviceOrganization.Doc>,name:String):NexusDeviceOrganization.Doc?{
+        val matches=rows.filter{fold(it.pick.name)==fold(name)}
+        check(matches.size<=1){"Destination contains colliding names: "+name}
+        return matches.singleOrNull()
+    }
+    private fun exact(c:Context,tree:Uri,parent:String,name:String,id:String,folder:Boolean,stop:AtomicBoolean):NexusDeviceOrganization.Doc{
+        val value=named(children(c,tree,parent,stop),name)?:error("Expected output is unavailable: "+name)
+        check(value.pick.id==id&&value.pick.name==name&&value.folder==folder){"Output identity or name changed: "+name}
+        return value
+    }
+    private fun read(file:AtomicFile):JSONObject?{
+        return try{JSONObject(String(file.readFully(),Charsets.UTF_8))}
+        catch(e:FileNotFoundException){
+            if(file.baseFile.exists()||File(file.baseFile.path+".bak").exists())throw e
+            null
+        }
+    }
+    private fun write(file:AtomicFile,value:JSONObject){
+        var out:FileOutputStream?=null
+        try{
+            out=file.startWrite();out.write(value.toString().toByteArray(Charsets.UTF_8));file.finishWrite(out)
+        }catch(e:Throwable){out?.let{file.failWrite(it)};throw e}
+    }
+    private fun memberRecord(dir:File,type:String,path:String)=AtomicFile(File(dir,
+        NexusOriginalStore.sourceKey(JSONArray(listOf(type,path)).toString())+".json"))
+    private fun sameRow(j:JSONObject,type:String,path:String,parent:String,name:String){
+        check(j.getString("kind")==type&&j.getString("path")==path&&
+            j.getString("parent")==parent&&j.getString("name")==name){"Retained output identity differs"}
+    }
+    private fun createdId(tree:Uri,result:Uri?):String{
+        val value=result?:error("The provider did not return a created document")
+        check(value.authority==tree.authority){"Provider returned an unrelated document"}
+        return DocumentsContract.getDocumentId(value)
+    }
+
+    private fun directory(c:Context,tree:Uri,parent:String,name:String,path:String,file:AtomicFile,
+                          resume:Boolean,stop:AtomicBoolean):String{
+        var j=read(file)
+        if(j!=null)sameRow(j,"directory",path,parent,name)
+        if(j?.has("id")==true){
+            val id=j.getString("id")
+            exact(c,tree,parent,name,id,true,stop)
+            return id
+        }
+        val present=named(children(c,tree,parent,stop),name)
+        if(j==null){
+            check(present==null){"A folder or file already exists: "+name}
+            j=JSONObject().put("kind","directory").put("path",path).put("parent",parent)
+                .put("name",name).put("state","CREATE_INTENT")
+            write(file,j)
+        }
+        val receipt=checkNotNull(j)
+        if(present!=null){
+            check(ambiguousCreateCanBind(receipt.getString("state"),present.folder&&present.pick.name==name,
+                present.folder&&children(c,tree,present.pick.id,stop).isEmpty(),resume)){
+                "Uncertain folder creation requires reconciliation; existing content was not modified: "+name
+            }
+            receipt.put("id",present.pick.id).put("state","BOUND");write(file,receipt)
+            return present.pick.id
+        }
+        checkpoint(c,tree,stop)
+        val id=createdId(tree,DocumentsContract.createDocument(c.contentResolver,uri(tree,parent),Document.MIME_TYPE_DIR,name))
+        // Retain the returned identity before any subsequent provider query.
+        receipt.put("id",id).put("state","RETURNED");write(file,receipt)
+        exact(c,tree,parent,name,id,true,stop)
+        receipt.put("state","BOUND");write(file,receipt)
+        return id
+    }
+
+    /** Compare a retained private stage with the verified decompressed source.
+     * Only that exact prefix is recoverable. Never truncate an unrelated file. */
+    private fun prefix(c:Context,tree:Uri,doc:String,source:File,extent:Long,stop:AtomicBoolean):Long{
+        checkpoint(c,tree,stop)
+        val bytes=ByteArray(128*1024);val expected=ByteArray(bytes.size)
+        var count=0L
+        (c.contentResolver.openInputStream(uri(tree,doc))?:throw IOException("Output stage unavailable")).use{input->
+            DataInputStream(FileInputStream(source)).use{original->
+                while(true){
+                    checkpoint(c,tree,stop)
+                    val n=input.read(bytes);if(n<0)break
+                    check(n>0&&n<=extent-count){"Output stage differs from the original member"}
+                    original.readFully(expected,0,n)
+                    for(i in 0 until n)check(bytes[i]==expected[i]){"Output stage contains different bytes"}
+                    count+=n
+                }
+            }
+        }
+        checkpoint(c,tree,stop);return count
+    }
+    private fun verify(c:Context,tree:Uri,parent:String,name:String,id:String,bytes:Long,sha:String,stop:AtomicBoolean):NexusDeviceOrganization.Doc{
+        val before=exact(c,tree,parent,name,id,false,stop)
+        val digest=MessageDigest.getInstance("SHA-256")
+        var count=0L
+        (c.contentResolver.openInputStream(uri(tree,id))?:throw IOException("Output readback unavailable")).use{input->
+            val buffer=ByteArray(256*1024)
+            while(true){
+                checkpoint(c,tree,stop)
+                val n=input.read(buffer);if(n<0)break
+                check(n>0&&n<=bytes-count){"Output readback extent changed"}
+                digest.update(buffer,0,n);count+=n
+            }
+        }
+        check(count==bytes&&NexusCorpusProtocol.hex(digest.digest())==sha){"Output member failed complete SHA-256 readback"}
+        val after=exact(c,tree,parent,name,id,false,stop)
+        check(before.pick==after.pick&&(after.pick.size<0||after.pick.size==bytes)){"Output changed during readback"}
+        return after
+    }
+    private fun verifiedRow(file:AtomicFile,j:JSONObject,doc:NexusDeviceOrganization.Doc){
+        j.put("state","VERIFIED").put("id",doc.pick.id).put("outputSize",doc.pick.size)
+            .put("modified",doc.pick.modified).put("verifiedAt",System.currentTimeMillis())
+        write(file,j)
+    }
+    private fun materialize(c:Context,tree:Uri,parent:String,entry:NexusZipExtraction.Entry,
+        session:NexusZipExtraction.Session,privateDir:File,file:AtomicFile,resume:Boolean,
+        source:NexusArchiveSource.Lease,stop:AtomicBoolean):NexusDeviceOrganization.Doc{
+        val name=entry.path.substringAfterLast('/')
+        var retained=read(file)
+        if(retained!=null){
+            sameRow(retained,"file",entry.path,parent,name)
+            check(retained.getLong("bytes")==entry.length&&retained.getLong("crc")==entry.crc){"Retained member differs from the selected archive"}
+            if(retained.getString("state")=="VERIFIED"){
+                return verify(c,tree,parent,name,retained.getString("id"),entry.length,retained.getString("sha"),stop)
+                    .also{verifiedRow(file,retained,it)}
+            }
+            if(retained.getString("state")=="COMMIT_INTENT"||retained.getString("state")=="COMMIT_RETURNED"){
+                val listing=children(c,tree,parent,stop)
+                val final=named(listing,name)
+                if(final!=null){
+                    check(final.pick.name==name&&!final.folder&&named(listing,retained.getString("stageName"))==null){"Rename outcome is ambiguous; no existing file was overwritten"}
+                    if(retained.has("returnedId"))check(final.pick.id==retained.getString("returnedId")){"Committed output identity changed"}
+                    return verify(c,tree,parent,name,final.pick.id,entry.length,retained.getString("sha"),stop)
+                        .also{verifiedRow(file,retained,it)}
+                }
+            }
+        }
+        check(named(children(c,tree,parent,stop),name)==null){"An existing destination file was not overwritten: "+entry.path}
+        source.authority(stop)
+        val staged=session.stageOne(entry,privateDir,stop::get)
+        try{
+            if(retained==null){
+                // The staging name is never a final archive member name.
+                // Keep the extension so SAF does not need to invent one.
+                val extension=name.substringAfterLast('.',"").takeIf{it.matches(Regex("[A-Za-z0-9]{1,12}"))}
+                val stageName=".nexus-"+UUID.randomUUID().toString()+(extension?.let{"."+it}?:"")
+                check(named(children(c,tree,parent,stop),stageName)==null){"Private output stage name collision"}
+                retained=JSONObject().put("kind","file").put("path",entry.path).put("parent",parent).put("name",name)
+                    .put("bytes",entry.length).put("crc",entry.crc).put("sha",staged.sha256)
+                    .put("stageName",stageName).put("state","CREATE_INTENT")
+                write(file,retained)
+            }
+            val j=checkNotNull(retained)
+            check(j.getString("sha")==staged.sha256){"Archive member proof changed"}
+            val stageName=j.getString("stageName")
+            val existing=named(children(c,tree,parent,stop),stageName)
+            val stageId=when{
+                j.has("stageId")->{
+                    val id=j.getString("stageId")
+                    exact(c,tree,parent,stageName,id,false,stop)
+                    id
+                }
+                existing!=null->{
+                    check(ambiguousCreateCanBind(j.getString("state"),!existing.folder&&existing.pick.name==stageName,
+                        !existing.folder&&prefix(c,tree,existing.pick.id,staged.file,entry.length,stop)<=entry.length,resume)){
+                        "Uncertain private output creation could not be reconciled"
+                    }
+                    j.put("stageId",existing.pick.id).put("state","STAGE_BOUND");write(file,j)
+                    existing.pick.id
+                }
+                else->{
+                    checkpoint(c,tree,stop)
+                    val id=createdId(tree,DocumentsContract.createDocument(c.contentResolver,uri(tree,parent),
+                        FgTeraboxClient.mime(name),stageName))
+                    j.put("stageId",id).put("state","STAGE_RETURNED");write(file,j)
+                    exact(c,tree,parent,stageName,id,false,stop)
+                    j.put("state","STAGE_BOUND");write(file,j)
+                    id
+                }
+            }
+            val already=prefix(c,tree,stageId,staged.file,entry.length,stop)
+            if(already!=entry.length){
+                // Only the journal-owned stage is rewritten, after comparing
+                // its complete retained prefix and checking its exact ID.
+                exact(c,tree,parent,stageName,stageId,false,stop)
+                j.put("state","WRITING");write(file,j)
+                checkpoint(c,tree,stop);source.authority(stop)
+                (c.contentResolver.openOutputStream(uri(tree,stageId),"rwt")?:throw IOException("Output stage cannot be written")).use{out->
+                    FileInputStream(staged.file).use{input->
+                        val buffer=ByteArray(256*1024)
+                        var count=0L
+                        while(true){
+                            checkpoint(c,tree,stop)
+                            val n=input.read(buffer);if(n<0)break
+                            check(n>0&&n<=entry.length-count)
+                            out.write(buffer,0,n);count+=n
+                        }
+                        check(count==entry.length);out.flush()
+                    }
+                }
+            }
+            verify(c,tree,parent,stageName,stageId,entry.length,staged.sha256,stop)
+            j.put("state","STAGED");write(file,j)
+            check(named(children(c,tree,parent,stop),name)==null){"Destination appeared during extraction; no overwrite attempted"}
+            source.authority(stop);checkpoint(c,tree,stop)
+            j.put("state","COMMIT_INTENT");write(file,j)
+            val id=createdId(tree,DocumentsContract.renameDocument(c.contentResolver,uri(tree,stageId),name))
+            j.put("returnedId",id).put("state","COMMIT_RETURNED");write(file,j)
+            val result=verify(c,tree,parent,name,id,entry.length,staged.sha256,stop)
+            check(named(children(c,tree,parent,stop),stageName)==null){"Provider left an unresolved staging document"}
+            verifiedRow(file,j,result);return result
+        }finally{staged.file.delete()}
+    }
+
+    /** One exact source and one exact selected output location per job.
+     * Each row is independently durable, rather than rewriting the whole
+     * archive's manifest after every member. */
+    private fun extract(c:Context,selection:NexusArchiveSource.Selection,tree:Uri,parent:String,name:String,
+                        stop:AtomicBoolean,progress:(Int,Int)->Unit):Int{
+        checkpoint(c,tree,stop)
+        val id=jobId(selection.sha,selection.binding,tree.toString(),parent,name)
+        val root=File(c.filesDir,"nexus-extractions/folders").canonicalFile
+        check(root.isDirectory||root.mkdirs()||root.isDirectory)
+        val dir=File(root,id);check(dir.canonicalFile==dir&&(dir.isDirectory||dir.mkdirs()||dir.isDirectory))
+        RandomAccessFile(File(dir,"lease.lock"),"rw").use{lock->
+            lock.channel.lock().use{
+                val manifest=AtomicFile(File(dir,"job.json"))
+                val prior=read(manifest)
+                val binding=JSONObject().put("protocol","nexus-archive-folder/1").put("sha",selection.sha)
+                    .put("bytes",selection.bytes).put("source",selection.binding).put("tree",tree.toString())
+                    .put("parent",parent).put("name",name)
+                if(prior!=null)check(NexusCorpusProtocol.digest(prior.getJSONObject("binding"))==NexusCorpusProtocol.digest(binding)){"Extraction scope changed"}
+                val j=JSONObject().put("binding",binding).put("state","RUNNING")
+                write(manifest,j)
+                val privateDir=File(dir,"scratch")
+                check(privateDir.canonicalFile==privateDir&&(privateDir.isDirectory||privateDir.mkdirs()||privateDir.isDirectory))
+                // Remove only our process-private uncommitted decompression
+                // scratch files after acquiring the exclusive job lock.
+                privateDir.listFiles()?.filter{it.name.startsWith("entry-")&&it.name.endsWith(".part")&&
+                    java.nio.file.Files.isRegularFile(it.toPath(),java.nio.file.LinkOption.NOFOLLOW_LINKS)}?.forEach{it.delete()}
+                try{
+                    NexusArchiveSource.open(c,selection.uri,selection.title,selection.mime,stop).use{source->
+                        check(NexusArchiveSource.same(selection,source.selection)){"Archive changed since selection; reopen its contents"}
+                        NexusZipExtraction.open(source.file,stop::get).use{session->
+                            val plan=session.plan
+                            val total=plan.files.size+plan.directories.size
+                            j.put("files",plan.files.size).put("directories",plan.directories.size).put("expanded",plan.bytes);write(manifest,j)
+                            val rootId=directory(c,tree,parent,name,"",memberRecord(dir,"directory",""),prior!=null,stop)
+                            val ids=hashMapOf("" to rootId)
+                            val expected=hashMapOf<String,MutableMap<String,Pair<String,Boolean>>>()
+                            var complete=0
+                            for(path in orderedDirectories(plan.directories)){
+                                source.authority(stop)
+                                val parentPath=path.substringBeforeLast('/',"")
+                                val parentId=ids.getValue(parentPath)
+                                val leaf=path.substringAfterLast('/')
+                                val actual=directory(c,tree,parentId,leaf,path,memberRecord(dir,"directory",path),prior!=null,stop)
+                                ids[path]=actual
+                                expected.getOrPut(parentId){linkedMapOf()}[leaf]=actual to true
+                                progress(++complete,total)
+                            }
+                            for(entry in plan.files){
+                                checkpoint(c,tree,stop);source.authority(stop)
+                                val parentId=ids.getValue(entry.path.substringBeforeLast('/',""))
+                                val doc=materialize(c,tree,parentId,entry,session,privateDir,
+                                    memberRecord(dir,"file",entry.path),prior!=null,source,stop)
+                                expected.getOrPut(parentId){linkedMapOf()}[entry.path.substringAfterLast('/')]=doc.pick.id to false
+                                progress(++complete,total)
+                            }
+                            // Confirm hierarchy and exact names/IDs; never
+                            // remove outside additions to manufacture a match.
+                            for(idAt in ids.values){
+                                val wanted=expected[idAt].orEmpty()
+                                val actual=children(c,tree,idAt,stop)
+                                check(actual.size==wanted.size&&actual.all{doc->
+                                    wanted[doc.pick.name]==(doc.pick.id to doc.folder)
+                                }){"Extracted hierarchy changed; all retained files were preserved"}
+                            }
+                            exact(c,tree,parent,name,rootId,true,stop)
+                            source.verifyCurrent(stop)
+                            checkpoint(c,tree,stop)
+                            j.put("state","VERIFIED").put("rootId",rootId).put("completed",complete)
+                            write(manifest,j)
+                            // Existing metadata maintenance discovers the new
+                            // files without forcing a complete reindex.
+                            runCatching{NexusLibraryInventoryJob.scheduleContinuation(c)}
+                            return plan.files.size
+                        }
+                    }
+                }catch(e:Throwable){
+                    runCatching{j.put("state",if(stop.get()||e is InterruptedIOException)"INTERRUPTED" else "INCOMPLETE")
+                        .put("error",e.javaClass.simpleName);write(manifest,j)}
+                    throw e
+                }
+            }
+        }
+    }
+
+    private fun <T> task(a:Activity,label:String,work:(AtomicBoolean,(Int,Int)->Unit)->T,done:(T)->Unit){
+        val stop=AtomicBoolean(false)
+        val dialog=AlertDialog.Builder(a).setTitle(label).setMessage("Checking the selected original and destination")
+            .setNegativeButton("Cancel"){_,_->stop.set(true)}.create()
+        dialog.setOnCancelListener{stop.set(true)};dialog.show()
+        worker.execute{
+            val result=runCatching{work(stop){completed,total->
+                a.runOnUiThread{if(dialog.isShowing)dialog.setMessage(completed.toString()+" / "+total+" files and folders verified")}
+            }}
+            a.runOnUiThread{
+                if(a.isDestroyed||a.isFinishing)return@runOnUiThread
+                if(dialog.isShowing)dialog.dismiss()
+                result.onSuccess{if(!stop.get())done(it)}.onFailure{
+                    if(!stop.get())AlertDialog.Builder(a).setTitle("Extraction incomplete")
+                        .setMessage((it.message?:"The source or destination is unavailable")+
+                            "\n\nReopen the same archive and destination to resume. No existing owner files are deleted.")
+                        .setPositiveButton("Close",null).show()
+                }
+            }
+        }
+    }
+    private fun label(a:Activity,tree:Uri):String=runCatching{
+        val root=DocumentsContract.getTreeDocumentId(tree)
+        a.contentResolver.query(uri(tree,root),arrayOf(Document.COLUMN_DISPLAY_NAME),null,null,null)?.use{
+            if(it.moveToFirst())it.getString(0)else null
+        }
+    }.getOrNull()?.takeIf{it.isNotBlank()}?: "Connected folder"
+    @JvmStatic fun choose(a:Activity,selection:NexusArchiveSource.Selection){
+        task(a,"Choose extraction location",{_,_->
+            NexusSourceRegistry(a).roots().filter{it.authority!=FgTeraboxDocumentsProvider.AUTHORITY&&
+                NexusDeviceOrganization.hasWrite(a,it)}.map{it to label(a,it)}
+        }){roots->
+            if(roots.isEmpty())AlertDialog.Builder(a).setTitle("No writable device folder")
+                .setMessage("Enable organization for an existing connected device folder in Library, then reopen this archive.")
+                .setPositiveButton("Close",null).show()
+            else AlertDialog.Builder(a).setTitle("Extract to connected folder")
+                .setItems(roots.map{it.second}.toTypedArray()){_,which->
+                    val tree=roots[which].first
+                    browse(a,selection,tree,listOf(DocumentsContract.getTreeDocumentId(tree)))
+                }.setNegativeButton("Cancel",null).show()
+        }
+    }
+    private fun browse(a:Activity,source:NexusArchiveSource.Selection,tree:Uri,path:List<String>){
+        val parent=path.last()
+        task(a,"Choose destination",{stop,_->children(a,tree,parent,stop).filter{it.folder}}){folders->
+            val options=mutableListOf("Extract here")
+            if(path.size>1)options.add("Parent folder")
+            options.addAll(folders.map{it.pick.name})
+            AlertDialog.Builder(a).setTitle("Choose destination folder").setItems(options.toTypedArray()){_,which->
+                when{
+                    which==0->{
+                        val entry=EditText(a).apply{isSingleLine=true;setText(source.title.substringBeforeLast('.').take(180)+" extracted")}
+                        AlertDialog.Builder(a).setTitle("Output folder").setView(entry)
+                            .setMessage("Create a new folder or resume this exact extraction. All member paths are retained. Existing unrelated files are never replaced.")
+                            .setNegativeButton("Cancel",null).setPositiveButton("Extract / resume"){_,_->
+                                val name=entry.text.toString()
+                                if(!validOutputName(name)){
+                                    AlertDialog.Builder(a).setTitle("Invalid folder name").setPositiveButton("Close",null).show()
+                                }else task(a,"Extracting archive",{stop,progress->
+                                    extract(a.applicationContext,source,tree,parent,name,stop,progress)
+                                }){count->
+                                    AlertDialog.Builder(a).setTitle("Extraction verified")
+                                        .setMessage(count.toString()+" files extracted with their directory structure. The original archive is retained.")
+                                        .setPositiveButton("Close",null).show()
+                                }
+                            }.show()
+                    }
+                    path.size>1&&which==1->browse(a,source,tree,path.dropLast(1))
+                    else->browse(a,source,tree,path+folders[which-if(path.size>1)2 else 1].pick.id)
+                }
+            }.setNegativeButton("Cancel",null).show()
+        }
+    }
+}
