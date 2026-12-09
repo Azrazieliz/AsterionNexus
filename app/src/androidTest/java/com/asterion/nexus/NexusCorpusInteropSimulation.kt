@@ -49,6 +49,8 @@ object NexusCorpusInteropSimulation{
         status("NEXUS_REGISTERED_VERIFICATION_HISTORY_OK")
         deviceSubtreeDelta()
         status("NEXUS_DEVICE_SUBTREE_DELTA_OK")
+        deviceDirectDirectoryDelta()
+        status("NEXUS_DEVICE_DIRECT_DIRECTORY_DELTA_OK")
         // Replacing an edge at the same timestamp and population used to
         // reuse a completed audit. Check legacy reads and the writer epoch.
         val relationFile=java.io.File.createTempFile("corpus-relation-", ".sqlite",c.cacheDir)
@@ -320,6 +322,57 @@ object NexusCorpusInteropSimulation{
         }finally{android.database.sqlite.SQLiteDatabase.deleteDatabase(f)}
     }
 
+    private fun deviceDirectDirectoryDelta(){
+        val d=NexusDeviceInventoryDelta
+        val direct=NexusDeviceDirectoryDelta
+        android.database.sqlite.SQLiteDatabase.create(null).use{db->
+            db.setForeignKeyConstraintsEnabled(true)
+            db.execSQL("CREATE TABLE inventory(id TEXT PRIMARY KEY)")
+            db.execSQL("CREATE TABLE folders(id INTEGER PRIMARY KEY AUTOINCREMENT,inventory_id TEXT,path TEXT,page INTEGER DEFAULT 1,complete INTEGER DEFAULT 0,boundary TEXT DEFAULT '',UNIQUE(inventory_id,path))")
+            db.execSQL("CREATE TABLE inventory_entries(inventory_id TEXT,ordinal INTEGER,asset_id TEXT,fs_id INTEGER,path TEXT,bytes INTEGER,md5 TEXT,mime TEXT,revision TEXT,display_name TEXT,modified INTEGER,registered_donor TEXT,PRIMARY KEY(inventory_id,ordinal),UNIQUE(inventory_id,asset_id),UNIQUE(inventory_id,path))")
+            d.install(db);direct.install(db)
+            db.execSQL("INSERT INTO inventory VALUES('base'),('next')")
+            d.begin(db,"base","root")
+            d.member(db,"base","root","keep-directory",true)
+            d.member(db,"base","root","remove-directory",true)
+            d.member(db,"base","root","edited-file",false)
+            d.member(db,"base","keep-directory","nested-kept",false)
+            d.member(db,"base","remove-directory","nested-removed",false)
+            val tree="content://fixture/tree/root"
+            for((index,child) in listOf("edited-file","nested-kept","nested-removed").withIndex()){
+                val e=NexusCorpusDevice.Entry(child,child+".png","image/png",10,1)
+                db.execSQL("INSERT INTO inventory_entries VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",arrayOf("base",index,
+                    NexusCorpusDevice.assetId(tree,child),0,child,10,"",e.mime,NexusCorpusDevice.revision(tree,e),e.name,1,""))
+            }
+            for(folder in listOf("root","keep-directory","remove-directory"))db.execSQL("INSERT INTO folders(inventory_id,path,complete) VALUES('base',?,1)",arrayOf(folder))
+            d.complete(db,"base",3)
+            db.execSQL("INSERT INTO device_probe(collection,baseline,target,probe_key,state,updated) VALUES('scope','base','root','probe','READY',1)")
+            direct.stage(db,"scope",tree,NexusCorpusDevice.Entry("keep-directory","keep","vnd.android.document/directory",-1,1))
+            direct.stage(db,"scope",tree,NexusCorpusDevice.Entry("new-directory","new","vnd.android.document/directory",-1,1))
+            direct.stage(db,"scope",tree,NexusCorpusDevice.Entry("edited-file","edited.png","image/png",12,2))
+            check(direct.changed(db,"scope","base","root"))
+            db.beginTransaction()
+            try{
+                check(direct.seed(db,"next","scope","base","root","probe",3,100,100)==2L)
+                db.rawQuery("SELECT path,complete FROM folders WHERE inventory_id='next' ORDER BY path",null).use{
+                    check(it.moveToFirst()&&it.getString(0)=="keep-directory"&&it.getInt(1)==1)
+                    check(it.moveToNext()&&it.getString(0)=="new-directory"&&it.getInt(1)==0)
+                    check(it.moveToNext()&&it.getString(0)=="root"&&it.getInt(1)==1&&!it.moveToNext())
+                }
+                db.rawQuery("SELECT path,bytes FROM inventory_entries WHERE inventory_id='next' ORDER BY path",null).use{
+                    check(it.moveToFirst()&&it.getString(0)=="edited-file"&&it.getLong(1)==12L)
+                    check(it.moveToNext()&&it.getString(0)=="nested-kept"&&!it.moveToNext())
+                }
+                db.execSQL("UPDATE folders SET complete=1 WHERE inventory_id='next'")
+                d.complete(db,"next",2)
+                val report=d.report(db,"next")!!
+                check(report.getString("method")=="device-direct-directory-delta"&&!report.getBoolean("untouchedMetadataReobserved"))
+                val counts=report.getJSONObject("delta")
+                check(counts.getLong("removed")==1L&&counts.getLong("updated")==1L&&counts.getLong("unchanged")==1L)
+                db.setTransactionSuccessful()
+            }finally{db.endTransaction()}
+        }
+    }
     private fun deviceSubtreeDelta(){
         val D=NexusDeviceInventoryDelta
         android.database.sqlite.SQLiteDatabase.create(null).use{db->

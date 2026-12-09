@@ -94,10 +94,12 @@ internal object NexusDeviceInventoryDelta{
     fun report(db:SQLiteDatabase,id:String):JSONObject?=db.rawQuery("SELECT root,baseline,target,complete,baseline_count,added,updated,removed,unchanged FROM device_layout WHERE inventory_id=?",arrayOf(id)).use{
         if(!it.moveToFirst())null else {
             val root=it.getString(0);val baseline=it.getString(1);val target=it.getString(2)
-            JSONObject().put("method",if(baseline.isEmpty())"device-full-traversal" else "device-targeted-subtree")
+            val direct=NexusDeviceDirectoryDelta.report(db,id)
+            JSONObject().put("method",if(direct!=null)"device-direct-directory-delta" else if(baseline.isEmpty())"device-full-traversal" else "device-targeted-subtree")
                 .put("rootDocumentId",root).put("baselineInventoryId",baseline.takeIf{it.isNotEmpty()}?:JSONObject.NULL)
                 .put("observedSubtreeDocumentId",target).put("complete",it.getInt(3)==1)
-                .put("untouchedMetadataReobserved",baseline.isEmpty()||root==target)
+                .put("untouchedMetadataReobserved",direct==null&&(baseline.isEmpty()||root==target))
+                .put("directDirectoryObservation",direct?:JSONObject.NULL)
                 .put("providerAtomicRevision",false).put("baselinePopulation",if(baseline.isEmpty())JSONObject.NULL else it.getLong(4))
                 .apply{if(!it.isNull(5))put("delta",JSONObject().put("added",it.getLong(5)).put("updated",it.getLong(6)).put("removed",it.getLong(7)).put("unchanged",it.getLong(8)))}
         }

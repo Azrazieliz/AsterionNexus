@@ -32,7 +32,7 @@ internal object NexusCorpusInventory{
     private const val MAX_JOURNALS=64
     private const val PROVIDER_PAGE=100
     private val worker=AtomicBoolean(false)
-    private class Journal(c:Context):SQLiteOpenHelper(c,"nexus_corpus_inventory_v1.sqlite",null,14){
+    private class Journal(c:Context):SQLiteOpenHelper(c,"nexus_corpus_inventory_v1.sqlite",null,15){
         override fun onConfigure(db:SQLiteDatabase){db.setForeignKeyConstraintsEnabled(true)}
         override fun onCreate(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE inventory(id TEXT PRIMARY KEY,pkg TEXT NOT NULL,signer TEXT NOT NULL,collection_id TEXT NOT NULL,purpose TEXT NOT NULL,operation_key TEXT NOT NULL,secret TEXT NOT NULL,created INTEGER NOT NULL,expires INTEGER NOT NULL,state TEXT NOT NULL,error TEXT NOT NULL DEFAULT '',next_ordinal INTEGER NOT NULL DEFAULT 0,UNIQUE(pkg,signer,operation_key))")
@@ -51,6 +51,7 @@ internal object NexusCorpusInventory{
             NexusDeviceInventoryDelta.install(db)
             createRetainedRefresh(db)
             NexusInventoryFactReuse.install(db)
+            NexusDeviceDirectoryDelta.install(db)
         }
         private fun createRetainedRefresh(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE inventory_retained_refresh(inventory_id TEXT PRIMARY KEY REFERENCES inventory(id) ON DELETE CASCADE,baseline_id TEXT NOT NULL REFERENCES inventory(id))")
@@ -77,7 +78,7 @@ internal object NexusCorpusInventory{
             db.execSQL("CREATE INDEX inventory_facts_sha ON inventory_facts(inventory_id,sha)")
         }
         override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){
-            check(oldVersion in 1..13&&newVersion==14)
+            check(oldVersion in 1..14&&newVersion==15)
             if(oldVersion<3){
             if(oldVersion<2){
                 db.execSQL("ALTER TABLE inventory_entries ADD COLUMN display_name TEXT NOT NULL DEFAULT ''")
@@ -104,6 +105,7 @@ internal object NexusCorpusInventory{
             if(oldVersion<12)NexusRegisteredVerificationHistory.migrate(db)
             if(oldVersion<13)createRetainedRefresh(db)
             if(oldVersion<14)NexusInventoryFactReuse.install(db)
+            if(oldVersion<15)NexusDeviceDirectoryDelta.install(db)
         }
     }
     private data class Inventory(val id:String,val pkg:String,val signer:String,val collection:String,val purpose:String,
@@ -223,6 +225,47 @@ internal object NexusCorpusInventory{
                     db.execSQL("INSERT INTO inventory(id,pkg,signer,collection_id,purpose,operation_key,secret,created,expires,state) VALUES(?,?,?,?,?,?,?,?,?,'PENDING')",
                         arrayOf(id,p.pkg,p.signer,collection,"library_read",key,UUID.randomUUID().toString()+UUID.randomUUID().toString(),System.currentTimeMillis(),Long.MAX_VALUE))
                     val copied=NexusDeviceInventoryDelta.seed(db,id,baseline,target,prior.count)
+                    db.execSQL("UPDATE inventory SET next_ordinal=? WHERE id=?",arrayOf(copied,id))
+                    scope(c,p,get(db,id));val result=get(db,id);db.setTransactionSuccessful();result
+                }
+            }finally{db.endTransaction()}
+        }
+        if(created.state in setOf("PENDING","SCANNING"))schedule(c)
+        return JSONObject().put("inventory",summary(created,s))
+    }
+    internal fun probeDevice(c:Context,p:NexusPartnerBridge.Partner,id:String,stop:()->Boolean):NexusDeviceDirectoryDelta.Ready?=
+        Journal(c).use{h->
+            val db=h.writableDatabase;val i=get(db,id);val s=scope(c,p,i)
+            if(i.state!="READY"||s.kind!="device-tree"||!s.inherited||i.purpose!="library_read")return@use null
+            NexusDeviceDirectoryDelta.probe(c,db,s.id,s.root,i.id,8,stop){scope(c,p,get(db,i.id));Unit}
+        }
+    internal fun abandonDeviceProbe(c:Context,p:NexusPartnerBridge.Partner,collection:String,baseline:String,key:String){
+        NexusCorpusConsent.requireScope(c,p,collection)
+        Journal(c).use{h->NexusDeviceDirectoryDelta.abandon(h.writableDatabase,collection,baseline,key)}
+    }
+    @Synchronized internal fun beginDeviceDirectoryRefresh(c:Context,p:NexusPartnerBridge.Partner,collection:String,
+                                              baseline:String,target:String,probeKey:String,key:String):JSONObject{
+        val s=NexusCorpusConsent.requireScope(c,p,collection)
+        P.require(s.inherited&&s.kind=="device-tree"&&key.matches(Regex("^[A-Za-z0-9._:-]{1,128}$")),"PERMISSION","Invalid device directory request")
+        val created=Journal(c).use{h->
+            val db=h.writableDatabase;db.beginTransactionNonExclusive()
+            try{
+                val existing=db.rawQuery("SELECT "+COLUMNS+" FROM inventory WHERE pkg=? AND signer=? AND operation_key=?",arrayOf(p.pkg,p.signer,key)).use{
+                    if(it.moveToFirst())inventory(it)else null
+                }
+                if(existing!=null){
+                    scope(c,p,existing)
+                    P.require(existing.collection==collection&&NexusDeviceDirectoryDelta.matchesRequest(db,existing.id,baseline,target,probeKey),"STALE","Directory observation request changed")
+                    db.setTransactionSuccessful();existing
+                }else{
+                    val prior=get(db,baseline);scope(c,p,prior)
+                    P.require(prior.state=="READY"&&prior.collection==collection&&prior.purpose=="library_read","STALE","Completed device baseline required")
+                    val count=db.rawQuery("SELECT COUNT(*) FROM inventory WHERE state!='CANCELLED'",null).use{it.moveToFirst();it.getLong(0)}
+                    P.require(count<MAX_JOURNALS&&c.filesDir.usableSpace>64L*1024*1024,"RESOURCE","Retained inventory storage budget exhausted")
+                    val id=UUID.randomUUID().toString()
+                    db.execSQL("INSERT INTO inventory(id,pkg,signer,collection_id,purpose,operation_key,secret,created,expires,state) VALUES(?,?,?,?,?,?,?,?,?,'PENDING')",
+                        arrayOf(id,p.pkg,p.signer,collection,"library_read",key,UUID.randomUUID().toString()+UUID.randomUUID().toString(),System.currentTimeMillis(),Long.MAX_VALUE))
+                    val copied=NexusDeviceDirectoryDelta.seed(db,id,collection,baseline,target,probeKey,prior.count,MAX_ENTRIES,MAX_FOLDERS)
                     db.execSQL("UPDATE inventory SET next_ordinal=? WHERE id=?",arrayOf(copied,id))
                     scope(c,p,get(db,id));val result=get(db,id);db.setTransactionSuccessful();result
                 }
@@ -883,6 +926,7 @@ internal object NexusCorpusInventory{
             .put("capture",capture?:NexusDeviceInventoryDelta.report(db,id)?:JSONObject().put("method","provider-enumeration")).put("delta",delta?:JSONObject.NULL)
             .put("factCount",count).put("factsCurrent",assessmentCurrent).put("evidenceRevision",evidenceRevision)
             .put("factReuse",NexusInventoryFactReuse.report(db,id)?:JSONObject.NULL)
+            .put("deviceDiscovery",if(s.kind=="device-tree")NexusDeviceDirectoryDelta.progress(db,s.id)?:JSONObject.NULL else JSONObject.NULL)
             .put("verifiedLocationsInThisInventory",hashes.getLong("verifiedLocationsInSelectedInventories"))
             .put("distinctVerifiedContentHashes",hashes.getLong("distinctVerifiedContentHashes"))
             .put("registryProofRevision",proof).put("registryProofChangesTracked",NexusCorpusProofRevision.tracked(proof))
