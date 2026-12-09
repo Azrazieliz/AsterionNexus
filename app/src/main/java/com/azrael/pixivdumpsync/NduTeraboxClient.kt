@@ -191,21 +191,18 @@ class NduTeraboxClient(private val ndus: String,
             NduBoundUpload.active(cancelled)
             val response=request("/api/filemetas","GET",mapOf(
                 "target" to JSONArray(listOf(path)).toString(),"dlink" to "0"))
-            ok(response,"Remote file verification")
-            val files=response.optJSONArray("info")?:JSONArray()
-            for(i in 0 until files.length()){
-                val item=files.optJSONObject(i)?:continue
-                val remotePath=item.optString("path")
+            val item=NduRemoteProof.exactPathRow(response,path)
+            if(item!=null){
                 val remoteSize=item.optLong("size",-1L)
                 val fsId=item.optLong("fs_id",0L)
                 val remoteMd5=item.optString("md5").trim()
-                if(remotePath!=path)continue
-                if(remoteSize!=size||fsId<=0L||item.optInt("isdir",0)!=0)
+                if(remoteSize!=size||fsId<=0L||item.optInt("isdir",-1)!=0)
                     throw java.io.IOException("Existing cloud path is not the selected original")
                 if(remoteMd5.isNotBlank() && !remoteMd5.equals(localMd5,true))
                     throw java.io.IOException("TeraBox remote hash does not match the local file")
-                if(!NduRemoteProof.matches(path,size,localMd5,remotePath,
-                    remoteSize,fsId,remoteMd5,requireRemoteHash))continue
+                if(!NduRemoteProof.matches(path,size,localMd5,path,
+                    remoteSize,fsId,remoteMd5,requireRemoteHash))
+                    throw java.io.IOException("Existing cloud path lacks the required hash proof")
                 NduBoundUpload.active(cancelled)
                 return NduRemoteReceipt(path,size,fsId,
                     remoteMd5.ifBlank{null},System.currentTimeMillis(),item.optLong("server_mtime",0),
@@ -262,10 +259,7 @@ class NduTeraboxClient(private val ndus: String,
         active()
         // Only a matching read-after-write final receipt can complete a
         // recovered session, including death after /api/create.
-        if(session?.uploadId!=null){
-            try{verifyPinned(plan,name,folder,cancelled)?.let{session.clear();progress(size,size);return it}}
-            catch(e:ProviderRejected){active()} // Provider may reject metadata for an uncommitted path.
-        }
+        verifyPinned(plan,name,folder,cancelled)?.let{session?.clear();progress(size,size);return it}
         var uploadId=session?.uploadId
         if(uploadId==null){
             // Preserve the established provider precreate negotiation. The
@@ -312,6 +306,11 @@ class NduTeraboxClient(private val ndus: String,
                 active();require(stream.read()==-1){"Original grew during publication"}
             }?:throw java.io.IOException("Cannot read exact upload source")
             active()
+            // A concurrent publication may have populated the stage while
+            // parts were in flight. Accept exact bytes only; do not finalize
+            // across a conflict or an unconfirmed metadata response.
+            verifyPinned(plan,name,folder,cancelled)?.let{session?.clear();progress(size,size);return it}
+            active()
             val finalized=request("/api/create","POST",mapOf("isdir" to "0","rtype" to "1"),mapOf(
                 "path" to path,"size" to size.toString(),"uploadid" to id,"target_path" to folder,
                 "block_list" to JSONArray(plan.parts.map{it.md5}).toString(),
@@ -323,9 +322,12 @@ class NduTeraboxClient(private val ndus: String,
             // network reply. Reconcile the exact path before retiring it;
             // otherwise retain acknowledgements across cancellation/timeouts.
             active()
-            val verified=try{verifyPinned(plan,name,folder,cancelled)}catch(_:ProviderRejected){null}
+            val verified=try{verifyPinned(plan,name,folder,cancelled)}catch(probe:Exception){
+                e.addSuppressed(probe);throw e
+            }
             if(verified!=null){session?.clear();return verified}
-            session?.clear()
+            // No documented session-expiry classification: preserve the
+            // exact part journal instead of treating a rejection as expiry.
             throw e
         }
     }

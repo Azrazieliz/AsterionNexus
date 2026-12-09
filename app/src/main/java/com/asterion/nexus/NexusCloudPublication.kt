@@ -500,7 +500,7 @@ object NexusCloudPublication {
         val plan=com.azrael.pixivdumpsync.NduBoundUpload.scan(context,uri,::stop,item.sha256,item.length)
         // On retry, credit a pre-existing final path only if its actual
         // remote whole-file hash matches the original.
-        val existing=runCatching{client.verifyPinned(plan,safeName,folder,::stop)}.getOrNull()
+        val existing=client.verifyPinned(plan,safeName,folder,::stop)
         if(existing?.hashVerified==true){
             requireReadable(context,item,cloud,existing)
             recordLocation(context,item,account.browserScope,existing)
@@ -513,11 +513,11 @@ object NexusCloudPublication {
         // Recover a previously staged upload if one exists, but do not
         // create a new publishing subdirectory in the owner's hierarchy.
         val legacyName=sha+"-"+safeName.takeLast(120)
-        val legacy=runCatching{client.verifyPinned(plan,legacyName,folder+"/Nexus publishing",::stop)}
-            .getOrNull()?.takeIf{it.hashVerified}
+        val legacyFolder=folder+"/Nexus publishing"
+        val legacy=if(cloud.existingDirectory(legacyFolder))
+            client.verifyPinned(plan,legacyName,legacyFolder,::stop) else null
         val stageName="nexus-"+sha+"-"+safeName.takeLast(100)
-        val staged=legacy?:runCatching{client.verifyPinned(plan,stageName,folder,::stop)}
-            .getOrNull()?.takeIf{it.hashVerified}
+        val staged=legacy?:client.verifyPinned(plan,stageName,folder,::stop)
             ?:client.uploadPinned(context,uri,stageName,folder,account.scope,plan,::stop,progress)
         check(staged.size==item.length&&staged.fsId>0&&staged.hashVerified&&staged.remoteMd5.equals(plan.md5,true)){"Remote staging identity/length mismatch"}
         check(!stop()){"Publication cancelled"}
@@ -570,16 +570,14 @@ object NexusCloudPublication {
             check(current.fsId==receipt.fsId&&current.bytes==size&&current.md5.equals(plan.md5,true)){"Remote donor revision changed"}
             check(!stop()){"Publication cancelled"}
         }
-        val existing=runCatching{client.verifyPinned(plan,safeName,folder,::stop)}
-            .getOrNull()?.takeIf{it.hashVerified}
+        val existing=client.verifyPinned(plan,safeName,folder,::stop)
         if(existing!=null){
             requireReadable(existing)
             return existing
         }
         check(!stop()){"Publication cancelled"}
         val stageName="nexus-"+sha+"-"+safeName.takeLast(100)
-        val previous=runCatching{client.verifyPinned(plan,stageName,folder,::stop)}
-            .getOrNull()?.takeIf{it.hashVerified}
+        val previous=client.verifyPinned(plan,stageName,folder,::stop)
         val staged=previous?:client.uploadPinned(context,uri,stageName,folder,account.scope,plan,::stop,progress)
         check(staged.size==size&&staged.fsId>0&&staged.hashVerified){"Remote donor bytes require matching hash evidence"}
         check(!stop()){"Publication cancelled"}

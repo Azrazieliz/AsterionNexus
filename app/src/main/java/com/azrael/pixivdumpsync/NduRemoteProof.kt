@@ -15,6 +15,19 @@ data class NduRemoteReceipt(
 
 /** Strict, deterministic checks before a cloud transfer can be called verified. */
 object NduRemoteProof {
+    /** Metadata errors, missing arrays, foreign rows and incomplete hashes
+     * are uncertainty, never permission to create at an occupied path. */
+    internal fun exactPathRow(response:org.json.JSONObject,path:String):org.json.JSONObject?{
+        if(response.opt("errno")?.toString()!="0")throw java.io.IOException("Cloud path observation rejected")
+        val rows=response.optJSONArray("info")?:throw java.io.IOException("Cloud path observation missing")
+        if(rows.length()==0)return null
+        if(rows.length()!=1)throw java.io.IOException("Ambiguous cloud path observation")
+        val row=rows.optJSONObject(0)?:throw java.io.IOException("Invalid cloud path observation")
+        if(row.opt("errno")?.toString()?.let{it!="0"}==true||row.optString("path")!=path)
+            throw java.io.IOException("Unconfirmed cloud path observation")
+        return row
+    }
+
     fun matches(
         expectedPath:String,expectedSize:Long,localMd5:String,
         remotePath:String,remoteSize:Long,remoteFsId:Long,
