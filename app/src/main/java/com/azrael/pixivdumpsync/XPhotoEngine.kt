@@ -73,8 +73,7 @@ object XPhotoEngine {
         var total=0
         for(i in 0 until photos.length()) {
             val photo=photos.optJSONObject(i)?:continue
-            val url=photo.optString("url")
-            if(!url.startsWith("https://"))continue
+            val url=XOriginalPhotoSelection.original(photo.getString("url"))
             if(db.addPhoto(source,id,url,modes))total++
         }
         return total
@@ -97,26 +96,21 @@ object XPhotoEngine {
             require(id.matches(Regex("[0-9]+"))){"X artwork post identity unavailable"}
             for(k in 0 until photos.length()){
                 val raw=photos.getJSONObject(k).getString("url")
-                val uri=URI(raw)
-                require(uri.scheme=="https"&&uri.host=="pbs.twimg.com"&&uri.userInfo==null&&uri.port in setOf(-1,443)&&uri.path.startsWith("/media/")){"Invalid original X photo URL"}
-                val original=Uri.parse(raw).buildUpon().clearQuery()
-                val parsed=Uri.parse(raw)
-                val format=parsed.getQueryParameter("format")
-                if(format in setOf("jpg","jpeg","png","webp"))original.appendQueryParameter("format",format)
-                original.appendQueryParameter("name","orig")
-                items.add(XFollowIdentityStore.Observation(id,original.build().toString(),author))
+                val original=XOriginalPhotoSelection.original(raw)
+                items.add(XFollowIdentityStore.Observation(id,original,author))
             }
         }
         return TimelinePage(route,next,items)
     }
     private fun scan(context:Context,db:XPhotoQueue,source:String,handle:String,
-                     initialCursor:String?,live:Boolean,backfill:Boolean,
-                     historyComplete:Boolean,automatic:Boolean):Boolean{
-        scanningSources.add(source)
+                     live:Boolean,backfill:Boolean,
+                     historyComplete:Boolean,automatic:Boolean,stop:()->Boolean):Boolean{
+        if(stop())return false
+        if(!scanningSources.add(source))return true
         try{
-            fun liveAllowed()=live && db.liveEnabled(source) &&
+            fun liveAllowed()=!stop()&&live && db.liveEnabled(source) &&
                 (!automatic||context.getSharedPreferences("asterion_x_live",0).getBoolean(source,true))
-            fun backfillAllowed()=backfill&&!historyComplete&&!stoppedSources.contains(source)&&db.wantsBackfill(source)
+            fun backfillAllowed()=!stop()&&backfill&&!historyComplete&&!stoppedSources.contains(source)&&db.wantsBackfill(source)
             fun newestModes()=(if(liveAllowed())1 else 0) or (if(backfillAllowed())2 else 0)
             val path=runCatching{URI(source).path.orEmpty()}.getOrDefault("")
             val postId=Regex("/status/([0-9]+)").find(path)?.groupValues?.get(1)
@@ -124,7 +118,7 @@ object XPhotoEngine {
                 val root=json("https://api.fxtwitter.com/2/status/$postId")
                 val post=root.optJSONObject("status")?:root.optJSONObject("tweet")?:error("Post metadata not returned")
                 require(post.optString("id")==postId){"X post identity changed"}
-                enqueuePhotos(db,source,post,newestModes())
+                if(!stop())enqueuePhotos(db,source,post,newestModes())
                 return false
             }
             if(newestModes()==0)return false
@@ -133,6 +127,7 @@ object XPhotoEngine {
                 val profile=json("https://api.fxtwitter.com/2/profile/"+handle).getJSONObject("user")
                 val id=profile.getString("id");val actual=profile.getString("screen_name")
                 require(XFollowIdentityStore.validId(id)&&actual.equals(handle,true)){"X profile identity unavailable or changed"}
+                if(stop())return false
                 db.bindProfile(source,id,actual)
                 id
             }
@@ -142,20 +137,27 @@ object XPhotoEngine {
             val endpoint="https://api.fxtwitter.com/2/profile/id:"+identity
             fun getPage(route:String,cursor:String?):TimelinePage{
                 val url=endpoint+"/"+route+"?count=100"+(if(cursor==null)"" else "&cursor="+URLEncoder.encode(cursor,"UTF-8"))
-                return timelinePage(json(url),route,identity)
+                if(stop())throw java.util.concurrent.CancellationException("X source scan interrupted")
+                val page=timelinePage(json(url),route,identity)
+                if(stop())throw java.util.concurrent.CancellationException("X source scan interrupted")
+                return page
             }
             fun newest():TimelinePage=try{getPage("media",null)}catch(problem:Exception){
-                if(Thread.currentThread().isInterrupted)throw problem
+                if(stop()||Thread.currentThread().isInterrupted)throw problem
                 getPage("statuses",null)
             }
             var frontier=db.frontier(source)
             // A new exact route starts only when no durable route exists.
             // Legacy unknown-route cursor is retained as history evidence.
-            val latest=newest()
-            val modes=newestModes()
-            if(modes==0)return false
-            val starting=backfillAllowed()&&frontier==null
-            db.commitTimelinePage(source,identity,latest.route,null,latest.next,starting,modes,latest.observations)
+            // A history-only continuation goes straight to the retained
+            // provider route/cursor. Only Live or a new history needs the head.
+            if(liveAllowed()||frontier==null&&backfillAllowed()){
+                val latest=newest()
+                val modes=newestModes()
+                if(modes==0)return false
+                val starting=backfillAllowed()&&frontier==null
+                db.commitTimelinePage(source,identity,latest.route,null,latest.next,starting,modes,latest.observations)
+            }
             if(!backfillAllowed())return false
             frontier=db.frontier(source)
             val deadline=android.os.SystemClock.elapsedRealtime()+45_000L
@@ -203,8 +205,9 @@ object XPhotoEngine {
         }
     }
     fun submit(context:Context,automatic:Boolean=false,targetSource:String?=null,
-               onStatus:(String)->Unit={})=executor.submit{
-        if(!AppPower.enabled(context))return@submit
+               cancelled:()->Boolean={false},onStatus:(String)->Unit={})=executor.submit{
+        fun stopped()=cancelled()||Thread.currentThread().isInterrupted||!AppPower.enabled(context)
+        if(stopped())return@submit
         if(!working.compareAndSet(false,true))return@submit
         try{
             XPhotoQueue(context).use{db->
@@ -216,7 +219,7 @@ object XPhotoEngine {
                 var publicationDeferred=false
                 val deadline=android.os.SystemClock.elapsedRealtime()+90000L
                 fun drainQueued(max:Int){
-                    while(AppPower.enabled(context) && processed<max &&
+                    while(!stopped() && processed<max &&
                         android.os.SystemClock.elapsedRealtime()<deadline){
                         val photo=db.next(targetSource,automatic)?:break
                         val uploadScope=try{
@@ -230,16 +233,16 @@ object XPhotoEngine {
                         val attempt=photo.attempts+1
                         try{
                             val gate:(com.asterion.nexus.NexusRegistry.Item,()->Unit)->Unit={item,submit->
-                                if(pausedPhotos.contains(photo.id))throw java.util.concurrent.CancellationException("Photo paused")
+                                if(stopped()||pausedPhotos.contains(photo.id))throw java.util.concurrent.CancellationException("Photo paused")
                                 val uri=com.asterion.nexus.NexusLibraryProvider.uriFor(context,item.sha256).toString()
                                 db.commitPublication(photo.id,uri,uploadScope,automatic,attempt,submit)
                             }
                             val saved=fetchPhoto(context,photo.photo,uploadScope,gate){
                                 pausedPhotos.contains(photo.id) ||
                                 !db.isRunning(photo.id,attempt) ||
-                                !AppPower.enabled(context) || !db.sourceAllowsTransfer(photo.source,automatic,photo.id)
+                                stopped() || !db.sourceAllowsTransfer(photo.source,automatic,photo.id)
                             }
-                            if(pausedPhotos.contains(photo.id) || !AppPower.enabled(context) || !db.sourceAllowsTransfer(photo.source,automatic,photo.id))
+                            if(pausedPhotos.contains(photo.id) || stopped() || !db.sourceAllowsTransfer(photo.source,automatic,photo.id))
                                 throw java.util.concurrent.CancellationException("Photo paused or authorization changed")
                             db.reconcilePublications()
                             onStatus("X original received · TeraBox publication pending")
@@ -276,33 +279,39 @@ object XPhotoEngine {
                     (targetSource==null || source.url==targetSource)
                 }
                 val unfinishedHistory=AtomicBoolean(false)
-                val tasks=(if(targetSource==null)
-                    XPhotoScheduler.selectBatch(context,watchers,8) else watchers).map{source->
+                val sweep=if(targetSource==null)XPhotoScheduler.selectSweep(context,watchers,automatic,8)else null
+                val tasks=(sweep?.sources?:watchers).map{source->
                     BackfillAgents.submit(context,"xphotos:"+source.url){
-                        if(AppPower.enabled(context)){
+                        if(!stopped()){
                             XPhotoQueue(context).use{worker->
                                 onStatus("Scanning X @"+source.handle)
                                 runCatching{scan(context,worker,source.url,source.handle,
-                                    source.cursor,source.liveEnabled &&
+                                    source.liveEnabled &&
                                         (!automatic ||
                                             context.getSharedPreferences("asterion_x_live",0)
                                                 .getBoolean(source.url,true)),
-                                    source.backfillEnabled,source.historyComplete,automatic)}
+                                    source.backfillEnabled,source.historyComplete,automatic,::stopped)}
                                     .onSuccess{if(it)unfinishedHistory.set(true)}
-                                    .onFailure{worker.markSourceError(source.url,
+                                    .onFailure{if(!stopped())worker.markSourceError(source.url,
                                         it.message?:"X scan failed")}
                             }
                         }
                     }
                 }
                 for(task in tasks){
-                    if(!AppPower.enabled(context))break
-                    runCatching{task.get()}
+                    if(stopped())break
+                    try{task.get()}catch(interrupted:InterruptedException){
+                        Thread.currentThread().interrupt()
+                        throw interrupted
+                    }
                 }
+                if(stopped())return@submit
+                sweep?.let{XPhotoScheduler.commitSweep(context,it)}
                 drainQueued(60)
-                // Continue in a later durable worker pass, not as an endless
-                // foreground freeze when thousands of media jobs are pending.
-                if(AppPower.enabled(context)&&(unfinishedHistory.get()||!publicationDeferred&&db.next(targetSource,automatic)!=null))
+                // Continue the entire selected sweep, not just the first
+                // eight sources. Persist separate exact continuation tickets.
+                if(!stopped()&&(sweep?.more==true||unfinishedHistory.get()||
+                    !publicationDeferred&&db.next(targetSource,automatic)!=null))
                     XPhotoScheduler.requestImmediate(context,automatic,targetSource)
 
             }
@@ -311,39 +320,44 @@ object XPhotoEngine {
     private fun fetchPhoto(context:Context,source:String,uploadScope:String,
                            publicationGate:(com.asterion.nexus.NexusRegistry.Item,()->Unit)->Unit,
                            stop:()->Boolean={false}):String {
-        val remote=URI(source)
-        require(remote.scheme=="https" && remote.host=="pbs.twimg.com" &&
-            remote.path.startsWith("/media/")){"Only X original photo CDN links can be downloaded"}
-        val address=Uri.parse(source)
+        val original=XOriginalPhotoSelection.original(source)
+        val address=Uri.parse(original)
         val fileBase=address.lastPathSegment.orEmpty()
-            .substringBefore('?').substringBeforeLast('.')
+            .substringBeforeLast('.')
             .replace(Regex("[^A-Za-z0-9_-]"),"_")
             .take(90).ifBlank{"x_photo"}
-        val original=address.getQueryParameter("format")
-        val ext=original?.takeIf{it in listOf("jpg","jpeg","png","webp")}
-            ?:address.lastPathSegment.orEmpty().substringAfterLast('.',"jpg")
-                .lowercase().takeIf{it in listOf("jpg","jpeg","png","webp")}?: "jpg"
-        val mime=when(ext){"png"->"image/png";"webp"->"image/webp";else->"image/jpeg"}
-        com.asterion.nexus.NexusCloudPublication.resumeStaged(context,"x",source,uploadScope,"$fileBase.$ext",mime,stop,publicationGate)?.let{
-            return com.asterion.nexus.NexusLibraryProvider.uriFor(context,it.sha256).toString()
+        val expectedMime=XOriginalPhotoSelection.mime(XOriginalPhotoSelection.format(original))
+        if(expectedMime!=null){
+            val ext=XOriginalPhotoSelection.extension(expectedMime)
+            com.asterion.nexus.NexusCloudPublication.resumeStaged(context,"x",original,uploadScope,"$fileBase.$ext",expectedMime,stop,publicationGate)?.let{
+                return com.asterion.nexus.NexusLibraryProvider.uriFor(context,it.sha256).toString()
+            }
         }
         var last:Exception?=null
         repeat(4){attempt->
             if(stop())throw java.util.concurrent.CancellationException("Photo paused")
             try{
-                val connection=com.asterion.videoflow.NetworkRoute.acquisitionConnection(context,"https://x.com/",source)
+                val connection=com.asterion.videoflow.NetworkRoute.acquisitionConnection(context,"https://x.com/",original)
                 try{
                     connection.connectTimeout=30000
                     connection.readTimeout=45000
                     connection.setRequestProperty("User-Agent","Mozilla/5.0")
-                    val mime=connection.contentType.orEmpty().substringBefore(';').trim()
-                    require(mime.startsWith("image/")){"X server returned an invalid image response"}
+                    require(connection.responseCode in 200..299){"X original HTTP "+connection.responseCode}
+                    val actualAddress=connection.url.toString()
+                    require(XOriginalPhotoSelection.original(actualAddress)==original&&
+                        Uri.parse(actualAddress).getQueryParameter("name")=="orig"){"X redirected away from the selected original"}
+                    val declaredMime=connection.contentType.orEmpty().substringBefore(';').trim().lowercase(java.util.Locale.ROOT)
+                    require(declaredMime.startsWith("image/")){"X server returned an invalid image response"}
                     val length=connection.contentLengthLong
                     connection.inputStream.buffered().use{input->
                         input.mark(129)
                         val header=input.readNBytes(129)
-                        require(header.size==129){"X image truncated"}
                         input.reset()
+                        com.azrael.galleryflow.OriginalPayloadVerifier.verify(com.azrael.galleryflow.MediaKind.IMAGE,
+                            length.takeIf{it>0}?:header.size.toLong(),header,header.size)
+                        val mime=checkNotNull(com.azrael.galleryflow.OriginalPayloadVerifier.detectedMime(header))
+                        require(declaredMime==mime&&(expectedMime==null||mime==expectedMime)){"X original response format differs from the selected photo"}
+                        val ext=XOriginalPhotoSelection.extension(mime)
                         val checked=object:java.io.FilterInputStream(input){
                             override fun read(buffer:ByteArray,offset:Int,length:Int):Int{
                                 if(stop())throw java.util.concurrent.CancellationException("Photo paused")
@@ -351,7 +365,7 @@ object XPhotoEngine {
                             }
                         }
                         val item=com.asterion.nexus.NexusCloudPublication.stage(
-                            context,checked,"$fileBase.$ext",mime,"x",source,length.coerceAtLeast(-1L),requestedUploadScope=uploadScope,stop=stop,publicationGate=publicationGate)
+                            context,checked,"$fileBase.$ext",mime,"x",original,length.coerceAtLeast(-1L),requestedUploadScope=uploadScope,stop=stop,publicationGate=publicationGate)
                         return com.asterion.nexus.NexusLibraryProvider.uriFor(context,item.sha256).toString()
                     }
                 }finally{connection.disconnect()}
@@ -365,20 +379,22 @@ object XPhotoEngine {
 }
 class XPhotoService:Service(){
     @Volatile private var active:java.util.concurrent.Future<*>?=null
+    private val cancelled=AtomicBoolean(false)
     override fun onBind(intent:Intent?):IBinder?=null
     override fun onStartCommand(intent:Intent?,flags:Int,startId:Int):Int{
         try{
             startForeground(25823,XPhotoEngine.notice(this,"Checking images"))
-        }catch(denied:android.app.ForegroundServiceStartNotAllowedException){
-            // Android 15/17 exhausts a daily dataSync service budget.
-            // A forced redelivery used to crash ActivityThread repeatedly
-            // after that quota expired. Keep the durable X queue intact.
-            stopSelfResult(startId)
+        }catch(denied:RuntimeException){
+            // Keep the exact request even when Android rejects promotion.
+            XPhotoScheduler.requestImmediate(applicationContext,
+                intent?.getBooleanExtra("asterion_auto_sync",false)==true,
+                intent?.getStringExtra("asterion_target_source"))
+            if(active==null)stopSelf()
             return START_NOT_STICKY
         }
         val automatic=intent?.getBooleanExtra("asterion_auto_sync",false)==true
         val target=intent?.getStringExtra("asterion_target_source")
-        val future=XPhotoEngine.submit(applicationContext,automatic,target){message->
+        val future=XPhotoEngine.submit(applicationContext,automatic,target,cancelled={cancelled.get()}){message->
             getSystemService(NotificationManager::class.java)
                 .notify(25823,XPhotoEngine.notice(this,message))
         }
@@ -394,8 +410,13 @@ class XPhotoService:Service(){
         return START_NOT_STICKY
     }
     override fun onTimeout(startId:Int,fgsType:Int){
+        cancelled.set(true)
         active?.cancel(true)
         active=null
         stopSelf()
+    }
+    override fun onDestroy(){
+        cancelled.set(true)
+        super.onDestroy()
     }
 }

@@ -141,6 +141,17 @@ class XPhotoQueue(private val context:Context):SQLiteOpenHelper(context,"asterio
         for(table in listOf("following_seen","following_cursors","following_import"))
             db.delete(table,"account=?",arrayOf(account))
     }
+    private fun retainFollowingReceipt(db:SQLiteDatabase,account:String,owner:String,digest:String,
+                                       total:Int?,observed:Int,added:Int,complete:Boolean){
+        val actual=android.database.DatabaseUtils.longForQuery(db,
+            "SELECT COUNT(*) FROM following_seen WHERE account=?",arrayOf(account))
+        check(actual==observed.toLong()){"Following receipt does not match retained member extent"}
+        val receiptId=java.util.UUID.randomUUID().toString()
+        db.execSQL("INSERT INTO following_receipts VALUES(?,?,?,?,?,?,?,?,?)",
+            arrayOf(receiptId,account,owner,digest,total,observed,added,if(complete)1 else 0,System.currentTimeMillis()))
+        db.execSQL("INSERT INTO following_receipt_members SELECT ?,user_id,handle FROM following_seen WHERE account=?",
+            arrayOf(receiptId,account))
+    }
 
     /** The actual subscriptions, numeric identity observations, consumed
      * cursor and next cursor commit together. No full seen-list serialization
@@ -171,8 +182,13 @@ class XPhotoQueue(private val context:Context):SQLiteOpenHelper(context,"asterio
                 db.setTransactionSuccessful()
                 return receipt
             }
-            if(cursor.isEmpty())clearFollowingJournal(db,account)
-            else require(old!=null&&old.owner.equals(owner,true)&&old.first==firstDigest&&old.next==cursor){
+            if(cursor.isEmpty()){
+                // An opaque first-page cursor can expire or the account list
+                // can change. Preserve the interrupted observation as an
+                // incomplete historical receipt before starting its successor.
+                if(old!=null)retainFollowingReceipt(db,account,old.owner,old.first,old.total,old.observed,old.added,false)
+                clearFollowingJournal(db,account)
+            }else require(old!=null&&old.owner.equals(owner,true)&&old.first==firstDigest&&old.next==cursor){
                 "Following continuation no longer matches the retained import"
             }
             val prior=if(cursor.isEmpty())null else old
@@ -216,11 +232,7 @@ class XPhotoQueue(private val context:Context):SQLiteOpenHelper(context,"asterio
                 // Keep terminal observations, including unconfirmed extents.
                 // The next explicit import creates a new enumeration, not a
                 // deletion or reassignment of previously observed identities.
-                val receiptId=java.util.UUID.randomUUID().toString()
-                db.execSQL("INSERT INTO following_receipts VALUES(?,?,?,?,?,?,?,?,?)",
-                    arrayOf(receiptId,account,owner,firstDigest,known,observed,added,if(complete)1 else 0,System.currentTimeMillis()))
-                db.execSQL("INSERT INTO following_receipt_members SELECT ?,user_id,handle FROM following_seen WHERE account=?",
-                    arrayOf(receiptId,account))
+                retainFollowingReceipt(db,account,owner,firstDigest,known,observed,added,complete)
                 clearFollowingJournal(db,account)
             }else{
                 val state=ContentValues().apply{
@@ -297,7 +309,7 @@ class XPhotoQueue(private val context:Context):SQLiteOpenHelper(context,"asterio
             val handle=db.rawQuery("SELECT handle FROM $table WHERE $key=? AND user_id=?",arrayOf(selected.receipt?:account,userId)).use{r->
                 check(r.moveToFirst()){"This identity is not in the selected retained account observation"};r.getString(0)
             }
-            XFollowIdentityStore.importObserved(db,XFollowedIdentity(userId,handle))
+            XFollowIdentityStore.importObserved(db,XFollowedIdentity(userId,handle),restoreRemoved=true)
             val source=db.rawQuery("SELECT b.source FROM x_source_identity b JOIN sources s ON s.url=b.source WHERE b.user_id=? ORDER BY b.bound_at,b.source LIMIT 1",arrayOf(userId)).use{r->
                 check(r.moveToFirst());r.getString(0)
             }
@@ -342,14 +354,19 @@ class XPhotoQueue(private val context:Context):SQLiteOpenHelper(context,"asterio
     /** Mode toggles persist independently and never erase the history cursor. */
     fun setMode(url:String,mode:String,enabled:Boolean){
         require(mode in setOf("live_enabled","backfill_enabled"))
-        val v=ContentValues().apply{put(mode,if(enabled)1 else 0)}
-        writableDatabase.update("sources",v,"url=?",arrayOf(url))
-        writableDatabase.execSQL("""
-            UPDATE sources SET
-              state=CASE WHEN live_enabled=1 OR backfill_enabled=1
-                         THEN 'queued' ELSE 'disabled' END,
-              updated=? WHERE url=?
-        """.trimIndent(),arrayOf(System.currentTimeMillis(),url))
+        val db=writableDatabase
+        db.beginTransactionNonExclusive()
+        try{
+            val v=ContentValues().apply{put(mode,if(enabled)1 else 0)}
+            db.update("sources",v,"url=?",arrayOf(url))
+            db.execSQL("""
+                UPDATE sources SET
+                  state=CASE WHEN live_enabled=1 OR backfill_enabled=1
+                             THEN 'queued' ELSE 'disabled' END,
+                  updated=? WHERE url=?
+            """.trimIndent(),arrayOf(System.currentTimeMillis(),url))
+            db.setTransactionSuccessful()
+        }finally{db.endTransaction()}
     }
     fun setAllEnabled(enabled:Boolean){
         writableDatabase.execSQL(

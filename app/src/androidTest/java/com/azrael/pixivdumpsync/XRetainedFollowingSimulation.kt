@@ -39,6 +39,19 @@ internal object XRetainedFollowingSimulation{
                 check(db.retainedFollowingSnapshot("101")!!.account.inProgress)
                 check(!db.retainedFollowingSnapshot("101")!!.account.complete)
                 check(db.retainedFollowingSnapshot("202")!!.account.complete)
+                // The replaced incomplete frontier remains an independent
+                // exact observation, and removed watches stay removed.
+                val third=db.preparePublicWatch("101","43")
+                db.removeSource(third)
+                db.commitFollowingPage("101","ownerone","d".repeat(64),"",listOf(XFollowedIdentity("43","thirdartist")),"",true,1)
+                check(db.retainedFollowingSnapshot("101")!!.members.single().localSource==null)
+                db.readableDatabase.rawQuery("SELECT m.user_id,r.confirmed FROM following_receipts r JOIN following_receipt_members m ON m.receipt_id=r.receipt_id WHERE r.account='101' AND r.first_digest=?",arrayOf("c".repeat(64))).use{
+                    check(it.moveToFirst()&&it.getString(0)=="43"&&it.getInt(1)==0&&!it.moveToNext())
+                }
+                val original=XOriginalPhotoSelection.original("https://pbs.twimg.com/media/AbC123?format=png&name=small")
+                check(original=="https://pbs.twimg.com/media/AbC123?format=png&name=orig")
+                check(runCatching{XOriginalPhotoSelection.original("https://pbs.twimg.com/profile_images/123/abc.png")}.isFailure)
+                check(runCatching{XOriginalPhotoSelection.original("https://other.example/media/AbC123.png")}.isFailure)
             }
         }finally{root.deleteRecursively()}
     }

@@ -227,8 +227,8 @@ class XFollowingImportActivity:Activity(){
         if(writing||stopped||finished)return
         val id=page.optString("account")
         val pageOwner=page.optString("owner")
-        if(!id.matches(Regex("[0-9]+"))||(account.isNotEmpty()&&account!=id)||
-            (pageOwner.isNotEmpty()&&!pageOwner.equals(owner,true))||
+        if(!XFollowIdentityStore.validId(id)||(account.isNotEmpty()&&account!=id)||
+            !pageOwner.equals(owner,true)||
             !XFollowingImportPolicy.isOwnFollowingPage(page.optString("path"),owner)||
             page.optString("cursor")!=requested){
             fail("Following page identity changed");return

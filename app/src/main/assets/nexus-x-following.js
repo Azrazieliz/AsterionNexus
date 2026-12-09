@@ -11,7 +11,9 @@
       document.querySelector('nav a[aria-label="Profile"]')||
       document.querySelector('a[role="link"][aria-label="Profile"]');
     try{
-      const path=new URL(link?.href||"",location.href).pathname.replace(/\/$/,"");
+      const url=new URL(link?.href||"",location.href);
+      if(url.origin!==location.origin)return "";
+      const path=url.pathname.replace(/\/$/,"");
       return /^\/[A-Za-z0-9_]{1,15}$/.test(path)?path:"";
     }catch(_){return "";}
   };
@@ -42,9 +44,12 @@
     const target=body?.data?.user?.result;
     if(!target)throw Error("Following response has no account timeline");
     const id=String(desc.variables.userId);
-    if(target.rest_id!=null&&String(target.rest_id)!==id)
-      throw Error("Following response account mismatch");
+    if(String(target.rest_id||"")!==id||!/[1-9]/.test(id))
+      throw Error("Following response account identity missing or mismatched");
     const name=target.core?.screen_name||target.legacy?.screen_name||"";
+    if(!/^[A-Za-z0-9_]{1,15}$/.test(name)||
+       desc.path!==("/"+name+"/following").toLowerCase())
+      throw Error("Following response profile identity missing or mismatched");
     const instructions=target.timeline?.timeline?.instructions||
       target.timeline_v2?.timeline?.instructions;
     if(!Array.isArray(instructions))
@@ -157,7 +162,7 @@
     if(owner&&pages.has(cursor)){
       const packet=pages.get(cursor);
       if(packet.path===("/"+owner+"/following").toLowerCase()&&
-         (!packet.owner||packet.owner.toLowerCase()===owner.toLowerCase()))result.page=packet;
+         packet.owner.toLowerCase()===owner.toLowerCase())result.page=packet;
       else result.problem="Authenticated profile and Following response differ";
     }
     return JSON.stringify(result);

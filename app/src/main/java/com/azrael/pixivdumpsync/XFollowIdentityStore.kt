@@ -50,7 +50,7 @@ internal object XFollowIdentityStore{
     }
     /** Import never deletes or retargets an old key. A recycled handle can
      * coexist with its old identity under the genuine numeric profile URL. */
-    fun importObserved(db:SQLiteDatabase,user:XFollowedIdentity):Boolean{
+    fun importObserved(db:SQLiteDatabase,user:XFollowedIdentity,restoreRemoved:Boolean=false):Boolean{
         val id=user.id;val handle=user.handle.lowercase(java.util.Locale.ROOT)
         require(validId(id))
         val existing=db.rawQuery("SELECT b.source FROM x_source_identity b JOIN sources s ON s.url=b.source WHERE b.user_id=? ORDER BY b.bound_at,b.source LIMIT 1",arrayOf(id)).use{
@@ -66,6 +66,9 @@ internal object XFollowIdentityStore{
         val restored=db.rawQuery("SELECT source FROM x_source_identity WHERE user_id=? ORDER BY bound_at,source LIMIT 1",arrayOf(id)).use{
             if(it.moveToFirst())it.getString(0)else null
         }
+        // Retained identity without an active source records a removed
+        // watch. Importing Following again is not a request to recreate it.
+        if(restored!=null&&!restoreRemoved)return false
         val url=restored?:"https://x.com/i/user/"+id
         require(identity(db,url)?.let{it==id}!=false){"Numeric X subscription key conflicts with retained evidence"}
         val inserted=db.insertWithOnConflict("sources",null,ContentValues().apply{
