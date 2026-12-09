@@ -1,0 +1,30 @@
+package com.asterion.nexus
+
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+
+class NexusMigrationContinuationTest{
+    private val source=JSONObject().put("entryCount",8).put("contract","asterion.fusion-legacy-json/1")
+    private fun stage(phase:String,verified:Long,revision:String,projected:Long=8,raw:Long=13,consumed:Long=13,activated:Boolean=false)=
+        JSONObject().put("namespace","owner:k07").put("revision",revision.repeat(64))
+            .put("nativeMigration",if(activated)JSONObject() else JSONObject.NULL)
+            .put("pending",JSONObject().put("source",source).put("phase",phase).put("verified",verified)
+                .put("nextOrdinal",projected).put("legacySourceCount",2).put("legacyRawRowCount",raw).put("legacyConsumedRowCount",consumed))
+    @Test fun noVerificationBeforeCompleteExactPopulation(){
+        assertFalse(NexusMigrationFrontier.canVerify(stage("receiving",0,"a",projected=7),source,2))
+        assertFalse(NexusMigrationFrontier.canVerify(stage("receiving",0,"a",consumed=12),source,2))
+        assertFalse(NexusMigrationFrontier.canVerify(stage("receiving",0,"a",activated=true),source,2))
+        assertTrue(NexusMigrationFrontier.canVerify(stage("receiving",0,"a"),source,2))
+        assertFalse(NexusMigrationFrontier.canVerify(stage("ready",8,"a"),source,2))
+    }
+    @Test fun signedProgressAndTerminalBoundary(){
+        val prior=stage("verifying",4,"a")
+        NexusMigrationFrontier.verificationStep(prior,stage("verifying",6,"b"),source,2,"b".repeat(64))
+        NexusMigrationFrontier.verificationStep(prior,stage("ready",4,"c"),source,2,"c".repeat(64))
+        for(bad in listOf(stage("verifying",4,"b"),stage("verifying",3,"b"),stage("ready",8,"b",activated=true),
+            stage("ready",8,"a"),stage("ready",8,"b",raw=14,consumed=14))){
+            assertTrue(runCatching{NexusMigrationFrontier.verificationStep(prior,bad,source,2,bad.getString("revision"))}.isFailure)
+        }
+    }
+}

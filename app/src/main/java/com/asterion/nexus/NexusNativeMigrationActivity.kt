@@ -28,6 +28,7 @@ class NexusNativeMigrationActivity:ComponentActivity(){
         super.onCreate(savedInstanceState)
         setContent{NexusSkin{MigrationPane()}}
     }
+    override fun onStop(){running?.cancel();super.onStop()}
     override fun onDestroy(){running?.cancel();super.onDestroy()}
     @Composable private fun MigrationPane(){
         val scope=rememberCoroutineScope()
@@ -40,6 +41,7 @@ class NexusNativeMigrationActivity:ComponentActivity(){
         var authorized by remember{mutableStateOf(false)}
         var confirmation by remember{mutableStateOf(false)}
         var rejection by remember{mutableStateOf(false)}
+        var continueStage by remember{mutableStateOf<String?>(null)}
         var busy by remember{mutableStateOf(false)}
         var message by remember{mutableStateOf("")}
         var status by remember{mutableStateOf<JSONObject?>(null)}
@@ -67,10 +69,36 @@ class NexusNativeMigrationActivity:ComponentActivity(){
             if(!authorized)return
             run{signal->
                 val receipt=withContext(Dispatchers.IO){action(target,admitted,signing,signal)}
-                message=receipt.optString("status",receipt.optString("stage","Native operation returned"))
+                message=receipt.optString("status",receipt.optString("stage",
+                    receipt.optJSONObject("pending")?.optString("phase","Native operation returned")?:"Native operation returned"))
                 // Even when a native commit requires reopening, read the
                 // actual newly signed head instead of assuming it succeeded.
                 status=withContext(Dispatchers.IO){NexusNativeMigration.status(applicationContext,target,admitted,signing,signal)}
+            }
+        }
+        fun continueOperation(kind:String){
+            val target=local?:return
+            val admitted=grant?:return
+            val signing=key?:return
+            if(!authorized)return
+            val input=archive
+            val corrections=auditCorrections.toMap()
+            run{signal->
+                status=withContext(Dispatchers.IO){
+                    val progress:(JSONObject)->Unit={live->
+                        runOnUiThread{if(running===signal&&!isDestroyed)status=live}
+                    }
+                    when(kind){
+                        "archive"->NexusNativeMigration.retainArchiveAll(applicationContext,target,admitted,signing,
+                            input?:error("Select the original ZIP"),signal,progress)
+                        "corrections"->NexusNativeMigration.retainSelectedCorrections(applicationContext,target,admitted,signing,
+                            corrections,signal,progress)
+                        "verification"->NexusNativeMigration.verifyAll(applicationContext,target,admitted,signing,signal,progress)
+                        else->error("Unsupported staging continuation")
+                    }
+                }
+                message=if(kind=="verification")"Native verification finished at the signed staging boundary. No authority activated."
+                    else "Selected source retention finished. Review the actual signed population before projection."
             }
         }
         val planPicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
@@ -79,6 +107,7 @@ class NexusNativeMigrationActivity:ComponentActivity(){
                     NexusNativeMigration.parse(NexusNativeMigration.readText(applicationContext,uri,signal))
                 }
                 grant=loaded;authorized=false;status=null;member="";comparison=null;auditMember="";auditCorrections.clear()
+                local=null;key=null;archive=null;continueStage=null
                 installedEvidence=null;installedVerification=null;fieldPage=null
                 runCatching{withContext(Dispatchers.IO){NexusMigrationSourceAudit.latest(applicationContext,loaded,signal)}}.onSuccess{comparison=it}
                 installedEvidence=withContext(Dispatchers.IO){NexusInstalledEvidenceAudit.latest(applicationContext,loaded,signal)}
@@ -115,6 +144,15 @@ class NexusNativeMigrationActivity:ComponentActivity(){
             text={Text("Only the selected unactivated K07 staging state will be rejected through the native runtime. The legacy authority and original inputs remain unchanged. Review signed history before beginning again.")},
             confirmButton={TextButton(onClick={rejection=false;operation{f,g,k,s->NexusNativeMigration.abort(applicationContext,f,g,k,s)}}){Text("Reject stage")}},
             dismissButton={TextButton(onClick={rejection=false}){Text("Keep stage")}})
+        continueStage?.let{kind->
+            AlertDialog(onDismissRequest={continueStage=null},title={Text(when(kind){
+                "archive"->"Retain the complete original archive?"
+                "corrections"->"Retain the selected separate corrections?"
+                else->"Continue native staging verification?"
+            })},text={Text("Continue only the selected signed K07 staging operation while this screen is active. Each native commit is reopened and checked. Cancellation preserves its retained signed head. No activation, legacy writer freeze or authority transfer.")},
+                confirmButton={TextButton(onClick={continueStage=null;continueOperation(kind)}){Text("Continue")}},
+                dismissButton={TextButton(onClick={continueStage=null}){Text("Cancel")}})
+        }
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement=Arrangement.spacedBy(8.dp)){
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
@@ -123,7 +161,11 @@ class NexusNativeMigrationActivity:ComponentActivity(){
             }
             Text("Staging only. The signed native runtime verifies canonical records; legacy Fusion remains authoritative until a separate qualified activation.")
             Button(enabled=!busy,onClick={planPicker.launch(arrayOf("application/json","text/plain"))}){Text("Select owner migration grant")}
-            grant?.let{Text("Namespace: "+it.namespace);Text("Baseline: "+it.baseline);Text("Archive SHA-256: "+it.source.getString("archiveSha256"))}
+            grant?.let{selected->
+                Text("Declared canonical population: "+selected.source.getLong("entryCount"))
+                NexusNativeReceiptDetails(JSONObject().put("namespace",selected.namespace).put("baseline",selected.baseline)
+                    .put("source",selected.source),"Owner grant identity")
+            }
             Text("Writable native working package",style=MaterialTheme.typography.titleMedium)
             if(files.isEmpty())Text("No local native working package selected.")
             files.forEach{f->Row{
@@ -162,7 +204,7 @@ class NexusNativeMigrationActivity:ComponentActivity(){
                 }
             }){Text("Capture and compare independent source populations")}
             comparison?.let{result->
-                Text("Evidence capture: "+result.getString("captureId"))
+                NexusNativeReceiptDetails(result,"Independent source evidence")
                 Text("Original ZIP records: "+result.getLong("archivePopulationRows")+" · separate correction records: "+result.optLong("correctionPopulationRows")+" · exact installed typed records: "+result.getLong("installedRecords"))
                 val counts=result.getJSONObject("identityComparison")
                 Text("Declared source-only IDs: "+counts.getLong("archiveOnly")+" · installed-only IDs: "+counts.getLong("installedOnly")+" · in both: "+counts.getLong("both"))
@@ -182,10 +224,10 @@ class NexusNativeMigrationActivity:ComponentActivity(){
             }){Text("Capture exact installed source evidence")}
             installedEvidence?.let{receipt->
                 val evidence=receipt.getJSONObject("evidence")
-                Text("Installed capture: "+receipt.getString("captureId"))
+                NexusNativeReceiptDetails(receipt,"Installed evidence identity")
                 Text("Typed rows: "+evidence.getLong("rows")+" · records: "+evidence.getLong("records")+" · tables: "+evidence.getJSONArray("tables").length())
                 Text("Missing databases or required tables: "+evidence.getInt("missingSourceOrRequiredTableCount"))
-                Text("SHA-256: "+evidence.getString("sha256"))
+                Text("Exact evidence retained separately",style=MaterialTheme.typography.bodySmall)
                 receipt.optJSONObject("fieldComparison")?.let{proof->
                     Text("Corresponding installed identities/relations: "+proof.getLong("paired")+" · differing fields: "+proof.getLong("fieldConflicts"))
                     Text("Unpaired source records: "+proof.getLong("unpaired")+" · unresolved comparisons: "+proof.getLong("unresolved"))
@@ -199,8 +241,7 @@ class NexusNativeMigrationActivity:ComponentActivity(){
                         Text("Discrepancies "+(start+1)+"–"+(start+rows.length())+" / "+total)
                         for(i in 0 until rows.length()){
                             val row=rows.getJSONObject(i)
-                            Text(row.getString("domain")+" · "+row.getJSONArray("identity").toString()+" · "+row.getString("status"),style=MaterialTheme.typography.titleSmall)
-                            Text(row.toString(2),style=MaterialTheme.typography.bodySmall)
+                            NexusInstalledDiscrepancyCard(row)
                         }
                         Row{TextButton(enabled=!busy&&start>0,onClick={loadFields(maxOf(0L,start-32))}){Text("Previous")}
                             TextButton(enabled=!busy&&start+rows.length()<total,onClick={loadFields(start+rows.length())}){Text("Next")}}
@@ -233,12 +274,23 @@ class NexusNativeMigrationActivity:ComponentActivity(){
                 if(status!=null&&pending==null&&status?.isNull("nativeMigration")==true)
                     Button(enabled=!busy,onClick={operation{f,g,k,s->NexusNativeMigration.begin(applicationContext,f,g,k,s)}}){Text("Begin exact migration stage")}
                 if(pending!=null){
-                    Text("Native stage: "+phase)
-                    Text("Raw members: "+pending.optLong("legacySourceCount")+" · projected: "+pending.optLong("nextOrdinal")+" · verified: "+pending.optLong("verified"))
+                    Text(NexusNativeReviewPresentation.label(phase.orEmpty()),style=MaterialTheme.typography.titleMedium)
+                    val selectedGrant=grant
+                    if(selectedGrant!=null){
+                        val total=selectedGrant.source.getLong("entryCount")
+                        val memberTotal=selectedGrant.header.getJSONObject("legacyMembers").length()
+                        Text(pending.getLong("legacySourceCount").toString()+" / "+memberTotal+" exact original members")
+                        Text(pending.getLong("nextOrdinal").toString()+" / "+total+" projected canonical entries")
+                        LinearProgressIndicator(progress={ (pending.getLong("nextOrdinal").toDouble()/total).toFloat().coerceIn(0f,1f) },modifier=Modifier.fillMaxWidth())
+                        Text(pending.getLong("legacyConsumedRowCount").toString()+" / "+pending.getLong("legacyRawRowCount")+" retained source rows reconciled")
+                        Text(pending.getLong("verified").toString()+" native objects verified")
+                    }
+                    status?.let{NexusNativeReceiptDetails(it,"Signed staging evidence")}
                     if(phase=="receiving"&&pending.optLong("nextOrdinal")==0L){
-                        Button(enabled=!busy&&archive!=null,onClick={val input=archive?:return@Button
+                        Button(enabled=!busy&&archive!=null,onClick={continueStage="archive"}){Text("Retain complete original ZIP")}
+                        TextButton(enabled=!busy&&archive!=null,onClick={val input=archive?:return@TextButton
                             operation{f,g,k,s->NexusNativeMigration.retainArchive(applicationContext,f,g,k,input,s)}
-                        }){Text("Retain next original archive slice")}
+                        }){Text("Retain one bounded archive slice")}
                         val manifest=grant?.header?.getJSONObject("legacyMembers")
                         val corrections=manifest?.let{inventory->inventory.keys().asSequence().filter{
                             inventory.getJSONObject(it).optString("container")=="correction-file"
@@ -247,15 +299,25 @@ class NexusNativeMigrationActivity:ComponentActivity(){
                             RadioButton(selected=member==name,enabled=!busy,onClick={member=name})
                             Text(name,Modifier.padding(top=14.dp))
                         }}
-                        if(corrections.isNotEmpty())Button(enabled=!busy&&member in corrections,
-                            onClick={correctionPicker.launch(arrayOf("application/json","text/plain"))}){Text("Retain selected exact correction")}
+                        if(corrections.isNotEmpty()){
+                            Button(enabled=!busy&&member in corrections,
+                                onClick={correctionPicker.launch(arrayOf("application/json","text/plain"))}){Text("Retain selected exact correction")}
+                            TextButton(enabled=!busy&&auditCorrections.isNotEmpty(),onClick={continueStage="corrections"}){
+                                Text("Retain "+auditCorrections.size+" separately selected corrections")
+                            }
+                        }
                     }
                     if(phase=="receiving")Button(enabled=!busy&&pending.optLong("legacySourceCount")==grant?.header?.getJSONObject("legacyMembers")?.length()?.toLong(),onClick={pagePicker.launch(arrayOf("application/json","text/plain"))}){
                         Text("Supply projection page at ordinal "+pending.optLong("nextOrdinal"))
                     }
-                    if(phase in setOf("receiving","verifying"))Button(enabled=!busy,onClick={
-                        operation{f,g,k,s->NexusNativeMigration.verify(applicationContext,f,g,k,s)}
-                    }){Text("Verify next native slice")}
+                    if(phase in setOf("receiving","verifying")){
+                        val canVerify=selectedGrant?.let{g->status?.let{NexusMigrationFrontier.canVerify(it,g.source,g.header.getJSONObject("legacyMembers").length().toLong())}}==true
+                        Button(enabled=!busy&&canVerify,onClick={continueStage="verification"}){Text("Verify complete native staging")}
+                        TextButton(enabled=!busy&&canVerify,onClick={
+                            operation{f,g,k,s->NexusNativeMigration.verify(applicationContext,f,g,k,s)}
+                        }){Text("Verify one native slice")}
+                        if(!canVerify)Text("Verification requires the complete exact source and projection population.",style=MaterialTheme.typography.bodySmall)
+                    }
                     if(phase=="ready")Text("Native stage reports ready. No authority has been activated.")
                     if(status?.isNull("nativeMigration")==true)OutlinedButton(enabled=!busy,onClick={rejection=true}){Text("Reject unactivated stage")}
                 }

@@ -27,6 +27,7 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
     override fun onCreate(savedInstanceState:Bundle?){
         super.onCreate(savedInstanceState);setContent{NexusSkin{AcquisitionPane()}}
     }
+    override fun onStop(){running?.cancel();super.onStop()}
     override fun onDestroy(){running?.cancel();super.onDestroy()}
     @Composable private fun AcquisitionPane(){
         val scope=rememberCoroutineScope()

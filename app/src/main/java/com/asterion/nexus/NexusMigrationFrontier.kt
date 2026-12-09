@@ -52,6 +52,37 @@ internal object NexusMigrationFrontier {
         return receipt
     }
 
+    fun retentionStep(previous:JSONObject,next:JSONObject,source:JSONObject,expectedHead:String){
+        require(sourceMatches(previous,source)&&sourceMatches(next,source)&&
+            previous.isNull("nativeMigration")&&next.isNull("nativeMigration")&&
+            previous.getString("namespace")==next.getString("namespace")&&
+            digest.matches(expectedHead)&&next.getString("revision")==expectedHead){"Signed source stage or revision changed"}
+        val old=previous.getJSONObject("pending");val actual=next.getJSONObject("pending")
+        require(old.getString("phase")=="receiving"&&actual.getString("phase")=="receiving"&&
+            old.getLong("nextOrdinal")==0L&&actual.getLong("nextOrdinal")==0L&&
+            actual.getLong("legacySourceCount")>=old.getLong("legacySourceCount")&&
+            actual.getLong("legacyRawRowCount")>=old.getLong("legacyRawRowCount")){"Native retention regressed"}
+    }
+    fun canVerify(value:JSONObject,source:JSONObject,memberCount:Long):Boolean{
+        val p=value.optJSONObject("pending")?:return false
+        return value.isNull("nativeMigration")&&sourceMatches(value,source)&&memberCount>0&&
+            p.optString("phase") in setOf("receiving","verifying")&&
+            p.optLong("legacySourceCount",-1)==memberCount&&
+            p.optLong("nextOrdinal",-1)==source.getLong("entryCount")&&
+            p.optLong("legacyRawRowCount",-1)>=0&&p.optLong("legacyRawRowCount",-1)==p.optLong("legacyConsumedRowCount",-2)
+    }
+    fun verificationStep(previous:JSONObject,next:JSONObject,source:JSONObject,memberCount:Long,expectedHead:String){
+        require(canVerify(previous,source,memberCount)&&sourceMatches(next,source)&&next.isNull("nativeMigration")&&
+            previous.getString("namespace")==next.getString("namespace")&&digest.matches(expectedHead)&&
+            next.getString("revision")==expectedHead){"Signed verification source or revision changed"}
+        val old=previous.getJSONObject("pending");val actual=next.getJSONObject("pending")
+        for(key in listOf("nextOrdinal","legacySourceCount","legacyRawRowCount","legacyConsumedRowCount"))
+            require(old.getLong(key)==actual.getLong(key)){"Verified source population changed"}
+        val phase=actual.getString("phase")
+        require(phase in setOf("verifying","ready")&&actual.getLong("verified")>=old.getLong("verified")&&
+            (actual.getLong("verified")>old.getLong("verified")||phase=="ready")&&
+            next.getString("revision")!=previous.getString("revision")){"Native verification did not advance"}
+    }
     fun bind(result:JSONObject,namespace:String,baseline:String,sourceDigest:String,order:List<String>,
              after:String?,maximum:Int):JSONObject {
         require(digest.matches(result.getString("revision"))&&!result.getBoolean("authorityActivated"))

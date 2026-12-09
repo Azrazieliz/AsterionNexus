@@ -206,11 +206,51 @@ internal object NexusNativeMigration {
         // If a crash loses the receipt, the native retain-member operation
         // independently rechecks original bytes and is idempotent.
         val receipt=pinned(c,archive,s,g.maximumArchiveBytes){path->
-            FusionArchiveMigration.retainMembers(runtime,path,g.source,members,head,after,4,g.maximumArchiveBytes,s)
+            FusionArchiveMigration.retainMembers(runtime,path,g.source,members,head,after,16,g.maximumArchiveBytes,s)
         }
-        val bound=NexusMigrationFrontier.bind(receipt,g.namespace,g.baseline,sourceDigest,order,after,4)
+        val bound=NexusMigrationFrontier.bind(receipt,g.namespace,g.baseline,sourceDigest,order,after,16)
         check(prefs.edit().putString(k,bound.toString()).commit()){"Native commit retained; reopen and resume the exact member inventory"}
         receipt
+    }
+    /** Explicit foreground continuation. Reopen each actual committed
+     * signed head and use the exact retained original-member frontier.
+     * An interrupted request never advances a host-only counter. */
+    @Synchronized fun retainArchiveAll(c:Context,file:File,g:Grant,key:Uri,archive:Uri,s:CancellationSignal,
+                                       progress:(JSONObject)->Unit):JSONObject{
+        val order=NexusMigrationFrontier.order(g.header.getJSONObject("legacyMembers"))
+        var last=-1
+        var live=status(c,file,g,key,s)
+        progress(live)
+        while(true){
+            s.throwIfCanceled()
+            val pending=live.getJSONObject("pending")
+            require(pending.getString("phase")=="receiving"&&pending.getLong("nextOrdinal")==0L)
+            val receipt=retainArchive(c,file,g,key,archive,s)
+            val next=status(c,file,g,key,s)
+            NexusMigrationFrontier.retentionStep(live,next,g.source,receipt.getString("revision"))
+            progress(next)
+            if(receipt.getBoolean("complete"))return next
+            val index=order.indexOf(receipt.getString("after"))
+            require(index>last){"Native archive member frontier did not advance; inspect signed status"}
+            last=index;live=next
+        }
+    }
+
+    /** Corrections remain separately selected original files. Native K07
+     * independently validates each exact member under the immutable grant. */
+    @Synchronized fun retainSelectedCorrections(c:Context,file:File,g:Grant,key:Uri,selected:Map<String,Uri>,
+                                                s:CancellationSignal,progress:(JSONObject)->Unit):JSONObject{
+        val members=g.header.getJSONObject("legacyMembers")
+        require(selected.isNotEmpty()&&selected.keys.all{members.optJSONObject(it)?.optString("container")=="correction-file"})
+        var live=status(c,file,g,key,s);progress(live)
+        for(member in selected.keys.sorted()){
+            s.throwIfCanceled()
+            val receipt=retainCorrection(c,file,g,key,member,selected.getValue(member),s)
+            val next=status(c,file,g,key,s)
+            NexusMigrationFrontier.retentionStep(live,next,g.source,receipt.getString("revision"))
+            live=next;progress(live)
+        }
+        return live
     }
     fun retainCorrection(c:Context,file:File,g:Grant,key:Uri,member:String,correction:Uri,s:CancellationSignal)=
         session(c,file,g,key,s){runtime,status->
@@ -244,8 +284,24 @@ internal object NexusNativeMigration {
         receipt
     }
     fun verify(c:Context,file:File,g:Grant,key:Uri,s:CancellationSignal)=session(c,file,g,key,s){runtime,status->
-        val pending=status.getJSONObject("pending")
-        require(pending.getString("phase") in setOf("receiving","verifying"))
+        require(NexusMigrationFrontier.canVerify(status,g.source,g.header.getJSONObject("legacyMembers").length().toLong())){
+            "Retain the complete declared original population and projection before native verification"
+        }
         FusionArchiveMigration.verify(runtime,status.getString("revision"),g.source,64)
+    }
+    @Synchronized fun verifyAll(c:Context,file:File,g:Grant,key:Uri,s:CancellationSignal,progress:(JSONObject)->Unit):JSONObject{
+        var live=status(c,file,g,key,s);progress(live)
+        val count=g.header.getJSONObject("legacyMembers").length().toLong()
+        while(live.optJSONObject("pending")?.optString("phase")!="ready"){
+            s.throwIfCanceled()
+            require(NexusMigrationFrontier.canVerify(live,g.source,count)){"Native stage is not ready for verification"}
+            val receipt=verify(c,file,g,key,s)
+            val next=status(c,file,g,key,s)
+            NexusMigrationFrontier.verificationStep(live,next,g.source,count,receipt.getString("revision"))
+            live=next;progress(live)
+        }
+        // Ready means staging verified by the native runtime, never activated.
+        require(live.isNull("nativeMigration")&&NexusMigrationFrontier.sourceMatches(live,g.source))
+        return live
     }
 }
