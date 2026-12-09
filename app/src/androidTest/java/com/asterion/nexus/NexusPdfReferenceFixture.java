@@ -30,8 +30,43 @@ public final class NexusPdfReferenceFixture {
         w.setRectangle(new PDRectangle(10,30,60,15));w.setPage(page);
         return f;
     }
+    private static void verifyProtectedReader(Context context)throws Exception{
+        File input=File.createTempFile("nexus-protected-fixture-",".pdf",context.getCacheDir());
+        try{
+            try(PDDocument doc=new PDDocument()){
+                doc.addPage(new PDPage(new PDRectangle(280,420)));
+                com.tom_roush.pdfbox.pdmodel.encryption.AccessPermission permission=
+                    new com.tom_roush.pdfbox.pdmodel.encryption.AccessPermission();
+                permission.setCanModify(false);
+                com.tom_roush.pdfbox.pdmodel.encryption.StandardProtectionPolicy policy=
+                    new com.tom_roush.pdfbox.pdmodel.encryption.StandardProtectionPolicy("fixture-owner","fixture-reader",permission);
+                policy.setEncryptionKeyLength(128);policy.setPreferAES(true);
+                doc.protect(policy);doc.save(input);
+            }
+            byte[] original=java.nio.file.Files.readAllBytes(input.toPath());
+            android.net.Uri uri=android.net.Uri.fromFile(input);
+            boolean challenge=false;
+            try(NexusPdfSession session=NexusPdfSession.open(context,uri)){
+                throw new AssertionError("Protected PDF opened without its password");
+            }catch(NexusPdfSession.PasswordRequired expected){challenge=true;}
+            require(challenge,"Missing password challenge");
+            boolean rejected=false;
+            try(NexusPdfSession session=NexusPdfSession.open(context,uri,"incorrect-fixture-password")){
+                throw new AssertionError("Wrong password was accepted");
+            }catch(NexusPdfSession.PasswordRequired expected){rejected=true;}
+            require(rejected,"Wrong password was not distinguished");
+            try(NexusPdfSession session=NexusPdfSession.open(context,uri,"fixture-reader")){
+                require(session.count==1,"Protected PDF page count mismatch");
+                NexusPdfSession.Rendered page=session.render(0,600,false);
+                try{require(page.bitmap.getWidth()>0&&page.bitmap.getHeight()>0,"Protected PDF rendering failed");}
+                finally{page.bitmap.recycle();}
+            }
+            require(Arrays.equals(original,java.nio.file.Files.readAllBytes(input.toPath())),"Original encrypted bytes changed");
+        }finally{input.delete();}
+    }
     public static void verify(Context context)throws Exception{
         PDFBoxResourceLoader.init(context);
+        verifyProtectedReader(context);
         File output=File.createTempFile("nexus-pdf-reference-",".pdf",context.getCacheDir());
         AtomicBoolean stop=new AtomicBoolean(false);
         try{
@@ -73,7 +108,7 @@ public final class NexusPdfReferenceFixture {
                 PDAnnotationLink link=(PDAnnotationLink)first.getAnnotations().get(0);
                 PDNamedDestination named=(PDNamedDestination)link.getDestination();
                 PDPageDestination destination=reopened.getDocumentCatalog().findNamedDestinationPage(named);
-                require(destination.getPage().equals(last),"Link did not retain original target after reorder");
+                require(destination.getPage().getCOSObject()==last.getCOSObject(),"Link did not retain original target after reorder");
             }
         }finally{output.delete();}
     }
