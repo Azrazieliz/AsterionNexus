@@ -9,8 +9,6 @@ import android.content.Intent
 import android.os.IBinder
 import android.os.Handler
 import android.os.Looper
-import org.json.JSONArray
-import org.json.JSONObject
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
 
@@ -26,6 +24,8 @@ class SyncForegroundService : Service() {
         const val ACTION_PAUSE = "com.azrael.pixivdumpsync.PAUSE"
         const val ACTION_RESUME = "com.azrael.pixivdumpsync.RESUME"
         const val ACTION_STOP = "com.azrael.pixivdumpsync.STOP"
+        const val ACTION_RECOVER_BACKFILLS = "com.azrael.pixivdumpsync.RECOVER_BACKFILLS"
+        private const val EXTRA_BACKFILL_REQUEST = "backfill_request"
         const val EXTRA_MODE = "sync_mode"
         const val EXTRA_SELECTED_ONLY = "selected_only"
         const val EXTRA_TARGET_ARTIST_ID = "target_artist_id"
@@ -45,60 +45,18 @@ class SyncForegroundService : Service() {
     private var runGeneration=0L
     @Volatile private var lastNotificationAt = 0L
     private val mainHandler=Handler(Looper.getMainLooper())
-    private val deferredLock=Any()
-    private val deferredPrefs="asterion_pixiv_manual_backfill_v1"
-    private val deferredKey="queued_requests"
+    private var activeOwner:String?=null
+    @Volatile private var stopGeneration=-1L
 
-    /** Manual history requests are never silently dropped by an active Live run.
-     * Persist the FIFO across service restarts without resetting artist cursors.
-     */
-    private fun enqueueBackfill(selectedOnly:Boolean,artist:String?,account:String):Int =
-        synchronized(deferredLock){
-            val prefs=getSharedPreferences(deferredPrefs,MODE_PRIVATE)
-            val queue=runCatching{JSONArray(prefs.getString(deferredKey,"[]"))}
-                .getOrDefault(JSONArray())
-            for(i in 0 until queue.length()){
-                val it=queue.optJSONObject(i)?:continue
-                if(it.optBoolean("selected_only")==selectedOnly &&
-                    it.optString("artist")==artist.orEmpty()&&it.optString("account")==account)return@synchronized queue.length()
-            }
-            check(queue.length()<48){"Too many pending Pixiv backfill requests"}
-            queue.put(JSONObject().put("selected_only",selectedOnly)
-                .put("artist",artist.orEmpty()).put("account",account).put("requested_ms",System.currentTimeMillis()))
-            check(prefs.edit().putString(deferredKey,queue.toString()).commit()){
-                "Cannot save deferred Pixiv backfill"
-            }
-            queue.length()
-        }
-
-    private fun popBackfill():Intent?=synchronized(deferredLock){
-        val prefs=getSharedPreferences(deferredPrefs,MODE_PRIVATE)
-        val queue=runCatching{JSONArray(prefs.getString(deferredKey,"[]"))}
-            .getOrDefault(JSONArray())
-        if(queue.length()==0)return@synchronized null
-        val owner=SessionStore.verifiedAccount(this)?:return@synchronized null
-        val index=(0 until queue.length()).firstOrNull{queue.optJSONObject(it)?.optString("account")==owner}
-            ?:return@synchronized null
-        val next=queue.optJSONObject(index)?:return@synchronized null
-        val remaining=JSONArray()
-        for(i in 0 until queue.length())if(i!=index)remaining.put(queue.get(i))
-        if(!prefs.edit().putString(deferredKey,remaining.toString()).commit())
-            return@synchronized null
-        Intent(this,SyncForegroundService::class.java)
-            .setAction(ACTION_START)
+    private fun nextBackfill():Intent?{
+        val owner=SessionStore.verifiedAccount(this)?:return null
+        val next=PixivBackfillRequests.next(this,owner)?:return null
+        return Intent(this,SyncForegroundService::class.java).setAction(ACTION_START)
             .putExtra(EXTRA_MODE,SyncMode.BACKFILL.name)
             .putExtra(EXTRA_PIXIV_ACCOUNT,owner)
-            .putExtra(EXTRA_SELECTED_ONLY,next.optBoolean("selected_only",true))
-            .apply{
-                next.optString("artist").takeIf{it.isNotBlank()}
-                    ?.let{putExtra(EXTRA_TARGET_ARTIST_ID,it)}
-            }
-    }
-    private fun clearDeferredBackfills(){
-        synchronized(deferredLock){
-            getSharedPreferences(deferredPrefs,MODE_PRIVATE).edit()
-                .remove(deferredKey).commit()
-        }
+            .putExtra(EXTRA_BACKFILL_REQUEST,next.id)
+            .putExtra(EXTRA_SELECTED_ONLY,next.selectedOnly)
+            .apply{next.artist?.let{putExtra(EXTRA_TARGET_ARTIST_ID,it)}}
     }
 
     override fun onCreate() {
@@ -113,6 +71,25 @@ class SyncForegroundService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // Persist an explicit new manual request before attempting foreground
+        // promotion. Android refusal must not drop an authorized request.
+        val incomingBackfill=intent?.getStringExtra(EXTRA_MODE)==SyncMode.BACKFILL.name&&
+            intent.action==ACTION_START&&intent.getStringExtra(EXTRA_BACKFILL_REQUEST)==null
+        if(incomingBackfill){
+            val owner=intent?.getStringExtra(EXTRA_PIXIV_ACCOUNT)?:SessionStore.verifiedAccount(this)
+            if(owner!=null){
+                val retained=runCatching{PixivBackfillRequests.enqueue(this,owner,
+                    intent?.getStringExtra(EXTRA_TARGET_ARTIST_ID),
+                    intent?.getBooleanExtra(EXTRA_SELECTED_ONLY,false)?:false,retry=currentRun==null)}
+                if(retained.isFailure){
+                    android.util.Log.e("AsterionPixivBackfill","Manual request could not be retained",retained.exceptionOrNull())
+                    if(currentRun==null)stopSelf()
+                    return START_NOT_STICKY
+                }
+                intent?.putExtra(EXTRA_PIXIV_ACCOUNT,owner)
+                intent?.putExtra(EXTRA_BACKFILL_REQUEST,retained.getOrThrow().id)
+            }
+        }
         // Foreground-service promotion may be denied when a job resumes
         // after the user backgrounds the app. Never propagate that runtime
         // exception from onStartCommand and kill the whole application.
@@ -136,6 +113,17 @@ class SyncForegroundService : Service() {
             // pause/stop/queued-backfill controls without killing its service.
         }
         when (intent?.action) {
+            ACTION_RECOVER_BACKFILLS -> {
+                if(currentRun==null&&AppPower.enabled(this)){
+                    val owner=SessionStore.verifiedAccount(this)
+                    if(owner!=null&&owner==intent?.getStringExtra(EXTRA_PIXIV_ACCOUNT)){
+                        val next=runCatching{PixivBackfillRequests.recover(this,owner);nextBackfill()}.getOrNull()
+                        if(next!=null)return onStartCommand(next,flags,startId)
+                    }
+                    stopForeground(STOP_FOREGROUND_REMOVE);stopSelf()
+                }else if(currentRun==null){stopForeground(STOP_FOREGROUND_REMOVE);stopSelf()}
+                return START_NOT_STICKY
+            }
             ACTION_PAUSE -> {
                 SyncControl.pause()
                 updateNotification(force = true)
@@ -147,9 +135,13 @@ class SyncForegroundService : Service() {
                 return START_NOT_STICKY
             }
             ACTION_STOP -> {
-                clearDeferredBackfills()
+                // Explicit Stop cancels only the active/current account's
+                // requests, not another account's retained history request.
+                (activeOwner?:SessionStore.verifiedAccount(this))?.let{
+                    runCatching{PixivBackfillRequests.cancel(this,it)}
+                }
+                stopGeneration=runGeneration
                 SyncControl.stop()
-                currentRun?.cancel(true)
                 updateNotification(force = true)
                 if (currentRun == null) {
                     stopForeground(STOP_FOREGROUND_REMOVE)
@@ -160,8 +152,7 @@ class SyncForegroundService : Service() {
         }
 
         if(!AppPower.enabled(this)){
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelfResult(startId)
+            if(currentRun==null){stopForeground(STOP_FOREGROUND_REMOVE);stopSelfResult(startId)}
             return START_NOT_STICKY
         }
         val mode = runCatching {
@@ -175,16 +166,15 @@ class SyncForegroundService : Service() {
         val currentAccount=SessionStore.verifiedAccount(this)
         val requestAccount=intent?.getStringExtra(EXTRA_PIXIV_ACCOUNT)?:currentAccount
         if(mode!=SyncMode.CLOUD&&(requestAccount==null||requestAccount!=currentAccount)){
-            val retained=mode==SyncMode.BACKFILL&&requestAccount!=null&&
-                runCatching{enqueueBackfill(selectedOnly,targetArtistId,requestAccount)}.isSuccess
+            val retained=mode==SyncMode.BACKFILL&&requestAccount!=null&&intent?.getStringExtra(EXTRA_BACKFILL_REQUEST)!=null
             SyncControl.updateMessage(if(retained)"Pixiv backfill retained for its original account" else "Pixiv account changed; request was not started")
             if(currentRun==null){stopForeground(STOP_FOREGROUND_REMOVE);stopSelfResult(startId)}
             return START_NOT_STICKY
         }
 
-        if (currentRun?.isDone == false) {
+        if (currentRun!=null) {
             if(mode==SyncMode.BACKFILL){
-                val size=runCatching{enqueueBackfill(selectedOnly,targetArtistId,requireNotNull(requestAccount))}
+                val size=runCatching{PixivBackfillRequests.count(this,requireNotNull(requestAccount))}
                 size.onSuccess{position->
                     val current=SyncControl.snapshot()
                     if(PixivManualBackfillPriority.shouldPreempt(
@@ -212,9 +202,25 @@ class SyncForegroundService : Service() {
             return START_NOT_STICKY
         }
 
+        val backfill=if(mode==SyncMode.BACKFILL){
+            val id=intent?.getStringExtra(EXTRA_BACKFILL_REQUEST)
+            val claimed=runCatching{PixivBackfillRequests.claim(this,requireNotNull(id),requireNotNull(requestAccount))}
+                .getOrElse{
+                    stopForeground(STOP_FOREGROUND_REMOVE);stopSelf();return START_NOT_STICKY
+                }
+            // Intent fields must agree with the exact retained request.
+            if(claimed.artist!=targetArtistId||claimed.selectedOnly!=selectedOnly){
+                PixivBackfillRequests.finish(this,claimed.id,claimed.owner,false)
+                stopForeground(STOP_FOREGROUND_REMOVE);stopSelf();return START_NOT_STICKY
+            }
+            claimed
+        }else null
         val thisGeneration=++runGeneration
+        activeOwner=requestAccount.takeIf{mode!=SyncMode.CLOUD}
         currentRun = executor.submit {
+            var completedBackfill=false
             try {
+                if(stopGeneration==thisGeneration)return@submit
                 if (autoTriggered) {
                     SessionStore.setLastAutoSyncResult(applicationContext,"Running",requestAccount)
                 }
@@ -224,10 +230,13 @@ class SyncForegroundService : Service() {
                     targetArtistId = targetArtistId,
                     targetArtworkId = targetArtworkId,
                     feedOnly = feedOnly,
-                    automatic=autoTriggered
+                    automatic=autoTriggered,
+                    cancelled={stopGeneration==thisGeneration}
                 ) {
                     updateNotification()
                 }
+                completedBackfill=stats.backfillPassCompleted&&stopGeneration!=thisGeneration&&
+                    SessionStore.verifiedAccount(applicationContext)==requestAccount
                 if (autoTriggered) {
                     SessionStore.setLastAutoSyncResult(
                         applicationContext,
@@ -272,8 +281,13 @@ class SyncForegroundService : Service() {
                 mainHandler.post {
                     if(!PixivForegroundLifetimePolicy.ownsCompletion(
                             thisGeneration,runGeneration))return@post
-                    currentRun=null
-                    val next=if(AppPower.enabled(this))popBackfill() else null
+                    currentRun=null;activeOwner=null
+                    if(backfill!=null)runCatching{
+                        PixivBackfillRequests.finish(this,backfill.id,backfill.owner,
+                            completedBackfill&&stopGeneration!=thisGeneration)
+                    }.onFailure{android.util.Log.e("AsterionPixivBackfill","Retained request needs recovery",it)}
+                    val next=if(AppPower.enabled(this)&&stopGeneration!=thisGeneration)
+                        runCatching{nextBackfill()}.getOrNull() else null
                     if(next!=null){
                         onStartCommand(next,0,startId)
                     }else{

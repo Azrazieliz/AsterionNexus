@@ -22,7 +22,8 @@ class SyncEngine(private val context:Context,private val expectedAccount:String?
         var skippedTags: Int = 0,
         var cloudUploaded: Int = 0,
         var cloudErrors: Int = 0,
-        var errors: Int = 0
+        var errors: Int = 0,
+        var backfillPassCompleted:Boolean=false
     )
 
     private val artworkDeferred=AtomicReference<String?>(null)
@@ -54,9 +55,11 @@ class SyncEngine(private val context:Context,private val expectedAccount:String?
         artistOffset: Int = 0,
         queueLiveIfBusy: Boolean = true,
         automatic:Boolean=false,
+        cancelled:()->Boolean={false},
         progress: (String) -> Unit = {}
     ): Stats {
         val stats = Stats()
+        if(cancelled())return stats
         val account=if(mode==SyncMode.CLOUD)"" else SessionStore.verifiedAccount(context)
             ?:throw java.io.IOException("Pixiv account is not connected")
         check(mode==SyncMode.CLOUD||expectedAccount==null||expectedAccount==account){"Pixiv account changed before request execution"}
@@ -74,6 +77,10 @@ class SyncEngine(private val context:Context,private val expectedAccount:String?
             return stats
         }
 
+        if(cancelled()){
+            SyncControl.forceFinish("Stopped")
+            return stats
+        }
         artworkDeferred.set(null)
         // Historical Kuroha file scanning has been superseded by the
         // planned Nexus Fusion inventory. Pixiv runs immediately against
@@ -168,6 +175,8 @@ class SyncEngine(private val context:Context,private val expectedAccount:String?
                 finalMessage = "Live sync complete"
             }
 
+            if(cancelled()||SyncControl.isStopping()||Thread.currentThread().isInterrupted||
+                artworkDeferred.get()!=null||stats.errors>0)stats.backfillPassCompleted=false
             if (SyncControl.snapshot().running) {
                 SyncControl.forceFinish(finalMessage)
             }
@@ -464,6 +473,10 @@ class SyncEngine(private val context:Context,private val expectedAccount:String?
 
             serviceQueuedLiveDuringBackfill(db, api, stats, progress)
         }
+        // A returned pass is not necessarily a completed history request.
+        // Partial archives and deferred publication remain held in the journal.
+        stats.backfillPassCompleted=!SyncControl.isStopping()&&!Thread.currentThread().isInterrupted&&
+            artworkDeferred.get()==null&&stats.errors==0&&artists.all{db.artist(it.userId)?.archiveStatus=="COMPLETE"}
     }
 
     private fun serviceQueuedLiveDuringBackfill(

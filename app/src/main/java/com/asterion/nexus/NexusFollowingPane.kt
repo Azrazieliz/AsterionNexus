@@ -286,6 +286,13 @@ internal fun NexusFollowingPane(area:String,onManageSpecialist:((String)->Unit)?
                 TextButton(enabled=!busy,onClick={open{runAction{pixivSync(SyncMode.BACKFILL)}}}){
                     Text("Backfill Pixiv follows")
                 }
+                TextButton(enabled=!busy,onClick={open{runAction{
+                    check(AppPower.enabled(a)){"Resume downloads first"}
+                    val owner=SessionStore.verifiedAccount(a)?:error("Reconnect the original Pixiv account first")
+                    a.startForegroundService(Intent(a,SyncForegroundService::class.java)
+                        .setAction(SyncForegroundService.ACTION_RECOVER_BACKFILLS)
+                        .putExtra(SyncForegroundService.EXTRA_PIXIV_ACCOUNT,owner))
+                }}}){Text("Resume retained Pixiv backfills")}
                 TextButton(onClick={open{manage("X")}}){Text("X account")}
                 TextButton(onClick={open{a.startActivity(Intent(a,XFollowingImportActivity::class.java))}}){
                     Text("Import X follows")
