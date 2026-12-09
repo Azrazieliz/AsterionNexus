@@ -182,6 +182,68 @@ internal object NexusCorpusInventory{
         P.require(result.withIndex().all{(index,e)->e.ordinal==first+index},"INTEGRITY","Preview observation lost ordinal continuity")
         scope(c,p,get(db,id));result
     }
+    /** Host-local literal metadata query. This is not a new native
+     * intelligence protocol; the pinned upstream has no matching search
+     * operation. No source scan, original read or verification is started. */
+    internal fun retainedQuerySources(c:Context,p:NexusPartnerBridge.Partner):List<NexusRetainedLibraryQuery.Source> = Journal(c).use{h->
+        val scopes=NexusCorpusConsent.scopes(c,p).sortedBy{it.id}
+        val db=h.readableDatabase
+        if(android.os.Build.VERSION.SDK_INT>=35)db.beginTransactionReadOnly()else db.beginTransactionNonExclusive()
+        try{
+            scopes.map{s->
+                val latest=db.rawQuery("SELECT "+COLUMNS+" FROM inventory WHERE pkg=? AND signer=? AND collection_id=? AND purpose='library_read' AND state IN ('READY','PENDING','SCANNING','FAILED') ORDER BY created DESC,id DESC LIMIT 1",arrayOf(p.pkg,p.signer,s.id)).use{
+                    if(it.moveToFirst())inventory(it)else null
+                }
+                if(latest==null)NexusRetainedLibraryQuery.Source(s.id,s.kind,s.root,"",0L,"NOT_CAPTURED","")
+                else{
+                    scope(c,p,latest)
+                    val capture=db.rawQuery("SELECT method,catalogue_identity,generation,revision FROM inventory_capture WHERE inventory_id=?",arrayOf(latest.id)).use{
+                        if(it.moveToFirst())P.canonical(JSONArray().put(it.getString(0)).put(it.getString(1)).put(it.getInt(2)).put(it.getLong(3)))else ""
+                    }
+                    NexusRetainedLibraryQuery.Source(s.id,s.kind,s.root,latest.id,latest.count,latest.state,capture)
+                }
+            }
+        }finally{db.endTransaction()}
+    }
+    internal fun retainedQueryRows(c:Context,p:NexusPartnerBridge.Partner,source:NexusRetainedLibraryQuery.Source,
+                                  filter:NexusRetainedLibraryQuery.Filter,first:Long,limit:Int):List<Entry> = Journal(c).use{h->
+        val db=h.readableDatabase
+        val i=get(db,source.inventory)
+        val s=scope(c,p,i)
+        P.require(s.id==source.collection&&s.kind==source.kind&&s.root==source.root&&s.inherited&&i.purpose=="library_read"&&
+            i.count>=source.count&&first in 0..source.count&&limit in 1..129,"STALE","Retained query source changed")
+        val clauses=ArrayList<String>()
+        val args=ArrayList<String>()
+        clauses.add("inventory_id=? AND ordinal>=? AND ordinal<?")
+        args.add(i.id);args.add(first.toString());args.add(source.count.toString())
+        if(filter.name.isNotEmpty()){
+            // instr treats %, _, quotes and backslashes as literal text.
+            // SQLite NOCASE/lower folds ASCII only; non-ASCII is exact.
+            clauses.add("(instr(lower(display_name),lower(?))>0 OR (display_name='' AND instr(lower(path),lower(?))>0))")
+            args.add(filter.name);args.add(filter.name)
+        }
+        if(filter.mimePrefix.isNotEmpty()){
+            clauses.add("substr(mime,1,?)=?")
+            args.add(filter.mimePrefix.length.toString());args.add(filter.mimePrefix)
+        }
+        if(filter.minimumBytes!=null){clauses.add("bytes>=?");args.add(filter.minimumBytes.toString())}
+        if(filter.maximumBytes!=null){clauses.add("bytes>=0 AND bytes<=?");args.add(filter.maximumBytes.toString())}
+        args.add(limit.toString())
+        val result=db.rawQuery("SELECT "+ENTRY_COLUMNS+" FROM inventory_entries WHERE "+clauses.joinToString(" AND ")+" ORDER BY ordinal LIMIT ?",args.toTypedArray()).use{rows->
+            buildList{while(rows.moveToNext())add(entry(rows))}
+        }
+        scope(c,p,get(db,i.id));result
+    }
+    internal fun openRetainedHostOriginal(c:Context,p:NexusPartnerBridge.Partner,source:NexusRetainedLibraryQuery.Source,row:Entry):android.net.Uri{
+        // Revalidate the exact historical observation, then use its real
+        // operational source URI for existing specialist readers. A normal
+        // UI read does not gain canonical or acquisition authority.
+        val selected=observed(c,p,JSONObject().put("inventoryId",source.inventory)
+            .put("assetId",row.id).put("sourceRevision",row.revision))
+        P.require(selected.scope.id==source.collection&&selected.entry==row&&row.ordinal<source.count,"STALE","Retained query selection changed")
+        return if(selected.scope.kind=="registry-all")NexusLibraryProvider.uriForItem(c,registered(c,selected.entry))
+        else NexusObservedLibrary.check(c,selected).uri
+    }
     fun status(c:Context,p:NexusPartnerBridge.Partner,id:String):JSONObject=Journal(c).use{h->
         val i=get(h.readableDatabase,id);val s=scope(c,p,i)
         val pending=h.readableDatabase.rawQuery("SELECT 1 FROM verification WHERE inventory_id=? AND state IN ('PENDING','VERIFYING') LIMIT 1",arrayOf(id)).use{it.moveToFirst()}

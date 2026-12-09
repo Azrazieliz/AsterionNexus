@@ -1,0 +1,90 @@
+package com.asterion.nexus
+
+import android.content.Context
+import android.net.Uri
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** Operational literal metadata retrieval only. Retained inventory IDs and
+ * captured ordinal extents pin every page. Never claims semantic relevance,
+ * live provider freshness or native Asterion search support. */
+internal object NexusRetainedLibraryQuery{
+    private val P=NexusCorpusProtocol
+    data class Source(val collection:String,val kind:String,val root:String,val inventory:String,
+                      val count:Long,val state:String,val capture:String){
+        fun json()=JSONObject().put("collection",collection).put("kind",kind).put("root",root)
+            .put("inventory",inventory).put("count",count).put("state",state).put("capture",capture)
+    }
+    data class Filter(val name:String="",val mimePrefix:String="",val collection:String="",
+                      val minimumBytes:Long?=null,val maximumBytes:Long?=null){
+        init{
+            require(name.length<=256&&!name.contains('\u0000'))
+            require(mimePrefix.isEmpty()||mimePrefix.matches(Regex("[a-zA-Z0-9.+-]+/")))
+            require(collection.isEmpty()||P.uuid.matches(collection))
+            require(minimumBytes==null||minimumBytes>=0)
+            require(maximumBytes==null||maximumBytes>=0)
+            require(minimumBytes==null||maximumBytes==null||minimumBytes<=maximumBytes)
+        }
+        fun json()=JSONObject().put("name",name).put("mimePrefix",mimePrefix).put("collection",collection)
+            .put("minimumBytes",minimumBytes?:JSONObject.NULL).put("maximumBytes",maximumBytes?:JSONObject.NULL)
+    }
+    data class Pin(val filter:Filter,val sources:List<Source>,val digest:String){
+        val covered get()=sources.count{it.state=="READY"}
+    }
+    data class Cursor(val digest:String,val source:Int,val nextOrdinal:Long)
+    data class Row(val source:Source,val entry:NexusCorpusInventory.Entry)
+    data class Page(val rows:List<Row>,val next:Cursor?)
+    internal fun pin(filter:Filter,sources:List<Source>):Pin{
+        require(sources.map{it.collection}.distinct().size==sources.size)
+        require(sources.all{it.count>=0&&it.state in setOf("READY","PENDING","SCANNING","FAILED","NOT_CAPTURED")&&
+            (it.inventory.isNotEmpty()||it.count==0L&&it.state=="NOT_CAPTURED")})
+        val ordered=sources.sortedBy{it.collection}
+        require(filter.collection.isEmpty()||ordered.any{it.collection==filter.collection})
+        val digest=P.digest(JSONObject().put("filter",filter.json()).put("sources",JSONArray(ordered.map{it.json()})))
+        return Pin(filter,ordered,digest)
+    }
+    internal fun position(pin:Pin,cursor:Cursor?):Pair<Int,Long>{
+        if(cursor==null)return 0 to 0L
+        require(cursor.digest==pin.digest&&cursor.source in pin.sources.indices&&cursor.nextOrdinal in 0..pin.sources[cursor.source].count){"Cursor does not belong to this exact retained query"}
+        return cursor.source to cursor.nextOrdinal
+    }
+    fun open(c:Context,filter:Filter):Pin{
+        val owner=NexusPartnerBridge.embeddedOwner(c)
+        val sources=NexusCorpusInventory.retainedQuerySources(c,owner)
+        val result=pin(filter,sources)
+        authorize(c,result);return result
+    }
+    private fun authorize(c:Context,pin:Pin){
+        require(pin.digest==pin(pin.filter,pin.sources).digest){"Retained query was altered"}
+        val current=NexusCorpusConsent.scopes(c,NexusPartnerBridge.embeddedOwner(c))
+        P.require(current.map{it.id}.toSet()==pin.sources.map{it.collection}.toSet()&&
+            pin.sources.all{source->current.any{it.id==source.collection&&it.kind==source.kind&&it.root==source.root}},
+            "REVOKED","Authorized Library sources changed; reopen the query")
+    }
+    fun page(c:Context,pin:Pin,cursor:Cursor?,limit:Int=64):Page{
+        require(limit in 1..128)
+        authorize(c,pin)
+        val owner=NexusPartnerBridge.embeddedOwner(c)
+        val (start,offset)=position(pin,cursor)
+        val rows=ArrayList<Row>(limit);var next:Cursor?=null
+        for(index in start until pin.sources.size){
+            if(Thread.currentThread().isInterrupted)throw java.io.InterruptedIOException("Library query cancelled")
+            val source=pin.sources[index]
+            if(source.inventory.isEmpty()||pin.filter.collection.isNotEmpty()&&pin.filter.collection!=source.collection)continue
+            val first=if(index==start)offset else 0L
+            val available=limit-rows.size
+            if(available==0){next=Cursor(pin.digest,index,first);break}
+            val found=NexusCorpusInventory.retainedQueryRows(c,owner,source,pin.filter,first,available+1)
+            rows.addAll(found.take(available).map{Row(source,it)})
+            if(found.size>available){next=Cursor(pin.digest,index,found[available].ordinal);break}
+        }
+        authorize(c,pin)
+        return Page(rows,next)
+    }
+    fun openOriginal(c:Context,pin:Pin,row:Row):Uri{
+        authorize(c,pin)
+        require(pin.sources.any{it==row.source})
+        val uri=NexusCorpusInventory.openRetainedHostOriginal(c,NexusPartnerBridge.embeddedOwner(c),row.source,row.entry)
+        authorize(c,pin);return uri
+    }
+}

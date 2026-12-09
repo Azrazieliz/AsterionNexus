@@ -21,7 +21,9 @@ internal object NexusDevicePreviews {
     internal fun kind(name:String,mime:String):String?=when{
         mime.startsWith("image/")->"still"
         mime.startsWith("video/")->"video"
-        NexusFolderPolicy.visible("Books",name,mime,false)->"book"
+        mime in setOf("application/pdf","application/epub+zip","application/vnd.comicbook+zip","application/vnd.comicbook-rar")||
+            name.substringAfterLast('.',"").lowercase(java.util.Locale.ROOT) in setOf("pdf","epub","cbz","cbr")||
+            NexusFolderPolicy.visible("Books",name,mime,false)->"book"
         else->null
     }
     internal fun key(uri:String,identity:String,kind:String)=

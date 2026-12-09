@@ -113,7 +113,7 @@ class NexusPremiumHomeActivity : ComponentActivity() {
         if(routeHistory.size>40)routeHistory.removeAt(0)
     }
     private fun restore(target:NexusNavigationFrame){
-        val refresh=category!=target.category || query!=target.query
+        val refresh=category!=target.category || query!=target.query || activeSection!=target.section
         activeSection=target.section
         category=target.category
         query=target.query
@@ -351,7 +351,7 @@ class NexusPremiumHomeActivity : ComponentActivity() {
         generation.incrementAndGet() // stale async search cannot overwrite newer text
         // The cloud catalogue owns Library search; a second local index
         // query on every keystroke is unrelated work and can replace its UI state.
-        if(cloudMedia){loading=false;return}
+        if(activeSection!="Library:DeviceFolders"){loading=false;return}
         loading=true
         val task=Runnable{loadPage(reset=true)}
         queryTask=task
@@ -360,7 +360,7 @@ class NexusPremiumHomeActivity : ComponentActivity() {
 
     private fun loadPage(reset:Boolean){
         val version=generation.incrementAndGet()
-        if(cloudMedia){loading=false;hasMore=false;return}
+        if(activeSection!="Library:DeviceFolders"){loading=false;hasMore=false;records.clear();return}
         val needle=query
         val chosenCategory=category
         val offset=if(reset)0 else records.size
@@ -505,7 +505,7 @@ private fun NexusHome(
     LaunchedEffect(section){
         when(section){
             "Home" -> libraryContext="Home"
-            "Library","CoreGallery" -> libraryContext="Folders"
+            "Library","CoreGallery","Library:DeviceFolders","Library:RetainedSearch" -> libraryContext="Folders"
             "Activity","Review" -> organisingContext=section
             "Review:files" -> organisingContext="Review"
             "Modules","Suggestions","Search","Transfers" -> downloadingContext=section
@@ -572,7 +572,7 @@ private fun NexusHome(
     val acquisitionModule = AcquisitionModule.forRoute(section)
     val coreInLibrary=section in setOf("Core:LibraryBrowser","Core:FolderBrowser","Core:Search","Core:AdvancedSearch","Core:SemanticSearch","Core:CharacterPage","Core:SeriesPage","Core:ImageViewer","Core:Collections")
     val cloudContent=cloudMedia&&(section=="CoreGallery"||section=="Library")
-    val librarySearch=cloudContent||section=="Library"
+    val librarySearch=cloudContent||section=="Library:DeviceFolders"
     val episodeContext=section=="EpisodeAssembly"
     val destination=when{
         acquisitionModule != null || section.startsWith("Indexed sources:") -> "Downloading"
@@ -669,8 +669,9 @@ private fun NexusHome(
                 if(destination=="Library"||destination=="Downloading"&&section!="Search"){
                     NexusFloatingAction("Search",if(destination=="Library")"Search Library" else "External search"){
                         if(destination=="Library"){
-                            if(!librarySearch)select("Library","Folders")
-                            onShowSearch(true)
+                            if(section=="Library:RetainedSearch")onRoute("Library")
+                            else if(!librarySearch){select("Library","Folders");onShowSearch(true)}
+                            else onShowSearch(true)
                         }else select("Downloading","Search")
                     }
                 }
@@ -718,7 +719,10 @@ private fun NexusHome(
                             else->when(destination){
                                 "Library"->{
                                     if(section=="Home")DropdownMenuItem(text={Text("Customize Home")},onClick={done{customizeHome=true}})
-                                    if(section=="Library"&&!cloudMedia&&category in setOf("Books","Videos"))DropdownMenuItem(text={Text("View layout")},onClick={toolGroup="filters"})
+                                    if(section=="Library:DeviceFolders"&&category in setOf("Books","Videos"))DropdownMenuItem(text={Text("View layout")},onClick={toolGroup="filters"})
+                                    if(section!="Library"&&section!="Home")DropdownMenuItem(text={Text("TeraBox folders")},onClick={done{onRoute("Library")}})
+                                    if(section!="Library:DeviceFolders")DropdownMenuItem(text={Text("Device folders and registered originals")},onClick={done{onRoute("Library:DeviceFolders")}})
+                                    if(section!="Library:RetainedSearch")DropdownMenuItem(text={Text("Search retained Library sources")},onClick={done{onRoute("Library:RetainedSearch")}})
                                      if(android.os.Process.is64Bit())DropdownMenuItem(text={Text("Asterion documents")},onClick={done{
                                         activity.startActivity(Intent(activity,NexusAsterionWorkspaceActivity::class.java))
                                     }})
@@ -822,7 +826,9 @@ private fun NexusHome(
                         onFolderRequestConsumed={requestedFolder=null},
                         onClearQuery={focus.clearFocus();onShowSearch(false);onQuery("")}){onRoute("CloudConnect")}
                 }
-            }else if(section=="Library"){
+            }else if(section=="Library:RetainedSearch"){
+                NexusRetainedLibrarySearch(Modifier.weight(1f).fillMaxWidth(),onWorkspaceOpen)
+            }else if(section=="Library:DeviceFolders"){
             NexusDeviceFolders(category,query,Modifier.weight(1f).fillMaxWidth(),onWorkspaceOpen){
             BoxWithConstraints(Modifier.fillMaxSize()){
                 val defaultColumns=when{

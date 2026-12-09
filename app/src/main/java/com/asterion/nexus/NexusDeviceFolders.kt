@@ -208,7 +208,11 @@ internal fun NexusDeviceFolders(
                 catch(e:Exception){problem=e.message?:"Could not read folder";next=false}
                 finally{busy=false}
             }
-            val shown=rows.filter{query.isBlank()||it.name.contains(query.trim(),ignoreCase=true)}
+            val shown=rows.filter{row->
+                (row.folder||NexusFolderPolicy.visible(category,row.name,row.mime,false)||
+                    category=="Books"&&row.mime=="application/pdf")&&
+                    (query.isBlank()||row.name.contains(query.trim(),ignoreCase=true))
+            }
             LaunchedEffect(last,shown.size,busy,next){
                 if(!busy&&next&&rows.isNotEmpty()&&(shown.isEmpty()||last>=shown.lastIndex-3))offset+=96
             }
