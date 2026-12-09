@@ -266,6 +266,16 @@ class NduTeraboxClient(private val ndus: String,
             transfer(context,uri,name,folder,plan,session,cancelled,progress,destinationCheck)
         }
     }
+    /** Separate operation-owned stage from ordinary publication obligations. */
+    internal fun uploadOperationPinned(context:Context,uri:Uri,name:String,folder:String,account:String,
+        plan:NduBoundUpload.Plan,folderId:Long,finalName:String,operation:String,cancelled:()->Boolean,
+        destinationCheck:()->Unit):NduRemoteReceipt{
+        val exact=NduBoundUpload.operationStageName(folderId,plan.sha256,finalName,operation)
+        require(name==exact&&name==safeFileName(name)&&NduSettings.validateDirectory(folder)==folder)
+        return NduBoundUpload.Session.open(context,account,canonicalHost,folder+"/"+name,plan).use{session->
+            transfer(context,uri,name,folder,plan,session,cancelled,{_,_->},destinationCheck)
+        }
+    }
     private fun uploadInternal(context:Context,uri:Uri,fileName:String,categoryPath:String,
                createMissing:Boolean,cancelled:()->Boolean,progress:(Long,Long)->Unit):NduRemoteReceipt{
         val name=safeFileName(fileName);val folder=NduSettings.validateDirectory(categoryPath)

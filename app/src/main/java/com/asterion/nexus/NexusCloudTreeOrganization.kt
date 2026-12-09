@@ -9,6 +9,9 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import com.azrael.pixivdumpsync.NduCloudQueue
 import com.azrael.pixivdumpsync.NduSettings
+import com.azrael.pixivdumpsync.NduBoundUpload
+import com.azrael.pixivdumpsync.NduTeraboxClient
+import com.openlocal.office.core.FgTeraboxDocumentsProvider
 import com.openlocal.office.core.FgCloudRevision
 import com.openlocal.office.core.FgTeraboxClient
 import com.openlocal.office.core.FgTeraboxSearchIndex
@@ -63,6 +66,17 @@ internal object NexusCloudTreeOrganization {
             }
             target
         }
+        require(paths.map(::fold).distinct().size==paths.size){"Selected filenames collide in the destination"}
+        return paths
+    }
+    internal fun crossTargets(items:List<Pick>,destination:String):List<String>{
+        require(items.isNotEmpty()&&items.map{it.scope}.distinct().size==1)
+        require(items.all{it.id>0&&it.path!="/"&&it.path.startsWith("/")})
+        require(items.map{it.id}.distinct().size==items.size&&items.map{it.path}.distinct().size==items.size)
+        for(item in items)require(items.none{it!=item&&item.path.startsWith(it.path+"/")}){
+            "Select a parent folder or its descendants, not both"
+        }
+        val paths=items.map{NexusCloudOperations.target(destination,it.path.substringAfterLast('/'))}
         require(paths.map(::fold).distinct().size==paths.size){"Selected filenames collide in the destination"}
         return paths
     }
@@ -213,10 +227,7 @@ internal object NexusCloudTreeOrganization {
         val destinationId=client.directoryIdentity(scope,destination)
         return NexusPublicationLock.withFolderLocks(c.filesDir,scope,locks(pick.path,target,before),stop::get){
             active(stop,client,scope)
-            check(history(c).none{it.getString("scope")==scope&&it.getString("state") in setOf("REQUESTED","UNKNOWN","UNDO_REQUESTED","UNDO_UNKNOWN")&&
-                listOf(it.getString("source"),it.getString("target")).any{p->
-                    listOf(pick.path,target).any{q->p==q||p.startsWith(q+"/")||q.startsWith(p+"/")}
-                }}){"Reconcile the affected operation in cloud organization history first"}
+            check(!conflicts(c,scope,listOf(pick.path,target))){"Reconcile the affected operation in cloud organization history first"}
             val current=locate(client,scope,pick.path,stop)?:error("Selected item unavailable")
             check(sameTree(before,snapshot(client,scope,current,false,stop),false)){"Selected tree changed"}
             check(client.directoryIdentity(scope,destination)==destinationId&&locate(client,scope,target,stop)==null){
@@ -237,6 +248,203 @@ internal object NexusCloudTreeOrganization {
                 j.put("state","UNKNOWN").put("error",e.message.orEmpty().take(240));write(c,j)
             }
             reconcileLocked(c,j,client,stop,false)
+        }
+    }
+    private fun crossPath(root:String,relative:String):String=if(relative.isEmpty())root else root+"/"+relative
+    private fun crossRecord(c:Context,job:String,relative:String):AtomicFile{
+        require(UUID.fromString(job).toString()==job)
+        val dir=File(root(c),job).apply{check(isDirectory||mkdirs()||isDirectory)}
+        return AtomicFile(File(dir,NexusOriginalStore.sourceKey(relative)+".json"))
+    }
+    private fun readRecord(file:AtomicFile):JSONObject?=try{JSONObject(String(file.readFully(),Charsets.UTF_8))}
+        catch(e:java.io.FileNotFoundException){if(file.baseFile.exists()||File(file.baseFile.path+".bak").exists())throw e;null}
+    private fun writeRecord(file:AtomicFile,row:JSONObject){
+        val out=file.startWrite()
+        try{out.write(row.toString().toByteArray(Charsets.UTF_8));file.finishWrite(out)}
+        catch(e:Exception){file.failWrite(out);throw e}
+    }
+    internal fun sameCrossTree(expected:List<Node>,actual:List<Node>,identities:Map<String,Long>):Boolean{
+        if(expected.size!=actual.size||expected.size!=identities.size||expected.isEmpty()||
+            actual.map{it.id}.distinct().size!=actual.size)return false
+        val byPath=actual.associateBy{it.relative}
+        return byPath.size==actual.size&&expected.all{old->
+            val copied=byPath[old.relative]?:return@all false
+            copied.id==identities[old.relative]&&copied.folder==old.folder&&copied.bytes==old.bytes&&
+                (old.folder||old.sha.matches(Regex("[0-9a-f]{64}"))&&old.sha==copied.sha)
+        }
+    }
+    private fun conflicts(c:Context,scope:String,paths:List<String>):Boolean=history(c).any{j->
+        if(j.getString("state") !in setOf("REQUESTED","UNKNOWN","UNDO_REQUESTED","UNDO_UNKNOWN"))false
+        else{
+            val affected=ArrayList<String>()
+            if(j.getString("scope")==scope)affected.add(j.getString("source"))
+            if(j.optString("destinationScope",j.getString("scope"))==scope)affected.add(j.getString("target"))
+            affected.any{p->paths.any{q->p==q||p.startsWith(q+"/")||q.startsWith(p+"/")}}
+        }
+    }
+    /** Exact copy across separately authorized accounts. Each output node
+     * is bound to an operation receipt before a move or completed result. */
+    @Synchronized fun performCrossCopy(c:Context,pick:Pick,destinationScope:String,target:String,stop:AtomicBoolean):JSONObject{
+        require(destinationScope!=pick.scope)
+        val destParent=parent(target)
+        require(crossTargets(listOf(pick),destParent).single()==target)
+        val source=FgTeraboxClient.forScope(c,pick.scope);val dest=FgTeraboxClient.forScope(c,destinationScope)
+        val account=NduSettings.uploadAccounts(c).singleOrNull{it.browserScope==destinationScope}
+            ?:error("Connect the destination account for uploads")
+        check(NduSettings.enabled(c)&&NduSettings.cloudOnly(c)&&NduSettings.stillAuthorized(c,account)){"Destination upload authorization unavailable"}
+        val selected=locate(source,pick.scope,pick.path,stop)?:error("Selected item unavailable")
+        check(selected.id==pick.id&&selected.folder==pick.folder&&(pick.folder||selected.bytes==pick.bytes)&&
+            (pick.folder||pick.modified<=0||selected.modified==pick.modified)){"Selected original changed"}
+        val before=snapshot(source,pick.scope,selected,true,stop)
+        for(node in before){
+            val output=crossPath(target,node.relative);val name=output.substringAfterLast('/')
+            check(NexusCloudOperations.target(parent(output),name)==output)
+            if(!node.folder){
+                require(parent(output)!="/"&&NduSettings.validateDirectory(parent(output))==parent(output)){
+                    "Select an existing non-root destination for individual files"
+                }
+                require(NduTeraboxClient.safeFileName(name)==name){"Destination provider cannot retain the exact filename"}
+            }
+        }
+        val destinationId=dest.directoryIdentity(destinationScope,destParent)
+        val j=JSONObject().put("version",1).put("id",UUID.randomUUID().toString()).put("scope",pick.scope)
+            .put("destinationScope",destinationScope).put("uploadScope",account.scope)
+            .put("source",pick.path).put("target",target).put("sourceParentId",source.directoryIdentity(pick.scope,parent(pick.path)))
+            .put("destinationId",destinationId).put("kind","CROSS_ACCOUNT_COPY").put("copy",true)
+            .put("created",System.currentTimeMillis()).put("state","REQUESTED").put("nodes",JSONArray(before.map{it.json()}))
+        return crossLocked(c,j,source,dest,account,stop,true)
+    }
+    private fun crossLocked(c:Context,j:JSONObject,source:FgTeraboxClient,dest:FgTeraboxClient,
+        account:NduSettings.UploadAccount,stop:AtomicBoolean,fresh:Boolean):JSONObject{
+        val scope=j.getString("scope");val destinationScope=j.getString("destinationScope")
+        val from=j.getString("source");val to=j.getString("target");val rows=nodes(j);val job=j.getString("id")
+        check(account.browserScope==destinationScope&&account.scope==j.getString("uploadScope"))
+        val sourceFolders=listOf(parent(from))+rows.filter{it.folder}.map{crossPath(from,it.relative)}
+        val destFolders=listOf(parent(to))+rows.filter{it.folder}.map{crossPath(to,it.relative)}
+        val outputPaths=rows.map{fold(crossPath(to,it.relative))}.toSet()
+        check(outputPaths.size==rows.size){"Selected tree contains colliding names"}
+        return NexusPublicationLock.withScopedFolderLocks(c.filesDir,mapOf(scope to sourceFolders,destinationScope to destFolders),stop::get){
+            fun authorized(){
+                active(stop,source,scope);active(stop,dest,destinationScope)
+                check(NduSettings.enabled(c)&&NduSettings.cloudOnly(c)&&NduSettings.stillAuthorized(c,account)){"Destination upload authorization changed"}
+            }
+            fun sourceCurrent(){
+                authorized()
+                check(source.directoryIdentity(scope,parent(from))==j.getLong("sourceParentId")){"Source parent changed"}
+                val selected=locate(source,scope,from,stop)?:error("Selected source disappeared")
+                val current=snapshot(source,scope,selected,true,stop)
+                check(sameTree(rows,current,false)&&rows.map{it.relative to it.sha}==current.map{it.relative to it.sha}){"Recorded source tree changed"}
+            }
+            var recorded=!fresh
+            try{
+                authorized();sourceCurrent()
+                check(dest.directoryIdentity(destinationScope,parent(to))==j.getLong("destinationId")){"Destination parent changed"}
+                if(fresh){
+                    check(!conflicts(c,scope,listOf(from))&&!conflicts(c,destinationScope,listOf(to))){"Reconcile the affected operation in cloud history first"}
+                    check(locate(dest,destinationScope,to,stop)==null){"Destination already contains the selected name"}
+                    write(c,j);recorded=true
+                }
+                val outputIds=linkedMapOf<String,Long>();var uploader:NduTeraboxClient?=null
+                fun upload():NduTeraboxClient{
+                    uploader?.let{return it}
+                    authorized()
+                    return NduTeraboxClient(account.token,account.host).also{it.connect();uploader=it;authorized()}
+                }
+                for(node in rows.sortedBy{it.relative}){
+                    authorized()
+                    val original=crossPath(from,node.relative);val output=crossPath(to,node.relative)
+                    val outputParent=parent(output);val name=output.substringAfterLast('/')
+                    val folderId=if(node.relative.isEmpty())j.getLong("destinationId")else
+                        outputIds[node.relative.substringBeforeLast('/',"")]?:error("Output parent identity unavailable")
+                    fun folderCheck(){
+                        authorized();check(dest.directoryIdentity(destinationScope,outputParent)==folderId){"Recorded destination parent changed"}
+                    }
+                    val file=crossRecord(c,job,node.relative);val saved=readRecord(file)
+                    if(saved!=null)check(saved.getString("relative")==node.relative&&saved.getLong("sourceId")==node.id&&
+                        saved.getString("target")==output&&saved.getLong("parentId")==folderId&&saved.getString("sha")==node.sha){"Cross-account copy receipt changed"}
+                    val row=saved?:JSONObject().put("relative",node.relative).put("sourceId",node.id)
+                        .put("target",output).put("parentId",folderId).put("sha",node.sha)
+                    folderCheck()
+                    if(node.folder){
+                        val id=if(saved==null){
+                            check(locate(dest,destinationScope,output,stop)==null){"Destination folder already exists"}
+                            row.put("state","CREATE_INTENT");writeRecord(file,row);folderCheck()
+                            val created=dest.createDirectorySelected(destinationScope,outputParent,folderId,name)
+                            check(created>0){"Created folder identity unavailable"}
+                            row.put("id",created).put("state","BOUND");writeRecord(file,row);created
+                        }else{
+                            check(row.has("id")){"Unconfirmed folder creation; inspect the destination before retrying"}
+                            row.getLong("id")
+                        }
+                        val observed=locate(dest,destinationScope,output,stop)
+                        check(observed!=null&&observed.folder&&observed.id==id&&dest.directoryIdentity(destinationScope,output)==id){"Copied folder changed"}
+                        outputIds[node.relative]=id;continue
+                    }
+                    check(folderId>0){"Destination folder has no exact identity"}
+                    val selected=locate(source,scope,original,stop)?:error("Source file unavailable")
+                    check(!selected.folder&&selected.id==node.id&&selected.bytes==node.bytes&&selected.modified==node.modified){"Selected source revision changed"}
+                    val uri=FgTeraboxDocumentsProvider.uriForAccountVersion(scope,original,node.bytes,node.id.toString(),node.modified)
+                    val operation=NexusOriginalStore.sourceKey(job+"\n"+node.relative)
+                    val stageName=NduBoundUpload.operationStageName(folderId,node.sha,name,operation)
+                    val stage=NexusCloudOperations.target(outputParent,stageName)
+                    check(fold(stage) !in outputPaths){"Selected output conflicts with its copy staging name"}
+                    val plan=if(node.bytes>0)NduBoundUpload.scan(c,uri,{authorized();false},node.sha,node.bytes)else null
+                    if(node.bytes==0L)source.verifyEmptyOriginal(scope,original,node.id)
+                    if(saved==null){
+                        folderCheck()
+                        check(locate(dest,destinationScope,output,stop)==null&&locate(dest,destinationScope,stage,stop)==null){"Destination or operation stage is occupied"}
+                        row.put("stage",stage).put("state","UPLOAD_INTENT");writeRecord(file,row)
+                    }else check(row.getString("stage")==stage){"Recorded staging path changed"}
+                    fun verify(at:Child,expectedId:Long){
+                        check(!at.folder&&at.id==expectedId&&at.bytes==node.bytes){"Copied file identity changed"}
+                        folderCheck()
+                        check(fileNode(dest,destinationScope,at,node.relative,true,stop).sha==node.sha){"Copied bytes differ from selected original"}
+                        folderCheck()
+                    }
+                    fun finish(at:Child):Long{
+                        val id=row.optLong("id",0L)
+                        check(id>0&&row.getString("state") in setOf("MOVE_INTENT","VERIFIED")){"Existing final object is not bound to this copy"}
+                        verify(at,id)
+                        check(locate(dest,destinationScope,stage,stop)==null){"Operation stage remains; review before completion"}
+                        row.put("state","VERIFIED").put("readbackAt",System.currentTimeMillis());writeRecord(file,row)
+                        return id
+                    }
+                    val final=locate(dest,destinationScope,output,stop)
+                    if(final!=null){outputIds[node.relative]=finish(final);continue}
+                    check(row.getString("state")!="VERIFIED"){"Previously verified output is missing"}
+                    var staged=locate(dest,destinationScope,stage,stop)
+                    val known=row.optLong("id",0L)
+                    if(staged==null){
+                        check(known==0L&&row.getString("state")=="UPLOAD_INTENT"){"Recorded stage or final copy is missing"}
+                        folderCheck()
+                        if(plan!=null){
+                            val proof=upload().uploadOperationPinned(c,uri,stageName,outputParent,account.scope,plan,folderId,name,operation,
+                                {authorized();false},::folderCheck)
+                            check(proof.path==stage&&proof.size==node.bytes&&proof.fsId>0){"Upload returned a different stage"}
+                            row.put("id",proof.fsId).put("state","STAGE_BOUND");writeRecord(file,row)
+                        }else upload().createEmptyStagedFile(outputParent,stageName,::folderCheck)
+                        staged=locate(dest,destinationScope,stage,stop)?:error("Provider has not verified the created stage")
+                    }
+                    val actual=checkNotNull(staged)
+                    val id=row.optLong("id",0L).takeIf{it>0}?:actual.id
+                    verify(actual,id);row.put("id",id).put("state","STAGE_BOUND");writeRecord(file,row)
+                    folderCheck();check(locate(dest,destinationScope,output,stop)==null){"Final destination is occupied"}
+                    row.put("state","MOVE_INTENT");writeRecord(file,row)
+                    var failure:Exception?=null
+                    try{dest.moveFileChecked(stage,outputParent,name,node.bytes,id,if(plan!=null)plan.md5 else "")}
+                    catch(e:Exception){failure=e}
+                    val moved=locate(dest,destinationScope,output,stop)?:throw failure?:IOException("Copied stage move is not verified")
+                    outputIds[node.relative]=finish(moved)
+                }
+                val selectedOutput=locate(dest,destinationScope,to,stop)?:error("Copied tree unavailable")
+                val copied=snapshot(dest,destinationScope,selectedOutput,true,stop)
+                check(sameCrossTree(rows,copied,outputIds)){"Complete copied hierarchy failed independent readback"}
+                sourceCurrent();authorized()
+                write(c,j.put("state","COMPLETED").put("resultId",selectedOutput.id).put("verifiedAt",System.currentTimeMillis()).put("error",""))
+            }catch(e:Exception){
+                if(!recorded)throw e
+                write(c,j.put("state","UNKNOWN").put("error",e.message.orEmpty().take(240)))
+            }
         }
     }
     private fun reconcileLocked(c:Context,j:JSONObject,client:FgTeraboxClient,stop:AtomicBoolean,undo:Boolean):JSONObject{
@@ -278,9 +486,7 @@ internal object NexusCloudTreeOrganization {
         val parentId=client.directoryIdentity(scope,directory)
         return NexusPublicationLock.withFolderLocks(c.filesDir,scope,listOf(directory,target),stop::get){
             active(stop,client,scope)
-            check(history(c).none{it.getString("scope")==scope&&it.getString("state") in setOf("REQUESTED","UNKNOWN","UNDO_REQUESTED","UNDO_UNKNOWN")&&
-                listOf(it.getString("source"),it.getString("target")).any{p->p==directory||p==target||target.startsWith(p+"/")||p.startsWith(target+"/")}
-            }){"Reconcile the affected operation in cloud organization history first"}
+            check(!conflicts(c,scope,listOf(directory,target))){"Reconcile the affected operation in cloud organization history first"}
             check(client.directoryIdentity(scope,directory)==parentId&&locate(client,scope,target,stop)==null){
                 "Parent identity changed or folder name already exists"
             }
@@ -319,6 +525,12 @@ internal object NexusCloudTreeOrganization {
     @Synchronized fun reconcile(c:Context,id:String,stop:AtomicBoolean):JSONObject{
         val j=read(c,id);val scope=j.getString("scope");val client=FgTeraboxClient.forScope(c,scope)
         check(j.getString("state") in setOf("REQUESTED","UNKNOWN","UNDO_REQUESTED","UNDO_UNKNOWN"))
+        if(j.optString("kind")=="CROSS_ACCOUNT_COPY"){
+            val destinationScope=j.getString("destinationScope")
+            val account=NduSettings.uploadAccounts(c).singleOrNull{it.browserScope==destinationScope&&it.scope==j.getString("uploadScope")}
+                ?:error("Reconnect the recorded destination account")
+            return crossLocked(c,j,client,FgTeraboxClient.forScope(c,destinationScope),account,stop,false)
+        }
         if(j.optString("kind")=="CREATE_FOLDER")return NexusPublicationLock.withFolderLocks(c.filesDir,scope,
             listOf(j.getString("source"),j.getString("target")),stop::get){reconcileCreated(c,j,client,stop)}
         return NexusPublicationLock.withFolderLocks(c.filesDir,scope,
@@ -371,9 +583,13 @@ internal object NexusCloudTreeActions{
         if(items.isEmpty()||items.map{it.scope}.distinct().size!=1){
             AlertDialog.Builder(a).setMessage("Select items within one connected account.").setPositiveButton("Close",null).show();return
         }
-        val options=if(items.size==1)arrayOf("Move","Rename","Copy") else arrayOf("Move","Copy")
+        val options=buildList{
+            add("Move");if(items.size==1)add("Rename");add("Copy")
+            if(NduSettings.uploadAccounts(a).any{it.browserScope!=items.first().scope})add("Copy to another account")
+        }.toTypedArray()
         AlertDialog.Builder(a).setTitle("Organize ${items.size} selected item(s)").setItems(options){_,which->
             val mode=options[which]
+            if(mode=="Copy to another account"){chooseCross(a,items,changed);return@setItems}
             val layout=LinearLayout(a).apply{orientation=LinearLayout.VERTICAL;val p=(20*resources.displayMetrics.density).toInt();setPadding(p,p,p,p)}
             val directory=EditText(a).apply{hint="Existing destination folder";setText(items.first().path.substringBeforeLast('/').ifEmpty{"/"});setSingleLine()}
             val name=EditText(a).apply{hint="Name";setText(items.first().path.substringAfterLast('/'));setSingleLine()}
@@ -412,6 +628,50 @@ internal object NexusCloudTreeActions{
             dialog.show()
         }.setNegativeButton("Cancel",null).show()
     }
+    private fun chooseCross(a:Activity,items:List<NexusCloudTreeOrganization.Pick>,changed:()->Unit){
+        val sourceScope=items.first().scope
+        val authorized=NduSettings.uploadAccounts(a).map{it.browserScope}.toSet()
+        val accounts=FgTeraboxClient.accounts(a).filter{it.scope!=sourceScope&&it.scope in authorized}
+        if(accounts.isEmpty()){
+            AlertDialog.Builder(a).setMessage("No other connected upload-authorized account.").setPositiveButton("Close",null).show();return
+        }
+        AlertDialog.Builder(a).setTitle("Copy to account").setItems(accounts.map{it.label}.toTypedArray()){_,which->
+            val account=accounts[which]
+            val body=LinearLayout(a).apply{orientation=LinearLayout.VERTICAL;val p=(18*resources.displayMetrics.density).toInt();setPadding(p,p,p,p)}
+            val directory=EditText(a).apply{hint="Existing destination folder path";setSingleLine()}
+            body.addView(TextView(a).apply{text="Destination: "+account.label+"\nOriginals remain in their current account; no existing destination is overwritten."})
+            body.addView(directory)
+            val dialog=AlertDialog.Builder(a).setTitle("Copy "+items.size+" selected item(s)").setView(body)
+                .setNegativeButton("Cancel",null).setPositiveButton("Review",null).create()
+            dialog.setOnShowListener{
+                dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener{
+                    val targets=runCatching{NexusCloudTreeOrganization.crossTargets(items,directory.text.toString())}.getOrElse{
+                        directory.error=it.message?:"Invalid destination";return@setOnClickListener
+                    }
+                    dialog.dismiss()
+                    AlertDialog.Builder(a).setTitle("Confirm cross-account copy")
+                        .setMessage(account.label+"\n"+items.zip(targets).joinToString("\n"){(item,target)->item.path+" → "+target})
+                        .setNegativeButton("Cancel",null).setPositiveButton("Copy"){_,_->
+                            task(a,"Copy across accounts",{stop->
+                                val receipts=ArrayList<JSONObject>()
+                                for((item,target) in items.zip(targets)){
+                                    if(stop.get())break
+                                    val receipt=NexusCloudTreeOrganization.performCrossCopy(a.applicationContext,item,account.scope,target,stop)
+                                    receipts.add(receipt);if(receipt.getString("state")!="COMPLETED")break
+                                }
+                                receipts
+                            },{rows->
+                                AlertDialog.Builder(a).setTitle("Cross-account copy results")
+                                    .setMessage(rows.count{it.getString("state")=="COMPLETED"}.toString()+" / "+items.size+" verified\n"+
+                                        rows.joinToString("\n"){it.getString("target")+" · "+it.getString("state")})
+                                    .setPositiveButton("Close",null).setNeutralButton("History"){_,_->history(a,changed)}.show()
+                            },changed)
+                        }.show()
+                }
+            }
+            dialog.show()
+        }.setNegativeButton("Cancel",null).show()
+    }
     fun createFolder(a:Activity,scope:String,directory:String,changed:()->Unit){
         val name=EditText(a).apply{setSingleLine();hint="Folder name"}
         val dialog=AlertDialog.Builder(a).setTitle("Create cloud folder").setView(name).setNegativeButton("Cancel",null)
@@ -439,13 +699,17 @@ internal object NexusCloudTreeActions{
         val state=j.getString("state");val id=j.getString("id")
         val builder=AlertDialog.Builder(a).setTitle(when{
             j.optString("kind")=="CREATE_FOLDER"->"Folder creation receipt"
+            j.optString("kind")=="CROSS_ACCOUNT_COPY"->"Cross-account copy receipt"
             j.getBoolean("copy")->"Copy receipt"
             else->"Move receipt"
         })
-            .setMessage(j.getString("source")+" → "+j.getString("target")+"\n"+state+"\n"+j.optString("error"))
+            .setMessage(j.getString("source")+" → "+j.getString("target")+"\n"+
+                (if(j.optString("kind")=="CROSS_ACCOUNT_COPY")"Destination: "+
+                    (FgTeraboxClient.accounts(a).singleOrNull{it.scope==j.optString("destinationScope")}?.label?:"Recorded disconnected account")+"\n" else "")+
+                state+"\n"+j.optString("error"))
             .setPositiveButton("Close",null)
         if(state in setOf("REQUESTED","UNKNOWN","UNDO_REQUESTED","UNDO_UNKNOWN"))
-            builder.setNeutralButton("Recheck"){_,_->task(a,"Reconcile",{NexusCloudTreeOrganization.reconcile(a.applicationContext,id,it)},{detail(a,it,changed)},changed)}
+            builder.setNeutralButton(if(j.optString("kind")=="CROSS_ACCOUNT_COPY")"Resume copy" else "Recheck"){_,_->task(a,"Reconcile",{NexusCloudTreeOrganization.reconcile(a.applicationContext,id,it)},{detail(a,it,changed)},changed)}
         if(state=="COMPLETED"&&!j.getBoolean("copy")&&!j.has("kind"))
             builder.setNeutralButton("Undo"){_,_->AlertDialog.Builder(a).setTitle("Restore original location?")
                 .setMessage("Restore the exact verified object without overwriting an existing item.")

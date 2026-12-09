@@ -35,14 +35,24 @@ public final class NexusPublicationLock {
     }
     public static <T> T withFolderLocks(File appFiles,String account,java.util.List<String> folders,
             BooleanSupplier stop,Action<T> action)throws IOException{
-        if(account==null||account.isBlank()||folders==null||folders.isEmpty())
-            throw new IllegalArgumentException("Invalid publication destination");
+        if(account==null||folders==null)throw new IllegalArgumentException("Invalid publication destination");
+        return withScopedFolderLocks(appFiles,java.util.Collections.singletonMap(account,folders),stop,action);
+    }
+    /** Acquire all involved account/folder lanes in one stable order. */
+    public static <T> T withScopedFolderLocks(File appFiles,Map<String,java.util.List<String>> folders,
+            BooleanSupplier stop,Action<T> action)throws IOException{
+        if(folders==null||folders.isEmpty())throw new IllegalArgumentException("Invalid publication destinations");
         java.util.TreeSet<Integer> ordered=new java.util.TreeSet<>();
-        for(String folder:folders){
-            if(folder==null||!folder.startsWith("/"))
+        for(Map.Entry<String,java.util.List<String>> entry:folders.entrySet()){
+            String account=entry.getKey();
+            if(account==null||account.isBlank()||entry.getValue()==null||entry.getValue().isEmpty())
                 throw new IllegalArgumentException("Invalid publication destination");
-            String canonical=folder.length()>1?folder.replaceAll("/+$",""):folder;
-            ordered.add(Math.floorMod((account+"\n"+canonical).hashCode(),lanes.length));
+            for(String folder:entry.getValue()){
+                if(folder==null||!folder.startsWith("/"))
+                    throw new IllegalArgumentException("Invalid publication destination");
+                String canonical=folder.length()>1?folder.replaceAll("/+$",""):folder;
+                ordered.add(Math.floorMod((account+"\n"+canonical).hashCode(),lanes.length));
+            }
         }
         // Acquire every involved source/destination lane in a stable order.
         // Organization, publication, recovery and rollback cannot interleave

@@ -29,6 +29,12 @@ internal object NduBoundUpload {
         return "nexus-folder-"+hex(MessageDigest.getInstance("SHA-256")
             .digest((folderId.toString()+"\n"+sha+"\n"+finalName).toByteArray(Charsets.UTF_8)))
     }
+    internal fun operationStageName(folderId:Long,sha:String,finalName:String,operation:String):String{
+        require(folderId>0&&sha.matches(Regex("[0-9a-f]{64}"))&&operation.matches(Regex("[0-9a-f]{64}")))
+        require(NduTeraboxClient.safeFileName(finalName)==finalName)
+        return "nexus-folder-"+hex(MessageDigest.getInstance("SHA-256")
+            .digest(("operation\n"+operation+"\n"+folderId+"\n"+sha+"\n"+finalName).toByteArray(Charsets.UTF_8)))
+    }
     internal fun requireStageName(name:String,sha:String,folderId:Long?,finalName:String?){
         require(if(folderId==null)name.startsWith("nexus-"+sha+"-") else
             finalName!=null&&name==folderStageName(folderId,sha,finalName)){

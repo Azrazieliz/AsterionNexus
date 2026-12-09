@@ -4,6 +4,16 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class NexusCloudTreeOrganizationTest {
+    @Test fun crossAccountIdentityIsScoped(){
+        val source=listOf(NexusCloudTreeOrganization.Node("",1,false,3,7,"","a".repeat(64)))
+        val copied=listOf(NexusCloudTreeOrganization.Node("",1,false,3,8,"","a".repeat(64)))
+        assertTrue(NexusCloudTreeOrganization.sameCrossTree(source,copied,mapOf("" to 1L)))
+        assertFalse(NexusCloudTreeOrganization.sameCrossTree(source,copied,mapOf("" to 2L)))
+        assertFalse(NexusCloudTreeOrganization.sameCrossTree(source,copied.map{it.copy(sha="b".repeat(64))},mapOf("" to 1L)))
+        val pick=NexusCloudTreeOrganization.Pick("source","/same/name",4,false,3,7)
+        assertEquals(listOf("/same/name"),NexusCloudTreeOrganization.crossTargets(listOf(pick),"/same"))
+    }
+
     private val scope="a".repeat(36)
     private fun pick(path:String,id:Long,folder:Boolean=false)=NexusCloudTreeOrganization.Pick(scope,path,id,folder,10L,1000L)
     private fun node(path:String,id:Long,folder:Boolean=false,sha:String="a".repeat(64))=
