@@ -132,24 +132,27 @@ internal object NexusPdfEditor{
         return Plan(rows,values,selected,text,marks,annotations)
     }
     private data class EditedEvidence(val page:PageEvidence,val annotations:List<String>)
+    private data class OutputEvidence(val pages:List<EditedEvidence>,val fields:Map<String,String>,val references:List<String>)
     private fun verify(c:Context,file:File,source:File,original:Original,plan:Plan,stop:AtomicBoolean){
         // Recreate the requested native state from the exact selected source,
         // not from the candidate itself. Prepared-copy recovery uses the
         // same independent structural and edit verification.
+        val structural=plan.rows.map{it.source}!=(0 until original.count).toList()||plan.rows.any{!it.included}
         val expected=document(c,source).use{doc->
             transform(doc,original,plan,stop)
-            (0 until doc.numberOfPages).map{i->
+            OutputEvidence((0 until doc.numberOfPages).map{i->
                 val page=doc.getPage(i);EditedEvidence(evidence(page,stop),NexusPdfNativeEdits.annotationEvidence(page))
-            } to fields(doc).associate{it.key to it.value}
+            },fields(doc).associate{it.key to it.value},if(structural)NexusPdfReferences.evidence(doc,stop) else emptyList())
         }
         document(c,file).use{doc->
-            check(doc.numberOfPages==expected.first.size){"Edited PDF page count differs"}
-            for(i in expected.first.indices){
+            check(doc.numberOfPages==expected.pages.size){"Edited PDF page count differs"}
+            for(i in expected.pages.indices){
                 checkStop(stop);val page=doc.getPage(i)
-                check(evidence(page,stop)==expected.first[i].page){"Edited PDF page content or geometry changed"}
-                check(NexusPdfNativeEdits.annotationEvidence(page)==expected.first[i].annotations){"Edited PDF annotations differ"}
+                check(evidence(page,stop)==expected.pages[i].page){"Edited PDF page content or geometry changed"}
+                check(NexusPdfNativeEdits.annotationEvidence(page)==expected.pages[i].annotations){"Edited PDF annotations differ"}
             }
-            check(fields(doc).associate{it.key to it.value}==expected.second){"Edited PDF form state differs"}
+            check(fields(doc).associate{it.key to it.value}==expected.fields){"Edited PDF form state differs"}
+            if(structural)check(NexusPdfReferences.evidence(doc,stop)==expected.references){"Edited PDF navigation or form references differ"}
         }
         // Independent platform parser must reopen the actual structural output.
         val descriptor=ParcelFileDescriptor.open(file,ParcelFileDescriptor.MODE_READ_ONLY)
@@ -189,6 +192,7 @@ internal object NexusPdfEditor{
                     plan.marks.filter{it.page==row.source},stop)
             }
             if(structural){
+                NexusPdfReferences.reconcile(doc,pages,plan.rows.filter{it.included}.map{it.source}.toSet(),stop)
                 // Moving the same COS page objects within the same document
                 // preserves resource references, vector streams, retained
                 // annotations and links to pages that are still present.
@@ -580,7 +584,7 @@ internal object NexusPdfEditor{
                 }
                 if(original.signed||chosen.rows.any{!it.included})AlertDialog.Builder(a).setTitle("Save independent PDF copy?")
                     .setMessage("The original remains unchanged. "+(if(original.signed)"Existing signatures will not certify the edited copy. " else "")+
-                        (if(chosen.rows.any{!it.included})"Links, bookmarks or form references to omitted pages may require review." else ""))
+                        (if(chosen.rows.any{!it.included})"Local navigation and form widgets targeting omitted pages will be removed; surviving references remain bound to their source pages. Review the edited copy." else ""))
                     .setNegativeButton("Cancel",null).setPositiveButton("Save"){_,_->save()}.show()
                 else save()
             }
