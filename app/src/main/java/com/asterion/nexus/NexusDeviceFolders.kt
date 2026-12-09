@@ -249,8 +249,9 @@ internal fun NexusDeviceFolders(
                 try{
                     val requestedOffset=offset
                     val page=runInterruptible(Dispatchers.IO){children(activity.applicationContext,tree,id,requestedOffset)}
-                    val combined=(rows+page.rows).distinctBy{it.id}
-                    if(combined.size==rows.size&&(page.more||page.rows.isNotEmpty()))
+                    NexusFolderViewPolicy.requireDisjoint(rows.map{it.id},page.rows.map{it.id})
+                    val combined=rows+page.rows
+                    if(page.more&&page.rows.isEmpty())
                         throw java.io.IOException("Folder page did not advance; retry the folder")
                     next=page.more
                     rows=combined;loadedOffset=requestedOffset;problem=""

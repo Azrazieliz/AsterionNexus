@@ -144,9 +144,11 @@ private class CloudDirectory {
         }
     fun update(account:String,path:String,page:Int,raw:JSONArray,refresh:Boolean=false){
         val boundary=NexusCloudPlaybackCursor.providerFingerprint(path,raw)
+        val entries=records(account,path,page,raw)
+        if(entries.size!=raw.length())throw java.io.IOException("Incomplete directory metadata; refresh the folder")
+        updateRecords(account,page,entries,raw.length()>=FgTeraboxClient.pageSize(),refresh)
         if(refresh&&page==1)providerBoundaries.keys.removeAll{it.first==account}
         providerBoundaries[account to page]=boundary
-        updateRecords(account,page,records(account,path,page,raw),raw.length()>=FgTeraboxClient.pageSize(),refresh)
     }
     /** Replace a provider window only after all of its refreshed pages have
      * arrived. The caller never mixes old offsets with a changed first page. */
@@ -154,6 +156,9 @@ private class CloudDirectory {
         require(rawPages.isNotEmpty())
         val replacement=rawPages.mapIndexed{index,raw->records(account,path,index+1,raw)}
         val boundaries=rawPages.map{NexusCloudPlaybackCursor.providerFingerprint(path,it)}
+        if(replacement.zip(rawPages).any{(entries,raw)->entries.size!=raw.length()})
+            throw java.io.IOException("Incomplete directory metadata; retained window preserved")
+        NexusFolderViewPolicy.requireDisjoint(emptyList(),replacement.flatten().map{it.key})
         pages.keys.removeAll{it.first==account}
         providerBoundaries.keys.removeAll{it.first==account}
         replacement.forEachIndexed{index,entries->
@@ -173,11 +178,15 @@ private class CloudDirectory {
             CloudMedia(account,row.name,row.path,row.parent,row.size,row.modified,row.page,
                 row.kind=="folder",row.objectId)
         }
-        indexed[account]=IndexedCursor(retained.generation,retained.nextAfter)
         updateRecords(account,page,records,retained.nextAfter!=null,refresh)
+        indexed[account]=IndexedCursor(retained.generation,retained.nextAfter)
     }
 
     private fun updateRecords(account:String,page:Int,records:List<CloudMedia>,more:Boolean,refresh:Boolean){
+        val prior=if(!refresh&&!hasPage(account,page))present else
+            pages.filterKeys{(scope,number)->scope==account&&number!=page&&!(refresh&&page==1)}
+                .values.flatten().map{it.key}
+        NexusFolderViewPolicy.requireDisjoint(prior,records.map{it.key})
         if (refresh && page == 1) pages.keys.removeAll { it.first == account && it.second > 1 }
         val replaced = pages.put(account to page, records)
         if (replaced == null && !refresh) append(records)
@@ -325,7 +334,7 @@ internal fun NexusCloudMediaPane(
                     val id = account.scope
                     val page = when {
                         initial -> directory.errors[id] ?: if(id !in directory.next)1 else 0
-                        refresh -> directory.errors[id] ?: directory.refreshErrors[id] ?: 1
+                        refresh -> if(directory.hasPage(id,1))1 else directory.errors[id] ?: directory.refreshErrors[id] ?: 1
                         id in directory.errors -> 0
                         else -> directory.next[id] ?: 0
                     }
@@ -475,7 +484,11 @@ internal fun NexusCloudMediaPane(
     val busy = directory.busy
     var lastAutoPageFrom by remember(directory, query,viewFilter) { mutableStateOf<Map<String, Int>>(emptyMap()) }
     fun requestMore(refresh: Boolean = false) {
-        if (paging?.isActive != true) paging = scope.launch { loadPages(refresh = refresh) }
+        // Acquire the directory's busy state synchronously before another
+        // viewport or sort callback can schedule the same offset.
+        if(!directory.busy) paging=scope.launch(start=kotlinx.coroutines.CoroutineStart.UNDISPATCHED){
+            loadPages(refresh=refresh)
+        }
     }
     fun more() = requestMore()
     // Sorting is a real whole-directory metadata operation. Do not label

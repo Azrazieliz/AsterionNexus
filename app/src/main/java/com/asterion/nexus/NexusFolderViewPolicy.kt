@@ -27,6 +27,12 @@ internal object NexusFolderViewPolicy {
             else->true
         }
     }
+    /** An overlapping offset page is evidence of a changing directory, not
+     * proof that the omitted entries are absent. Keep the prior window. */
+    fun requireDisjoint(existing:Collection<String>,incoming:List<String>){
+        val keys=existing.toHashSet()
+        if(incoming.any{!keys.add(it)})throw java.io.IOException("Folder changed during paging; refresh the folder")
+    }
     fun <T> ordered(rows:List<T>,order:String,complete:Boolean,name:(T)->String,modified:(T)->Long,
                     size:(T)->Long,key:(T)->String,folder:(T)->Boolean):List<T>{
         if(!complete||order==orders.first())return rows
