@@ -7,7 +7,7 @@ import java.util.UUID
 import com.openlocal.office.core.FgTeraboxClient
 import com.openlocal.office.core.FgTeraboxSearchIndex
 
-/** Explicit metadata-only whole-Library inventory. Each actual source
+/** Persistent metadata-only whole-Library inventory. Each actual source
  * uses the existing durable provider cursor; no acquisition or originals
  * are requested by this operation. Scope changes stay visible. */
 internal object NexusLibraryInventory {
@@ -73,6 +73,8 @@ internal object NexusLibraryInventory {
         rows.put(index,row(source).put("history",history))
         save(c,run)
         startMissing(c,collection)
+        NexusLibraryInventoryJob.schedule(c)
+        NexusLibraryInventoryJob.scheduleContinuation(c)
     }
     private fun archiveFailedRefresh(c:Context,run:JSONObject,row:JSONObject){
         val pending=row.optJSONObject("retainedRefresh")?:return
@@ -151,25 +153,21 @@ internal object NexusLibraryInventory {
         row.put("history",history).put("inventoryId",pending.getString("inventoryId")).put("key",pending.getString("key"))
         row.remove("retainedRefresh");row.remove("error")
     }
-    /** Maintain existing explicitly started whole-Library indexing.
-     * No new original reads, verification or acquisition. An interrupted
-     * explicitly requested initial observation may resume. Registry/cloud
-     * maintenance consumes existing catalogue deltas; SAF maintenance
-     * probes bounded shallow metadata pages and traverses only new branches.
-     * Keep the last complete observation selected until its delta succeeds. */
+    /** Background-only metadata observation of currently connected Library
+     * sources. Adopt exact durable journals and preserve their request keys.
+     * Never read originals, demand proof, acquire evidence or block ordinary
+     * browsing. A completed baseline stays selected until its delta succeeds. */
     @Synchronized internal fun maintain(c:Context,stop:()->Boolean):Boolean{
-        val initial=load(c)?:return false
-        var moreCloudWork=false
-        // Recover an initial explicitly requested observation whose key
-        // survived but whose returned inventory ID did not. Reuse that key.
-        val initialRows=initial.getJSONArray("sources")
+        if(stop()||Thread.currentThread().isInterrupted)return false
         val initialOwner=NexusPartnerBridge.embeddedOwner(c)
         val connected=NexusCorpusConsent.scopes(c,initialOwner)
-        if(initial.optBoolean("maintainRetainedCatalogues")){
-            val known=(0 until initialRows.length()).map{initialRows.getJSONObject(it).getString("collectionId")}.toSet()
-            for(source in connected)if(source.id !in known)initialRows.put(adopt(c,initialOwner,source))
-            save(c,initial)
-        }
+        val initial=load(c)?:JSONObject().put("sources",JSONArray())
+        var moreWork=false
+        val initialRows=initial.getJSONArray("sources")
+        initial.put("maintainRetainedCatalogues",true)
+        val known=(0 until initialRows.length()).map{initialRows.getJSONObject(it).getString("collectionId")}.toSet()
+        for(source in connected)if(source.id !in known)initialRows.put(adopt(c,initialOwner,source))
+        save(c,initial)
         val authorized=connected.associateBy{it.id}
         for(i in 0 until initialRows.length()){
             if(stop()||Thread.currentThread().isInterrupted)return false
@@ -181,17 +179,25 @@ internal object NexusLibraryInventory {
         val owner=NexusPartnerBridge.embeddedOwner(c)
         val scopes=NexusCorpusConsent.scopes(c,owner).associateBy{it.id}
         val rows=run.getJSONArray("sources")
-        for(i in 0 until rows.length()){
-
+        val selected=(0 until rows.length()).map{rows.getJSONObject(it)}.associateBy{it.getString("collectionId")}
+        val ordered=NexusInventoryRefreshPolicy.orderedSources(selected.keys.filter{it in scopes},run.optString("lastAttemptedSource"))
+        for(collection in ordered){
             if(stop()||Thread.currentThread().isInterrupted)return false
-            val row=rows.getJSONObject(i)
-            val source=scopes[row.getString("collectionId")]?:continue
+            val row=selected.getValue(collection)
+            val source=scopes.getValue(collection)
+            // Persist before the potentially interruptible provider call.
+            run.put("lastAttemptedSource",collection);save(c,run)
             try{
                 val cloudManaged=source.kind=="terabox"&&run.optBoolean("maintainRetainedCatalogues")
                 val baseline=row.optString("inventoryId")
                 val existing=if(baseline.isBlank())null else NexusCorpusInventory.status(c,owner,baseline).getJSONObject("inventory")
                 // Resume admitted initial requests without allocating a new key.
-                if(existing!=null&&NexusInventoryRefreshPolicy.action(existing.getString("state"),existing.optString("errorCode"))==NexusInventoryRefreshPolicy.Action.WAIT)continue
+                if(existing!=null){
+                    if(NexusInventoryRefreshPolicy.held(existing.getString("state"),existing.optString("errorCode")))continue
+                    if(NexusInventoryRefreshPolicy.action(existing.getString("state"),existing.optString("errorCode"))==NexusInventoryRefreshPolicy.Action.WAIT)continue
+                }
+                val heldRefresh=row.optJSONObject("retainedRefresh")
+                if(heldRefresh!=null&&NexusInventoryRefreshPolicy.held(heldRefresh.optString("state"),heldRefresh.optString("errorCode")))continue
                 val cloud=if(cloudManaged){
                     val client=FgTeraboxClient.forScope(c,source.account)
                     FgTeraboxSearchIndex(c,client,source.account,null).use{index->
@@ -199,7 +205,7 @@ internal object NexusLibraryInventory {
                     }.also{slice->
                         row.put("cloudDiscovery",JSONObject().put("generation",slice.generation).put("revision",slice.revision)
                             .put("complete",slice.complete).put("reason",slice.reason).put("continuationReady",slice.continuationReady))
-                        moreCloudWork=moreCloudWork||slice.continuationReady
+                        moreWork=moreWork||slice.continuationReady
                         save(c,run)
                     }
                 }else null
@@ -235,6 +241,9 @@ internal object NexusLibraryInventory {
                     val action=advancePending(c,owner,run,row,source)
                     if(action==NexusInventoryRefreshPolicy.Action.REPLACE){
                         val mode=NexusInventoryRefreshPolicy.mode(pending.optString("mode"))
+                        if(!NexusInventoryRefreshPolicy.automaticRefreshReplacementAllowed(
+                            pending.optString("state"),pending.optString("errorCode"),mode,cloudManaged,
+                            source.kind=="registry-all"&&run.optBoolean("maintainRetainedCatalogues")))continue
                         if(mode==NexusInventoryRefreshPolicy.Mode.DIRECTORY){
                             NexusCorpusInventory.abandonDeviceProbe(c,owner,source.id,pending.getString("deviceBaseline"),pending.getString("probeKey"))
                             archiveFailedRefresh(c,run,row)
@@ -247,7 +256,9 @@ internal object NexusLibraryInventory {
                 }
                 if(!run.optBoolean("maintainRetainedCatalogues"))continue
                 if(source.kind=="device-tree"){
-                    val ready=NexusCorpusInventory.probeDevice(c,owner,baseline,stop)
+                    val slice=NexusCorpusInventory.probeDeviceSlice(c,owner,baseline,stop)
+                    moreWork=moreWork||slice.more
+                    val ready=slice.ready
                     if(ready!=null)startPending(c,owner,run,row,source,NexusInventoryRefreshPolicy.Mode.DIRECTORY,ready.baseline,ready.target,ready.key)
                 }else if(cloudManaged){
                     val mode=NexusInventoryRefreshPolicy.cloudCaptureMode(cloud?.complete==true,
@@ -262,7 +273,7 @@ internal object NexusLibraryInventory {
                 save(c,run)
             }
         }
-        return moreCloudWork
+        return moreWork
     }
     /** Explicit single device observation, with the operation key retained
      * before scheduling. No other source is enumerated by this action. */

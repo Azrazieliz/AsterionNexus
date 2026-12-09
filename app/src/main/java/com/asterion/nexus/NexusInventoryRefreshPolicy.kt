@@ -13,7 +13,20 @@ internal object NexusInventoryRefreshPolicy {
     fun automaticReplacementAllowed(mode:Mode,cloudManaged:Boolean,registryManaged:Boolean):Boolean=
         mode==Mode.DIRECTORY||(cloudManaged&&mode in setOf(Mode.RETAINED,Mode.CATALOGUE))||
             (registryManaged&&mode==Mode.RETAINED)
-    fun initialRequestNeedsReplacement(state:String,error:String)=action(state,error)==Action.REPLACE
+    // Cancellation and authority rejection are not transient scanner errors.
+    // The existing explicit Refresh action may authorize a new request.
+    fun held(state:String,error:String)=state=="CANCELLED"||
+        error in setOf("PERMISSION","REVOKED","SCHEMA","INTEGRITY","UNSUPPORTED")
+    fun initialRequestNeedsReplacement(state:String,error:String)=
+        !held(state,error)&&action(state,error)==Action.REPLACE
+    fun automaticRefreshReplacementAllowed(state:String,error:String,mode:Mode,cloudManaged:Boolean,registryManaged:Boolean)=
+        !held(state,error)&&automaticReplacementAllowed(mode,cloudManaged,registryManaged)
+    /** Persist the last source attempted before network/provider work.
+     * A killed job resumes with the next authorized source. */
+    fun orderedSources(ids:List<String>,last:String):List<String>{
+        val start=ids.indexOf(last).let{if(it<0)0 else (it+1)%ids.size}
+        return ids.drop(start)+ids.take(start)
+    }
     fun action(state:String,error:String):Action=when(state){
         "PENDING","SCANNING"->Action.WAIT
         "READY"->Action.PROMOTE

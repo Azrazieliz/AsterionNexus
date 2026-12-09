@@ -315,6 +315,8 @@ class NexusPremiumHomeActivity : ComponentActivity() {
 
     override fun onResume(){
         super.onResume()
+        // Scheduling is independent of browsing and never waits on the catalogue.
+        NexusLibraryInventoryJob.ensureMaintenance(applicationContext)
         previewEnabled=true
         com.azrael.pixivdumpsync.AuthenticatedItemDownloader.resumeIfConnected(this)
         if(records.isNotEmpty())loadPage(reset=true)

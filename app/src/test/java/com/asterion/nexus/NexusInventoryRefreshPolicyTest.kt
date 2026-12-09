@@ -43,9 +43,26 @@ class NexusInventoryRefreshPolicyTest{
         assertFalse(p.automaticReplacementAllowed(NexusInventoryRefreshPolicy.Mode.FULL,true,true))
         assertFalse(p.automaticReplacementAllowed(NexusInventoryRefreshPolicy.Mode.DEVICE,false,false))
         assertTrue(p.initialRequestNeedsReplacement("FAILED","STALE"))
-        assertTrue(p.initialRequestNeedsReplacement("CANCELLED",""))
+        assertFalse(p.initialRequestNeedsReplacement("CANCELLED",""))
         assertFalse(p.initialRequestNeedsReplacement("FAILED","RESOURCE"))
         assertFalse(p.initialRequestNeedsReplacement("READY",""))
+    }
+    @Test fun cancelledAndUnauthorizedMaintenanceNeverCreatesReplacementRequests(){
+        val p=NexusInventoryRefreshPolicy
+        for((state,error) in listOf("CANCELLED" to "", "FAILED" to "REVOKED","FAILED_TO_DISPATCH" to "PERMISSION","FAILED" to "INTEGRITY")){
+            assertTrue(p.held(state,error))
+            assertFalse(p.initialRequestNeedsReplacement(state,error))
+            for(mode in NexusInventoryRefreshPolicy.Mode.values())
+                assertFalse(p.automaticRefreshReplacementAllowed(state,error,mode,true,true))
+        }
+        assertTrue(p.automaticRefreshReplacementAllowed("FAILED","STALE",NexusInventoryRefreshPolicy.Mode.DIRECTORY,false,false))
+    }
+    @Test fun interruptedSourceRotationUsesStableSourceIdentity(){
+        val p=NexusInventoryRefreshPolicy
+        assertEquals(listOf("b","c","a"),p.orderedSources(listOf("a","b","c"),"a"))
+        assertEquals(listOf("a","b"),p.orderedSources(listOf("a","b"),"revoked"))
+        assertEquals(listOf("a"),p.orderedSources(listOf("a"),"a"))
+        assertEquals(emptyList<String>(),p.orderedSources(emptyList(),"revoked"))
     }
     @Test fun onlySuccessfulObservationCanBePromoted(){
         val p=NexusInventoryRefreshPolicy

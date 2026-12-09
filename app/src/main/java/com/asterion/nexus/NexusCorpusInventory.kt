@@ -288,12 +288,21 @@ internal object NexusCorpusInventory{
         if(created.state in setOf("PENDING","SCANNING"))schedule(c)
         return JSONObject().put("inventory",summary(created,s))
     }
-    internal fun probeDevice(c:Context,p:NexusPartnerBridge.Partner,id:String,stop:()->Boolean):NexusDeviceDirectoryDelta.Ready?=
+    internal data class DeviceProbeSlice(val ready:NexusDeviceDirectoryDelta.Ready?,val more:Boolean)
+    internal fun probeDeviceSlice(c:Context,p:NexusPartnerBridge.Partner,id:String,stop:()->Boolean):DeviceProbeSlice=
         Journal(c).use{h->
             val db=h.writableDatabase;val i=get(db,id);val s=scope(c,p,i)
-            if(i.state!="READY"||s.kind!="device-tree"||!s.inherited||i.purpose!="library_read")return@use null
-            NexusDeviceDirectoryDelta.probe(c,db,s.id,s.root,i.id,8,stop){scope(c,p,get(db,i.id));Unit}
+            if(i.state!="READY"||s.kind!="device-tree"||!s.inherited||i.purpose!="library_read")return@use DeviceProbeSlice(null,false)
+            val before=NexusDeviceDirectoryDelta.progress(db,s.id)
+            val cycle=if(before?.optString("baselineInventoryId")==i.id)before.optLong("completedCycles") else 0L
+            val ready=NexusDeviceDirectoryDelta.probe(c,db,s.id,s.root,i.id,8,stop){scope(c,p,get(db,i.id));Unit}
+            val after=NexusDeviceDirectoryDelta.progress(db,s.id)
+            // Continue a bounded metadata observation cycle, but do not
+            // begin a new cycle immediately when all directories were visited.
+            DeviceProbeSlice(ready,ready==null&&after!=null&&after.optLong("completedCycles")==cycle)
         }
+    internal fun probeDevice(c:Context,p:NexusPartnerBridge.Partner,id:String,stop:()->Boolean):NexusDeviceDirectoryDelta.Ready?=
+        probeDeviceSlice(c,p,id,stop).ready
     internal fun abandonDeviceProbe(c:Context,p:NexusPartnerBridge.Partner,collection:String,baseline:String,key:String){
         NexusCorpusConsent.requireScope(c,p,collection)
         Journal(c).use{h->NexusDeviceDirectoryDelta.abandon(h.writableDatabase,collection,baseline,key)}
