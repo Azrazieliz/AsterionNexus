@@ -66,7 +66,8 @@ def check():
     assert 'val folderKey = "folder:$accountScope"' in cloud_media
     assert 'listOf("All","Images","Books","Videos","Audio","Assets")' not in cloud_media
     assert 'files.addAll(fresh.filter { !it.folder })' in cloud_media
-    assert 'NexusFolderPolicy.physicalLayout(path,rows.map{it.path to it.mime},folders.size)' in cloud_media
+    assert 'NexusFolderPolicy.physicalLayout(path,directory.files.map{it.path to it.mime},directory.folders.size)' in cloud_media
+    assert 'NexusFolderPolicy.stableLayout(retainedLayout,observedLayout,observedFiles>0)' in cloud_media
     assert 'else onOpen(item.uri,item.mime,item.name,-1)' in cloud_media
     assert "index.search(" not in cloud_media, "Directory browsing must not require global indexing"
     # Check the whole external-search implementation, including its

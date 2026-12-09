@@ -66,7 +66,10 @@ def source_lock(repo, revision, initialize=False):
                         "vendor/asterion-format"], check=True)
     require(git(native, "rev-parse", "HEAD").decode("ascii") == revision, "Native dependency checkout differs from gitlink")
     require(not git(native, "status", "--porcelain", "--untracked-files=normal"), "Native dependency is not clean")
-    return sha(native / "native/Cargo.lock")
+    # The receipt binds repository bytes, not Windows checkout line endings.
+    raw_lock = subprocess.check_output(["git", "-C", str(native), "cat-file", "blob",
+                                        revision + ":native/Cargo.lock"])
+    return hashlib.sha256(raw_lock).hexdigest()
 
 def platform(repo):
     root = os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT")

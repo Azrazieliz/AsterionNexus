@@ -164,7 +164,15 @@ android {
     }
 
     buildFeatures { compose = true }
-    packaging { jniLibs { useLegacyPackaging = true } }
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true
+            // The upstream build already qualifies/strips its runtime bytes.
+            // AGP must not silently change the recorded ELF payload.
+            keepDebugSymbols += setOf("**/libasterion_store.so", "**/libasterion_accel.so",
+                "**/libQnn*.so", "**/libc++_shared.so")
+        }
+    }
     // These are already bundled binary models or archives; avoid duplicate deflation and its large heap allocations.
     androidResources { noCompress += listOf("zip", "onnx", "spm", "whl") }
 
@@ -184,6 +192,8 @@ val buildAsterionSdk by tasks.registering(Exec::class) {
     val root = rootProject.layout.projectDirectory
     val script = root.file("scripts/build_asterion_runtime.sh")
     inputs.file(script)
+    val verifier = root.file("scripts/admit_asterion_runtime.py")
+    inputs.file(verifier)
     inputs.property("runtimeRevision", providers.exec {
         workingDir(root.asFile)
         commandLine("git", "rev-parse", "HEAD:vendor/asterion-format")
@@ -214,8 +224,6 @@ val buildAsterionSdk by tasks.registering(Exec::class) {
     outputs.file(asterionSdk.map { it.file("asterion-runtime.aar.sha256") })
     outputs.file(asterionSdk.map { it.file("nexus-runtime-source.json") })
     if (preparedNativeRuntime != null) {
-        val verifier = root.file("scripts/admit_asterion_runtime.py")
-        inputs.file(verifier)
         inputs.files(listOf("asterion-runtime.aar", "asterion-runtime.aar.sha256",
             "native-build-receipt.json", "nexus-runtime-source.json").map { preparedNativeRuntime.resolve(it) })
         // Recheck the installed platform and pinned submodule even when a

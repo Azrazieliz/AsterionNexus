@@ -5,6 +5,9 @@ import json
 import pathlib
 import sys
 import zipfile
+import admit_asterion_runtime as runtime
+
+SDK_OUTPUT = pathlib.Path(__file__).resolve().parents[1] / "app/build/asterion-sdk"
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 FUSION = ROOT / "fusion/src/main/assets"
@@ -47,15 +50,39 @@ def source_assets(fusion=FUSION, app=APP):
     entries[f"assets/{wheel}"] = app / wheel
     return entries
 
-def verify_apk(path, sources):
+def verified_runtime(sdk=SDK_OUTPUT):
+    receipt = runtime.read_meta(sdk / runtime.FILES[1])
+    handoff = runtime.read_meta(sdk / runtime.FILES[3])
+    profile = handoff["profile"]
+    assert profile in {"phone", "ndk"}
+    assert handoff["qualificationFixtures"] is False, "Production APK must not use a fixture runtime"
+    assert handoff["sourceRevision"] == runtime.pin(ROOT), "APK runtime is not the pinned submodule"
+    assert handoff == runtime.validate(ROOT, sdk, profile), "Native handoff receipt differs"
+    assert runtime.sha(sdk / runtime.FILES[0]) == handoff["aarSha256"]
+    expected = {}
+    with zipfile.ZipFile(sdk / runtime.FILES[0]) as aar:
+        for record in receipt["libraryReceipts"]:
+            member = "jni/" + record["abi"] + "/" + record["name"]
+            expected[member.replace("jni/", "lib/", 1)] = (record["bytes"], record["sha256"])
+        for member in aar.namelist():
+            if member.startswith("assets/asterion/") and not member.endswith("/"):
+                expected[member] = (aar.getinfo(member).file_size, entry_hash(aar, member))
+    return profile, handoff, expected
+
+def verify_apk(path, sources, sdk=SDK_OUTPUT):
+    profile, handoff, expected_runtime = verified_runtime(sdk)
     native = {"lib/arm64-v8a/libnexus_sentencepiece.so", "lib/arm64-v8a/libfilament-jni.so",
-              "lib/arm64-v8a/libonnxruntime.so", "lib/arm64-v8a/libonnxruntime4j_jni.so",
-              "lib/arm64-v8a/libasterion_store.so", "lib/x86_64/libasterion_store.so"}
+              "lib/arm64-v8a/libonnxruntime.so", "lib/arm64-v8a/libonnxruntime4j_jni.so"}
     with zipfile.ZipFile(path) as apk:
         names = apk.namelist()
         assert len(names) == len(set(names)), "Duplicate APK ZIP entries"
-        required = set(sources) | native
+        required = set(sources) | native | set(expected_runtime)
         assert required <= set(names), sorted(required - set(names))
+        if profile == "phone":
+            assert not any(n.startswith("lib/") and n.endswith(".so") and
+                           not n.startswith("lib/arm64-v8a/") for n in names), "Unexpected ABI in phone APK"
+        else:
+            assert {"lib/arm64-v8a/libasterion_store.so", "lib/x86_64/libasterion_store.so"} <= set(names)
         assert not any(n.startswith("assets/translation-models/zh/") for n in names)
         digests = {}
         for name in sorted(required):
@@ -66,6 +93,9 @@ def verify_apk(path, sources):
                 source = sources[name]
                 assert source.is_file() and source.stat().st_size == info.file_size, name
                 assert file_hash(source) == digest, f"APK asset differs from validated build input: {name}"
+            if name in expected_runtime:
+                size, expected = expected_runtime[name]
+                assert size == info.file_size and digest == expected, "APK changed pinned runtime bytes: " + name
             digests[name] = digest
         assert digests[DETECTOR] == DETECTOR_SHA
         assert digests['assets/video-models/transnetv2.onnx'] == '43d4e5c404c8ae06f8cb5a196c13bebf739381d432ddb6bd2d9d3a488e77b436'
@@ -78,7 +108,8 @@ def main():
     digests = verify_apk(path, source_assets())
     receipt = {"commit": sys.argv[1], "sha256": file_hash(path),
                "bytes": path.stat().st_size, "signing": "unsigned_private_owner_signing_required",
-               "model_components": sorted(digests), "component_sha256": digests}
+               "model_components": sorted(digests), "component_sha256": digests,
+               "native_runtime_handoff": runtime.read_meta(SDK_OUTPUT / runtime.FILES[3])}
     (ROOT / "nexus-release-receipt.json").write_text(json.dumps(receipt, indent=2))
     print("Verified actual APK assets and native runtime components:", len(digests))
 
