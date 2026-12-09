@@ -425,8 +425,12 @@ private fun NexusUnifiedSearch(
     val scope=rememberCoroutineScope()
     var term by rememberSaveable{mutableStateOf("")}
     var onlineMode by rememberSaveable{mutableStateOf(NexusOnlineFederationPolicy.ALL)}
-    var onlineQuery by remember{mutableStateOf("")}
-    var onlineRequest by remember{mutableIntStateOf(0)}
+    var onlineQuery by rememberSaveable{mutableStateOf("")}
+    var onlineSession by rememberSaveable{mutableStateOf("")}
+    var onlineLaunch by remember{mutableStateOf(false)}
+    var onlineRequest by rememberSaveable{mutableIntStateOf(0)}
+    var retainedPublic by remember{mutableStateOf<com.azrael.pixivdumpsync.NexusPublicSearchJournal.Session?>(null)}
+    var retainedPublicProblem by remember{mutableStateOf("")}
     var onlineStop by remember{mutableIntStateOf(0)}
     var onlineSearching by remember{mutableStateOf(false)}
     var searchScope by rememberSaveable{mutableStateOf("Library")}
@@ -675,7 +679,9 @@ private fun NexusUnifiedSearch(
             // One textual acquisition search uses independent retained
             // catalogue and public-category cursors. No adaptive enrollment
             // or network query is initiated by the private Library pane.
-            onlineQuery=query;onlineRequest++;onlineSearching=false
+            val retained=try{com.azrael.pixivdumpsync.NexusPublicSearchJournal.newSession(ctx,query,requestedMode)}
+                catch(e:Exception){loading=false;status=e.message?:"Public search request could not be retained";return}
+            onlineQuery=query;onlineSession=retained.id;onlineLaunch=true;onlineRequest++;onlineSearching=false
             loading=false;status=""
             return
         }
@@ -728,7 +734,7 @@ private fun NexusUnifiedSearch(
     }
     fun invalidateSearch(){
         submittedPrivate=""
-        onlineQuery="";onlineSearching=false
+        onlineQuery="";onlineSession="";onlineLaunch=false;onlineSearching=false
         generation.incrementAndGet();activeSearch?.cancel();loading=false;hits=emptyList();providerErrors=emptyList();coverageByPage=emptyMap();routePages=emptyMap();autoContinue=false;providerCount=0
         providerCursor = null
         providerSource = null
@@ -750,6 +756,15 @@ private fun NexusUnifiedSearch(
             // an explicitly selected public search scope.
             execute()
         }
+    }
+    LaunchedEffect(searchScope,onlineQuery,onlineSession){
+        if(searchScope!="Library"&&onlineQuery.isBlank()){
+            try{
+                retainedPublic=withContext(Dispatchers.IO){com.azrael.pixivdumpsync.NexusPublicSearchJournal.lastSession(ctx.applicationContext)}
+                retainedPublicProblem=""
+            }catch(e:CancellationException){throw e}
+            catch(e:Exception){retainedPublic=null;retainedPublicProblem=e.message?:"Retained public search unavailable"}
+        }else{retainedPublic=null;retainedPublicProblem=""}
     }
     if(openedSource!=null){
         val source=openedSource!!
@@ -848,16 +863,30 @@ private fun NexusUnifiedSearch(
                 Text("Search connected Library sources",color=C_MUTED)
             }
         }
-        if(searchScope!="Library"&&onlineQuery.isNotBlank()){
+        if(searchScope!="Library"&&onlineQuery.isNotBlank()&&onlineSession.isNotBlank()){
             val visible=resultPane=="Public"
             Box(if(visible)Modifier.weight(1f).fillMaxWidth() else Modifier.size(0.dp)){
-                key(onlineQuery,onlineRequest,onlineMode){
-                    NexusOnlineFederation(onlineQuery,onlineMode,onlineStop,
-                        onBusy={onlineSearching=it},onLibraryRefresh=onLibraryRefresh)
+                key(onlineQuery,onlineRequest,onlineMode,onlineSession){
+                    NexusOnlineFederation(onlineQuery,onlineMode,onlineSession,onlineLaunch,onlineStop,
+                        onLaunchConsumed={onlineLaunch=false},onBusy={onlineSearching=it},onLibraryRefresh=onLibraryRefresh)
                 }
             }
         }
-        if(searchScope!="Library"&&resultPane=="Public"&&onlineQuery.isBlank()){
+        if(searchScope!="Library"&&resultPane=="Public"&&(onlineQuery.isBlank()||onlineSession.isBlank())){
+        retainedPublic?.let{retained->
+            Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically){
+                Column(Modifier.weight(1f)){
+                    Text("Retained public search",fontSize=12.sp,color=C_MUTED)
+                    Text(retained.query,maxLines=2,overflow=TextOverflow.Ellipsis)
+                }
+                TextButton(enabled=!loading&&!onlineSearching,onClick={
+                    invalidateSearch();term=retained.query;onlineMode=retained.mode
+                    onlineQuery=retained.query;onlineSession=retained.id;onlineLaunch=false
+                    onlineRequest++;resultPane="Public"
+                }){Text("Resume")}
+            }
+        }
+        if(retainedPublicProblem.isNotBlank())Text(retainedPublicProblem,color=C_MUTED,fontSize=12.sp,modifier=Modifier.padding(8.dp))
         val resultGrid=rememberLazyStaggeredGridState()
         val lastResult by remember{derivedStateOf{resultGrid.layoutInfo.visibleItemsInfo.lastOrNull()?.index?:-1}}
         LaunchedEffect(lastResult,shown.size,loading,moreOnline,nextPageFailed,autoContinue){

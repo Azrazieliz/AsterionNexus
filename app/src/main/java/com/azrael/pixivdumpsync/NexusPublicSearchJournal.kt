@@ -20,7 +20,7 @@ internal object NexusPublicSearchJournal {
     private const val VERSION=1
     private val locks=Array(64){ReentrantLock(true)}
     data class Session(val id:String,val query:String,val mode:Int)
-    data class Page(val number:Int,val order:Long,val state:String,val response:JSONObject?,val problem:String)
+    data class Page(val number:Int,val order:Long,val responseOrder:Long,val state:String,val response:JSONObject?,val problem:String)
 
     private fun validId(id:String):Boolean {
         // The UUID:epoch form remains usable by the older direct search
@@ -106,7 +106,9 @@ internal object NexusPublicSearchJournal {
         check(response==null||responseMatches(response,query,mode,page))
         check(state!="RECEIVED"||response!=null)
         val order=row.getLong("order");check(order>0)
-        return Page(page,order,state,response,row.optString("problem"))
+        val responseOrder=row.optLong("response_order",if(response==null)0L else order)
+        check(responseOrder in 0..order&&(response==null)==(responseOrder==0L))
+        return Page(page,order,responseOrder,state,response,row.optString("problem"))
     }
     private fun records(dir:File,query:String,mode:Int):List<Page>{
         val files=dir.listFiles()?:error("Public search journal unavailable")
@@ -157,8 +159,8 @@ internal object NexusPublicSearchJournal {
             .put("errors",JSONArray(problems))
             .put("has_more",if(current==0)previous.optBoolean("has_more") else next.optBoolean("has_more"))
     }
-    private fun record(page:Int,order:Long,state:String,response:JSONObject?,problem:String)=JSONObject()
-        .put("version",VERSION).put("page",page).put("order",order).put("state",state)
+    private fun record(page:Int,order:Long,responseOrder:Long,state:String,response:JSONObject?,problem:String)=JSONObject()
+        .put("version",VERSION).put("page",page).put("order",order).put("response_order",responseOrder).put("state",state)
         .put("response",response?:JSONObject.NULL).put("problem",problem)
 
     /** The lease covers request admission, provider-engine checkpoints and
@@ -175,17 +177,17 @@ internal object NexusPublicSearchJournal {
             }
             val order=Math.addExact(history.maxOfOrNull{it.order}?:0L,1L)
             val file=pageFile(dir,page)
-            write(file,record(page,order,"PENDING",old?.response,"Request interrupted before a complete response"))
+            write(file,record(page,order,old?.responseOrder?:0L,"PENDING",old?.response,"Request interrupted before a complete response"))
             try{
                 active()
                 val next=action(Engine(dir))
                 active();check(responseMatches(next,query,mode,page))
                 val combined=mergeResponse(old?.response,next)
-                write(file,record(page,order,"RECEIVED",combined,""))
+                write(file,record(page,order,order,"RECEIVED",combined,""))
                 combined
             }catch(e:Exception){
                 if(!Thread.currentThread().isInterrupted&&e !is InterruptedException&&e !is InterruptedIOException)
-                    write(file,record(page,order,"FAILED",old?.response,(e.message?:e.javaClass.simpleName).take(300)))
+                    write(file,record(page,order,old?.responseOrder?:0L,"FAILED",old?.response,(e.message?:e.javaClass.simpleName).take(300)))
                 throw e
             }
         }

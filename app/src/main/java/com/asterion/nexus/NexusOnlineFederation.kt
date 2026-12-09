@@ -8,6 +8,7 @@ import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridItemSpan
 import androidx.compose.foundation.lazy.staggeredgrid.items
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -15,6 +16,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.azrael.pixivdumpsync.AsterionSearchHub
+import com.azrael.pixivdumpsync.NexusPublicSearchJournal
 import com.azrael.pixivdumpsync.SearchPageCoverage
 import com.azrael.pixivdumpsync.SearchRanking
 import com.azrael.pixivdumpsync.SearchRoutePage
@@ -76,7 +78,7 @@ internal object NexusOnlineFederationPolicy{
     }
 }
 private class OnlinePages(val mode:Int,private val activity:Activity,private val query:String,
-    private val scope:CoroutineScope,private val lanes:Semaphore){
+    private val scope:CoroutineScope,private val lanes:Semaphore,private val searchSession:String){
     var hits by mutableStateOf<List<NexusUnifiedEntry>>(emptyList());private set
     var last by mutableIntStateOf(-1);private set
     var more by mutableStateOf(true);private set
@@ -87,9 +89,63 @@ private class OnlinePages(val mode:Int,private val activity:Activity,private val
     var stopped by mutableStateOf(false);private set
     private var job:Job?=null
     private var epoch=0L
-    private val searchSession=java.util.UUID.randomUUID().toString()
+    var restoreError by mutableStateOf("");private set
+    var restored by mutableStateOf(false);private set
+    private fun accept(result:JSONObject,page:Int){
+        check(result.optString("query")==query&&result.optInt("mode")==mode&&result.optInt("page")==page){"Search response belongs to a different request"}
+        val count=result.optInt("searched")
+        val problems=result.optJSONArray("errors")?:JSONArray()
+        val reported=(0 until problems.length()).map{problems.optString(it)}.filter{it.isNotBlank()}.distinct()
+        val rows=result.optJSONArray("items")?:JSONArray()
+        val incoming=(0 until rows.length()).mapNotNull{rows.optJSONObject(it)?.let{row->NexusOnlineFederationPolicy.decode(mode,row)}}
+        val routes=result.optJSONArray("route_pages")?:JSONArray()
+        val observed=(0 until routes.length()).mapNotNull{i->
+            val row=routes.optJSONObject(i)?:return@mapNotNull null
+            val id=row.optString("id");val fingerprint=row.optString("fingerprint")
+            if(id.isBlank()||fingerprint.isBlank())null else SearchRoutePage(id,row.optBoolean("paged"),row.optInt("count"),fingerprint,row.optString("label",id))
+        }
+        pages=pages+(page to (pages[page].orEmpty()+observed).associateBy{it.id}.values.toList())
+        errors=if(reported.isNotEmpty()||count==0)errors+(page to reported.ifEmpty{listOf("No provider responded")})else errors-page
+        responded=maxOf(responded,count)
+        if(count>0||incoming.isNotEmpty()){
+            hits=NexusOnlineFederationPolicy.merge(hits,incoming)
+            val previous=last
+            last=NexusOnlineFederationPolicy.nextPage(last,page,true)
+            if(mode==3&&result.has("total_hits"))more=(last+1L)*30L<result.getInt("total_hits")
+            else if(mode==4||last==page||last!=previous)more=if(mode<=2||mode==AsterionSearchHub.MODELS)SearchPageCoverage.hasMore(pages,last) else result.optBoolean("has_more")
+        }
+    }
+    fun initialize(autoStart:Boolean=false){
+        if(busy||restored)return
+        busy=true;stopped=false;restoreError=""
+        val token=++epoch
+        job=scope.launch{
+            var start=false
+            try{
+                val records=runInterruptible(Dispatchers.IO){
+                    NexusPublicSearchJournal.restore(activity.applicationContext,searchSession,query,mode)
+                }
+                if(token!=epoch)return@launch
+                // Response order differs from attempt order when an older
+                // failed route is retried after later providers advanced.
+                hits=emptyList();last=-1;more=true;errors=emptyMap();pages=emptyMap();responded=0
+                for(record in records.filter{it.response!=null}.sortedBy{it.responseOrder})
+                    accept(checkNotNull(record.response),record.number)
+                for(record in records.filter{it.state!="RECEIVED"}){
+                    errors=errors+(record.number to (errors[record.number].orEmpty()+record.problem.ifBlank{"Interrupted provider request"}).distinct())
+                }
+                restored=true
+                start=autoStart&&records.isEmpty()
+                stopped=records.any{it.state=="PENDING"}
+            }catch(e:CancellationException){throw e}
+            catch(e:Exception){if(token==epoch)restoreError=e.message?:"Retained search unavailable"}
+            finally{if(token==epoch)busy=false}
+            if(start&&token==epoch)load(0)
+        }
+    }
     fun load(page:Int=last+1){
         if(busy||page<0)return
+        if(!restored){initialize();return}
         busy=true;stopped=false
         val token=++epoch
         job=scope.launch{
@@ -98,33 +154,17 @@ private class OnlinePages(val mode:Int,private val activity:Activity,private val
                     runInterruptible(Dispatchers.IO){AsterionSearchHub.searchForNexus(activity,query,mode,page,searchSession)}
                 }
                 if(token!=epoch)return@launch
-                check(result.optString("query")==query&&result.optInt("mode")==mode&&result.optInt("page")==page){"Search response belongs to a different request"}
-                val count=result.optInt("searched")
-                val problems=result.optJSONArray("errors")?:JSONArray()
-                val reported=(0 until problems.length()).map{problems.optString(it)}.filter{it.isNotBlank()}.distinct()
-                val rows=result.optJSONArray("items")?:JSONArray()
-                val incoming=(0 until rows.length()).mapNotNull{rows.optJSONObject(it)?.let{row->NexusOnlineFederationPolicy.decode(mode,row)}}
-                val routes=result.optJSONArray("route_pages")?:JSONArray()
-                val observed=(0 until routes.length()).mapNotNull{i->
-                    val row=routes.optJSONObject(i)?:return@mapNotNull null
-                    val id=row.optString("id");val fingerprint=row.optString("fingerprint")
-                    if(id.isBlank()||fingerprint.isBlank())null else SearchRoutePage(id,row.optBoolean("paged"),row.optInt("count"),fingerprint,row.optString("label",id))
-                }
-                pages=pages+(page to (pages[page].orEmpty()+observed).associateBy{it.id}.values.toList())
-                errors=if(reported.isNotEmpty()||count==0)errors+(page to reported.ifEmpty{listOf("No provider responded")})else errors-page
-                responded=maxOf(responded,count)
-                if(count>0||incoming.isNotEmpty()){
-                    hits=NexusOnlineFederationPolicy.merge(hits,incoming)
-                    val previous=last
-                    last=NexusOnlineFederationPolicy.nextPage(last,page,true)
-                    if(mode==4||last==page||last!=previous)more=if(mode<=2||mode==AsterionSearchHub.MODELS)SearchPageCoverage.hasMore(pages,last) else result.optBoolean("has_more")
-                }
+                accept(result,page)
             }catch(e:CancellationException){throw e}
             catch(e:Exception){if(token==epoch)errors=errors+(page to listOf(e.message?:"Provider search unavailable"))}
             finally{if(token==epoch)busy=false}
         }
     }
-    fun retry(){val page=errors.keys.minOrNull()?:if(last<0)0 else last+1;load(page)}
+    fun retry(){
+        if(!restored){initialize();return}
+        val page=errors.keys.minOrNull()?:if(last<0)0 else last+1
+        load(page)
+    }
     fun stop(){
         if(busy){epoch++;job?.cancel();busy=false;stopped=true}
     }
@@ -164,22 +204,25 @@ private class RetainedWebsitePages(private val activity:Activity,private val que
     fun stop(){if(busy){epoch++;job?.cancel();busy=false;stopped=true}}
 }
 @Composable
-internal fun NexusOnlineFederation(query:String,mode:Int,stopEpoch:Int,onBusy:(Boolean)->Unit,onLibraryRefresh:()->Unit){
+internal fun NexusOnlineFederation(query:String,mode:Int,session:String,startNew:Boolean,stopEpoch:Int,
+    onLaunchConsumed:()->Unit,onBusy:(Boolean)->Unit,onLibraryRefresh:()->Unit){
     val activity=LocalContext.current as Activity
     val scope=rememberCoroutineScope()
     val notifyBusy by rememberUpdatedState(onBusy)
     val refresh by rememberUpdatedState(onLibraryRefresh)
+    val consumeLaunch by rememberUpdatedState(onLaunchConsumed)
     val lanes=remember{Semaphore(2)}
     val websites=remember(query,mode){RetainedWebsitePages(activity,query,mode,scope)}
-    val public=remember(query,mode){NexusOnlineFederationPolicy.modes(mode).map{OnlinePages(it,activity,query,scope,lanes)}}
+    val public=remember(query,mode,session){NexusOnlineFederationPolicy.modes(mode).map{OnlinePages(it,activity,query,scope,lanes,session)}}
     var acquisition by remember{mutableStateOf("")}
     var acquiring by remember{mutableStateOf(false)}
-    var filter by remember{mutableStateOf("All sources")}
+    var filter by rememberSaveable{mutableStateOf("All sources")}
     var filterMenu by remember{mutableStateOf(false)}
     var details by remember{mutableStateOf<OnlinePages?>(null)}
     val busy=websites.busy||public.any{it.busy}
     DisposableEffect(websites,public){
-        websites.load();public.forEach{it.load()}
+        websites.load();public.forEach{it.initialize(startNew)}
+        consumeLaunch()
         onDispose{websites.stop();public.forEach{it.stop()};notifyBusy(false)}
     }
     LaunchedEffect(busy){notifyBusy(busy)}
@@ -241,18 +284,20 @@ internal fun NexusOnlineFederation(query:String,mode:Int,stopEpoch:Int,onBusy:(B
                             Text(label+" · "+group.hits.size,fontWeight=FontWeight.Medium,modifier=Modifier.weight(1f))
                             if(group.responded>0||group.errors.isNotEmpty())TextButton(onClick={details=group}){Text("Sources")}
                         }
-                        if(group.busy)Text("Searching providers",color=NexusVisual.muted,fontSize=12.sp)
+                        if(group.restoreError.isNotBlank())Text(group.restoreError,color=MaterialTheme.colorScheme.error,fontSize=12.sp)
+                        else if(group.busy)Text(if(group.restored)"Searching providers" else "Restoring provider receipts",color=NexusVisual.muted,fontSize=12.sp)
                         else if(group.errors.isNotEmpty())Text("Incomplete provider coverage",color=MaterialTheme.colorScheme.error,fontSize=12.sp)
                         else if(group.stopped)Text("Search stopped; matches retained",color=NexusVisual.muted,fontSize=12.sp)
                         else if(group.hits.isEmpty()&&!group.more)Text("No matching candidates",color=NexusVisual.muted,fontSize=12.sp)
-                        if(group.errors.isNotEmpty())TextButton(enabled=!group.busy,onClick={group.retry()}){Text("Retry incomplete source page")}
+                        if(group.restoreError.isNotBlank())TextButton(enabled=!group.busy,onClick={group.initialize()}){Text("Retry retained search")}
+                        else if(group.errors.isNotEmpty())TextButton(enabled=!group.busy,onClick={group.retry()}){Text("Retry incomplete source page")}
                     }
                 }
                 items(group.hits,key={"public:"+group.mode+":"+it.web},span={if(group.mode<=2)StaggeredGridItemSpan.FullLine else StaggeredGridItemSpan.SingleLane}){item->
                     NexusSearchTile(item){acquire(item)}
                 }
-                if(group.more)item(key="public-more:"+group.mode,span=StaggeredGridItemSpan.FullLine){
-                    TextButton(enabled=!group.busy,onClick={group.load()}){Text("More "+label.lowercase()+" results")}
+                if(group.restored&&group.more)item(key="public-more:"+group.mode,span=StaggeredGridItemSpan.FullLine){
+                    TextButton(enabled=!group.busy,onClick={group.load()}){Text(if(group.last<0)"Start or continue "+label.lowercase()+" search" else "More "+label.lowercase()+" results")}
                 }
             }
         }

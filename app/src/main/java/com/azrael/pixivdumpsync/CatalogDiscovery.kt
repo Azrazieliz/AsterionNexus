@@ -490,7 +490,7 @@ object CatalogDiscovery {
     private val bookSessions=LinkedHashMap<Triple<String,String,Boolean>,BookSession>(8,.75f,true)
     private fun searchBooks(query:String,page:Int,session:String?,engine:NexusPublicSearchJournal.Engine?):CatalogOutcome{
         val title=query.trim()
-        require(title.length in 2..150&&page in 0..1000)
+        require(title.length in 2..180&&page in 0..1000)
         if(engine!=null)return bookPages(title,engine.read("books")){state->engine.save("books",state)}.page(page)
         val key=Triple(title,session.orEmpty(),false)
         val now=System.nanoTime()
@@ -566,7 +566,7 @@ object CatalogDiscovery {
 
     fun search(query:String,games:Boolean):CatalogOutcome {
         val title=query.trim()
-        require(title.length in 2..150){"Enter a title (2–150 characters)"}
+        require(title.length in 2..180){"Enter a title (2–180 characters)"}
         if(games){
             // The canonical torrent engine already searches Nyaa and Sukebei
             // independently. Do not query them twice or discard partial errors.
