@@ -113,6 +113,7 @@ internal fun NexusDeviceFolders(
     var error by remember{mutableStateOf("")}
     var refresh by remember{mutableIntStateOf(0)}
     var menu by remember{mutableStateOf(false)}
+    var previewTree by remember{mutableStateOf<Uri?>(null)}
     val chromeVisible=LocalNexusChromeVisible.current
     LaunchedEffect(chromeVisible){if(!chromeVisible)menu=false}
     val tree=roots.firstOrNull{it.toString()==treeText}
@@ -141,6 +142,7 @@ internal fun NexusDeviceFolders(
             }.onFailure{error=it.message?:"Folder access unavailable"}
         }
     }
+    previewTree?.let{chosen->NexusDevicePreviewDialog(chosen){previewTree=null}}
     Box(modifier.fillMaxSize()){
     Column(Modifier.fillMaxSize().safeDrawingPadding()){
     if(LocalNexusChromeVisible.current)Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically){
@@ -157,6 +159,7 @@ internal fun NexusDeviceFolders(
                         })
                     }
                     DropdownMenuItem(text={Text("Refresh folder")},onClick={menu=false;refresh++})
+                    DropdownMenuItem(text={Text("Prepare device-tree previews")},onClick={menu=false;previewTree=tree})
                     DropdownMenuItem(text={Text("Disconnect folder")},onClick={
                         menu=false;registry.remove(tree)
                         roots=registry.roots().filter{it.authority!=FgTeraboxDocumentsProvider.AUTHORITY}
@@ -259,10 +262,11 @@ private fun DeviceTile(row:DeviceChild,selected:Boolean,cellSize:Modifier,onRati
     val preview by produceState<Bitmap?>(null,row.uri,row.modified,row.size){
         if(!row.folder)value=withContext(localPreviewSlots){
             runCatching{
-                context.contentResolver.loadThumbnail(row.uri,Size(512,640),null)
-            }.getOrNull()?:if(row.mime.contains("epub")||row.mime.contains("comic")||row.mime.contains("pdf")){
-                runCatching{ReaderCovers.open(context,row.uri,row.name,row.size,row.modified).use{BitmapFactory.decodeStream(it)}}.getOrNull()
-            }else null
+                NexusDevicePreviews.load(context,row.uri,row.name,row.mime,row.size,row.modified,false)
+            }.getOrElse{e->
+                if(e is CancellationException)throw e
+                null
+            }
         }
     }
     preview?.let{bitmap->SideEffect{onRatio(bitmap.width.toFloat()/bitmap.height.coerceAtLeast(1))}}

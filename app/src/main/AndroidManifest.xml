@@ -204,6 +204,7 @@
             android:exported="true" android:permission="android.permission.BIND_JOB_SERVICE"/>
         <service android:name="com.asterion.nexus.NexusCorpusInventoryJob" android:permission="android.permission.BIND_JOB_SERVICE" android:exported="false" />
         <service android:name="com.asterion.nexus.NexusPreviewPreparationJob" android:permission="android.permission.BIND_JOB_SERVICE" android:exported="false" />
+        <service android:name="com.asterion.nexus.NexusDevicePreviewJob" android:permission="android.permission.BIND_JOB_SERVICE" android:exported="false" />
         <provider android:name="com.asterion.nexus.NexusLibraryProvider"
             android:authorities="${applicationId}.library"
             android:exported="false" android:grantUriPermissions="true"/>

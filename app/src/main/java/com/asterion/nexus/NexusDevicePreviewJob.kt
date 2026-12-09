@@ -1,0 +1,183 @@
+package com.asterion.nexus
+
+import android.content.Context
+import android.net.Uri
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteOpenHelper
+import android.app.job.JobInfo
+import android.app.job.JobScheduler
+import android.app.job.JobParameters
+import android.app.job.JobService
+import android.content.ComponentName
+import android.os.SystemClock
+import java.util.UUID
+import java.io.InterruptedIOException
+import java.util.concurrent.Executors
+import java.util.concurrent.Future
+
+/** Persistent local-only work. The exact observed inventory remains bound
+ * across restarts; retries are per ordinal and never restart a population.
+ * Explicit refresh creates a new observation, not a silent replacement. */
+internal object NexusDevicePreviewPreparation{
+    private const val JOB=9564
+    private val P=NexusCorpusProtocol
+    private class Db(c:Context):SQLiteOpenHelper(c.applicationContext,"nexus-device-preview-v1.sqlite",null,1){
+        override fun onConfigure(db:SQLiteDatabase){db.setForeignKeyConstraintsEnabled(true)}
+        override fun onCreate(db:SQLiteDatabase){
+            db.execSQL("CREATE TABLE work(collection TEXT PRIMARY KEY,request_key TEXT NOT NULL,inventory TEXT NOT NULL DEFAULT '',epoch TEXT NOT NULL,enabled INTEGER NOT NULL DEFAULT 1,next_ordinal INTEGER NOT NULL DEFAULT 0,ready INTEGER NOT NULL DEFAULT 0,skipped INTEGER NOT NULL DEFAULT 0,state TEXT NOT NULL DEFAULT 'queued',next_at INTEGER NOT NULL DEFAULT 0)")
+            db.execSQL("CREATE TABLE retry(collection TEXT NOT NULL REFERENCES work(collection) ON DELETE CASCADE,ordinal INTEGER NOT NULL,attempt INTEGER NOT NULL,next_at INTEGER NOT NULL,reason TEXT NOT NULL,PRIMARY KEY(collection,ordinal))")
+            db.execSQL("CREATE INDEX retry_due ON retry(collection,next_at,ordinal)")
+        }
+        override fun onUpgrade(db:SQLiteDatabase,old:Int,new:Int){error("Unsupported preview journal upgrade")}
+    }
+    private data class Work(val collection:String,val request:String,val inventory:String,val epoch:String,val next:Long)
+    data class Status(val enabled:Boolean,val ready:Long,val skipped:Long,val visited:Long,val pending:Long,val state:String)
+    private fun collection(tree:Uri)=NexusCorpusConsent.inheritedId("device-tree","",tree.toString())
+    fun status(c:Context,tree:Uri):Status=Db(c).use{h->
+        h.readableDatabase.rawQuery("SELECT enabled,ready,skipped,next_ordinal,state,(SELECT COUNT(*) FROM retry r WHERE r.collection=w.collection) FROM work w WHERE collection=?",arrayOf(collection(tree))).use{
+            if(it.moveToFirst())Status(it.getInt(0)!=0,it.getLong(1),it.getLong(2),it.getLong(3),it.getLong(5),it.getString(4))
+            else Status(false,0,0,0,0,"not started")
+        }
+    }
+    private fun scope(c:Context,id:String):NexusCorpusConsent.Scope{
+        val s=NexusCorpusConsent.requireScope(c,NexusPartnerBridge.embeddedOwner(c),id)
+        P.require(s.kind=="device-tree"&&s.inherited,"PERMISSION","Connected device folder required");return s
+    }
+    @Synchronized fun set(c:Context,tree:Uri,enabled:Boolean,refresh:Boolean=false){
+        val id=collection(tree)
+        if(enabled)scope(c,id)
+        val owner=NexusPartnerBridge.embeddedOwner(c)
+        val retained=if(enabled&&!refresh)NexusCorpusInventory.latestPreviewInventory(c,owner,id) else null
+        Db(c).use{h->
+            val db=h.writableDatabase;db.beginTransactionNonExclusive()
+            try{
+                if(enabled){
+                    if(refresh){
+                        db.delete("work","collection=?",arrayOf(id))
+                    }
+                    db.execSQL("INSERT OR IGNORE INTO work(collection,request_key,inventory,epoch) VALUES(?,?,?,?)",arrayOf(id,UUID.randomUUID().toString(),retained.orEmpty(),UUID.randomUUID().toString()))
+                }
+                db.execSQL("UPDATE work SET enabled=?,epoch=?,state=?,next_at=0 WHERE collection=?",arrayOf(if(enabled)1 else 0,UUID.randomUUID().toString(),if(enabled)"queued" else "paused",id))
+                db.setTransactionSuccessful()
+            }finally{db.endTransaction()}
+        }
+        wake(c,1000L)
+    }
+    private fun wake(c:Context,delay:Long){
+        val scheduler=c.getSystemService(JobScheduler::class.java)
+        val due=Db(c).use{h->h.readableDatabase.rawQuery("SELECT MIN(next_at) FROM work WHERE enabled=1 AND state NOT IN ('prepared','source changed','revoked')",null).use{if(it.moveToFirst()&&!it.isNull(0))it.getLong(0)else null}}
+        if(due==null)return
+        // Schedule only an idle job; a running activation's completion or
+        // system retry owns its next wake.
+        if(scheduler.getPendingJob(JOB)!=null)return
+        check(scheduler.schedule(JobInfo.Builder(JOB,ComponentName(c,NexusDevicePreviewJob::class.java))
+            .setPersisted(true).setRequiresBatteryNotLow(true).setRequiresStorageNotLow(true)
+            .setMinimumLatency(maxOf(delay,due-System.currentTimeMillis())).build())==JobScheduler.RESULT_SUCCESS){"Device preview wake unavailable"}
+    }
+    fun afterJob(c:Context){wake(c,1000L)}
+    private fun active(db:SQLiteDatabase,w:Work,stop:()->Boolean){
+        if(stop()||Thread.currentThread().isInterrupted||!db.rawQuery("SELECT 1 FROM work WHERE collection=? AND epoch=? AND enabled=1",arrayOf(w.collection,w.epoch)).use{it.moveToFirst()})
+            throw InterruptedIOException("Device preview paused")
+    }
+    private fun state(db:SQLiteDatabase,w:Work,state:String,next:Long){
+        db.execSQL("UPDATE work SET state=?,next_at=? WHERE collection=? AND epoch=? AND enabled=1",arrayOf(state,next,w.collection,w.epoch))
+    }
+    private fun retry(db:SQLiteDatabase,w:Work,ordinal:Long,attempt:Int,e:Exception){
+        val reason=if(e is NexusCorpusProtocol.Denied)e.code else e.javaClass.simpleName
+        // A stale row remains visible and requires a new observation.
+        // Never retry it against a different version under its old identity.
+        val next=if(reason in setOf("STALE","REVOKED"))Long.MAX_VALUE else
+            System.currentTimeMillis()+minOf(24*60*60_000L,60_000L*(1L shl attempt.coerceIn(0,10)))
+        db.execSQL("INSERT OR REPLACE INTO retry VALUES(?,?,?,?,?)",arrayOf(w.collection,ordinal,attempt+1,next,reason))
+    }
+    private fun apply(c:Context,db:SQLiteDatabase,w:Work,s:NexusCorpusConsent.Scope,e:NexusCorpusInventory.Entry,attempt:Int,advance:Boolean,stop:()->Boolean){
+        active(db,w,stop);scope(c,w.collection)
+        var ready=false;var failure:Exception?=null
+        try{ready=NexusDevicePreviews.prepare(c,s,e)}
+        catch(x:InterruptedIOException){throw x}
+        catch(x:Exception){failure=x}
+        db.beginTransactionNonExclusive()
+        try{
+            active(db,w,stop);scope(c,w.collection)
+            if(failure==null){
+                db.delete("retry","collection=? AND ordinal=?",arrayOf(w.collection,e.ordinal.toString()))
+                db.execSQL("UPDATE work SET ready=ready+?,skipped=skipped+? WHERE collection=? AND epoch=?",arrayOf(if(ready)1 else 0,if(ready)0 else 1,w.collection,w.epoch))
+            }else retry(db,w,e.ordinal,attempt,failure)
+            if(advance)db.execSQL("UPDATE work SET next_ordinal=? WHERE collection=? AND epoch=?",arrayOf(e.ordinal+1,w.collection,w.epoch))
+            db.setTransactionSuccessful()
+        }finally{db.endTransaction()}
+        if(failure is com.openlocal.office.core.FgDerivedPreviewCache.StoragePressure)throw failure
+    }
+    fun slice(c:Context,stop:()->Boolean)=Db(c).use{h->
+        val db=h.writableDatabase;val owner=NexusPartnerBridge.embeddedOwner(c)
+        val jobs=db.rawQuery("SELECT collection,request_key,inventory,epoch,next_ordinal FROM work WHERE enabled=1 AND next_at<=? AND state NOT IN ('prepared','source changed','revoked') ORDER BY next_at,collection LIMIT 8",arrayOf(System.currentTimeMillis().toString())).use{r->
+            buildList{while(r.moveToNext())add(Work(r.getString(0),r.getString(1),r.getString(2),r.getString(3),r.getLong(4)))}
+        }
+        val deadline=SystemClock.elapsedRealtime()+25_000L
+        for(saved in jobs){
+            if(stop()||SystemClock.elapsedRealtime()>=deadline)break
+            var w=saved
+            try{
+                active(db,w,stop);val s=scope(c,w.collection)
+                if(w.inventory.isEmpty()){
+                    val actual=NexusCorpusInventory.begin(c,owner,org.json.JSONObject().put("collectionId",w.collection).put("purpose","library_read").put("inventoryKey",w.request)).getJSONObject("inventory")
+                    val id=actual.getString("inventoryId")
+                    active(db,w,stop)
+                    db.execSQL("UPDATE work SET inventory=? WHERE collection=? AND epoch=?",arrayOf(id,w.collection,w.epoch))
+                    w=w.copy(inventory=id)
+                }
+                val inventory=NexusCorpusInventory.status(c,owner,w.inventory).getJSONObject("inventory")
+                if(inventory.getString("state")=="FAILED"){
+                    val error=inventory.optString("errorCode")
+                    if(error in setOf("UNAVAILABLE","RESOURCE"))NexusCorpusInventory.resume(c,owner,w.inventory)
+                    else {state(db,w,"source changed",Long.MAX_VALUE);continue}
+                }
+                val retries=db.rawQuery("SELECT ordinal,attempt FROM retry WHERE collection=? AND next_at<=? ORDER BY next_at,ordinal LIMIT 2",arrayOf(w.collection,System.currentTimeMillis().toString())).use{r->
+                    buildList{while(r.moveToNext())add(r.getLong(0) to r.getInt(1))}
+                }
+                for((ordinal,attempt) in retries){
+                    if(SystemClock.elapsedRealtime()>=deadline)break
+                    val e=NexusCorpusInventory.previewRows(c,owner,w.inventory,ordinal,1).single()
+                    apply(c,db,w,s,e,attempt,false,stop)
+                }
+                val entries=NexusCorpusInventory.previewRows(c,owner,w.inventory,w.next,8)
+                for(e in entries){
+                    if(SystemClock.elapsedRealtime()>=deadline)break
+                    apply(c,db,w,s,e,0,true,stop)
+                }
+                if(entries.isNotEmpty()){state(db,w,"preparing",0);continue}
+                val retry=db.rawQuery("SELECT COUNT(*),MIN(next_at) FROM retry WHERE collection=?",arrayOf(w.collection)).use{it.moveToFirst();it.getLong(0) to if(it.isNull(1))Long.MAX_VALUE else it.getLong(1)}
+                val complete=inventory.getString("state")=="READY"&&w.next==inventory.getLong("observedAssetCount")
+                when{
+                    !complete->state(db,w,"waiting for inventory",System.currentTimeMillis()+10_000L)
+                    retry.first==0L->state(db,w,"prepared",Long.MAX_VALUE)
+                    retry.second==Long.MAX_VALUE->state(db,w,"source changed",Long.MAX_VALUE)
+                    else->state(db,w,"previews awaiting retry",retry.second)
+                }
+            }catch(e:InterruptedIOException){if(stop()||Thread.currentThread().isInterrupted)break}
+            catch(e:NexusCorpusProtocol.Denied){state(db,w,if(e.code=="REVOKED"||e.code=="PERMISSION")"revoked" else if(e.code=="STALE")"source changed" else "waiting for source",if(e.code in setOf("REVOKED","PERMISSION","STALE"))Long.MAX_VALUE else System.currentTimeMillis()+60_000L)}
+            catch(e:Exception){state(db,w,"waiting for source",System.currentTimeMillis()+60_000L)}
+        }
+    }
+}
+
+class NexusDevicePreviewJob:JobService(){
+    private val executor=Executors.newSingleThreadExecutor()
+    @Volatile private var running:JobParameters?=null
+    private var future:Future<*>?=null
+    @Synchronized override fun onStartJob(params:JobParameters):Boolean{
+        running=params
+        future=executor.submit{
+            try{NexusDevicePreviewPreparation.slice(applicationContext){running!==params}}
+            finally{synchronized(this){
+                if(running===params){running=null;jobFinished(params,false)
+                    runCatching{NexusDevicePreviewPreparation.afterJob(applicationContext)}}
+            }}
+        };return true
+    }
+    @Synchronized override fun onStopJob(params:JobParameters):Boolean{
+        if(running===params){running=null;future?.cancel(true)}
+        return true
+    }
+    @Synchronized override fun onDestroy(){running=null;future?.cancel(true);executor.shutdownNow();super.onDestroy()}
+}
