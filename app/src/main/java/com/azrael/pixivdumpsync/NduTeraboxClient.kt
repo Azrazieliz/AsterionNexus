@@ -125,9 +125,11 @@ class NduTeraboxClient(private val ndus: String,
         return try { JSONObject(text) }
         catch (e: Exception) { throw java.io.IOException("TeraBox did not return JSON",e) }
     }
+    private class ProviderRejected(step:String,code:Int):java.io.IOException("$step rejected by TeraBox (code $code)")
     private fun ok(json: JSONObject, step: String) {
-        val code=json.optInt("errno",0)
-        if (code!=0) throw java.io.IOException("$step rejected by TeraBox (code $code)")
+        val code=json.optInt("errno",Int.MIN_VALUE)
+        if(code==Int.MIN_VALUE)throw java.io.IOException("$step returned no explicit provider status")
+        if(code!=0)throw ProviderRejected(step,code)
     }
 
     fun connect() {
@@ -184,8 +186,9 @@ class NduTeraboxClient(private val ndus: String,
      * When a remote whole-file hash is available, require it to match as well.
      */
     private fun confirmRemote(path:String,size:Long,localMd5:String,
-                              requireRemoteHash:Boolean=false):NduRemoteReceipt? {
+                              requireRemoteHash:Boolean=false,cancelled:()->Boolean={false}):NduRemoteReceipt? {
         repeat(4){attempt->
+            NduBoundUpload.active(cancelled)
             val response=request("/api/filemetas","GET",mapOf(
                 "target" to JSONArray(listOf(path)).toString(),"dlink" to "0"))
             ok(response,"Remote file verification")
@@ -196,11 +199,14 @@ class NduTeraboxClient(private val ndus: String,
                 val remoteSize=item.optLong("size",-1L)
                 val fsId=item.optLong("fs_id",0L)
                 val remoteMd5=item.optString("md5").trim()
-                if(remotePath!=path || remoteSize!=size || fsId<=0L)continue
+                if(remotePath!=path)continue
+                if(remoteSize!=size||fsId<=0L||item.optInt("isdir",0)!=0)
+                    throw java.io.IOException("Existing cloud path is not the selected original")
                 if(remoteMd5.isNotBlank() && !remoteMd5.equals(localMd5,true))
                     throw java.io.IOException("TeraBox remote hash does not match the local file")
                 if(!NduRemoteProof.matches(path,size,localMd5,remotePath,
                     remoteSize,fsId,remoteMd5,requireRemoteHash))continue
+                NduBoundUpload.active(cancelled)
                 return NduRemoteReceipt(path,size,fsId,
                     remoteMd5.ifBlank{null},System.currentTimeMillis(),item.optLong("server_mtime",0),
                     if(item.has("thumbs")) com.openlocal.office.core.FgTeraboxClient.previewUnavailable(item) else null)
@@ -212,21 +218,13 @@ class NduTeraboxClient(private val ndus: String,
     /** Recheck historical completed records before crediting them as verified. */
     fun verifyExisting(context:Context,uri:Uri,fileName:String,
                        categoryPath:String,cancelled:()->Boolean={false}):NduRemoteReceipt?{
+        val plan=NduBoundUpload.scan(context,uri,cancelled)
+        return verifyPinned(plan,fileName,categoryPath,cancelled)
+    }
+    internal fun verifyPinned(plan:NduBoundUpload.Plan,fileName:String,categoryPath:String,
+                              cancelled:()->Boolean):NduRemoteReceipt?{
         val path=NduSettings.validateDirectory(categoryPath)+"/"+safeFileName(fileName)
-        val size=context.contentResolver.openFileDescriptor(uri,"r")?.use{it.statSize}?:-1L
-        if(size<=0L)return null
-        val digest=MessageDigest.getInstance("MD5")
-        context.contentResolver.openInputStream(uri)?.use{stream->
-            val buffer=ByteArray(128*1024)
-            while(true){
-                if(cancelled())throw InterruptedException("Cloud verification cancelled")
-                val n=stream.read(buffer)
-                if(n<0)break
-                digest.update(buffer,0,n)
-            }
-        }?:return null
-        val md5=digest.digest().joinToString(""){"%02x".format(it.toInt() and 255)}
-        return confirmRemote(path,size,md5)
+        return confirmRemote(path,plan.bytes,plan.md5,true,cancelled)
     }
     fun upload(context: Context, uri: Uri, fileName: String, categoryPath: String,
                cancelled: () -> Boolean = { false },
@@ -235,94 +233,101 @@ class NduTeraboxClient(private val ndus: String,
     internal fun uploadToExisting(context:Context,uri:Uri,fileName:String,categoryPath:String,
                cancelled:()->Boolean={false},progress:(Long,Long)->Unit={_,_->}):NduRemoteReceipt =
         uploadInternal(context,uri,fileName,categoryPath,false,cancelled,progress)
+    internal fun uploadPinned(context:Context,uri:Uri,fileName:String,categoryPath:String,
+                              account:String,plan:NduBoundUpload.Plan,cancelled:()->Boolean,
+                              progress:(Long,Long)->Unit):NduRemoteReceipt{
+        val name=safeFileName(fileName);val folder=NduSettings.validateDirectory(categoryPath)
+        require(name.startsWith("nexus-"+plan.sha256+"-")){"Exact content-addressed staging path required"}
+        return NduBoundUpload.Session.open(context,account,canonicalHost,folder+"/"+name,plan).use{session->
+            transfer(context,uri,name,folder,plan,session,cancelled,progress)
+        }
+    }
     private fun uploadInternal(context:Context,uri:Uri,fileName:String,categoryPath:String,
                createMissing:Boolean,cancelled:()->Boolean,progress:(Long,Long)->Unit):NduRemoteReceipt{
-        val name=safeFileName(fileName)
-        val folder=NduSettings.validateDirectory(categoryPath)
-        val path="$folder/$name"
-        val resolver=context.contentResolver
-        val size=resolver.openFileDescriptor(uri,"r")?.use { it.statSize } ?: -1
-        require(size>0) { "Empty or inaccessible local file" }
-        require(size<=128L*1024*1024*1024) { "File larger than 128 GB" }
+        val name=safeFileName(fileName);val folder=NduSettings.validateDirectory(categoryPath)
+        val plan=NduBoundUpload.scan(context,uri,cancelled)
+        NduBoundUpload.active(cancelled)
         if(createMissing)createDirectory(folder)
-
-        val blocks=if (size>CHUNK_SIZE) JSONArray(listOf(DUMMY_MD5_A,DUMMY_MD5_B))
-            else JSONArray(listOf(DUMMY_MD5_A))
-        val pre=request("/api/precreate","POST",emptyMap(),mapOf(
-            "path" to path,"autoinit" to "1","target_path" to folder,
-            "block_list" to blocks.toString(),"local_mtime" to (System.currentTimeMillis()/1000).toString(),
-            "file_limit_switch_v34" to "true"))
-        ok(pre,"Precreate")
-        // Rapid upload is not proof that this file's bytes are present remotely.
-        // Compute the actual content hash before accepting that response.
-        if(pre.optInt("return_type")==2){
-            val whole=MessageDigest.getInstance("MD5")
-            resolver.openInputStream(uri)?.use { stream ->
-                val buffer=ByteArray(128*1024)
-                while(true){
-                    if(cancelled())throw InterruptedException("Cloud upload cancelled")
-                    val read=stream.read(buffer)
-                    if(read<0)break
-                    whole.update(buffer,0,read)
-                }
-            }?:throw java.io.IOException("Cannot read rapid-upload source")
-            val md5=whole.digest().joinToString(""){"%02x".format(it.toInt() and 255)}
-            val proof=confirmRemote(path,size,md5,requireRemoteHash=true)
-                ?: throw java.io.IOException("Rapid upload not independently verified")
-            progress(size,size)
-            return proof
+        return transfer(context,uri,name,folder,plan,null,cancelled,progress)
+    }
+    private fun transfer(context:Context,uri:Uri,name:String,folder:String,plan:NduBoundUpload.Plan,
+                         session:NduBoundUpload.Session?,cancelled:()->Boolean,progress:(Long,Long)->Unit):NduRemoteReceipt{
+        val path="$folder/$name";val size=plan.bytes
+        fun active()=NduBoundUpload.active(cancelled)
+        fun complete():NduRemoteReceipt{
+            val proof=confirmRemote(path,size,plan.md5,true,cancelled)
+                ?:throw java.io.IOException("TeraBox has not verified the exact uploaded bytes")
+            session?.clear();progress(size,size);return proof
         }
-        val uploadId=pre.optString("uploadid").takeIf { it.isNotBlank() }
-            ?: throw java.io.IOException("TeraBox did not return upload ID")
-        val locate=JSONObject(read(connection(
-            "https://jp-data.terabox.com/rest/2.0/pcs/file?method=locateupload",
-            "GET",false)))
-        val host=checkedUploadHost(locate.optString("host"))
-        val md5List=JSONArray()
-        val whole=MessageDigest.getInstance("MD5")
-        val chunkSize=chunkSizeFor(size)
-        var uploaded=0L
-        resolver.openInputStream(uri)?.use { stream ->
-            var part=0
-            val buffer=ByteArray(128*1024)
-            while(uploaded<size) {
-                if(cancelled())throw InterruptedException("Cloud upload cancelled")
-                val length=min(chunkSize.toLong(),size-uploaded).toInt()
-                val cache=File.createTempFile("asterion-cloud-part-", ".tmp",context.cacheDir)
-                try {
-                    val chunkMd5=MessageDigest.getInstance("MD5")
-                    var left=length
-                    FileOutputStream(cache).buffered().use { output ->
-                        while(left>0){
-                            if(cancelled())throw InterruptedException("Cloud upload cancelled")
-                            val n=stream.read(buffer,0,min(left,buffer.size))
-                            if(n<0)throw java.io.EOFException("Local file truncated")
-                            if(n==0)continue
-                            output.write(buffer,0,n)
-                            whole.update(buffer,0,n)
-                            chunkMd5.update(buffer,0,n)
-                            left-=n
-                        }
+        active()
+        // Only a matching read-after-write final receipt can complete a
+        // recovered session, including death after /api/create.
+        if(session?.uploadId!=null){
+            try{verifyPinned(plan,name,folder,cancelled)?.let{session.clear();progress(size,size);return it}}
+            catch(e:ProviderRejected){active()} // Provider may reject metadata for an uncommitted path.
+        }
+        var uploadId=session?.uploadId
+        if(uploadId==null){
+            // Preserve the established provider precreate negotiation. The
+            // actual block list and whole content are validated independently.
+            val blocks=if(size>CHUNK_SIZE)JSONArray(listOf(DUMMY_MD5_A,DUMMY_MD5_B))else JSONArray(listOf(DUMMY_MD5_A))
+            active()
+            val pre=request("/api/precreate","POST",emptyMap(),mapOf(
+                "path" to path,"autoinit" to "1","target_path" to folder,
+                "block_list" to blocks.toString(),"local_mtime" to (System.currentTimeMillis()/1000).toString(),
+                "file_limit_switch_v34" to "true"))
+            ok(pre,"Precreate");active()
+            if(pre.optInt("return_type")==2)return complete()
+            uploadId=pre.optString("uploadid").takeIf{it.isNotBlank()&&it.length<=1024&&it.none{c->c.isISOControl()}}
+                ?:throw java.io.IOException("TeraBox did not return a valid upload ID")
+            session?.begin(uploadId)
+        }
+        val id=checkNotNull(uploadId)
+        val accepted=session?.count?:0
+        try{
+            val host=if(accepted<plan.parts.size){
+                active()
+                val locate=JSONObject(read(connection("https://jp-data.terabox.com/rest/2.0/pcs/file?method=locateupload","GET",false)))
+                checkedUploadHost(locate.optString("host"))
+            }else ""
+            // Revalidate all source chunks even when remote acknowledged
+            // parts need not be retransmitted. A mutable donor cannot supply
+            // a new file under the old original's staging identity.
+            var uploaded=0L
+            context.contentResolver.openInputStream(uri)?.buffered()?.use{stream->
+                for((index,part) in plan.parts.withIndex()){
+                    active()
+                    if(index<accepted)NduBoundUpload.copyPart(stream,null,part,cancelled)
+                    else{
+                        require(context.cacheDir.usableSpace>part.bytes.toLong()+32L*1024*1024){"Insufficient temporary part space"}
+                        val cache=File.createTempFile("asterion-cloud-part-",".tmp",context.cacheDir)
+                        try{
+                            FileOutputStream(cache).buffered().use{output->NduBoundUpload.copyPart(stream,output,part,cancelled)}
+                            uploadChunk(host,path,id,index,name,cache,part.md5,cancelled)
+                            session?.acknowledged(index,part.md5)
+                        }finally{cache.delete()}
                     }
-                    val md5=chunkMd5.digest()
-                        .joinToString(""){"%02x".format(it.toInt() and 255)}
-                    uploadChunk(host,path,uploadId,part,name,cache,md5)
-                    md5List.put(md5)
-                    uploaded+=length
-                    progress(uploaded,size)
-                    part++
-                }finally{cache.delete()}
-            }
-        } ?: throw java.io.IOException("Cannot read local download")
-        val finalized=request("/api/create","POST",
-            mapOf("isdir" to "0","rtype" to "1"),
-            mapOf("path" to path,"size" to size.toString(),"uploadid" to uploadId,
-                "target_path" to folder,"block_list" to md5List.toString(),
+                    uploaded+=part.bytes;progress(uploaded,size)
+                }
+                active();require(stream.read()==-1){"Original grew during publication"}
+            }?:throw java.io.IOException("Cannot read exact upload source")
+            active()
+            val finalized=request("/api/create","POST",mapOf("isdir" to "0","rtype" to "1"),mapOf(
+                "path" to path,"size" to size.toString(),"uploadid" to id,"target_path" to folder,
+                "block_list" to JSONArray(plan.parts.map{it.md5}).toString(),
                 "local_mtime" to (System.currentTimeMillis()/1000).toString()))
-        ok(finalized,"Finalize upload")
-        val md5=whole.digest().joinToString(""){"%02x".format(it.toInt() and 255)}
-        return confirmRemote(path,size,md5)
-            ?: throw java.io.IOException("TeraBox has not confirmed the uploaded file")
+            ok(finalized,"Finalize upload")
+            return complete()
+        }catch(e:ProviderRejected){
+            // An explicit session rejection is different from a lost
+            // network reply. Reconcile the exact path before retiring it;
+            // otherwise retain acknowledgements across cancellation/timeouts.
+            active()
+            val verified=try{verifyPinned(plan,name,folder,cancelled)}catch(_:ProviderRejected){null}
+            if(verified!=null){session?.clear();return verified}
+            session?.clear()
+            throw e
+        }
     }
 
     /** Public URL -> TeraBox cloud. It does not touch Android file storage.
@@ -457,7 +462,7 @@ class NduTeraboxClient(private val ndus: String,
     }
 
     private fun uploadChunk(host:String, path:String, uploadId:String, part:Int,
-                            name:String, data:File, md5:String) {
+                            name:String, data:File, md5:String,cancelled:()->Boolean) {
         val uri="https://$host/rest/2.0/pcs/superfile2?"+formEncode(
             linkedMapOf("method" to "upload","path" to path,
                 "uploadid" to uploadId,"partseq" to part.toString(),
@@ -468,26 +473,39 @@ class NduTeraboxClient(private val ndus: String,
         val suffix="\r\n--$boundary--\r\n".toByteArray()
         var failure:Exception?=null
         repeat(4) { attempt ->
+            NduBoundUpload.active(cancelled)
             if(attempt>0) Thread.sleep(1200L*(attempt+1))
+            NduBoundUpload.active(cancelled)
             try {
                 val conn=connection(uri,"POST",true)
                 conn.doOutput=true
                 conn.setRequestProperty("Content-Type","multipart/form-data; boundary=$boundary")
                 conn.setFixedLengthStreamingMode(prefix.size.toLong()+data.length()+
                     suffix.size.toLong())
-                conn.outputStream.use { output ->
-                    output.write(prefix)
-                    data.inputStream().buffered().use { input ->
-                        input.copyTo(output,128*1024)
+                try{
+                    conn.outputStream.use { output ->
+                        output.write(prefix)
+                        data.inputStream().buffered().use { input ->
+                            val buffer=ByteArray(128*1024)
+                            while(true){
+                                NduBoundUpload.active(cancelled)
+                                val n=input.read(buffer);if(n<0)break
+                                if(n==0)throw java.io.IOException("Upload part made no progress")
+                                output.write(buffer,0,n)
+                            }
+                        }
+                        NduBoundUpload.active(cancelled);output.write(suffix)
                     }
-                    output.write(suffix)
-                }
-                val result=JSONObject(read(conn))
-                val remoteHash=result.optString("md5")
-                if(!remoteHash.equals(md5,true))
-                    throw java.io.IOException("TeraBox chunk integrity mismatch")
-                return
-            } catch (e:Exception) { failure=e }
+                    val result=JSONObject(read(conn))
+                    if(result.has("errno"))ok(result,"Upload part")
+                    val remoteHash=result.optString("md5")
+                    if(!remoteHash.equals(md5,true))
+                        throw java.io.IOException("TeraBox chunk integrity mismatch")
+                    NduBoundUpload.active(cancelled)
+                    return
+                }finally{conn.disconnect()}
+            } catch (e:ProviderRejected) {throw e}
+              catch (e:Exception) {NduBoundUpload.active(cancelled);failure=e}
         }
         throw java.io.IOException("TeraBox upload chunk failed: " +
             (failure?.message ?: "unknown"))

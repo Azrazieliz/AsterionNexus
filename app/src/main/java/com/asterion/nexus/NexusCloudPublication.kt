@@ -497,9 +497,10 @@ object NexusCloudPublication {
         val cloud=FgTeraboxClient.forScope(context,account.browserScope)
         cloud.requireScope(account.browserScope)
         val safeName=NduTeraboxClient.safeFileName(name)
+        val plan=com.azrael.pixivdumpsync.NduBoundUpload.scan(context,uri,::stop,item.sha256,item.length)
         // On retry, credit a pre-existing final path only if its actual
         // remote whole-file hash matches the original.
-        val existing=runCatching{client.verifyExisting(context,uri,safeName,folder,::stop)}.getOrNull()
+        val existing=runCatching{client.verifyPinned(plan,safeName,folder,::stop)}.getOrNull()
         if(existing?.hashVerified==true){
             requireReadable(context,item,cloud,existing)
             recordLocation(context,item,account.browserScope,existing)
@@ -512,19 +513,19 @@ object NexusCloudPublication {
         // Recover a previously staged upload if one exists, but do not
         // create a new publishing subdirectory in the owner's hierarchy.
         val legacyName=sha+"-"+safeName.takeLast(120)
-        val legacy=runCatching{client.verifyExisting(context,uri,legacyName,folder+"/Nexus publishing",::stop)}
+        val legacy=runCatching{client.verifyPinned(plan,legacyName,folder+"/Nexus publishing",::stop)}
             .getOrNull()?.takeIf{it.hashVerified}
         val stageName="nexus-"+sha+"-"+safeName.takeLast(100)
-        val staged=legacy?:runCatching{client.verifyExisting(context,uri,stageName,folder,::stop)}
+        val staged=legacy?:runCatching{client.verifyPinned(plan,stageName,folder,::stop)}
             .getOrNull()?.takeIf{it.hashVerified}
-            ?:client.uploadToExisting(context,uri,stageName,folder,cancelled=::stop,progress=progress)
-        check(staged.size==item.length&&staged.fsId>0){"Remote staging identity/length mismatch"}
+            ?:client.uploadPinned(context,uri,stageName,folder,account.scope,plan,::stop,progress)
+        check(staged.size==item.length&&staged.fsId>0&&staged.hashVerified&&staged.remoteMd5.equals(plan.md5,true)){"Remote staging identity/length mismatch"}
         check(!stop()){"Publication cancelled"}
         cloud.requireScope(browserScope)
         cloud.moveFileChecked(staged.path,folder,safeName,item.length)
         cloud.requireScope(browserScope)
         check(!stop()){"Publication account changed before receipt"}
-        val final=client.verifyExisting(context,uri,safeName,folder,::stop)
+        val final=client.verifyPinned(plan,safeName,folder,::stop)
             ?:throw IllegalStateException("Remote final file not verified")
         check(final.hashVerified){"Remote final checksum is unavailable"}
         requireReadable(context,item,cloud,final)
@@ -550,37 +551,26 @@ object NexusCloudPublication {
         val cloud=FgTeraboxClient.forScope(context,account.browserScope)
         NexusPublicationFolders.requireExisting(cloud,account.browserScope,folder)
         val safeName=NduTeraboxClient.safeFileName(name)
-        val size=context.contentResolver.openFileDescriptor(uri,"r")?.use{it.statSize}?:-1L
-        require(size>0){"Original size unavailable"}
-        val digest=java.security.MessageDigest.getInstance("SHA-256")
-        val prefix=ByteArray(minOf(4096L,size).toInt())
-        context.contentResolver.openInputStream(uri)?.use{stream->
-            val buffer=ByteArray(128*1024)
-            var received=0L
-            while(true){
-                if(stop())throw InterruptedException("Publication cancelled")
-                val count=stream.read(buffer)
-                if(count<0)break
-                if(count>size-received)throw java.io.IOException("Original length changed")
-                if(received<prefix.size){
-                    val start=received.toInt()
-                    buffer.copyInto(prefix,start,0,minOf(count,prefix.size-start))
-                }
-                digest.update(buffer,0,count)
-                received+=count
-            }
-            check(received==size){"Original length changed"}
-        }?:error("Original unavailable")
-        val sha=digest.digest().joinToString(""){"%02x".format(it.toInt() and 255)}
+        val plan=com.azrael.pixivdumpsync.NduBoundUpload.scan(context,uri,::stop)
+        val size=plan.bytes
+        val sha=plan.sha256
         fun requireReadable(receipt:NduRemoteReceipt){
-            check(!stop()&&receipt.size==size){"Publication cancelled or original changed"}
+            check(!stop()&&receipt.size==size&&receipt.remoteMd5.equals(plan.md5,true)){"Publication cancelled or original changed"}
             cloud.requireScope(account.browserScope)
-            check(cloud.readRange(receipt.path,0,prefix.size).contentEquals(prefix)){
-                "TeraBox original cannot be read back"
+            // Donor URIs can be replaced while uploading. Revalidate their
+            // complete current source before permitting the outbox receipt.
+            context.contentResolver.openInputStream(uri)?.buffered()?.use{
+                com.azrael.pixivdumpsync.NduBoundUpload.verifyStream(it,plan,::stop)
+            }?:error("Original unavailable")
+            cloud.openRangeStream(receipt.path,0,size).use{
+                com.azrael.pixivdumpsync.NduBoundUpload.verifyStream(it,plan,::stop)
             }
+            cloud.requireScope(account.browserScope)
+            val current=NexusCloudOperations.inspect(context,account.browserScope,receipt.path)
+            check(current.fsId==receipt.fsId&&current.bytes==size&&current.md5.equals(plan.md5,true)){"Remote donor revision changed"}
             check(!stop()){"Publication cancelled"}
         }
-        val existing=runCatching{client.verifyExisting(context,uri,safeName,folder,::stop)}
+        val existing=runCatching{client.verifyPinned(plan,safeName,folder,::stop)}
             .getOrNull()?.takeIf{it.hashVerified}
         if(existing!=null){
             requireReadable(existing)
@@ -588,15 +578,15 @@ object NexusCloudPublication {
         }
         check(!stop()){"Publication cancelled"}
         val stageName="nexus-"+sha+"-"+safeName.takeLast(100)
-        val previous=runCatching{client.verifyExisting(context,uri,stageName,folder,::stop)}
+        val previous=runCatching{client.verifyPinned(plan,stageName,folder,::stop)}
             .getOrNull()?.takeIf{it.hashVerified}
-        val staged=previous?:client.uploadToExisting(context,uri,stageName,folder,::stop,progress)
+        val staged=previous?:client.uploadPinned(context,uri,stageName,folder,account.scope,plan,::stop,progress)
         check(staged.size==size&&staged.fsId>0&&staged.hashVerified){"Remote donor bytes require matching hash evidence"}
         check(!stop()){"Publication cancelled"}
         cloud.requireScope(account.browserScope)
         cloud.moveFileChecked(staged.path,folder,safeName,size)
         check(!stop()){"Publication account changed before receipt"}
-        val final=client.verifyExisting(context,uri,safeName,folder,::stop)
+        val final=client.verifyPinned(plan,safeName,folder,::stop)
             ?:error("Remote final donor original not verified")
         check(final.size==size&&final.hashVerified){"Remote donor original hash unverified"}
         requireReadable(final)
