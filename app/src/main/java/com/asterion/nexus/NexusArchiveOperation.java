@@ -60,7 +60,7 @@ public final class NexusArchiveOperation {
                     .append(plan.files.size()).append(" files · ").append(plan.directories.size()).append(" folders · ")
                     .append(android.text.format.Formatter.formatFileSize(app,plan.bytes)).append(" expanded\n\n");
                 for(int i=0;i<Math.min(plan.files.size(),30);i++)
-                    summary.append(plan.files.get(i).path).append('\n');
+                    summary.append(plan.files.get(i).originalPath).append('\n');
                 if(plan.files.size()>30)summary.append("… ").append(plan.files.size()-30).append(" more\n");
                 summary.append("\nExtract to a connected folder to preserve paths and empty members. The original archive is retained.");
                 boolean flatAllowed=selection.getRegistered()!=null&&!plan.files.isEmpty()&&

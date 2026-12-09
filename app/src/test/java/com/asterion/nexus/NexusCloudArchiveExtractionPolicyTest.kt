@@ -1,0 +1,30 @@
+package com.asterion.nexus
+
+import com.azrael.pixivdumpsync.NduCloudQueue
+import org.junit.Assert.*
+import org.junit.Test
+
+class NexusCloudArchiveExtractionPolicyTest {
+    @Test fun folderIdentityIsPartOfEveryExplicitReservation(){
+        val d=NexusCloudArchiveExtraction.Destination("browser","upload","Account")
+        val sha="a".repeat(64)
+        val folder=NexusCloudArchiveExtraction.Folder("/Books",101)
+        val id=NexusCloudArchiveExtraction.bindingId(sha,"source",d,folder,"Pages")
+        assertNotEquals(id,NexusCloudArchiveExtraction.bindingId(sha,"source",d,folder.copy(id=102),"Pages"))
+        assertNotEquals(id,NexusCloudArchiveExtraction.bindingId(sha,"source",d.copy(upload="other"),folder,"Pages"))
+        val legacy=NduCloudQueue.publicationObligation("page.png","/Books/Pages",null)
+        assertEquals(NexusOriginalStore.sourceKey("page.png\n/Books/Pages"),legacy)
+        val pinned=NduCloudQueue.publicationObligation("page.png","/Books/Pages",201)
+        assertNotEquals(legacy,pinned)
+        assertNotEquals(pinned,NduCloudQueue.publicationObligation("page.png","/Books/Pages",202))
+        assertNotEquals(NexusCloudPublication.pinnedStageName(201,sha,"page.png"),
+            NexusCloudPublication.pinnedStageName(202,sha,"page.png"))
+    }
+    @Test fun exactPathSpellingAndTraversal(){
+        assertEquals("/Books/日本語/Pages",NexusCloudArchiveExtraction.childPath("/Books/日本語","Pages"))
+        assertEquals("/Archives",NexusCloudArchiveExtraction.childPath("/","Archives"))
+        for(name in listOf("..","a/b","a\\b","name ","name.")){
+            assertTrue(runCatching{NexusCloudArchiveExtraction.childPath("/Books",name)}.isFailure)
+        }
+    }
+}

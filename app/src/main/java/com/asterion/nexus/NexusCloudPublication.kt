@@ -459,7 +459,7 @@ object NexusCloudPublication {
 
     private fun independentEdition(item:NexusRegistry.Item)=item.sourceKind in setOf(
         "nexus-comic","nexus-novel","nexus-assembly","nexus-video-edit","nexus-derivative",
-        "nexus-translation","nexus-extraction","office-edit")
+        "nexus-translation","nexus-extraction","nexus-extraction-folder","office-edit")
     fun enqueueIfConnected(context:Context,item:NexusRegistry.Item):Boolean=withArtworkIntakeLock(context){
         if(item.sourceKind=="nexus-extraction-folder")return@withArtworkIntakeLock NduCloudQueue(context).use{
             it.hasAnyPublication(NexusLibraryProvider.uriFor(context,item.sha256).toString())
@@ -530,6 +530,10 @@ object NexusCloudPublication {
             publishRegisteredLocked(context,client,uri,name,folder,account,::stop,progress,destinationFolderId)
         }
     }
+    internal fun pinnedStageName(folderId:Long,sha:String,name:String):String{
+        require(folderId>0&&NexusCorpusProtocol.sha.matches(sha))
+        return "nexus-folder-"+NexusOriginalStore.sourceKey(folderId.toString()+"\n"+sha+"\n"+name)
+    }
     private fun publishRegisteredLocked(context:Context,client:NduTeraboxClient,uri:Uri,name:String,folder:String,
                 account:NduSettings.UploadAccount,stop:()->Boolean,progress:(Long,Long)->Unit,destinationFolderId:Long?):NduRemoteReceipt{
         check(!stop()){"TeraBox publication account not aligned"}
@@ -579,9 +583,9 @@ object NexusCloudPublication {
         // create a new publishing subdirectory in the owner's hierarchy.
         val legacyName=sha+"-"+safeName.takeLast(120)
         val legacyFolder=folder+"/Nexus publishing"
-        val legacy=if(cloud.existingDirectory(legacyFolder))
+        val legacy=if(destinationFolderId==null&&cloud.existingDirectory(legacyFolder))
             client.verifyPinned(plan,legacyName,legacyFolder,stop) else null
-        val stageName="nexus-"+sha+"-"+safeName.takeLast(100)
+        val stageName=destinationFolderId?.let{pinnedStageName(it,sha,safeName)}?:("nexus-"+sha+"-"+safeName.takeLast(100))
         folderCheck()
         val staged=legacy?:client.verifyPinned(plan,stageName,folder,stop)
             ?:run{folderCheck();client.uploadPinned(context,uri,stageName,folder,account.scope,plan,stop,progress)}

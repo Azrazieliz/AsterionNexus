@@ -349,14 +349,14 @@ internal object NexusArchiveFolderExtraction {
         }
     }
 
-    private fun <T> task(a:Activity,label:String,work:(AtomicBoolean,(Int,Int)->Unit)->T,done:(T)->Unit){
+    internal fun <T> task(a:Activity,label:String,work:(AtomicBoolean,(Int,Int)->Unit)->T,done:(T)->Unit){
         val stop=AtomicBoolean(false)
         val dialog=AlertDialog.Builder(a).setTitle(label).setMessage("Checking the selected original and destination")
             .setNegativeButton("Cancel"){_,_->stop.set(true)}.create()
         dialog.setOnCancelListener{stop.set(true)};dialog.show()
         worker.execute{
             val result=runCatching{work(stop){completed,total->
-                a.runOnUiThread{if(dialog.isShowing)dialog.setMessage(completed.toString()+" / "+total+" files and folders verified")}
+                a.runOnUiThread{if(dialog.isShowing)dialog.setMessage(completed.toString()+" / "+total+" items processed")}
             }}
             a.runOnUiThread{
                 if(a.isDestroyed||a.isFinishing)return@runOnUiThread
@@ -381,13 +381,20 @@ internal object NexusArchiveFolderExtraction {
             NexusSourceRegistry(a).roots().filter{it.authority!=FgTeraboxDocumentsProvider.AUTHORITY&&
                 NexusDeviceOrganization.hasWrite(a,it)}.map{it to label(a,it)}
         }){roots->
-            if(roots.isEmpty())AlertDialog.Builder(a).setTitle("No writable device folder")
-                .setMessage("Enable organization for an existing connected device folder in Library, then reopen this archive.")
+            val cloud=NexusCloudArchiveExtraction.destination(a)
+            val choices=mutableListOf<String>()
+            if(cloud!=null)choices.add("TeraBox · "+cloud.label)
+            choices.addAll(roots.map{it.second})
+            if(choices.isEmpty())AlertDialog.Builder(a).setTitle("No writable destination")
+                .setMessage("Connect TeraBox publication or enable organization for an existing connected device folder in Library.")
                 .setPositiveButton("Close",null).show()
             else AlertDialog.Builder(a).setTitle("Extract to connected folder")
-                .setItems(roots.map{it.second}.toTypedArray()){_,which->
-                    val tree=roots[which].first
-                    browse(a,selection,tree,listOf(DocumentsContract.getTreeDocumentId(tree)))
+                .setItems(choices.toTypedArray()){_,which->
+                    if(cloud!=null&&which==0)NexusCloudArchiveExtraction.choose(a,selection,cloud)
+                    else {
+                        val tree=roots[which-if(cloud!=null)1 else 0].first
+                        browse(a,selection,tree,listOf(DocumentsContract.getTreeDocumentId(tree)))
+                    }
                 }.setNegativeButton("Cancel",null).show()
         }
     }
@@ -400,7 +407,7 @@ internal object NexusArchiveFolderExtraction {
             AlertDialog.Builder(a).setTitle("Choose destination folder").setItems(options.toTypedArray()){_,which->
                 when{
                     which==0->{
-                        val entry=EditText(a).apply{isSingleLine=true;setText(source.title.substringBeforeLast('.').take(180)+" extracted")}
+                        val entry=EditText(a).apply{setSingleLine();setText(source.title.substringBeforeLast('.').take(180)+" extracted")}
                         AlertDialog.Builder(a).setTitle("Output folder").setView(entry)
                             .setMessage("Create a new folder or resume this exact extraction. All member paths are retained. Existing unrelated files are never replaced.")
                             .setNegativeButton("Cancel",null).setPositiveButton("Extract / resume"){_,_->
