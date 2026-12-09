@@ -39,6 +39,7 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
         var confirming by remember{mutableStateOf<String?>(null)}
         var busy by remember{mutableStateOf(false)}
         var receipt by remember{mutableStateOf<JSONObject?>(null)}
+        var retained by remember{mutableStateOf<JSONObject?>(null)}
         var error by remember{mutableStateOf("")}
         fun run(action:suspend(CancellationSignal)->Unit){
             if(busy)return
@@ -82,6 +83,16 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
             else error="Select at most 256 exact cooperating native files per session."
         }
         LaunchedEffect(Unit){refresh()}
+        LaunchedEffect(grant,local,dependencies,busy){
+            retained=null
+            val g=grant;val f=local
+            if(!busy&&g!=null&&f!=null){
+                try{retained=withContext(Dispatchers.IO){
+                    NexusAcquisitionReceipts.retained(applicationContext,f,g,dependencies)
+                }}catch(e:kotlinx.coroutines.CancellationException){throw e}
+                catch(e:Exception){error=e.message?:"Retained native receipt unavailable"}
+            }
+        }
         confirming?.let{operation->
             AlertDialog(onDismissRequest={confirming=null},title={Text(if(operation=="authorize")"Authorize native E09 acquisition?" else "Cancel retained native acquisition?")},
                 text={Text(if(operation=="authorize")
@@ -122,6 +133,15 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                 Button(enabled=!busy,onClick={execute("advance")}){Text("Advance one native slice")}
                 TextButton(enabled=!busy,onClick={execute("candidate")}){Text("Inspect unaccepted candidate receipt")}
                 TextButton(enabled=!busy,onClick={confirming="cancel"}){Text("Cancel native job")}
+            }
+            retained?.let{r->
+                Text("Retained host recovery receipt",style=MaterialTheme.typography.titleMedium)
+                Text(if(r.optBoolean("selectedScopeMatches"))
+                    "Historical receipt for this exact selection; inspect the signed native job to recover live state."
+                    else "Historical receipt belongs to a different grant or dependency selection. Reauthorize and inspect; it does not establish current progress.")
+                if(r.optString("state")=="pending-native-inspection")
+                    Text("Previous operation may have been interrupted. Inspect the native journal before resuming; do not infer its outcome.",color=MaterialTheme.colorScheme.error)
+                Text(r.toString(2).take(16000))
             }
             receipt?.let{r->
                 Text("Native result",style=MaterialTheme.typography.titleMedium)

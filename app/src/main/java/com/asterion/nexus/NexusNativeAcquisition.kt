@@ -103,14 +103,17 @@ internal object NexusNativeAcquisition {
     /** Only the typed upstream acquisition methods are available here. Each
      * activation reopens the signed source and the actual retained index;
      * interruption does not start a different population or job. */
-    fun operation(c:Context,file:File,g:Grant,key:Uri,dependencies:List<Uri>,operation:String,
+    @Synchronized fun operation(c:Context,file:File,g:Grant,key:Uri,dependencies:List<Uri>,operation:String,
                   signal:CancellationSignal):JSONObject{
         require(operation in setOf("start","advance","inspect","candidate","cancel"))
         val target=file.canonicalFile
         require(target.parentFile==File(c.filesDir,"asterion-documents").canonicalFile&&target.isFile)
+        signal.throwIfCanceled()
+        val operationId=NexusAcquisitionReceipts.begin(c,target,g,dependencies,operation)
+        try{
         val prepared=frontiers(c,g)
         NexusNativeHost.initialize(c)
-        return NexusNativeMigration.pinned(c,key,signal,32){keyPath->
+        val receipt=NexusNativeMigration.pinned(c,key,signal,32){keyPath->
             require(keyPath.length()==32L){"Exact owner signing key required"}
             val owner=NexusPartnerBridge.embeddedOwner(c)
             val work=File(c.noBackupFilesDir,"asterion-native-acquisition-work/"+g.revision).canonicalFile
@@ -141,19 +144,20 @@ internal object NexusNativeAcquisition {
                                 partition?.let{NexusCorpusPartition.assertCurrent(c,it)}
                                 val result=JSONObject(runtime.request(q.toString()))
                                 partition?.let{NexusCorpusPartition.assertCurrent(c,it)}
-                                if(operation=="candidate"){
-                                    require(result.optString("state")=="unaccepted-native-closure"&&
-                                        result.get("accepted")==false&&result.get("canonicalWrite")==false)
-                                    // Native candidate spans stay in the native durable work.
-                                    // Return only its actual receipt, not a second candidate file.
-                                    result.remove("nativeCandidate")
-                                }
-                                result
+                                NexusAcquisitionReceipts.validate(result,operation,g.job,g.namespace,g.revision,
+                                    g.request.getString("derivative"),g.request.getString("namespace"))
                             }finally{signal.setOnCancelListener(null)}
                         }
                     }
                 }
             }
+        }
+        NexusAcquisitionReceipts.finish(c,target,g,operationId,receipt)
+        return receipt
+        }catch(e:Exception){
+            try{NexusAcquisitionReceipts.uncertain(c,target,g,operationId,e)}
+            catch(journalError:Exception){e.addSuppressed(journalError)}
+            throw e
         }
     }
 }
