@@ -22,7 +22,6 @@ import com.openlocal.office.core.FgTeraboxClient
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.FileNotFoundException
-import java.security.MessageDigest
 import java.util.concurrent.Semaphore
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -243,47 +242,71 @@ class NexusCorpusProvider:ContentProvider(){
             throw FileNotFoundException(if(e is NexusCorpusProtocol.Denied)e.code+": "+e.safeReason else "Original unavailable")
         }finally{Binder.restoreCallingIdentity(identity)}
     }
-    /** Preserve a real nonseekable SAF original without permanent staging.
-     * A reliable pipe reports a short/changed/revoked stream as an error.
-     * The native consumer independently validates its admitted source digest.
-     * The same three provider read permits bound these workers. */
     private fun sequentialOriginal(grant:OpenGrant,source:ParcelFileDescriptor,extent:Long,
-                                   signal:CancellationSignal?,release:()->Unit):ParcelFileDescriptor{
-        val ends=ParcelFileDescriptor.createReliablePipe()
-        val reader=ends[0];val writer=ends[1]
+                                   signal:CancellationSignal?,release:()->Unit):ParcelFileDescriptor=
+        NexusSequentialSource.open(sequenceWorkers,source,extent,grant.source.asset.getString("originalSha256"),signal,
+            {live(grant);Unit},{checkDevice(grant)},release)
+
+    /** Ordinary SAF access does not hash, stage, or demand an extent.
+     * Retain live grants through the same bounded range/pipe infrastructure
+     * used for selected evidence, without asserting a verified digest. */
+    private fun openObservedDevice(original:NexusCorpusInventory.Observed,source:NexusObservedLibrary.Live,
+                                   signal:CancellationSignal?,resolveCurrent:()->NexusCorpusInventory.Observed):ParcelFileDescriptor{
+        val c=app()
+        P.require(readSlots.tryAcquire(),"RESOURCE","Concurrent original read limit reached; retry after release")
+        val released=java.util.concurrent.atomic.AtomicBoolean(false)
+        fun release(){if(released.compareAndSet(false,true))readSlots.release()}
+        var opened:ParcelFileDescriptor?=null
+        fun revision(){
+            signal?.throwIfCanceled()
+            val actual=NexusObservedLibrary.check(c,resolveCurrent())
+            P.require(actual.uri==source.uri&&actual.bytes==source.bytes,"STALE","Device original changed")
+        }
         try{
-            sequenceWorkers.execute{
-                var failure:String?=null
-                try{
-                    val input=ParcelFileDescriptor.AutoCloseInputStream(source)
-                    val output=ParcelFileDescriptor.AutoCloseOutputStream(writer)
-                    input.use{
-                        val buffer=ByteArray(256*1024)
-                        val sha=MessageDigest.getInstance("SHA-256")
-                        var count=0L
-                        var last=0L
-                        while(true){
-                            signal?.throwIfCanceled();live(grant)
-                            val n=input.read(buffer);if(n<0)break
-                            P.require(n>0&&n<=extent-count,"INTEGRITY","Original stream length changed")
-                            sha.update(buffer,0,n);output.write(buffer,0,n);count+=n
-                            if(count-last>=2L*1024*1024){checkDevice(grant);last=count}
-                        }
-                        checkDevice(grant)
-                        P.require(count==extent&&P.hex(sha.digest())==grant.source.asset.getString("originalSha256"),
-                            "INTEGRITY","Original stream digest changed")
-                        output.flush()
-                    }
-                }catch(e:Exception){failure=if(e is NexusCorpusProtocol.Denied)e.code else "UNAVAILABLE"}
-                finally{
-                    try{if(failure==null)writer.close()else writer.closeWithError(failure)}
-                    catch(_:Exception){}
-                    try{source.close()}catch(_:Exception){}
-                    release()
-                }
+            revision()
+            val fd=NexusObservedLibrary.openDevice(c,original,signal)
+            opened=fd
+            val stat=Os.fstat(fd.fileDescriptor)
+            val extent=source.bytes
+            val seekable=extent>=0&&OsConstants.S_ISREG(stat.st_mode)&&
+                runCatching{Os.lseek(fd.fileDescriptor,0,OsConstants.SEEK_SET);true}.getOrDefault(false)
+            if(!seekable){
+                val pipe=NexusSequentialSource.open(sequenceWorkers,fd,extent,null,signal,{resolveCurrent();Unit},::revision,::release)
+                opened=null
+                return pipe
             }
-            return reader
-        }catch(e:Exception){reader.close();writer.close();throw e}
+            P.require(stat.st_size==extent,"STALE","Device original extent changed")
+            fun inode(){
+                val current=Os.fstat(fd.fileDescriptor)
+                P.require(current.st_dev==stat.st_dev&&current.st_ino==stat.st_ino&&current.st_size==stat.st_size&&
+                    current.st_mtime==stat.st_mtime&&current.st_ctime==stat.st_ctime,"STALE","Device original inode changed")
+            }
+            val callback=object:ProxyFileDescriptorCallback(){
+                override fun onGetSize():Long=try{revision();inode();extent}
+                    catch(_:Exception){throw ErrnoException("Original unavailable",OsConstants.EACCES)}
+                @Synchronized override fun onRead(offset:Long,size:Int,data:ByteArray):Int{
+                    try{
+                        revision();inode()
+                        P.require(offset>=0&&size>=0&&size<=data.size,"SCHEMA","Invalid device original range")
+                        if(offset>=extent||size==0)return 0
+                        val count=minOf(size.toLong(),extent-offset).toInt()
+                        var done=0
+                        while(done<count){
+                            signal?.throwIfCanceled();resolveCurrent()
+                            val n=Os.pread(fd.fileDescriptor,data,done,count-done,offset+done)
+                            P.require(n>0&&n<=count-done,"INTEGRITY","Device original range incomplete")
+                            done+=n
+                        }
+                        inode();revision();return done
+                    }catch(_:Exception){throw ErrnoException("Device original unavailable or revoked",OsConstants.EIO)}
+                }
+                @Synchronized override fun onRelease(){try{fd.close()}finally{release()}}
+            }
+            val proxy=c.getSystemService(StorageManager::class.java).openProxyFileDescriptor(
+                ParcelFileDescriptor.MODE_READ_ONLY,callback,handler())
+            opened=null
+            return proxy
+        }catch(e:Exception){try{opened?.close()}finally{release()};throw e}
     }
     private fun openObserved(uri:Uri,uid:Int,signal:CancellationSignal?):ParcelFileDescriptor{
         val c=app();val p=caller(uid)
@@ -304,9 +327,7 @@ class NexusCorpusProvider:ContentProvider(){
             }
         }
         val source=NexusObservedLibrary.check(c,original)
-        // Do not impose a hashing or seekability gate on ordinary device
-        // access. Native consumers can read sequential content as needed.
-        if(source.cloud==null)return NexusObservedLibrary.openDevice(c,original,signal)
+        if(source.cloud==null)return openObservedDevice(original,source,signal,::resolveCurrent)
         P.require(source.bytes>=0,"UNAVAILABLE","Cloud original length unavailable")
         P.require(readSlots.tryAcquire(),"RESOURCE","Concurrent original read limit reached; retry after release")
         val released=java.util.concurrent.atomic.AtomicBoolean(false)
