@@ -42,8 +42,8 @@ final class NexusArchiveRecovery {
     private static String memberIdentity(String archive,String path,String format){
         String legacy=memberIdentity(archive,path);
         if("zip".equals(format))return legacy;
-        if(!"rar4".equals(format))throw new IllegalArgumentException("Unsupported archive member format");
-        return "nexus-rar4-extraction-v1:"+archive+":"+path;
+        if(!Set.of("rar4","rar5","rar4-native").contains(format))throw new IllegalArgumentException("Unsupported archive member format");
+        return "nexus-"+format+"-extraction-v1:"+archive+":"+path;
     }
     private static File memberFile(File stage,int i)throws IOException{
         File f=new File(stage,"member-"+i+".bin");
@@ -128,7 +128,7 @@ final class NexusArchiveRecovery {
                 require(NexusOriginalStore.matches(archive,original.length,original.sha256),"Archive changed before extraction");
                 try(NexusArchiveSession session=NexusArchiveSession.open(archive,stop::get)){
                 plan=session.plan;
-                if("rar4".equals(plan.format))job="nexus-rar4-extraction-v1:"+original.sha256;
+                if(!"zip".equals(plan.format))job="nexus-"+plan.format+"-extraction-v1:"+original.sha256;
                 registry.job(job,"QUEUED",0,null);
                 require(!plan.files.isEmpty()&&plan.files.stream().allMatch(member->member.length>0),
                     "This archive contains empty files; extract to an authorized folder to preserve them exactly");

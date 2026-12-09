@@ -24,11 +24,13 @@ public final class NexusRarBook implements Closeable {
     private static final long MAX_ARCHIVE=1024L*1024*1024,MAX_EXPANDED=2L*1024*1024*1024;
     private static final int MAX_PAGE=32*1024*1024,MAX_ENTRIES=10000;
     private final Archive archive;
+    private final NexusNativeRar nativeRar;
     private final List<Page> pages=new ArrayList<>();
     private boolean closed;
     private static final class Page{
-        final FileHeader header;final String name,mime;
-        Page(FileHeader header,String name,String mime){this.header=header;this.name=name;this.mime=mime;}
+        final FileHeader header;final NexusNativeRar.Entry nativeEntry;final String name,mime;
+        Page(FileHeader header,String name,String mime){this.header=header;this.nativeEntry=null;this.name=name;this.mime=mime;}
+        Page(NexusNativeRar.Entry entry,String mime){this.header=null;this.nativeEntry=entry;this.name=entry.path;this.mime=mime;}
     }
     private static void require(boolean valid,String message)throws IOException{
         if(!valid)throw new IOException(message);
@@ -142,9 +144,35 @@ public final class NexusRarBook implements Closeable {
         try{preflight(channel,source.length(),true,cancelled);}finally{channel.close();}
         return new Archive(source,archiveOptions());
     }
-    public NexusRarBook(File source)throws Exception{
-        this(localArchive(source));
+    private static final class Decoder {
+        final Archive legacy;final NexusNativeRar nativeRar;
+        Decoder(Archive archive,NexusNativeRar nativeRar){legacy=archive;this.nativeRar=nativeRar;}
     }
+    private static Decoder decoder(SeekableReadOnlyByteChannel channel,long size)throws Exception{
+        try{
+            require(size>7&&size<=MAX_ARCHIVE,"RAR original exceeds reader budget");
+            int generation=NexusNativeRar.generation(channel,size);
+            if(generation==5)return new Decoder(null,new NexusNativeRar(channel,size,5,MAX_ENTRIES,MAX_EXPANDED,()->false));
+            try{
+                preflight(channel,size);channel.setPosition(0);
+            }catch(IOException legacyRejected){
+                if(Thread.currentThread().isInterrupted())throw legacyRejected;
+                channel.setPosition(0);
+                return new Decoder(null,new NexusNativeRar(channel,size,4,MAX_ENTRIES,MAX_EXPANDED,()->false));
+            }
+            Archive legacy=new Archive((archive,previous)->previous!=null?null:new Volume(){
+                @Override public SeekableReadOnlyByteChannel getChannel(){return channel;}
+                @Override public long getLength(){return size;}
+                @Override public Archive getArchive(){return archive;}
+            },archiveOptions());
+            return new Decoder(legacy,null);
+        }catch(Exception|LinkageError failure){try{channel.close();}catch(IOException close){failure.addSuppressed(close);}throw failure;}
+    }
+    private static Decoder localDecoder(File source)throws Exception{
+        require(source.isFile(),"RAR original unavailable");
+        return decoder(new FileVolume(null,source).getChannel(),source.length());
+    }
+    public NexusRarBook(File source)throws Exception{this(localDecoder(source));}
 
     public static NexusRarBook scopedCloud(Context context,Uri source)throws Exception{
         return scopedCloud(context,source,Long.MAX_VALUE);
@@ -155,17 +183,8 @@ public final class NexusRarBook implements Closeable {
     private static NexusRarBook scopedCloud(Context context,Uri source,long budget)throws Exception{
         FgTeraboxDocumentsProvider.ScopedFile file=FgTeraboxDocumentsProvider.scopedFile(source);
         FgTeraboxClient client=FgTeraboxClient.forScope(context,file.scope);
-        CloudChannel channel=new CloudChannel(client,file,budget);
-        try{
-            preflight(channel,file.size);
-            channel.setPosition(0);
-            Archive opened=new Archive((archive,previous)->previous!=null?null:new Volume(){
-                @Override public SeekableReadOnlyByteChannel getChannel(){return channel;}
-                @Override public long getLength(){return file.size;}
-                @Override public Archive getArchive(){return archive;}
-            },archiveOptions());
-            return new NexusRarBook(opened);
-        }catch(Exception failure){channel.close();throw failure;}
+        CloudChannel channel=new CloudChannel(client,file,budget,FgTeraboxDocumentsProvider.revisionForUri(source));
+        return new NexusRarBook(decoder(channel,file.size));
     }
 
     /** Read a granted seekable Android document without a library import. */
@@ -174,17 +193,8 @@ public final class NexusRarBook implements Closeable {
         android.os.ParcelFileDescriptor fd=context.getContentResolver().openFileDescriptor(source,"r");
         if(fd==null)throw new IOException("Document unavailable");
         DescriptorChannel channel=new DescriptorChannel(fd);
-        try{
-            final long size=channel.size();
-            preflight(channel,size);
-            channel.setPosition(0);
-            Archive opened=new Archive((archive,previous)->previous!=null?null:new Volume(){
-                @Override public SeekableReadOnlyByteChannel getChannel(){return channel;}
-                @Override public long getLength(){return size;}
-                @Override public Archive getArchive(){return archive;}
-            },archiveOptions());
-            return new NexusRarBook(opened);
-        }catch(Exception failure){channel.close();throw failure;}
+        try{return new NexusRarBook(decoder(channel,channel.size()));}
+        catch(Exception failure){try{channel.close();}catch(IOException close){failure.addSuppressed(close);}throw failure;}
     }
     private static final class DescriptorChannel implements SeekableReadOnlyByteChannel{
         private final android.os.ParcelFileDescriptor.AutoCloseInputStream input;
@@ -229,11 +239,13 @@ public final class NexusRarBook implements Closeable {
         };
         private long position,received;
         private final long budget;
+        private final com.openlocal.office.core.FgCloudRevision.Selection revision;
         private boolean closed;
 
-        private CloudChannel(FgTeraboxClient client,FgTeraboxDocumentsProvider.ScopedFile file,long budget){
+        private CloudChannel(FgTeraboxClient client,FgTeraboxDocumentsProvider.ScopedFile file,long budget,
+                com.openlocal.office.core.FgCloudRevision.Selection revision){
             this.client=client;
-            this.file=file;this.budget=budget;
+            this.file=file;this.budget=budget;this.revision=revision;
         }
         private byte[] block(long offset)throws IOException{
             if(closed||Thread.currentThread().isInterrupted())throw new InterruptedIOException("RAR read cancelled");
@@ -243,7 +255,7 @@ public final class NexusRarBook implements Closeable {
             int expected=(int)Math.min(BLOCK,file.size-offset);
             if(expected<=0||expected>budget-received)throw new IOException("Selective RAR read budget exceeded");
             try{
-                byte[] bytes=client.readRange(file.path,offset,expected);
+                byte[] bytes=client.readRange(file.path,offset,expected,file.size,revision);
                 received+=bytes.length;
                 client.requireScope(file.scope);
                 if(bytes.length!=expected)throw new EOFException("Incomplete RAR byte range");
@@ -283,8 +295,22 @@ public final class NexusRarBook implements Closeable {
         @Override public void close(){closed=true;blocks.clear();}
     }
 
-    private NexusRarBook(Archive opened)throws Exception{
-        archive=opened;
+    private NexusRarBook(Decoder opened)throws Exception{
+        archive=opened.legacy;nativeRar=opened.nativeRar;
+        if(nativeRar!=null){
+            try{
+                for(NexusNativeRar.Entry entry:nativeRar.entries){
+                    String mime=imageMime(entry.path);
+                    if(mime!=null){
+                        require(entry.size>0&&entry.size<=MAX_PAGE,"Comic page exceeds limits");
+                        pages.add(new Page(entry,mime));
+                    }
+                }
+                require(!pages.isEmpty(),"RAR contains no supported comic pages");
+                pages.sort((a,b)->BookArchive.compareNatural(a.name,b.name));
+                return;
+            }catch(Exception e){try{nativeRar.close();}catch(IOException close){e.addSuppressed(close);}throw e;}
+        }
         try{
             require(archive.getMainHeader()!=null&&!archive.getMainHeader().isMultiVolume()
                 &&!archive.getMainHeader().isSolid()&&!archive.isPasswordProtected(),"Encrypted, multipart or solid RAR unsupported");
@@ -330,7 +356,7 @@ public final class NexusRarBook implements Closeable {
     }
     public synchronized byte[] page(int index)throws Exception{
         require(!closed&&index>=0&&index<pages.size(),"Comic page unavailable");
-        Page page=pages.get(index);long expected=page.header.getFullUnpackSize();
+        Page page=pages.get(index);long expected=page.nativeEntry!=null?page.nativeEntry.size:page.header.getFullUnpackSize();
         ByteArrayOutputStream bytes=new ByteArrayOutputStream((int)Math.min(expected,65536));
         CRC32 crc=new CRC32();
         OutputStream bounded=new OutputStream(){
@@ -345,11 +371,12 @@ public final class NexusRarBook implements Closeable {
                 bytes.write(b,offset,size);crc.update(b,offset,size);
             }
         };
-        archive.extractFile(page.header,bounded);
-        require(bytes.size()==expected&&crc.getValue()==Integer.toUnsignedLong(page.header.getFileCRC()),"Comic page CRC or length mismatch");
+        if(nativeRar!=null)nativeRar.read(page.nativeEntry,bounded,()->false);
+        else archive.extractFile(page.header,bounded);
+        require(bytes.size()==expected&&(nativeRar!=null||crc.getValue()==Integer.toUnsignedLong(page.header.getFileCRC())),"Comic page CRC or length mismatch");
         return bytes.toByteArray();
     }
     @Override public synchronized void close()throws IOException{
-        if(!closed){closed=true;archive.close();}
+        if(!closed){closed=true;if(nativeRar!=null)nativeRar.close();else archive.close();}
     }
 }

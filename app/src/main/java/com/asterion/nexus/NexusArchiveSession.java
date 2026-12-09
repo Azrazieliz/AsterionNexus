@@ -39,11 +39,15 @@ public final class NexusArchiveSession implements Closeable {
     }
     private final NexusZipExtraction.Session zip;
     private final Archive rar;
+    private final NexusNativeRar nativeRar;
     public final Plan plan;
     private final Set<Member> admitted=Collections.newSetFromMap(new IdentityHashMap<Member,Boolean>());
     private static final long RESERVE=32L*1024*1024;
     private NexusArchiveSession(NexusZipExtraction.Session zip,Archive rar,Plan plan){
-        this.zip=zip;this.rar=rar;this.plan=plan;admitted.addAll(plan.files);
+        this(zip,rar,null,plan);
+    }
+    private NexusArchiveSession(NexusZipExtraction.Session zip,Archive rar,NexusNativeRar nativeRar,Plan plan){
+        this.zip=zip;this.rar=rar;this.nativeRar=nativeRar;this.plan=plan;admitted.addAll(plan.files);
     }
     private static void require(boolean valid,String message)throws IOException{if(!valid)throw new IOException(message);}
     private static void check(BooleanSupplier stop)throws IOException{
@@ -56,10 +60,20 @@ public final class NexusArchiveSession implements Closeable {
         check(stop);byte[] marker=new byte[8];int n=(int)Math.min(source.length(),marker.length);
         try(DataInputStream input=new DataInputStream(new FileInputStream(source))){input.readFully(marker,0,n);}
         if(rarMarker(marker,n)){
-            require(marker[6]==0,"RAR generation is not supported by the installed decoder");
-            Archive archive=NexusRarBook.extractionArchive(source,stop);
-            try{return new NexusArchiveSession(null,archive,rarPlan(archive,stop));}
-            catch(Exception e){try{archive.close();}catch(Exception close){e.addSuppressed(close);}throw e;}
+            int generation=NexusNativeRar.generation(marker,n);
+            if(generation==5)return openNative(source,generation,stop);
+            // Preserve the established RAR4 decoder and its historical CRC
+            // receipts. Only a source rejected by that decoder uses native RAR4.
+            Archive archive=null;
+            try{
+                archive=NexusRarBook.extractionArchive(source,stop);
+                return new NexusArchiveSession(null,archive,rarPlan(archive,stop));
+            }catch(Exception e){
+                if(archive!=null)try{archive.close();}catch(Exception close){e.addSuppressed(close);}
+                check(stop);
+                try{return openNative(source,generation,stop);}
+                catch(Exception nativeFailure){nativeFailure.addSuppressed(e);throw nativeFailure;}
+            }
         }
         NexusZipExtraction.Session zip=NexusZipExtraction.open(source,stop);
         try{
@@ -69,6 +83,17 @@ public final class NexusArchiveSession implements Closeable {
             }
             return new NexusArchiveSession(zip,null,new Plan("zip",members,zip.plan.directories,zip.plan.bytes));
         }catch(Exception e){try{zip.close();}catch(Exception close){e.addSuppressed(close);}throw e;}
+    }
+    private static NexusArchiveSession openNative(File source,int generation,BooleanSupplier stop)throws Exception{
+        var channel=new com.github.junrar.volume.FileVolume(null,source).getChannel();
+        NexusNativeRar decoder=new NexusNativeRar(channel,source.length(),generation,250000,Long.MAX_VALUE,stop);
+        try{
+            List<Member> entries=new ArrayList<>(decoder.entries.size());
+            for(NexusNativeRar.Entry entry:decoder.entries){
+                check(stop);entries.add(new Member(entry.path,entry.size,NexusNativeRar.NATIVE_CHECKSUM,entry));
+            }
+            return new NexusArchiveSession(null,null,decoder,new Plan(generation==5?"rar5":"rar4-native",entries,decoder.directories,decoder.expanded));
+        }catch(Exception failure){decoder.close();throw failure;}
     }
     private static Plan rarPlan(Archive archive,BooleanSupplier stop)throws Exception{
         require(archive.getMainHeader()!=null&&!archive.getMainHeader().isMultiVolume()&&
@@ -128,15 +153,16 @@ public final class NexusArchiveSession implements Closeable {
                         file.write(b,offset,size);crc.update(b,offset,size);hash.update(b,offset,size);received[0]+=size;
                     }
                 };
-                rar.extractFile((FileHeader)entry.token,bounded);
+                if(nativeRar!=null)nativeRar.read((NexusNativeRar.Entry)entry.token,bounded,stop);
+                else rar.extractFile((FileHeader)entry.token,bounded);
                 check(stop);file.flush();file.getFD().sync();
             }
-            require(received[0]==entry.length&&crc.getValue()==entry.crc,"RAR member CRC or length mismatch");
+            require(received[0]==entry.length&&(nativeRar!=null||crc.getValue()==entry.crc),"RAR member CRC or length mismatch");
             StringBuilder sha=new StringBuilder(64);
             for(byte b:hash.digest())sha.append(String.format(Locale.ROOT,"%02x",b&255));
             require(NexusZipExtraction.matches(target,entry.length,sha.toString()),"RAR staged member readback failed");
             return new Verified(entry,target,sha.toString());
         }catch(Exception e){target.delete();throw e;}
     }
-    @Override public void close()throws IOException{if(zip!=null)zip.close();if(rar!=null)rar.close();}
+    @Override public void close()throws IOException{if(zip!=null)zip.close();if(rar!=null)rar.close();if(nativeRar!=null)nativeRar.close();}
 }

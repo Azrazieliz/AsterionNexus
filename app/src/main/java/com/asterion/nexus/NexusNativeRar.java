@@ -1,0 +1,213 @@
+package com.asterion.nexus;
+
+import com.github.junrar.io.SeekableReadOnlyByteChannel;
+import me.zhanghai.android.libarchive.Archive;
+import me.zhanghai.android.libarchive.ArchiveEntry;
+import me.zhanghai.android.libarchive.ArchiveException;
+import java.io.*;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.nio.charset.CodingErrorAction;
+import java.util.*;
+import java.util.function.BooleanSupplier;
+
+/** Actual libarchive RAR5 decoder, over the same bounded seekable source used
+ * by the existing RAR4 reader. No archive path is passed to the OS as an
+ * extraction destination; no native extraction-to-directory API is used.
+ * Archive CRC validation is performed by libarchive while decoding data.
+ * Independent member SHA-256 is generated and retained by the existing
+ * extraction transaction. The native entry API does not expose a stored CRC. */
+final class NexusNativeRar implements Closeable {
+    static final long NATIVE_CHECKSUM=-1L;
+    static final class Entry {
+        final int ordinal;
+        final String path;
+        final long size;
+        final boolean directory;
+        Entry(int ordinal,String path,long size,boolean directory){
+            this.ordinal=ordinal;this.path=path;this.size=size;this.directory=directory;
+        }
+    }
+    private final SeekableReadOnlyByteChannel channel;
+    private final long length;
+    private final int version;
+    private final long expansionLimit;
+    private final BooleanSupplier stop;
+    private final Set<Entry> admitted=Collections.newSetFromMap(new IdentityHashMap<>());
+    final List<Entry> entries;
+    final List<String> directories;
+    final long expanded;
+    private boolean closed;
+    private static void require(boolean valid,String message)throws IOException{if(!valid)throw new IOException(message);}
+    private static void active(BooleanSupplier stop)throws IOException{
+        if(stop.getAsBoolean()||Thread.currentThread().isInterrupted())throw new InterruptedIOException("RAR decoding cancelled");
+    }
+    static int generation(SeekableReadOnlyByteChannel source,long length)throws IOException{
+        source.setPosition(0);
+        byte[] sig=new byte[8];
+        int n=(int)Math.min(sig.length,length);
+        try{
+            require(n>=7&&source.readFully(sig,n)==n,"Truncated RAR signature");
+            return generation(sig,n);
+        }finally{source.setPosition(0);}
+    }
+    static int generation(byte[] sig,int count)throws IOException{
+        require(count>=7&&sig[0]==0x52&&sig[1]==0x61&&sig[2]==0x72&&sig[3]==0x21&&sig[4]==0x1a&&sig[5]==0x07,"Invalid RAR signature");
+        if(sig[6]==0)return 4;
+        if(sig[6]==1&&count>=8&&sig[7]==0)return 5;
+        throw new IOException("Unknown RAR signature");
+    }
+    static long expandedLimit(long sourceBytes,long callerLimit){
+        long ratio=sourceBytes>Long.MAX_VALUE/200?Long.MAX_VALUE:sourceBytes*200;
+        return Math.min(callerLimit,Math.max(1024L*1024,ratio));
+    }
+    private final class Handle implements Closeable {
+        final long pointer;
+        final byte[] input=new byte[64*1024];
+        final ByteBuffer direct=ByteBuffer.allocateDirect(input.length);
+        final BooleanSupplier cancelled;
+        Handle(BooleanSupplier cancelled)throws IOException{
+            this.cancelled=cancelled;
+            active(cancelled);channel.setPosition(0);
+            long a=Archive.readNew();
+            try{
+                Archive.readSupportFilterNone(a);
+                if(version==5)Archive.readSupportFormatRar5(a);else Archive.readSupportFormatRar(a);
+                Archive.readSetCallbackData(a,channel);
+                Archive.<SeekableReadOnlyByteChannel>readSetReadCallback(a,(archive,source)->{
+                    try{
+                        active(cancelled);
+                        long remaining=length-source.getPosition();
+                        if(remaining==0)return null;
+                        require(remaining>0,"Archive seek outside source");
+                        int n=source.read(input,0,(int)Math.min(input.length,remaining));
+                        require(n>0&&n<=remaining,"Truncated archive source");
+                        direct.clear();direct.put(input,0,n);direct.flip();return direct;
+                    }catch(IOException e){throw new ArchiveException(Archive.ERRNO_FATAL,"RAR source read failed",e);}
+                });
+                Archive.<SeekableReadOnlyByteChannel>readSetSkipCallback(a,(archive,source,count)->{
+                    try{
+                        active(cancelled);long position=source.getPosition();
+                        require(count>=0&&position>=0&&position<=length,"Invalid RAR skip");
+                        long skip=Math.min(count,length-position);
+                        source.setPosition(position+skip);return skip;
+                    }catch(IOException e){throw new ArchiveException(Archive.ERRNO_FATAL,"RAR source skip failed",e);}
+                });
+                Archive.<SeekableReadOnlyByteChannel>readSetSeekCallback(a,(archive,source,offset,whence)->{
+                    try{
+                        active(cancelled);
+                        long origin=whence==0?0:whence==1?source.getPosition():whence==2?length:-1;
+                        require(origin>=0,"Invalid RAR seek");
+                        long target=Math.addExact(origin,offset);
+                        require(target>=0&&target<=length,"RAR seek outside original");
+                        source.setPosition(target);return target;
+                    }catch(IOException|ArithmeticException e){throw new ArchiveException(Archive.ERRNO_FATAL,"RAR source seek failed",e);}
+                });
+                Archive.readOpen1(a);
+                pointer=a;
+            }catch(IOException|RuntimeException|LinkageError failure){
+                try{Archive.free(a);}catch(IOException close){failure.addSuppressed(close);}
+                throw failure;
+            }
+        }
+        long next()throws IOException{
+            active(cancelled);
+            long value=Archive.readNextHeader(pointer);
+            int kind=Archive.format(pointer)&Archive.FORMAT_BASE_MASK;
+            require(kind==(version==5?Archive.FORMAT_RAR_V5:Archive.FORMAT_RAR),"Unexpected archive decoder format");
+            require(Archive.readHasEncryptedEntries(pointer)<=0,"Encrypted RAR requires a compatible authenticated decoder");
+            return value;
+        }
+        @Override public void close()throws IOException{Archive.free(pointer);}
+    }
+    private static Entry entry(long handle,int ordinal)throws IOException{
+        require(!ArchiveEntry.isEncrypted(handle),"Encrypted RAR member");
+        int kind=ArchiveEntry.filetype(handle);
+        require(kind==ArchiveEntry.AE_IFREG||kind==ArchiveEntry.AE_IFDIR,"RAR special or linked member unsupported");
+        require(!ArchiveEntry.hardlinkIsSet(handle)&&ArchiveEntry.symlink(handle)==null,"RAR redirected member unsupported");
+        String raw=ArchiveEntry.pathnameUtf8(handle);
+        if(raw==null){
+            byte[] name=ArchiveEntry.pathname(handle);
+            require(name!=null,"Missing RAR member path");
+            raw=StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(name)).toString();
+        }
+        boolean folder=kind==ArchiveEntry.AE_IFDIR;
+        String path=NexusZipExtraction.safePath(raw.replace('\\','/'),folder);
+        require(ArchiveEntry.sizeIsSet(handle)||folder,"RAR member extent unavailable");
+        long size=ArchiveEntry.size(handle);
+        require(size>=0&&(!folder||size==0),"Invalid RAR member extent");
+        return new Entry(ordinal,path,size,folder);
+    }
+    NexusNativeRar(SeekableReadOnlyByteChannel channel,long length,int version,int maxEntries,
+                   long maxExpanded,BooleanSupplier stop)throws IOException{
+        this.channel=channel;this.length=length;this.version=version;this.stop=stop;
+        expansionLimit=expandedLimit(length,maxExpanded);
+        require(version==4||version==5,"Unsupported native RAR generation");
+        ArrayList<Entry> found=new ArrayList<>();
+        Set<String> explicit=new HashSet<>(),leaves=new HashSet<>();
+        Map<String,String> dirs=new LinkedHashMap<>();
+        long total=0;int ordinal=0;
+        try(Handle h=new Handle(stop)){
+            for(long raw;(raw=h.next())!=0;){
+                active(stop);require(++ordinal<=maxEntries,"RAR entry count exceeded");
+                Entry member=entry(raw,ordinal);
+                String path=member.path,key=NexusZipExtraction.collisionKey(path);
+                require(explicit.add(key),"Duplicate or colliding RAR member");
+                for(int slash=path.indexOf('/');slash>=0;slash=path.indexOf('/',slash+1)){
+                    String parent=path.substring(0,slash);
+                    require(!leaves.contains(NexusZipExtraction.collisionKey(parent)),"RAR file/directory collision");
+                    NexusZipExtraction.recordDirectory(dirs,parent);
+                }
+                if(member.directory){
+                    require(!leaves.contains(key),"RAR file/directory collision");
+                    NexusZipExtraction.recordDirectory(dirs,path);
+                }else{
+                    require(!dirs.containsKey(key),"RAR file/directory collision");leaves.add(key);
+                    require(member.size<=expansionLimit-total,"RAR expanded extent exceeded");
+                    total+=member.size;found.add(member);
+                }
+                // On solid archives the decoder consumes required preceding
+                // compressed data. It cannot treat a truncated volume as EOF.
+                Archive.readDataSkip(h.pointer);
+            }
+            require(ordinal>0,"RAR contains no members");
+        }catch(IOException|RuntimeException|LinkageError failure){
+            try{channel.close();}catch(IOException close){failure.addSuppressed(close);}
+            throw failure;
+        }
+        entries=Collections.unmodifiableList(found);
+        directories=Collections.unmodifiableList(new ArrayList<>(dirs.values()));
+        expanded=total;admitted.addAll(entries);
+    }
+    /** Reopen the same seekable source and decode the exact indexed member.
+     * Solid compression requires earlier blocks, not another guessed file. */
+    synchronized void read(Entry selected,OutputStream output,BooleanSupplier cancelled)throws IOException{
+        require(!closed&&admitted.contains(selected),"RAR member not admitted");
+        BooleanSupplier halt=()->stop.getAsBoolean()||cancelled.getAsBoolean();
+        try(Handle h=new Handle(halt)){
+            for(int ordinal=1;;ordinal++){
+                long raw=h.next();require(raw!=0,"Selected RAR member missing");
+                Entry current=entry(raw,ordinal);
+                if(ordinal!=selected.ordinal){Archive.readDataSkip(h.pointer);continue;}
+                require(!current.directory&&current.path.equals(selected.path)&&current.size==selected.size,
+                    "Selected RAR member changed");
+                ByteBuffer buffer=ByteBuffer.allocate(128*1024);
+                long received=0;
+                for(;;){
+                    active(halt);buffer.clear();Archive.readData(h.pointer,buffer);
+                    int n=buffer.position();if(n==0)break;
+                    require(n>0&&n<=selected.size-received,"RAR member exceeds declared extent");
+                    output.write(buffer.array(),0,n);received+=n;
+                }
+                require(received==selected.size,"Incomplete RAR member");
+                // A CRC/decompression error is surfaced by the native read,
+                // never accepted on the strength of the expected length.
+                active(halt);return;
+            }
+        }
+    }
+    @Override public synchronized void close()throws IOException{
+        if(!closed){closed=true;channel.close();}
+    }
+}
