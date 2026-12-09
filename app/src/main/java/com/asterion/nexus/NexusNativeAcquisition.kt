@@ -168,7 +168,7 @@ internal object NexusNativeAcquisition {
                                 require(actual.getString("profile")=="E09"&&actual.getString("namespace")==g.namespace&&
                                     actual.getString("revision")==g.revision&&actual.getBoolean("edit")&&actual.getBoolean("compute"))
                                 signal.throwIfCanceled();signal.setOnCancelListener(runtime::cancel)
-                                try{NexusNativeCreator.run(c,runtime,g,selection,target,operation,partition,signal)}
+                                try{NexusNativeCreator.run(c,runtime,g,selection,target,operation,partition,signal,creator.getString("nexusHostBinding"))}
                                 finally{signal.setOnCancelListener(null)}
                             }
                         }

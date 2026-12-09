@@ -43,6 +43,7 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
         var creatorGrantUri by remember{mutableStateOf<Uri?>(null)}
         var baselineUri by remember{mutableStateOf<Uri?>(null)}
         var creatorReceipt by remember{mutableStateOf<JSONObject?>(null)}
+        var creatorHistory by remember{mutableStateOf<JSONObject?>(null)}
         var key by remember{mutableStateOf<Uri?>(null)}
         var dependencies by remember{mutableStateOf<List<Uri>>(emptyList())}
         var local by remember{mutableStateOf<File?>(null)}
@@ -78,6 +79,7 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
             val selected=NexusNativeCreator.Selection(creatorGrant?:return,creatorKey?:return,reviewerFile?:return)
             if(!authorized)return
             val cooperating=dependencies.toList()
+            creatorReceipt=null
             run{signal->creatorReceipt=withContext(Dispatchers.IO){
                 NexusNativeAcquisition.creatorOperation(applicationContext,f,g,sourceKey,cooperating,selected,operation,signal)
             }}
@@ -159,6 +161,16 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                 }}catch(e:kotlinx.coroutines.CancellationException){throw e}
                 catch(e:Exception){error=e.message?:"Retained native receipt unavailable"}
             }
+        }
+        LaunchedEffect(grant,creatorGrant,dependencies,busy){
+            creatorHistory=null
+            val g=grant;val target=creatorGrant
+            if(!busy&&g!=null&&target!=null)try{
+                creatorHistory=withContext(Dispatchers.IO){
+                    NexusNativeCreator.retained(applicationContext,g,target,dependencies)
+                }
+            }catch(e:kotlinx.coroutines.CancellationException){throw e}
+            catch(e:Exception){error=e.message?:"Retained Creator receipt unavailable"}
         }
         confirming?.let{operation->
             AlertDialog(onDismissRequest={confirming=null},title={Text(when(operation){
@@ -245,10 +257,15 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                     val ready=!busy&&creatorKey!=null&&reviewerFile!=null&&exactStart&&independent
                     Button(enabled=ready,onClick={confirming="creator-start"}){Text("Start or reopen native Creator")}
                     TextButton(enabled=ready,onClick={executeCreator("inspect")}){Text("Inspect actual signed Creator job")}
-                    Button(enabled=ready&&creatorReceipt?.optString("phase")!="publication",onClick={executeCreator("advance")}){Text("Advance native construction or independent review")}
+                    Button(enabled=ready&&creatorReceipt!=null&&creatorReceipt?.optString("phase")!="publication",onClick={executeCreator("advance")}){Text("Advance native construction or independent review")}
                     if(creatorReceipt?.optString("phase")=="publication"&&review.target.optBoolean("publicationGrant"))
                         Button(enabled=ready,onClick={confirming="creator-publish"}){Text("Publish exact independently reviewed target")}
-                    TextButton(enabled=ready,onClick={confirming="creator-cancel"}){Text("Cancel native Creator")}
+                    TextButton(enabled=ready&&creatorReceipt!=null,onClick={confirming="creator-cancel"}){Text("Cancel native Creator")}
+                    creatorHistory?.takeIf{creatorReceipt==null}?.let{history->
+                        Text(if(history.isNull("pending"))"Historical receipt — inspect current signed state before acting."
+                            else "Interrupted "+history.optString("pending")+" — inspect signed journal before retrying.")
+                        history.optJSONObject("receipt")?.let{Text(it.toString(2).take(16000))}
+                    }
                     creatorReceipt?.let{actual->Text(actual.toString(2).take(16000))}
                 }
                 if(!exactStart)Text("Start or reopen the exact request to bind this owner grant to the signed native job. Inspect alone does not establish its objective.")

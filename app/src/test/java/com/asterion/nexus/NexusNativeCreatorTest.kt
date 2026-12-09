@@ -22,6 +22,16 @@ class NexusNativeCreatorTest {
         assertTrue(runCatching{NexusNativeCreator.dispatch("publish",live,grant(false))}.isFailure)
         assertEquals("inspect",NexusNativeCreator.dispatch("inspect",live,grant(false)))
     }
+    @Test fun uncertainOrChangedNativeStateRequiresInspection(){
+        val live=reviewed().put("job","creator").put("producerRevision",hash).put("sequence",7)
+        val prior=JSONObject().put("pending",JSONObject.NULL).put("receipt",JSONObject(live.toString()))
+        NexusNativeCreator.requireObservedStep("publish",prior,live)
+        assertTrue(runCatching{NexusNativeCreator.requireObservedStep("advance",null,live)}.isFailure)
+        assertTrue(runCatching{NexusNativeCreator.requireObservedStep("publish",prior.put("pending","publish"),live)}.isFailure)
+        NexusNativeCreator.requireObservedStep("inspect",prior,live)
+        prior.put("pending",JSONObject.NULL)
+        assertTrue(runCatching{NexusNativeCreator.requireObservedStep("advance",prior,live.put("sequence",8))}.isFailure)
+    }
     @Test fun rejectedOrForeignReviewCannotPublish(){
         val live=reviewed()
         live.getJSONObject("verification").getJSONObject("witnesses").getJSONObject("profile_valid").put("verdict","false")

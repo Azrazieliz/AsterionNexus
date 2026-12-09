@@ -172,6 +172,8 @@ internal object NexusNativeCreator {
                         // Hard link create-only is atomic; never overwrite a target
                         // that a concurrent native Creator has published.
                         Files.createLink(dest.toPath(),temporary.toPath())
+                        val directoryFd=Os.open(dest.parentFile!!.path,OsConstants.O_RDONLY or OsConstants.O_DIRECTORY,0)
+                        try{Os.fsync(directoryFd)}finally{Os.close(directoryFd)}
                     }finally{temporary.delete()}
                 }
             }
@@ -215,9 +217,7 @@ internal object NexusNativeCreator {
                                 .put("evaluator",evaluator).put("approvedPlanDigest",grant.approvedPlanDigest)
                                 .put("protectedGroups",g.configuration.getJSONArray("protectedGroups")).put("evidence",JSONObject())
                                 .put("perCallBudget",grant.perCallBudget)
-                                .put("nexusHostBinding",P.digest(JSONObject().put("grant",grant.raw).put("acquisition",g.request)
-                                    .put("construction",g.bindings).put("evaluation",g.evaluationBindings)
-                                    .put("dependencies",JSONArray(dependencies.map{P.digest(it.toString())}))))
+                                .put("nexusHostBinding",binding(g,grant,dependencies))
                             signal.throwIfCanceled()
                             block(config,target)
                         }finally{try{removeAlias(reviewerAlias)}finally{removeAlias(keyAlias)}}
@@ -225,6 +225,40 @@ internal object NexusNativeCreator {
                 }
             }
         }
+    }
+    private fun binding(g:NexusNativeAcquisition.Grant,grant:Grant,dependencies:List<Uri>):String=
+        P.digest(JSONObject().put("grant",grant.raw).put("acquisition",g.request)
+            .put("construction",g.bindings).put("evaluation",g.evaluationBindings)
+            .put("dependencies",JSONArray(dependencies.map{P.digest(it.toString())})))
+    private fun journal(c:Context,g:NexusNativeAcquisition.Grant,grant:Grant)=
+        AtomicFile(File(hostRoot(c,g,grant),"creator-host-v2.json"))
+    private fun read(file:AtomicFile):JSONObject?{
+        if(!file.baseFile.exists()&&!File(file.baseFile.path+".bak").exists())return null
+        return file.openRead().use{input->
+            val bytes=input.readNBytes(5*1024*1024+1)
+            require(bytes.size<=5*1024*1024){"Creator host journal exceeds its bounded extent"}
+            JSONObject(bytes.toString(Charsets.UTF_8))
+        }
+    }
+    private fun write(file:AtomicFile,state:JSONObject){
+        val bytes=P.utf8(state.toString())
+        require(bytes.size<=5*1024*1024)
+        val out=file.startWrite()
+        try{out.write(bytes);file.finishWrite(out)}catch(e:Throwable){file.failWrite(out);throw e}
+    }
+    /** Historical UI evidence only. Never authorizes an operation or grants
+     * continued access to a revoked corpus, evaluator or signing key. */
+    fun retained(c:Context,g:NexusNativeAcquisition.Grant,grant:Grant,dependencies:List<Uri>):JSONObject?{
+        val state=read(journal(c,g,grant))?:return null
+        if(state.optString("binding")!=binding(g,grant,dependencies))return null
+        return JSONObject(state.toString()).put("historical",true)
+    }
+    internal fun requireObservedStep(operation:String,prior:JSONObject?,live:JSONObject){
+        if(operation=="inspect")return
+        require(prior!=null&&prior.isNull("pending")){"Inspect the signed Creator journal before another operation"}
+        val receipt=prior.optJSONObject("receipt")?:error("Inspect the signed Creator journal first")
+        for(field in listOf("job","producerRevision","sequence","phase","revision","published"))
+            require(receipt.opt(field)==live.opt(field)){"Signed Creator state changed; inspect it again before advancing"}
     }
     internal fun checkReview(value:JSONObject,grant:Grant){
         val review=value.getJSONObject("verification")
@@ -270,7 +304,7 @@ internal object NexusNativeCreator {
         return value
     }
     fun run(c:Context,runtime:NativePackage,g:NexusNativeAcquisition.Grant,selection:Selection,target:File,
-            operation:String,audit:NexusCorpusPartition.Stamp,signal:CancellationSignal):JSONObject{
+            operation:String,audit:NexusCorpusPartition.Stamp,signal:CancellationSignal,scopeBinding:String):JSONObject{
         val grant=selection.grant
         require(audit.receipt.getBoolean("allThreePartitionsAdmitted")&&audit.receipt.getBoolean("sourceIdentityDisjoint"))
         fun invoke(op:String):JSONObject{
@@ -281,15 +315,33 @@ internal object NexusNativeCreator {
             NexusCorpusPartition.assertCurrent(c,audit);signal.throwIfCanceled()
             return actual
         }
+        val journal=journal(c,g,grant)
+        val prior=read(journal)
+        require(prior==null||prior.optString("binding")==scopeBinding){"Creator host journal belongs to another exact grant"}
+        fun intent(op:String,live:JSONObject?){
+            // Commit the operation intent before the first native mutation.
+            // A failed/uncertain return leaves it pending until explicit
+            // signed inspection, never authorizing an implicit second slice.
+            val next=JSONObject().put("binding",scopeBinding).put("pending",op)
+                .put("receipt",prior?.optJSONObject("receipt")?:JSONObject.NULL)
+                .put("observedSequence",live?.opt("sequence")?:JSONObject.NULL)
+            write(journal,next)
+        }
         val result=if(operation=="start"){
             val native=JSONObject(runtime.request(JSONObject().put("method","nativeAcquisition").put("operation","inspect").put("job",g.job).toString()))
             val state=NexusAcquisitionReceipts.validate(native,"inspect",g.job,g.namespace,g.revision,g.request,g.bindings,g.pageSize,"","")
             require(state.getString("phase")=="complete"&&state.getBoolean("candidateReady")){"Complete the actual signed acquisition before starting native Creator"}
-            invoke("start")
+            // Start is idempotent for the exact native request. It cannot
+            // be used to skip reconciliation of an interrupted later step.
+            require(prior==null||prior.isNull("pending")||prior.optString("pending")=="start"){
+                "Inspect the signed Creator journal to recover the interrupted operation"
+            }
+            intent("start",null);invoke("start")
         }else{
             val live=invoke("inspect")
+            requireObservedStep(operation,prior,live)
             val op=dispatch(operation,live,grant)
-            if(operation=="inspect")live else invoke(op)
+            if(operation=="inspect")live else{intent(operation,live);invoke(op)}
         }
         // Never mistake an independently admitted candidate for a published
         // working file; the real native summary controls the phase.
@@ -306,11 +358,7 @@ internal object NexusNativeCreator {
             inspectFile(target,g,grant,result.getString("revision"))
             receipt.put("publicationReadbackVerified",true).put("publishedBytes",target.length()).put("publishedSha256",expected)
         }
-        val journal=AtomicFile(File(hostRoot(c,g,grant),"last-native.json"))
-        val bytes=P.utf8(receipt.toString())
-        require(bytes.size<=4*1024*1024)
-        val out=journal.startWrite()
-        try{out.write(bytes);journal.finishWrite(out)}catch(e:Throwable){journal.failWrite(out);throw e}
+        write(journal,JSONObject().put("binding",scopeBinding).put("pending",JSONObject.NULL).put("receipt",receipt))
         return receipt
     }
 }
