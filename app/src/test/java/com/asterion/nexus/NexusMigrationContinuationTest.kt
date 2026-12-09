@@ -11,6 +11,17 @@ class NexusMigrationContinuationTest{
             .put("nativeMigration",if(activated)JSONObject() else JSONObject.NULL)
             .put("pending",JSONObject().put("source",source).put("phase",phase).put("verified",verified)
                 .put("nextOrdinal",projected).put("legacySourceCount",2).put("legacyRawRowCount",raw).put("legacyConsumedRowCount",consumed))
+    @Test fun workingBaselineRequiresIndependentAuthorityAndExactReadOnlyHead(){
+        val revision="a".repeat(64)
+        val capability=JSONObject().put("profile","K07").put("namespace","owner:k07")
+            .put("revision",revision).put("authority","Authorized").put("edit",false)
+        NexusNativeMigration.requireBaseline(capability,"K07","owner:k07",revision)
+        for((field,value) in listOf("profile" to "E09","namespace" to "other",
+            "revision" to "b".repeat(64),"authority" to "Untrusted","edit" to true)){
+            val wrong=JSONObject(capability.toString()).put(field,value)
+            assertTrue(runCatching{NexusNativeMigration.requireBaseline(wrong,"K07","owner:k07",revision)}.isFailure)
+        }
+    }
     @Test fun noVerificationBeforeCompleteExactPopulation(){
         assertFalse(NexusMigrationFrontier.canVerify(stage("receiving",0,"a",projected=7),source,2))
         assertFalse(NexusMigrationFrontier.canVerify(stage("receiving",0,"a",consumed=12),source,2))

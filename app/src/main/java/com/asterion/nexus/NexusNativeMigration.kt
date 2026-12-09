@@ -5,6 +5,7 @@ import android.net.Uri
 import android.os.CancellationSignal
 import android.os.ParcelFileDescriptor
 import android.system.Os
+import android.system.ErrnoException
 import android.system.OsConstants
 import org.asterion.runtime.FusionArchiveMigration
 import org.asterion.runtime.NativePackage
@@ -52,7 +53,7 @@ internal object NexusNativeMigration {
         val source=value.getJSONObject("source")
         val header=value.getJSONObject("header")
         require(namespace.isNotBlank()&&namespace.length<=256&&digest.matches(baseline))
-        require(source.getString("contract")=="asterion.fusion-legacy-json/1"&&source.getBoolean("completeEnumeration")&&source.getLong("entryCount")>0)
+        require(source.getString("contract")=="asterion.fusion-legacy-json/1"&&source.getBoolean("completeEnumeration")&&NexusNativeTaskOptions.positiveInteger(source,"entryCount")>0)
         for(field in listOf("archiveSha256","headerDigest","projectionChain"))require(digest.matches(source.getString(field)))
         val members=header.getJSONObject("legacyMembers")
         require(members.length() in 1..100000)
@@ -60,10 +61,7 @@ internal object NexusNativeMigration {
             key.length in 1..1024&&!key.contains('\\')&&!key.contains('\u0000')&&
                 key.split('/').none{it.isEmpty()||it=="."||it==".."}
         })
-        val raw=value.get("maximumArchiveBytes")
-        require(raw is Number)
-        val max=raw.toLong()
-        require(max>0&&raw.toDouble()==max.toDouble())
+        val max=NexusNativeTaskOptions.positiveInteger(value,"maximumArchiveBytes")
         return Grant(trust,namespace,baseline,source,header,max)
     }
 
@@ -85,6 +83,33 @@ internal object NexusNativeMigration {
     fun importWorking(c:Context,uri:Uri,grant:Grant,signal:CancellationSignal):File =
         importWorkingPackage(c,uri,"K07",grant.namespace,grant.baseline,grant.trust,signal)
 
+    internal fun requireBaseline(actual:JSONObject,profile:String,namespace:String,baseline:String){
+        require(actual.getString("profile")==profile&&actual.getString("namespace")==namespace&&
+            actual.getString("revision")==baseline&&actual.getString("authority")=="Authorized"&&
+            !actual.getBoolean("edit")){
+            "Selected working file is not the independently authorized exact signed baseline"
+        }
+    }
+
+    private fun inspectBaseline(c:Context,file:File,profile:String,namespace:String,baseline:String,
+                                trust:NexusNativeTaskOptions.Admission,signal:CancellationSignal){
+        signal.throwIfCanceled()
+        require(file.isFile&&file.canonicalFile==file&&file.parentFile==root(c)){
+            "Native working file must be a regular private package"
+        }
+        NexusNativeHost.initialize(c)
+        NexusCorpusClient.embedded(c).use{client->
+            NativePackage.openEmbedded(file,trust.trust.toString(),client).use{runtime->
+                signal.setOnCancelListener(runtime::cancel)
+                try{
+                    signal.throwIfCanceled()
+                    requireBaseline(JSONObject(runtime.request("{\"method\":\"capabilities\"}")),profile,namespace,baseline)
+                    signal.throwIfCanceled()
+                }finally{signal.setOnCancelListener(null)}
+            }
+        }
+    }
+
     internal fun importWorkingPackage(c:Context,uri:Uri,profile:String,namespace:String,baseline:String,
                                       trust:NexusNativeTaskOptions.Admission,signal:CancellationSignal):File{
         require(profile in setOf("K07","E09")&&digest.matches(baseline))
@@ -92,8 +117,15 @@ internal object NexusNativeMigration {
         val dir=root(c)
         check(dir.isDirectory||dir.mkdirs()||dir.isDirectory)
         val dest=File(dir,profile+"-"+baseline+".asterion")
-        if(dest.exists())throw IOException("A working copy for this baseline exists; select it instead of overwriting it.")
-        val tmp=File.createTempFile("native-k07-", ".part",dir)
+        // Recover an interrupted publication only when the retained file
+        // is still the exact independently authorized baseline. A working
+        // file with a later signed head must be selected through its own
+        // continuation, never replaced or presented as the old baseline.
+        if(dest.exists()){
+            inspectBaseline(c,dest,profile,namespace,baseline,trust,signal)
+            return dest
+        }
+        val tmp=File.createTempFile("native-"+profile.lowercase()+"-", ".part",dir)
         try{
             val max=dir.usableSpace/2
             require(max>0){"Insufficient working-package space"}
@@ -112,17 +144,17 @@ internal object NexusNativeMigration {
                     output.fd.sync()
                 }
             }
-            NexusNativeHost.initialize(c)
-            NexusCorpusClient.embedded(c).use{client->
-                NativePackage.openEmbedded(tmp,trust.trust.toString(),client).use{runtime->
-                    val actual=JSONObject(runtime.request("{\"method\":\"capabilities\"}"))
-                    require(actual.getString("profile")==profile&&actual.getString("namespace")==namespace&&
-                        actual.getString("revision")==baseline){"Selected portable file is not the authorized signed native baseline"}
-                }
-            }
+            inspectBaseline(c,tmp,profile,namespace,baseline,trust,signal)
             signal.throwIfCanceled()
-            // No replace, even when two owner import requests race.
-            java.nio.file.Files.move(tmp.toPath(),dest.toPath())
+            // An exclusive hard link publishes the already fsynced package
+            // in the same private directory without a check-then-rename
+            // race. Never replace another continuation's working file.
+            try{
+                Os.link(tmp.path,dest.path)
+            }catch(e:ErrnoException){
+                if(e.errno!=OsConstants.EEXIST)throw IOException("Could not publish native working package without replacement",e)
+                inspectBaseline(c,dest,profile,namespace,baseline,trust,signal)
+            }
             return dest
         }finally{if(tmp.exists())tmp.delete()}
     }
@@ -158,7 +190,7 @@ internal object NexusNativeMigration {
                 NativePackage.openEmbedded(target,options.toString(),client).use{runtime->
                     val actual=JSONObject(runtime.request("{\"method\":\"capabilities\"}"))
                     require(actual.getString("profile")=="K07"&&actual.getString("namespace")==grant.namespace&&
-                        actual.getBoolean("edit")){"Exact authorized writable K07 required"}
+                        actual.getBoolean("edit")&&actual.getString("authority")=="Authorized"){"Exact authorized writable K07 required"}
                     val status=FusionArchiveMigration.status(runtime)
                     require(status.getString("namespace")==grant.namespace&&digest.matches(status.getString("revision")))
                     if(!status.isNull("pending"))require(NexusMigrationFrontier.sourceMatches(status,grant.source)){
