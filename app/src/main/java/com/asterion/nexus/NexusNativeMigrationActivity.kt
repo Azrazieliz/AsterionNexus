@@ -46,6 +46,7 @@ class NexusNativeMigrationActivity:ComponentActivity(){
         var comparison by remember{mutableStateOf<JSONObject?>(null)}
         var installedEvidence by remember{mutableStateOf<JSONObject?>(null)}
         var installedVerification by remember{mutableStateOf<JSONObject?>(null)}
+        var fieldPage by remember{mutableStateOf<JSONObject?>(null)}
         var auditMember by remember{mutableStateOf("")}
         val auditCorrections=remember{mutableStateMapOf<String,Uri>()}
         fun run(action:suspend(CancellationSignal)->Unit){
@@ -78,7 +79,7 @@ class NexusNativeMigrationActivity:ComponentActivity(){
                     NexusNativeMigration.parse(NexusNativeMigration.readText(applicationContext,uri,signal))
                 }
                 grant=loaded;authorized=false;status=null;member="";comparison=null;auditMember="";auditCorrections.clear()
-                installedEvidence=null;installedVerification=null
+                installedEvidence=null;installedVerification=null;fieldPage=null
                 runCatching{withContext(Dispatchers.IO){NexusMigrationSourceAudit.latest(applicationContext,loaded,signal)}}.onSuccess{comparison=it}
                 installedEvidence=withContext(Dispatchers.IO){NexusInstalledEvidenceAudit.latest(applicationContext,loaded,signal)}
             }
@@ -175,7 +176,7 @@ class NexusNativeMigrationActivity:ComponentActivity(){
                 val admitted=grant?:return@OutlinedButton
                 run{signal->
                     installedEvidence=withContext(Dispatchers.IO){NexusInstalledEvidenceAudit.capture(applicationContext,admitted,signal)}
-                    installedVerification=null
+                    installedVerification=null;fieldPage=null
                     message="Installed evidence capture retained. No canonical migration was activated."
                 }
             }){Text("Capture exact installed source evidence")}
@@ -185,6 +186,26 @@ class NexusNativeMigrationActivity:ComponentActivity(){
                 Text("Typed rows: "+evidence.getLong("rows")+" · records: "+evidence.getLong("records")+" · tables: "+evidence.getJSONArray("tables").length())
                 Text("Missing databases or required tables: "+evidence.getInt("missingSourceOrRequiredTableCount"))
                 Text("SHA-256: "+evidence.getString("sha256"))
+                receipt.optJSONObject("fieldComparison")?.let{proof->
+                    Text("Corresponding installed identities/relations: "+proof.getLong("paired")+" · differing fields: "+proof.getLong("fieldConflicts"))
+                    Text("Unpaired source records: "+proof.getLong("unpaired")+" · unresolved comparisons: "+proof.getLong("unresolved"))
+                    fun loadFields(offset:Long){
+                        val admitted=grant?:return
+                        run{signal->fieldPage=withContext(Dispatchers.IO){NexusInstalledEvidenceAudit.fieldPage(applicationContext,admitted,receipt,offset,signal)}}
+                    }
+                    OutlinedButton(enabled=!busy&&proof.getLong("discrepancies")>0,onClick={loadFields(0L)}){Text("Inspect retained source discrepancies")}
+                    fieldPage?.takeIf{it.optString("captureId")==receipt.getString("captureId")}?.let{page->
+                        val rows=page.getJSONArray("rows");val start=page.getLong("offset");val total=page.getLong("total")
+                        Text("Discrepancies "+(start+1)+"–"+(start+rows.length())+" / "+total)
+                        for(i in 0 until rows.length()){
+                            val row=rows.getJSONObject(i)
+                            Text(row.getString("domain")+" · "+row.getJSONArray("identity").toString()+" · "+row.getString("status"),style=MaterialTheme.typography.titleSmall)
+                            Text(row.toString(2),style=MaterialTheme.typography.bodySmall)
+                        }
+                        Row{TextButton(enabled=!busy&&start>0,onClick={loadFields(maxOf(0L,start-32))}){Text("Previous")}
+                            TextButton(enabled=!busy&&start+rows.length()<total,onClick={loadFields(start+rows.length())}){Text("Next")}}
+                    }
+                }
                 OutlinedButton(enabled=!busy&&grant!=null,onClick={
                     val admitted=grant?:return@OutlinedButton
                     run{signal->

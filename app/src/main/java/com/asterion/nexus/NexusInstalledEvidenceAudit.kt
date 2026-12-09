@@ -50,11 +50,21 @@ internal object NexusInstalledEvidenceAudit{
         private var totalRecords=0L
         private var bytes=0L
         private var manifest=false
+        private val expectedSources=LinkedHashSet<String>()
+        private val remainingSources=LinkedHashSet<String>()
+        private val expectedTables=LinkedHashSet<String>()
+        private var sourceMissingCount=0
+        private data class Span(val type:String,val offset:Long,val length:Long)
+        private fun distinctStrings(rows:JSONArray):Set<String>{
+            val result=LinkedHashSet<String>()
+            for(i in 0 until rows.length())require(result.add(rows.getString(i))) {"Repeated declared source or table"}
+            return result
+        }
         private var finished=false
         private var lastKey:JSONArray?=null
-        private var pendingChunks=linkedMapOf<String,Pair<Long,Long>>()
+        private var pendingChunks=linkedMapOf<String,Span>()
         private fun finishChunks(){
-            require(pendingChunks.values.all{it.first==it.second}){"Incomplete typed SQLite cell chunks"}
+            require(pendingChunks.values.all{it.offset==it.length}){"Incomplete typed SQLite cell chunks"}
             pendingChunks.clear()
         }
         fun accept(record:JSONObject){
@@ -62,23 +72,30 @@ internal object NexusInstalledEvidenceAudit{
             val kind=record.getString("kind")
             val raw=P.utf8(P.canonical(record)+"\n")
             when(kind){
-                "owner-manifest"->{require(!manifest&&totalRecords==0L);manifest=true}
+                "owner-manifest"->{
+                    require(!manifest&&totalRecords==0L&&record.getString("schema")=="nexus-owner-installed-source/1")
+                    require(!record.getBoolean("crossDatabaseAtomic")&&!record.getBoolean("canonicalAuthorityTransferred"))
+                    expectedSources.addAll(distinctStrings(record.getJSONArray("sourceDatabases")));require(expectedSources.isNotEmpty())
+                    remainingSources.addAll(expectedSources);manifest=true
+                }
                 "source-missing"->{
                     require(manifest&&source==null&&current==null)
-                    val name=record.getString("source");require(keys.add("source:"+name))
+                    val name=record.getString("source");require(remainingSources.remove(name)&&keys.add("source:"+name))
                     missing=Math.addExact(missing,1)
                     sources.put(JSONObject(record.toString()))
                 }
                 "source-schema"->{
                     require(manifest&&source==null&&current==null)
-                    val name=record.getString("source");require(keys.add("source:"+name));source=name
-                    missing=Math.addExact(missing,record.getJSONArray("missingRequiredTables").length())
+                    val name=record.getString("source");require(remainingSources.remove(name)&&keys.add("source:"+name));source=name
+                    expectedTables.clear();expectedTables.addAll(distinctStrings(record.getJSONArray("selectedTables")))
+                    val missingTables=distinctStrings(record.getJSONArray("missingRequiredTables"));require(missingTables.intersect(expectedTables).isEmpty())
+                    sourceMissingCount=missingTables.size;missing=Math.addExact(missing,sourceMissingCount)
                     sources.put(JSONObject(record.toString()))
                 }
                 "schema-object","sqlite-allocation-counter"->require(source==record.getString("source")&&current==null)
                 "table"->{
                     require(source==record.getString("source")&&current==null)
-                    val name=record.getString("table");require(keys.add("table:"+source+"/"+name))
+                    val name=record.getString("table");require(expectedTables.remove(name)&&keys.add("table:"+source+"/"+name))
                     val expected=record.getLong("rowCount");require(expected>=0)
                     current=Table(checkNotNull(source),name,expected)
                     current!!.digest.update(raw);lastKey=null
@@ -94,7 +111,8 @@ internal object NexusInstalledEvidenceAudit{
                         val cell=values.getJSONObject(column)
                         if(cell.optBoolean("chunked")){
                             val size=cell.getLong("byteLength");require(size>0)
-                            pendingChunks[column]=0L to size
+                            val type=cell.getString("type");require(type=="text"||type=="blob")
+                            pendingChunks[column]=Span(type,0L,size)
                         }
                     }
                     table.rows++;totalRows++;table.digest.update(raw)
@@ -107,10 +125,10 @@ internal object NexusInstalledEvidenceAudit{
                     val column=record.getString("column");val span=checkNotNull(pendingChunks[column])
                     val offset=record.getLong("byteOffset");val extent=record.getLong("byteLength")
                     val value=record.getString("value")
-                    require(record.getString("encoding")=="hex"&&offset==span.first&&extent in 1..32768&&
-                        record.getLong("totalBytes")==span.second&&extent<=span.second-offset&&value.length.toLong()==extent*2&&
+                    require(record.getString("encoding")=="hex"&&record.getString("type")==span.type&&offset==span.offset&&extent in 1..32768&&
+                        record.getLong("totalBytes")==span.length&&extent<=span.length-offset&&value.length.toLong()==extent*2&&
                         value.all{it in '0'..'9'||it in 'A'..'F'||it in 'a'..'f'}){"Invalid exact SQLite cell chunk"}
-                    pendingChunks[column]=offset+extent to span.second
+                    pendingChunks[column]=span.copy(offset=offset+extent)
                     table.chunks++;table.digest.update(raw)
                 }
                 "table-end"->{
@@ -122,14 +140,19 @@ internal object NexusInstalledEvidenceAudit{
                         .put("cellChunks",table.chunks).put("sha256",P.hex(table.digest.digest())))
                     current=null;lastKey=null
                 }
-                "source-end"->{require(source==record.getString("source")&&current==null);source=null}
+                "source-end"->{
+                    require(source==record.getString("source")&&current==null&&expectedTables.isEmpty()){"Installed table inventory is incomplete"}
+                    val declared=sources.getJSONObject(sources.length()-1).getJSONArray("selectedTables").length()
+                    require(record.getInt("tableCount")==declared&&record.getInt("missingRequiredCount")==sourceMissingCount)
+                    source=null
+                }
                 else->error("Unsupported installed evidence record: "+kind)
             }
             write(raw);digest.update(raw)
             totalRecords=Math.addExact(totalRecords,1L);bytes=Math.addExact(bytes,raw.size.toLong())
         }
         fun finish():JSONObject{
-            require(!finished&&manifest&&current==null&&source==null);finished=true
+            require(!finished&&manifest&&current==null&&source==null&&remainingSources.isEmpty()){"Installed source inventory is incomplete"};finished=true
             return JSONObject().put("sha256",P.hex(digest.digest())).put("bytes",bytes)
                 .put("records",totalRecords).put("rows",totalRows).put("tables",tables).put("sources",sources)
                 .put("missingSourceOrRequiredTableCount",missing).put("declaredInstalledScopeCaptured",missing==0)
@@ -165,6 +188,12 @@ internal object NexusInstalledEvidenceAudit{
         val evidence=receipt.getJSONObject("evidence")
         require(file.canonicalFile.parentFile==dir&&file.isFile&&file.length()==evidence.getLong("bytes")&&
             hash(file,signal)==evidence.getString("sha256")){"Retained installed evidence changed or is incomplete"}
+        receipt.optJSONObject("fieldComparison")?.let{proof->
+            val comparison=File(dir,"installed-comparison.jsonl")
+            require(proof.getString("sourceSha256")==evidence.getString("sha256")&&comparison.canonicalFile.parentFile==dir&&
+                comparison.isFile&&comparison.length()==proof.getLong("bytes")&&hash(comparison,signal)==proof.getString("sha256"))
+                {"Retained installed field comparison changed"}
+        }
         return dir
     }
     @Synchronized fun capture(c:Context,g:NexusNativeMigration.Grant,signal:CancellationSignal):JSONObject{
@@ -175,6 +204,7 @@ internal object NexusInstalledEvidenceAudit{
         check(tmp.mkdir())
         try{
             var written=0L
+            val comparison=NexusInstalledFieldComparison()
             val evidence=FileOutputStream(File(tmp,"installed-exact.jsonl")).use{stream->
                 val output=BufferedOutputStream(stream,128*1024)
                 val ledger=Ledger{raw->
@@ -182,13 +212,24 @@ internal object NexusInstalledEvidenceAudit{
                     require(raw.size.toLong()<=budget-written){"Exact installed evidence exceeds available private storage"}
                     output.write(raw);written+=raw.size
                 }
-                NexusLegacyKnowledgeSource.forEachOwnerAuditRecord(c,{check(signal)},ledger::accept)
+                NexusLegacyKnowledgeSource.forEachOwnerAuditRecord(c,{check(signal)}){record->ledger.accept(record);comparison.accept(record)}
                 output.flush();stream.fd.sync()
                 ledger.finish()
             }
+            val fieldComparison=FileOutputStream(File(tmp,"installed-comparison.jsonl")).use{stream->
+                val output=BufferedOutputStream(stream,128*1024)
+                val digest=MessageDigest.getInstance("SHA-256");var extent=0L
+                val counts=comparison.finish{record->
+                    check(signal);val raw=P.utf8(P.canonical(record)+"\n")
+                    require(raw.size.toLong()<=budget-written-extent){"Insufficient private storage for retained conflict evidence"}
+                    output.write(raw);digest.update(raw);extent+=raw.size
+                }
+                output.flush();stream.fd.sync()
+                counts.put("sourceSha256",evidence.getString("sha256")).put("sha256",P.hex(digest.digest())).put("bytes",extent)
+            }
             val receipt=JSONObject().put("schema","nexus-installed-evidence-capture/1").put("captureId",id)
                 .put("requestDigest",request(g)).put("namespace",g.namespace).put("baseline",g.baseline)
-                .put("capturedAt",System.currentTimeMillis()).put("evidence",evidence)
+                .put("capturedAt",System.currentTimeMillis()).put("evidence",evidence).put("fieldComparison",fieldComparison)
                 .put("sourceWrites",false).put("nativeInstalledEvidenceAdmitted",false).put("authorityTransferred",false)
             FileOutputStream(File(tmp,"receipt.json")).use{out->out.write(P.utf8(P.canonical(receipt)));out.fd.sync()}
             check(signal);java.nio.file.Files.move(tmp.toPath(),directory(c,id).toPath())
@@ -205,6 +246,22 @@ internal object NexusInstalledEvidenceAudit{
             return receipt
         }
         return null
+    }
+    /** Read actual retained discrepancy evidence, without deriving a winner.
+     * Each page remains bound to the exact capture and comparison hashes. */
+    fun fieldPage(c:Context,g:NexusNativeMigration.Grant,receipt:JSONObject,offset:Long,signal:CancellationSignal):JSONObject{
+        val dir=checked(c,g,receipt,signal);val proof=receipt.getJSONObject("fieldComparison")
+        val total=proof.getLong("discrepancies");require(offset in 0..total)
+        val rows=JSONArray();var ordinal=0L
+        File(dir,"installed-comparison.jsonl").bufferedReader(Charsets.UTF_8).use{reader->
+            while(rows.length()<32){
+                check(signal);val line=reader.readLine()?:break
+                if(ordinal++<offset)continue
+                require(line.length<=256*1024);rows.put(JSONObject(line))
+            }
+        }
+        require(rows.length().toLong()==minOf(32L,total-offset)){"Retained comparison page incomplete"}
+        return JSONObject().put("captureId",receipt.getString("captureId")).put("offset",offset).put("total",total).put("rows",rows)
     }
     /** Fresh exact source proof; no copy of current records and no source
      * mutation. A matching result is not a cross-database writer freeze. */
