@@ -223,12 +223,11 @@ internal fun NexusDeviceFolders(
             var next by remember(treeText,id,refresh){mutableStateOf(true)}
             var busy by remember(treeText,id,refresh){mutableStateOf(false)}
             var problem by remember(treeText,id,refresh){mutableStateOf("")}
-            var requestedFrom by remember(treeText,id,refresh){mutableIntStateOf(-1)}
+            var loadedOffset by remember(treeText,id,refresh){mutableIntStateOf(-1)}
             fun requestPage(){
-                if(!busy&&next&&rows.isNotEmpty()&&requestedFrom!=offset){
-                    requestedFrom=offset
-                    offset+=96
-                }
+                // Until the requested offset has actually returned, further
+                // viewport/anchor callbacks must not advance another page.
+                if(!busy&&next&&rows.isNotEmpty()&&loadedOffset==offset)offset+=96
             }
             var columns by rememberSaveable{mutableIntStateOf(3)}
             var selected by rememberSaveable{mutableStateOf(emptyList<String>())}
@@ -240,12 +239,13 @@ internal fun NexusDeviceFolders(
                 if(!next)return@LaunchedEffect
                 busy=true
                 try{
-                    val page=runInterruptible(Dispatchers.IO){children(activity.applicationContext,tree,id,offset)}
+                    val requestedOffset=offset
+                    val page=runInterruptible(Dispatchers.IO){children(activity.applicationContext,tree,id,requestedOffset)}
                     val combined=(rows+page.rows).distinctBy{it.id}
-                    if(page.more&&combined.size==rows.size)
+                    if(combined.size==rows.size&&(page.more||page.rows.isNotEmpty()))
                         throw java.io.IOException("Folder page did not advance; retry the folder")
                     next=page.more
-                    rows=combined;problem=""
+                    rows=combined;loadedOffset=requestedOffset;problem=""
                 }catch(e:CancellationException){throw e}
                 catch(e:Exception){problem=e.message?:"Could not read folder";next=false}
                 finally{busy=false}

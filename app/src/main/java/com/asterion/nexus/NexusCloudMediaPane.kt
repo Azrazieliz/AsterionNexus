@@ -230,18 +230,18 @@ internal fun NexusCloudMediaPane(
     // New Library queries search the account catalog by default. The current-folder
     // view remains an explicit alternative for narrowing a search.
     LaunchedEffect(query) { if (query.isBlank()) searchAllFolders = true }
-    val accountIds = accounts.map { it.scope }.sorted()
+    val accountIds = accounts.map { it.scope }
     val browse = NexusFolderPolicy.browseScope(accountScope,folderScope,folder,accountIds.toSet())
     val activeAccount = browse.owner
     val path = browse.path
     val selected = if(!browse.available)emptyList() else accounts.filter {
         activeAccount.isEmpty() || it.scope == activeAccount
-    }.sortedBy{it.scope}
+    }
     val selectedIds = selected.map { it.scope }
     val labels = selected.associate { it.scope to it.label }
     // A disconnected account retains its own state key; it cannot inherit
     // an unrelated account's root or selection state.
-    val directoryKey = org.json.JSONArray(listOf(path,activeAccount)+selectedIds).toString()
+    val directoryKey = org.json.JSONArray(if(browse.available)listOf(path)+selectedIds else listOf("unavailable",path,activeAccount)).toString()
     val folderStates = rememberSaveableStateHolder()
     val recentDirectories = remember(context, accountIds) {
         LinkedHashMap<String,CloudDirectory>(8,.75f,true)
@@ -537,13 +537,14 @@ internal fun NexusCloudMediaPane(
         Column(Modifier.fillMaxSize()){
             if (!compact&&folders.isNotEmpty() && rows.isNotEmpty() && !(bookLayout&&NexusFolderPolicy.bookLocation(path))) {
                 val rail = rememberLazyListState()
+                NexusRestoreListAnchor(rail,folders.map{it.version},query,allPagesLoaded,hasMore&&!busy,::more)
                 val last by remember { derivedStateOf { rail.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 } }
                 LaunchedEffect(last, folders.size, hasMore, busy) {
                     prefetch(last, folders.size, 3)
                 }
                 LazyRow(state = rail, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    rowItems(folders, key = { it.key }) { item ->
+                    rowItems(folders, key = { it.version }) { item ->
                         // A mixed directory keeps its media viewport. Do not
                         // launch a nested cover scan for every folder in the rail.
                         FolderTile(item, labels[item.scope].takeIf { selected.size > 1 }, Modifier.width(154.dp),
@@ -556,6 +557,7 @@ internal fun NexusCloudMediaPane(
             if(compact&&(folders.isNotEmpty()||rows.isNotEmpty())){
                 val list=rememberLazyListState()
                 val files=folders+rows
+                NexusRestoreListAnchor(list,files.map{it.version},query,allPagesLoaded,hasMore&&!busy,::more)
                 val last by remember{derivedStateOf{list.layoutInfo.visibleItemsInfo.lastOrNull()?.index?:-1}}
                 LaunchedEffect(last,files.size,hasMore,busy){prefetch(last,files.size,8)}
                 LazyColumn(state=list,modifier=Modifier.weight(1f).fillMaxWidth(),
@@ -576,13 +578,14 @@ internal fun NexusCloudMediaPane(
                 }
             }else if (bookLayout&&bookShelf.isNotEmpty()) {
                 val pager = rememberPagerState(pageCount = { bookShelf.size })
+                NexusRestorePagerAnchor(pager,bookShelf.map{it.version},query,allPagesLoaded,hasMore&&!busy,::more)
                 LaunchedEffect(pager.settledPage, bookShelf.size, hasMore, busy) {
                     prefetch(pager.settledPage,bookShelf.size,3)
                 }
                 BoxWithConstraints(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.Center){
                     val gutter=(maxWidth*.065f).coerceIn(12.dp,48.dp)
                     HorizontalPager(state=pager,contentPadding=PaddingValues(horizontal=gutter),pageSpacing=6.dp,
-                        modifier=Modifier.fillMaxSize(),key={bookShelf[it].key}){index->
+                        modifier=Modifier.fillMaxSize(),key={bookShelf[it].version}){index->
                         val item=bookShelf[index]
                         val preview=if(item.folder)folderPreview(item,clients,listingDispatcher,previewDispatcher,allowNetwork=true)
                             else cloudPreview(item,clients,previewDispatcher,book=true)
@@ -605,6 +608,7 @@ internal fun NexusCloudMediaPane(
                 }
             } else if (rows.isEmpty() && folders.isNotEmpty()) {
                 val grid = rememberLazyGridState()
+                NexusRestoreGridAnchor(grid,folders.map{it.version},query,allPagesLoaded,hasMore&&!busy,::more)
                 val last by remember { derivedStateOf { grid.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 } }
                 LaunchedEffect(last, folders.size, hasMore, busy) {
                     prefetch(last, folders.size, 4)
@@ -612,7 +616,7 @@ internal fun NexusCloudMediaPane(
                 LazyVerticalGrid(state = grid, columns = GridCells.Fixed(2), modifier = Modifier.weight(1f),
                     contentPadding = PaddingValues(start=12.dp,end=12.dp,top=12.dp,bottom=76.dp), horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(folders, key = { it.key }) { item ->
+                    items(folders, key = { it.version }) { item ->
                         FolderTile(item, labels[item.scope].takeIf { selected.size > 1 }, Modifier.fillMaxWidth(),
                             folderPreview(item,clients,listingDispatcher,previewDispatcher)) {
                             navigate(item.path, item.scope)
@@ -649,6 +653,7 @@ internal fun NexusCloudMediaPane(
                 }
             } else if (bookEligible&&!bookLayout) {
                 val grid=rememberLazyGridState()
+                NexusRestoreGridAnchor(grid,rows.map{it.version},query,allPagesLoaded,hasMore&&!busy,::more)
                 val last by remember{derivedStateOf{grid.layoutInfo.visibleItemsInfo.lastOrNull()?.index?:-1}}
                 LaunchedEffect(last,rows.size,hasMore,busy){prefetch(last,rows.size,6)}
                 LazyVerticalGrid(columns=GridCells.Fixed(2),state=grid,modifier=Modifier.weight(1f),
@@ -672,6 +677,7 @@ internal fun NexusCloudMediaPane(
                 LaunchedEffect(last,rows.size,hasMore,busy){prefetch(last,rows.size,6)}
                 NexusTwoColumnVideoGrid(rows,Modifier.weight(1f),keyOf={it.version},onVisible={last=it},
                     autoplayEnabled=previewEnabled&&selectedKeys.isEmpty(),
+                    anchorScope=query,entriesComplete=allPagesLoaded,restoreCanPage=hasMore&&!busy,onMissingAnchor=::more,
                     footer={if(busy)LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
                         Spacer(Modifier.height(64.dp))}){item,active->
                     NexusVideoTile(item.name,cloudPreview(item,clients,previewDispatcher,false),
@@ -720,12 +726,13 @@ internal fun NexusCloudMediaPane(
                 }
             } else if (videoShelf) {
                 val pager = rememberPagerState(pageCount = { rows.size })
+                val restoring=NexusRestorePagerAnchor(pager,rows.map{it.version},query,allPagesLoaded,hasMore&&!busy,::more)
                 LaunchedEffect(pager.settledPage, rows.size, hasMore, busy) {
                     prefetch(pager.settledPage, rows.size, 3)
                 }
-                VerticalPager(state = pager, modifier = Modifier.weight(1f).fillMaxWidth(), key = { rows[it].key }) { index ->
+                VerticalPager(state = pager, modifier = Modifier.weight(1f).fillMaxWidth(), key = { rows[it].version }) { index ->
                     val item = rows[index]
-                    val active = NexusInlinePreviewAllowed(previewEnabled) && selectedKeys.isEmpty() &&
+                    val active = NexusInlinePreviewAllowed(previewEnabled) && !restoring && selectedKeys.isEmpty() &&
                         !pager.isScrollInProgress && index == pager.settledPage
                     CloudVideo(item, cloudPreview(item, clients, previewDispatcher, book = false), active, onDetails = { toggle(item) }) { position ->
                         open(item,position)

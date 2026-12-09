@@ -76,15 +76,17 @@ internal fun NexusInlinePreviewAllowed(enabled:Boolean):Boolean{
 @Composable
 internal fun <T> NexusTwoColumnVideoGrid(entries:List<T>,modifier:Modifier=Modifier,
     keyOf:(T)->String,onVisible:(Int)->Unit={},footer:@Composable ()->Unit={},
-    autoplayEnabled:Boolean=false,cell:@Composable (T,Boolean)->Unit){
+    autoplayEnabled:Boolean=false,anchorScope:String="",entriesComplete:Boolean=true,
+    restoreCanPage:Boolean=false,onMissingAnchor:()->Unit={},cell:@Composable (T,Boolean)->Unit){
     val state=rememberLazyGridState()
     val onVisibleCurrent by rememberUpdatedState(onVisible)
     LaunchedEffect(state,entries.size){
         snapshotFlow{state.layoutInfo.visibleItemsInfo.lastOrNull()?.index?.coerceAtMost(entries.lastIndex)?:-1}
             .collect{onVisibleCurrent(it)}
     }
-    val allowed=NexusInlinePreviewAllowed(autoplayEnabled)
-    val keys=remember(entries){entries.map(keyOf)}
+    val keys=entries.map(keyOf)
+    val restoring=NexusRestoreGridAnchor(state,keys,anchorScope,entriesComplete,restoreCanPage,onMissingAnchor)
+    val allowed=NexusInlinePreviewAllowed(autoplayEnabled)&&!restoring
     var activeKey by remember{mutableStateOf<String?>(null)}
     LaunchedEffect(state,allowed,keys){
         activeKey=null
