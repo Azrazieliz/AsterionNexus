@@ -190,13 +190,14 @@ internal object NexusPrivateAcquiredCandidate {
             }
         }
     }
-    /** User-selected new document only; retain the private candidate on
+    /** User-selected new document or exact admitted recovery destination; retain the private candidate on
      * any failure and check the returned provider bytes before success. */
-    fun export(c:Context,receipt:JSONObject,uri:Uri,protected:List<Uri>,signal:CancellationSignal){
+    fun export(c:Context,receipt:JSONObject,uri:Uri,protected:List<Uri>,signal:CancellationSignal,resume:Boolean=false){
         require(uri.scheme=="content"&&receipt.getString("protocol")=="nexus-private-acquired-candidate/1"&&
             receipt.get("published")==false&&receipt.get("accepted")==false)
         val id=receipt.getString("id");require(P.sha.matches(id))
         val file=File(root(c),id+".asterion")
-        NexusVerifiedNativeExport.copy(c,file,receipt.getLong("bytes"),receipt.getString("sha256"),uri,protected,signal)
+        NexusVerifiedNativeExport.copy(c,file,receipt.getLong("bytes"),receipt.getString("sha256"),uri,protected,signal,
+            "private:"+id+":"+receipt.getString("revision"),resume)
     }
 }

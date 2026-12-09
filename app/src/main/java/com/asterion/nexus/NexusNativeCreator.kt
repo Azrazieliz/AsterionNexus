@@ -268,7 +268,7 @@ internal object NexusNativeCreator {
     /** Export only the actual independently reviewed and published native
      * revision, not a candidate or reconstructed host approximation. */
     fun exportPublished(c:Context,g:NexusNativeAcquisition.Grant,grant:Grant,dependencies:List<Uri>,
-                        receipt:JSONObject,uri:Uri,protected:List<Uri>,signal:CancellationSignal){
+                        receipt:JSONObject,uri:Uri,protected:List<Uri>,signal:CancellationSignal,resume:Boolean=false){
         val host=hostRoot(c,g,grant)
         RandomAccessFile(File(host,"LOCK"),"rw").use{handle->
             val lock=handle.channel.tryLock()?:throw IOException("Creator job is active")
@@ -286,7 +286,8 @@ internal object NexusNativeCreator {
                     bytes in 1..grant.limits.getLong("maximumCandidateBytes"))
                 NexusNativeHost.initialize(c)
                 inspectFile(file,g,grant,actual.getString("revision"))
-                NexusVerifiedNativeExport.copy(c,file,bytes,sha,uri,protected,signal)
+                NexusVerifiedNativeExport.copy(c,file,bytes,sha,uri,protected,signal,
+                    "published:"+g.job+":"+grant.namespace+":"+actual.getString("revision"),resume)
             }
         }
     }

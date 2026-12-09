@@ -143,27 +143,31 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                 baselineUri=uri
             }
         }
-        val exportPicker=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")){uri->
+        fun exportReview(uri:Uri?,resume:Boolean){
             val selected=exportReceipt;exportReceipt=null
             if(uri!=null&&selected!=null)run{signal->
                 val protected=listOfNotNull(sourceGrantUri,sourcePackageUri,targetGrantUri,key,targetKey,
                     creatorGrantUri,creatorKey,reviewerFile,baselineUri)+dependencies
-                withContext(Dispatchers.IO){NexusPrivateAcquiredCandidate.export(applicationContext,selected,uri,protected,signal)}
+                withContext(Dispatchers.IO){NexusPrivateAcquiredCandidate.export(applicationContext,selected,uri,protected,signal,resume)}
                 receipt=JSONObject(selected.toString()).put("reviewCopyReadbackVerified",true)
             }
         }
-        val creatorExportPicker=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")){uri->
+        fun exportCreator(uri:Uri?,resume:Boolean){
             val selected=creatorExportReceipt;creatorExportReceipt=null
             val g=grant;val target=creatorGrant
             if(uri!=null&&selected!=null&&g!=null&&target!=null)run{signal->
                 val protected=listOfNotNull(sourceGrantUri,sourcePackageUri,targetGrantUri,key,targetKey,
                     creatorGrantUri,creatorKey,reviewerFile,baselineUri)+dependencies
                 withContext(Dispatchers.IO){
-                    NexusNativeCreator.exportPublished(applicationContext,g,target,dependencies,selected,uri,protected,signal)
+                    NexusNativeCreator.exportPublished(applicationContext,g,target,dependencies,selected,uri,protected,signal,resume)
                 }
                 creatorReceipt=JSONObject(selected.toString()).put("portableExportReadbackVerified",true)
             }
         }
+        val exportPicker=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")){uri->exportReview(uri,false)}
+        val reviewResumePicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->exportReview(uri,true)}
+        val creatorExportPicker=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")){uri->exportCreator(uri,false)}
+        val creatorResumePicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->exportCreator(uri,true)}
         LaunchedEffect(Unit){refresh()}
         LaunchedEffect(grant,local,dependencies,busy){
             retained=null
@@ -281,11 +285,16 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                     }
                     creatorReceipt?.let{actual->
                         Text(actual.toString(2).take(16000))
-                        if(actual.optBoolean("published")&&actual.optBoolean("publicationReadbackVerified")&&actual.optString("phase")=="complete")
+                        if(actual.optBoolean("published")&&actual.optBoolean("publicationReadbackVerified")&&actual.optString("phase")=="complete"){
                             TextButton(enabled=!busy,onClick={
                                 creatorExportReceipt=actual
                                 creatorExportPicker.launch(review.profile+"-"+actual.getString("revision").take(16)+".asterion")
                             }){Text("Export independently reviewed published file")}
+                            TextButton(enabled=!busy,onClick={
+                                creatorExportReceipt=actual
+                                creatorResumePicker.launch(arrayOf("*/*"))
+                            }){Text("Resume or verify previous published export")}
+                        }
                     }
                 }
                 if(!exactStart)Text("Start or reopen the exact request to bind this owner grant to the signed native job. Inspect alone does not establish its objective.")
@@ -307,6 +316,11 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                     exportReceipt=privateCandidate
                     exportPicker.launch(privateCandidate.getString("profile")+"-"+privateCandidate.getString("id").take(16)+".asterion")
                 }){Text("Export new unaccepted review copy")}
+                TextButton(enabled=!busy,onClick={
+                    exportReceipt=privateCandidate
+                    reviewResumePicker.launch(arrayOf("*/*"))
+                }){Text("Resume or verify previous review copy")}
+                Text("For recovery, select the same previously authorized destination. Different or changed bytes are never overwritten.")
             }
             receipt?.let{r->
                 Text("Native result",style=MaterialTheme.typography.titleMedium)
