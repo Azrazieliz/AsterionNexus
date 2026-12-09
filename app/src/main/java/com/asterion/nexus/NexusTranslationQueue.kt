@@ -7,7 +7,6 @@ import android.database.sqlite.SQLiteOpenHelper
 import android.app.job.JobInfo
 import android.app.job.JobScheduler
 import android.content.ComponentName
-import android.util.AtomicFile
 import org.jsoup.Jsoup
 import org.jsoup.parser.Parser
 import java.io.*
@@ -336,10 +335,11 @@ class NexusTranslationQueue(context:Context){
             lore.translate(memory, engine.identity + ":paragraph-v2", passage) { engine.translate(passage, stop) }
         }
     }
-    private fun atomicText(file:File,text:String){
-        val f=AtomicFile(file);val out=f.startWrite()
-        try{out.write(text.toByteArray(Charsets.UTF_8));f.finishWrite(out)}
-        catch(e:Exception){f.failWrite(out);throw e}
+    private fun partIdentity(p:Work,index:Int,member:String)=
+        NexusTranslationCheckpoint.Identity(p.sha,checkNotNull(p.model),index,member)
+
+    private fun rewindPart(p:Work,index:Int,total:Int){
+        if(!update(p,"running",next=index,total=total,model=p.model))throw InterruptedException()
     }
     private fun checkStop(stop:()->Boolean){if(stop()||Thread.currentThread().isInterrupted)throw InterruptedException()}
     private fun txt(source:File,work:File,p:Work,engine:NexusMarianEngine,memory:NexusLoreStore.Snapshot,stop:()->Boolean):File?{
@@ -348,17 +348,27 @@ class NexusTranslationQueue(context:Context){
         // Every delimiter is retained as a distinct span.
         val paragraphs=Regex("(?<=\\n)").split(text)
         require(paragraphs.size<=200000){"Text section budget exceeded"}
-        val limit=(p.next+16).coerceAtMost(paragraphs.size)
-        for(i in p.next until limit){
+        val start=p.next.coerceIn(0,paragraphs.size)
+        val limit=(start+16).coerceAtMost(paragraphs.size)
+        for(i in start until limit){
             checkStop(stop)
-            atomicText(File(work,"part-"+i),translated(paragraphs[i],engine,memory,stop))
-            update(p,"running",next=i+1,total=paragraphs.size,model=p.model)
+            NexusTranslationCheckpoint.write(work,partIdentity(p,i,"text-paragraph"),
+                translated(paragraphs[i],engine,memory,stop))
+            if(!update(p,"running",next=i+1,total=paragraphs.size,model=p.model))throw InterruptedException()
         }
         if(limit<paragraphs.size)return null
         val out=File(work,"edition.txt")
-        FileOutputStream(out).use{stream->
-            for(i in paragraphs.indices){checkStop(stop);File(work,"part-"+i).inputStream().use{it.copyTo(stream)}}
-            stream.fd.sync()
+        try{
+            FileOutputStream(out).use{stream->
+                for(i in paragraphs.indices){
+                    checkStop(stop)
+                    NexusTranslationCheckpoint.copy(work,partIdentity(p,i,"text-paragraph"),stream,stop)
+                }
+                stream.fd.sync()
+            }
+        }catch(e:NexusTranslationCheckpoint.Invalid){
+            rewindPart(p,e.index,paragraphs.size)
+            return null
         }
         return out
     }
@@ -370,8 +380,9 @@ class NexusTranslationQueue(context:Context){
         ZipFile(source).use{zip->
             val content=plan.files.filter{it.path.substringAfterLast('.',"").lowercase(java.util.Locale.ROOT) in setOf("xhtml","html","htm","opf","ncx")}
             require(content.isNotEmpty()){"EPUB contains no supported markup"}
-            val limit=(p.next+1).coerceAtMost(content.size)
-            for(i in p.next until limit){
+            val start=p.next.coerceIn(0,content.size)
+            val limit=(start+1).coerceAtMost(content.size)
+            for(i in start until limit){
                 checkStop(stop)
                 val entry=content[i]
                 require(entry.length<=8*1024*1024){"EPUB chapter exceeds translation budget"}
@@ -428,14 +439,14 @@ class NexusTranslationQueue(context:Context){
                         if(root.hasAttr("xml:lang")&&NexusEpubLanguage.matches(root.attr("xml:lang"),p.language))root.attr("xml:lang","en")
                     }
                 }
-                atomicText(File(work,"part-"+i),doc.outerHtml())
-                update(p,"running",next=i+1,total=content.size,model=p.model)
+                NexusTranslationCheckpoint.write(work,partIdentity(p,i,entry.path),doc.outerHtml())
+                if(!update(p,"running",next=i+1,total=content.size,model=p.model))throw InterruptedException()
             }
             if(limit<content.size)return null
             val out=File(work,"edition.epub")
-            val translated=content.mapIndexed{index,e->e.path to File(work,"part-"+index)}.toMap()
+            val translated=content.mapIndexed{index,e->e.path to partIdentity(p,index,e.path)}.toMap()
             require(zip.getEntry("mimetype")!=null){"EPUB mimetype missing"}
-            ZipOutputStream(BufferedOutputStream(FileOutputStream(out))).use{dest->
+            try{ZipOutputStream(BufferedOutputStream(FileOutputStream(out))).use{dest->
                 val mime=zip.getInputStream(zip.getEntry("mimetype")).use{it.readBytes()}
                 require(String(mime,Charsets.US_ASCII)=="application/epub+zip"){"Invalid EPUB mimetype"}
                 val first=ZipEntry("mimetype").apply{
@@ -447,10 +458,13 @@ class NexusTranslationQueue(context:Context){
                     if(entry.path=="mimetype")continue
                     dest.putNextEntry(ZipEntry(entry.path))
                     val changed=translated[entry.path]
-                    if(changed!=null)changed.inputStream().use{it.copyTo(dest)}
+                    if(changed!=null)NexusTranslationCheckpoint.copy(work,changed,dest,stop)
                     else zip.getInputStream(zip.getEntry(entry.path)).use{it.copyTo(dest)}
                     dest.closeEntry()
                 }
+            }}catch(e:NexusTranslationCheckpoint.Invalid){
+                rewindPart(p,e.index,content.size)
+                return null
             }
             // Validate archive independently and ensure non-text member bytes are unchanged.
             val result=NexusZipExtraction.inspect(out)
