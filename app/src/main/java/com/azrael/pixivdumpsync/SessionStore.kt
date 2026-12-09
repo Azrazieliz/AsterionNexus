@@ -91,8 +91,10 @@ object SessionStore {
             cookie(context)?.contains("PHPSESSID=") == true
     }
 
-    fun pixivUserIdFromCookie(context: Context): String? {
-        val session = cookie(context)
+    fun pixivUserIdFromCookie(context: Context): String? = accountFromCookie(cookie(context))
+
+    internal fun accountFromCookie(raw:String?):String? {
+        val session = raw
             ?.split(';')
             ?.map { it.trim() }
             ?.firstOrNull { it.startsWith("PHPSESSID=") }
@@ -103,8 +105,13 @@ object SessionStore {
             .takeIf { it.isNotBlank() && it.all(Char::isDigit) }
     }
 
-    internal fun verifiedAccount(context:Context):String?=
-        pixivUserIdFromCookie(context)?.takeIf{isLoggedIn(context)}
+    /** Read the cookie and its verification flag from one preference snapshot. */
+    internal fun verifiedCookie(context:Context):String?{
+        val state=context.getSharedPreferences(PREFS,Context.MODE_PRIVATE).all
+        val raw=state[COOKIE_KEY] as? String
+        return raw?.takeIf{state[VERIFIED_KEY]==true&&accountFromCookie(it)!=null}
+    }
+    internal fun verifiedAccount(context:Context):String?=accountFromCookie(verifiedCookie(context))
     private fun accountKey(context:Context,key:String,owner:String?=verifiedAccount(context)):String=
         key+":"+(owner?:"disconnected")
 
@@ -120,28 +127,29 @@ object SessionStore {
     fun setAutoSync(context: Context, enabled: Boolean) {
         val owner=verifiedAccount(context)?:return
         AppDb(context,owner).use{db->db.changePublicationSession{
-            check(db.currentPixivAccount()==owner){"Pixiv account changed"}
+            check(db.currentPixivAccount()==owner&&verifiedAccount(context)==owner){"Pixiv account changed"}
             db.setPublicationSetting("automatic:"+owner,if(enabled)"1" else "0")
         }}
-        context.getSharedPreferences(PREFS,Context.MODE_PRIVATE).edit().putBoolean(accountKey(context,AUTO_SYNC_KEY,owner),enabled).apply()
     }
 
-    fun autoSync(context: Context): Boolean =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getBoolean(accountKey(context,AUTO_SYNC_KEY), false)
+    fun autoSync(context: Context): Boolean = authorizedSetting(context,"automatic")
 
     fun setFollowingFeedEnabled(context: Context, enabled: Boolean) {
         val owner=verifiedAccount(context)?:return
         AppDb(context,owner).use{db->db.changePublicationSession{
-            check(db.currentPixivAccount()==owner){"Pixiv account changed"}
+            check(db.currentPixivAccount()==owner&&verifiedAccount(context)==owner){"Pixiv account changed"}
             db.setPublicationSetting("feed:"+owner,if(enabled)"1" else "0")
         }}
-        context.getSharedPreferences(PREFS,Context.MODE_PRIVATE).edit().putBoolean(accountKey(context,FOLLOWING_FEED_ENABLED_KEY,owner),enabled).apply()
     }
 
-    fun followingFeedEnabled(context: Context): Boolean =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getBoolean(accountKey(context,FOLLOWING_FEED_ENABLED_KEY), false)
+    fun followingFeedEnabled(context: Context): Boolean = authorizedSetting(context,"feed")
+
+    /** The durable authorization row is also the UI and scheduler setting.
+     * A crash cannot separate a preference toggle from the publication gate. */
+    private fun authorizedSetting(context:Context,name:String):Boolean{
+        val owner=verifiedAccount(context)?:return false
+        return AppDb(context,owner).use{it.accountPublicationSetting(owner,name)}
+    }
 
     fun setFollowingFeedCursor(context: Context, illustId: String?,owner:String?=verifiedAccount(context)) {
         if(owner==null)return

@@ -51,8 +51,16 @@ internal object PixivPublicationSimulation {
                 pixiv.setWorkState("99887766","DONE",true)
                 check(pixiv.isWorkDoneAndBookmarked("99887766"))
                 check(pixiv.savedPageFilenames("99887766")==listOf(name)){"Upgrade lost saved pages"}
-                val oldReceipt=queue.receiptForPublication(uri,scope,"kuroha",name)
-                check(oldReceipt?.fsId==7001L&&oldReceipt.path=="/Art/Artworks/"+name){"Upgrade lost exact verified receipt"}
+                check(queue.receiptForPublication(uri,scope,"kuroha",name)==null){"Metadata-only receipt was accepted as byte readback"}
+                val historical=queue.nextBatchScoped(scope,10,true).single{it.name==name}
+                val retained=checkNotNull(queue.retainedPublication(historical))
+                check(retained.remote.fsId==7001L&&retained.remote.path=="/Art/Artworks/"+name){"Upgrade lost exact historical remote identity"}
+                check(!retained.remote.fullReadbackVerified)
+                // Synthetic receipt only: no remote operation is invoked by this fixture.
+                val oldProof=retained.remote.copy(readbackSha256="a".repeat(64),readbackAt=System.currentTimeMillis())
+                check(queue.reverified(historical,retained,oldProof))
+                val oldReceipt=checkNotNull(queue.receiptForPublication(uri,scope,"kuroha",name))
+                check(oldReceipt.fullReadbackVerified&&oldReceipt.fsId==7001L)
                 check(queue.receiptForPublication(uri,UUID.randomUUID().toString(),"kuroha",name)==null)
                 check(!pixiv.publicationAllowed(uri,scope,name)){"Upgrade invented legacy acquisition provenance"}
 
@@ -88,10 +96,13 @@ internal object PixivPublicationSimulation {
                     second.setLiveCursor("888","second-cursor")
                     check(pixiv.artist("888")?.liveCursor!="second-cursor")
                     check(SessionStore.followingFeedCursor(context)==null)
+                    check(!SessionStore.autoSync(context)&&!SessionStore.followingFeedEnabled(context))
+                    check(runCatching{PixivApi(context,"777")}.isFailure){"A worker opened another account's cookie"}
                 }
                 check(runCatching{pixiv.setArtistSync("888",true)}.isFailure){"Stale UI action authorized another account"}
                 SessionStore.saveCookie(context,"PHPSESSID=777_fixture",verified=true)
                 check(SessionStore.followingFeedCursor(context)=="first-account-cursor")
+                check(SessionStore.autoSync(context)&&SessionStore.followingFeedEnabled(context))
                 pixiv.setPublicationSetting("authorized","0")
                 check(!pixiv.publicationAllowed(pendingUri.toString(),scope,pendingName))
                 pixiv.setPublicationSetting("authorized","1")
@@ -116,7 +127,9 @@ internal object PixivPublicationSimulation {
                 queue.deferSource(job)
                 queue.failed(job,"late worker failure")
                 check(!queue.isRunnable(job)){"Source resume revived individually cancelled work"}
-                check(!queue.completed(job,NduRemoteReceipt("/Art/Artworks/"+pendingName,400L,7002L,"b".repeat(32),System.currentTimeMillis())))
+                val late=NduRemoteReceipt("/Art/Artworks/"+pendingName,400L,7002L,"b".repeat(32),System.currentTimeMillis())
+                check(runCatching{queue.completed(job,late)}.isFailure){"Metadata alone accepted as complete readback"}
+                check(!queue.completed(job,late.copy(readbackSha256="b".repeat(64),readbackAt=System.currentTimeMillis())))
                 val cancelled=queue.nexusPublications().single{it.uri==job.uri}
                 check(cancelled.state=="CANCELLED"&&cancelled.receiptValid){"Late receipt erased cancellation or evidence"}
                 check(queue.receiptForPublication(job.uri,scope,"kuroha",pendingName)==null)
@@ -125,6 +138,8 @@ internal object PixivPublicationSimulation {
                 check(queue.receiptForPublication(uri,scope,"kuroha",name)==oldReceipt)
             }}
             status("PIXIV_PUBLICATION_AUTHORIZATION_OK v4/v5/v7 migration / isolated subscriptions and bookmarks / source-account grants / reversible holds / durable cancellation")
+            XRetainedFollowingSimulation.run(context)
+            status("X_RETAINED_FOLLOWING_OK isolated account observations / paused public watch / incomplete import")
             openPlatform(context,status)
         }finally{context.dispose()}
     }

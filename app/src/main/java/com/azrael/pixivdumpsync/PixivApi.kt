@@ -8,7 +8,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.nio.charset.StandardCharsets
 
-class PixivApi(private val context: Context) {
+class PixivApi(private val context: Context,expectedAccount:String?=null) {
     companion object {
         const val USER_AGENT = "Kuroha/0.5.2 (Android; personal-use client)"
         private const val BASE = "https://www.pixiv.net"
@@ -51,14 +51,14 @@ class PixivApi(private val context: Context) {
     )
 
     private var csrfToken: String? = null
-    private val sessionCookie=SessionStore.cookie(context).orEmpty()
-    private val sessionAccount=SessionStore.pixivUserIdFromCookie(context)
+    private val sessionCookie=SessionStore.verifiedCookie(context)
+        ?:throw IOException("Pixiv session is not connected.")
+    private val sessionAccount=SessionStore.accountFromCookie(sessionCookie)
     private val requestCookies:PixivCookieHandler
 
     init {
-        if (!SessionStore.isLoggedIn(context)) {
-            throw IOException("Pixiv session is not connected.")
-        }
+        require(expectedAccount==null||sessionAccount==expectedAccount){"Pixiv account changed before opening the request session"}
+        requireCurrentSession()
         requestCookies=NetworkCookies.install(context)
     }
 
@@ -392,7 +392,7 @@ class PixivApi(private val context: Context) {
         }
     }
     private fun requireCurrentSession(){
-        if(!SessionStore.isLoggedIn(context)||SessionStore.cookie(context)!=sessionCookie)
+        if(SessionStore.verifiedCookie(context)!=sessionCookie)
             throw IOException("Pixiv account changed; retry with the connected account")
     }
     private fun requestTextForSession(urlString:String,method:String,body:String?,csrf:String?):String{

@@ -127,7 +127,7 @@ class AppDb @JvmOverloads constructor(context: Context, private val pinnedAccoun
     }
     private fun requireCurrentOwner(owner:String=artistOwner){
         check(owner.isNotBlank()&&currentPixivAccount()==owner&&
-            SessionStore.isLoggedIn(signalContext)&&SessionStore.pixivUserIdFromCookie(signalContext)==owner){
+            SessionStore.verifiedAccount(signalContext)==owner){
             "Connect or restore the exact Pixiv account first"
         }
     }
@@ -305,12 +305,17 @@ class AppDb @JvmOverloads constructor(context: Context, private val pinnedAccoun
         "SELECT value FROM publication_settings WHERE name=?",arrayOf(name)
     ).use{if(it.moveToFirst())it.getString(0) else fallback}
     internal fun currentPixivAccount():String=setting("account",SessionStore.pixivUserIdFromCookie(signalContext).orEmpty())
+    internal fun accountPublicationSetting(owner:String,name:String):Boolean{
+        require(name in setOf("automatic","feed"))
+        return owner.isNotBlank()&&SessionStore.verifiedAccount(signalContext)==owner&&
+            currentPixivAccount()==owner&&setting("authorized","0")=="1"&&setting("$name:$owner","0")=="1"
+    }
     internal fun sourceAllowed(grant:PixivSourceGrant):Boolean{
         if(!AppPower.enabled(signalContext))return false
         val account=currentPixivAccount()
         val authorized=grant.pixivAccount.isNotBlank()&&account==grant.pixivAccount&&
             setting("authorized",if(SessionStore.isLoggedIn(signalContext))"1" else "0")=="1"&&
-            SessionStore.isLoggedIn(signalContext)&&SessionStore.pixivUserIdFromCookie(signalContext)==account
+            SessionStore.verifiedAccount(signalContext)==account
         val artist=readableDatabase.rawQuery("SELECT selected,live_enabled FROM pixiv_account_artists WHERE owner=? AND user_id=? AND enabled=1",arrayOf(grant.pixivAccount,grant.creator)).use{
             if(it.moveToFirst())(it.getInt(0)==1) to (it.getInt(1)==1) else null
         }
@@ -677,18 +682,18 @@ class AppDb @JvmOverloads constructor(context: Context, private val pinnedAccoun
             put("updated_at", System.currentTimeMillis())
             // The legacy global bookmark field is historical only.
         }
-        writableDatabase.update(
-            "works",
-            values,
-            "illust_id=?",
-            arrayOf(illustId)
-        )
-        if(bookmarkedMarked!=null&&artistOwner.isNotBlank()){
-            writableDatabase.insertWithOnConflict("pixiv_account_bookmarks",null,ContentValues().apply{
-                put("owner",artistOwner);put("illust_id",illustId)
-                put("marked",if(bookmarkedMarked)1 else 0);put("updated",System.currentTimeMillis())
-            },SQLiteDatabase.CONFLICT_REPLACE)
-        }
+        val database=writableDatabase
+        database.beginTransactionNonExclusive()
+        try{
+            database.update("works",values,"illust_id=?",arrayOf(illustId))
+            if(bookmarkedMarked!=null&&artistOwner.isNotBlank()){
+                database.insertWithOnConflict("pixiv_account_bookmarks",null,ContentValues().apply{
+                    put("owner",artistOwner);put("illust_id",illustId)
+                    put("marked",if(bookmarkedMarked)1 else 0);put("updated",System.currentTimeMillis())
+                },SQLiteDatabase.CONFLICT_REPLACE)
+            }
+            database.setTransactionSuccessful()
+        }finally{database.endTransaction()}
         DownloadStateSignals.changed(signalContext)
     }
 

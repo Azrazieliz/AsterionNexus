@@ -87,7 +87,7 @@ class SyncEngine(private val context:Context,private val expectedAccount:String?
             try {
                 check(mode==SyncMode.CLOUD||opened.currentPixivAccount()==pixivSourceAccount){"Pixiv account changed"}
                 opened.clearTransientNetworkErrors()
-                opened to (if (mode == SyncMode.CLOUD) null else PixivApi(context))
+                opened to (if (mode == SyncMode.CLOUD) null else PixivApi(context,pixivSourceAccount))
             } catch (failure: Throwable) {
                 opened.close()
                 throw failure
@@ -703,7 +703,7 @@ class SyncEngine(private val context:Context,private val expectedAccount:String?
                     val localStats = Stats()
                     AppDb(context,pixivSourceAccount).use { workerDb ->
                         check(SessionStore.verifiedAccount(context)==pixivSourceAccount){"Pixiv account changed"}
-                        val workerApi = PixivApi(context)
+                        val workerApi = PixivApi(context,pixivSourceAccount)
 
                         while (
                             fatal.get() == null &&
