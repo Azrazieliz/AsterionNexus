@@ -11,7 +11,7 @@ import com.azrael.pixivdumpsync.NduUploadEngine
 import com.openlocal.office.core.FgTeraboxClient
 import java.io.InputStream
 
-internal class ArtworkIngressDeferred(message:String):java.io.IOException(message)
+internal class ArtworkIngressDeferred(message:String,val retryAfterPublication:Boolean=false):java.io.IOException(message)
 internal class GalleryDestinationDeferred(message:String,cause:Throwable?=null):java.io.IOException(message,cause)
 
 /** Reuse the donor's durable upload ledger and verified remote receipts.
@@ -171,7 +171,7 @@ object NexusCloudPublication {
         val recovering=source!=null&&registry.hasArtworkIntake(category,scope,source)
         if((usage[0]>=32||usage[1]>=128L*1024*1024)&&!recovering){
             NduCloudScheduler.requestImmediate(context)
-            throw ArtworkIngressDeferred("Artwork sync waiting for pending TeraBox publications; no new originals fetched")
+            throw ArtworkIngressDeferred("Artwork sync waiting for pending TeraBox publications; no new originals fetched",true)
         }
         val browser=publicationScope(context)
         val account=NduSettings.uploadAccount(context,browser)
@@ -408,7 +408,7 @@ object NexusCloudPublication {
                 }
                 try{ingest(checked)}catch(problem:java.io.IOException){
                     if(problem.message?.contains("temporary storage capacity")==true)
-                        throw ArtworkIngressDeferred("Artwork sync waiting for temporary storage capacity; partial bytes retained")
+                        throw ArtworkIngressDeferred("Artwork sync waiting for temporary storage capacity; partial bytes retained",true)
                     throw problem
                 }
         }

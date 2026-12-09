@@ -33,10 +33,14 @@ class SyncEngine @JvmOverloads constructor(private val context:Context,private v
     )
 
     private val artworkDeferred=AtomicReference<String?>(null)
+    private val publicationWaiting=AtomicBoolean(false)
+    private val publicationBackpressure=AtomicBoolean(false)
+    @Volatile private var historyScope:String?=null
 
     private enum class WorkResult {
         DONE,
         SKIPPED,
+        PUBLICATION_PENDING,
         STOPPED
     }
 
@@ -92,6 +96,9 @@ class SyncEngine @JvmOverloads constructor(private val context:Context,private v
             return stats
         }
         artworkDeferred.set(null)
+        publicationWaiting.set(false)
+        publicationBackpressure.set(false)
+        historyScope=null
         // Historical Kuroha file scanning has been superseded by the
         // planned Nexus Fusion inventory. Pixiv runs immediately against
         // its own durable work/page database; never delay Backfill on SAF.
@@ -136,6 +143,7 @@ class SyncEngine @JvmOverloads constructor(private val context:Context,private v
                 SyncMode.BACKFILL -> runBackfillPass(
                     db = db,
                     api = requireNotNull(api),
+                    requestedSelectedOnly=selectedOnly,
                     targetArtistId = targetArtistId,
                     stats = stats,
                     progress = progress
@@ -154,10 +162,16 @@ class SyncEngine @JvmOverloads constructor(private val context:Context,private v
                 )
             }
 
+            stats.backfillRetryPublication=mode==SyncMode.BACKFILL&&!stats.backfillPassCompleted&&
+                !cancelled()&&!Thread.currentThread().isInterrupted&&stats.errors==0&&
+                SessionStore.verifiedAccount(context)==pixivSourceAccount&&AppPower.enabled(context)&&
+                (historyScope==null||historyScope==NduSettings.currentAccountScope(context))&&
+                (publicationBackpressure.get()||(publicationWaiting.get()&&artworkDeferred.get()==null&&!SyncControl.isStopping()))
+            if(stats.backfillRetryPublication)NduCloudScheduler.requestImmediate(context)
             finalMessage = artworkDeferred.get() ?: if (SyncControl.snapshot().stopping) {
                 "Stopped"
             } else if(mode==SyncMode.BACKFILL&&!stats.backfillPassCompleted){
-                "Pixiv backfill incomplete · retained for recovery"
+                if(stats.backfillRetryPublication)"Pixiv backfill waiting for verified publication · retry retained" else "Pixiv backfill incomplete · retained for recovery"
             } else {
                 "${modeLabel(mode)} complete"
             }
@@ -421,13 +435,14 @@ class SyncEngine @JvmOverloads constructor(private val context:Context,private v
                 SyncControl.updateMessage(skipped)
                 progress(skipped)
             }
-            WorkResult.STOPPED -> Unit
+            WorkResult.PUBLICATION_PENDING, WorkResult.STOPPED -> Unit
         }
     }
 
     private fun runBackfillPass(
         db: AppDb,
         api: PixivApi,
+        requestedSelectedOnly:Boolean,
         targetArtistId: String?,
         stats: Stats,
         progress: (String) -> Unit
@@ -450,8 +465,9 @@ class SyncEngine @JvmOverloads constructor(private val context:Context,private v
                 SyncControl.stop()
                 return
             }
+            historyScope=scope
             PixivBackfillPlan.open(db,request,pixivSourceAccount,scope,targetArtistId,
-                targetArtistId==null,candidates.map{it.userId}){
+                requestedSelectedOnly,candidates.map{it.userId}){
                 check(!cancelled()&&!SyncControl.isStopping()&&
                     SessionStore.verifiedAccount(context)==pixivSourceAccount&&
                     NduSettings.currentAccountScope(context)==scope&&
@@ -631,7 +647,7 @@ class SyncEngine @JvmOverloads constructor(private val context:Context,private v
                         db.setLiveCursor(artist.userId, id)
                         db.setArtistError(artist.userId, null)
                     }
-                    WorkResult.STOPPED -> return
+                    WorkResult.PUBLICATION_PENDING, WorkResult.STOPPED -> return
                 }
             } catch (t: Throwable) {
                 if (SyncControl.isStopping()) return
@@ -790,6 +806,7 @@ class SyncEngine @JvmOverloads constructor(private val context:Context,private v
                                     ) {
                                         WorkResult.DONE,
                                         WorkResult.SKIPPED -> Unit
+                                        WorkResult.PUBLICATION_PENDING -> continue
                                         WorkResult.STOPPED -> break
                                     }
                                 }
@@ -853,7 +870,9 @@ class SyncEngine @JvmOverloads constructor(private val context:Context,private v
     }
 
     private fun authorize(db:AppDb,grant:PixivSourceGrant):Boolean{
-        if(db.sourceAllowed(grant)&&!SyncControl.isStopping())return true
+        if(db.sourceAllowed(grant)&&!SyncControl.isStopping()&&
+            !cancelled()&&(historyScope==null||historyScope==NduSettings.currentAccountScope(context))&&
+            (manualBackfillId==null||PixivBackfillRequests.isRunning(context,manualBackfillId!!,pixivSourceAccount)))return true
         artworkDeferred.compareAndSet(null,"Pixiv work waiting for its source authorization")
         SyncControl.stop()
         return false
@@ -867,6 +886,7 @@ class SyncEngine @JvmOverloads constructor(private val context:Context,private v
         origin:PixivSourceOrigin
     ): WorkResult {
         val grant=PixivSourceGrant(expectedArtistId,origin,pixivSourceAccount,automaticRun)
+        val history=origin==PixivSourceOrigin.BACKFILL||origin==PixivSourceOrigin.SELECTED_BACKFILL
         if(!authorize(db,grant))return WorkResult.STOPPED
         if (!SyncControl.checkpoint()) {
             return WorkResult.STOPPED
@@ -910,7 +930,7 @@ class SyncEngine @JvmOverloads constructor(private val context:Context,private v
             api.pageOriginalUrls(id)
         }
         check(detail.pageCount>0&&urls.size==detail.pageCount&&urls.distinct().size==urls.size&&
-            urls.all{PixivOriginalSelection.isOriginal(it,id)}){"Pixiv original page enumeration is incomplete or inconsistent"}
+            urls.withIndex().all{(page,url)->PixivOriginalSelection.isOriginal(url,id,page)}){"Pixiv original page enumeration is incomplete or inconsistent"}
         if(!authorize(db,grant))return WorkResult.STOPPED
 
         db.upsertWork(
@@ -922,8 +942,8 @@ class SyncEngine @JvmOverloads constructor(private val context:Context,private v
         )
 
         val scope=com.asterion.nexus.NexusCloudPublication.uploadScope(context)
-        if(scope==null){
-            artworkDeferred.compareAndSet(null,"Artwork sync waiting for TeraBox publication account")
+        if(scope==null||(historyScope!=null&&historyScope!=scope)){
+            artworkDeferred.compareAndSet(null,"Artwork sync waiting for its original TeraBox publication account")
             SyncControl.stop()
             return WorkResult.STOPPED
         }
@@ -950,6 +970,10 @@ class SyncEngine @JvmOverloads constructor(private val context:Context,private v
             // Staged originals are not saved pages. Reconcile old flags against
             // the selected account's actual verified receipt before reporting progress.
             db.markPagePending(id,pageIndex,filename)
+            if(FileStore.publicationState(context,filename,scope) in setOf("PAUSED","CANCELLED")){
+                artworkDeferred.compareAndSet(null,"Artwork publication was paused or cancelled; explicit recovery required")
+                SyncControl.stop();return WorkResult.STOPPED
+            }
 
             if (!onDisk) {
                 try{
@@ -964,6 +988,7 @@ class SyncEngine @JvmOverloads constructor(private val context:Context,private v
                     )
                     stats.pagesDownloaded++
                 }catch(deferred:com.asterion.nexus.ArtworkIngressDeferred){
+                    if(history&&deferred.retryAfterPublication)publicationBackpressure.set(true)
                     artworkDeferred.compareAndSet(null,deferred.message)
                     SyncControl.stop()
                     return WorkResult.STOPPED
@@ -973,6 +998,7 @@ class SyncEngine @JvmOverloads constructor(private val context:Context,private v
             // Modern acquisitions already use the account-scoped outbox.
             // Legacy local originals may be published there, but not via a second uploader.
             try{FileStore.ensureLegacyPublication(context,filename,scope,grant)}catch(deferred:com.asterion.nexus.ArtworkIngressDeferred){
+                if(history&&deferred.retryAfterPublication)publicationBackpressure.set(true)
                 artworkDeferred.compareAndSet(null,deferred.message);SyncControl.stop();return WorkResult.STOPPED
             }
             if(NduSettings.currentAccountScope(context)!=scope){
@@ -987,9 +1013,16 @@ class SyncEngine @JvmOverloads constructor(private val context:Context,private v
         }
         if(!authorize(db,grant))return WorkResult.STOPPED
 
-        if(NduSettings.currentAccountScope(context)!=scope || !db.savedPageFilenames(id).let{names->names.size==urls.size && names.all{FileStore.publicationVerified(context,it,scope)}}){
+        if(NduSettings.currentAccountScope(context)!=scope){
+            artworkDeferred.compareAndSet(null,"Artwork account changed during synchronisation")
+            SyncControl.stop();return WorkResult.STOPPED
+        }
+        if(!db.savedPageFilenames(id).let{names->names.size==urls.size && names.all{FileStore.publicationVerified(context,it,scope)}}){
             db.setWorkState(id,"PUBLICATION_PENDING")
-            NduCloudScheduler.requestImmediate(context)
+            if(publicationWaiting.compareAndSet(false,true))NduCloudScheduler.requestImmediate(context)
+            // A history batch can admit further originals within the existing
+            // staging budget. This work is nonterminal until every receipt is verified.
+            if(history)return WorkResult.PUBLICATION_PENDING
             artworkDeferred.compareAndSet(null,"Artwork received; waiting for verified TeraBox publication")
             // Preserve the live/feed cursor and retry this work on the next sync.
             SyncControl.stop()

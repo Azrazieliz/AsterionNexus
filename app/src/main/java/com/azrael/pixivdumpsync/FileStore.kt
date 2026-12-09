@@ -52,6 +52,11 @@ object FileStore {
         val uri=com.asterion.nexus.NexusLibraryProvider.uriFor(context,item.sha256).toString()
         return NduCloudQueue(context).use{it.receiptForPublication(uri,scope,"kuroha",filename)?.size==item.length}
     }
+    internal fun publicationState(context:Context,filename:String,scope:String):String?{
+        val item=scopedOriginal(context,filename,scope)?:return null
+        val uri=com.asterion.nexus.NexusLibraryProvider.uriFor(context,item.sha256).toString()
+        return NduCloudQueue(context).use{it.publicationState(uri,scope,"kuroha",filename)}
+    }
     internal fun workPublicationVerified(context:Context,db:AppDb,id:String,
                                          scope:String=NduSettings.currentAccountScope(context)):Boolean{
         if(scope.isBlank())return false
