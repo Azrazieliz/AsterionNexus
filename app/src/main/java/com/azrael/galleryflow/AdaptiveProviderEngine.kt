@@ -126,8 +126,9 @@ internal class AdaptiveProviderEngine(
         for (recipe in saved) {
             val selector = recipe.listingSelector
             if (selector == null) {
-                if (findVerified(page, recipe) != null)
-                    return AdaptiveCatalog(title, recipe, listOf(AdaptiveCard(page.location(), title)), null, 1)
+                if (findVerified(page, recipe, completeSelection=true) != null)
+                    return AdaptiveCatalog(title, recipe, listOf(AdaptiveCard(page.location(), title)), null, 1,
+                        verifiedRoutes=setOf(page.location()))
             } else {
                 val cards = cards(page, selector)
                 val samples = sample(cards)
@@ -181,7 +182,8 @@ internal class AdaptiveProviderEngine(
                     it.kind==original.kind&&it.fileArea==original.fileArea
                 }))
                 return AdaptiveCatalog(title, original,
-                    listOf(AdaptiveCard(page.location(), title)), null, 1)
+                    listOf(AdaptiveCard(page.location(), title)), null, 1,
+                    verifiedRoutes=setOf(page.location()))
         }
         return null
     }
@@ -248,27 +250,47 @@ internal class AdaptiveProviderEngine(
         val originals = linkedMapOf<String, AdaptiveOriginal>()
         var page = first
         var fileArea = recipe.fileArea
-        while (true) {
-            if (!pages.add(page.location()) || pages.size > MAX_ALBUM_PAGES)
-                throw AdapterException("Album pagination could not be completed")
-            val candidates = originals(page, recipe)
-            if (candidates.isEmpty()) return null
-            for (candidate in candidates) {
-                val identity = mediaIdentity(candidate.url)
-                if (identity in originals) continue
-                if (originals.size == MAX_ALBUM_ORIGINALS)
+        fun verifiedPage(document: Document): Pair<Map<String,AdaptiveOriginal>,String?>? {
+            val candidates=originals(document,recipe)
+            if(candidates.isEmpty())return null
+            val accepted=linkedMapOf<String,AdaptiveOriginal>()
+            var area=fileArea
+            for(candidate in candidates){
+                val identity=mediaIdentity(candidate.url)
+                if(identity in originals||identity in accepted)continue
+                if(originals.size+accepted.size>=MAX_ALBUM_ORIGINALS)
                     throw AdapterException("Album exceeds the original verification limit")
-                val verified = verify(candidate) ?: return null
-                if (recipe.kind == MediaKind.FILE) {
-                    val area = verified.candidate.fileFormat?.let(::selectedFileArea) ?: return null
-                    if (fileArea == null) fileArea = area
-                    if (area != fileArea) return null
+                val verified=verify(candidate)?:return null
+                if(recipe.kind==MediaKind.FILE){
+                    val candidateArea=verified.candidate.fileFormat?.let(::selectedFileArea)?:return null
+                    if(area==null)area=candidateArea
+                    if(candidateArea!=area)return null
                 }
-                originals[identity] = verified
+                accepted[identity]=verified
             }
+            return accepted to area
+        }
+        while (true) {
+            if (!sameProvider(page.location())||!pages.add(page.location()) || pages.size > MAX_ALBUM_PAGES)
+                throw AdapterException("Album pagination could not be completed")
+            val verified=verifiedPage(page)?:if(pages.size>1){
+                // Static HTML may expose stale signed originals. Retry the
+                // exact continuation after rendering, without retaining any
+                // partially verified static candidates or changing albums.
+                val rendered=evidence.rendered(page.location())?:return null
+                if(rendered.location()!=page.location())return null
+                val result=verifiedPage(rendered)?:return null
+                page=rendered
+                result
+            }else return null
+            originals.putAll(verified.first)
+            fileArea=verified.second
             val next = if (recipe.kind in setOf(MediaKind.IMAGE, MediaKind.FILE)) next(page) else null
             if (next == null) break
-            page = detailPage(next, recipe) ?: return null
+            val continuation=availablePage(next)?:return null
+            if(!sameProvider(continuation.location())||
+                !paginationSibling(first.location(),continuation.location()))return null
+            page=continuation
         }
         val advertised = SelectedAlbumScope.advertisedCount(title(first),
             first.selectFirst("meta[property=og:description],meta[name=description]")

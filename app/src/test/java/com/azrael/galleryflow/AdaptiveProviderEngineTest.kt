@@ -314,6 +314,25 @@ class AdaptiveProviderEngineTest {
             album.originals.map { it.candidate.url })
     }
 
+    @Test fun renderedContinuationReplacesStaleStaticOriginalWithoutPartialCommit(){
+        evidence.layout("grid","shots","/originals")
+        val recipe=engine.catalog(root,emptyList()).recipe
+        val secondPage="$first?page=2"
+        evidence.pages[first]="""<main><h1>Album | 3 photos</h1>
+            <section id="shots"><img data-full="/originals/first.jpg"></section>
+            <a rel="next" href="$secondPage">Next</a></main>"""
+        evidence.pages[secondPage]="""<main><section id="shots">
+            <img data-full="/stale/partial.jpg"><img data-full="/stale/expired.jpg">
+            </section></main>"""
+        evidence.invalid += "${root}stale/expired.jpg"
+        evidence.renderedPages[secondPage]="""<main><section id="shots">
+            <img data-full="/originals/second.jpg"><img data-full="/originals/third.jpg">
+            </section></main>"""
+        val album=engine.album(root,first,listOf(recipe),allowRepair=false)
+        assertEquals(listOf("${root}originals/first.jpg","${root}originals/second.jpg","${root}originals/third.jpg"),
+            album.originals.map{it.candidate.url})
+    }
+
     @Test fun textCatalogueRetainsEveryEntryAndVerifiesTail() {
         val count = 320
         val urls = (0 until count).map { "${root}records/$it" }

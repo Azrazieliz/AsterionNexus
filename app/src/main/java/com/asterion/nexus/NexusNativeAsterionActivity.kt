@@ -159,8 +159,12 @@ class NexusNativeAsterionActivity:Activity(){
     private fun pickerPending()=inputChoice!=null||outputChoice!=null||trustChoice!=null||dependencyChoice!=null
     private fun granted(uri:Uri,flags:Int,required:Int):Boolean =
         uri.scheme=="content"&&(flags and required)==required&&
-            checkUriPermission(uri,android.os.Process.myPid(),android.os.Process.myUid(),required)==
-                android.content.pm.PackageManager.PERMISSION_GRANTED
+            (checkUriPermission(uri,android.os.Process.myPid(),android.os.Process.myUid(),required)==
+                android.content.pm.PackageManager.PERMISSION_GRANTED||
+                // Same-UID providers need not create a separate URI grant.
+                // Keep the explicit selection flags and actual provider I/O.
+                packageManager.resolveContentProvider(uri.authority.orEmpty(),0)
+                    ?.applicationInfo?.uid==android.os.Process.myUid())
 
     private fun selectedUris(data:Intent,maximum:Int):List<Uri>{
         val values=linkedSetOf<Uri>()

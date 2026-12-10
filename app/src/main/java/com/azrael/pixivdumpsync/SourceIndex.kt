@@ -504,8 +504,8 @@ class SourceIndexDb(context:Context):
                         // A later unsampled listing may refresh the title or
                         // preview but cannot rewrite a selection's exact kind.
                         if(verified==null&&db.rawQuery(
-                                "SELECT 1 FROM entries WHERE url=? AND source=? AND adaptive_recipe IS NOT NULL AND adaptive_recipe_epoch=?",
-                                arrayOf(item.url,url,evidenceEpoch.toString())).use{it.moveToFirst()})
+                                "SELECT 1 FROM entries WHERE url=? AND source=? AND area=? AND adaptive_recipe IS NOT NULL AND adaptive_recipe_epoch=?",
+                                arrayOf(item.url,url,item.area,evidenceEpoch.toString())).use{it.moveToFirst()})
                             route.remove("kind")
                         db.update("entries",route,existingFilter,arrayOf(item.url,url))
                     }
@@ -607,7 +607,7 @@ class SourceIndexDb(context:Context):
             // its ownership here or steal a conflicting registered entry.
             val owned=db.rawQuery("SELECT source,area,discovery_only FROM entries WHERE url=?",
                 arrayOf(address)).use{c->
-                    if(!c.moveToFirst())null else c.getString(0)==source.url&&c.getString(1)==source.area&&c.getInt(2)==0
+                    if(!c.moveToFirst()||c.getInt(2)==1)null else c.getString(0)==source.url&&c.getString(1)==source.area
                 }
             if(owned==false)return false
             if(owned==true)changed=db.update("entries",ContentValues().apply{
