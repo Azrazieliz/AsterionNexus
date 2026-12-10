@@ -287,7 +287,11 @@ public final class NexusSpreadsheet {
             throw new SAXException("Duplicate cell coordinate");
     }
     private void parseCsv(byte[] raw)throws Exception{
-        com.openlocal.office.core.CsvSession session=com.openlocal.office.core.CsvSession.parse(raw);
+        final com.openlocal.office.core.CsvSession session;
+        try{session=com.openlocal.office.core.CsvSession.parse(raw);}
+        catch(IllegalArgumentException invalid){
+            throw new IOException("Invalid CSV original: "+invalid.getMessage(),invalid);
+        }
         Sheet sheet=new Sheet("CSV");sheets.add(sheet);
         for(int row=0;row<session.rowCount();row++){
             if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("CSV cancelled");

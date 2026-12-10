@@ -7,8 +7,7 @@ package com.azrael.pixivdumpsync
  */
 internal object NexusQueueRowLimiter {
     fun isPublication(key:String):Boolean = key.startsWith("nexus-publication:") ||
-        key.startsWith("nexus-staging:") || key.startsWith("open-platform:") ||
-        key.startsWith("terabox:")
+        key.startsWith("nexus-staging:") || key.startsWith("open-platform:")
 
     fun <T> boundedByPhase(rows:List<T>, keyOf:(T)->String, stateOf:(T)->String):List<T> {
         val (publication, acquisition)=rows.partition{isPublication(keyOf(it))}

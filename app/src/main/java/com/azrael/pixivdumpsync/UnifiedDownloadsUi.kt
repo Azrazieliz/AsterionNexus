@@ -1239,7 +1239,7 @@ object UnifiedDownloadsUi {
         val isPublication:Boolean get()=NexusQueueRowLimiter.isPublication(key)
         // Direct TeraBox imports are downloads themselves. Other storage
         // records represent a stage of an already selected download.
-        val isStorageStage:Boolean get()=isPublication&&!key.startsWith("terabox:")
+        val isStorageStage:Boolean get()=isPublication
         val isDownloading:Boolean get()=!isStorageStage&&state=="ACTIVE"&&receivingOriginal
     }
     @JvmStatic

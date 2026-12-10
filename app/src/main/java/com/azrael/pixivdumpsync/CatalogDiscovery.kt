@@ -517,7 +517,9 @@ object CatalogDiscovery {
         return outcome.copy(
             hits=outcome.hits.drop(first).take(PAGE_SIZE),
             hasMore=first+PAGE_SIZE<outcome.hits.size,
-            totalHits=outcome.hits.size
+            // An unavailable search is not an authoritative empty catalogue.
+            totalHits=if(outcome.successful==0&&outcome.hits.isEmpty())outcome.totalHits
+                else outcome.hits.size
         )
     }
 

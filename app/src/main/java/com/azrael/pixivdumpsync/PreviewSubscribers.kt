@@ -10,7 +10,9 @@ import java.lang.ref.WeakReference
 internal class PreviewSubscribers<T> {
     private data class Observer<T>(val activity:WeakReference<Activity>,val callback:(T)->Unit)
     private val pending=HashMap<String,MutableList<Observer<T>>>()
-    private val main=Handler(Looper.getMainLooper())
+    // Pure catalogue parsing must not require Android UI initialization.
+    // Only actual asynchronous delivery needs the platform main looper.
+    private val main by lazy { Handler(Looper.getMainLooper()) }
     @Synchronized fun subscribe(key:String,activity:Activity,callback:(T)->Unit):Boolean{
         val existing=pending[key]
         val observer=Observer(WeakReference(activity),callback)
@@ -25,6 +27,7 @@ internal class PreviewSubscribers<T> {
     }
     fun complete(key:String,value:T){
         val subscribers=synchronized(this){pending.remove(key)?.toList().orEmpty()}
+        if(subscribers.isEmpty())return
         main.post{
             for(observer in subscribers){
                 val activity=observer.activity.get()?:continue
