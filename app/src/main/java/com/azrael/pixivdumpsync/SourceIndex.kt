@@ -39,7 +39,7 @@ data class IndexedItem(val url:String,val title:String,val preview:String?,val s
     val discoveryQuery:String?=null,val creators:List<String> = emptyList())
 
 class SourceIndexDb(context:Context):
-    SQLiteOpenHelper(context.applicationContext,"asterion_source_index.sqlite",null,10) {
+    SQLiteOpenHelper(context.applicationContext,"asterion_source_index.sqlite",null,11) {
     private val signalContext=context.applicationContext
     override fun onCreate(db:SQLiteDatabase){
         db.execSQL("""CREATE TABLE sources(
@@ -62,7 +62,8 @@ class SourceIndexDb(context:Context):
             detail_error TEXT,
             discovery_only INTEGER NOT NULL DEFAULT 0,
             discovery_filename TEXT,discovery_referer TEXT,discovery_provider TEXT,
-            discovery_query TEXT,discovery_creators TEXT)""")
+            discovery_query TEXT,discovery_creators TEXT,
+            adaptive_recipe TEXT,adaptive_recipe_epoch INTEGER)""")
         createDiscoverySeeds(db)
         createAdaptiveHistory(db)
         createAdaptiveAcquisition(db)
@@ -119,6 +120,12 @@ class SourceIndexDb(context:Context):
                 ORDER BY e.discovered_at,e.url""")
         }
         if(a<10)db.execSQL("ALTER TABLE sources ADD COLUMN module_area TEXT")
+        if(a<11){
+            // Older catalogue rows are retained as provisional hints, not
+            // retrospectively certified as individually verified originals.
+            db.execSQL("ALTER TABLE entries ADD COLUMN adaptive_recipe TEXT")
+            db.execSQL("ALTER TABLE entries ADD COLUMN adaptive_recipe_epoch INTEGER")
+        }
     }
 
     private fun createAdaptiveAcquisition(db:SQLiteDatabase){
@@ -399,9 +406,15 @@ class SourceIndexDb(context:Context):
         register:Boolean=false,history:AdaptiveHistoryStep?=null,
         rootObserved:Boolean=false,firstNext:String?=null,
         allowAdditionalAreas:Boolean=false,allowDisabledHistory:Boolean=false,
-        repairExpected:IndexedSource?=null
+        repairExpected:IndexedSource?=null,
+        verifiedRoutes:Map<String,com.azrael.galleryflow.AdaptiveRecipe> = emptyMap()
     ):Boolean{
         require(area in AdaptiveProviderRouting.areas)
+        val byUrl=items.associateBy{it.url}
+        require(verifiedRoutes.all{(address,recipe)->byUrl[address]?.let{item->
+            AdaptiveProviderRouting.accepts(item.area,recipe.kind,recipe.fileArea)&&
+                item.kind==AdaptiveProviderRouting.itemKind(recipe.kind)
+        }==true})
         require(repairExpected==null||register&&rootObserved&&history==null&&
             repairExpected.url==url&&repairExpected.area==area&&items.isNotEmpty())
         require(!rootObserved||register&&history==null)
@@ -461,9 +474,11 @@ class SourceIndexDb(context:Context):
                 if(state.adapter==AdaptiveProviderActions.PENDING)
                     db.execSQL("UPDATE sources SET name=?,module_area=? WHERE url=?",arrayOf(name,area,url))
             }
+            val evidenceEpoch=if(promotedProvider)Math.addExact(state.epoch,1L) else state.epoch
             var fresh=0
             var admittedRepair=0
             for(item in items){
+                val verified=verifiedRoutes[item.url]
                 val row=ContentValues().apply{
                     put("url",item.url);put("source",url);put("title",item.title.take(220))
                     put("area",item.area);put("kind",item.kind);put("discovered_at",item.discoveredAt)
@@ -486,9 +501,20 @@ class SourceIndexDb(context:Context):
                         val existingFilter=if(state.adapter=="generic"||repairExpected!=null)
                             "url=? AND source=?" else
                             "url=? AND source=? AND kind IN ('provider_album','provider_video','provider_file')"
+                        // A later unsampled listing may refresh the title or
+                        // preview but cannot rewrite a selection's exact kind.
+                        if(verified==null&&db.rawQuery(
+                                "SELECT 1 FROM entries WHERE url=? AND source=? AND adaptive_recipe IS NOT NULL AND adaptive_recipe_epoch=?",
+                                arrayOf(item.url,url,evidenceEpoch.toString())).use{it.moveToFirst()})
+                            route.remove("kind")
                         db.update("entries",route,existingFilter,arrayOf(item.url,url))
                     }
                 }
+                if(verified!=null)db.update("entries",ContentValues().apply{
+                    put("adaptive_recipe",com.azrael.galleryflow.AdaptiveRecipeHistory.encode(verified).toString())
+                    put("adaptive_recipe_epoch",evidenceEpoch)
+                },"url=? AND source=? AND area=? AND discovery_only=0 AND kind=?",
+                    arrayOf(item.url,url,item.area,item.kind))
                 // A stable insertion sequence is independent of publisher
                 // sort order, page count, new head records and DB rowid.
                 // Only admit canonical adaptive ownership, never a conflicting
@@ -551,6 +577,52 @@ class SourceIndexDb(context:Context):
         }
         return urls.distinct().mapNotNull{byUrl[it]}
     }
+    /** A recipe is scoped to the exact selected URL and registration epoch,
+     * and does not attest that the publisher's bytes are unchanged. */
+    internal fun adaptiveSelectionRecipe(source:IndexedSource,address:String):com.azrael.galleryflow.AdaptiveRecipe?=
+        readableDatabase.rawQuery("""SELECT e.adaptive_recipe FROM entries e
+            JOIN sources s ON s.url=e.source WHERE e.source=? AND e.url=? AND e.area=?
+              AND e.discovery_only=0 AND e.adaptive_recipe_epoch=s.history_epoch
+              AND s.history_epoch=? AND s.adapter='adaptive' AND s.area=?""",
+            arrayOf(source.url,address,source.area,source.historyEpoch.toString(),source.area)).use{c->
+                if(!c.moveToFirst()||c.isNull(0))null else
+                    com.azrael.galleryflow.AdaptiveRecipeHistory.decode(org.json.JSONObject(c.getString(0)))
+            }
+
+    /** Commit actual selected-original routing after complete verification.
+     * Preserve the canonical entry, acquisition position, queued state and
+     * historical original receipts. A reset/reassignment rejects stale work. */
+    internal fun reconcileAdaptiveSelection(source:IndexedSource,address:String,
+        recipe:com.azrael.galleryflow.AdaptiveRecipe):Boolean{
+        require(AdaptiveProviderRouting.accepts(source.area,recipe.kind,recipe.fileArea))
+        val db=writableDatabase
+        var changed=false
+        db.beginTransactionNonExclusive()
+        try{
+            val valid=db.rawQuery("""SELECT 1 FROM sources WHERE url=? AND area=?
+                AND adapter='adaptive' AND history_epoch=?""",
+                arrayOf(source.url,source.area,source.historyEpoch.toString())).use{it.moveToFirst()}
+            if(!valid||ProviderRetirement.isRetired(source.url))return false
+            // Enumeration can supply an as-yet unindexed card. Do not claim
+            // its ownership here or steal a conflicting registered entry.
+            val owned=db.rawQuery("SELECT source,area,discovery_only FROM entries WHERE url=?",
+                arrayOf(address)).use{c->
+                    if(!c.moveToFirst())null else c.getString(0)==source.url&&c.getString(1)==source.area&&c.getInt(2)==0
+                }
+            if(owned==false)return false
+            if(owned==true)changed=db.update("entries",ContentValues().apply{
+                put("kind",AdaptiveProviderRouting.itemKind(recipe.kind))
+                put("adaptive_recipe",com.azrael.galleryflow.AdaptiveRecipeHistory.encode(recipe).toString())
+                put("adaptive_recipe_epoch",source.historyEpoch)
+            },"url=? AND source=? AND area=? AND discovery_only=0 AND kind IN ('provider_album','provider_video','provider_file')",
+                arrayOf(address,source.url,source.area))==1
+            if(owned==true&&!changed)return false
+            db.setTransactionSuccessful()
+        }finally{db.endTransaction()}
+        if(changed)DownloadStateSignals.catalogChanged(signalContext)
+        return true
+    }
+
     internal fun adaptiveBrowsePage(source:String,area:String,offset:Int,limit:Int,query:String=""):List<IndexedItem>{
         val rows=mutableListOf<IndexedItem>()
         val literal=query.trim().take(240).replace("!","!!").replace("%","!%").replace("_","!_")

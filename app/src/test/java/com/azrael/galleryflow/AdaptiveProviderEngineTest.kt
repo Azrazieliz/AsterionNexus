@@ -51,6 +51,33 @@ class AdaptiveProviderEngineTest {
         }
     }
 
+    @Test fun mixedLargeCatalogueRetainsUnknownRoutesAndResolvesExactSelectedFamily(){
+        val urls=(0 until 12).map{"${root}records/$it"}
+        evidence.pages[root]="<main><ul id=records>"+urls.mapIndexed{i,url->
+            "<li><a href='$url'>Record $i</a></li>"
+        }.joinToString("")+"</ul></main>"
+        evidence.pages[urls[0]]="<main><img data-full='/original/0.jpg'></main>"
+        evidence.pages[urls[6]]="<main><a download='edition.pdf' href='/file/6.pdf'>Original</a></main>"
+        evidence.pages[urls[11]]="<main><img data-full='/original/11.jpg'></main>"
+        evidence.pages[urls[4]]="<main><a download='edition.pdf' href='/file/4.pdf'>Original</a></main>"
+        val scoped=AdaptiveProviderEngine(evidence,"COMICS"){AdaptiveProviderUrl.sameProvider(root,it)}
+        val result=scoped.catalog(root,emptyList())
+        assertEquals(urls,result.entries.map{it.url})
+        assertEquals(setOf(urls[0],urls[6],urls[11]),result.verifiedRoutes)
+        assertFalse(urls[4] in result.verifiedRoutes)
+        val selection=scoped.album(root,urls[4],listOf(result.routes.getValue(urls[0])))
+        assertEquals(MediaKind.FILE,selection.recipe.kind)
+        assertEquals("COMICS",selection.recipe.fileArea)
+        assertEquals("${root}file/4.pdf",selection.originals.single().candidate.url)
+    }
+
+    @Test fun competingContinuationCursorsCannotBeCommittedAsOne(){
+        evidence.layout("grid","shots","/originals")
+        evidence.pages[root]=evidence.pages.getValue(root).replace("</main>",
+            "<a rel='next' href='?page=3'>Conflicting next</a></main>")
+        assertThrows(AdapterException::class.java){engine.catalog(root,emptyList())}
+    }
+
     @Test fun exactSelectedAlbumRepairDoesNotOverwriteUncorroboratedProviderProcedure(){
         evidence.layout("grid","shots","/originals")
         val initial=engine.catalog(root,emptyList())

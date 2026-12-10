@@ -35,7 +35,10 @@ internal data class AdaptiveCatalog(
     val entries: List<AdaptiveCard>,
     val next: String?,
     val samples: Int,
-    val routes:Map<String,AdaptiveRecipe> = entries.associate{it.url to recipe}
+    val routes:Map<String,AdaptiveRecipe> = entries.associate{it.url to recipe},
+    // A representative route for an unsampled card is only a provisional
+    // dispatch hint. It is not evidence about that card's original.
+    val verifiedRoutes:Set<String> = if(entries.size==1&&samples==1)setOf(entries.single().url) else emptySet()
 )
 internal data class AdaptiveAlbum(
     val title: String,
@@ -129,9 +132,10 @@ internal class AdaptiveProviderEngine(
                 val cards = cards(page, selector)
                 val samples = sample(cards)
                 if (samples.isNotEmpty() && samples.all { card ->
-                        detail(card).any { findVerified(it, recipe) != null }
+                        detail(card).any { findVerified(it, recipe, completeSelection=true) != null }
                     })
-                    return AdaptiveCatalog(title, recipe, cards, next(page), samples.size)
+                    return AdaptiveCatalog(title, recipe, cards, next(page), samples.size,
+                        verifiedRoutes=samples.map{it.url}.toSet())
             }
         }
         val discoveredSelectors=listingSelectors(page)
@@ -142,16 +146,16 @@ internal class AdaptiveProviderEngine(
             val recipe = detail(samples.first()).flatMap(::learnOriginal).firstOrNull { candidate ->
                 samples.drop(1).all { card -> detail(card).any { findVerified(it, candidate, completeSelection = true) != null } }
             } ?: continue
-            if (saved.isNotEmpty() && saved.none { it.kind == recipe.kind && it.fileArea == recipe.fileArea }) continue
+            if (requestedArea==null && saved.isNotEmpty() && saved.none { it.kind == recipe.kind && it.fileArea == recipe.fileArea }) continue
             return AdaptiveCatalog(title, recipe.copy(listingSelector = selector),
-                cards, next(page), samples.size)
+                cards, next(page), samples.size,verifiedRoutes=samples.map{it.url}.toSet())
         }
         // Some real catalogues have several detail layouts (for example
         // older image albums and newer image albums). A single selector
         // need not succeed on every representative detail. For a small
-        // mixed page inspect every entry; for a larger page accept a bank
-        // only if all representative routes agree on the content family.
-        // Never label unsampled entries as a different original kind.
+        // mixed page inspect every entry; for a larger page persist only
+        // exact sampled routes. Other cards have provisional dispatch hints
+        // and must independently resolve inside the selected module.
         if(requestedArea!=null){
             for(selector in discoveredSelectors){
                 val entries=cards(page,selector)
@@ -161,16 +165,12 @@ internal class AdaptiveProviderEngine(
                 for(card in selected){
                     val candidate=detail(card).flatMap(::learnOriginal).firstOrNull()
                         ?:break
-                    if(saved.isNotEmpty()&&saved.none{it.kind==candidate.kind&&it.fileArea==candidate.fileArea}&&
-                        entries.size>MAX_CATALOG_SAMPLES)break
-                    verified[card.url]=candidate.copy(listingSelector=selector)
+                     verified[card.url]=candidate.copy(listingSelector=selector)
                 }
                 if(verified.size!=selected.size)continue
-                val families=verified.values.map{it.kind to it.fileArea}.distinct()
-                if(entries.size>selected.size&&families.size!=1)continue
-                val primary=verified.values.first()
+                 val primary=verified.values.first()
                 val routes=entries.associate{it.url to (verified[it.url]?:primary)}
-                return AdaptiveCatalog(title,primary,entries,next(page),verified.size,routes)
+                return AdaptiveCatalog(title,primary,entries,next(page),verified.size,routes,verified.keys.toSet())
             }
         }
         // A catalog that has changed must still be a catalog. An unrelated
@@ -212,7 +212,7 @@ internal class AdaptiveProviderEngine(
         // album. A temporary publisher denial on a different listing/detail
         // must not erase the selected album or become a global procedure.
         fun corroborates(candidate:AdaptiveRecipe):Boolean{
-            if(listingSelector==null)return true
+            if(listingSelector==null)return root==page.location()
             return try{
                 val listing=availablePage(root)?:return false
                 val entries=cards(listing,listingSelector).ifEmpty{
@@ -231,7 +231,7 @@ internal class AdaptiveProviderEngine(
                 raw.copy(fileArea=verified.candidate.fileFormat?.let(::selectedFileArea))
             }else raw
             if(!allowed(candidate))continue
-            if (saved.isNotEmpty() && saved.none { it.kind == candidate.kind && it.fileArea == candidate.fileArea }) continue
+            if (requestedArea==null && saved.isNotEmpty() && saved.none { it.kind == candidate.kind && it.fileArea == candidate.fileArea }) continue
             // The selected album must be complete on its own evidence.
             // A second independent detail is required only for promotion
             // of a replacement procedure to the persistent provider bank.
@@ -317,7 +317,7 @@ internal class AdaptiveProviderEngine(
     }
 
     private fun sample(cards: List<AdaptiveCard>): List<AdaptiveCard> =
-        if(cards.size<=2)cards else listOf(cards.first(),cards[cards.size/2],cards.last())
+        if(cards.size<=MAX_CATALOG_SAMPLES)cards else listOf(cards.first(),cards[cards.size/2],cards.last())
 
     private fun findVerified(page: Document, rule: AdaptiveRecipe,
                              completeSelection: Boolean = false): AdaptiveOriginal? {
@@ -666,10 +666,15 @@ internal class AdaptiveProviderEngine(
         return AdaptiveCandidate(url, page, kind)
     }
 
-    private fun next(page: Document): String? =
-        page.select("a[rel~=next][href],link[rel~=next][href],a[aria-label=Next][href],a.next[href]")
-            .asSequence().mapNotNull { AdaptiveProviderUrl.resolve(page.location(), it.attr("href")) }
-            .firstOrNull { sameProvider(it) && paginationSibling(page.location(), it) }
+    private fun next(page: Document): String? {
+        val resolved=page.select("a[rel~=next][href],link[rel~=next][href],a[aria-label=Next][href],a.next[href]")
+            .mapNotNull{AdaptiveProviderUrl.resolve(page.location(),it.attr("href"))}
+            .filter{sameProvider(it)}
+        if(page.location() in resolved)throw AdapterException("Publisher pagination repeats the current page")
+        val siblings=resolved.filter{paginationSibling(page.location(),it)}.distinct()
+        if(siblings.size>1)throw AdapterException("Publisher exposes conflicting continuation cursors")
+        return siblings.singleOrNull()
+    }
 
     private fun paginationSibling(current: String, candidate: String): Boolean {
         if (current == candidate) return false

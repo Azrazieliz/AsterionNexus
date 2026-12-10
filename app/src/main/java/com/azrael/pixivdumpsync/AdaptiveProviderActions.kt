@@ -299,7 +299,8 @@ internal object AdaptiveProviderActions {
         return SourceIndexDb(context).use { db ->
             if(!db.commitAdaptivePage(provider,page.entity.displayName,area,items,register,history,
                     rootObserved=register,firstNext=page.next.takeIf{register},
-                    allowDisabledHistory=allowDisabledHistory,repairExpected=repairExpected))null
+                    allowDisabledHistory=allowDisabledHistory,repairExpected=repairExpected,
+                    verifiedRoutes=page.verifiedRoutes.associateWith{page.routes.getValue(it)}))null
             else db.admittedAdaptiveItems(provider,items.map{it.url})
         }
     }

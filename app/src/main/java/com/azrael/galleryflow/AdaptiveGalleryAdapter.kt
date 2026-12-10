@@ -21,6 +21,7 @@ internal class AdaptiveGalleryAdapter(private val context: Context) : SourceAdap
         val samples: Int,
         val fileArea: String? = null,
         val routes:Map<String,AdaptiveRecipe>,
+        val verifiedRoutes:Set<String> = emptySet(),
         val repairPrevious:AdaptiveRecipeHistory.Snapshot?=null,
         val repairChanged:Boolean=false
     )
@@ -72,10 +73,10 @@ internal class AdaptiveGalleryAdapter(private val context: Context) : SourceAdap
         }
         if(!checkpoint())throw SyncCancelledException()
         val stored=AdaptiveRecipeHistory.verifiedCatalog(context,id,canonical,snapshot,
-            result.recipe,result.routes.values.toList(),result.samples,requireExpected=forceRepair)
+            result.recipe,result.verifiedRoutes.map{result.routes.getValue(it)},result.samples,requireExpected=forceRepair)
         val entity = SourceEntity(source, id, result.title, canonical, "site")
         return IndexedCatalog(entity,result.entries,result.next,result.recipe.kind,stored.revision,
-            result.samples,result.recipe.fileArea,result.routes,
+            result.samples,result.recipe.fileArea,result.routes,result.verifiedRoutes,
             snapshot.takeIf{forceRepair},forceRepair&&stored.revision!=snapshot?.revision)
     }
 
@@ -100,25 +101,32 @@ internal class AdaptiveGalleryAdapter(private val context: Context) : SourceAdap
     override fun fetchGallery(gallery: GalleryRef): Pair<GalleryMeta, List<MediaRef>> {
         val snapshot = AdaptiveRecipeHistory.read(context, gallery.entityStableId)
             ?: throw AdapterException("Provider discovery has not been verified")
-        val (registered,admitted)=com.azrael.pixivdumpsync.SourceIndexDb(context).use{db->
-            db.sources().firstOrNull{it.url==snapshot.seed&&it.adapter=="adaptive"}?.area to
-                db.admittedAdaptiveItems(snapshot.seed,listOf(gallery.canonicalUrl)).singleOrNull()
+        val (registration,admitted,pinned)=com.azrael.pixivdumpsync.SourceIndexDb(context).use{db->
+            val registered=db.sources().firstOrNull{it.url==snapshot.seed&&it.adapter=="adaptive"}
+                ?:throw AdapterException("Provider module is not registered")
+            Triple(registered,db.admittedAdaptiveItems(snapshot.seed,listOf(gallery.canonicalUrl)).singleOrNull(),
+                db.adaptiveSelectionRecipe(registered,gallery.canonicalUrl))
         }
-        val area=registered?:throw AdapterException("Provider module is not registered")
+        val area=registration.area
         if(admitted!=null)check(admitted.area==area){"Original does not belong to this provider module"}
+        check(AdaptiveProviderUrl.sameProvider(snapshot.seed,gallery.canonicalUrl)){"Selection left the registered provider"}
         val engine=engine(snapshot.seed,SyncControl::checkpoint,area)
-        // Explicit and historical selections must use the exact registered
-        // content family. Do not repair a book selection into an image.
-        val eligible=snapshot.candidates().filter{
-            com.azrael.pixivdumpsync.AdaptiveProviderRouting.accepts(area,it.kind,it.fileArea)&&
-                (admitted==null||com.azrael.pixivdumpsync.AdaptiveProviderRouting.itemKind(it.kind)==admitted.kind)
+        // A provisional kind never grants authority or vetoes another
+        // original kind in the explicitly selected module. Prefer exact
+        // retained evidence, then the corroborated provider recipe bank.
+        val eligible=(listOfNotNull(pinned)+snapshot.candidates()).distinct().filter{
+            com.azrael.pixivdumpsync.AdaptiveProviderRouting.accepts(area,it.kind,it.fileArea)
         }
         check(eligible.isNotEmpty()){"No saved extraction procedure for the selected content module"}
         val album = engine.album(snapshot.seed, gallery.canonicalUrl,eligible)
-        if(admitted!=null)check(com.azrael.pixivdumpsync.AdaptiveProviderRouting.accepts(
-                area,album.recipe.kind,album.recipe.fileArea)&&
-            com.azrael.pixivdumpsync.AdaptiveProviderRouting.itemKind(album.recipe.kind)==admitted.kind){
-            "Selected original changed content family; refresh the provider catalogue"
+        check(com.azrael.pixivdumpsync.AdaptiveProviderRouting.accepts(area,album.recipe.kind,album.recipe.fileArea)){
+            "Selected original is outside the registered module"
+        }
+        if(!SyncControl.checkpoint())throw SyncCancelledException()
+        com.azrael.pixivdumpsync.SourceIndexDb(context).use{db->
+            check(db.reconcileAdaptiveSelection(registration,gallery.canonicalUrl,album.recipe)){
+                "Provider registration changed during original verification; retry with the retained selection"
+            }
         }
         val publicationHost = requireNotNull(AdaptiveProviderUrl.parse(snapshot.seed)).host.removePrefix("www.")
         if (album.promoteRecipe && album.recipe != snapshot.current) {
@@ -244,12 +252,12 @@ internal object AdaptiveRecipeHistory {
             .putString(id, encoded.toString()).commit()) { "Verified provider procedure could not be saved" }
     }
 
-    private fun encode(recipe: AdaptiveRecipe): JSONObject = JSONObject()
+    internal fun encode(recipe: AdaptiveRecipe): JSONObject = JSONObject()
         .put("listing", recipe.listingSelector.orEmpty())
         .put("original", recipe.originalSelector).put("kind", recipe.kind.name)
         .put("fileArea",recipe.fileArea.orEmpty())
 
-    private fun decode(value: JSONObject): AdaptiveRecipe = AdaptiveRecipe(
+    internal fun decode(value: JSONObject): AdaptiveRecipe = AdaptiveRecipe(
         value.getString("listing").takeIf(String::isNotBlank),
         value.getString("original"), MediaKind.valueOf(value.getString("kind")),
         value.optString("fileArea").takeIf{it.isNotBlank()}
