@@ -205,8 +205,10 @@ def check():
     assert 'val ratio=thumbnail?.let{' in shell, "Media tiles must preserve original aspect ratio"
     home=(APP/"java/com/asterion/nexus/NexusLibraryHome.kt").read_text(encoding="utf-8")
     assert 'registry.searchDevicePage("",0,48,category)' in home, "Never surface publication staging on Home"
-    assert 'recentRegistry("Videos",watching,cloudVideos.isNotEmpty())' in home
-    assert 'recentRegistry("Books",reading,cloudBooks.isNotEmpty())' in home
+    assert 'recentRegistry("Videos",watching,cloudVideos)' in home
+    assert 'recentRegistry("Books",reading,cloudBooks)' in home
+    assert 'val excludedCloud=cloud.map(::homeCloudLocation).toSet()+continuedCloud(continuing)' in home
+    assert 'it.item.sha256 !in continuingHashes&&(it.remoteKey==null||it.remoteKey !in excludedCloud)' in home
     assert 'recentVideos.isNotEmpty()&&watching.isEmpty()' not in home
     assert 'recentBooks.isNotEmpty()&&reading.isEmpty()' not in home
     assert 'if(showRecent&&(homeLoading||(recentMedia==null&&!localMediaFailed)))' in home
@@ -248,14 +250,16 @@ def check():
     assert 'NexusImageViewerActivity' in [attr(x,"name").split(".")[-1] for x in application.findall("activity")], "Integrated viewer not registered"
     shared=(APP/"java/com/asterion/nexus/NexusGalleryViewer.kt").read_text(encoding="utf-8")
     assert 'NexusImageSurface(item' in viewer and 'event.calculateZoom()' in shared and 'PointerEventPass.Initial' in shared, "One shared original viewer required"
-    assert 'NexusOriginalImage.decode(context,item.uri,viewport)' in shared
+    assert 'NexusOriginalImage.decode(context,item.uri,decodeViewport)' in shared
     assert 'ImageDecoder.createSource(context.contentResolver,uri)' in shared
     progressive=(ROOT/"app/src/main/java/com/asterion/nexus/NexusMediaPreviews.kt").read_text(encoding="utf-8")
     assert "current=attempt(false)" in progressive and "current?.let(onPreview)" in progressive
     assert "originalDispatcher=Dispatchers.IO.limitedParallelism(1)" in progressive
     assert "NexusMediaPreviews.progressive" in (ROOT/"app/src/main/java/com/asterion/nexus/NexusCloudMediaPane.kt").read_text(encoding="utf-8")
     original_previews=(ROOT/"rounder/src/main/java/com/openlocal/office/core/FgRounderOriginalPreviews.java").read_text(encoding="utf-8")
-    assert 'client.open(path)' in shared and 'stageOriginal(context,it,size)' in shared, "Cloud fallback must use the selected original and the common bounded source lease"
+    assert 'client.openRangeStream(path,0,selected.bytes)' in shared and 'stageOriginal(context,it,selected.bytes)' in shared, "Cloud fallback must use the selected original and the common bounded source lease"
+    assert 'cloudRevision(client,scope,path,hint)!=selected' in shared and 'client.requireScope(scope)' in shared
+    assert 'java.security.DigestInputStream(checked,digest)' in shared and 'actual!=selected.md5' in shared
     assert 'received!=expectedSize' in original_previews and 'MAX_ORIGINAL_PREVIEW_BYTES' in original_previews
     assert 'tryLock()' in original_previews and 'slot<2' in original_previews and 'OriginalSourceLease' in original_previews
     assert 'nexus-image-' not in shared, "Unbounded random original staging is forbidden"
@@ -268,8 +272,9 @@ def check():
     assert "VerticalPager(state=pager" in shell and "setVolume(0f,0f)" in shell
     assert "!pager.isScrollInProgress" in shell and "previewEnabled=false" in shell
     assert "nexus_position_ms" in router and "openAt(" in router
-    assert "NexusCloudContentTile(" in workspace and "cloud.openThumbnail(entry.path,folder,page)" in workspace
-    assert "accountScope==cloud.metadataScope()" in workspace
+    assert "NexusCloudContentTile(" in workspace and "NexusMediaPreviews.progressive(ctx,uri,revisionKey,entry.size,entry.modified," in workspace
+    assert "FgTeraboxDocumentsProvider.uriForAccount(accountScope,it,entry.size)" in workspace
+    assert "FgTeraboxDocumentsProvider.clientForUri(context, uri)" in progressive and "cloud.requireScope(scope)" in progressive
     assert "NexusFileDetails.show(" in shared and "file_ratings" in registry
     registry_migration_regression(registry)
     artwork_ingress_regression(registry)
@@ -279,7 +284,7 @@ def check():
     assembly=(APP/"java/com/asterion/nexus/NexusEpisodeAssembly.java").read_text(encoding="utf-8")
     assert 'NexusEpisodeAssemblyPane(onLibraryRefresh)' in workspace
     assert 'MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4' in assembly and 'evidence.verify(actual)' in assembly
-    assert 'NexusOriginalStore.matches(original,item.length,item.sha256)' in assembly
+    assert 'NexusOriginalStore.matches(inputs.get(i),sources.getJSONObject(i).getLong("bytes"),ids.get(i))' in assembly
     artwork_routing=(APP/"java/com/asterion/nexus/NexusArtworkOrganization.kt").read_text(encoding="utf-8")
     assert 'existingFolder(cloud,target,segment,::stop)' in artwork_routing
     assert '"destination_missing"' in artwork_routing and "cloud.createDirectory" not in artwork_routing
@@ -455,7 +460,8 @@ def cloud_account_regression():
     client=(rounder/"FgTeraboxClient.java").read_text(encoding="utf-8")
     index=(rounder/"FgTeraboxSearchIndex.java").read_text(encoding="utf-8")
     provider=(rounder/"FgTeraboxDocumentsProvider.java").read_text(encoding="utf-8")
-    assert 'fixedScope.equals(snapshot.get("preview_scope"))' in client
+    assert 'fixedScope.equals(scope)' in client and 'scope.equals(snapshot.get("preview_scope"))' in client
+    assert 'requireScope(fixedScope)' in client and 'accountDirectoryContains(scope)' in client
     assert 'FgTeraboxClient.forScope(context,scope)' in index
     assert 'DELETE FROM objects WHERE scope<>?' not in index
     assert 'return FgTeraboxClient.forScope(context,pinned)' in provider

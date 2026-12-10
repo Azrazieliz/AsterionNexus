@@ -132,9 +132,17 @@ public final class FgTeraboxClient {
             return client;
         }
     }
+    private boolean accountDirectoryContains(String scope){
+        // A temporary enrollment client verifies credentials before the slot
+        // is published. Scoped clients must remain in the authorized directory.
+        return fixedScope==null||accountSlot==null||
+            app.getSharedPreferences(ACCOUNTS_PREFS,Context.MODE_PRIVATE).getAll().get(scope) instanceof String;
+    }
     public void requireScope(String scope)throws IOException{
-        if(!configured()||!validScope(scope)||!scope.equals(metadataScope())||
-            (fixedScope!=null&&!fixedScope.equals(scope)))
+        Map<String,?> snapshot=prefs.getAll();
+        if(!validScope(scope)||!scope.equals(snapshot.get("preview_scope"))||
+            !(snapshot.get("ndus") instanceof String)||!(snapshot.get("iv") instanceof String)||
+            (fixedScope!=null&&!fixedScope.equals(scope))||!accountDirectoryContains(scope))
             throw new IOException("Cloud account changed or disconnected");
     }
     public static synchronized Account addAccount(Context context,String label,String token)throws Exception{
@@ -149,7 +157,10 @@ public final class FgTeraboxClient {
             if(!context.getSharedPreferences(ACCOUNTS_PREFS,Context.MODE_PRIVATE).edit().putString(id,name).commit())
                 throw new IOException("Account directory could not be saved");
             return new Account(id,name,false);
-        }catch(Exception error){candidate.disconnect();throw error;}
+        }catch(Exception error){
+            try{candidate.disconnect();}catch(RuntimeException cleanup){error.addSuppressed(cleanup);}
+            throw error;
+        }
     }
     public static int pageSize(){return PAGE;}
     private SecretKey key() throws Exception {
@@ -198,7 +209,8 @@ public final class FgTeraboxClient {
         fgWriteJsToken="";fgWriteJsTokenTime=0L;
         linkCache.clear();thumbUrls.clear();
         synchronized(hotPages){hotPages.clear();}
-        prefs.edit().remove("ndus").remove("iv").remove("preview_scope").apply();
+        if(!prefs.edit().remove("ndus").remove("iv").remove("preview_scope").commit())
+            throw new IllegalStateException("Cloud disconnect could not be durably retained");
     }
     public boolean configured(){return prefs.contains("ndus")&&prefs.contains("iv");}
     // Random UUID is rotated on reconnect and is NOT the ndus token.
@@ -206,15 +218,20 @@ public final class FgTeraboxClient {
     public String metadataScope(){return prefs.getString("preview_scope","");}
     private String cookie() throws Exception{
         Map<String,?> snapshot=prefs.getAll();
-        if(fixedScope!=null&&!fixedScope.equals(snapshot.get("preview_scope")))throw new IOException("Cloud account changed or disconnected");
+        if(fixedScope!=null){
+            requireScope(fixedScope);
+            if(!fixedScope.equals(snapshot.get("preview_scope")))throw new IOException("Cloud account changed or disconnected");
+        }
         String ciphertext=(String)snapshot.get("ndus");
         String iv=(String)snapshot.get("iv");
         if(ciphertext==null||iv==null)throw new IOException("TeraBox account is not connected");
         Cipher cipher=Cipher.getInstance("AES/GCM/NoPadding");
         cipher.init(Cipher.DECRYPT_MODE,key(),new GCMParameterSpec(128,
             Base64.decode(iv,Base64.NO_WRAP)));
-        return "ndus="+new String(cipher.doFinal(
+        String result="ndus="+new String(cipher.doFinal(
             Base64.decode(ciphertext,Base64.NO_WRAP)),StandardCharsets.UTF_8);
+        if(fixedScope!=null)requireScope(fixedScope);
+        return result;
     }
     private static String safePath(String path){
         if(path==null||path.isEmpty()||"/".equals(path))return "/";
