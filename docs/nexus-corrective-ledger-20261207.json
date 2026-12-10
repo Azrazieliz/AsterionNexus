@@ -16059,7 +16059,7 @@
     "status": "current_native_partner_compile_regressions_passed_android_release_not_yet_qualified",
     "starting_nexus_revision": "f7aa5921f710e69ee68a5481e4a6297665efa543",
     "previous_runtime_pin": "2171227a35fd74c774a5a8d12d132bf07e273ab5",
-    "candidate_runtime_pin": "a9dbc718d532df4dbba2eb3c9b996cb38f7e0e74",
+    "candidate_runtime_pin": "c3805d7ced97bf989ef489fe794417ba131ba647",
     "final_wp09": false,
     "version_code": 10007,
     "version_name": "0.1.6",
@@ -16088,8 +16088,8 @@
       "transferred": false
     },
     "decision": "Advance to the descendant native runtime with verified focused native compilation and partner regressions. Reserve a monotonic update version for the next exact-source candidate; no final WP09 claim or release gate bypass.",
-    "latest_fully_source_tested_nexus": "ec8ecae0c3a06735b8bf805b804da9efbbb7eabc",
-    "latest_source_ci": 48631580661,
+    "latest_fully_source_tested_nexus": "fc501f520a6ed4db84433e1169274ccbb326803e",
+    "latest_source_ci": 48634372640,
     "owner_local_qairt_packaging_authorized": true,
     "local_release_asset_checks": {
       "passed": 7,
@@ -16104,6 +16104,24 @@
     "corrective_scope": "Use corrected pinned shader, optional explicit current Khronos glslang, native Windows NDK process paths and actual local Python executable; preserve all cooperative shader variants and release authority. New revision requires fresh verification.",
     "build_completed": false,
     "signed": false,
-    "transferred": false
+    "transferred": false,
+    "shader_compilation": {
+      "source": "a9dbc718d532df4dbba2eb3c9b996cb38f7e0e74",
+      "run": 48635799343,
+      "passed": 5
+    },
+    "android_target_compile": {
+      "failed_source": "a9281604d17ce17eb1d1e73b54d36546282f4c46",
+      "error": "E0382 Timing moved into overlap clock list before reference timing read",
+      "repair": "c3805d7ced97bf989ef489fe794417ba131ba647",
+      "verification": "pending"
+    },
+    "local_toolchain": {
+      "rust": "1.100.1",
+      "glslang": "16.6.0",
+      "locked_android_dependencies": "fetched",
+      "qairt": "interrupted download; resume submitted"
+    },
+    "physical_provider_acceptance": "pending; accepted source baselines not altered"
   }
 }
