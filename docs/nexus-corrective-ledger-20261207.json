@@ -15396,5 +15396,120 @@
       "source_changes": 170
     },
     "coordination_issue": "https://github.com/Azrazieliz/.asterion/issues/2"
+  },
+  "continuation_nexus_defects_20261210": {
+    "status": "partial-source-implemented-not-release-ready",
+    "starting_live_head": "ab1a0c1ace716e7a6bc4e7e60052ea81c4c5c5e5",
+    "source_candidate": "d36125f0dae08300f364ecd4de2e1f31b3e68961",
+    "runtime_pin": "c6e8039afd49a9e3439f342246f7afcf507c666d",
+    "final_runtime_pin": false,
+    "control": "Owner reports Control offline; no Control requests or owner-device operations in this continuation.",
+    "nexus_changes": [
+      {
+        "sha": "88ef3318effa50ba792a407c990f923d29c1e18e",
+        "scope": "Observed periodic comic screentone reconstruction, phase and residual checks, preserve unknown texture and non-lettering artwork."
+      },
+      {
+        "sha": "8797b69e1bb604dc5c234c96e39905eba6491b4f",
+        "scope": "Exact retained scene witness receipt and cut validation before timeline edits and export; old insufficient receipts require fresh review."
+      },
+      {
+        "sha": "9cbb6499bbdb6f2a14ffdfc920930b1efb7612b7",
+        "scope": "Decoded PCM and dense visual agreement policies for cross-encode episode candidates."
+      },
+      {
+        "sha": "5befc0c9d3a03525357b11d0d285403bfabf9d75",
+        "scope": "Connect decoded agreement to automatic episode assembly, guarded nonoverlapping cuts and durable exact-source plan."
+      },
+      {
+        "sha": "575b2939ef9cb5e665ba9872fb9afed849524d58",
+        "scope": "Require every interior PCM sample, exact interval/source witness and actually retained audio tracks; reject muted decoded-cut export."
+      },
+      {
+        "sha": "5d85b39c90858dd5014456ce7b2791eea7e62fac",
+        "scope": "Adaptive mixed catalogues: verified selected recipes and epoch in existing index, provisional unsampled routes, reject conflicting continuations."
+      },
+      {
+        "sha": "723c52fb97be8bb91c62f9cab57b9bb72f1a0acf",
+        "scope": "Pixiv feed completeness/ordered cursor boundaries; exact verified cookie/account-bound preview and foreground synchronization."
+      },
+      {
+        "sha": "3adf06a71abc19a97134775d8285c11b73157551",
+        "scope": "Native document picker revision/receiver/session binding; explicit grant checks and protected input/output alias rules."
+      },
+      {
+        "sha": "d36125f0dae08300f364ecd4de2e1f31b3e68961",
+        "scope": "Same-UID inherited selection access, discovery-only catalogue ownership preservation, exact rendered continuation retry without partial static media admission."
+      }
+    ],
+    "executed_validation": {
+      "environment": "Local Kotlin/JVM with lightweight JUnit-compatible assertion/annotation shim and reflection runner; minimal nonfunctional Android API stubs for compilation of pure destination policy. Not Gradle, Android, native runtime or live provider execution.",
+      "passed_methods": 21,
+      "checks": [
+        {
+          "test": "NexusComicLetteringMaskTest",
+          "methods": 5,
+          "implementation_blobs": [
+            "0c0e992348ece5d638bef96c186df4dd2e30064d",
+            "a69ee1492bf8d6a699eed471bc19c7e1b24785f4"
+          ],
+          "test_blob": "bf5a2ba3319430dda790f3148f5333cb3b1b3ed9"
+        },
+        {
+          "test": "NexusSceneCutPolicyTest",
+          "methods": 4,
+          "implementation_blobs": [
+            "aaef396928bf8eff25a73df95b0b494cca135016"
+          ],
+          "test_blob": "6955c2688f69f674650b9228db6e0ab8fd22e815"
+        },
+        {
+          "test": "NexusDecodedSceneAgreementTest",
+          "methods": 4,
+          "implementation_blobs": [
+            "d379ba7083920c5f0f0a8e59977fe9e6bd4fc7a6"
+          ],
+          "test_blob": "ed5d01d9a9119b7a60869b4ea0765337a16c2663"
+        },
+        {
+          "test": "PixivFeedBoundaryTest",
+          "methods": 4,
+          "implementation_blobs": [
+            "e918b7cc4fd7839ab43d3f1dc5c443cc28cc6f14"
+          ],
+          "test_blob": "b2eb7d5228f54d9b22342badb3f3931756c97969"
+        },
+        {
+          "test": "NexusNativeOutputGrantTest",
+          "methods": 4,
+          "implementation_blobs": [
+            "985edadc95c2c8d7079c25f117a0a7c58343eb5d"
+          ],
+          "test_blob": "de5645683c38b7087543f0ca20b1d65d8333712e",
+          "qualification": "Pure identity/permission-bit policy only; Android DocumentsContract stub deliberately cannot perform real I/O."
+        }
+      ],
+      "authored_not_executed": [
+        "AdaptiveProviderEngine mixed catalogue and rendered continuation regression fixtures"
+      ],
+      "not_established": [
+        "Full Android/Kotlin/Java module build",
+        "Native runtime integration",
+        "Device/player/editor behaviour",
+        "Real provider behavior",
+        "QAIRT packaging/signature/transfer"
+      ]
+    },
+    "remaining_source_limits": [
+      "Arbitrary occluded/nonperiodic lettering-background reconstruction not implemented by periodic texture recovery.",
+      "Decoded guarded repeats supplement exact-packet detection; semantic scene equivalence and combined exact/decoded cut strategy are not exhaustively implemented.",
+      "Standalone provider/account, viewer/editor and UI obligation closure not exhaustively demonstrated.",
+      "Final WP09/WP04 integration, native K07 authority migration and complete inherited Library interoperability remain open."
+    ],
+    "scope_preserved": "No MMD, Chinese translation, unrelated general editing expansion, account/corpus mutation, migration, writer freeze, activation, training, build/sign/install/transfer or owner acceptance.",
+    "history_preserved": {
+      "requirements": 370,
+      "source_changes": 170
+    }
   }
 }
