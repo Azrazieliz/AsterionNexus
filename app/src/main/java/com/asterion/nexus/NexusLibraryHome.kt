@@ -245,8 +245,8 @@ internal fun NexusLibraryHome(
                         // Cool down each shelf independently. A recovered book
                         // must never suppress recovery of an absent video shelf.
                         val due=missing.filterTo(linkedSetOf()){shelf->
-                            now-prefs.getLong("home_probe:"+account.scope+":"+shelf,0L)
-                                !in 0 until 10*60_000L
+                            val elapsed=now-prefs.getLong("home_probe:"+account.scope+":"+shelf,0L)
+                            elapsed !in 0L until 10*60_000L
                         }
                         if(due.isEmpty())emptyList()
                         else FgTeraboxSearchIndex.homeDirectoryMedia(account.client,account.paths,true,due)

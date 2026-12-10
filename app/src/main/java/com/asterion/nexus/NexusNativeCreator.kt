@@ -171,9 +171,16 @@ internal object NexusNativeCreator {
                         signal.throwIfCanceled()
                         // Hard link create-only is atomic; never overwrite a target
                         // that a concurrent native Creator has published.
-                        Files.createLink(dest.toPath(),temporary.toPath())
-                        val directoryFd=Os.open(dest.parentFile!!.path,OsConstants.O_RDONLY or OsConstants.O_DIRECTORY,0)
-                        try{Os.fsync(directoryFd)}finally{Os.close(directoryFd)}
+                        // Android exposes no O_DIRECTORY constant. Open without
+                        // following symlinks, then verify the descriptor is a
+                        // directory before publishing and syncing its entry.
+                        val directoryFd=Os.open(dest.parentFile!!.path,OsConstants.O_RDONLY or
+                            OsConstants.O_NOFOLLOW or OsConstants.O_NONBLOCK or OsConstants.O_CLOEXEC,0)
+                        try{
+                            require(OsConstants.S_ISDIR(Os.fstat(directoryFd).st_mode)){"Unexpected target parent"}
+                            Files.createLink(dest.toPath(),temporary.toPath())
+                            Os.fsync(directoryFd)
+                        }finally{Os.close(directoryFd)}
                     }finally{temporary.delete()}
                 }
             }
@@ -188,7 +195,7 @@ internal object NexusNativeCreator {
         try{
             val stat=Os.lstat(alias.path)
             require(OsConstants.S_ISLNK(stat.st_mode)){"Unexpected private capability file"}
-            Os.unlink(alias.path)
+            Files.delete(alias.toPath())
         }catch(e:ErrnoException){if(e.errno!=OsConstants.ENOENT)throw e}
     }
     fun <T> withOpening(c:Context,g:NexusNativeAcquisition.Grant,selection:Selection,
