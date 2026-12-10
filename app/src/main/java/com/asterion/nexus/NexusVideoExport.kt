@@ -140,6 +140,7 @@ object NexusVideoExport {
         if(profile.requiredAudioRate>0)spec.put("required_audio_rate",profile.requiredAudioRate)
         require(reviewEvidence.length<=128*1024){"Review log too large"}
         val review=JSONArray(reviewEvidence)
+        NexusSceneCutReceipt.requireValid(clips,review)
         if(review.length()>0)spec.put("review_evidence",review)
         val identity="video-edl-v2:"+NexusOriginalStore.sourceKey(spec.toString())
         check(identity !in draining){"Previous codec cancellation is still finishing; retry shortly"}

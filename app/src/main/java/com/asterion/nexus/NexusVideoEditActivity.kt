@@ -382,15 +382,33 @@ class NexusVideoEditActivity:Activity(){
         val panel=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(18,12,18,12)}
         val selected=mutableListOf<Pair<NexusSceneReview.Group,NexusSceneReview.Span>>()
         val protected=NexusSceneReview.protected(groups)
+        val before=runCatching{rows.map{
+            val start=it.start.toLong();val end=it.end.toLong()
+            require(end<=it.source.duration)
+            NexusSceneCutPolicy.Range(it.source.item.sha256,start,end)
+        }}.getOrElse{status.text="Correct clip boundaries before reviewing repeated scenes";return}
+        val prior=runCatching{NexusSceneCutReceipt.decode(reviewLog)}.getOrElse{
+            status.text=it.message?:"Retained review is invalid";return
+        }
+        if(!NexusSceneCutPolicy.valid(before,prior)){
+            status.text="Restore the earlier reviewed timeline or reset before adding cuts";return
+        }
+        fun range(span:NexusSceneReview.Span)=NexusSceneCutPolicy.Range(sources[span.index].item.sha256,span.start,span.end)
+        fun cut(group:NexusSceneReview.Group,span:NexusSceneReview.Span):NexusSceneCutPolicy.Cut?{
+            val witness=group.spans.singleOrNull{it.index==group.retainedIndex}?:return null
+            return if(witness.index==span.index)null else NexusSceneCutPolicy.Cut(range(span),range(witness))
+        }
         groups.forEach{group->
             panel.addView(TextView(this).apply{text=group.label+" · visual evidence; inspect before removing"+
                 if(group.shotEvidence.isNotEmpty())" · "+group.shotEvidence.size+" neural shot boundaries in retained copy" else ""})
             group.spans.forEach{span->
                 val source=sources[span.index]
-                val retained=protected.any{NexusSceneReview.overlaps(it,span)}
+                val candidate=cut(group,span)
+                val retained=protected.any{NexusSceneReview.overlaps(it,span)}||
+                    candidate==null||!NexusSceneCutPolicy.canRemove(before,candidate,prior)
                 val entry=LinearLayout(this)
                 val check=CheckBox(this).apply{
-                    text=source.item.displayName+" · "+span.start/1000+"–"+span.end/1000+" s"+if(retained)" (retained)" else ""
+                    text=source.item.displayName+" · "+span.start/1000+"–"+span.end/1000+" s"+if(retained)" (protected or outside current review)" else ""
                     isEnabled=!retained
                     setOnCheckedChangeListener{_,checked->if(checked)selected.add(group to span)else selected.remove(group to span)}
                 }
@@ -411,21 +429,21 @@ class NexusVideoEditActivity:Activity(){
                     NexusSceneReview.subtract(start,end,cuts).map{Row(row.source,it.first.toString(),it.second.toString(),row.audioTrack)}
                 }}.getOrElse{status.text="Correct clip boundaries before applying cuts";return@setPositiveButton}
                 if(next.isEmpty()||next.size>300){status.text="Review would produce an invalid timeline; no change";return@setPositiveButton}
-                val witnesses=selected.flatMap{(group,_)->group.spans.filter{it.index==group.retainedIndex}}.distinct()
-                if(witnesses.any{w->next.none{r->r.source.item.sha256==sources[w.index].item.sha256&&r.start.toLong()<=w.start&&r.end.toLong()>=w.end}}){
-                    status.text="A matching retained scene is outside the proposed timeline; no change";return@setPositiveButton
+                val newCuts=selected.mapNotNull{(group,span)->cut(group,span)}
+                if(newCuts.size!=selected.size||newCuts.any{!NexusSceneCutPolicy.canRemove(before,it,prior)}||
+                    !NexusSceneCutPolicy.valid(next.map{NexusSceneCutPolicy.Range(it.source.item.sha256,it.start.toLong(),it.end.toLong())},prior+newCuts)){
+                    status.text="A matching retained scene would be lost or an earlier cut invalidated; no change";return@setPositiveButton
                 }
                 // Apply the timeline and all its evidence together; never
                 // silently discard a cut receipt when the retained log is full.
                 val updatedLog=org.json.JSONArray(reviewLog.toString())
-                selected.forEach{(group,span)->
-                    updatedLog.put(org.json.JSONObject().put("method","visual-edge-review-v1")
+                selected.forEachIndexed{index,(group,_)->
+                    updatedLog.put(NexusSceneCutReceipt.bind(org.json.JSONObject()
                         .put("decision","OWNER_CUT").put("edge",if(group.early)"early" else "late")
-                        .put("source_sha",sources[span.index].item.sha256).put("start_ms",span.start).put("end_ms",span.end)
                         .put("matched_samples",group.samples).put("sample_interval_ms",NexusSceneReview.STEP)
                         .put("shot_boundary_model",if(group.shotEvidence.isEmpty())org.json.JSONObject.NULL else NexusShotBoundaryModel.ID)
                         .put("witness_shot_boundaries",org.json.JSONArray().apply{group.shotEvidence.forEach{put(org.json.JSONObject().put("time_ms",it.timeMs).put("confidence",it.confidence))}})
-                        .put("retained_source_sha",sources[group.retainedIndex].item.sha256).put("candidate",group.label))
+                        .put("candidate",group.label),newCuts[index]))
                 }
                 if(updatedLog.toString().length>128*1024){status.text="Review evidence exceeds the retained limit; timeline unchanged";return@setPositiveButton}
                 reviewLog=updatedLog
@@ -484,6 +502,8 @@ class NexusVideoEditActivity:Activity(){
             require(start>=0&&end>start&&end<=it.source.duration)
             NexusVideoExport.Clip(it.source.item.sha256,start,end,it.audioTrack)
         }}.getOrElse{status.text="Correct clip boundaries before exporting";return}
+        try{NexusSceneCutReceipt.requireValid(clips,reviewLog)}
+        catch(e:Exception){status.text=e.message?:"Retained scene review invalid";return}
         val dims=listOf(1280 to 720,1920 to 1080,1080 to 1920,3840 to 2160,854 to 480)[resolution.selectedItemPosition]
         val profile=NexusVideoExport.Profile(dims.first,dims.second,listOf(4000000,8000000,16000000,30000000)[bitrate.selectedItemPosition],codec.selectedItemPosition==1,mute.isChecked,acceptTrackSelection.isChecked)
         val name=titleField.text.toString().trim()
