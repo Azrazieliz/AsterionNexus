@@ -86,6 +86,24 @@ public class NexusRepeatedEdgesTest {
         assertTrue(kept.get(0).stream().anyMatch(r->r.start<=3_000_000L&&r.end>=13_000_000L));
         assertTrue(kept.get(2).stream().anyMatch(r->r.start<=104_000_000L&&r.end>=114_000_000L));
     }
+    @Test public void everyExactOmissionHasAnExplicitSurvivingWitness(){
+        NexusRepeatedEdges.Plan plan=NexusRepeatedEdges.planWithWitnesses(Arrays.asList(
+            internal("a",3_000_000L,5_000_000L),internal("b",7_000_000L,4_000_000L),internal("c",9_000_000L,6_000_000L)));
+        assertEquals(4,plan.removals.size());
+        for(NexusRepeatedEdges.Removal r:plan.removals){
+            assertEquals(r.removed.end-r.removed.start,r.retained.end-r.retained.start);
+            assertTrue(plan.kept.get(r.witness).stream().anyMatch(k->k.start<=r.retained.start&&k.end>=r.retained.end));
+            assertFalse(plan.kept.get(r.source).stream().anyMatch(k->k.start<r.removed.end&&r.removed.start<k.end));
+        }
+    }
+    @Test public void adjacentRecapAndPrefixRetainDistinctProofs(){
+        NexusRepeatedEdges.Plan plan=NexusRepeatedEdges.planWithWitnesses(Arrays.asList(
+            neighbor("op1","e1","story1","shared","ed1"),neighbor("shared","e2","story2","l2","ed2")));
+        assertEquals(1,plan.removals.size());
+        NexusRepeatedEdges.Removal r=plan.removals.get(0);
+        assertEquals(1,r.source);assertEquals(0,r.witness);
+        assertEquals(0L,r.removed.start);assertEquals(80_000_000L,r.retained.start);
+    }
     @Test public void twoEpisodesOrUnverifiedInteriorDoNotCreateInternalCuts(){
         List<List<NexusRepeatedEdges.Cut>> two=NexusRepeatedEdges.timelines(Arrays.asList(
             internal("a",3_000_000L,5_000_000L),internal("b",7_000_000L,4_000_000L)));

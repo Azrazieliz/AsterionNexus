@@ -26,10 +26,28 @@ final class NexusRepeatedEdges {
         final long start,end;
         Cut(long start,long end){this.start=start;this.end=end;}
     }
-    static List<Cut> plan(List<Episode> episodes){
-        return basePlan(episodes,new ArrayList<>());
+    /** Explicit removal and retained-copy intervals, in source microseconds.
+     * The downstream decoded planner must protect these exact witnesses. */
+    static final class Removal {
+        final int source,witness;
+        final Cut removed,retained;
+        Removal(int source,Cut removed,int witness,Cut retained){
+            if(source==witness||removed.end-removed.start!=retained.end-retained.start)
+                throw new IllegalArgumentException("Invalid exact repeat proof");
+            this.source=source;this.removed=removed;this.witness=witness;this.retained=retained;
+        }
     }
-    private static List<Cut> basePlan(List<Episode> episodes,List<List<Cut>> protectedSpans){
+    static final class Plan {
+        final List<List<Cut>> kept;
+        final List<Removal> removals;
+        Plan(List<List<Cut>> kept,List<Removal> removals){
+            this.kept=kept;this.removals=removals;
+        }
+    }
+    static List<Cut> plan(List<Episode> episodes){
+        return basePlan(episodes,new ArrayList<>(),new ArrayList<>());
+    }
+    private static List<Cut> basePlan(List<Episode> episodes,List<List<Cut>> protectedSpans,List<Removal> removals){
         List<Cut> result=new ArrayList<>();
         long prefix=0,suffix=0;
         if(episodes.size()>=3){
@@ -76,16 +94,23 @@ final class NexusRepeatedEdges {
         for(Episode ep:episodes)protectedSpans.add(new ArrayList<>());
         if(!episodes.isEmpty()){
             // Retain the common first opening and final ending as witnesses.
-            if(prefix>0)protectedSpans.get(0).add(new Cut(0,prefix));
+            if(prefix>0){
+                Cut proof=new Cut(0,prefix);protectedSpans.get(0).add(proof);
+                for(int i=1;i<episodes.size();i++)if(result.get(i).start==prefix)
+                    removals.add(new Removal(i,new Cut(0,prefix),0,proof));
+            }
             if(suffix>0){
                 int last=episodes.size()-1;
-                protectedSpans.get(last).add(new Cut(episodes.get(last).duration-suffix,episodes.get(last).duration));
+                Cut proof=new Cut(episodes.get(last).duration-suffix,episodes.get(last).duration);
+                protectedSpans.get(last).add(proof);
+                for(int i=0;i<last;i++)if(result.get(i).end==episodes.get(i).duration-suffix)
+                    removals.add(new Removal(i,new Cut(result.get(i).end,episodes.get(i).duration),last,proof));
             }
         }
         for(int i=1;i<episodes.size();i++)
-            extend(episodes,result,protectedSpans,i,i-1,true);
+            extend(episodes,result,protectedSpans,removals,i,i-1,true);
         for(int i=episodes.size()-2;i>=0;i--)
-            extend(episodes,result,protectedSpans,i,i+1,false);
+            extend(episodes,result,protectedSpans,removals,i,i+1,false);
         return result;
     }
     private static boolean overlaps(Cut a,Cut b){return a.start<b.end&&b.start<a.end;}
@@ -180,8 +205,12 @@ final class NexusRepeatedEdges {
      * early/late sequence only if the entire group has a surviving copy.
      * A unique cold open or post-credit scene remains in the timeline. */
     static List<List<Cut>> timelines(List<Episode> episodes){
+        return planWithWitnesses(episodes).kept;
+    }
+    static Plan planWithWitnesses(List<Episode> episodes){
         List<List<Cut>> protections=new ArrayList<>();
-        List<Cut> base=basePlan(episodes,protections);
+        List<Removal> removals=new ArrayList<>();
+        List<Cut> base=basePlan(episodes,protections,removals);
         List<List<Cut>> kept=new ArrayList<>();
         for(Cut range:base)kept.add(new ArrayList<>(Collections.singletonList(range)));
         for(boolean early:new boolean[]{true,false}){
@@ -205,12 +234,30 @@ final class NexusRepeatedEdges {
                 }
                 proposed.set(i,next);
             }
-            if(valid){kept=proposed;protections.get(witness).add(proof);}
+            if(valid){
+                kept=proposed;protections.get(witness).add(proof);
+                for(int i=0;i<episodes.size();i++)if(i!=witness)
+                    removals.add(new Removal(i,run.occurrences.get(i),witness,proof));
+            }
         }
-        return kept;
+        // Verify the exact complement and every surviving witness before
+        // exposing any cut to either remux or decoded composition.
+        for(int i=0;i<episodes.size();i++){
+            final int source=i;
+            List<Cut> expected=new ArrayList<>(Collections.singletonList(new Cut(0,episodes.get(i).duration)));
+            for(Removal r:removals)if(r.source==source)expected=subtract(expected,r.removed);
+            List<Cut> actual=kept.get(i);
+            if(expected.size()!=actual.size())throw new IllegalStateException("Exact cut complement changed");
+            for(int j=0;j<actual.size();j++)if(expected.get(j).start!=actual.get(j).start||
+                expected.get(j).end!=actual.get(j).end)throw new IllegalStateException("Exact cut complement changed");
+        }
+        for(Removal r:removals)if(kept.get(r.witness).stream().noneMatch(k->
+            k.start<=r.retained.start&&k.end>=r.retained.end))
+            throw new IllegalStateException("Exact repeat witness lost");
+        return new Plan(kept,removals);
     }
     private static void extend(List<Episode> episodes,List<Cut> kept,List<List<Cut>> protectedSpans,
-                               int targetIndex,int witnessIndex,boolean early){
+                               List<Removal> removals,int targetIndex,int witnessIndex,boolean early){
         Episode target=episodes.get(targetIndex), witness=episodes.get(witnessIndex);
         Cut current=kept.get(targetIndex), surviving=kept.get(witnessIndex);
         long limit=Math.min(MAX,target.duration/4);
@@ -234,7 +281,7 @@ final class NexusRepeatedEdges {
                     s.end<=witnessLimit&&s.start>0))proof.add(s);
         if(!early)Collections.reverse(proof);
         Cut best=null, bestProof=null;
-        long bestLength=0;
+        long bestLength=0;boolean ambiguous=false;
         for(int j=0;j<proof.size();j++){
             long length=0;
             for(int k=0;k<edge.size()&&j+k<proof.size();k++){
@@ -245,20 +292,23 @@ final class NexusRepeatedEdges {
                     if(early?(pa.end!=a.start||pq.end!=q.start):(a.end!=pa.start||q.end!=pq.start))break;
                 }
                 length+=a.length();
-                if(length<MIN||length<=bestLength)continue;
+                if(length<MIN||length<bestLength)continue;
                 Cut candidate=early?new Cut(current.start,a.end):new Cut(a.start,current.end);
                 Cut keptAfter=early?new Cut(candidate.end,current.end):new Cut(current.start,candidate.start);
                 if(keptAfter.end-keptAfter.start<target.duration/2)break;
                 if(protectedSpans.get(targetIndex).stream().anyMatch(x->overlaps(x,candidate)))break;
                 Span first=proof.get(j);
-                best=candidate;
-                bestProof=new Cut(Math.min(first.start,q.start),Math.max(first.end,q.end));
-                bestLength=length;
+                Cut candidateProof=new Cut(Math.min(first.start,q.start),Math.max(first.end,q.end));
+                if(length==bestLength){
+                    if(bestProof!=null&&(bestProof.start!=candidateProof.start||bestProof.end!=candidateProof.end))
+                        ambiguous=true;
+                }else{best=candidate;bestProof=candidateProof;bestLength=length;ambiguous=false;}
             }
         }
-        if(best!=null){
+        if(best!=null&&!ambiguous){
             kept.set(targetIndex,early?new Cut(best.end,current.end):new Cut(current.start,best.start));
             protectedSpans.get(witnessIndex).add(bestProof);
+            removals.add(new Removal(targetIndex,best,witnessIndex,bestProof));
         }
     }
 }
