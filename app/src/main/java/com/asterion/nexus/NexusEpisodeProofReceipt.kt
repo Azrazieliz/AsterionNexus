@@ -40,9 +40,14 @@ internal object NexusEpisodeProofReceipt {
                 NexusSceneCutReceipt.DECODED_METHOD->decoded.put(row)
             }
         }
-        if(exactRows.length()==0)return
+        if(exactRows.length()==0&&decoded.length()==0)return
         val baseline=exact(exactRows,durations)
         val cuts=NexusSceneCutReceipt.decode(decoded)
+        // Reopened original durations, not just receipt metadata, must
+        // accommodate the complete guarded comparison on both sources.
+        require(cuts.all{cut->cut.removed.sha in durations&&cut.witness.sha in durations&&
+            Math.addExact(cut.removed.end,NexusDecodedSceneAgreement.GUARD_MS)<=durations.getValue(cut.removed.sha)&&
+            Math.addExact(cut.witness.end,NexusDecodedSceneAgreement.GUARD_MS)<=durations.getValue(cut.witness.sha)}){"Decoded proof extends beyond a reopened original"}
         val expected=NexusCombinedEpisodeTimeline.combined(baseline,cuts,durations)
         require(expected==clips.map{NexusSceneCutPolicy.Range(it.sha,it.startMs,it.endMs)}){"Episode plan contains an unexplained cut or missing witness"}
         NexusSceneCutReceipt.requireValid(clips,decoded,muted)

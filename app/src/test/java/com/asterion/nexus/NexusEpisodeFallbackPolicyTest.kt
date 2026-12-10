@@ -38,6 +38,34 @@ class NexusEpisodeFallbackPolicyTest {
         rows.getJSONObject(0).put("decision","keep_unproven")
         assertTrue(runCatching{NexusEpisodeFallback.decode(raw,"Series",ids)}.isFailure)
     }
+    @Test fun decodedOnlyExportRequiresTheWholeWitnessPreservingTimeline(){
+        val a="a".repeat(64);val b="b".repeat(64)
+        val cut=NexusSceneCutPolicy.Cut(NexusSceneCutPolicy.Range(b,20000L,40000L),
+            NexusSceneCutPolicy.Range(a,20000L,40000L))
+        val guard=NexusDecodedSceneAgreement.GUARD_MS
+        val step=NexusDecodedSceneAgreement.FRAME_STEP_MS
+        val row=NexusSceneCutReceipt.bind(JSONObject().put("decision","VERIFIED_REPEAT")
+            .put("guard_ms",guard).put("visual_step_ms",step)
+            .put("audio_rate",NexusDecodedSceneAgreement.RATE)
+            .put("source_audio_track",1).put("retained_audio_track",1)
+            .put("source_candidate_start_ms",20000L-guard).put("source_candidate_end_ms",40000L+guard)
+            .put("retained_candidate_start_ms",20000L-guard).put("retained_candidate_end_ms",40000L+guard)
+            .put("matched_visual_frames",20000L/step+1).put("audio_active_blocks",20)
+            .put("audio_lag_samples",0).put("audio_mean_correlation",1.0)
+            .put("audio_minimum_correlation",1.0).put("visual_mean_error",0.0)
+            .put("visual_maximum_error",0.0),cut,NexusSceneCutReceipt.DECODED_METHOD)
+        val rows=JSONArray().put(row)
+        val durations=linkedMapOf(a to 100000L,b to 100000L)
+        val baseline=NexusCombinedEpisodeTimeline.exact(durations,emptyList())
+        val complete=NexusCombinedEpisodeTimeline.combined(baseline,listOf(cut),durations)
+            .map{NexusVideoExport.Clip(it.sha,it.start,it.end,1)}
+        NexusEpisodeProofReceipt.requireValid(complete,durations,rows,false)
+        val unexplained=complete.mapIndexed{i,clip->if(i==0)
+            NexusVideoExport.Clip(clip.sha,10000L,clip.endMs,clip.audioTrack) else clip}
+        assertTrue(runCatching{NexusEpisodeProofReceipt.requireValid(unexplained,durations,rows,false)}.isFailure)
+        val short=linkedMapOf(a to (40000L+guard-1),b to 100000L)
+        assertTrue(runCatching{NexusEpisodeProofReceipt.requireValid(complete,short,rows,false)}.isFailure)
+    }
     @Test fun retainedMultiIntervalPlanPreservesColdOpenAndRejectsOverlap(){
         val ids=listOf("a".repeat(64),"b".repeat(64),"c".repeat(64))
         fun row(id:String,ranges:List<Pair<Long,Long>>)=JSONObject().put("sha256",id).put("duration_ms",100000)
