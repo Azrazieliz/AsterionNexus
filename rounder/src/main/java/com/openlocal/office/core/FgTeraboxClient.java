@@ -1081,13 +1081,11 @@ public final class FgTeraboxClient {
         try{
             JSONObject response=api("/api/filemetas",args);
             JSONArray info=response.optJSONArray("info");
-            if(info!=null&&info.length()==1){
-                JSONObject row=info.optJSONObject(0);
-                if(row!=null&&row.optInt("errno",0)==0&&folder.equals(row.optString("path"))){
-                    if(row.optInt("isdir",-1)!=1)throw new IOException("Destination is not a directory");
-                    long id=row.optLong("fs_id",-1L);
-                    if(id>0){requireScope(expectedScope);return id;}
-                }
+            JSONObject row=FgDirectoryEvidence.exactMetadataRow(info,folder);
+            if(row!=null){
+                if(row.optInt("isdir",-1)!=1)throw new IOException("Destination is not a directory");
+                long id=row.optLong("fs_id",-1L);
+                if(id>0){requireScope(expectedScope);return id;}
             }
         }catch(MetadataFailure rejected){if(rejected.sessionExpired)throw rejected;}
         String parent=cloudParent(folder);
@@ -1098,16 +1096,11 @@ public final class FgTeraboxClient {
             requireScope(expectedScope);
             JSONArray rows=refreshDirectoryPage(parent,page);
             if(directoryEditedAt(expectedScope,parent)!=editedAt)throw new DirectoryChanged();
-            for(int i=0;i<rows.length();i++){
-                JSONObject row=rows.optJSONObject(i);
-                if(row==null)throw new IOException("Incomplete destination directory listing");
-                String listed=row.optString("path","");
-                if(listed.isEmpty()||!seen.add(listed))throw new IOException("Unstable destination directory pagination");
-                if(folder.equals(listed)){
-                    long id=row.optLong("fs_id",-1L);
-                    if(row.optInt("isdir",-1)!=1||id<=0)throw new IOException("Directory identity unavailable");
-                    requireScope(expectedScope);return id;
-                }
+            JSONObject row=FgDirectoryEvidence.checkedChildPage(rows,parent,folder,seen);
+            if(row!=null){
+                long id=row.optLong("fs_id",-1L);
+                if(row.optInt("isdir",-1)!=1||id<=0)throw new IOException("Directory identity unavailable");
+                requireScope(expectedScope);return id;
             }
             if(rows.length()<pageSize())throw new IOException("The reserved directory is unavailable");
         }
@@ -1122,11 +1115,9 @@ public final class FgTeraboxClient {
         try{
             JSONObject response=api("/api/filemetas",args);
             JSONArray info=response.optJSONArray("info");
-            if(info!=null)for(int i=0;i<info.length();i++){
-                JSONObject row=info.optJSONObject(i);
-                if(row!=null&&row.optInt("errno",0)==0&&folder.equals(row.optString("path"))&&row.optInt("isdir",-1)==1){
-                    requireScope(scope);return true;
-                }
+            JSONObject row=FgDirectoryEvidence.exactMetadataRow(info,folder);
+            if(row!=null&&row.optInt("isdir",-1)==1){
+                requireScope(scope);return true;
             }
         }catch(MetadataFailure rejected){
             if(rejected.sessionExpired)throw rejected;
@@ -1142,12 +1133,11 @@ public final class FgTeraboxClient {
             requireScope(scope);
             JSONArray rows=refreshDirectoryPage(parent,page);
             if(directoryEditedAt(scope,parent)!=editedAt)throw new DirectoryChanged();
-            for(int i=0;i<rows.length();i++){
-                JSONObject row=rows.optJSONObject(i);
-                if(row==null)throw new IOException("Incomplete destination directory listing");
-                String listed=row.optString("path","");
-                if(listed.isEmpty()||!seen.add(listed))throw new IOException("Unstable destination directory pagination");
-                if(folder.equals(listed)&&row.optInt("isdir",-1)==1){requireScope(scope);return true;}
+            JSONObject row=FgDirectoryEvidence.checkedChildPage(rows,parent,folder,seen);
+            if(row!=null){
+                int type=row.optInt("isdir",-1);
+                if(type==1){requireScope(scope);return true;}
+                if(type!=0)throw new IOException("Destination directory type unavailable");
             }
             if(rows.length()<pageSize()){requireScope(scope);return false;}
         }

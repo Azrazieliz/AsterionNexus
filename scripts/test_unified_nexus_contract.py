@@ -93,13 +93,36 @@ def check():
     assert 'binding.edit().clear()' not in select, "Preserve previous binding until activation succeeds"
     assert 'NduSettings.activateAccount(context,oldBrowser)' in select, "Restore previous account after failed binding write"
     folders=(APP/"java/com/asterion/nexus/NexusPublicationFolders.kt").read_text(encoding="utf-8")
-    assert 'job.destination?.let{return validate(it)}' in folders
-    assert 'queue.pinDestination(job,selected)' in folders
-    assert 'details.optString("path")==folder&&details.optInt("isdir",0)==1' in folders
-    # Publication uses a content-bound resumable upload, not the old
-    # URI-only upload path. Metadata uncertainty cannot authorize a create.
-    assert "client.uploadPinned(context,uri,stageName,folder,account.scope,plan,::stop,progress)" in publication
-    assert "client.verifyPinned(plan,safeName,folder,::stop)" in publication
+    # The current route verifies both the existing path and retained folder
+    # object identity before returning a pinned job; it cannot re-resolve it
+    # to a different automatic destination.
+    for_job=folders.split("internal fun forJob(",1)[1].split("private fun wakeUnrouted(",1)[0]
+    assert 'check(job.accountScope==account.scope&&NduSettings.stillAuthorized(context,account))' in for_job
+    retained=for_job.split('job.destination?.let{path->',1)[1].split('val selected=resolveForAccount',1)[0]
+    assert 'val result=requireExisting(cloud,account.browserScope,path)' in retained
+    assert 'job.destinationFolderId?.let{check(cloud.directoryIdentity(account.browserScope,result)==it)' in retained
+    assert retained.index('requireExisting(') < retained.index('cloud.directoryIdentity(') < retained.index('return result')
+    assert 'queue.pinDestination(job,selected)' in for_job
+    assert 'else requireExisting(cloud,account.browserScope,pinned)' in for_job
+    exists=folders.split('internal fun requireExisting(',1)[1].split('private fun configured(',1)[0]
+    assert 'NduSettings.validateDirectory(path)' in exists and 'if(!cloud.existingDirectory(folder))' in exists
+    assert exists.count('checkpoint(cloud,scope)')==2
+    cloud_client=(ROOT/"rounder/src/main/java/com/openlocal/office/core/FgTeraboxClient.java").read_text(encoding="utf-8")
+    directory=cloud_client.split('public boolean existingDirectory(',1)[1].split('private static final class Link',1)[0]
+    assert 'FgDirectoryEvidence.exactMetadataRow(info,folder)' in directory and 'row.optInt("isdir",-1)==1' in directory
+    assert 'FgDirectoryEvidence.checkedChildPage(rows,parent,folder,seen)' in directory
+    assert 'if(rows.length()<pageSize()){requireScope(scope);return false;}' in directory
+    # Publication retains the content-bound resumable upload and verifies the
+    # live folder identity before effect and after exact original readback.
+    registered=publication.split('private fun publishRegisteredLocked(',1)[1].split('internal fun <T:Any> reconcileMove(',1)[0]
+    donor=publication.split('private fun publishDonorLocked(',1)[1].split('private fun recordLocation(',1)[0]
+    assert 'client.uploadPinned(context,uri,stageName,folder,account.scope,plan,stop,progress,' in registered
+    assert 'destinationFolderId,safeName,::folderCheck)' in registered
+    assert 'client.uploadPinned(context,uri,stageName,folder,account.scope,plan,stop,progress,folderId,safeName,::folderCheck)' in donor
+    assert 'client.verifyPinned(plan,safeName,folder,stop)' in registered and 'client.verifyPinned(plan,safeName,folder,stop)' in donor
+    assert 'verifyRemoteBytes(context,cloud,browserScope,staged,plan,stop)' in registered
+    assert 'verifyRemoteBytes(context,cloud,account.browserScope,final,plan,stop)' in registered
+    assert 'folderCheck()' in registered and 'folderCheck();return at' in donor
     assert "runCatching{client.verifyPinned" not in publication
     uploader=(APP/"java/com/azrael/pixivdumpsync/NduTeraboxClient.kt").read_text(encoding="utf-8")
     proof=(APP/"java/com/azrael/pixivdumpsync/NduRemoteProof.kt").read_text(encoding="utf-8")
@@ -107,7 +130,7 @@ def check():
     assert "NduRemoteProof.exactPathRow(response,path)" in uploader
     assert "if(rows.length()==0)return null" in proof and "if(rows.length()!=1)throw" in proof
     assert "Existing cloud path lacks the required hash proof" in uploader
-    assert "cloud.moveFileChecked(staged.path,folder,safeName" in publication
+    assert "cloud.moveFileChecked(staged.path,folder,name,plan.bytes,staged.fsId,plan.md5)" in publication
     # The current navigation contract restores controls after actual
     # consumed scroll motion, without intercepting system/reader gestures.
     assert "NestedScrollSource.UserInput" in shell and "lastMovement.set(android.os.SystemClock.elapsedRealtime())" in shell
