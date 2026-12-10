@@ -46,6 +46,32 @@ class NexusComicLetteringMaskTest{
         for(y in 0..10)source[y*w+19]=0xff000000.toInt()
         assertNull(NexusComicLetteringMask.plan(source,w,h,listOf(box)))
     }
+    @Test fun nonperiodicLineworkIsReconstructedFromBothVisibleSides(){
+        val background=IntArray(w*h){i->val x=i%w;val y=i/w
+            val v=when(y){in 9..11->148;in 16..17->186;in 24..26->155;else->205}
+            rgb(v+x,v+x-7,v+x-13)}
+        val source=background.copyOf()
+        for(x in listOf(10,18,26))for(y in 11..21)source[y*w+x]=0xff000000.toInt()
+        val plan=NexusComicLetteringMask.plan(source,w,h,listOf(box))!!
+        assertEquals("local-directional-ink-mask/1",plan.method)
+        assertEquals("horizontal",plan.direction)
+        assertEquals(33,plan.pixels)
+        for(i in source.indices)if(plan.mask[i])assertEquals(background[i],plan.background[i])
+            else assertEquals(background[i],source[i])
+        // A visible discontinuity cannot be invented under the lettering.
+        for(y in 10..20)source[y*w+38]=0xff000000.toInt()
+        assertNull(NexusComicLetteringMask.plan(source,w,h,listOf(box)))
+    }
+    @Test fun verticalNonperiodicLineworkHasIndependentEvidence(){
+        val background=IntArray(w*h){i->val x=i%w;val y=i/w
+            val v=when(x){in 9..11->140;in 16..17->173;in 24..26->160;else->205}
+            rgb(v+y,v+y-7,v+y-13)}
+        val source=background.copyOf()
+        for(x in listOf(10,18,26))for(y in 11..21)source[y*w+x]=0xff000000.toInt()
+        val plan=NexusComicLetteringMask.plan(source,w,h,listOf(box))!!
+        assertEquals("vertical",plan.direction);assertEquals(33,plan.pixels)
+        for(i in source.indices)if(plan.mask[i])assertEquals(background[i],plan.background[i])
+    }
     @Test fun unexplainedColorAndCompetingInkPolaritiesAreRejected(){
         val source=gradient()
         for(y in 11..21){source[y*w+10]=0xff000000.toInt();source[y*w+20]=0xffffffff.toInt()}

@@ -16,7 +16,8 @@ internal object NexusComicLetteringMask {
     }
     data class Plan(val background:IntArray,val mask:BooleanArray,val lightInk:Boolean,
         val pixels:Int,val heldOut:Int,val heldOutMean:Double,val heldOutMaximum:Int,
-        val method:String="local-planar-ink-mask/1",val periodX:Int=0,val periodY:Int=0)
+        val method:String="local-planar-ink-mask/1",val periodX:Int=0,val periodY:Int=0,
+        val direction:String?=null)
     private fun channel(pixel:Int,shift:Int)=pixel ushr shift and 255
     private fun rgb(r:Int,g:Int,b:Int)=0xff000000.toInt() or (r shl 16) or (g shl 8) or b
     private fun maxDifference(a:Int,b:Int)=maxOf(abs(channel(a,16)-channel(b,16)),
@@ -50,7 +51,7 @@ internal object NexusComicLetteringMask {
         val shifts=intArrayOf(16,8,0)
         fun checkStop(i:Int){if(i%2048==0&&(stop()||Thread.currentThread().isInterrupted))throw java.io.InterruptedIOException("Lettering reconstruction paused")}
         data class Estimate(val pixels:IntArray,val heldOut:Int,val mean:Double,val maximum:Int,
-            val method:String,val periodX:Int=0,val periodY:Int=0)
+            val method:String,val periodX:Int=0,val periodY:Int=0,val direction:String?=null)
         fun planar():Estimate?{
         val matrix=Array(3){DoubleArray(3)}
         val rhs=Array(3){DoubleArray(3)}
@@ -93,6 +94,9 @@ internal object NexusComicLetteringMask {
         val estimate=planar()?:NexusComicPeriodicBackground.estimate(source,width,height,blocked,stop)?.let{
             Estimate(it.pixels,it.heldOut,it.heldOutMean,it.heldOutMaximum,
                 "local-periodic-ink-mask/1",it.periodX,it.periodY)
+        }?:NexusComicDirectionalBackground.estimate(source,width,height,blocked,stop)?.let{
+            Estimate(it.pixels,it.heldOut,it.heldOutMean,it.heldOutMaximum,
+                "local-directional-ink-mask/1",direction=it.direction)
         }?:return null
         val background=estimate.pixels
         val area=eligible.count{it}
@@ -148,7 +152,7 @@ internal object NexusComicLetteringMask {
                 if(size>area/3)return null
             }
             return Plan(background,m,light,count,estimate.heldOut,estimate.mean,estimate.maximum,
-                estimate.method,estimate.periodX,estimate.periodY)
+                estimate.method,estimate.periodX,estimate.periodY,estimate.direction)
         }
         val dark=mask(false);val light=mask(true)
         return when{dark!=null&&light==null->dark;light!=null&&dark==null->light;else->null}
