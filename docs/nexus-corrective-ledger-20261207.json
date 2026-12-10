@@ -15809,6 +15809,86 @@
     },
     "reader": "Restore explicit OWNER-READER orientation requirement; normalized cross-axis anchor restoration added after verified run and requires new run.",
     "ui_contract": "Pixiv obsolete URL.openConnection assertion replaced with checks of exact current acquisition route, source grant and account-bound publication gate; requires rerun.",
-    "pending": "Final runtime integration, final latest-source CI, frozen provider live acceptance, exhaustive standalone/native qualification and production build/sign/transfer. Control offline; no owner device or data operation, no training or migration activation."
+    "pending": "Final runtime integration, final latest-source CI, frozen provider live acceptance, exhaustive standalone/native qualification and production build/sign/transfer. Control offline; no owner device or data operation, no training or migration activation.",
+    "latest_candidate_verification": {
+      "tested_candidate": "aba48b1c0a832cb724286ee07c3462c768abd846",
+      "ui_contract": {
+        "result": "passed",
+        "run": 48543709957
+      },
+      "specification_validation": {
+        "result": "passed",
+        "run": 48543709976
+      },
+      "source_regression_run": 48543709953,
+      "source_regression_job": {
+        "status": "in_progress",
+        "conclusion": null,
+        "steps": [
+          {
+            "name": "Confirm exact pinned runtime and Android API",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 5
+          },
+          {
+            "name": "Compile real Android Java and Kotlin sources only",
+            "status": "in_progress",
+            "conclusion": null,
+            "number": 6
+          },
+          {
+            "name": "Run existing and new JVM source regressions",
+            "status": "pending",
+            "conclusion": null,
+            "number": 7
+          },
+          {
+            "name": "Summarize actual module regression receipts",
+            "status": "pending",
+            "conclusion": null,
+            "number": 8
+          },
+          {
+            "name": "Check frozen provider acceptance independently",
+            "status": "pending",
+            "conclusion": null,
+            "number": 9
+          },
+          {
+            "name": "Retain test reports only",
+            "status": "pending",
+            "conclusion": null,
+            "number": 10
+          }
+        ]
+      }
+    },
+    "complete_frozen_blob_audit": {
+      "checked": 14,
+      "matched": 12,
+      "mismatched": 2,
+      "changes": [
+        {
+          "file": "JavGuruJkNativeHls.kt",
+          "expected": "dea17996493751e259a196f7019d0656717ac2f4",
+          "actual": "ead2594911ca9ee1e59e61dcc24e831d0455a066"
+        },
+        {
+          "file": "FullPornerParallelOriginal.kt",
+          "expected": "598c7392829a599093b0bd20b1a46ed63051446b",
+          "actual": "42dab6d7ccb60c1b901708a2a8202e71427677e0"
+        }
+      ],
+      "origin": "59e9f69867d36dcd8199e00ad86c1583733721b5",
+      "reason": "Both intentional C75 acquisition-route bindings; neither accepted on phone. The JVM loop fails at the first discrepancy; the Gradle freeze check covers a different subset. No baseline overwritten."
+    },
+    "runtime_finality_recheck": {
+      "upstream": "c6e8039afd49a9e3439f342246f7afcf507c666d",
+      "final_runtime_available": false,
+      "coordination_issue": "https://github.com/Azrazieliz/.asterion/issues/2",
+      "physical_control": "offline as owner reported",
+      "qualification_complete": false
+    }
   }
 }
