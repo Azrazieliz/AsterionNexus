@@ -15923,6 +15923,14 @@
       {
         "sha": "52bbfea326a3ba02f376ae253e2edd4e5d2c1ef0",
         "scope": "Native reachability AST delimiter correction and isolated regression dependency cache."
+      },
+      {
+        "sha": "8cf16195a81ad2b48e61c15146e9a94cdf2d1317",
+        "scope": "Compiler-reported numeric literal, macro expression and generic delimiter repairs, compile-time recursion bound for wide JSON fixtures."
+      },
+      {
+        "sha": "1935c672027576a76e23f7949108c11554017067",
+        "scope": "Six remaining compiler-reported literal and array-expression syntax repairs."
       }
     ],
     "validation": {
@@ -15981,12 +15989,44 @@
         "locked_compile_run": 48595380131,
         "latest_runs": [
           {
-            "id": 48595742315,
-            "status": "in_progress",
-            "conclusion": null
+            "id": 48596683126,
+            "source": "1935c672027576a76e23f7949108c11554017067",
+            "jobs": [
+              {
+                "name": "nexus-partner-regression",
+                "status": "in_progress",
+                "conclusion": null,
+                "regression_step": {
+                  "name": "Execute only the synthetic native Library read-port regression fixtures",
+                  "status": "in_progress",
+                  "conclusion": null,
+                  "number": 4
+                }
+              },
+              {
+                "name": "android-sdk",
+                "status": "completed",
+                "conclusion": "skipped"
+              },
+              {
+                "name": "desktop",
+                "status": "completed",
+                "conclusion": "skipped"
+              }
+            ]
           }
         ],
-        "full_native_qualification_complete": false
+        "full_native_qualification_complete": false,
+        "syntax_repair_runs": [
+          {
+            "id": 48595742315,
+            "reported_compiler_errors": 65
+          },
+          {
+            "id": 48596442278,
+            "reported_compiler_errors": 6
+          }
+        ]
       }
     },
     "control": {
@@ -16001,7 +16041,7 @@
       "device_data_unchanged": true
     },
     "remaining": {
-      "wp04_head": "48b813c8980c52b49d10da2f134a23b7cf42848c",
+      "wp04_head": "e9ff1db0a24a4e7cc611920ff550871ad9a498cb",
       "wp04_merged": false,
       "final_wp09": false,
       "full_native_semantic_search_and_deltas": "not qualified; implemented candidate retrieval only",
