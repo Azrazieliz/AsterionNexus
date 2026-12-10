@@ -16059,7 +16059,7 @@
     "status": "current_native_partner_compile_regressions_passed_android_release_not_yet_qualified",
     "starting_nexus_revision": "f7aa5921f710e69ee68a5481e4a6297665efa543",
     "previous_runtime_pin": "2171227a35fd74c774a5a8d12d132bf07e273ab5",
-    "candidate_runtime_pin": "d364892567f4baf6886e975c11c0cbc2dbfc540a",
+    "candidate_runtime_pin": "ebb84bf9d9830455f5f4ec3054606c775cc53f84",
     "final_wp09": false,
     "version_code": 10007,
     "version_name": "0.1.6",
@@ -16146,6 +16146,15 @@
       "corrected_runtime": "d364892567f4baf6886e975c11c0cbc2dbfc540a",
       "change": "Initialize a single typed Qnn_Param_t using the official SDK macro, then copy the typed value to the two-element std::array; retain HTP parameters and acceleration.",
       "owner_local_failure_receipt": "https://github.com/Azrazieliz/Asterion-Control-Bridge/blob/main/results/nexus-016-native-failure-diagnosis-20261210-01.json",
+      "verification": "Actual owner-local build progressed past QNN C++ compilation to Vulkan linkage"
+    },
+    "android_vulkan_dispatch_repair": {
+      "failed_runtime": "d364892567f4baf6886e975c11c0cbc2dbfc540a",
+      "failed_nexus": "1edd8940c6f4fafeb6223e1754b6f03816b374e4",
+      "error": "NDK API 26 Vulkan stub lacks promoted vkGetPhysicalDeviceFeatures2, vkGetPhysicalDeviceProperties2 and vkGetPhysicalDeviceMemoryProperties2 link symbols",
+      "corrected_runtime": "ebb84bf9d9830455f5f4ec3054606c775cc53f84",
+      "change": "Resolve core Vulkan 1.1 query entry points from the live instance and require them for admitted feature/memory-budget paths; preserve minimum API 26, cooperative Vulkan and QNN.",
+      "owner_local_failure_receipt": "https://github.com/Azrazieliz/Asterion-Control-Bridge/blob/main/results/nexus-016-1edd-gradle-failure-detail-20261210-01.json",
       "verification": "Corrected exact-source Android native and release build pending"
     }
   }
