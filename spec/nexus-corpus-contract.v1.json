@@ -5,13 +5,13 @@
   "reviewedConsumer": {
     "repository": "Azrazieliz/.asterion",
     "branch": "implementation/checkpoint19-wp09-integration",
-    "latestInspected": "8d7766e11062f067a7d8e5be5a0714dbaec96eb7",
+    "latestInspected": "c6e8039afd49a9e3439f342246f7afcf507c666d",
     "firstContractInspected": "f5a66222c04f5e8526db542a8b15c7dee50e6efb",
     "readOnly": false,
-    "nexusPinnedRuntime": "8d7766e11062f067a7d8e5be5a0714dbaec96eb7",
+    "nexusPinnedRuntime": "c6e8039afd49a9e3439f342246f7afcf507c666d",
     "architectureReconciliationIssue": "https://github.com/Azrazieliz/.asterion/issues/2",
-    "previousNexusPinnedRuntime": "1682607deec030a3fd6dbe8dabcad02765bf2fdc",
-    "runtimeStatus": "integrated source candidate only; provisional WP09 integration pin, not final production handoff; no build or runtime qualification; remaining native child-library, mutable-URI, K07 authority migration and final specialist merge gates"
+    "previousNexusPinnedRuntime": "8d7766e11062f067a7d8e5be5a0714dbaec96eb7",
+    "runtimeStatus": "integrated source candidate only; provisional WP09 integration pin including merged Java repair and native child/workspace lifecycle corrections; not final production handoff; merged Android/native build and qualification pending; WP04 specialist merge, mutable-URI, K07 authority migration and remaining reconciliation gates open"
   },
   "authority": {
     "endpoint": "content://${applicationId}.corpus",
