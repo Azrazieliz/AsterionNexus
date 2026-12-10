@@ -99,11 +99,15 @@ internal object NexusEpisodeFallback {
         }
         if(schema=="nexus-episode-transcode/3"){
             val decoded=raw.getJSONArray("decoded_cuts")
-            require(decoded.length()>0)
+            require(!p.mute&&decoded.length()>0)
             for(i in 0 until decoded.length())require(decoded.getJSONObject(i).getString("method")==NexusSceneCutReceipt.DECODED_METHOD)
             val cuts=NexusSceneCutReceipt.decode(decoded)
             require(cuts.size==decoded.length())
-            NexusSceneCutReceipt.requireValid(clips,decoded)
+            val durations=ids.mapIndexed{i,id->id to rows.getJSONObject(i).getLong("duration_ms")}.toMap()
+            require(cuts.all{cut->cut.removed.sha in durations&&cut.witness.sha in durations&&
+                Math.addExact(cut.removed.end,NexusDecodedSceneAgreement.GUARD_MS)<=durations.getValue(cut.removed.sha)&&
+                Math.addExact(cut.witness.end,NexusDecodedSceneAgreement.GUARD_MS)<=durations.getValue(cut.witness.sha)})
+            NexusSceneCutReceipt.requireValid(clips,decoded,p.mute)
             ids.forEachIndexed{i,id->
                 val duration=rows.getJSONObject(i).getLong("duration_ms")
                 val expected=NexusSceneReview.subtract(0,duration,cuts.filter{it.removed.sha==id}.map{it.removed.start to it.removed.end})
@@ -137,12 +141,13 @@ internal object NexusEpisodeFallback {
         val main=sources.map{it.audioTracks.firstOrNull()?.index?:-1}
         val exact=NexusEpisodeAssembly.transcodeTimelinesForSources(sources,main,progress)
         val unchanged=sources.indices.all{i->exact[i].size==1&&exact[i][0][0]==0L&&exact[i][0][1]==sources[i].duration}
-        val decoded=if(unchanged)NexusCrossEncodeAssembly.plan(context,sources,progress)else null
+        val decoded=if(unchanged&&!profile.mute)NexusCrossEncodeAssembly.plan(context,sources,progress)else null
         return writePlan(context,title,ids,sources,profile,decoded?.bounds?:exact,decoded?.evidence)
     }
     @Synchronized private fun prepareDecoded(context:Context,title:String,ids:List<String>,sources:List<NexusVideoExport.Source>,
         profile:NexusVideoExport.Profile,progress:NexusEpisodeAssembly.ProgressListener):Boolean{
         load(context,title,ids)?.let{return true}
+        if(profile.mute)return false
         val decoded=NexusCrossEncodeAssembly.plan(context,sources,progress)?:return false
         writePlan(context,title,ids,sources,profile,decoded.bounds,decoded.evidence)
         return true
@@ -203,9 +208,9 @@ internal object NexusEpisodeFallback {
         }
         return try{
             NexusEpisodeAssembly.assemble(context,title,ids,progress){
-                val sourceFiles=sources()
-                val profile=NexusVideoExport.automaticAssemblyProfile(sourceFiles)
-                profile!=null&&prepareDecoded(context,title,ids,sourceFiles,profile,progress)
+                val sourceFiles=try{sources()}catch(_:ProfileReviewRequired){null}
+                val profile=sourceFiles?.let{NexusVideoExport.automaticAssemblyProfile(it)}
+                sourceFiles!=null&&profile!=null&&prepareDecoded(context,title,ids,sourceFiles,profile,progress)
             }
         }catch(mismatch:NexusEpisodeAssembly.TranscodingRequiredException){
             if(Thread.currentThread().isInterrupted)throw java.io.InterruptedIOException("Assembly cancelled")

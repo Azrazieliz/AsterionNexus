@@ -49,11 +49,24 @@ internal object NexusSceneCutReceipt {
         }
         return result
     }
-    fun requireValid(timeline:List<NexusVideoExport.Clip>,log:JSONArray){
+    fun requireValid(timeline:List<NexusVideoExport.Clip>,log:JSONArray,muted:Boolean=false){
         val cuts=decode(log)
         if(cuts.isNotEmpty())require(NexusSceneCutPolicy.valid(timeline.map{
             NexusSceneCutPolicy.Range(it.sha,it.startMs,it.endMs)
         },cuts)){"An approved removed scene was reintroduced or its exact retained witness was removed. Restore the reviewed timeline or reset and review it again."}
+        for(i in 0 until log.length()){
+            val row=log.getJSONObject(i)
+            if(row.optString("method")!=DECODED_METHOD)continue
+            val source=row.getString("source_sha")
+            val witness=row.getString("retained_source_sha")
+            val expectedSource=row.getInt("source_audio_track")
+            val expectedWitness=row.getInt("retained_audio_track")
+            require(!muted&&timeline.any{it.sha==source}&&timeline.filter{it.sha==source}.all{it.audioTrack==expectedSource}&&
+                timeline.any{it.sha==witness&&it.startMs<=row.getLong("retained_start_ms")&&
+                    it.endMs>=row.getLong("retained_end_ms")&&it.audioTrack==expectedWitness}){
+                "Decoded repeat proof requires the actual retained audio track"
+            }
+        }
     }
     fun bind(row:JSONObject,cut:NexusSceneCutPolicy.Cut,method:String=METHOD):JSONObject=row.put("method",method)
         .put("source_sha",cut.removed.sha).put("start_ms",cut.removed.start).put("end_ms",cut.removed.end)

@@ -60,7 +60,7 @@ internal object NexusDecodedSceneAgreement {
         var active=0;var sum=0.0;var worst=1.0
         for(block in 0 until blocks){
             checkpoint(stop)
-            val value=correlation(a,b,guard+block*RATE,bestLag,RATE,2)?:return null
+            val value=correlation(a,b,guard+block*RATE,bestLag,RATE,1)?:return null
             if(value.isNaN())continue
             if(value<0.94)return null
             active++;sum+=value;worst=min(worst,value)
