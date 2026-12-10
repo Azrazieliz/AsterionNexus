@@ -17,6 +17,13 @@ class NexusNativeOutputGrantTest {
         assertFalse(NexusNativeOutputGrant.admitted(3,required,source,listOf(source)))
         assertFalse(NexusNativeOutputGrant.admitted(3,required,equivalent,listOf(source)))
     }
+    @Test fun unknownSameProviderAliasCannotAuthorizeOutput(){
+        val unresolved=NexusNativeOutputGrant.Identity("content://provider/opaque/alias","provider",null)
+        assertFalse(NexusNativeOutputGrant.admitted(3,required,other,listOf(unresolved)))
+        assertFalse(NexusNativeOutputGrant.admitted(3,required,unresolved,listOf(source)))
+        assertFalse(NexusNativeOutputGrant.admitted(3,required,
+            NexusNativeOutputGrant.Identity("content://provider/document/","provider",""),emptyList()))
+    }
     @Test fun documentIdsRemainProviderScoped(){
         val differentProvider=NexusNativeOutputGrant.Identity("content://other/document/1","other","1")
         assertTrue(NexusNativeOutputGrant.admitted(3,required,differentProvider,listOf(source)))

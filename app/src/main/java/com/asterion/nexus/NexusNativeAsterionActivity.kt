@@ -31,7 +31,11 @@ class NexusNativeAsterionActivity:Activity(){
     private var active:NexusNativeDocumentSession?=null // worker-owned
     private var signal:CancellationSignal?=null
     private var view:PackageView?=null
-    private var inputSelection:PackageView.InputSelection?=null
+    private data class InputChoice(val surface:PackageView,val multiple:Boolean,val selection:PackageView.InputSelection)
+    private var inputChoice:InputChoice?=null
+    private data class TrustChoice(val surface:PackageView,val revision:String,val dependencies:List<Uri>)
+    private var trustChoice:TrustChoice?=null
+    private var dependencyChoice:PackageView?=null
     private data class OutputChoice(val surface:PackageView,val selection:PackageView.OutputSelection)
     private var outputChoice:OutputChoice?=null
     private lateinit var source:Uri
@@ -42,6 +46,8 @@ class NexusNativeAsterionActivity:Activity(){
     private lateinit var recognitionAction:Button
     private var recognitionReview:NexusNativeRecognitionReviewDialog?=null
     private var dependencyUris:List<Uri> = emptyList()
+    // Keep originals selected during this Activity protected across exact
+    // session reopens. These identifiers do not restore their grants.
     private val sessionInputs=linkedSetOf<Uri>()
     private val artworkPins=linkedSetOf<Uri>()
     private var selectedArtwork:Uri?=null
@@ -88,23 +94,33 @@ class NexusNativeAsterionActivity:Activity(){
             text="Enable computation";isAllCaps=false
             setOnClickListener{
                 if(compute)open(null,displayedRevision)
-                else if(displayedRevision!=null)startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT)
-                    .setType("application/json").addCategory(Intent.CATEGORY_OPENABLE)
-                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION),trustRequest)
-                else open(null,null)
+                else if(displayedRevision!=null){
+                    val surface=view?:return@setOnClickListener
+                    if(pickerPending())return@setOnClickListener
+                    trustChoice=TrustChoice(surface,checkNotNull(displayedRevision),dependencyUris.toList())
+                    try{startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT)
+                        .setType("application/json").addCategory(Intent.CATEGORY_OPENABLE)
+                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION),trustRequest)}
+                    catch(e:Exception){trustChoice=null;status.text=e.message?:"Trust document picker unavailable"}
+                }else open(null,null)
             }
         }
         dependencyAction=Button(this).apply{
             text="Files";isAllCaps=false
             contentDescription="Select cooperating Knowledge and Executable files"
             setOnClickListener{
-                if(!busy&&!compute)startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT)
-                    .setType("*/*").addCategory(Intent.CATEGORY_OPENABLE)
-                    .putExtra(Intent.EXTRA_ALLOW_MULTIPLE,true)
-                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION),dependencyRequest)
+                val surface=view
+                if(!busy&&!compute&&!pickerPending()&&surface!=null){
+                    dependencyChoice=surface
+                    try{startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT)
+                        .setType("*/*").addCategory(Intent.CATEGORY_OPENABLE)
+                        .putExtra(Intent.EXTRA_ALLOW_MULTIPLE,true)
+                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION),dependencyRequest)}
+                    catch(e:Exception){dependencyChoice=null;status.text=e.message?:"Dependency document picker unavailable"}
+                }
             }
             setOnLongClickListener{
-                if(!busy&&!compute){dependencyUris=emptyList();text="Files";true}else false
+                if(!busy&&!compute&&!pickerPending()){dependencyUris=emptyList();text="Files";true}else false
             }
         }
         header.addView(back);header.addView(title,LinearLayout.LayoutParams(0,-2,1f));header.addView(dependencyAction);header.addView(action)
@@ -140,10 +156,34 @@ class NexusNativeAsterionActivity:Activity(){
         super.onSaveInstanceState(outState)
     }
 
+    private fun pickerPending()=inputChoice!=null||outputChoice!=null||trustChoice!=null||dependencyChoice!=null
+    private fun granted(uri:Uri,flags:Int,required:Int):Boolean =
+        uri.scheme=="content"&&(flags and required)==required&&
+            checkUriPermission(uri,android.os.Process.myPid(),android.os.Process.myUid(),required)==
+                android.content.pm.PackageManager.PERMISSION_GRANTED
+
+    private fun selectedUris(data:Intent,maximum:Int):List<Uri>{
+        val values=linkedSetOf<Uri>()
+        data.clipData?.let{clip->
+            require(clip.itemCount<=maximum){"Too many selected originals"}
+            for(i in 0 until clip.itemCount){
+                val uri=clip.getItemAt(i).uri?:throw IOException("Selection has no document URI")
+                require(granted(uri,data.flags,Intent.FLAG_GRANT_READ_URI_PERMISSION)){"Selection has no live read grant"}
+                values.add(uri)
+            }
+        }
+        data.data?.let{uri->
+            require(granted(uri,data.flags,Intent.FLAG_GRANT_READ_URI_PERMISSION)){"Selection has no live read grant"}
+            values.add(uri)
+        }
+        require(values.size in 1..maximum){"Select the exact authorized document count"}
+        return values.toList()
+    }
+
     private fun releaseView():CountDownLatch{
         recognitionReview?.dismiss();recognitionReview=null
         if(::recognitionAction.isInitialized)recognitionAction.visibility=android.view.View.GONE
-        inputSelection=null;outputChoice=null;sessionInputs.clear()
+        inputChoice=null;outputChoice=null;trustChoice=null;dependencyChoice=null
         artworkPins.forEach(NexusNativeArtworkProvider::revoke);artworkPins.clear()
         // PackageView owns a second serialized native worker. Cancelling
         // its actions does not establish that it has returned all descriptors,
@@ -157,7 +197,7 @@ class NexusNativeAsterionActivity:Activity(){
     }
 
     private fun open(grant:NexusNativeTaskOptions.Admission?,expected:String?,durable:Boolean=false){
-        if(busy||disposed.get()||inputSelection!=null||outputChoice!=null||recognitionReview!=null)return
+        if(busy||disposed.get()||pickerPending()||recognitionReview!=null)return
         if(privateReview!=null&&(grant!=null||durable))return
         val dependencies=if(grant!=null)dependencyUris.toList()else emptyList()
         busy=true;action.isEnabled=false;dependencyAction.isEnabled=false
@@ -218,9 +258,10 @@ class NexusNativeAsterionActivity:Activity(){
             return
         }
         surface.setInputPicker{types,multiple,selection->
-            if(!disposed.get()&&!busy&&view===surface&&outputChoice==null&&inputSelection==null){
+            if(!disposed.get()&&!busy&&view===surface&&!pickerPending()){
                 fun browse(){
-                    inputSelection=selection
+                    if(disposed.get()||busy||view!==surface||pickerPending())return
+                    inputChoice=InputChoice(surface,multiple,selection)
                     val picker=Intent(Intent.ACTION_OPEN_DOCUMENT)
                         .setType(if(types.size==1)types[0] else "*/*")
                         .addCategory(Intent.CATEGORY_OPENABLE)
@@ -228,7 +269,7 @@ class NexusNativeAsterionActivity:Activity(){
                         .putExtra(Intent.EXTRA_ALLOW_MULTIPLE,multiple)
                     if(types.size>1)picker.putExtra(Intent.EXTRA_MIME_TYPES,types)
                     try{startActivityForResult(picker,mediaRequest)}
-                    catch(e:Exception){inputSelection=null;status.text=e.message?:"No authorized original input picker"}
+                    catch(e:Exception){inputChoice=null;status.text=e.message?:"No authorized original input picker"}
                 }
                 val original=selectedArtwork
                 val mime=selectedArtworkMime
@@ -236,7 +277,7 @@ class NexusNativeAsterionActivity:Activity(){
                     AlertDialog.Builder(this).setTitle("Native image input")
                         .setItems(arrayOf("Capture "+selectedArtworkName,"Choose another original")){_,which->
                             if(which==1)browse()
-                            else if(!disposed.get()&&view===surface&&!busy){
+                            else if(!disposed.get()&&view===surface&&!busy&&!pickerPending()){
                                 busy=true;action.isEnabled=false;dependencyAction.isEnabled=false
                                 io.execute{
                                     val captured=runCatching{NexusNativeArtworkProvider.pin(applicationContext,original,selectedArtworkName)}
@@ -260,7 +301,7 @@ class NexusNativeAsterionActivity:Activity(){
         // MIME and filename, streams native export ranges and verifies the
         // destination. Nexus only acquires the explicit Android write grant.
         surface.setOutputPicker{mime,name,selection->
-            if(!disposed.get()&&!busy&&view===surface&&outputChoice==null&&inputSelection==null){
+            if(!disposed.get()&&!busy&&view===surface&&!pickerPending()){
                 outputChoice=OutputChoice(surface,selection)
                 try{
                     startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT)
@@ -279,7 +320,7 @@ class NexusNativeAsterionActivity:Activity(){
         if(original!=null&&session.durableTasks&&session.compute&&session.inspection.optString("profile")=="E08"){
             recognitionAction.visibility=android.view.View.VISIBLE
             recognitionAction.setOnClickListener{
-                if(!disposed.get()&&!busy&&view===surface&&inputSelection==null&&outputChoice==null&&recognitionReview==null){
+                if(!disposed.get()&&!busy&&view===surface&&!pickerPending()&&recognitionReview==null){
                     action.isEnabled=false;dependencyAction.isEnabled=false;recognitionAction.isEnabled=false
                     panel.visibility=android.view.View.INVISIBLE
                     val review=NexusNativeRecognitionReviewDialog(this,io,session,original,selectedArtworkName){
@@ -308,7 +349,7 @@ class NexusNativeAsterionActivity:Activity(){
             // A write-only grant cannot complete that operation. Keep every
             // source, cooperating file and selected original protected.
             val protected=listOf(source)+dependencyUris+sessionInputs+listOfNotNull(selectedArtwork)
-            if(uri==null||uri.scheme!="content"||
+            if(uri==null||!granted(uri,flags,required)||
                 !NexusNativeOutputGrant.admitted(flags,required,NexusNativeOutputGrant.identity(this,uri),
                     protected.map{NexusNativeOutputGrant.identity(this,it)})){
                 status.text="Export rejected: select a new readable and writable document, not an original or dependency."
@@ -320,37 +361,40 @@ class NexusNativeAsterionActivity:Activity(){
             return
         }
         if(requestCode==dependencyRequest){
-            if(resultCode!=RESULT_OK||data==null||busy||compute||disposed.get())return
-            val selected=linkedSetOf<Uri>()
-            data.clipData?.let{clip->for(i in 0 until clip.itemCount){
-                clip.getItemAt(i).uri?.takeIf{it.scheme=="content"}?.let(selected::add)
-            }}
-            data.data?.takeIf{it.scheme=="content"}?.let(selected::add)
-            if(selected.size>256){status.text="Select at most 256 exact cooperating files per session";return}
-            if(selected.contains(source)){status.text="The open file is already the native receiver";return}
-            dependencyUris=selected.toList()
-            dependencyAction.text=if(selected.isEmpty())"Files" else "Files ("+selected.size+")"
+            val choice=dependencyChoice;dependencyChoice=null
+            if(choice==null||choice!==view||resultCode!=RESULT_OK||data==null||busy||compute||disposed.get())return
+            val selected=try{selectedUris(data,256)}catch(e:Exception){status.text=e.message?:"Invalid dependencies";return}
+            val identities=selected.map{NexusNativeOutputGrant.identity(this,it)}
+            val receiver=NexusNativeOutputGrant.identity(this,source)
+            if(identities.any{NexusNativeOutputGrant.overlaps(it,receiver)}||
+                identities.indices.any{i->(0 until i).any{j->NexusNativeOutputGrant.overlaps(identities[i],identities[j])}}){
+                status.text="Select distinct cooperating documents, not the receiver or an unresolved alias";return
+            }
+            dependencyUris=selected
+            sessionInputs.addAll(selected)
+            dependencyAction.text="Files ("+selected.size+")"
             return
         }
         if(requestCode==mediaRequest){
-            val selection=inputSelection;inputSelection=null
-            if(resultCode!=RESULT_OK||selection==null||data==null||disposed.get())return
-            val uris=ArrayList<Uri>()
-            data.clipData?.let{for(i in 0 until it.itemCount){
-                val uri=it.getItemAt(i).uri
-                if(uri?.scheme=="content")uris.add(uri)
-            }}
-            if(uris.isEmpty())data.data?.takeIf{it.scheme=="content"}?.let{uris.add(it)}
-            if(uris.isNotEmpty()){
-                sessionInputs.addAll(uris)
-                selection.selected(uris)
-            }
+            val choice=inputChoice;inputChoice=null
+            if(resultCode!=RESULT_OK||choice==null||choice.surface!==view||data==null||busy||disposed.get())return
+            val uris=try{selectedUris(data,if(choice.multiple)256 else 1)}
+                catch(e:Exception){status.text=e.message?:"Invalid original selection";return}
+            sessionInputs.addAll(uris)
+            choice.selection.selected(uris)
             return
         }
-        if(requestCode!=trustRequest||resultCode!=RESULT_OK||data?.data==null||busy)return
+        if(requestCode!=trustRequest)return
+        val choice=trustChoice;trustChoice=null
+        if(choice==null||choice.surface!==view||choice.revision!=displayedRevision||
+            choice.dependencies!=dependencyUris||resultCode!=RESULT_OK||data?.data==null||busy||disposed.get())return
         val trustUri=data.data?:return
-        val expected=displayedRevision?:return
-        busy=true;action.isEnabled=false
+        if(!granted(trustUri,data.flags,Intent.FLAG_GRANT_READ_URI_PERMISSION)){
+            status.text="Trust document no longer grants read access";return
+        }
+        sessionInputs.add(trustUri)
+        val expected=choice.revision
+        busy=true;action.isEnabled=false;dependencyAction.isEnabled=false
         io.execute{
             val parsed=runCatching{
                 val bytes=ByteArrayOutputStream()
@@ -368,16 +412,21 @@ class NexusNativeAsterionActivity:Activity(){
             }
             runOnUiThread{
                 if(disposed.get())return@runOnUiThread
-                busy=false;action.isEnabled=true
+                busy=false;action.isEnabled=true;dependencyAction.isEnabled=!compute
+                if(choice.surface!==view||expected!=displayedRevision||choice.dependencies!=dependencyUris)return@runOnUiThread
                 parsed.fold(onSuccess={grant->
+                    fun admit(durable:Boolean){
+                        if(choice.surface!==view||expected!=displayedRevision||choice.dependencies!=dependencyUris||pickerPending())return
+                        open(grant,expected,durable)
+                    }
                     AlertDialog.Builder(this).setTitle("Authorize exact native computation?")
                         .setMessage("Verify the selected public trust roots. Native computation uses the exact inspected revision and "+dependencyUris.size+
                             " selected cooperating file(s). Local tasks additionally retain a bounded native journal. "+
                             (if(grant.accelerationQualifications!=null)"The selected independent acceleration evidence is subject to native signature and scope verification. " else "")+
                             "Neither option grants canonical writes, construction signing authority or learning.")
                         .setNegativeButton("Cancel",null)
-                        .setNeutralButton("Compute only"){_,_->open(grant,expected)}
-                        .setPositiveButton("Local tasks"){_,_->open(grant,expected,true)}.show()
+                        .setNeutralButton("Compute only"){_,_->admit(false)}
+                        .setPositiveButton("Local tasks"){_,_->admit(true)}.show()
                 },onFailure={status.text=it.message?:"Trust roots rejected"})
             }
         }

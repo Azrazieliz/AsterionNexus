@@ -15,12 +15,15 @@ internal object NexusNativeOutputGrant {
         }.getOrNull()
         return Identity(uri.toString(),uri.authority,doc)
     }
+    fun overlaps(first:Identity,second:Identity):Boolean =
+        first.uri==second.uri||
+            (first.authority!=null&&first.authority==second.authority&&
+                (first.documentId==null||second.documentId==null||first.documentId==second.documentId))
     fun admitted(flags:Int,required:Int,destination:Identity,protected:Collection<Identity>):Boolean{
-        if((flags and required)!=required)return false
-        return protected.none{
-            it.uri==destination.uri||
-                (it.authority!=null&&it.authority==destination.authority&&
-                    it.documentId!=null&&it.documentId==destination.documentId)
-        }
+        if((flags and required)!=required||destination.authority.isNullOrBlank()||
+            destination.documentId.isNullOrBlank())return false
+        // A non-document URI at the same authority cannot be shown to
+        // identify a different original. Do not accept an unknown alias.
+        return protected.none{overlaps(it,destination)}
     }
 }
