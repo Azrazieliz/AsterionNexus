@@ -15511,5 +15511,243 @@
       "requirements": 370,
       "source_changes": 170
     }
+  },
+  "continuation_combined_source_qualification_20261210": {
+    "status": "partial-source-reconciled-not-release-ready",
+    "starting_live_head": "561b19c5c72c3d688d1fe6f7ce56164a8db8a362",
+    "source_candidate": "b3ed96e5de181732899eeb78cadc812b0d62c410",
+    "runtime_pin": "c6e8039afd49a9e3439f342246f7afcf507c666d",
+    "final_runtime_pin": false,
+    "control": "Owner reports Control offline; no Control requests or owner-device operations.",
+    "nexus_changes": [
+      {
+        "sha": "cd547f132037a96e0ffabc7648b4d5f036ec5417",
+        "scope": "[skip ci] Reconstruct nonperiodic comic linework with independent directional background support"
+      },
+      {
+        "sha": "fe3bfd901a9abc7f838c868c3264cd982c38e4f4",
+        "scope": "[skip ci] Retain explicit exact packet removal witnesses and reject ambiguous adjacent matches"
+      },
+      {
+        "sha": "27e965043cea6bd32fae2f0a1d186c7bd92dccc0",
+        "scope": "[skip ci] Combine exact and decoded episode cuts under one witness-preserving timeline and recovery receipt"
+      },
+      {
+        "sha": "cf73fc872fa65cd3b6d55d5e82f3ccdd49c5180c",
+        "scope": "[skip ci] Fix combined planner compilation and bound complete episode proof receipts"
+      },
+      {
+        "sha": "a87cdb305795085eac86ae94afa69d5dcb35c4b5",
+        "scope": "Add non-packaging exact-runtime Java source verification and repair stale downloads contract assertions"
+      },
+      {
+        "sha": "aab9c67b60c627e3da728f96e0928fe8591dfa18",
+        "scope": "Separate source compilation from acceptance gate; close inventory purpose and SAF reconnection gaps"
+      },
+      {
+        "sha": "c35dc72485e98f6424e0087380349f4c19014342",
+        "scope": "Retain durable account revocation and reconcile current UI source invariants [skip ci]"
+      },
+      {
+        "sha": "2a18d04c99655b2f0db45d1d717a60db75243934",
+        "scope": "Fix Android XML API compilation while preserving entity protections; cover Rounder source tests"
+      },
+      {
+        "sha": "78764f841409fa7fcf9c25c8a8fc2fd21e91eea2",
+        "scope": "Test source grant generations and preserve exact automation and account backfill checks [skip ci]"
+      },
+      {
+        "sha": "08b07f68c82c5bd3664a409d48a6b2dbac35461b",
+        "scope": "Correct hosted Kotlin compiler diagnostics and Android private publication APIs"
+      },
+      {
+        "sha": "bc3cc0ad2d1538820626743195237303f979dbff",
+        "scope": "Exercise actual interpolated Review scope predicate in SQL regression [skip ci]"
+      },
+      {
+        "sha": "4eea529539614b49ad0fe59f7f82a83d5f9501ad",
+        "scope": "Correct remaining Java compiler errors in search and RAR reader ownership"
+      },
+      {
+        "sha": "7b48bab4aeb85e59d2e0a21602aa5875a308ddb8",
+        "scope": "Exercise actual owner-bound X capture grants in source SQL contract [skip ci]"
+      },
+      {
+        "sha": "b3ed96e5de181732899eeb78cadc812b0d62c410",
+        "scope": "Revalidate decoded-only automatic cuts against the complete reopened timeline [skip ci]"
+      }
+    ],
+    "source_files_changed": 31,
+    "executed_validation": {
+      "local_environment": "Kotlin/JVM and Java with JUnit-compatible assertion/annotation shim; SAF policy uses API declarations only; no Android runtime or provider execution.",
+      "passed_methods": 27,
+      "methods": [
+        {
+          "test": "NexusComicLetteringMaskTest",
+          "methods": 7
+        },
+        {
+          "test": "NexusRepeatedEdgesTest",
+          "methods": 11
+        },
+        {
+          "test": "NexusCombinedEpisodeTimelineTest",
+          "methods": 4
+        },
+        {
+          "test": "XmlUtilTest",
+          "methods": 3
+        },
+        {
+          "test": "NexusSourceRegistryTest",
+          "methods": 2
+        }
+      ],
+      "additional_local_sql_checks": {
+        "review_scope": 6,
+        "x_capture_scope": 8,
+        "method": "Copied actual production SQL expression/selector and DDL into SQLite fixtures, not a full contract execution."
+      },
+      "hosted_pinned_runtime": {
+        "java_files": 35,
+        "errors": 0,
+        "warnings": 3,
+        "run": 48531595260,
+        "jar_sha256": "979e29c0826040ca7adae6bbaf4d5f9e65824e8a745c8444a88e5f72dcdd687b"
+      },
+      "hosted_rounder_fusion": "Rounder Java and Fusion Java/Kotlin compiled; Nexus Kotlin compiled successfully at 08b07f68c82c5bd3664a409d48a6b2dbac35461b. Its two remaining Java diagnostics corrected at 4eea529539614b49ad0fe59f7f82a83d5f9501ad.",
+      "hosted_runs": [
+        {
+          "id": 48531595260,
+          "sha": "aab9c67b60c627e3da728f96e0928fe8591dfa18",
+          "status": "completed",
+          "conclusion": "failure",
+          "url": "https://github.com/Azrazieliz/AsterionNexus/actions/runs/48531595260"
+        },
+        {
+          "id": 48532643592,
+          "sha": "2a18d04c99655b2f0db45d1d717a60db75243934",
+          "status": "completed",
+          "conclusion": "failure",
+          "url": "https://github.com/Azrazieliz/AsterionNexus/actions/runs/48532643592"
+        },
+        {
+          "id": 48533938492,
+          "sha": "08b07f68c82c5bd3664a409d48a6b2dbac35461b",
+          "status": "completed",
+          "conclusion": "failure",
+          "url": "https://github.com/Azrazieliz/AsterionNexus/actions/runs/48533938492"
+        },
+        {
+          "id": 48534895804,
+          "sha": "4eea529539614b49ad0fe59f7f82a83d5f9501ad",
+          "status": "completed",
+          "conclusion": "failure",
+          "url": "https://github.com/Azrazieliz/AsterionNexus/actions/runs/48534895804"
+        },
+        {
+          "id": 48534895852,
+          "sha": "4eea529539614b49ad0fe59f7f82a83d5f9501ad",
+          "status": "completed",
+          "conclusion": "success",
+          "url": "https://github.com/Azrazieliz/AsterionNexus/actions/runs/48534895852"
+        },
+        {
+          "id": 48534895973,
+          "sha": "4eea529539614b49ad0fe59f7f82a83d5f9501ad",
+          "status": "in_progress",
+          "conclusion": null,
+          "url": "https://github.com/Azrazieliz/AsterionNexus/actions/runs/48534895973"
+        }
+      ],
+      "latest_source_only_steps": [
+        {
+          "name": "Set up job",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Run actions/checkout@v4",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Run actions/setup-java@v4",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Run gradle/actions/setup-gradle@v4",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Confirm exact pinned runtime and Android API",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Compile real Android Java and Kotlin sources only",
+          "status": "in_progress",
+          "conclusion": null
+        },
+        {
+          "name": "Run existing and new JVM source regressions",
+          "status": "pending",
+          "conclusion": null
+        },
+        {
+          "name": "Check frozen provider acceptance independently",
+          "status": "pending",
+          "conclusion": null
+        },
+        {
+          "name": "Retain test reports only",
+          "status": "pending",
+          "conclusion": null
+        },
+        {
+          "name": "Post Run gradle/actions/setup-gradle@v4",
+          "status": "pending",
+          "conclusion": null
+        },
+        {
+          "name": "Post Run actions/setup-java@v4",
+          "status": "pending",
+          "conclusion": null
+        },
+        {
+          "name": "Post Run actions/checkout@v4",
+          "status": "pending",
+          "conclusion": null
+        }
+      ],
+      "frozen_provider_gate": {
+        "matched": 8,
+        "total": 9,
+        "unchanged_mismatch": {
+          "file": "FullPornerParallelOriginal.kt",
+          "expected": "598c7392829a599093b0bd20b1a46ed63051446b",
+          "actual": "42dab6d7ccb60c1b901708a2a8202e71427677e0"
+        },
+        "baseline_changed": false,
+        "live_revalidated": false
+      },
+      "full_latest_source_and_test_suite_verified": false,
+      "new_decoded_only_export_test": "Authored at b3ed96e5de181732899eeb78cadc812b0d62c410; not executed in preceding hosted build."
+    },
+    "remaining_limits": [
+      "Final WP09/WP04 integration and final runtime pin; no final native runtime or signed APK qualification.",
+      "Frozen provider live acceptance remains outstanding; no baseline relaxation.",
+      "Full source regression suite and corrected static contract still require complete successful execution at the final candidate.",
+      "Directional background reconstruction preserves unknown occlusions; arbitrary nonperiodic hidden artwork recovery is not demonstrated.",
+      "Combined automatic exact/decoded repeat strategy preserves proved witnesses; arbitrary semantic equivalence and exhaustive device behavior are not demonstrated.",
+      "Standalone provider/account, viewer/editor, native K07 authority migration mechanisms, complete inherited Library interoperability and all historical acceptance obligations have not been exhaustively demonstrated."
+    ],
+    "scope_preserved": "No MMD, Chinese translation, unrelated general editing expansion, account/corpus mutation, migration, writer freeze, activation, real acquisition/training, signing, install, transfer or owner acceptance. Hosted source-only compilation is not APK packaging or a substitute native runtime.",
+    "history_preserved": {
+      "requirements": 370,
+      "source_changes": 170
+    }
   }
 }
