@@ -16059,7 +16059,7 @@
     "status": "current_native_partner_compile_regressions_passed_android_release_not_yet_qualified",
     "starting_nexus_revision": "f7aa5921f710e69ee68a5481e4a6297665efa543",
     "previous_runtime_pin": "2171227a35fd74c774a5a8d12d132bf07e273ab5",
-    "candidate_runtime_pin": "c3805d7ced97bf989ef489fe794417ba131ba647",
+    "candidate_runtime_pin": "3e868639d5bf29f0623ec58460193d01cd9d3e3d",
     "final_wp09": false,
     "version_code": 10007,
     "version_name": "0.1.6",
@@ -16112,9 +16112,10 @@
     },
     "android_target_compile": {
       "failed_source": "a9281604d17ce17eb1d1e73b54d36546282f4c46",
-      "error": "E0382 Timing moved into overlap clock list before reference timing read",
+      "error": "E0382 Timing moved before elapsed time read",
       "repair": "c3805d7ced97bf989ef489fe794417ba131ba647",
-      "verification": "pending"
+      "verification": "both actual Android targets passed cargo check",
+      "run": 48636148011
     },
     "local_toolchain": {
       "rust": "1.100.1",
@@ -16122,6 +16123,21 @@
       "locked_android_dependencies": "fetched",
       "qairt": "interrupted download; resume submitted"
     },
-    "physical_provider_acceptance": "pending; accepted source baselines not altered"
+    "physical_provider_acceptance": "pending; accepted source baselines not altered",
+    "local_qairt": {
+      "archive_sha256": "e821833cff67b0c55a413c920658cf9132a92e06309b6c26900149fd1a8809da",
+      "bytes": 2601717527,
+      "license_ack": true,
+      "private_local_sdk_ready": true,
+      "receipt": "https://github.com/Azrazieliz/Asterion-Control-Bridge/blob/main/results/nexus-20261210-016-resume-qairt-download-5e6a.json"
+    },
+    "vulkan_header_repair": {
+      "local_ndk_header_version": 237,
+      "cooperative_extension_available": false,
+      "official_header_version": "v1.4.354",
+      "official_header_revision": "01393c3df0e5285b54ee6527466513f9e614be94",
+      "native_source": "3e868639d5bf29f0623ec58460193d01cd9d3e3d",
+      "policy": "Require actual cooperative extension declarations and bind header content in driver fingerprint; never silently disable the GPU path"
+    }
   }
 }

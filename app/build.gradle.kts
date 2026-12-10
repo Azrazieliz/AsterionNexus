@@ -222,13 +222,16 @@ val buildAsterionSdk by tasks.registering(Exec::class) {
             "ANDROID_NDK_HOST","JAVA_HOME","PREFIX","QNN_SDK_ROOT","QNN_ANDROID_LIB_DIR","QNN_DSP_LIB_DIR",
             "QNN_SDK_ARCHIVE","ASTERION_QAIRT_LOCAL_LICENSE_ACK","ASTERION_ANDROID_API",
             "ASTERION_COOPERATIVE_SHADERS","ASTERION_PHONE_QUALIFICATION_FIXTURES","GLSLC","ASTERION_GLSLANG",
-            "ASTERION_PYTHON","CARGO_HOME","RUSTUP_HOME","RUSTFLAGS")) {
+            "ASTERION_PYTHON","ASTERION_VULKAN_HEADERS","CARGO_HOME","RUSTUP_HOME","RUSTFLAGS")) {
         inputs.property(name, providers.environmentVariable(name).orElse(""))
     }
     for (name in listOf("QNN_SDK_ROOT","QNN_ANDROID_LIB_DIR","QNN_DSP_LIB_DIR")) {
         providers.environmentVariable(name).orNull?.takeIf { it.isNotBlank() }?.let {
             inputs.files(fileTree(it) { include("**/*.so","**/*.h","**/*.hpp") })
         }
+    }
+    providers.environmentVariable("ASTERION_VULKAN_HEADERS").orNull?.takeIf { it.isNotBlank() }?.let {
+        inputs.files(fileTree(it) { include("vulkan/**/*.h", "vk_video/**/*.h") })
     }
     if (preparedNativeRuntime == null && nativeRuntimeHost == "phone") {
         val archive = file(providers.environmentVariable("QNN_SDK_ARCHIVE")
