@@ -44,6 +44,29 @@ internal object NexusNativePreparation {
         }.sortedByDescending{it.optLong("updated")}
     @Synchronized fun read(c:Context,id:String):JSONObject?=
         prefs(c).getString(KEY+id,null)?.let{JSONObject(it)}
+    /** Persist the actual source connection, never just its stable root ID.
+     * Older records can recover a non-legacy epoch only from their already
+     * admitted inventory key; a queued legacy request must not be retargeted. */
+    internal fun requirePreparedConnection(scope:NexusCorpusConsent.Scope,recorded:String?,retainedInventoryId:String?,frontierInventoryId:String?){
+        if(recorded!=null)NexusCorpusConsent.requireConnection(scope,recorded)
+        else if(scope.connectionEpoch!=NexusCorpusConsent.LEGACY_CONNECTION)
+            NexusCorpusProtocol.require(retainedInventoryId!=null,"REVOKED","Unbound historical preparation cannot use a reconnected source")
+        if(frontierInventoryId!=null)NexusCorpusProtocol.require(retainedInventoryId==frontierInventoryId,
+            "STALE","Prepared inventory no longer matches its retained request")
+    }
+    fun requireLiveConnection(c:Context,job:JSONObject,requireReady:Boolean=false):NexusCorpusConsent.Scope{
+        val owner=NexusPartnerBridge.embeddedOwner(c)
+        val collection=job.getString("collection")
+        val scope=NexusCorpusConsent.requireScope(c,owner,collection)
+        val recorded=job.optString("connectionEpoch","").takeIf{it.isNotEmpty()}
+        val frontier=job.optJSONObject("frontier")?.optJSONObject("inventory")?.optString("inventoryId")?.takeIf{it.isNotEmpty()}
+        val retained=if(requireReady||frontier!=null||recorded==null)
+            NexusCorpusInventory.findObservationByKey(c,owner,collection,job.getString("inventoryKey")) else null
+        requirePreparedConnection(scope,recorded,retained?.id,frontier)
+        if(requireReady)NexusCorpusProtocol.require(frontier!=null&&retained?.state=="READY",
+            "STALE","Prepared original population is no longer available")
+        return scope
+    }
     private fun schedule(c:Context,id:String,generation:Long){
         val request=OneTimeWorkRequestBuilder<NexusNativePreparationWorker>()
             .setInputData(workDataOf("id" to id,"generation" to generation))
@@ -61,7 +84,8 @@ internal object NexusNativePreparation {
         val encoded=JSONArray(policy).toString()
         records(c).firstOrNull{it.getString("collection")==collection&&it.getJSONArray("mimes").toString()==encoded&&
             it.getString("state") in setOf("queued","running","paused","blocked","prepared")&&
-            (previous==null||it.getString("inventoryKey")==previous.first)}?.let{
+            (previous==null||it.getString("inventoryKey")==previous.first)&&
+            runCatching{requireLiveConnection(c,it,it.getString("state")=="prepared")}.isSuccess}?.let{
             val id=it.getString("id")
             if(it.getString("state")!="prepared")resume(c,id)
             return id
@@ -72,14 +96,15 @@ internal object NexusNativePreparation {
         val id=UUID.randomUUID().toString()
         write(c,JSONObject().put("id",id).put("collection",collection).put("mimes",JSONArray(policy))
             .put("inventoryKey",previous?.first?:UUID.randomUUID().toString()).put("snapshotRequestId",UUID.randomUUID().toString())
-            .put("generation",1L).put("state","queued").put("updated",System.currentTimeMillis()))
+            .put("connectionEpoch",scope.connectionEpoch).put("generation",1L).put("state","queued").put("updated",System.currentTimeMillis()))
         schedule(c,id,1L)
         return id
     }
     @Synchronized fun resume(c:Context,id:String){
         val job=read(c,id)?:throw IOException("Preparation request unavailable")
         require(job.getString("state") in setOf("queued","running","paused","blocked"))
-        NexusCorpusConsent.requireScope(c,NexusPartnerBridge.embeddedOwner(c),job.getString("collection"))
+        val liveScope=requireLiveConnection(c,job)
+        if(!job.has("connectionEpoch")){job.put("connectionEpoch",liveScope.connectionEpoch);write(c,job)}
         val state=job.getString("state")
         var generation=job.optLong("generation",0L)
         if(state in setOf("paused","blocked")){
@@ -103,7 +128,8 @@ internal object NexusNativePreparation {
         require(frontier.getString("stage")=="inventory-blocked"){"No blocked original verification frontier"}
         val inventory=frontier.getJSONObject("inventory").getString("inventoryId")
         val owner=NexusPartnerBridge.embeddedOwner(c)
-        NexusCorpusConsent.requireScope(c,owner,job.getString("collection"))
+        val liveScope=requireLiveConnection(c,job)
+        job.put("connectionEpoch",liveScope.connectionEpoch)
         val retained=job.optJSONArray("retryAssets")
         val selected=if(retained!=null&&retained.length()>0)retained else
             JSONArray(NexusCorpusInventory.retryableAssets(c,owner,inventory,32))
@@ -141,6 +167,7 @@ internal object NexusNativePreparation {
         val job=read(c,id)?:return false
         if(!active(c,id,generation))return false
         if(frontier!=null)job.put("frontier",frontier)
+        if(state=="prepared")requireLiveConnection(c,job,true)
         job.put("state",state).put("updated",System.currentTimeMillis()).put("error",error)
         write(c,job)
         return true
@@ -149,6 +176,7 @@ internal object NexusNativePreparation {
         signal.throwIfCanceled()
         if(!active(c,job.getString("id"),job.optLong("generation",0L)))
             throw java.io.InterruptedIOException("Native preparation generation is no longer active")
+        requireLiveConnection(c,job)
         NexusNativeHost.initialize(c)
         // The metadata-only native journal is bounded and does not contain
         // original media. Reopen its actual persisted state each activation.
@@ -194,7 +222,10 @@ internal object NexusNativePreparation {
                 }
                 NexusAcquisition.prepareEmbeddedSelection(client,store,job.getString("collection"),
                     job.getString("inventoryKey"),job.getJSONArray("mimes"),job.getString("snapshotRequestId"),
-                    64,32,64,signal)
+                    64,32,64,signal).also{receipt->
+                    val current=JSONObject(job.toString()).put("frontier",receipt)
+                    requireLiveConnection(c,current,receipt.getBoolean("complete"))
+                }
             }
         }
     }

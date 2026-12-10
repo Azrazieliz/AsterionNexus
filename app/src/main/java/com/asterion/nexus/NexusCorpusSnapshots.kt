@@ -68,9 +68,12 @@ internal object NexusCorpusSnapshots {
     private fun owner(s:JSONObject,p:NexusPartnerBridge.Partner)=
         s.getString("package")==p.pkg&&s.getString("signer")==p.signer
     private fun ownerOf(s:JSONObject)=NexusPartnerBridge.Partner(s.getString("package"),s.getString("package"),s.getString("signer"),true)
-    private fun authorized(c:Context,s:JSONObject,p:NexusPartnerBridge.Partner):NexusCorpusConsent.Scope{
+    private fun requireOwner(c:Context,s:JSONObject,p:NexusPartnerBridge.Partner){
         P.require(owner(s,p),"PERMISSION","Snapshot belongs to another partner")
         NexusPartnerBridge.requireCorpusApproval(c,p)
+    }
+    private fun authorized(c:Context,s:JSONObject,p:NexusPartnerBridge.Partner):NexusCorpusConsent.Scope{
+        requireOwner(c,s,p)
         if(p.pkg==c.packageName){
             val purposes=s.getJSONArray("purposes")
             val research=s.optJSONObject("researchAuthorization")
@@ -95,7 +98,11 @@ internal object NexusCorpusSnapshots {
             val revoked=runCatching{authorized(c,s,ownerOf(s))}.exceptionOrNull()
             // Disconnected cloud accounts are transient, not revocation.
             val noAuthority=revoked is NexusCorpusProtocol.Denied&&revoked.code in setOf("REVOKED","PERMISSION")
-            if((expired||noAuthority)&&s.optString("state")!="BUILDING"){
+            val state=s.optString("state")
+            if(state=="RELEASED"){
+                if(!running.get())deleteDb(c,id)
+                if(expired&&!running.get())stateFile(c,id).delete()
+            }else if((expired||noAuthority)&&state!="BUILDING"){
                 deleteDb(c,id);stateFile(c,id).delete()
             }
         }
@@ -209,10 +216,13 @@ internal object NexusCorpusSnapshots {
         return JSONObject().put("preparations",result)
     }
     @Synchronized fun cancelPreparation(c:Context,p:NexusPartnerBridge.Partner,id:String):JSONObject{
-        val s=load(c,id);authorized(c,s,p)
-        P.require(s.getString("state") in setOf("PENDING","BUILDING","FAILED"),"STATE","Release a completed snapshot using its pin")
+        val s=load(c,id);requireOwner(c,s,p)
+        val state=s.getString("state")
+        P.require(state in setOf("PENDING","BUILDING","FAILED","RELEASED")&&!s.has("pin"),"STATE","Release a completed snapshot using its pin")
         s.put("state","RELEASED");save(c,s)
-        if(!running.get())deleteDb(c,id)
+        // No source-use authorization is needed to discard one's own metadata.
+        // A running builder owns its temporary file until it unwinds.
+        if(state!="BUILDING"&&state!="RELEASED"||!running.get())deleteDb(c,id)
         return JSONObject().put("snapshotId",id)
     }
     private fun stopIfNeeded(c:Context,s:JSONObject,stop:()->Boolean){
@@ -256,7 +266,10 @@ internal object NexusCorpusSnapshots {
                 }
             }
             return states(c).any{it.optString("state") in setOf("PENDING","BUILDING")}
-        }finally{running.set(false)}
+        }finally{synchronized(this){
+            running.set(false)
+            for(s in states(c).filter{it.optString("state")=="RELEASED"})deleteDb(c,s.getString("id"))
+        }}
     }
     private fun readTransaction(db:SQLiteDatabase){
         if(Build.VERSION.SDK_INT>=35)db.beginTransactionReadOnly()
@@ -599,7 +612,7 @@ internal object NexusCorpusSnapshots {
     }
     @Synchronized fun release(c:Context,p:NexusPartnerBridge.Partner,pin:JSONObject):JSONObject{
         val id=P.text(pin,"id",64)
-        val s=load(c,id);authorized(c,s,p)
+        val s=load(c,id);requireOwner(c,s,p)
         P.require(s.optJSONObject("pin")?.let{P.same(it,pin)}==true,"STALE","Snapshot pin differs")
         s.put("state","RELEASED");save(c,s);deleteDb(c,id)
         return JSONObject().put("snapshotId",id)

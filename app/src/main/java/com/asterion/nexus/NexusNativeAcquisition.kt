@@ -103,13 +103,12 @@ internal object NexusNativeAcquisition {
     }
     fun frontiers(c:Context,g:Grant):JSONObject=frontiers(c,g.bindings)
     private fun frontiers(c:Context,bindings:JSONObject):JSONObject{
-        val owner=NexusPartnerBridge.embeddedOwner(c)
         val result=JSONObject()
         for(name in bindings.keys()){
             val binding=bindings.getJSONObject(name)
             val record=NexusNativePreparation.read(c,binding.getString("jobId"))?:throw IOException("Prepared source unavailable: "+name)
             require(record.getString("state")=="prepared"){"Evidence preparation is not complete: "+name}
-            NexusCorpusConsent.requireScope(c,owner,record.getString("collection"))
+            NexusNativePreparation.requireLiveConnection(c,record,true)
             val f=record.getJSONObject("frontier")
             val inventory=f.getJSONObject("inventory")
             val admission=f.getJSONObject("admission")

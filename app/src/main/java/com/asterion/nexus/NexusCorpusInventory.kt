@@ -149,9 +149,12 @@ internal object NexusCorpusInventory{
             P.require(it.moveToFirst(),"UNAVAILABLE","Inventory no longer retained");inventory(it)
         }
     }
-    private fun scope(c:Context,p:NexusPartnerBridge.Partner,i:Inventory):NexusCorpusConsent.Scope{
+    private fun requireOwner(c:Context,p:NexusPartnerBridge.Partner,i:Inventory){
         P.require(i.pkg==p.pkg&&i.signer==p.signer,"PERMISSION","Inventory belongs to another partner")
         NexusPartnerBridge.requireCorpusApproval(c,p)
+    }
+    private fun scope(c:Context,p:NexusPartnerBridge.Partner,i:Inventory):NexusCorpusConsent.Scope{
+        requireOwner(c,p,i)
         val s=NexusCorpusConsent.requireScope(c,p,i.collection)
         NexusCorpusConsent.requireConnection(s,i.connectionEpoch)
         P.require(s.kind in setOf("terabox","device-tree","registry-all")&&s.allowsInventoryPurpose(i.purpose)&&(s.inherited||i.expires>System.currentTimeMillis())&&
@@ -394,6 +397,8 @@ internal object NexusCorpusInventory{
             if(android.os.Build.VERSION.SDK_INT>=35)db.beginTransactionReadOnly()else db.beginTransactionNonExclusive()
             try{
                 for(source in sources){
+                    val current=NexusCorpusConsent.requireScope(c,p,source.collection)
+                    NexusCorpusConsent.requireConnection(current,source.connectionEpoch)
                     if(source.inventory.isEmpty())continue
                     val i=get(db,source.inventory);val s=scope(c,p,i)
                     P.require(s.id==source.collection&&s.kind==source.kind&&s.root==source.root&&s.inherited&&
@@ -427,14 +432,14 @@ internal object NexusCorpusInventory{
                 val latest=db.rawQuery("SELECT "+COLUMNS+" FROM inventory WHERE pkg=? AND signer=? AND collection_id=? AND connection_epoch=? AND purpose='library_read' AND state IN ('READY','PENDING','SCANNING','FAILED') AND (state='READY' OR NOT EXISTS(SELECT 1 FROM inventory_retained_refresh rr WHERE rr.inventory_id=inventory.id)) ORDER BY CASE WHEN state='READY' THEN 0 ELSE 1 END,created DESC,id DESC LIMIT 1",arrayOf(p.pkg,p.signer,s.id,s.connectionEpoch)).use{
                     if(it.moveToFirst())inventory(it)else null
                 }
-                if(latest==null)NexusRetainedLibraryQuery.Source(s.id,s.kind,s.root,"",0L,"NOT_CAPTURED","")
+                if(latest==null)NexusRetainedLibraryQuery.Source(s.id,s.kind,s.root,"",0L,"NOT_CAPTURED","",s.connectionEpoch)
                 else{
                     scope(c,p,latest)
                     val capture=db.rawQuery("SELECT method,catalogue_identity,generation,revision FROM inventory_capture WHERE inventory_id=?",arrayOf(latest.id)).use{
                         if(it.moveToFirst())P.canonical(JSONArray().put(it.getString(0)).put(it.getString(1)).put(it.getInt(2)).put(it.getLong(3)))
                         else NexusDeviceInventoryDelta.report(db,latest.id)?.let{P.canonical(it)}.orEmpty()
                     }
-                    NexusRetainedLibraryQuery.Source(s.id,s.kind,s.root,latest.id,latest.count,latest.state,capture)
+                    NexusRetainedLibraryQuery.Source(s.id,s.kind,s.root,latest.id,latest.count,latest.state,capture,s.connectionEpoch)
                 }
             }
         }finally{db.endTransaction()}
@@ -444,7 +449,7 @@ internal object NexusCorpusInventory{
         val db=h.readableDatabase
         val i=get(db,source.inventory)
         val s=scope(c,p,i)
-        P.require(s.id==source.collection&&s.kind==source.kind&&s.root==source.root&&s.inherited&&i.purpose=="library_read"&&
+        P.require(s.id==source.collection&&s.kind==source.kind&&s.root==source.root&&s.connectionEpoch==source.connectionEpoch&&s.inherited&&i.purpose=="library_read"&&
             i.count>=source.count&&first in 0..source.count&&limit in 1..129,"STALE","Retained query source changed")
         val clauses=ArrayList<String>()
         val args=ArrayList<String>()
@@ -474,9 +479,10 @@ internal object NexusCorpusInventory{
         // UI read does not gain canonical or acquisition authority.
         val selected=observed(c,p,JSONObject().put("inventoryId",source.inventory)
             .put("assetId",row.id).put("sourceRevision",row.revision))
-        P.require(selected.scope.id==source.collection&&selected.entry==row&&row.ordinal<source.count,"STALE","Retained query selection changed")
-        return if(selected.scope.kind=="registry-all")NexusLibraryProvider.uriForItem(c,registered(c,selected.entry))
-        else NexusObservedLibrary.check(c,selected).uri
+        P.require(selected.scope.id==source.collection&&selected.scope.connectionEpoch==source.connectionEpoch&&selected.entry==row&&row.ordinal<source.count,"STALE","Retained query selection changed")
+        // Keep the original tied to the exact cancellable inventory lease.
+        return android.net.Uri.parse(original(c,p,JSONObject().put("inventoryId",source.inventory)
+            .put("assetId",row.id).put("sourceRevision",row.revision)).getJSONObject("original").getString("uri"))
     }
     fun status(c:Context,p:NexusPartnerBridge.Partner,id:String):JSONObject=Journal(c).use{h->
         val i=get(h.readableDatabase,id);val s=scope(c,p,i)
@@ -500,9 +506,10 @@ internal object NexusCorpusInventory{
         schedule(c);return result
     }
     @Synchronized fun cancel(c:Context,p:NexusPartnerBridge.Partner,id:String):JSONObject=Journal(c).use{h->
-        val db=h.writableDatabase;val i=get(db,id);scope(c,p,i)
+        val db=h.writableDatabase
         db.beginTransaction()
         try{
+            val i=get(db,id);requireOwner(c,p,i)
             db.execSQL("UPDATE inventory SET state='CANCELLED' WHERE id=?",arrayOf(id))
             db.delete("verification","inventory_id=?",arrayOf(id))
             db.delete("inventory_entries","inventory_id=?",arrayOf(id))

@@ -23,6 +23,14 @@ class NexusRetainedLibraryQueryTest{
         assertEquals(1,pin.covered)
         assertEquals(2,pin.sources.size)
     }
+    @Test fun uncapturedSourceReconnectionChangesThePin(){
+        val missing=NexusRetainedLibraryQuery.Source(b,"device-tree","root","",0,"NOT_CAPTURED","","epoch-one")
+        val pin=NexusRetainedLibraryQuery.pin(NexusRetainedLibraryQuery.Filter(),listOf(missing))
+        val cursor=NexusRetainedLibraryQuery.Cursor(pin.digest,0,0)
+        val renewed=NexusRetainedLibraryQuery.pin(pin.filter,listOf(missing.copy(connectionEpoch="epoch-two")))
+        assertNotEquals(pin.digest,renewed.digest)
+        assertTrue(runCatching{NexusRetainedLibraryQuery.position(renewed,cursor)}.isFailure)
+    }
     @Test fun exactByteRangeRejectsContradictoryBounds(){
         assertTrue(runCatching{NexusRetainedLibraryQuery.Filter(minimumBytes=10,maximumBytes=5)}.isFailure)
     }

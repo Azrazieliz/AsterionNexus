@@ -24,6 +24,23 @@ class NexusCorpusLibraryScopeTest {
         }
         NexusCorpusConsent.requireConnection(reconnected,"connection-two")
     }
+    @Test fun preparationRequiresExactConnectionAndAdmittedInventory(){
+        val scope=NexusCorpusConsent.Scope("stable-id","nexus","signer","device-tree","","content://tree",
+            listOf("library_read"),true,Long.MAX_VALUE,true,"connection-two")
+        fun check(recorded:String?,retained:String?,frontier:String?)=
+            NexusNativePreparation.requirePreparedConnection(scope,recorded,retained,frontier)
+        check("connection-two",null,null)
+        check(null,"inventory","inventory")
+        assertEquals("REVOKED",assertThrows(NexusCorpusProtocol.Denied::class.java){
+            check("connection-one","inventory","inventory")
+        }.code)
+        assertEquals("REVOKED",assertThrows(NexusCorpusProtocol.Denied::class.java){
+            check(null,null,null)
+        }.code)
+        assertEquals("STALE",assertThrows(NexusCorpusProtocol.Denied::class.java){
+            check("connection-two","inventory","different")
+        }.code)
+    }
     @Test fun inheritedReadDoesNotRequireSeparatePurposeGrant(){
         val scope=NexusCorpusConsent.Scope("fixture","nexus","signer","registry-all","","*",
             listOf("library_read"),true,Long.MAX_VALUE,true)

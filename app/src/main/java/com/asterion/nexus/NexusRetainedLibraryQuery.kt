@@ -11,9 +11,10 @@ import org.json.JSONObject
 internal object NexusRetainedLibraryQuery{
     private val P=NexusCorpusProtocol
     data class Source(val collection:String,val kind:String,val root:String,val inventory:String,
-                      val count:Long,val state:String,val capture:String){
+                      val count:Long,val state:String,val capture:String,
+                      val connectionEpoch:String=NexusCorpusConsent.LEGACY_CONNECTION){
         fun json()=JSONObject().put("collection",collection).put("kind",kind).put("root",root)
-            .put("inventory",inventory).put("count",count).put("state",state).put("capture",capture)
+            .put("inventory",inventory).put("count",count).put("state",state).put("capture",capture).put("connectionEpoch",connectionEpoch)
     }
     data class Filter(val name:String="",val mimePrefix:String="",val collection:String="",
                       val minimumBytes:Long?=null,val maximumBytes:Long?=null){
@@ -58,7 +59,7 @@ internal object NexusRetainedLibraryQuery{
         require(pin.digest==NexusRetainedLibraryQuery.pin(pin.filter,pin.sources).digest){"Retained query was altered"}
         val current=NexusCorpusConsent.scopes(c,NexusPartnerBridge.embeddedOwner(c))
         P.require(current.map{it.id}.toSet()==pin.sources.map{it.collection}.toSet()&&
-            pin.sources.all{source->current.any{it.id==source.collection&&it.kind==source.kind&&it.root==source.root}},
+            pin.sources.all{source->current.any{it.id==source.collection&&it.kind==source.kind&&it.root==source.root&&it.connectionEpoch==source.connectionEpoch}},
             "REVOKED","Authorized Library sources changed; reopen the query")
         NexusCorpusInventory.validateRetainedQuerySources(c,NexusPartnerBridge.embeddedOwner(c),pin.sources)
     }
