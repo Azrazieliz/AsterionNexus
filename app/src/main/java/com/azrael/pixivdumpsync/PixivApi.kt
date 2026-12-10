@@ -128,23 +128,29 @@ class PixivApi @JvmOverloads constructor(private val context: Context,expectedAc
     fun followingFeedPage(page: Int = 1): FollowingFeedPage {
         val root = getJson("$BASE/ajax/follow_latest/illust?p=$page&mode=all&lang=en")
         val body = root.getJSONObject("body")
-        val pageInfo = body.optJSONObject("page")
-        val thumbnails = body.optJSONObject("thumbnails")
-        val illusts = thumbnails?.optJSONArray("illust") ?: JSONArray()
-        val items = mutableListOf<ArtworkPreview>()
-
-        for (i in 0 until illusts.length()) {
-            val item = illusts.optJSONObject(i) ?: continue
-            val id = item.optString("id", "")
-            val userId = item.optString("userId", "")
-            if (id.isBlank() || userId.isBlank()) continue
-            items += artworkPreview(id, item, userId)
+        val pageInfo = body.optJSONObject("page")?:throw IOException("Pixiv Following page metadata unavailable")
+        val last=pageInfo.opt("isLastPage") as? Boolean
+            ?:throw IOException("Pixiv Following continuation evidence unavailable")
+        val declared=if(pageInfo.has("ids")){
+            val ids=pageInfo.optJSONArray("ids")?:throw IOException("Invalid Pixiv Following page identities")
+            (0 until ids.length()).map{ids.getString(it)}
+        }else null
+        val illusts=body.optJSONObject("thumbnails")?.optJSONArray("illust")
+            ?:throw IOException("Pixiv Following artwork records unavailable")
+        val items=ArrayList<ArtworkPreview>(illusts.length())
+        for(i in 0 until illusts.length()){
+            val item=illusts.optJSONObject(i)?:throw IOException("Invalid Pixiv Following artwork record")
+            val id=item.optString("id")
+            val userId=item.optString("userId")
+            if(!id.matches(Regex("[0-9]+"))||!userId.matches(Regex("[0-9]+")))
+                throw IOException("Pixiv Following artwork identity unavailable")
+            items.add(artworkPreview(id,item,userId))
         }
-
-        return FollowingFeedPage(
-            items = items.distinctBy { it.id },
-            isLastPage = pageInfo?.optBoolean("isLastPage", items.isEmpty()) ?: items.isEmpty()
-        )
+        val ordered=PixivFeedBoundary.order(items.map{it.id},declared)
+        PixivFeedBoundary.reachedBoundary(null,ordered,last,ordered.size)
+        val byId=items.associateBy{it.id}
+        requireCurrentSession()
+        return FollowingFeedPage(ordered.map{byId.getValue(it)},last)
     }
 
     internal data class FollowPage(val profiles:List<UserProfile>,val total:Int)

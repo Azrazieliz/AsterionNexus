@@ -315,6 +315,7 @@ class SyncEngine @JvmOverloads constructor(private val context:Context,private v
     ) {
         val cursor = SessionStore.followingFeedCursor(context,pixivSourceAccount)
         val allItems = mutableListOf<PixivApi.ArtworkPreview>()
+        val seen=HashSet<String>()
         var newestId: String? = null
         var pageNumber = 1
         val feedGrant=PixivSourceGrant("",PixivSourceOrigin.FOLLOWING,pixivSourceAccount,automaticRun)
@@ -327,19 +328,10 @@ class SyncEngine @JvmOverloads constructor(private val context:Context,private v
             if (newestId == null) newestId = page.items.firstOrNull()?.id
 
             val previousSize = allItems.size
-            allItems += page.items.filter { candidate ->
-                allItems.none { it.id == candidate.id }
-            }
-
-            if (!cursor.isNullOrBlank() && page.items.any { it.id == cursor }) {
-                break
-            }
-
-            if (cursor.isNullOrBlank()) break
-            if (page.isLastPage || page.items.isEmpty()) break
-            if (allItems.size == previousSize) break
-
-            pageNumber++
+            allItems += page.items.filter{seen.add(it.id)}
+            if(PixivFeedBoundary.reachedBoundary(cursor,page.items.map{it.id},page.isLastPage,
+                    allItems.size-previousSize))break
+            pageNumber=Math.addExact(pageNumber,1)
         }
 
         if (cursor.isNullOrBlank()) {
@@ -367,7 +359,7 @@ class SyncEngine @JvmOverloads constructor(private val context:Context,private v
                 }
             }
 
-            if (newestId != null) {
+            if (newestId != null && authorize(db,feedGrant)) {
                 SessionStore.setFollowingFeedCursor(context,newestId,pixivSourceAccount)
                 progress("Following feed ready • baseline established")
             } else {
@@ -392,7 +384,7 @@ class SyncEngine @JvmOverloads constructor(private val context:Context,private v
             progress = progress
         )
 
-        if (!feedResult.hadError && !SyncControl.isStopping() && newestId != null) {
+        if (!feedResult.hadError && !SyncControl.isStopping() && newestId != null && authorize(db,feedGrant)) {
             SessionStore.setFollowingFeedCursor(context,newestId,pixivSourceAccount)
         }
     }

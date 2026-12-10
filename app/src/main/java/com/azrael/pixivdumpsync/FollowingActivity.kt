@@ -28,11 +28,27 @@ class FollowingActivity : Activity() {
     private var lastItems: List<PixivApi.ArtworkPreview> = emptyList()
     private var lastRunning = false
     private val savedCopies=LatestSuggestionWork()
+    private val feedWork=LatestSuggestionWork()
+    private var displayedCookie:String?=null
+    private fun updateAccount():Boolean{
+        val current=SessionStore.verifiedCookie(this)
+        if(current==displayedCookie)return false
+        displayedCookie=current
+        loading=false
+        lastItems=emptyList()
+        list.removeAllViews()
+        refreshButton.isEnabled=current!=null
+        if(current==null)status.text="Connect your Pixiv account first."
+        return true
+    }
 
     private val syncPoll = object : Runnable {
         override fun run() {
+            val changed=updateAccount()
+            if(changed&&displayedCookie!=null)loadFeed()
             val snapshot = SyncControl.snapshot()
             status.text = when {
+                displayedCookie==null -> "Connect your Pixiv account first."
                 snapshot.stopping -> "Stopping…"
                 snapshot.paused -> "Paused • ${snapshot.message}"
                 snapshot.running -> snapshot.message
@@ -40,7 +56,7 @@ class FollowingActivity : Activity() {
                 lastItems.isEmpty() -> "Latest works from followed artists"
                 else -> "Latest Following works • ${lastItems.size} shown"
             }
-            syncButton.isEnabled = !snapshot.running && !loading
+            syncButton.isEnabled = displayedCookie!=null && !snapshot.running && !loading
             stopButton.isEnabled = snapshot.running && !snapshot.stopping
 
             if (lastRunning && !snapshot.running && lastItems.isNotEmpty()) {
@@ -64,6 +80,7 @@ class FollowingActivity : Activity() {
         super.onResume()
         handler.removeCallbacks(syncPoll)
         handler.post(syncPoll)
+        updateAccount()
         if (lastItems.isEmpty()) loadFeed() else render(lastItems)
     }
 
@@ -72,6 +89,7 @@ class FollowingActivity : Activity() {
         super.onPause()
     }
     override fun onDestroy(){
+        feedWork.close()
         savedCopies.close()
         super.onDestroy()
     }
@@ -209,11 +227,11 @@ class FollowingActivity : Activity() {
     }
 
     private fun loadFeed(force: Boolean = false) {
+        updateAccount()
+        val cookie=displayedCookie
+        val owner=SessionStore.accountFromCookie(cookie)
+        if(cookie==null||owner==null){status.text="Connect your Pixiv account first.";return}
         if (loading) return
-        if (!SessionStore.isLoggedIn(this)) {
-            status.text = "Connect your Pixiv account first."
-            return
-        }
         if (!force && lastItems.isNotEmpty()) {
             render(lastItems)
             return
@@ -223,9 +241,9 @@ class FollowingActivity : Activity() {
         refreshButton.isEnabled = false
         status.text = "Loading latest works…"
 
-        Thread {
-            val result = runCatching {
-                val api = PixivApi(applicationContext)
+        feedWork.submit(work={
+                val api = PixivApi(applicationContext,owner)
+                check(SessionStore.verifiedCookie(applicationContext)==cookie){"Pixiv account changed"}
                 val items = linkedMapOf<String, PixivApi.ArtworkPreview>()
 
                 for (page in 1..3) {
@@ -237,9 +255,10 @@ class FollowingActivity : Activity() {
                     if (items.size >= MAX_ITEMS || feed.isLastPage || feed.items.isEmpty()) break
                 }
                 items.values.take(MAX_ITEMS)
-            }
-
+            },deliver={token,result->
             runOnUiThread {
+                if(!feedWork.isCurrent(token)||isFinishing||isDestroyed||
+                    displayedCookie!=cookie||SessionStore.verifiedCookie(this)!=cookie)return@runOnUiThread
                 loading = false
                 refreshButton.isEnabled = true
                 result.onSuccess { items ->
@@ -250,7 +269,7 @@ class FollowingActivity : Activity() {
                     } else {
                         SessionStore.setFollowingPreviewJson(
                             this,
-                            ArtworkPreviewCodec.encode(items.take(10))
+                            ArtworkPreviewCodec.encode(items.take(10)),owner
                         )
                         render(items)
                         status.text = "Latest Following works • ${items.size} shown"
@@ -264,15 +283,18 @@ class FollowingActivity : Activity() {
                     ).show()
                 }
             }
-        }.start()
+        })
     }
 
     private fun render(items: List<PixivApi.ArtworkPreview>) {
+        val cookie=displayedCookie?:return
+        val owner=SessionStore.accountFromCookie(cookie)?:return
+        if(SessionStore.verifiedCookie(this)!=cookie)return
         fun draw(verified:Map<String,Boolean>){
             list.removeAllViews()
             for ((index, preview) in items.withIndex()) {
                 list.addView(
-                    artworkCard(preview, verified[preview.id]==true),
+                    artworkCard(preview, verified[preview.id]==true,owner),
                     LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.WRAP_CONTENT
@@ -287,14 +309,16 @@ class FollowingActivity : Activity() {
         savedCopies.submit(work={AppDb(applicationContext).use{db->
             items.associate{it.id to FileStore.workPublicationVerified(applicationContext,db,it.id,scope)}
         }},deliver={token,result->runOnUiThread{
-            if(savedCopies.isCurrent(token)&&!isFinishing&&!isDestroyed&&NduSettings.currentAccountScope(this)==scope)
+            if(savedCopies.isCurrent(token)&&!isFinishing&&!isDestroyed&&
+                displayedCookie==cookie&&SessionStore.verifiedCookie(this)==cookie&&NduSettings.currentAccountScope(this)==scope)
                 result.onSuccess(::draw)
         }})
     }
 
     private fun artworkCard(
         preview: PixivApi.ArtworkPreview,
-        downloaded: Boolean
+        downloaded: Boolean,
+        owner:String
     ): View {
         val card = card()
         val row = LinearLayout(this).apply {
@@ -360,7 +384,7 @@ class FollowingActivity : Activity() {
                 isEnabled = false
             } else {
                 UiKit.stylePrimaryButton(this@FollowingActivity, this)
-                setOnClickListener { startDirectDownload(preview) }
+                setOnClickListener { startDirectDownload(preview,owner) }
             }
         }, LinearLayout.LayoutParams(0, dp(44), 1f).apply {
             leftMargin = dp(8)
@@ -371,7 +395,8 @@ class FollowingActivity : Activity() {
     }
 
     private fun startFeedSync() {
-        if (!SessionStore.isLoggedIn(this)) {
+        val owner=SessionStore.verifiedAccount(this)
+        if (owner==null||SessionStore.verifiedCookie(this)!=displayedCookie) {
             Toast.makeText(this, "Connect your Pixiv account first", Toast.LENGTH_LONG).show()
             return
         }
@@ -387,6 +412,7 @@ class FollowingActivity : Activity() {
         val intent = Intent(this, SyncForegroundService::class.java)
             .setAction(SyncForegroundService.ACTION_START)
             .putExtra(SyncForegroundService.EXTRA_MODE, SyncMode.LIVE.name)
+            .putExtra(SyncForegroundService.EXTRA_PIXIV_ACCOUNT,owner)
             .putExtra(SyncForegroundService.EXTRA_SELECTED_ONLY, false)
             .putExtra(SyncForegroundService.EXTRA_FEED_ONLY, true)
 
@@ -398,8 +424,8 @@ class FollowingActivity : Activity() {
         ).show()
     }
 
-    private fun startDirectDownload(preview: PixivApi.ArtworkPreview) {
-        if (!SessionStore.isLoggedIn(this)) {
+    private fun startDirectDownload(preview: PixivApi.ArtworkPreview,owner:String) {
+        if (SessionStore.verifiedAccount(this)!=owner||SessionStore.verifiedCookie(this)!=displayedCookie) {
             Toast.makeText(this, "Connect your Pixiv account first", Toast.LENGTH_LONG).show()
             return
         }
@@ -415,6 +441,7 @@ class FollowingActivity : Activity() {
         val intent = Intent(this, SyncForegroundService::class.java)
             .setAction(SyncForegroundService.ACTION_START)
             .putExtra(SyncForegroundService.EXTRA_MODE, SyncMode.DIRECT.name)
+            .putExtra(SyncForegroundService.EXTRA_PIXIV_ACCOUNT,owner)
             .putExtra(SyncForegroundService.EXTRA_TARGET_ARTIST_ID, preview.userId)
             .putExtra(SyncForegroundService.EXTRA_TARGET_ARTWORK_ID, preview.id)
 
