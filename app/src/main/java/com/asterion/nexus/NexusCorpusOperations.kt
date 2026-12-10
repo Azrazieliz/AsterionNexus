@@ -21,7 +21,7 @@ internal object NexusCorpusOperations{
                 val operations=mutableListOf("capabilities","collections","libraryChildren","libraryMetadata","libraryOriginal","begin","page","migration",
                     "original","renew","release","preparations","cancelPreparation","inventoryBegin","inventoryStatus","inventoryPage","inventoryMetadata","inventoryOriginal","inventoryVerify","inventoryCancel","inventoryResume","inventoryReport","changes")
                 if(!embedded)operations.addAll(listOf("taxonomy","mutationStatus"))
-                else operations.addAll(listOf("researchBegin","researchCheck"))
+                else operations.addAll(listOf("researchBegin","researchCheck","libraryRetainedSearch"))
                 JSONObject().put("operations",JSONArray(operations))
                     .put("canonicalOperations",JSONArray())
                     .put("canonicalRole","legacy-read-only-migration-source")
@@ -43,6 +43,7 @@ internal object NexusCorpusOperations{
                 JSONObject().put("collections",JSONArray(NexusCorpusConsent.scopes(c,p).map{it.publicJson()}))
             }
             "libraryChildren"->{fields("collectionId","folderToken","cursor","limit");NexusLiveLibrary.children(c,p,b,budget-512)}
+            "libraryRetainedSearch"->{fields("filter","queryDigest","cursor","limit");NexusLiveLibrary.retainedSearch(c,p,b,budget-1024)}
             "libraryMetadata"->{fields("assetToken","resolveContentRating");NexusLiveLibrary.metadata(c,p,b)}
             "libraryOriginal"->{fields("assetToken");NexusLiveLibrary.original(c,p,b)}
             "begin"->{

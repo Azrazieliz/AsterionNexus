@@ -36,13 +36,41 @@ internal object NexusRetainedLibraryQuery{
     data class Row(val source:Source,val entry:NexusCorpusInventory.Entry)
     data class Page(val rows:List<Row>,val next:Cursor?)
     internal fun pin(filter:Filter,sources:List<Source>):Pin{
-        require(sources.map{it.collection}.distinct().size==sources.size)
+        require(sources.size<=256&&sources.map{it.collection}.distinct().size==sources.size)
         require(sources.all{it.count>=0&&it.state in setOf("READY","PENDING","SCANNING","FAILED","NOT_CAPTURED")&&
             (it.inventory.isNotEmpty()||it.count==0L&&it.state=="NOT_CAPTURED")})
         val ordered=sources.sortedBy{it.collection}
         require(filter.collection.isEmpty()||ordered.any{it.collection==filter.collection})
         val digest=P.digest(JSONObject().put("filter",filter.json()).put("sources",JSONArray(ordered.map{it.json()})))
         return Pin(filter,ordered,digest)
+    }
+    internal fun parseFilter(j:JSONObject):Filter{
+        P.keys(j,setOf("name","mimePrefix","collection","minimumBytes","maximumBytes"))
+        fun optionalText(key:String):String{
+            if(!j.has(key))return ""
+            val v=j.get(key)
+            P.require(v is String,"SCHEMA","Invalid Library filter "+key)
+            return v as String
+        }
+        fun bound(key:String):Long?=if(!j.has(key)||j.isNull(key))null else P.integer(j,key,0,Long.MAX_VALUE)
+        return Filter(optionalText("name"),optionalText("mimePrefix"),optionalText("collection"),
+            bound("minimumBytes"),bound("maximumBytes"))
+    }
+    internal fun encodePin(pin:Pin):JSONObject=JSONObject().put("filter",pin.filter.json())
+        .put("sources",JSONArray(pin.sources.map{it.json()})).put("digest",pin.digest)
+    internal fun decodePin(j:JSONObject):Pin{
+        P.keys(j,setOf("filter","sources","digest"))
+        val sources=j.getJSONArray("sources")
+        P.require(sources.length()<=256,"RESOURCE","Retained Library source extent")
+        val parsed=(0 until sources.length()).map{index->
+            val s=sources.getJSONObject(index)
+            P.keys(s,setOf("collection","kind","root","inventory","count","state","capture","connectionEpoch"))
+            Source(P.text(s,"collection",64),P.text(s,"kind",64),P.text(s,"root",8192),s.getString("inventory"),
+                P.integer(s,"count",0,Long.MAX_VALUE),P.text(s,"state",32),s.getString("capture"),P.text(s,"connectionEpoch",128))
+        }
+        val pin=pin(parseFilter(j.getJSONObject("filter")),parsed)
+        P.require(pin.digest==P.text(j,"digest",64),"STALE","Retained Library pin changed")
+        return pin
     }
     internal fun position(pin:Pin,cursor:Cursor?):Pair<Int,Long>{
         if(cursor==null)return 0 to 0L

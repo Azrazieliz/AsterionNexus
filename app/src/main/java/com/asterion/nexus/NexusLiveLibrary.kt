@@ -227,12 +227,72 @@ internal object NexusLiveLibrary{
     private fun registeredToken(c:Context,s:NexusCorpusConsent.Scope,id:Long,sha:String,bytes:Long)=sign(c,
         JSONObject().put("kind","registered").put("collectionId",s.id).put("location",id).put("sha",sha)
             .put("sourceRevision",NexusRegisteredSource.revision(id,sha,bytes)))
-    private fun isRegistered(c:Context,token:String):Boolean{
+    private fun locatorKind(c:Context,token:String):String{
         P.require(token.length<=32833,"SCHEMA","Library locator extent exceeded")
         val raw=token.substringBeforeLast('.',"")
         P.require(raw.isNotEmpty()&&P.equalSecret(token.substringAfterLast('.'),P.signature(secret(c),raw)),
             "PERMISSION","Library locator was altered")
-        return JSONObject(String(Base64.decode(raw,FLAGS),Charsets.UTF_8)).getString("kind")=="registered"
+        return JSONObject(String(Base64.decode(raw,FLAGS),Charsets.UTF_8)).getString("kind")
+    }
+    private fun isRegistered(c:Context,token:String)=locatorKind(c,token)=="registered"
+    private fun retainedAssetRequest(c:Context,token:String):JSONObject{
+        val j=decode(c,token,"retained-asset")
+        return JSONObject().put("inventoryId",j.getString("inventoryId"))
+            .put("assetId",j.getString("assetId")).put("sourceRevision",j.getString("sourceRevision"))
+    }
+    /** Literal/indexed candidate selection for native Asterion mechanisms.
+     * The opaque continuation authenticates the exact retained observation
+     * vector and filter. No catalogue refresh, original read or hash occurs. */
+    fun retainedSearch(c:Context,p:NexusPartnerBridge.Partner,b:JSONObject,budget:Int):JSONObject{
+        P.require(p.pkg==c.packageName,"PERMISSION","Retained Library query is same-app only")
+        val filter=NexusRetainedLibraryQuery.parseFilter(b.getJSONObject("filter"))
+        val limit=P.integer(b,"limit",1,100).toInt()
+        val previous=if(b.isNull("cursor"))null else decode(c,P.text(b,"cursor",32833),"retained-search")
+        val pin=if(previous==null){
+            P.require(b.isNull("queryDigest"),"SCHEMA","A first retained query has no prior digest")
+            NexusRetainedLibraryQuery.open(c,filter)
+        }else{
+            val decoded=NexusRetainedLibraryQuery.decodePin(previous.getJSONObject("pin"))
+            P.require(decoded.filter==filter&&decoded.digest==P.text(b,"queryDigest",64),
+                "CURSOR","Continuation belongs to another retained query")
+            decoded
+        }
+        val position=previous?.let{NexusRetainedLibraryQuery.Cursor(pin.digest,it.getInt("source"),it.getLong("ordinal"))}
+        val page=NexusRetainedLibraryQuery.page(c,pin,position,limit)
+        val eligible=pin.sources.filter{filter.collection.isEmpty()||it.collection==filter.collection}
+        val completePopulation=eligible.all{it.state=="READY"}
+        val rows=JSONArray()
+        fun continuation(next:NexusRetainedLibraryQuery.Cursor?):String?=next?.let{
+            sign(c,JSONObject().put("kind","retained-search").put("pin",NexusRetainedLibraryQuery.encodePin(pin))
+                .put("source",it.source).put("ordinal",it.nextOrdinal))
+        }
+        fun payload(next:String?):JSONObject=JSONObject().put("queryDigest",pin.digest).put("filter",filter.json())
+            .put("sourceCount",eligible.size).put("completeSourceCount",eligible.count{it.state=="READY"})
+            .put("populationComplete",completePopulation).put("entries",rows)
+            .put("next",next?:JSONObject.NULL).put("complete",next==null)
+            .put("consistency","retained-observed-population").put("semanticRelevanceComputed",false)
+        var next=continuation(page.next)
+        for((index,row) in page.rows.withIndex()){
+            val e=row.entry
+            val token=sign(c,JSONObject().put("kind","retained-asset").put("inventoryId",row.source.inventory)
+                .put("assetId",e.id).put("sourceRevision",e.revision))
+            rows.put(JSONObject().put("collectionId",row.source.collection).put("assetId",e.id)
+                .put("assetToken",token).put("contentPin",e.revision).put("mime",e.mime)
+                .put("displayName",e.name.ifBlank{e.path}).put("originalBytes",if(e.bytes<0)JSONObject.NULL else e.bytes))
+            val following=page.rows.getOrNull(index+1)
+            val candidate=if(following!=null)continuation(NexusRetainedLibraryQuery.Cursor(pin.digest,
+                pin.sources.indexOf(following.source),following.entry.ordinal)) else continuation(page.next)
+            if(P.utf8(payload(candidate).toString()).size>budget){
+                rows.remove(rows.length()-1)
+                P.require(rows.length()>0,"RESOURCE","One retained Library candidate exceeds the reply budget")
+                next=continuation(NexusRetainedLibraryQuery.Cursor(pin.digest,pin.sources.indexOf(row.source),e.ordinal))
+                break
+            }
+            next=candidate
+        }
+        val result=payload(next)
+        P.require(P.utf8(result.toString()).size<=budget,"RESOURCE","Retained Library continuation exceeds the reply budget")
+        return result
     }
     fun registeredOriginal(c:Context,p:NexusPartnerBridge.Partner,s:NexusCorpusConsent.Scope,item:NexusRegistry.Item):JSONObject{
         P.require(s.kind=="registry-all","PERMISSION","Expected registered Library source")
@@ -241,6 +301,7 @@ internal object NexusLiveLibrary{
     }
     fun original(c:Context,p:NexusPartnerBridge.Partner,b:JSONObject):JSONObject{
         val token=P.text(b,"assetToken",32833)
+        if(locatorKind(c,token)=="retained-asset")return NexusCorpusInventory.original(c,p,retainedAssetRequest(c,token))
         val requestedExpiry=System.currentTimeMillis()+P.LEASE
         val registered=isRegistered(c,token)
         val selected=if(registered)null else observed(c,p,token,requestedExpiry)
@@ -281,6 +342,8 @@ internal object NexusLiveLibrary{
     }
     fun metadata(c:Context,p:NexusPartnerBridge.Partner,b:JSONObject):JSONObject{
         val token=P.text(b,"assetToken",32833)
+        if(locatorKind(c,token)=="retained-asset")return NexusCorpusInventory.metadata(c,p,retainedAssetRequest(c,token)
+            .put("resolveContentRating",b.optBoolean("resolveContentRating",false)))
         if(!isRegistered(c,token))return JSONObject().put("asset",
             NexusObservedLibrary.metadata(c,observed(c,p,token),b.optBoolean("resolveContentRating",false)))
         val item=registeredItem(c,p,token)

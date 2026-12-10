@@ -31,6 +31,15 @@ class NexusRetainedLibraryQueryTest{
         assertNotEquals(pin.digest,renewed.digest)
         assertTrue(runCatching{NexusRetainedLibraryQuery.position(renewed,cursor)}.isFailure)
     }
+    @Test fun retainedQueryPinRoundTripsAndRejectsChangedExtent(){
+        val pin=NexusRetainedLibraryQuery.pin(NexusRetainedLibraryQuery.Filter("100%_x","image/",minimumBytes=2),
+            listOf(source(a,10),source(b,2).copy(connectionEpoch="epoch-two")))
+        val encoded=NexusRetainedLibraryQuery.encodePin(pin)
+        assertEquals(pin,NexusRetainedLibraryQuery.decodePin(encoded))
+        encoded.getJSONArray("sources").getJSONObject(0).put("count",11)
+        assertTrue(runCatching{NexusRetainedLibraryQuery.decodePin(encoded)}.isFailure)
+        assertTrue(runCatching{NexusRetainedLibraryQuery.parseFilter(org.json.JSONObject().put("canonicalWrite",true))}.isFailure)
+    }
     @Test fun exactByteRangeRejectsContradictoryBounds(){
         assertTrue(runCatching{NexusRetainedLibraryQuery.Filter(minimumBytes=10,maximumBytes=5)}.isFailure)
     }
