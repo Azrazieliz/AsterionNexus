@@ -26,9 +26,9 @@ public final class NexusEpisodeAssembly {
         // stages report sample time in microseconds (or zero when unknown).
         void report(String stage, int episode, int total, long value);
     }
-    /** A decoded repeat check may select a durable transcode plan only
-     * after the exact-packet path proves no removable interval. */
-    public interface DecodedRepeatCheck { boolean select() throws Exception; }
+    /** A decoded repeat check receives the already validated exact packet
+     * witnesses. It may add cuts only while preserving those witnesses. */
+    public interface DecodedRepeatCheck { boolean select(JSONArray exactProofs) throws Exception; }
     /** Input preflight incompatibility or a verified decoded cut requiring
      * re-encoding, not an integrity, storage or output validation error. */
     public static final class TranscodingRequiredException extends IOException {
@@ -406,6 +406,24 @@ public final class NexusEpisodeAssembly {
      * perceptual/semantic classifier is claimed by this exact-packet path. */
     public static List<List<long[]>> transcodeTimelinesForSources(List<NexusVideoExport.Source> sources,
             List<Integer> mainAudio,ProgressListener progress)throws Exception{
+        return exactPlanForSources(sources,mainAudio,progress).bounds;
+    }
+    static final class ExactPlan {
+        final List<List<long[]>> bounds;
+        final JSONArray proofs;
+        ExactPlan(List<List<long[]>> bounds,JSONArray proofs){this.bounds=bounds;this.proofs=proofs;}
+    }
+    private static JSONArray exactProofs(NexusRepeatedEdges.Plan plan,List<String> ids,List<Integer> mainAudio)throws Exception{
+        JSONArray result=new JSONArray();
+        for(NexusRepeatedEdges.Removal r:plan.removals)result.put(new JSONObject()
+            .put("method","exact-av-repeat-v2").put("decision","VERIFIED_REPEAT")
+            .put("source_sha",ids.get(r.source)).put("source_start_us",r.removed.start).put("source_end_us",r.removed.end)
+            .put("retained_source_sha",ids.get(r.witness)).put("retained_start_us",r.retained.start).put("retained_end_us",r.retained.end)
+            .put("source_audio_track",mainAudio.get(r.source)).put("retained_audio_track",mainAudio.get(r.witness)));
+        return result;
+    }
+    static ExactPlan exactPlanForSources(List<NexusVideoExport.Source> sources,
+            List<Integer> mainAudio,ProgressListener progress)throws Exception{
         require(sources.size()>=2&&sources.size()<=100&&sources.size()==mainAudio.size(),"Invalid episode selection");
         ArrayList<NexusRepeatedEdges.Episode> edges=new ArrayList<>();
         for(int i=0;i<sources.size();i++){
@@ -422,8 +440,10 @@ public final class NexusEpisodeAssembly {
             }catch(Exception uncertain){preserveOrCancel(uncertain);}
             edges.add(ep);
         }
-        List<List<NexusRepeatedEdges.Cut>> timelines=NexusRepeatedEdges.timelines(edges);
+        NexusRepeatedEdges.Plan exact=NexusRepeatedEdges.planWithWitnesses(edges);
+        List<List<NexusRepeatedEdges.Cut>> timelines=exact.kept;
         ArrayList<List<long[]>> result=new ArrayList<>();
+        boolean verifiedPlan=true;
         for(int i=0;i<sources.size();i++){
             checkpoint();
             NexusVideoExport.Source source=sources.get(i);
@@ -448,11 +468,21 @@ public final class NexusEpisodeAssembly {
                     }
                     require(total>=duration/2,"Retained episode coverage is insufficient");
                     selected=verified;
-                }catch(Exception uncertain){preserveOrCancel(uncertain);}
+                }catch(Exception uncertain){preserveOrCancel(uncertain);verifiedPlan=false;}
             }
             result.add(selected);
         }
-        return result;
+        // A combined plan may not use exact proofs if any boundary failed.
+        // Keep all original intervals rather than persist partial evidence.
+        if(!verifiedPlan){
+            result.clear();
+            for(NexusVideoExport.Source source:sources)
+                result.add(Collections.singletonList(new long[]{0,source.getDuration()}));
+            return new ExactPlan(result,new JSONArray());
+        }
+        ArrayList<String> ids=new ArrayList<>();
+        for(NexusVideoExport.Source source:sources)ids.add(source.getItem().sha256);
+        return new ExactPlan(result,exactProofs(exact,ids,mainAudio));
     }
     /** Compatibility entry point for older one-range callers. Never hide
      * an internal gap in a single bounding interval as a successful cut. */
@@ -589,7 +619,8 @@ public final class NexusEpisodeAssembly {
                     episodeEdges.add(new NexusRepeatedEdges.Episode(1,Collections.emptyList()));
                 }
             }
-            List<List<NexusRepeatedEdges.Cut>> timelines=NexusRepeatedEdges.timelines(episodeEdges);
+            NexusRepeatedEdges.Plan exact=NexusRepeatedEdges.planWithWitnesses(episodeEdges);
+            List<List<NexusRepeatedEdges.Cut>> timelines=exact.kept;
             // Reject the entire automatic cut plan if any boundary does not
             // preserve source A/V synchronization. Full assembly remains available.
             boolean cutsVerified=true;
@@ -608,12 +639,12 @@ public final class NexusEpisodeAssembly {
                     timelines.add(Collections.singletonList(new NexusRepeatedEdges.Cut(0,ep.duration)));
                 project.put("cut_plan_status","unproven_boundaries_preserved");
             }else project.put("cut_plan_status","validated_sample_boundaries");
-            boolean hasExactCut=false;
-            for(int i=0;i<timelines.size();i++)if(!unchanged(timelines.get(i),episodeEdges.get(i).duration)){
-                hasExactCut=true;break;
-            }
-            if(!hasExactCut&&decoded!=null&&decoded.select())
+            ArrayList<Integer> mainAudio=new ArrayList<>();
+            for(Layout sourceLayout:sourceLayouts)mainAudio.add(sourceLayout.tracks[1]);
+            JSONArray proofs=cutsVerified?exactProofs(exact,ids,mainAudio):new JSONArray();
+            if(decoded!=null&&decoded.select(proofs))
                 throw new TranscodingRequiredException("Verified decoded A/V repeats require the retained transcode plan",null);
+            project.put("exact_repeat_proofs",proofs);
             project.put("timeline_policy","exact-av-multiple-retained-intervals/1");
             // Persist every actual keep interval before opening the muxer.
             for(int i=0;i<ids.size();i++){

@@ -66,13 +66,15 @@ internal object NexusCrossEncodeAssembly {
                 .put("retained_candidate_start_ms",witness.start).put("retained_candidate_end_ms",witness.end)
         }finally{try{l.release()}finally{r.release()}}
     }
-    fun plan(context:Context,sources:List<NexusVideoExport.Source>,progress:NexusEpisodeAssembly.ProgressListener):Plan?{
+    fun plan(context:Context,sources:List<NexusVideoExport.Source>,progress:NexusEpisodeAssembly.ProgressListener,
+        exact:NexusCombinedEpisodeTimeline.Exact):Plan?{
         checkpoint()
         val groups=try{NexusSceneReview.scan(context,sources,{Thread.currentThread().isInterrupted},false){i,n->
             progress.report("decoded_scene_scan",i,n,0)
         }}catch(failure:Exception){uncertain(failure);return null}
         if(groups.isEmpty())return null
-        var timeline=sources.map{NexusSceneCutPolicy.Range(it.item.sha256,0,it.duration)}
+        val durations=sources.associate{it.item.sha256 to it.duration}
+        var timeline=exact.timeline
         val cuts=ArrayList<NexusSceneCutPolicy.Cut>()
         val evidence=JSONArray()
         val guard=NexusDecodedSceneAgreement.GUARD_MS
@@ -91,7 +93,8 @@ internal object NexusCrossEncodeAssembly {
                 // even if its own proof has not been evaluated yet.
                 val protectedTarget=protected.any{span->span.index==target.index&&
                     span.start<cut.removed.end&&cut.removed.start<span.end}
-                if(protectedTarget||!NexusSceneCutPolicy.canRemove(timeline,cut,cuts))continue
+                if(protectedTarget||exact.bindings.any{NexusSceneCutPolicy.overlaps(it.witness,cut.removed)}||
+                    !NexusSceneCutPolicy.canRemove(timeline,cut,cuts))continue
                 val next=timeline.flatMap{r->
                     if(r.sha!=cut.removed.sha)listOf(r)
                     else NexusSceneReview.subtract(r.start,r.end,listOf(cut.removed.start to cut.removed.end))
@@ -114,7 +117,7 @@ internal object NexusCrossEncodeAssembly {
         sources.filter{it.item.sha256 in used}.forEach{
             checkpoint();check(NexusOriginalStore.matches(it.file,it.item.length,it.item.sha256)){"Original changed during decoded scene verification"}
         }
-        check(NexusSceneCutPolicy.valid(timeline,cuts))
-        return Plan(sources.map{source->timeline.filter{it.sha==source.item.sha256}.map{longArrayOf(it.start,it.end)}},evidence)
+        check(NexusCombinedEpisodeTimeline.combined(exact,cuts,durations)==timeline)
+        return Plan(NexusCombinedEpisodeTimeline.bounds(timeline,sources.map{it.item.sha256}),evidence)
     }
 }
