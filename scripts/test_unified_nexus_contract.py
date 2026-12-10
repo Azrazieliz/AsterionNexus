@@ -362,10 +362,25 @@ def artwork_ingress_regression(registry):
         db.executemany("INSERT INTO sources VALUES(?,?,?,?)",[("a","queued",1,0),("b","queued",0,1),("c","disabled",1,1),("d","queued",0,0)])
         for i,source in enumerate(("a","b","c","d"),1):
             db.execute("INSERT INTO photos VALUES(?,?,?,'queued',NULL,0,NULL,0,?)",(i,source,"https://example.test/"+source,i%3+1))
-        assert db.execute(sql+" ORDER BY id LIMIT 1").fetchone()[0]==1
-        assert db.execute(sql+" AND photos.source=? ORDER BY id LIMIT 1",("b",)).fetchone()[0]==2
-        assert db.execute(sql+" AND photos.source=? ORDER BY id LIMIT 1",("c",)).fetchone() is None
-        assert db.execute(sql+" AND photos.source=? ORDER BY id LIMIT 1",("d",)).fetchone() is None
+        # The production selector now includes explicit, owner-bound
+        # capture grants. Execute its actual DDL and bind both owner slots.
+        capture_schema=re.search(r'db\.execSQL\("""(CREATE TABLE IF NOT EXISTS x_capture_grants.*?)"""\)',queue,re.S).group(1)
+        db.execute(capture_schema)
+        owner="account-a"
+        def selected(source=None,who=owner):
+            query=sql+(" AND photos.source=?" if source is not None else "")+" ORDER BY id LIMIT 1"
+            args=(who,who)+( (source,) if source is not None else () )
+            return db.execute(query,args).fetchone()
+        assert selected()[0]==1
+        assert selected("b")[0]==2
+        assert selected("c") is None
+        assert selected("d") is None
+        db.execute("INSERT INTO x_capture_grants VALUES(?,?,?,?,?)",(4,owner,"selected","https://example.test/d",1))
+        assert selected("d")[0]==4 and selected("d")[11]==1
+        assert selected("d","account-b") is None
+        assert selected("d","") is None
+        db.execute("DELETE FROM x_capture_grants WHERE owner=?",(owner,))
+        assert selected("d") is None
     usage=registry.split("long[] artworkStagingUsage()",1)[1].split("public List<Item> publicationStaging",1)[0]
     sql=re.search(r'"(SELECT COUNT\(\*\).*?)",null',usage).group(1)
     with sqlite3.connect(":memory:") as db:
