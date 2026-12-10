@@ -7,6 +7,7 @@ import org.json.JSONObject
  * Version one receipts lacked witness bounds; do not silently certify them. */
 internal object NexusSceneCutReceipt {
     const val METHOD="visual-edge-review-v2"
+    const val DECODED_METHOD="decoded-av-repeat-v1"
     fun decode(log:JSONArray):List<NexusSceneCutPolicy.Cut>{
         require(log.toString().length<=128*1024){"Review log too large"}
         val result=ArrayList<NexusSceneCutPolicy.Cut>()
@@ -15,15 +16,35 @@ internal object NexusSceneCutReceipt {
             val method=row.optString("method")
             if(method=="visual-edge-review-v1")
                 throw IllegalArgumentException("Historical scene review has no exact witness bounds; reset and review the retained timeline again")
-            if(method!=METHOD)continue // Existing exact-packet automatic receipts retain their own policy.
-            require(row.getString("decision")=="OWNER_CUT")
+            if(method!=METHOD&&method!=DECODED_METHOD)continue // Exact-packet automatic receipts retain their own policy.
+            require(row.getString("decision")==if(method==METHOD)"OWNER_CUT" else "VERIFIED_REPEAT")
             val removed=NexusSceneCutPolicy.Range(row.getString("source_sha"),row.getLong("start_ms"),row.getLong("end_ms"))
             val witness=NexusSceneCutPolicy.Range(row.getString("retained_source_sha"),
                 row.getLong("retained_start_ms"),row.getLong("retained_end_ms"))
-            val samples=row.getInt("matched_samples")
-            val step=row.getLong("sample_interval_ms")
-            require(samples in 8..1000&&step in 1..5000&&
-                Math.multiplyExact(samples-1L,step)==removed.end-removed.start){"Scene sample coverage changed"}
+            if(method==METHOD){
+                val samples=row.getInt("matched_samples")
+                val step=row.getLong("sample_interval_ms")
+                require(samples in 8..1000&&step in 1..5000&&
+                    Math.multiplyExact(samples-1L,step)==removed.end-removed.start){"Scene sample coverage changed"}
+            }else{
+                val guard=row.getLong("guard_ms")
+                val step=row.getLong("visual_step_ms")
+                require(guard==NexusDecodedSceneAgreement.GUARD_MS&&step==NexusDecodedSceneAgreement.FRAME_STEP_MS&&
+                    row.getInt("audio_rate")==NexusDecodedSceneAgreement.RATE&&
+                    row.getInt("source_audio_track")>=0&&row.getInt("retained_audio_track")>=0)
+                require(removed.start>=guard&&witness.start>=guard&&
+                    row.getLong("source_candidate_start_ms")==removed.start-guard&&
+                    row.getLong("source_candidate_end_ms")==Math.addExact(removed.end,guard)&&
+                    row.getLong("retained_candidate_start_ms")==witness.start-guard&&
+                    row.getLong("retained_candidate_end_ms")==Math.addExact(witness.end,guard))
+                val extent=removed.end-removed.start
+                val blocks=extent/1000L;val active=row.getInt("audio_active_blocks")
+                require(extent>=12000&&extent+2*guard<=180000&&
+                    row.getInt("matched_visual_frames").toLong()==extent/step+1&&active>=12&&active<=blocks&&active*10L>=blocks*9L&&
+                    row.getInt("audio_lag_samples") in -NexusDecodedSceneAgreement.MAX_LAG..NexusDecodedSceneAgreement.MAX_LAG&&
+                    row.getDouble("audio_mean_correlation") in 0.97..1.0&&row.getDouble("audio_minimum_correlation") in 0.94..1.0&&
+                    row.getDouble("visual_mean_error") in 0.0..6.0&&row.getDouble("visual_maximum_error") in 0.0..9.0){"Decoded scene proof does not cover the exact removed interval"}
+            }
             result.add(NexusSceneCutPolicy.Cut(removed,witness))
         }
         return result
@@ -34,7 +55,7 @@ internal object NexusSceneCutReceipt {
             NexusSceneCutPolicy.Range(it.sha,it.startMs,it.endMs)
         },cuts)){"An approved removed scene was reintroduced or its exact retained witness was removed. Restore the reviewed timeline or reset and review it again."}
     }
-    fun bind(row:JSONObject,cut:NexusSceneCutPolicy.Cut):JSONObject=row.put("method",METHOD)
+    fun bind(row:JSONObject,cut:NexusSceneCutPolicy.Cut,method:String=METHOD):JSONObject=row.put("method",method)
         .put("source_sha",cut.removed.sha).put("start_ms",cut.removed.start).put("end_ms",cut.removed.end)
         .put("retained_source_sha",cut.witness.sha).put("retained_start_ms",cut.witness.start)
         .put("retained_end_ms",cut.witness.end)

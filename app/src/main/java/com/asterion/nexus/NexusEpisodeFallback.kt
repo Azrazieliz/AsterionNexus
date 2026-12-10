@@ -51,7 +51,7 @@ internal object NexusEpisodeFallback {
     }
     internal fun decode(raw:JSONObject,title:String,ids:List<String>):Plan{
         val schema=raw.getString("schema")
-        require(schema in setOf("nexus-episode-transcode/1","nexus-episode-transcode/2")&&raw.getString("identity")==identity(title,ids))
+        require(schema in setOf("nexus-episode-transcode/1","nexus-episode-transcode/2","nexus-episode-transcode/3")&&raw.getString("identity")==identity(title,ids))
         val profile=raw.getJSONObject("profile")
         val p=NexusVideoExport.Profile(profile.getInt("width"),profile.getInt("height"),profile.getInt("bitrate"),
             false,profile.getBoolean("mute"),true,profile.getInt("channels"),profile.getInt("rate"))
@@ -82,12 +82,34 @@ internal object NexusEpisodeFallback {
             require(total>=duration/2)
             val cut=total<duration
             require(row.getString("decision")==if(cut){
-                if(schema=="nexus-episode-transcode/1")"exact_repeated_edge" else "exact_repeated_segments"
+                when(schema){
+                    "nexus-episode-transcode/1"->"exact_repeated_edge"
+                    "nexus-episode-transcode/3"->"decoded_av_repeat"
+                    else->"exact_repeated_segments"
+                }
             }else "keep_unproven")
             evidence.put(JSONObject(row.toString()).put("policy",
-                if(schema=="nexus-episode-transcode/1")"exact-av-packet-edge/1" else "exact-av-multiple-retained-intervals/1")
+                when(schema){
+                    "nexus-episode-transcode/1"->"exact-av-packet-edge/1"
+                    "nexus-episode-transcode/3"->"decoded-av-guarded-repeat/1"
+                    else->"exact-av-multiple-retained-intervals/1"
+                })
                 .put("audio_policy",if(p.mute)"mute" else "main"))
             retained
+        }
+        if(schema=="nexus-episode-transcode/3"){
+            val decoded=raw.getJSONArray("decoded_cuts")
+            require(decoded.length()>0)
+            for(i in 0 until decoded.length())require(decoded.getJSONObject(i).getString("method")==NexusSceneCutReceipt.DECODED_METHOD)
+            val cuts=NexusSceneCutReceipt.decode(decoded)
+            require(cuts.size==decoded.length())
+            NexusSceneCutReceipt.requireValid(clips,decoded)
+            ids.forEachIndexed{i,id->
+                val duration=rows.getJSONObject(i).getLong("duration_ms")
+                val expected=NexusSceneReview.subtract(0,duration,cuts.filter{it.removed.sha==id}.map{it.removed.start to it.removed.end})
+                require(clips.filter{it.sha==id}.map{it.startMs to it.endMs}==expected){"Decoded scene plan contains unexplained omissions"}
+            }
+            for(i in 0 until decoded.length())evidence.put(decoded.getJSONObject(i))
         }
         return Plan(clips,p,evidence.toString())
     }
@@ -113,7 +135,22 @@ internal object NexusEpisodeFallback {
         load(context,title,ids)?.let{return it}
         require(sources.map{it.item.sha256}==ids)
         val main=sources.map{it.audioTracks.firstOrNull()?.index?:-1}
-        val bounds=NexusEpisodeAssembly.transcodeTimelinesForSources(sources,main,progress)
+        val exact=NexusEpisodeAssembly.transcodeTimelinesForSources(sources,main,progress)
+        val unchanged=sources.indices.all{i->exact[i].size==1&&exact[i][0][0]==0L&&exact[i][0][1]==sources[i].duration}
+        val decoded=if(unchanged)NexusCrossEncodeAssembly.plan(context,sources,progress)else null
+        return writePlan(context,title,ids,sources,profile,decoded?.bounds?:exact,decoded?.evidence)
+    }
+    @Synchronized private fun prepareDecoded(context:Context,title:String,ids:List<String>,sources:List<NexusVideoExport.Source>,
+        profile:NexusVideoExport.Profile,progress:NexusEpisodeAssembly.ProgressListener):Boolean{
+        load(context,title,ids)?.let{return true}
+        val decoded=NexusCrossEncodeAssembly.plan(context,sources,progress)?:return false
+        writePlan(context,title,ids,sources,profile,decoded.bounds,decoded.evidence)
+        return true
+    }
+    private fun writePlan(context:Context,title:String,ids:List<String>,sources:List<NexusVideoExport.Source>,
+        profile:NexusVideoExport.Profile,bounds:List<List<LongArray>>,decoded:JSONArray?):Plan{
+        require(sources.map{it.item.sha256}==ids&&bounds.size==ids.size)
+        val main=sources.map{it.audioTracks.firstOrNull()?.index?:-1}
         val clips=JSONArray()
         sources.forEachIndexed{i,source->
             val ranges=bounds[i]
@@ -121,13 +158,16 @@ internal object NexusEpisodeFallback {
             ranges.forEach{range->keep.put(JSONObject().put("start_ms",range[0]).put("end_ms",range[1]))}
             clips.put(JSONObject().put("sha256",ids[i]).put("duration_ms",source.duration)
                 .put("keep",keep).put("audio_track",if(profile.mute)-1 else main[i])
-                .put("decision",if(ranges.sumOf{it[1]-it[0]}<source.duration)"exact_repeated_segments" else "keep_unproven"))
+                .put("decision",if(ranges.sumOf{it[1]-it[0]}<source.duration){
+                    if(decoded!=null)"decoded_av_repeat" else "exact_repeated_segments"
+                }else "keep_unproven"))
         }
-        val value=JSONObject().put("schema","nexus-episode-transcode/2").put("identity",identity(title,ids))
+        val value=JSONObject().put("schema",if(decoded==null)"nexus-episode-transcode/2" else "nexus-episode-transcode/3").put("identity",identity(title,ids))
             .put("profile",JSONObject().put("width",profile.width).put("height",profile.height)
                 .put("bitrate",profile.bitrate).put("mute",profile.mute)
                 .put("channels",profile.requiredAudioChannels).put("rate",profile.requiredAudioRate))
             .put("clips",clips)
+        if(decoded!=null)value.put("decoded_cuts",decoded)
         val plan=decode(value,title,ids)
         if(Thread.currentThread().isInterrupted)throw java.io.InterruptedIOException("Assembly cancelled")
         val file=receipt(context,title,ids);val stream=file.startWrite()
@@ -148,11 +188,10 @@ internal object NexusEpisodeFallback {
     fun assemble(context:Context,title:String,ids:List<String>,
                  progress:NexusEpisodeAssembly.ProgressListener,onPercent:(Int)->Unit):NexusRegistry.Item{
         load(context,title,ids)?.let{return export(context,title,it,onPercent)}
-        return try{
-            NexusEpisodeAssembly.assemble(context,title,ids,progress)
-        }catch(mismatch:NexusEpisodeAssembly.TranscodingRequiredException){
-            if(Thread.currentThread().isInterrupted)throw java.io.InterruptedIOException("Assembly cancelled")
-            val sources=ids.mapIndexed{index,sha->
+        var admitted:List<NexusVideoExport.Source>?=null
+        fun sources():List<NexusVideoExport.Source>{
+            admitted?.let{return it}
+            return ids.mapIndexed{index,sha->
                 if(Thread.currentThread().isInterrupted)throw java.io.InterruptedIOException("Assembly cancelled")
                 progress.report("transcode_preparing",index+1,ids.size,0)
                 try{NexusVideoExport.source(context,sha)}
@@ -160,10 +199,21 @@ internal object NexusEpisodeFallback {
                     if(Thread.currentThread().isInterrupted)throw java.io.InterruptedIOException("Assembly cancelled")
                     throw ProfileReviewRequired("Episode "+(index+1)+" cannot be mapped: "+failure.message.orEmpty().take(180))
                 }
+            }.also{admitted=it}
+        }
+        return try{
+            NexusEpisodeAssembly.assemble(context,title,ids,progress){
+                val sourceFiles=sources()
+                val profile=NexusVideoExport.automaticAssemblyProfile(sourceFiles)
+                profile!=null&&prepareDecoded(context,title,ids,sourceFiles,profile,progress)
             }
-            val profile=NexusVideoExport.automaticAssemblyProfile(sources)
+        }catch(mismatch:NexusEpisodeAssembly.TranscodingRequiredException){
+            if(Thread.currentThread().isInterrupted)throw java.io.InterruptedIOException("Assembly cancelled")
+            load(context,title,ids)?.let{return export(context,title,it,onPercent)}
+            val sourceFiles=sources()
+            val profile=NexusVideoExport.automaticAssemblyProfile(sourceFiles)
                 ?:throw ProfileReviewRequired("A selected episode has an unsupported display or track layout. Originals retained.")
-            val plan=prepare(context,title,ids,sources,profile,progress)
+            val plan=prepare(context,title,ids,sourceFiles,profile,progress)
             onPercent(0)
             export(context,title,plan,onPercent)
         }

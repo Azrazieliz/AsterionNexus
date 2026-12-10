@@ -26,8 +26,11 @@ public final class NexusEpisodeAssembly {
         // stages report sample time in microseconds (or zero when unknown).
         void report(String stage, int episode, int total, long value);
     }
-    /** Input preflight incompatibility, not an integrity, storage or output
-     * validation error. Only this condition may enter the transcode route. */
+    /** A decoded repeat check may select a durable transcode plan only
+     * after the exact-packet path proves no removable interval. */
+    public interface DecodedRepeatCheck { boolean select() throws Exception; }
+    /** Input preflight incompatibility or a verified decoded cut requiring
+     * re-encoding, not an integrity, storage or output validation error. */
     public static final class TranscodingRequiredException extends IOException {
         TranscodingRequiredException(String message,Throwable cause){super(message,cause);}
     }
@@ -501,6 +504,10 @@ public final class NexusEpisodeAssembly {
     }
     public static synchronized NexusRegistry.Item assemble(Context context,String title,List<String> ids,
             ProgressListener progress)throws Exception{
+        return assemble(context,title,ids,progress,null);
+    }
+    public static synchronized NexusRegistry.Item assemble(Context context,String title,List<String> ids,
+            ProgressListener progress,DecodedRepeatCheck decoded)throws Exception{
         String name=title.trim();
         require(!name.isEmpty()&&name.length()<=150&&!name.contains("/")&&!name.contains("\\")&&!name.matches(".*[\\p{Cntrl}].*"),"Invalid series title");
         require(ids.size()>=2&&ids.size()<=100&&new HashSet<>(ids).size()==ids.size(),"Select 2–100 distinct episodes in order");
@@ -601,6 +608,12 @@ public final class NexusEpisodeAssembly {
                     timelines.add(Collections.singletonList(new NexusRepeatedEdges.Cut(0,ep.duration)));
                 project.put("cut_plan_status","unproven_boundaries_preserved");
             }else project.put("cut_plan_status","validated_sample_boundaries");
+            boolean hasExactCut=false;
+            for(int i=0;i<timelines.size();i++)if(!unchanged(timelines.get(i),episodeEdges.get(i).duration)){
+                hasExactCut=true;break;
+            }
+            if(!hasExactCut&&decoded!=null&&decoded.select())
+                throw new TranscodingRequiredException("Verified decoded A/V repeats require the retained transcode plan",null);
             project.put("timeline_policy","exact-av-multiple-retained-intervals/1");
             // Persist every actual keep interval before opening the muxer.
             for(int i=0;i<ids.size();i++){

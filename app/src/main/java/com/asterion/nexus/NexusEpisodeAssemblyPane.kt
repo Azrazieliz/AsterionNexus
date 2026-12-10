@@ -314,6 +314,8 @@ internal fun assemblyStageLabel(stage: String?, episode: Int, total: Int): Strin
     "checking" -> "Checking episode $episode of $total"
     "checking_bytes" -> "Verifying episode $episode of $total"
     "staging_bytes" -> "Reading cloud episode $episode of $total"
+    "decoded_scene_scan" -> "Comparing decoded episode scenes ($episode/$total)"
+    "decoded_scene_verify" -> "Verifying matching audio and frames ($episode/$total)"
     "edge_scan" -> "Checking opening and ending of episode $episode of $total"
     "boundaries" -> "Validating proposed cut in episode $episode of $total"
     "transcode_preparing" -> "Preparing episode $episode of $total for transcoding"

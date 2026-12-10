@@ -148,7 +148,7 @@ internal object NexusSceneReview {
         return out
     }
     fun scan(context:Context,sources:List<NexusVideoExport.Source>,stop:()->Boolean={false},
-             progress:(Int,Int)->Unit={_,_->}):List<Group>{
+             includeShotEvidence:Boolean=true,progress:(Int,Int)->Unit={_,_->}):List<Group>{
         require(sources.size in 2..100&&sources.map{it.item.sha256}.distinct().size==sources.size)
         val early=mutableListOf<List<Frame>>()
         val late=mutableListOf<List<Frame>>()
@@ -188,7 +188,7 @@ internal object NexusSceneReview {
         }
         checkStop(stop)
         val groups=variants(early,true,stop)+variants(late,false,stop)+adjacent(early,late,stop)
-        if(groups.isEmpty())return groups
+        if(groups.isEmpty()||!includeShotEvidence)return groups
         // Model evidence is attached to a retained witness, not extrapolated to
         // other episodes. Decode at most six temporal windows per review.
         val model=runCatching{NexusShotBoundaryModel.open(context)}.getOrNull()?:return groups
