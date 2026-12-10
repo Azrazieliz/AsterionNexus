@@ -1,7 +1,6 @@
 package com.asterion.nexus;
 
-import android.content.ContentResolver;
-import android.content.Context;
+ import android.content.Context;
 import android.content.SharedPreferences;
 import android.content.UriPermission;
 import android.net.Uri;
@@ -39,9 +38,13 @@ public final class NexusSourceRegistry {
     public Map<Uri,String> connections(){
         synchronized(LOCK){return connectionsLocked();}
     }
-    private Map<Uri,String> connectionsLocked(){
+    private Map<Uri,String> connectionsLocked(){return connectionsLocked(granted());}
+    static boolean liveGrant(String epoch,Long current,long recorded){
+        return !REVOKED.equals(epoch)&&current!=null&&
+            (recorded==Long.MIN_VALUE||recorded==current.longValue());
+    }
+    private Map<Uri,String> connectionsLocked(Map<String,Long> active){
         LinkedHashMap<Uri,String> result=new LinkedHashMap<>();
-        Map<String,Long> active=granted();
         SharedPreferences p=prefs();
         SharedPreferences.Editor changes=p.edit();
         boolean changed=false;
@@ -54,11 +57,11 @@ public final class NexusSourceRegistry {
                 String epoch=p.getString(EPOCH+entry,LEGACY);
                 Long currentGrant=active.get(entry);
                 long recordedGrant=p.getLong(GRANT_TIME+entry,Long.MIN_VALUE);
-                if(currentGrant==null||(recordedGrant!=Long.MIN_VALUE&&recordedGrant!=currentGrant.longValue())){
+                if(!liveGrant(epoch,currentGrant,recordedGrant)){
                     if(!REVOKED.equals(epoch)){
                         changes.putString(EPOCH+entry,REVOKED);changed=true;
                     }
-                }else if(!REVOKED.equals(epoch)){
+                }else{
                     // Migrate existing active connections without imposing another owner approval.
                     if(recordedGrant==Long.MIN_VALUE){changes.putLong(GRANT_TIME+entry,currentGrant);changed=true;}
                     result.put(uri,epoch);
@@ -76,10 +79,11 @@ public final class NexusSourceRegistry {
            source.getAuthority()==null)throw new IllegalArgumentException("Invalid SAF source URI");
         String id=source.toString();
         synchronized(LOCK){
-            Long grant=granted().get(id);
+            Map<String,Long> active=granted();
+            Long grant=active.get(id);
             if(id.length()>4096||grant==null)
                 throw new SecurityException("Persistent read grant required");
-            Map<Uri,String> current=connectionsLocked();
+            Map<Uri,String> current=connectionsLocked(active);
             if(current.containsKey(source))return;
             if(current.size()>=MAX_SOURCES)throw new IllegalStateException("Maximum 32 connected trees");
             Set<String> sources=new LinkedHashSet<>();

@@ -381,11 +381,14 @@ def artwork_ingress_regression(registry):
     assert "artworkStagingUsage()" in admission and "NexusPublicationFolders.resolveForAccount" in admission
     assert "NduSettings.stillAuthorized" in admission and "ArtworkIngressDeferred" in admission
     x=(APP/"java/com/azrael/pixivdumpsync/XPhotoEngine.kt").read_text(encoding="utf-8")
-    assert 'db.next(targetSource,automatic)' in x and 'requestImmediate(context,true,targetSource)' in x
+    assert 'db.next(targetSource,automatic)' in x and 'requestImmediate(context,automatic,targetSource)' in x
     assert x.index('artworkIngressScope(context,"x",photo.photo)') < x.index('fetchPhoto(context,photo.photo,uploadScope,gate)')
     assert 'requestedUploadScope=uploadScope' in x
     assert 'sourceAllowsTransfer(photo.source,automatic,photo.id)' in x
-    assert 'enqueuePhotos(db,source,post,newestModes())' in x and 'enqueuePhotos(db,source,post,2)' in x
+    assert 'enqueuePhotos(db,source,post,newestModes())' in x
+    assert 'db.commitTimelinePage(source,identity,latest.route,null,latest.next,starting,modes,latest.observations)' in x
+    assert 'db.commitTimelinePage(source,identity,pinned.route,pinned.next,page.next,true,2,page.observations)' in x
+    assert 'require(pinned.userId==identity)' in x and 'getPage(pinned.route,pinned.next)' in x
     pixiv=(APP/"java/com/azrael/pixivdumpsync/FileStore.kt").read_text(encoding="utf-8")
     assert pixiv.index('artworkIngressScope(context,"kuroha",imageUrl)') < pixiv.index("URL(imageUrl).openConnection()")
     assert 'requestedUploadScope=uploadScope' in pixiv
@@ -599,7 +602,10 @@ def automation_execution_regression():
     assert 'finishAutomationControl(generation)' in worker
     recovery=worker.split("class AutomationRecoveryWorker(",1)[1].split("class LibraryAutomationWorker(",1)[0]
     assert 'withAutomationAdmission' in recovery and 'fresh["automation_generation"] != requestedGeneration' in recovery
-    assert 'fresh["automation_status"] != priorStatus || activeWork()' in recovery
+    fresh_guard=recovery.split('val fresh = StandaloneRuntime.automationStatus()',1)[1].split('val priorTotal',1)[0]
+    assert 'fresh["automation_status"] != priorStatus ||' in fresh_guard
+    assert 'StandaloneRuntime.automationPauseRequested()) return@withAutomationAdmission Result.success()' in fresh_guard
+    assert 'if (activeWork()) return@withAutomationAdmission' in fresh_guard
     viewmodel=(ROOT/"fusion/src/main/java/com/ailm/android/ui/viewmodel/AppViewModel.kt").read_text(encoding="utf-8")
     start=viewmodel.split("fun startLibraryAutomation(",1)[1].split("fun pauseLibraryAutomation(",1)[0]
     assert 'withAutomationAdmission' in start
