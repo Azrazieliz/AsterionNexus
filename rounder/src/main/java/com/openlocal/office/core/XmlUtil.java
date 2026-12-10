@@ -2,7 +2,6 @@ package com.openlocal.office.core;
 
 import java.io.*;
 import java.nio.charset.StandardCharsets;
-import javax.xml.XMLConstants;
 import javax.xml.parsers.*;
 import javax.xml.transform.*;
 import javax.xml.transform.dom.DOMSource;
@@ -35,8 +34,10 @@ final class XmlUtil {
     try{f.setFeature("http://apache.org/xml/features/disallow-doctype-decl",true);}catch(Exception ignored){}
     try{f.setFeature("http://xml.org/sax/features/external-general-entities",false);}catch(Exception ignored){}
     try{f.setFeature("http://xml.org/sax/features/external-parameter-entities",false);}catch(Exception ignored){}
-    try{f.setAttribute(XMLConstants.ACCESS_EXTERNAL_DTD,"");}catch(Exception ignored){}
-    try{f.setAttribute(XMLConstants.ACCESS_EXTERNAL_SCHEMA,"");}catch(Exception ignored){}
+    // Android's XMLConstants lacks these Java SE fields; the property URIs
+    // retain the same restrictions on parsers that support the attributes.
+    try{f.setAttribute("http://javax.xml.XMLConstants/property/accessExternalDTD","");}catch(Exception ignored){}
+    try{f.setAttribute("http://javax.xml.XMLConstants/property/accessExternalSchema","");}catch(Exception ignored){}
     DocumentBuilder builder=f.newDocumentBuilder();
     builder.setEntityResolver((publicId,systemId)->{throw new org.xml.sax.SAXException("External XML entities prohibited");});
     return builder.parse(new InputSource(new StringReader(text)));

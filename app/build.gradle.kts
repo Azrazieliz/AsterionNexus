@@ -49,7 +49,7 @@ val nativeRuntimeProfile = if (preparedNativeRuntime != null) "phone" else nativ
 val sourceVerification = providers.gradleProperty("nexusSourceVerification").orNull == "true"
 if (sourceVerification) {
     val allowed = setOf(":app:compileDebugKotlin", ":app:compileDebugJavaWithJavac",
-        ":app:testDebugUnitTest", ":fusion:testDebugUnitTest", ":rounder:compileDebugJavaWithJavac",
+        ":app:testDebugUnitTest", ":fusion:testDebugUnitTest", ":rounder:compileDebugJavaWithJavac", ":rounder:testDebugUnitTest",
         ":app:verifyFrozenVideoProviders")
     require(gradle.startParameter.taskNames.isNotEmpty() &&
         gradle.startParameter.taskNames.all { it in allowed }) {
