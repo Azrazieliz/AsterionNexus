@@ -36,6 +36,12 @@ class WorkingVideoProviderFreezeTest {
         "TaiAvOriginalSource.kt" to "aef7612803d49acef9027d99faa95421450b2488",
         "WatchPornOriginalSource.kt" to "f0376ab8528479b93b7173b33a46b345c7c20913"
     )
+    // These are exact source-only C75 transport-binding candidates.
+    // The independently accepted freeze above remains the release authority.
+    private val sourceOnlyTransportCandidates = mapOf(
+        "JavGuruJkNativeHls.kt" to "ead2594911ca9ee1e59e61dcc24e831d0455a066",
+        "FullPornerParallelOriginal.kt" to "42dab6d7ccb60c1b901708a2a8202e71427677e0"
+    )
     private fun sourceFile(name:String):File {
         val cwd=File(System.getProperty("user.dir") ?: ".")
         val module=if(File(cwd,"src/main/java").isDirectory)cwd
@@ -50,7 +56,12 @@ class WorkingVideoProviderFreezeTest {
     }
     @Test fun dedicatedWorkingProviderEnginesRemainFrozen(){
         assertEquals("Freeze coverage must not silently disappear",14,frozen.size)
-        frozen.forEach{(name,sha)->
+        val sourceOnly = System.getProperty("nexus.sourceVerification") == "true"
+        assertEquals(2,sourceOnlyTransportCandidates.size)
+        assertTrue(frozen.keys.containsAll(sourceOnlyTransportCandidates.keys))
+        frozen.forEach{(name,acceptedSha)->
+            val sha = if(sourceOnly) sourceOnlyTransportCandidates[name] ?: acceptedSha
+                      else acceptedSha
             val source=sourceFile(name)
             assertTrue("Missing frozen provider source: "+name,source.isFile)
             // Git on the owner's Windows checkout may convert LF to CRLF.
@@ -59,7 +70,8 @@ class WorkingVideoProviderFreezeTest {
             val canonical=source.readText(Charsets.UTF_8)
                 .replace("\r\n","\n").toByteArray(Charsets.UTF_8)
             assertEquals(
-                "Working provider changed without revalidating its regression freeze: "+name,
+                (if(sourceOnly) "Unexpected source-candidate drift: " else
+                    "Working provider changed without revalidating its regression freeze: ")+name,
                 sha,gitBlobSha(canonical))
         }
     }

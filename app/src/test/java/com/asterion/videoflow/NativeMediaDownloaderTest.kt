@@ -130,6 +130,44 @@ class NativeMediaDownloaderTest {
             }finally{dir.deleteRecursively()}
         }
     }
+    @Test fun explicitConnectionBindingCannotSilentlyFallBackToOrdinaryNetwork(){
+        val payload=ByteArray(4096){(it%127).toByte()}
+        serve("video/mp4",payload){port->
+            val dir=java.nio.file.Files.createTempDirectory("native-bound-route-").toFile()
+            try {
+                val url="http://127.0.0.1:$port/media.mp4"
+                var attempts=0
+                val result=runCatching {
+                    NativeMediaDownloader.download(url,null,dir,connection={address->
+                        assertEquals(url,address)
+                        attempts++
+                        throw IllegalStateException("admitted route revoked")
+                    })
+                }
+                assertTrue(result.isFailure)
+                assertTrue(result.exceptionOrNull()?.message.orEmpty().contains("admitted route revoked"))
+                assertEquals(1,attempts)
+                assertFalse(File(dir,"video.mp4").exists())
+            } finally {dir.deleteRecursively()}
+        }
+    }
+    @Test fun explicitConnectionBindingDeliversOnlyThroughInjectedTransport(){
+        val payload=ByteArray(4096){(it%127).toByte()}
+        serve("video/mp4",payload){port->
+            val dir=java.nio.file.Files.createTempDirectory("native-bound-success-").toFile()
+            try {
+                val logicalUrl="https://fixture.invalid/media.mp4"
+                var attempts=0
+                val file=NativeMediaDownloader.download(logicalUrl,null,dir,connection={address->
+                    assertEquals(logicalUrl,address)
+                    attempts++
+                    java.net.URL("http://127.0.0.1:$port/media.mp4").openConnection() as java.net.HttpURLConnection
+                })
+                assertEquals(1,attempts)
+                assertArrayEquals(payload,file.readBytes())
+            } finally {dir.deleteRecursively()}
+        }
+    }
     @Test fun nativeTransferRejectsHtmlMasqueradingAsVideo(){
         serve("text/html","<html>blocked</html>".toByteArray()){port->
             val dir=java.nio.file.Files.createTempDirectory("native-video-").toFile()

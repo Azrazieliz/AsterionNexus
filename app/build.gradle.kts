@@ -50,7 +50,7 @@ val sourceVerification = providers.gradleProperty("nexusSourceVerification").orN
 if (sourceVerification) {
     val allowed = setOf(":app:compileDebugKotlin", ":app:compileDebugJavaWithJavac",
         ":app:testDebugUnitTest", ":fusion:testDebugUnitTest", ":rounder:compileDebugJavaWithJavac", ":rounder:testDebugUnitTest",
-        ":app:verifyFrozenVideoProviders")
+        ":app:verifyFrozenVideoProviders", ":app:verifyFrozenVideoProviderSourceCandidate")
     require(gradle.startParameter.taskNames.isNotEmpty() &&
         gradle.startParameter.taskNames.all { it in allowed }) {
         "Source verification can only compile debug sources and run local JVM regressions; no APK packaging"
@@ -357,39 +357,62 @@ tasks.matching {
  * is requested without running the broader JVM unit-test suite.
  * Full behavioral fixtures remain in WorkingVideoProviderFreezeTest.
  */
-val verifyFrozenVideoProviders by tasks.registering {
-    group = "verification"
-    description = "Prevent regressions to accepted working video provider engines"
-    doLast {
-        val expected = linkedMapOf(
-            "ArchivebateSelectedMedia.kt" to "7380651fe85ba193c6de3ca891622291a7cca6d8",
+// Physical acceptance hashes remain unchanged. The source-only candidate
+// recognizes exactly the two C75 transport-injection blobs, not an accepted
+// provider release. Any unrelated byte drift still fails both checks.
+val acceptedVideoProviderBlobs = linkedMapOf(
+        "BubblecumSelectedOriginalSource.kt" to "65af6f3b99abeace2b25c62836c882898a405e26",
+        "JavGuruOriginalSource.kt" to "be1940889517f07356299b04d77d4d545336984a",
+        "JavGuruJkNativeHls.kt" to "dea17996493751e259a196f7019d0656717ac2f4",
+        "PornhubOriginalSource.kt" to "c8387035b387c8b9b1b97b00458b27c7a33a0f9d",
+        "ArchivebateSelectedMedia.kt" to "7380651fe85ba193c6de3ca891622291a7cca6d8",
         "RoshyPackedOriginalSource.kt" to "a63a72b58f0ed1c3d0c78790e9e9f5b49dab8e83",
         "FullPornerOriginalSource.kt" to "312878511c2b3fbb2be47e571d6cba5de8fbcd67",
-            "FullPornerParallelOriginal.kt" to "598c7392829a599093b0bd20b1a46ed63051446b",
-            "ThreeDHentaiSignedOriginal.kt" to "9bff43bbdf5d29479e4ac41636b21a2c3b159fa7",
-            "Rule34VideoOriginalSource.kt" to "02d00276a554a92c685eef249656f9bcaf3e846f",
-            "EpornerOriginalSource.kt" to "c9c4b21720bfbd702d48dea5be6a11dab38bc485",
-            // Owner-demonstrated working on November 21. Lock the source
-            // itself; only an explicitly approved provider change can
-            // revise this established baseline.
-            "BubblecumSelectedOriginalSource.kt" to "65af6f3b99abeace2b25c62836c882898a405e26",
-            "FreePornVideosOriginalSource.kt" to "184e349e1b97800746578f79aa2bc1c9250fdeaa"
-        )
-        for ((filename, knownGoodSha) in expected) {
-            val source = file("src/main/java/com/asterion/videoflow/$filename")
-            check(source.isFile) { "Frozen video engine source missing: $filename" }
-            // Normalize only checkout line endings (LF in Git, CRLF on Windows).
-            val bytes = source.readText(Charsets.UTF_8)
-                .replace("\r\n", "\n").toByteArray(Charsets.UTF_8)
-            val md = MessageDigest.getInstance("SHA-1")
-            md.update(("blob " + bytes.size + "\u0000").toByteArray(Charsets.US_ASCII))
-            md.update(bytes)
-            val actual = md.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
-            check(actual == knownGoodSha) {
-                "FROZEN WORKING PROVIDER CHANGED: $filename. " +
-                    "Revalidate real original/thumbnail delivery before updating its baseline."
-            }
+        "FullPornerParallelOriginal.kt" to "598c7392829a599093b0bd20b1a46ed63051446b",
+        "ThreeDHentaiSignedOriginal.kt" to "9bff43bbdf5d29479e4ac41636b21a2c3b159fa7",
+        "Rule34VideoOriginalSource.kt" to "02d00276a554a92c685eef249656f9bcaf3e846f",
+        "EpornerOriginalSource.kt" to "c9c4b21720bfbd702d48dea5be6a11dab38bc485",
+        "FreePornVideosOriginalSource.kt" to "184e349e1b97800746578f79aa2bc1c9250fdeaa",
+        "TaiAvOriginalSource.kt" to "aef7612803d49acef9027d99faa95421450b2488",
+        "WatchPornOriginalSource.kt" to "f0376ab8528479b93b7173b33a46b345c7c20913"
+)
+val pendingTransportOnlyProviderBlobs = mapOf(
+        "JavGuruJkNativeHls.kt" to "ead2594911ca9ee1e59e61dcc24e831d0455a066",
+        "FullPornerParallelOriginal.kt" to "42dab6d7ccb60c1b901708a2a8202e71427677e0"
+)
+fun verifyProviderSourceBlobs(sourceCandidate: Boolean) {
+    check(acceptedVideoProviderBlobs.size == 14)
+    check(pendingTransportOnlyProviderBlobs.keys.all { it in acceptedVideoProviderBlobs })
+    for ((filename, acceptedSha) in acceptedVideoProviderBlobs) {
+        val source = file("src/main/java/com/asterion/videoflow/$filename")
+        check(source.isFile) { "Frozen video engine source missing: $filename" }
+        val bytes = source.readText(Charsets.UTF_8)
+            .replace("\r\n", "\n").toByteArray(Charsets.UTF_8)
+        val md = MessageDigest.getInstance("SHA-1")
+        md.update(("blob " + bytes.size + "\u0000").toByteArray(Charsets.US_ASCII))
+        md.update(bytes)
+        val actual = md.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
+        val expected = if (sourceCandidate) pendingTransportOnlyProviderBlobs[filename] ?: acceptedSha else acceptedSha
+        check(actual == expected) {
+            "FROZEN WORKING PROVIDER CHANGED: $filename. " +
+                if (sourceCandidate) "Unexpected source drift beyond the exact C75 transport candidate."
+                else "Revalidate real original/thumbnail delivery before updating its baseline."
         }
+        if (sourceCandidate && filename in pendingTransportOnlyProviderBlobs)
+            logger.lifecycle("SOURCE CANDIDATE ONLY: $filename; physical provider acceptance remains pending")
+    }
+}
+val verifyFrozenVideoProviders by tasks.registering {
+    group = "verification"
+    description = "Require the physically accepted working-provider source baselines"
+    doLast { verifyProviderSourceBlobs(false) }
+}
+val verifyFrozenVideoProviderSourceCandidate by tasks.registering {
+    group = "verification"
+    description = "Verify exact source candidate without claiming physical provider acceptance"
+    doLast {
+        check(sourceVerification) { "Candidate-only gate requires explicit source verification" }
+        verifyProviderSourceBlobs(true)
     }
 }
 tasks.matching { it.name == "packageAcceptance" }.configureEach {
@@ -408,6 +431,7 @@ tasks.matching { it.name == "packageAcceptance" }.configureEach {
  * length/hash/ETag/original-integrity assertions.
  */
 tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
+    systemProperty("nexus.sourceVerification", sourceVerification.toString())
     // Windows' final acceptance gate previously crashed HotSpot with native
     // allocation failures (hs_err_pid19812/22472), not failed JUnit cases.
     // Isolate test class batches and avoid many concurrent GC/worker threads

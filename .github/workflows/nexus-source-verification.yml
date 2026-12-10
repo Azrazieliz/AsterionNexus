@@ -66,9 +66,14 @@ jobs:
               passed=counts["tests"]-counts["failures"]-counts["errors"]-counts["skipped"]
               print("MODULE_RESULT",module,"passed",passed,counts)
           PY
-      - name: Check frozen provider acceptance independently
+      - name: Check exact frozen-provider source candidate independently
         if: always()
-        run: gradle --no-daemon --max-workers=2 -PnexusSourceVerification=true :app:verifyFrozenVideoProviders --stacktrace
+        run: gradle --no-daemon --max-workers=2 -PnexusSourceVerification=true :app:verifyFrozenVideoProviderSourceCandidate --stacktrace
+      - name: Explicitly record the separate physical release gate
+        if: always()
+        run: |
+          echo 'Source-only CI does not qualify the two pending C75 transport changes on a real phone.' >> "$GITHUB_STEP_SUMMARY"
+          echo 'The strict :app:verifyFrozenVideoProviders release gate and all fourteen accepted hashes are unchanged; no APK may be certified from these reports.' >> "$GITHUB_STEP_SUMMARY"
       - name: Retain test reports only
         if: always()
         uses: actions/upload-artifact@v4
