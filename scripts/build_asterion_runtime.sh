@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+python_bin=${ASTERION_PYTHON:-python3}
 
 output=${1:?AAR output directory required}
 repo=$(cd "$(dirname "$0")/.." && pwd)
@@ -34,7 +35,7 @@ case "$profile" in
 esac
 : "${ASTERION_QAIRT_LOCAL_LICENSE_ACK:?Explicitly acknowledge the licensed local QAIRT packaging terms}"
 test "$ASTERION_QAIRT_LOCAL_LICENSE_ACK" = 1
-command -v python3 >/dev/null
+command -v "$python_bin" >/dev/null
 test -f "$source_dir/native/android/package_qairt.py"
 sdk=${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}
 if [[ -z "$sdk" && -f "$repo/local.properties" ]]; then
@@ -72,8 +73,12 @@ else
 fi
 mkdir -p "$output"
 export CARGO_TARGET_DIR="$(cd "$output" && pwd)/cargo"
+case "$(uname -s)" in
+    MINGW*|MSYS*|CYGWIN*) export CARGO_TARGET_DIR="$(cygpath -m "$CARGO_TARGET_DIR")" ;;
+esac
+export ASTERION_PYTHON="$python_bin"
 bash "$source_dir/native/android/build.sh" "$output" "${abis[@]}"
 # The private handoff binds the actual produced AAR and the upstream ELF
 # receipt to the exact submodule revision. It is not a competence or
 # independent device qualification receipt.
-python3 "$repo/scripts/admit_asterion_runtime.py" record "$repo" "$output" "$profile"
+"$python_bin" "$repo/scripts/admit_asterion_runtime.py" record "$repo" "$output" "$profile"
