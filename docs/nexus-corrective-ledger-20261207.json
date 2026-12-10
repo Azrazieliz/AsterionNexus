@@ -15749,5 +15749,66 @@
       "requirements": 370,
       "source_changes": 170
     }
+  },
+  "continuation_regression_closure_20261210": {
+    "status": "30-of-31-known-regression-failures-verified-resolved",
+    "starting_head": "eedc4ab973455b9404a5f15c080ef1bd68dabee8",
+    "verified_source_commit": "35c8510a8261666cea74ddab4d4a9ad880c58580",
+    "source_candidate": "b28ef5a51c4d771c5de52e6bb41bf90b6b4031ab",
+    "runtime_pin": "c6e8039afd49a9e3439f342246f7afcf507c666d",
+    "final_runtime_pin": false,
+    "changes": [
+      {
+        "sha": "8d73dc5c94667a940640aa27b322da674eca56b4",
+        "scope": "Correct preview initialization, acquisition ledger, reader orientation and CSV failure boundary [skip ci]"
+      },
+      {
+        "sha": "35c8510a8261666cea74ddab4d4a9ad880c58580",
+        "scope": "Reconcile current owner scope, language evidence, literal cloud paths and bounded preview regression expectations"
+      },
+      {
+        "sha": "0cbca0678a60b055a03759beccc78f4dbd768413",
+        "scope": "Assert actual Pixiv acquisition route, source grant and publication gate [skip ci]"
+      },
+      {
+        "sha": "b28ef5a51c4d771c5de52e6bb41bf90b6b4031ab",
+        "scope": "Preserve revision-bound normalized reader anchors across portrait and landscape axis changes [skip ci]"
+      }
+    ],
+    "verified": {
+      "source_compilation": "passed",
+      "specification_validation": "passed",
+      "rounder_and_fusion_jvm_tasks": "completed without reported failures",
+      "app_jvm": {
+        "total": 1602,
+        "passed": 1588,
+        "failed": 1,
+        "skipped": 13
+      },
+      "run": 48542534384,
+      "prior_app_jvm": {
+        "total": 1601,
+        "passed": 1557,
+        "failed": 31,
+        "skipped": 13,
+        "run": 48534895973
+      },
+      "frozen_provider_gate": {
+        "status": "failed",
+        "expected": "598c7392829a599093b0bd20b1a46ed63051446b",
+        "actual": "42dab6d7ccb60c1b901708a2a8202e71427677e0",
+        "source_change": "59e9f69867d36dcd8199e00ad86c1583733721b5",
+        "reason": "C75 network route binding; no reversal or baseline change without actual required qualification"
+      }
+    },
+    "reconciled_tests": {
+      "han": "Han-only evidence is ambiguous without language authority; Chinese stays deferred",
+      "creators": "No separate Creators acquisition module",
+      "directory": "Preserve exact literal provider path spelling, reject traversal and prove query encoding",
+      "thumbnail": "Existing intentionally raised maximum 1536px, no upsampling"
+    },
+    "reader": "Restore explicit OWNER-READER orientation requirement; normalized cross-axis anchor restoration added after verified run and requires new run.",
+    "ui_contract": "Pixiv obsolete URL.openConnection assertion replaced with checks of exact current acquisition route, source grant and account-bound publication gate; requires rerun.",
+    "pending": "Final runtime integration, final latest-source CI, frozen provider live acceptance, exhaustive standalone/native qualification and production build/sign/transfer. Control offline; no owner device or data operation, no training or migration activation."
   }
 }
