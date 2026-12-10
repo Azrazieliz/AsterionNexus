@@ -7,14 +7,16 @@ import kotlin.math.*
  * checked against held-out surrounding pixels. A mask is admitted only if
  * every non-background pixel inside the patch is compatible with one ink
  * polarity and lies within the OCR evidence. This does not invent hidden
- * artwork or claim textured/occluded content recovery. */
+ * artwork or claim arbitrary occluded content recovery. A separately
+ * verified periodic print lattice can reconstruct recurring textures. */
 internal object NexusComicLetteringMask {
     const val MAX_PIXELS=240_000
     data class Box(val left:Int,val top:Int,val right:Int,val bottom:Int){
         fun contains(x:Int,y:Int)=x>=left&&x<right&&y>=top&&y<bottom
     }
     data class Plan(val background:IntArray,val mask:BooleanArray,val lightInk:Boolean,
-        val pixels:Int,val heldOut:Int,val heldOutMean:Double,val heldOutMaximum:Int)
+        val pixels:Int,val heldOut:Int,val heldOutMean:Double,val heldOutMaximum:Int,
+        val method:String="local-planar-ink-mask/1",val periodX:Int=0,val periodY:Int=0)
     private fun channel(pixel:Int,shift:Int)=pixel ushr shift and 255
     private fun rgb(r:Int,g:Int,b:Int)=0xff000000.toInt() or (r shl 16) or (g shl 8) or b
     private fun maxDifference(a:Int,b:Int)=maxOf(abs(channel(a,16)-channel(b,16)),
@@ -45,11 +47,14 @@ internal object NexusComicLetteringMask {
             for(y in box.top-1 until box.bottom+1)for(x in box.left-1 until box.right+1)
                 eligible[y*width+x]=true
         }
+        val shifts=intArrayOf(16,8,0)
+        fun checkStop(i:Int){if(i%2048==0&&(stop()||Thread.currentThread().isInterrupted))throw java.io.InterruptedIOException("Lettering reconstruction paused")}
+        data class Estimate(val pixels:IntArray,val heldOut:Int,val mean:Double,val maximum:Int,
+            val method:String,val periodX:Int=0,val periodY:Int=0)
+        fun planar():Estimate?{
         val matrix=Array(3){DoubleArray(3)}
         val rhs=Array(3){DoubleArray(3)}
         var fitted=0
-        val shifts=intArrayOf(16,8,0)
-        fun checkStop(i:Int){if(i%2048==0&&(stop()||Thread.currentThread().isInterrupted))throw java.io.InterruptedIOException("Lettering reconstruction paused")}
         for(y in 0 until height)for(x in 0 until width){
             val i=y*width+x;checkStop(i)
             val color=source[i]
@@ -83,6 +88,13 @@ internal object NexusComicLetteringMask {
             }
         }
         if(heldOut<24||totalError.toDouble()/heldOut>4.0)return null
+        return Estimate(background,heldOut,totalError.toDouble()/heldOut,maximum,"local-planar-ink-mask/1")
+        }
+        val estimate=planar()?:NexusComicPeriodicBackground.estimate(source,width,height,blocked,stop)?.let{
+            Estimate(it.pixels,it.heldOut,it.heldOutMean,it.heldOutMaximum,
+                "local-periodic-ink-mask/1",it.periodX,it.periodY)
+        }?:return null
+        val background=estimate.pixels
         val area=eligible.count{it}
         if(area<12)return null
         fun mask(light:Boolean):Plan?{
@@ -135,7 +147,8 @@ internal object NexusComicLetteringMask {
                 if(boxes.none{l>=it.left-1&&t>=it.top-1&&r<=it.right+1&&b<=it.bottom+1})return null
                 if(size>area/3)return null
             }
-            return Plan(background,m,light,count,heldOut,totalError.toDouble()/heldOut,maximum)
+            return Plan(background,m,light,count,estimate.heldOut,estimate.mean,estimate.maximum,
+                estimate.method,estimate.periodX,estimate.periodY)
         }
         val dark=mask(false);val light=mask(true)
         return when{dark!=null&&light==null->dark;light!=null&&dark==null->light;else->null}

@@ -32,6 +32,20 @@ class NexusComicLetteringMaskTest{
         val texture=IntArray(w*h){i->if((i+i/w)%2==0)0xffbbbbbb.toInt() else 0xff222222.toInt()}
         assertNull(NexusComicLetteringMask.plan(texture,w,h,listOf(box)))
     }
+    @Test fun periodicScreentoneRecoversOnlyObservedLatticePhases(){
+        val background=IntArray(w*h){i->val x=i%w;val y=i/w;val v=if((x%4==0)&&(y%3==0))165 else 225;rgb(v,v,v)}
+        val source=background.copyOf()
+        for(x in listOf(10,18,26))for(y in 11..21)source[y*w+x]=0xff000000.toInt()
+        val plan=NexusComicLetteringMask.plan(source,w,h,listOf(box))!!
+        assertEquals("local-periodic-ink-mask/1",plan.method)
+        assertEquals(4,plan.periodX);assertEquals(3,plan.periodY)
+        assertEquals(33,plan.pixels);assertFalse(plan.lightInk)
+        for(i in source.indices)if(plan.mask[i])assertEquals(background[i],plan.background[i])
+            else assertEquals(background[i],source[i])
+        assertEquals(0,plan.heldOutMaximum)
+        for(y in 0..10)source[y*w+19]=0xff000000.toInt()
+        assertNull(NexusComicLetteringMask.plan(source,w,h,listOf(box)))
+    }
     @Test fun unexplainedColorAndCompetingInkPolaritiesAreRejected(){
         val source=gradient()
         for(y in 11..21){source[y*w+10]=0xff000000.toInt();source[y*w+20]=0xffffffff.toInt()}
