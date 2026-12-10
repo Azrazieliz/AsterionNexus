@@ -30,7 +30,11 @@ class NexusProviderDispatchTest {
         assertEquals("AUDIO",routing.areaForUrl("https://example.org/song.flac","ARTWORK"))
         assertEquals("ASSETS",routing.areaForUrl("https://example.org/model.blend","BOOKS"))
         assertNull(routing.areaForUrl("https://example.org/unknown.zip",""))
-        assertEquals("CREATORS",routing.areaForUrl("https://example.org/unknown.zip","CREATORS"))
+        // The owner removed the separate Creators acquisition module.
+        // An ambiguous archive needs an actual supported destination.
+        assertNull(routing.areaForUrl("https://example.org/unknown.zip","CREATORS"))
+        assertEquals("ASSETS",routing.areaForUrl("https://example.org/unknown.zip","ASSETS"))
+        assertEquals("COMICS",routing.areaForUrl("https://example.org/unknown.zip","COMICS"))
         assertEquals("MMD",routing.areaForUrl("https://example.org/motion.vmd",""))
     }
     @Test fun nestedNativeFolderLabelsRetainTheirConfiguredPublicationCategory(){

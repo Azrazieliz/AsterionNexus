@@ -77,7 +77,10 @@ class ThumbnailCacheRetentionTest {
     @Test fun previewBucketsMatchViewportAndNeverEnlargeSource(){
         assertEquals(384,RemotePreviewSize.bucket(320))
         assertEquals(768,RemotePreviewSize.bucket(650))
-        assertEquals(1024,RemotePreviewSize.bucket(3000))
+        assertEquals(1024,RemotePreviewSize.bucket(1000))
+        assertEquals(1536,RemotePreviewSize.bucket(3000))
+        assertEquals(1536,RemotePreviewSize.bucket(Int.MAX_VALUE))
+        assertEquals(1536 to 768,RemotePreviewSize.fit(3000,1500,1536))
         assertEquals(1536,RemotePreviewSize.bucket(1400,true))
         assertEquals(768 to 384,RemotePreviewSize.fit(2400,1200,768))
         assertEquals(384 to 768,RemotePreviewSize.fit(1200,2400,768))

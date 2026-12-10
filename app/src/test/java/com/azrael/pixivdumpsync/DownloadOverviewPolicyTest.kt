@@ -17,6 +17,9 @@ class DownloadOverviewPolicyTest {
         assertTrue(NexusQueueRowLimiter.isPublication("nexus-staging:sha"))
         assertTrue(NexusQueueRowLimiter.isPublication("open-platform:account"))
         assertFalse(NexusQueueRowLimiter.isPublication("terabox:import"))
+        assertFalse(NexusQueueRowLimiter.isPublication("remote-acquisition:account:1"))
+        assertFalse(UnifiedDownloadsUi.NexusQueueEntry("terabox:import","Cloud","Original","",
+            "ACTIVE",null,10,20,null,null,null,null,"*/*",true).isStorageStage)
     }
 
     @Test fun preparationAndStaleLeasesDoNotAppearAsDownloading(){

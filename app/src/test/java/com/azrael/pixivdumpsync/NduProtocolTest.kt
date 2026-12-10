@@ -19,10 +19,16 @@ class NduProtocolTest {
     }
     @Test fun cloudPathsCannotEscapeTarget() {
         assertEquals("/Nocturne/Kyora",NduSettings.validateDirectory("/Nocturne/Kyora/"))
-        listOf("../test","/../x","/x\\y","/x?yy","/x//y","/","/x\nb").forEach {
+        listOf("../test","/../x","/x/./y","/x\\y","/x//y","/","/x\nb").forEach {
             try { NduSettings.validateDirectory(it); fail("Unsafe directory $it") }
             catch (expected:IllegalArgumentException) { }
         }
+        // Literal provider names are not URL query strings. Retain the
+        // exact directory and prove that its delimiters are encoded.
+        val folder="/Art/Version 1.2? #notes"
+        assertEquals(folder,NduSettings.validateDirectory(folder))
+        assertEquals("dir=%2FArt%2FVersion+1.2%3F+%23notes",
+            NduTeraboxClient.formEncode(mapOf("dir" to folder)))
     }
     @Test fun chunkHostCannotSendNdusToOtherServer() {
         assertEquals("jp-data.terabox.com",

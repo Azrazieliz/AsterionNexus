@@ -16,6 +16,9 @@ class CatalogPageRegressionTest {
         val outcome=CatalogOutcome(emptyList(),listOf("Provider unavailable"),1,0)
         assertEquals(outcome,CatalogDiscovery.pageSlice(outcome,0))
         assertEquals(outcome,CatalogDiscovery.pageSlice(outcome,1))
+        val empty=CatalogOutcome(emptyList(),emptyList(),1,1)
+        assertEquals(0,CatalogDiscovery.pageSlice(empty,0).totalHits)
+        assertFalse(CatalogDiscovery.pageSlice(empty,0).hasMore)
     }
 
     @Test fun recentTransferLimitDoesNotHideOtherStates(){

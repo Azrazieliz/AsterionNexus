@@ -27,7 +27,14 @@ class NexusCompletionRegressionTest {
     @Test fun cjkRoutingAndMixedLanguage(){
         assertEquals("ja",NexusTranslationQueue.language("日本語の文章"))
         assertEquals("ko",NexusTranslationQueue.language("한국어 문장"))
-        assertEquals("zh",NexusTranslationQueue.language("繁體中文"))
+        // Han alone is shared by Japanese and Chinese; do not silently
+        // defer a Japanese original or claim Chinese without evidence.
+        assertNull(NexusTranslationQueue.language("繁體中文"))
+        assertNull(NexusTranslationQueue.language("漢字"))
+        assertEquals("zh",NexusEpubLanguage.choose(org.json.JSONArray(listOf("zh-Hant")),
+            NexusTranslationQueue.language("繁體中文")).language)
+        assertEquals("ja",NexusEpubLanguage.choose(org.json.JSONArray(listOf("ja")),
+            NexusTranslationQueue.language("漢字")).language)
         assertNull(NexusTranslationQueue.language("English text"))
         assertNull(NexusTranslationQueue.language("ひらがな 한글"))
         assertTrue(NexusTranslationQueue.hasCjk("English 中文"))
