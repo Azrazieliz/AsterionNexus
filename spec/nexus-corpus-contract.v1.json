@@ -5,13 +5,13 @@
   "reviewedConsumer": {
     "repository": "Azrazieliz/.asterion",
     "branch": "implementation/checkpoint19-wp09-integration",
-    "latestInspected": "c6e8039afd49a9e3439f342246f7afcf507c666d",
+    "latestInspected": "2171227a35fd74c774a5a8d12d132bf07e273ab5",
     "firstContractInspected": "f5a66222c04f5e8526db542a8b15c7dee50e6efb",
     "readOnly": false,
-    "nexusPinnedRuntime": "c6e8039afd49a9e3439f342246f7afcf507c666d",
+    "nexusPinnedRuntime": "2171227a35fd74c774a5a8d12d132bf07e273ab5",
     "architectureReconciliationIssue": "https://github.com/Azrazieliz/.asterion/issues/2",
-    "previousNexusPinnedRuntime": "8d7766e11062f067a7d8e5be5a0714dbaec96eb7",
-    "runtimeStatus": "integrated source candidate only; provisional WP09 integration pin including merged Java repair and native child/workspace lifecycle corrections; not final production handoff; merged Android/native build and qualification pending; WP04 specialist merge, mutable-URI, K07 authority migration and remaining reconciliation gates open"
+    "previousNexusPinnedRuntime": "c6e8039afd49a9e3439f342246f7afcf507c666d",
+    "runtimeStatus": "integrated source candidate only; provisional WP09 pin including native retained Library candidate query and source-generation revocation corrections; final WP04 integration, full native build, qualification, mutable URI-backed sessions and canonical authority gates remain open"
   },
   "authority": {
     "endpoint": "content://${applicationId}.corpus",
@@ -421,6 +421,37 @@
         "live"
       ],
       "invariant": "Revalidates the retained research grant and original-use tuple without reading original bytes; ordinary library_read does not grant research."
+    },
+    "libraryRetainedSearch": {
+      "request": [
+        "filter (name, mimePrefix, collection, minimumBytes, maximumBytes)",
+        "queryDigest (null for first page)",
+        "cursor (null for first page)",
+        "limit (1..100)"
+      ],
+      "reply": [
+        "queryDigest",
+        "filter",
+        "sourceCount",
+        "completeSourceCount",
+        "populationComplete",
+        "entries",
+        "next",
+        "complete",
+        "consistency",
+        "semanticRelevanceComputed"
+      ],
+      "invariant": "Same-APK read only. Exact authenticated retained observation vector and filter; cursor and digest must match; recheck every source connection. Result is literal metadata candidate retrieval, not semantic relevance or complete live population. No enumeration, hashing, verification, acquisition or mutation starts.",
+      "entries": [
+        "collectionId",
+        "assetId",
+        "assetToken",
+        "contentPin",
+        "mime",
+        "displayName",
+        "originalBytes"
+      ],
+      "original": "Existing libraryMetadata/libraryOriginal accept retained asset tokens, bind their exact inventory lease and source revision."
     }
   },
   "identities": {

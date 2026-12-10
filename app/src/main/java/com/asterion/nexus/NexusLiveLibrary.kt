@@ -257,6 +257,7 @@ internal object NexusLiveLibrary{
                 "CURSOR","Continuation belongs to another retained query")
             decoded
         }
+        P.require(pin.sources.size<=256,"RESOURCE","Retained native query source extent; select a bounded source view")
         val position=previous?.let{NexusRetainedLibraryQuery.Cursor(pin.digest,it.getInt("source"),it.getLong("ordinal"))}
         val page=NexusRetainedLibraryQuery.page(c,pin,position,limit)
         val eligible=pin.sources.filter{filter.collection.isEmpty()||it.collection==filter.collection}

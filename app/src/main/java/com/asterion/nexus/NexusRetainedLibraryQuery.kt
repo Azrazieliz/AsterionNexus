@@ -36,7 +36,7 @@ internal object NexusRetainedLibraryQuery{
     data class Row(val source:Source,val entry:NexusCorpusInventory.Entry)
     data class Page(val rows:List<Row>,val next:Cursor?)
     internal fun pin(filter:Filter,sources:List<Source>):Pin{
-        require(sources.size<=256&&sources.map{it.collection}.distinct().size==sources.size)
+        require(sources.map{it.collection}.distinct().size==sources.size)
         require(sources.all{it.count>=0&&it.state in setOf("READY","PENDING","SCANNING","FAILED","NOT_CAPTURED")&&
             (it.inventory.isNotEmpty()||it.count==0L&&it.state=="NOT_CAPTURED")})
         val ordered=sources.sortedBy{it.collection}
