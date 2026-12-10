@@ -15890,5 +15890,129 @@
       "physical_control": "offline as owner reported",
       "qualification_complete": false
     }
+  },
+  "continuation_interoperability_native_query_20261210": {
+    "status": "independent_interoperability_repairs_compiled_not_final_release",
+    "starting_head": "5d1c268e9c40c1c9a13d37fa93239ff6bc49488c",
+    "verified_nexus_candidate": "17b84ec99df125cca79a6fb2b8670b201d0e0ca4",
+    "runtime_pin": "2171227a35fd74c774a5a8d12d132bf07e273ab5",
+    "final_runtime_pin": false,
+    "changes": [
+      {
+        "sha": "ac54e0c82b31d16b50ba7780413cf9a1da8cba3c",
+        "scope": "Exact source connection epochs for preparation, retained queries and original leases; owner cancellation and release after source revocation."
+      },
+      {
+        "sha": "bae7a70d69cd8c2c2878a1a0639b6c57e3c252ba",
+        "scope": "Same-APK retained metadata candidate search with typed filter, bounded signed revision-bound continuation and exact original/metadata access."
+      },
+      {
+        "sha": "17b84ec99df125cca79a6fb2b8670b201d0e0ca4",
+        "scope": "Pin exact provisional native read-port consumer, synchronize corpus contract."
+      }
+    ],
+    "upstream_changes": [
+      {
+        "sha": "2171227a35fd74c774a5a8d12d132bf07e273ab5",
+        "scope": "Native retained Library query dispatch and admission, coverage and scope validation; not semantic relevance."
+      },
+      {
+        "sha": "5cfb47dbe901babd00270ceab5793aa43bbf501d",
+        "scope": "Cargo-resolved WebP lock repair (253 packages, no changed versions) and native test fixture syntax corrections."
+      },
+      {
+        "sha": "52bbfea326a3ba02f376ae253e2edd4e5d2c1ef0",
+        "scope": "Native reachability AST delimiter correction and isolated regression dependency cache."
+      }
+    ],
+    "validation": {
+      "pc_javac": {
+        "runtime": "2171227a35fd74c774a5a8d12d132bf07e273ab5",
+        "android_api": 36,
+        "sources": 35,
+        "exit_code": 0,
+        "warnings": 3,
+        "receipt": "https://github.com/Azrazieliz/Asterion-Control-Bridge/blob/main/results/nexus-update-20261210-interop-java-2171227-02.json"
+      },
+      "nexus": {
+        "candidate": "17b84ec99df125cca79a6fb2b8670b201d0e0ca4",
+        "compile": "passed",
+        "spec": {
+          "result": "passed",
+          "run": 48593525819
+        },
+        "ui": {
+          "result": "passed",
+          "run": 48593526055
+        },
+        "regression_run": 48593525926,
+        "app": {
+          "total": 1606,
+          "passed": 1592,
+          "failed": 1,
+          "skipped": 13
+        },
+        "fusion": {
+          "total": 507,
+          "passed": 395,
+          "failed": 0,
+          "skipped": 112
+        },
+        "rounder": {
+          "total": 3,
+          "passed": 3,
+          "failed": 0,
+          "skipped": 0
+        },
+        "new_regressions_passed": 3
+      },
+      "frozen_provider_gate": {
+        "status": "failed",
+        "expected_revalidation": [
+          "JavGuruJkNativeHls.kt",
+          "FullPornerParallelOriginal.kt"
+        ],
+        "baseline_changed": false
+      },
+      "native": {
+        "initial_run": 48594298938,
+        "lock_resolution_run": 48594876261,
+        "locked_dependency_resolution": "passed at 5cfb47dbe901babd00270ceab5793aa43bbf501d; compiler then reported delimiter defect",
+        "locked_compile_run": 48595380131,
+        "latest_runs": [
+          {
+            "id": 48595742315,
+            "status": "in_progress",
+            "conclusion": null
+          }
+        ],
+        "full_native_qualification_complete": false
+      }
+    },
+    "control": {
+      "pc": "reachable",
+      "phone": "paired SM-S948B reachable",
+      "owner_signer_ready": true,
+      "toolchain_receipt": "https://github.com/Azrazieliz/Asterion-Control-Bridge/blob/main/results/nexus-update-20261210-1716-toolchain-preflight-01.json",
+      "windows_rust_and_bash_available": false,
+      "wsl_installed": false,
+      "phone_launch": "rejected: foreground Asterion Control required",
+      "local_qairt_license_ack": false,
+      "device_data_unchanged": true
+    },
+    "remaining": {
+      "wp04_head": "48b813c8980c52b49d10da2f134a23b7cf42848c",
+      "wp04_merged": false,
+      "final_wp09": false,
+      "full_native_semantic_search_and_deltas": "not qualified; implemented candidate retrieval only",
+      "mutable_uri_session": "not closed",
+      "native_acquisition_recovery_after_revocation": "not closed",
+      "canonical_migration_and_authority_cutover": "not executed or qualified",
+      "physical_provider_acceptance": "pending",
+      "production_build": "not complete",
+      "apk_signed": false,
+      "apk_transferred": false
+    },
+    "coordination": "https://github.com/Azrazieliz/.asterion/issues/2#issuecomment-7593186212"
   }
 }
