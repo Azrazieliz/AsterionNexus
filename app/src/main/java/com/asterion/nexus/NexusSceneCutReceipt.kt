@@ -9,7 +9,7 @@ internal object NexusSceneCutReceipt {
     const val METHOD="visual-edge-review-v2"
     const val DECODED_METHOD="decoded-av-repeat-v1"
     fun decode(log:JSONArray):List<NexusSceneCutPolicy.Cut>{
-        require(log.toString().length<=128*1024){"Review log too large"}
+        require(log.length()<=600&&log.toString().length<=NexusEpisodeProofReceipt.MAX_REVIEW_CHARS){"Review log too large"}
         val result=ArrayList<NexusSceneCutPolicy.Cut>()
         for(i in 0 until log.length()){
             val row=log.getJSONObject(i)

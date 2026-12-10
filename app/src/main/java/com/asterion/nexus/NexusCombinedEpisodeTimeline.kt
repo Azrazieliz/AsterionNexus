@@ -72,6 +72,6 @@ internal object NexusCombinedEpisodeTimeline {
         require(exact.bindings.all{NexusSceneCutPolicy.contains(timeline,it.witness)})
         return timeline
     }
-    fun bounds(timeline:List<NexusSceneCutPolicy.Range>,ids:List<String>):List<List<LongArray>>=
+    fun bounds(timeline:List<NexusSceneCutPolicy.Range>,ids:List<String>):List<List<LongArray>> =
         ids.map{id->timeline.filter{it.sha==id}.map{longArrayOf(it.start,it.end)}}
 }

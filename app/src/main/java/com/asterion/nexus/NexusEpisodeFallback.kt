@@ -125,7 +125,7 @@ internal object NexusEpisodeFallback {
     fun load(context:Context,title:String,ids:List<String>):Plan?{
         val file=receipt(context,title,ids)
         val bytes=try{file.openRead().use{input->
-            val limit=256*1024
+            val limit=NexusEpisodeProofReceipt.MAX_PLAN_BYTES
             val out=java.io.ByteArrayOutputStream()
             val block=ByteArray(8192)
             while(true){
@@ -191,9 +191,12 @@ internal object NexusEpisodeFallback {
         if(exact.length()>0)value.put("exact_cuts",exact)
         if(decoded!=null)value.put("decoded_cuts",decoded)
         val plan=decode(value,title,ids)
+        require(plan.evidence.length<=NexusEpisodeProofReceipt.MAX_REVIEW_CHARS)
+        val bytes=value.toString().toByteArray(Charsets.UTF_8)
+        require(bytes.size<=NexusEpisodeProofReceipt.MAX_PLAN_BYTES)
         if(Thread.currentThread().isInterrupted)throw java.io.InterruptedIOException("Assembly cancelled")
         val file=receipt(context,title,ids);val stream=file.startWrite()
-        try{stream.write(value.toString().toByteArray(Charsets.UTF_8));file.finishWrite(stream)}
+        try{stream.write(bytes);file.finishWrite(stream)}
         catch(e:Exception){file.failWrite(stream);throw e}
         return plan
     }

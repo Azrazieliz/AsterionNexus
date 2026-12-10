@@ -26,7 +26,7 @@ class NexusCombinedEpisodeTimelineTest {
         for(cut in listOf(
             NexusSceneCutPolicy.Cut(range(a,1000,13000),range(c,30000,42000)),
             NexusSceneCutPolicy.Cut(range(b,5000,15000),range(c,30000,40000)))){
-            try{NexusCombinedEpisodeTimeline.combined(e,listOf(cut),durations);fail("Invalid cut admitted")}
+            try{NexusCombinedEpisodeTimeline.combined(e,listOf(cut),durations);throw AssertionError("Invalid cut admitted")}
             catch(expected:IllegalArgumentException){}
         }
     }

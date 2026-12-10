@@ -138,7 +138,7 @@ object NexusVideoExport {
             .put("hevc",profile.hevc).put("mute",profile.mute).put("omit_other_tracks",profile.omitOtherTracks).put("duration_ms",duration)
         if(profile.requiredAudioChannels>0)spec.put("required_audio_channels",profile.requiredAudioChannels)
         if(profile.requiredAudioRate>0)spec.put("required_audio_rate",profile.requiredAudioRate)
-        require(reviewEvidence.length<=128*1024){"Review log too large"}
+        require(reviewEvidence.length<=NexusEpisodeProofReceipt.MAX_REVIEW_CHARS){"Review log too large"}
         val review=JSONArray(reviewEvidence)
         NexusSceneCutReceipt.requireValid(clips,review,profile.mute)
         NexusEpisodeProofReceipt.requireValid(clips,inputs.mapValues{it.value.duration},review,profile.mute)
