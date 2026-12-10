@@ -48,6 +48,15 @@ final class NexusReaderPagePolicy {
     // OWNER-READER: Pages remain pages; continuous mode follows the
     // current viewport (portrait vertical, landscape horizontal).
     static int restoreLayout(int stored,boolean landscape){return stored==1||stored==2?(landscape?2:1):0;}
+    static boolean normalizedAnchor(double fraction){
+        return Double.isFinite(fraction)&&fraction>=0&&fraction<=1;
+    }
+    /** A cross-axis anchor is portable only with a real normalized extent.
+     * Raw pixel offsets from an old axis may never be reused on the new one. */
+    static boolean canRestoreContinuousAnchor(int saved,int current,double fraction){
+        return (saved==1||saved==2)&&(current==1||current==2)&&
+            (saved==current||normalizedAnchor(fraction));
+    }
     static int boundaryDelta(boolean horizontal,float dx,float dy,float threshold,boolean atStart,boolean atEnd){
         if(!Float.isFinite(dx)||!Float.isFinite(dy)||threshold<=0)return 0;
         float along=horizontal?dx:dy,cross=horizontal?dy:dx;

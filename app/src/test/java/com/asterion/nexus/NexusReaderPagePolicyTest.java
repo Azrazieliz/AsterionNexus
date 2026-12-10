@@ -45,6 +45,16 @@ public class NexusReaderPagePolicyTest {
         assertTrue((long)huge[0]*huge[1]<=6_000_000L);
         assertTrue(Math.max(huge[0],huge[1])<=4096);
     }
+    @Test public void continuousAnchorSurvivesAxisChangeOnlyWithNormalizedExtent(){
+        assertTrue(NexusReaderPagePolicy.canRestoreContinuousAnchor(1,2,0.42));
+        assertTrue(NexusReaderPagePolicy.canRestoreContinuousAnchor(2,1,0.0));
+        assertTrue(NexusReaderPagePolicy.canRestoreContinuousAnchor(1,1,-1.0));
+        assertFalse(NexusReaderPagePolicy.canRestoreContinuousAnchor(1,2,-1.0));
+        assertFalse(NexusReaderPagePolicy.canRestoreContinuousAnchor(2,1,Double.NaN));
+        assertFalse(NexusReaderPagePolicy.canRestoreContinuousAnchor(1,2,1.01));
+        assertFalse(NexusReaderPagePolicy.canRestoreContinuousAnchor(0,1,0.42));
+        assertFalse(NexusReaderPagePolicy.canRestoreContinuousAnchor(2,0,0.42));
+    }
     @org.junit.Test public void normalizedContinuousAnchorSurvivesViewportChange(){
         org.junit.Assert.assertEquals(0.25,NexusReaderPagePolicy.anchorFraction(300,1200),0.00001);
         org.junit.Assert.assertEquals(500,NexusReaderPagePolicy.anchorOffset(0.25,2000));

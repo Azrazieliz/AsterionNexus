@@ -754,9 +754,12 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                 layoutMode=selectedMatch?0:NexusReaderPagePolicy.restoreLayout(savedLayout,landscape());
                 matchFocusPending=selectedMatch&&!rasterMode()&&!indexedMatch.matched().isBlank();
                 var preferences=getPreferences(Context.MODE_PRIVATE);
+                int savedScrollLayout=preferences.getInt(sourceKey+":scroll-layout",-1);
+                double savedRasterFraction=preferences.getFloat(sourceKey+":raster-fraction",-1f);
                 boolean samePosition=bound&&initial==preferences.getInt(sourceKey+":scroll-page",-1)&&
                     preferences.getInt(sourceKey+":scroll-mode",mode)==mode&&
-                    (mode==0||layoutMode==preferences.getInt(sourceKey+":scroll-layout",-1));
+                    (mode==0||layoutMode==savedScrollLayout||
+                        (rasterContinuous()&&NexusReaderPagePolicy.canRestoreContinuousAnchor(savedScrollLayout,layoutMode,savedRasterFraction)));
                 if(restoredSession&&restoredBound&&restoredPage==initial&&restoredTextFraction>=0&&!rasterMode()){
                     restoreChapter=initial;restoreFraction=restoredTextFraction;
                 }else if(useBookmark){restoreChapter=initial;restoreFraction=initialBookmark.fraction;}
@@ -767,10 +770,12 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                 if(rasterContinuous()){
                     requestedPage=initial;position.setText("Opening page "+(initial+1)+" / "+count);
                     boolean exactInstance=restoredBound&&restoredPage==initial&&restoredRasterAnchor>=0&&
-                        restoredLayout==layoutMode;
+                        NexusReaderPagePolicy.canRestoreContinuousAnchor(restoredLayout,layoutMode,restoredRasterFraction);
                     int anchor=exactInstance?restoredRasterAnchor:samePosition?preferences.getInt(sourceKey+":scroll-anchor",initial):initial;
-                    int offset=exactInstance?restoredRasterOffset:samePosition?preferences.getInt(sourceKey+":scroll-offset",0):0;
-                    double relative=exactInstance?restoredRasterFraction:samePosition?preferences.getFloat(sourceKey+":raster-fraction",-1f):-1;
+                    int offset=exactInstance?(restoredLayout==layoutMode?restoredRasterOffset:0):
+                        samePosition&&savedScrollLayout==layoutMode?preferences.getInt(sourceKey+":scroll-offset",0):0;
+                    double relative=exactInstance?restoredRasterFraction:samePosition?savedRasterFraction:-1;
+                    if(!NexusReaderPagePolicy.normalizedAnchor(relative))relative=-1;
                     if(anchor<0||anchor>=count){anchor=initial;offset=0;relative=-1;}
                     openContinuous(offset,anchor,relative);
                 }
