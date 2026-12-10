@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Exact upstream Java API source qualification only. No native build,
+# AAR, QAIRT/license acknowledgement, package, installation or deployment.
+set -euo pipefail
+out=${1:?Source verification JAR output required}
+root=$(cd "$(dirname "$0")/.." && pwd)
+source_dir="$root/vendor/asterion-format"
+expected=$(git -C "$root" rev-parse HEAD:vendor/asterion-format)
+test "$(git -C "$source_dir" rev-parse HEAD)" = "$expected"
+test -z "$(git -C "$source_dir" status --porcelain --untracked-files=normal -- native/android/src)"
+sdk=${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}
+test -n "$sdk"
+jar_file="$sdk/platforms/android-36/android.jar"
+test -s "$jar_file"
+mapfile -t sources < <(find "$source_dir/native/android/src/org/asterion/runtime" -type f -name '*.java' -print | sort)
+test "${#sources[@]}" -gt 0
+mkdir -p "$(dirname "$out")"
+stage=$(mktemp -d "$(dirname "$out")/source-check.XXXXXXXX")
+trap 'rm -rf "$stage"' EXIT
+mkdir "$stage/classes"
+echo "Compiling ${#sources[@]} actual upstream Java files at $expected for source verification only"
+javac --release 8 -classpath "$jar_file" -d "$stage/classes" "${sources[@]}"
+jar cf "$stage/runtime-java-only.jar" -C "$stage/classes" .
+mv "$stage/runtime-java-only.jar" "$out"
+sha256sum "$out"

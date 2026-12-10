@@ -43,6 +43,21 @@ val preparedNativeRuntime = providers.environmentVariable("ASTERION_PREPARED_RUN
     ?.takeIf { it.isNotBlank() }?.let { file(it) }
 val nativeRuntimeProfile = if (preparedNativeRuntime != null) "phone" else nativeRuntimeHost
 
+// An explicitly selected source-verification invocation compiles the
+// actual pinned upstream Java API, without licensing, building or packaging
+// native binaries. It is not a replacement runtime or an installable variant.
+val sourceVerification = providers.gradleProperty("nexusSourceVerification").orNull == "true"
+if (sourceVerification) {
+    val allowed = setOf(":app:compileDebugKotlin", ":app:compileDebugJavaWithJavac",
+        ":app:testDebugUnitTest", ":fusion:testDebugUnitTest", ":rounder:compileDebugJavaWithJavac",
+        ":app:verifyFrozenVideoProviders")
+    require(gradle.startParameter.taskNames.isNotEmpty() &&
+        gradle.startParameter.taskNames.all { it in allowed }) {
+        "Source verification can only compile debug sources and run local JVM regressions; no APK packaging"
+    }
+    require(preparedNativeRuntime == null) { "Source verification must not admit a runtime artifact" }
+}
+
 android {
     namespace = "com.azrael.pixivdumpsync"
     compileSdk = 36
@@ -236,8 +251,33 @@ val buildAsterionSdk by tasks.registering(Exec::class) {
     }
 }
 
+val sourceVerificationJar = layout.buildDirectory.file("asterion-source-verification/runtime-java-only.jar")
+val compileAsterionSourceVerification by tasks.registering(Exec::class) {
+    val root = rootProject.layout.projectDirectory
+    val script = root.file("scripts/compile_asterion_source_verification.sh")
+    inputs.file(script)
+    inputs.dir(root.dir("vendor/asterion-format/native/android/src"))
+    inputs.property("runtimeRevision", providers.exec {
+        workingDir(root.asFile)
+        commandLine("git", "rev-parse", "HEAD:vendor/asterion-format")
+    }.standardOutput.asText.map { it.trim() })
+    outputs.file(sourceVerificationJar)
+    commandLine("bash", script.asFile, sourceVerificationJar.get().asFile)
+}
+if (sourceVerification) gradle.taskGraph.whenReady {
+    check(allTasks.none { task ->
+        task.path == ":app:buildAsterionSdk" ||
+            (task.project == project && task.name.matches(Regex("^(assemble|bundle|install|package|sign)(Debug|Release|Preview|Pilot|Phonepilot|Fieldpilot|Providerpilot|Acceptance)$")))
+    }) { "Source-only verification must never produce an APK or consume a native runtime build" }
+}
+
 dependencies {
-    implementation(files(asterionSdk.map { it.file("asterion-runtime.aar") }).builtBy(buildAsterionSdk))
+    if (sourceVerification) {
+        compileOnly(files(sourceVerificationJar).builtBy(compileAsterionSourceVerification))
+        testImplementation(files(sourceVerificationJar).builtBy(compileAsterionSourceVerification))
+    } else {
+        implementation(files(asterionSdk.map { it.file("asterion-runtime.aar") }).builtBy(buildAsterionSdk))
+    }
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.webkit:webkit:1.12.1")
     implementation("com.google.android.filament:filament-utils-android:1.56.0")

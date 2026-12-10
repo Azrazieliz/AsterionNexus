@@ -1,0 +1,52 @@
+name: Nexus source-only compilation and regression
+
+on:
+  push:
+    branches: [work/nexus-production-correction-20261206]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nexus-source-only-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  source-verification:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
+      - name: Confirm exact pinned runtime and Android API
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C vendor/asterion-format rev-parse HEAD)" = "$(git rev-parse HEAD:vendor/asterion-format)"
+          if [[ ! -s "$ANDROID_HOME/platforms/android-36/android.jar" ]]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36"
+          fi
+          test -s "$ANDROID_HOME/platforms/android-36/android.jar"
+      - name: Compile real Android Java and Kotlin sources only
+        run: gradle --no-daemon --max-workers=2 -PnexusSourceVerification=true :app:verifyFrozenVideoProviders :app:compileDebugKotlin :app:compileDebugJavaWithJavac --stacktrace
+      - name: Run existing and new JVM source regressions
+        run: gradle --no-daemon --max-workers=2 -PnexusSourceVerification=true :fusion:testDebugUnitTest :app:testDebugUnitTest --stacktrace
+      - name: Retain test reports only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nexus-source-verification-reports-${{ github.sha }}
+          path: |
+            app/build/test-results/testDebugUnitTest/
+            fusion/build/test-results/testDebugUnitTest/
+          if-no-files-found: ignore
+          retention-days: 7

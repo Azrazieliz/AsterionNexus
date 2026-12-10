@@ -168,10 +168,14 @@ def check():
     assert 'onClick={showMore=false;select(target,choice)}' in nav
     assert '"Transfers"->"Downloads"' in nav and '"Activity"->"Automation"' in nav
     downloads=workspace.split("private fun NexusUnifiedTransfers(",1)[1].split("private val cloudPreviewSlots",1)[0]
-    assert 'mutableStateOf("Board")' in downloads and '"Board","Active"->row.state=="ACTIVE"' in downloads
+    assert 'var filter by rememberSaveable{mutableStateOf("Board")}' in downloads
+    assert '"Board"->NexusDownloadBoardPolicy.isBoardRow(row.isDownloading,row.isStorageStage)' in downloads
+    assert '"Active"->row.state=="ACTIVE"' in downloads
+    board=(APP/"java/com/asterion/nexus/NexusDownloadBoardPolicy.kt").read_text(encoding="utf-8")
+    assert 'downloading&&!storageStage' in board, "Board shows real acquisition transfers, not verification or storage"
     assert all(x in downloads for x in ('"Downloaded"','"Failed"','"Queued"','"Back to board"'))
-    assert 'if(filter=="Publication")row.isPublication else !row.isPublication' in downloads, "Separate acquisition from publication records"
-    assert 'val sourceCounts=totals?.values' in downloads, "Include direct cloud acquisition totals"
+    assert '"Needs action"->row.state in setOf("HELD","PAUSED")' in downloads and 'row.isStorageStage&&(row.state!="DONE"||row.perform!=null)' in downloads
+    assert 'val acquisitionTotals=totals?.filterKeys{it!="TeraBox"}?.values' in downloads and 'val sourceCounts=acquisitionTotals' in downloads, "Separate source totals from storage stages without hiding recovery"
     assert 'if(filter=="Board"&&!latestReadOk)emptyList()' in downloads, "Stale rows must not claim to be downloading now"
     assert 'status="Showing "+entries.size' in downloads
     fixed_feedback,scrolling_lane=downloads.split('        LazyColumn(modifier=Modifier.weight(1f)',1)
@@ -182,7 +186,7 @@ def check():
     assert '"Transfers"->NexusUnifiedTransfers()' in workspace, "Downloads must own its launch feedback"
     checked_open='performDownloadAction("Could not open this downloaded file.")'
     assert checked_open in downloads
-    open_block=downloads.split(checked_open,1)[1].split('}else if(item.perform',1)[0]
+    open_block=downloads.split(checked_open,1)[1].split('if(item.perform!=null',1)[0]
     assert 'NexusFileOpen.open(ctx,Uri.parse(item.savedUri),item.mime,item.title)' in open_block, (
         "The Downloads banner, not the generic workspace, must catch synchronous viewer launch errors"
     )
