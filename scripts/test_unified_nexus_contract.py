@@ -533,21 +533,47 @@ def catalogue_scope_regression():
 
 def review_uri_regression():
     source=(ROOT/"fusion/src/main/java/com/ailm/android/runtime/LocalRepository.kt").read_text(encoding="utf-8")
+    store=(ROOT/"fusion/src/main/java/com/ailm/android/runtime/NexusArtworkCatalogStore.kt").read_text(encoding="utf-8")
+    scope=re.search(r'ELIGIBLE_SCOPE = """(.*?)"""',store,re.S).group(1)
     method=source.split("fun reviewQueue(",1)[1]
     expression=re.search(r"SELECT r\.review_id, (CASE .*?), COALESCE\(r\.image_id, 0\)",method).group(1)
+    marker="${NexusArtworkCatalogStore.ELIGIBLE_SCOPE}"
+    assert expression.count(marker)==1, "Review must use the actual shared library eligibility predicate"
+    expression=expression.replace(marker,scope)
     with sqlite3.connect(":memory:") as db:
-        db.execute("CREATE TABLE images(image_id INTEGER PRIMARY KEY,active INTEGER,uri TEXT)")
-        db.execute("CREATE TABLE review_items(review_id INTEGER PRIMARY KEY,image_id INTEGER,image_uri TEXT)")
-        db.execute("CREATE TABLE nexus_artwork_catalog_bindings(image_id INTEGER PRIMARY KEY,conflicted INTEGER)")
-        db.execute("CREATE TABLE nexus_artwork_catalog_exclusions(image_id INTEGER PRIMARY KEY)")
-        db.executemany("INSERT INTO images VALUES(?,?,?)",[(1,1,"content://current"),(2,0,"content://inactive")])
+        db.executescript("""
+        CREATE TABLE images(image_id INTEGER PRIMARY KEY,active INTEGER,uri TEXT,folder_uri TEXT);
+        CREATE TABLE review_items(review_id INTEGER PRIMARY KEY,image_id INTEGER,image_uri TEXT);
+        CREATE TABLE library_folders(folder_uri TEXT PRIMARY KEY,enabled INTEGER);
+        CREATE TABLE nexus_artwork_catalog_accounts(account TEXT PRIMARY KEY,authorized INTEGER);
+        CREATE TABLE nexus_artwork_catalog_bindings(image_id INTEGER PRIMARY KEY,account TEXT,path TEXT,authorized INTEGER,conflicted INTEGER);
+        CREATE TABLE nexus_artwork_catalog_exclusions(image_id INTEGER PRIMARY KEY);
+        CREATE TABLE nexus_artwork_catalog_roots(folder_uri TEXT PRIMARY KEY,account TEXT,path TEXT);
+        INSERT INTO library_folders VALUES('a-root',1),('a-art',1);
+        INSERT INTO nexus_artwork_catalog_accounts VALUES('a',1);
+        INSERT INTO nexus_artwork_catalog_roots VALUES('a-root','a','/'),('a-art','a','/Art');
+        """)
+        db.executemany("INSERT INTO images VALUES(?,?,?,?)",[(1,1,"content://current","a-root"),(2,0,"content://inactive","a-root")])
         db.executemany("INSERT INTO review_items VALUES(?,?,?)",[(10,1,"content://old"),(11,2,"content://stale"),(12,9,"content://missing"),(13,None,"content://legacy")])
-        rows=db.execute("SELECT r.review_id, "+expression+" FROM review_items r LEFT JOIN images i ON i.image_id=r.image_id ORDER BY r.review_id").fetchall()
-        assert rows==[(10,"content://current"),(11,""),(12,""),(13,"content://legacy")],rows
-        db.execute("INSERT INTO nexus_artwork_catalog_bindings VALUES(1,1)")
-        conflict=db.execute("SELECT "+expression+" FROM review_items r LEFT JOIN images i ON i.image_id=r.image_id WHERE r.review_id=10").fetchone()[0]
-        assert conflict=="", "Replaced provider original must not inherit the previous Review image identity"
-    print("PASS: Review resolves live image identity without reopening stale or deleted originals")
+        db.execute("INSERT INTO nexus_artwork_catalog_bindings VALUES(1,'a','/Art/current.png',1,0)")
+        sql="SELECT r.review_id, "+expression+" FROM review_items r LEFT JOIN images i ON i.image_id=r.image_id"
+        assert db.execute(sql+" ORDER BY r.review_id").fetchall()==[(10,"content://current"),(11,""),(12,""),(13,"content://legacy")]
+        for table,field,value in [
+            ("nexus_artwork_catalog_bindings","conflicted",1),
+            ("nexus_artwork_catalog_bindings","authorized",0),
+            ("nexus_artwork_catalog_accounts","authorized",0),
+            ("library_folders","enabled",0)
+        ]:
+            db.execute("SAVEPOINT restricted_scope")
+            where=" WHERE folder_uri='a-art'" if table=="library_folders" else ""
+            db.execute(f"UPDATE {table} SET {field}=?"+where,(value,))
+            assert db.execute(sql+" WHERE r.review_id=10").fetchone()==(10,""), (table,field)
+            db.execute("ROLLBACK TO restricted_scope")
+            db.execute("RELEASE restricted_scope")
+        db.execute("INSERT INTO nexus_artwork_catalog_exclusions VALUES(1)")
+        assert db.execute(sql+" WHERE r.review_id=10").fetchone()==(10,"")
+    print("PASS: Review resolves live image identity and shared authorized scope without reopening stale or excluded originals")
+
 
 def preview_cursor_regression():
     # Execute the production SQL against a representative concurrent backfill
