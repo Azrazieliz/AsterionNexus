@@ -405,8 +405,12 @@ def artwork_ingress_regression(registry):
     assert 'db.commitTimelinePage(source,identity,pinned.route,pinned.next,page.next,true,2,page.observations)' in x
     assert 'require(pinned.userId==identity)' in x and 'getPage(pinned.route,pinned.next)' in x
     pixiv=(APP/"java/com/azrael/pixivdumpsync/FileStore.kt").read_text(encoding="utf-8")
-    assert pixiv.index('artworkIngressScope(context,"kuroha",imageUrl)') < pixiv.index("URL(imageUrl).openConnection()")
-    assert 'requestedUploadScope=uploadScope' in pixiv
+    ingress=pixiv.split("private fun saveImageForFilename(",1)[1].split("fun extensionFromUrl(",1)[0]
+    assert ingress.index('artworkIngressScope(context,"kuroha",imageUrl)') < ingress.index("NetworkRoute.acquisitionConnection(context,referer,imageUrl)")
+    assert 'requestedUploadScope!=null&&requestedUploadScope!=uploadScope' in ingress
+    assert 'db.sourceAllowed(grant)' in ingress and 'db.commitPublicationGrant(' in ingress
+    assert 'requestedUploadScope=uploadScope' in ingress and 'stop=::stopped,publicationGate=gate' in ingress
+    assert 'URL(imageUrl).openConnection()' not in ingress, "Pixiv must retain the admitted acquisition network route"
     print("PASS: artwork acquisition scope isolation and staging accounting SQL fixtures")
 
 def taxonomy_revision_regression():
