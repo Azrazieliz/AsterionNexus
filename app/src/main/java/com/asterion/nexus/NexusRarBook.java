@@ -95,7 +95,10 @@ public final class NexusRarBook implements Closeable {
         return preflight(file,length,extraction,true,cancelled);
     }
     static boolean nativeRar4Eligible(File source,java.util.function.BooleanSupplier cancelled)throws IOException{
-        try(SeekableReadOnlyByteChannel channel=new FileVolume(null,source).getChannel()){
+        SeekableReadOnlyByteChannel channel=new FileVolume(null,source).getChannel();
+        // Junrar's channel has close(), but does not implement AutoCloseable.
+        // Preserve try-with-resources suppression of secondary close errors.
+        try(Closeable release=channel::close){
             return nativeRar4Eligible(channel,source.length(),true,cancelled);
         }
     }

@@ -202,7 +202,7 @@ public final class NexusSearchActivity extends Activity {
             final int selected=mode.getSelectedItemPosition();
             worker.submit(()->{
                 try{
-                    JSONObject response=AsterionSearchHub.searchForNexus(this,query,selected,0);
+                    JSONObject response=AsterionSearchHub.searchForNexus(this,query,selected,0,null);
                     JSONArray items=response.optJSONArray("items");
                     ArrayList<Result> found=new ArrayList<>();
                     if(items!=null)for(int i=0;i<items.length();i++){
