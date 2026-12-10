@@ -37,9 +37,12 @@ jobs:
           fi
           test -s "$ANDROID_HOME/platforms/android-36/android.jar"
       - name: Compile real Android Java and Kotlin sources only
-        run: gradle --no-daemon --max-workers=2 -PnexusSourceVerification=true :app:verifyFrozenVideoProviders :app:compileDebugKotlin :app:compileDebugJavaWithJavac --stacktrace
+        run: gradle --no-daemon --max-workers=2 -PnexusSourceVerification=true :app:compileDebugKotlin :app:compileDebugJavaWithJavac --stacktrace
       - name: Run existing and new JVM source regressions
         run: gradle --no-daemon --max-workers=2 -PnexusSourceVerification=true :fusion:testDebugUnitTest :app:testDebugUnitTest --stacktrace
+      - name: Check frozen provider acceptance independently
+        if: always()
+        run: gradle --no-daemon --max-workers=2 -PnexusSourceVerification=true :app:verifyFrozenVideoProviders --stacktrace
       - name: Retain test reports only
         if: always()
         uses: actions/upload-artifact@v4

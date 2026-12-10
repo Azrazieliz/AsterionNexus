@@ -30,6 +30,14 @@ class NexusCorpusLibraryScopeTest {
         assertTrue(scope.allowsPurpose("recognition"))
         assertTrue(scope.allowsPurpose("train_owned_candidate"))
         assertTrue(scope.allowsCanonicalRead())
+        assertTrue(scope.allowsInventoryPurpose("library_read"))
+        assertFalse(scope.allowsInventoryPurpose("research"))
+        assertFalse(scope.allowsInventoryPurpose("construct_owned_file"))
+        assertFalse(scope.allowsInventoryPurpose("train_owned_candidate"))
+        assertFalse(scope.allowsInventoryPurpose("recognition"))
+        val retained=scope.copy(inherited=false,purposes=listOf("recognition"))
+        assertTrue(retained.allowsInventoryPurpose("recognition"))
+        assertFalse(retained.allowsInventoryPurpose("library_read"))
         assertFalse(scope.copy(inherited=false).allowsPurpose("recognition"))
     }
 }

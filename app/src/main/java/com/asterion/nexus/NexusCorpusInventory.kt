@@ -154,7 +154,7 @@ internal object NexusCorpusInventory{
         NexusPartnerBridge.requireCorpusApproval(c,p)
         val s=NexusCorpusConsent.requireScope(c,p,i.collection)
         NexusCorpusConsent.requireConnection(s,i.connectionEpoch)
-        P.require(s.kind in setOf("terabox","device-tree","registry-all")&&s.allowsPurpose(i.purpose)&&(s.inherited||i.expires>System.currentTimeMillis())&&
+        P.require(s.kind in setOf("terabox","device-tree","registry-all")&&s.allowsInventoryPurpose(i.purpose)&&(s.inherited||i.expires>System.currentTimeMillis())&&
             i.state!="CANCELLED","REVOKED","Inventory authorization ended")
         return s
     }
@@ -227,7 +227,7 @@ internal object NexusCorpusInventory{
         val s=NexusCorpusConsent.requireScope(c,p,P.text(b,"collectionId",64))
         val purpose=P.purposes(JSONArray().put(P.text(b,"purpose",80))).single()
         P.require(!onlyCatalogue||(s.inherited&&s.kind=="terabox"&&s.root=="/"&&purpose=="library_read"),"PERMISSION","Catalogue-only observation requires an inherited cloud account root")
-        P.require(s.kind in setOf("terabox","device-tree","registry-all")&&s.allowsPurpose(purpose),"PERMISSION","Authorize an exact provider folder and purpose")
+        P.require(s.kind in setOf("terabox","device-tree","registry-all")&&s.allowsInventoryPurpose(purpose),"PERMISSION","Authorize an exact provider folder and purpose")
         val key=P.text(b,"inventoryKey",128)
         P.require(key.matches(Regex("^[A-Za-z0-9._:-]+$")),"SCHEMA","Invalid inventory key")
         val i=Journal(c).use{h->

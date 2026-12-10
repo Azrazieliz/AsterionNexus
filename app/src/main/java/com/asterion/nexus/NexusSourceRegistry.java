@@ -21,14 +21,15 @@ public final class NexusSourceRegistry {
     private static final int MAX_SOURCES=32;
     private static final Object LOCK=new Object();
     private static final String EPOCH="connection_epoch:";
+    private static final String GRANT_TIME="grant_time:";
     private static final String LEGACY="legacy", REVOKED="revoked";
     private final Context app;
     public NexusSourceRegistry(Context context){app=context.getApplicationContext();}
     private SharedPreferences prefs(){return app.getSharedPreferences(PREFERENCES,Context.MODE_PRIVATE);}
-    private Set<String> granted(){
-        Set<String> active=new LinkedHashSet<>();
+    private Map<String,Long> granted(){
+        Map<String,Long> active=new LinkedHashMap<>();
         for(UriPermission permission:app.getContentResolver().getPersistedUriPermissions()){
-            if(permission.isReadPermission())active.add(permission.getUri().toString());
+            if(permission.isReadPermission())active.put(permission.getUri().toString(),permission.getPersistedTime());
         }
         return active;
     }
@@ -40,7 +41,7 @@ public final class NexusSourceRegistry {
     }
     private Map<Uri,String> connectionsLocked(){
         LinkedHashMap<Uri,String> result=new LinkedHashMap<>();
-        Set<String> active=granted();
+        Map<String,Long> active=granted();
         SharedPreferences p=prefs();
         SharedPreferences.Editor changes=p.edit();
         boolean changed=false;
@@ -51,11 +52,17 @@ public final class NexusSourceRegistry {
                 Uri uri=Uri.parse(entry);
                 if(!"content".equals(uri.getScheme())||uri.getAuthority()==null)continue;
                 String epoch=p.getString(EPOCH+entry,LEGACY);
-                if(!active.contains(entry)){
+                Long currentGrant=active.get(entry);
+                long recordedGrant=p.getLong(GRANT_TIME+entry,Long.MIN_VALUE);
+                if(currentGrant==null||(recordedGrant!=Long.MIN_VALUE&&recordedGrant!=currentGrant.longValue())){
                     if(!REVOKED.equals(epoch)){
                         changes.putString(EPOCH+entry,REVOKED);changed=true;
                     }
-                }else if(!REVOKED.equals(epoch))result.put(uri,epoch);
+                }else if(!REVOKED.equals(epoch)){
+                    // Migrate existing active connections without imposing another owner approval.
+                    if(recordedGrant==Long.MIN_VALUE){changes.putLong(GRANT_TIME+entry,currentGrant);changed=true;}
+                    result.put(uri,epoch);
+                }
             }
         }catch(org.json.JSONException malformed){
             throw new IllegalStateException("Retained Nexus source directory is unreadable",malformed);
@@ -69,7 +76,8 @@ public final class NexusSourceRegistry {
            source.getAuthority()==null)throw new IllegalArgumentException("Invalid SAF source URI");
         String id=source.toString();
         synchronized(LOCK){
-            if(id.length()>4096||!granted().contains(id))
+            Long grant=granted().get(id);
+            if(id.length()>4096||grant==null)
                 throw new SecurityException("Persistent read grant required");
             Map<Uri,String> current=connectionsLocked();
             if(current.containsKey(source))return;
@@ -77,7 +85,7 @@ public final class NexusSourceRegistry {
             Set<String> sources=new LinkedHashSet<>();
             for(Uri existing:current.keySet())sources.add(existing.toString());
             sources.add(id);
-            save(sources,prefs().edit().putString(EPOCH+id,UUID.randomUUID().toString()));
+            save(sources,prefs().edit().putString(EPOCH+id,UUID.randomUUID().toString()).putLong(GRANT_TIME+id,grant));
         }
     }
     public void remove(Uri source){

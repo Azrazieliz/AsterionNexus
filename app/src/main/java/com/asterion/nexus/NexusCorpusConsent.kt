@@ -21,6 +21,8 @@ internal object NexusCorpusConsent {
                      val canonicalRead:Boolean,val expires:Long,val inherited:Boolean=false,
                      val connectionEpoch:String=LEGACY_CONNECTION) {
         fun allowsPurpose(purpose:String)=inherited||purpose in purposes
+        // Inventory sessions are read transports, not research or construction authorizations.
+        fun allowsInventoryPurpose(purpose:String)=if(inherited)purpose=="library_read" else purpose in purposes
         fun allowsCanonicalRead()=canonicalRead||inherited
         fun json()=JSONObject().put("id",id).put("package",pkg).put("signer",signer)
             .put("kind",kind).put("account",account).put("root",root)
