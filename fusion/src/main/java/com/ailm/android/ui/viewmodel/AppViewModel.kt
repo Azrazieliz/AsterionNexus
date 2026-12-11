@@ -15,6 +15,8 @@ import com.ailm.android.workers.LibraryAutomationWorker
 import com.ailm.android.runtime.AutomationStartPolicy
 import com.ailm.android.runtime.StandaloneRuntime
 import com.ailm.android.runtime.ai.LocalAiJson
+import com.ailm.android.runtime.ai.LocalModelEligibility
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.isActive
@@ -87,6 +89,12 @@ data class AppUiState(
     val aiSettings: Map<String, Any> = emptyMap(),
     val aiAvailableModels: List<Map<String, Any>> = emptyList(),
     val aiInstalledModels: List<Map<String, Any>> = emptyList(),
+    val modelChoices: List<Map<String, Any>> = emptyList(),
+    val modelRegistryStatus: String = "idle",
+    val modelRegistryProblem: String = "",
+    val modelActionNotice: String = "",
+    val modelActionPending: Boolean = false,
+    val modelInstallId: String = "",
     val aiTasks: List<Map<String, Any>> = emptyList(),
     val aiInstallRuns: List<Map<String, Any>> = emptyList(),
     val aiExecutionSessions: List<Map<String, Any>> = emptyList(),
@@ -990,6 +998,47 @@ class AppViewModel : ViewModel() {
         }
     }
 
+    private var modelRegistryJob: Job? = null
+
+    /** This screen must work even when an unrelated gallery/dashboard query fails. */
+    fun refreshModelChoices() {
+        modelRegistryJob?.cancel()
+        _uiState.update { it.copy(modelRegistryStatus = "loading", modelRegistryProblem = "") }
+        modelRegistryJob = viewModelScope.launch {
+            try {
+                val (choices, runs) = withContext(Dispatchers.IO) {
+                    StandaloneRuntime.installedModelChoices() to StandaloneRuntime.listAiInstallRuns(limit = 120)
+                }
+                _uiState.update { it.copy(
+                    modelChoices = choices, aiInstallRuns = runs, modelRegistryStatus = "loaded",
+                    aiSettings = LocalModelEligibility.retainSelections(it.aiSettings, choices),
+                ) }
+            } catch (error: Exception) {
+                if (error is CancellationException) throw error
+                val detail = error.message.orEmpty().ifBlank { "Check storage and try again." }
+                _uiState.update { it.copy(modelChoices = emptyList(), modelRegistryStatus = "failed",
+                    modelRegistryProblem = "Could not read the local model registry. $detail") }
+            }
+        }
+    }
+
+    private fun modelAction(label: String, operation: suspend () -> Unit) {
+        if (_uiState.value.modelActionPending) return
+        _uiState.update { it.copy(modelActionPending = true, modelActionNotice = label) }
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) { operation() }
+            } catch (error: Exception) {
+                if (error is CancellationException) throw error
+                val detail = error.message.orEmpty().ifBlank { "Check access to the installed package." }
+                _uiState.update { it.copy(modelActionNotice = "Model operation failed. $detail") }
+            } finally {
+                _uiState.update { it.copy(modelActionPending = false) }
+                if (isActive) refreshModelChoices()
+            }
+        }
+    }
+
     fun refreshLocalAiState() {
         runIoAction {
             refreshLocalAiStateInternal(clearError = true)
@@ -1304,7 +1353,8 @@ class AppViewModel : ViewModel() {
             val updated = StandaloneRuntime.updateAiSettings(mapOf(key to value))
             withContext(Dispatchers.Main) {
                 _uiState.value = _uiState.value.copy(
-                    aiSettings = updated,
+                    aiSettings = updated.filterKeys { !LocalModelEligibility.sessionKey(it) } +
+                        _uiState.value.aiSettings.filterKeys(LocalModelEligibility::sessionKey),
                     lastActionMessage = "AI setting updated: $key",
                     errorMessage = null,
                 )
@@ -1353,7 +1403,7 @@ class AppViewModel : ViewModel() {
             _uiState.value = _uiState.value.copy(errorMessage = "model_id and version are required.")
             return
         }
-        runIoAction {
+        modelAction("Verifying $normalizedModelId@$normalizedVersion") {
             val result = StandaloneRuntime.verifyInstalledAiModel(
                 mapOf(
                     "model_id" to normalizedModelId,
@@ -1362,17 +1412,13 @@ class AppViewModel : ViewModel() {
             )
             val ok = result["ok"].asBooleanOrFalse()
             withContext(Dispatchers.Main) {
+                val notice = if (ok) "Verified $normalizedModelId@$normalizedVersion." else
+                    result["message"]?.toString().orEmpty().ifBlank { "Verification failed. Check the installed package." }
                 _uiState.value = _uiState.value.copy(
-                    aiLastPipelineResult = result,
-                    lastActionMessage = if (ok) {
-                        "Model verification passed: $normalizedModelId@$normalizedVersion"
-                    } else {
-                        "Model verification failed: $normalizedModelId@$normalizedVersion"
-                    },
-                    errorMessage = null,
+                    aiLastPipelineResult = result, modelActionNotice = notice,
+                    lastActionMessage = notice, errorMessage = if (ok) null else notice,
                 )
             }
-            refreshLocalAiStateInternal()
         }
     }
 
@@ -1383,7 +1429,7 @@ class AppViewModel : ViewModel() {
             return
         }
         val normalizedVersion = version.trim()
-        runIoAction {
+        modelAction("Removing $normalizedModelId from the registry") {
             val payload = mutableMapOf<String, Any>(
                 "model_id" to normalizedModelId,
                 "delete_file" to false,
@@ -1396,6 +1442,8 @@ class AppViewModel : ViewModel() {
             withContext(Dispatchers.Main) {
                 _uiState.value = _uiState.value.copy(
                     aiLastPipelineResult = result,
+                    modelActionNotice = if (ok) "Model unregistered. Local files retained." else
+                        result["message"]?.toString().orEmpty().ifBlank { "Model could not be removed." },
                     lastActionMessage = if (ok) {
                         if (normalizedVersion.isBlank()) {
                             "Removed installed model: $normalizedModelId"
@@ -1408,7 +1456,6 @@ class AppViewModel : ViewModel() {
                     errorMessage = null,
                 )
             }
-            refreshLocalAiStateInternal()
         }
     }
 
@@ -1460,6 +1507,7 @@ class AppViewModel : ViewModel() {
 
         runIoAction {
             modelImportMutex.withLock {
+                _uiState.update { it.copy(modelInstallId = "", modelActionNotice = "") }
                 var sourcePath = ""
                 try {
                     val staged = stageModelDocument(context, uri)
@@ -1476,7 +1524,10 @@ class AppViewModel : ViewModel() {
                     )
                 } catch (error: Exception) {
                     updateModelTransfer("failed")
-                    throw error
+                    if (error is CancellationException) throw error
+                    val reason = if (error is SecurityException) "Read permission expired. Choose the package again."
+                        else error.message.orEmpty().ifBlank { "Could not copy the package. Check read access and free space." }
+                    _uiState.update { it.copy(modelActionNotice = reason) }
                 } finally {
                     if (sourcePath.isNotBlank()) File(sourcePath).deleteRecursively()
                 }
@@ -1493,6 +1544,7 @@ class AppViewModel : ViewModel() {
 
         runIoAction {
             modelImportMutex.withLock {
+                _uiState.update { it.copy(modelInstallId = "", modelActionNotice = "") }
                 var sourcePath = ""
                 try {
                     sourcePath = copyDocumentTreeToAppStorage(context, uri, "models")
@@ -1507,7 +1559,10 @@ class AppViewModel : ViewModel() {
                     )
                 } catch (error: Exception) {
                     updateModelTransfer("failed")
-                    throw error
+                    if (error is CancellationException) throw error
+                    val reason = if (error is SecurityException) "Read permission expired. Choose the package again."
+                        else error.message.orEmpty().ifBlank { "Could not copy the package. Check read access and free space." }
+                    _uiState.update { it.copy(modelActionNotice = reason) }
                 } finally {
                     if (sourcePath.isNotBlank()) File(sourcePath).deleteRecursively()
                 }
@@ -1556,7 +1611,7 @@ class AppViewModel : ViewModel() {
         }
 
         val normalizedTaskType = normalizeTaskType(taskType)
-        runIoAction {
+        modelAction("Checking $normalizedModelId@$normalizedVersion for this session") {
             val result = StandaloneRuntime.activateInstalledAiModel(
                 buildMap {
                     put("model_id", normalizedModelId)
@@ -1568,16 +1623,22 @@ class AppViewModel : ViewModel() {
             )
             val ok = result["ok"].asBooleanOrFalse()
             val message = result["message"]?.toString()?.trim().orEmpty()
-            val returnedSettings = (result["settings"] as? Map<*, *>)
-                ?.entries
-                ?.filter { it.key != null }
-                ?.associate { it.key.toString() to (it.value ?: "") }
-
+            val suffix = if (normalizedTaskType.isBlank()) "" else ".$normalizedTaskType"
+            val activated = ok && result["activation_scope"] == "session" &&
+                result["model_id"] == normalizedModelId && result["version"] == normalizedVersion &&
+                result["task_type"] == normalizedTaskType
             withContext(Dispatchers.Main) {
+                val previous = _uiState.value.aiSettings
                 _uiState.value = _uiState.value.copy(
-                    aiSettings = returnedSettings ?: _uiState.value.aiSettings,
+                    aiSettings = if (activated) previous + mapOf(
+                        "active_model_id$suffix" to normalizedModelId,
+                        "active_model_version$suffix" to normalizedVersion,
+                    ) else previous,
+                    modelActionNotice = if (activated) "Selected $normalizedModelId@$normalizedVersion for " +
+                        normalizedTaskType.ifBlank { "compatible tasks" } + " this session."
+                        else message.ifBlank { "The requested selection was not confirmed." },
                     aiLastPipelineResult = result,
-                    lastActionMessage = if (ok) {
+                    lastActionMessage = if (activated) {
                         if (normalizedTaskType.isBlank()) {
                             "Active model set to $normalizedModelId@$normalizedVersion."
                         } else {
@@ -1586,7 +1647,7 @@ class AppViewModel : ViewModel() {
                     } else {
                         message.ifBlank { "Model activation was rejected safely." }
                     },
-                    errorMessage = if (ok) null else message.ifBlank {
+                    errorMessage = if (activated) null else message.ifBlank {
                         "Model activation was rejected safely."
                     },
                 )
@@ -1607,6 +1668,7 @@ class AppViewModel : ViewModel() {
         val updated = _uiState.value.aiSettings.filterKeys { it !in keysToClear }
         _uiState.value = _uiState.value.copy(
             aiSettings = updated,
+            modelActionNotice = "Session selection cleared.",
             lastActionMessage = if (normalizedTaskType.isBlank()) {
                 "Cleared session model selection."
             } else {
@@ -3213,22 +3275,7 @@ class AppViewModel : ViewModel() {
             executionChain = runCatching { StandaloneRuntime.localAiExecutionChain() }.getOrElse { fallback.aiExecutionChain },
             hardwareProfile = runCatching { StandaloneRuntime.latestAiHardwareProfile() }.getOrElse { fallback.aiHardwareProfile },
             backends = runCatching { StandaloneRuntime.listAiBackends() }.getOrElse { fallback.aiBackends },
-            settings = runCatching {
-                val persisted = StandaloneRuntime.aiSettings()
-                    .filterKeys { key ->
-                        key != "active_model_id" &&
-                            key != "active_model_version" &&
-                            !key.startsWith("active_model_id.") &&
-                            !key.startsWith("active_model_version.")
-                    }
-                val sessionActive = fallback.aiSettings.filterKeys { key ->
-                    key == "active_model_id" ||
-                        key == "active_model_version" ||
-                        key.startsWith("active_model_id.") ||
-                        key.startsWith("active_model_version.")
-                }
-                persisted + sessionActive
-            }.getOrElse { fallback.aiSettings },
+            settings = runCatching { StandaloneRuntime.aiSettings() }.getOrElse { fallback.aiSettings },
             availableModels = runCatching { StandaloneRuntime.listAvailableAiModels() }.getOrElse { fallback.aiAvailableModels },
             installedModels = runCatching { StandaloneRuntime.listInstalledAiModels() }.getOrElse { fallback.aiInstalledModels },
             tasks = runCatching { StandaloneRuntime.listAiTasks(limit = 250) }.getOrElse { fallback.aiTasks },
@@ -3248,7 +3295,8 @@ class AppViewModel : ViewModel() {
             aiExecutionChain = snapshot.executionChain,
             aiHardwareProfile = snapshot.hardwareProfile,
             aiBackends = snapshot.backends,
-            aiSettings = snapshot.settings,
+            aiSettings = snapshot.settings.filterKeys { !LocalModelEligibility.sessionKey(it) } +
+                state.aiSettings.filterKeys(LocalModelEligibility::sessionKey),
             aiAvailableModels = snapshot.availableModels,
             aiInstalledModels = snapshot.installedModels,
             aiTasks = snapshot.tasks,
@@ -3424,6 +3472,7 @@ class AppViewModel : ViewModel() {
         // Generate an explicit install_id so we can observe progress while the runtime imports.
         val installId = java.util.UUID.randomUUID().toString()
         payload["install_id"] = installId
+        _uiState.update { it.copy(modelInstallId = installId) }
 
         // Start a lightweight poller to refresh the install runs so the UI can show live status.
         val pollJob = viewModelScope.launch(Dispatchers.IO) {
@@ -3463,6 +3512,8 @@ class AppViewModel : ViewModel() {
         withContext(Dispatchers.Main) {
             _uiState.value = _uiState.value.copy(
                 aiLastPipelineResult = result,
+                modelActionNotice = if (ok) "Imported $modelId. Verify the installed files before selecting tasks."
+                    else failureReason.ifBlank { "Import failed. Check the package format and read access." },
                 lastActionMessage = if (ok) {
                     "Imported local model: $modelId"
                 } else if (failureReason.isNotBlank()) {
@@ -3474,8 +3525,7 @@ class AppViewModel : ViewModel() {
             )
         }
 
-        // Final refresh to pick up repository state and artifacts
-        refreshLocalAiStateInternal()
+        withContext(Dispatchers.Main) { refreshModelChoices() }
         refreshResourceArtifacts()
     }
 
@@ -3572,13 +3622,13 @@ class AppViewModel : ViewModel() {
         fileName: String? = null,
         filesCompleted: Int? = null,
     ) {
-        _uiState.value = _uiState.value.copy(
+        _uiState.update { current -> current.copy(
             modelTransferStatus = status,
-            modelTransferBytes = bytes ?: _uiState.value.modelTransferBytes,
-            modelTransferTotalBytes = totalBytes ?: _uiState.value.modelTransferTotalBytes,
-            modelTransferFileName = fileName ?: _uiState.value.modelTransferFileName,
-            modelTransferFilesCompleted = filesCompleted ?: _uiState.value.modelTransferFilesCompleted,
-        )
+            modelTransferBytes = bytes ?: current.modelTransferBytes,
+            modelTransferTotalBytes = totalBytes ?: current.modelTransferTotalBytes,
+            modelTransferFileName = fileName ?: current.modelTransferFileName,
+            modelTransferFilesCompleted = filesCompleted ?: current.modelTransferFilesCompleted,
+        ) }
     }
 
     private fun stageModelDocument(context: Context, uri: Uri): Pair<String, String> {
@@ -3647,6 +3697,7 @@ class AppViewModel : ViewModel() {
                 require(childTarget.canonicalPath.startsWith(destination.canonicalPath + File.separator)) {
                     "Invalid package file path."
                 }
+                require(!childTarget.exists()) { "Package contains duplicate storage name: $name." }
                 if (child.isDirectory) {
                     require(childTarget.mkdirs() || childTarget.isDirectory) {
                         "Unable to create package directory '$name'."
@@ -3693,37 +3744,10 @@ class AppViewModel : ViewModel() {
     }
 
     private fun withActiveModelHint(payload: Map<String, Any>, taskType: String): Map<String, Any> {
-        val settings = _uiState.value.aiSettings
-        val normalizedTaskType = normalizeTaskType(taskType)
-        val scopedSuffix = if (normalizedTaskType.isBlank()) "" else ".${normalizedTaskType}"
-
-        val scopedModelId = if (scopedSuffix.isBlank()) {
-            ""
-        } else {
-            settings["active_model_id$scopedSuffix"]?.toString()?.trim().orEmpty()
-        }
-        val scopedVersion = if (scopedSuffix.isBlank()) {
-            ""
-        } else {
-            settings["active_model_version$scopedSuffix"]?.toString()?.trim().orEmpty()
-        }
-
-        val globalModelId = settings["active_model_id"]?.toString()?.trim().orEmpty()
-        val globalVersion = settings["active_model_version"]?.toString()?.trim().orEmpty()
-
-        val modelId = scopedModelId.ifBlank { globalModelId }
-        val version = scopedVersion.ifBlank { globalVersion }
-        if (modelId.isBlank()) {
-            return payload
-        }
-
-        val merged = linkedMapOf<String, Any>()
-        merged.putAll(payload)
-        merged["model_id"] = modelId
-        if (version.isNotBlank()) {
-            merged["version"] = version
-        }
-        return merged
+        val current = _uiState.value
+        val (id, version) = LocalModelEligibility.selection(current.aiSettings, current.modelChoices, taskType)
+            ?: return payload
+        return payload + mapOf("model_id" to id, "version" to version)
     }
 
     private fun normalizeTaskType(taskType: String): String {

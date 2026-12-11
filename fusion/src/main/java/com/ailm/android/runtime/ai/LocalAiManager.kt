@@ -118,6 +118,9 @@ class LocalAiManager(
 
     private val bundledTaggerInstall = BundledModelInstallGate()
     fun bundledArtworkTaggerState():String=bundledTaggerInstall.state
+    internal val modelSetup get() = bundledTaggerInstall.publication
+    @Volatile var modelSetupProblem: String = ""
+        private set
 
     fun initialize() {
         if (initialized) {
@@ -186,6 +189,7 @@ class LocalAiManager(
         if (!bundledTaggerInstall.begin(android.os.SystemClock.elapsedRealtime(), repair)) return
         runtimeScope.launch(Dispatchers.IO) {
             runCatching { bootstrapBundledArtworkTagger() }.onFailure {
+                modelSetupProblem = it.message.orEmpty().ifBlank { "Bundled classifier setup failed. Check storage." }
                 bundledTaggerInstall.finish("failed", android.os.SystemClock.elapsedRealtime())
                 Log.e(TAG, "Bundled visual model setup will retry after cooldown", it)
             }
@@ -199,13 +203,21 @@ class LocalAiManager(
      */
     private fun bootstrapBundledArtworkTagger() {
         val existing = repository.getModel(BUNDLED_TAGGER_ID, BUNDLED_TAGGER_VERSION)
-        if (existing != null && (existing.sourceUri != BUNDLED_TAGGER_URI ||
-                (modelArtifactsPresent(existing) && modelTaskExecutionReadiness(BUNDLED_TAGGER_ID,
-                    BUNDLED_TAGGER_VERSION, "tag_prediction")["ready"] == true))) {
-            bundledTaggerInstall.finish("ready", android.os.SystemClock.elapsedRealtime())
-            return
+        if (existing != null) {
+            val ready = modelTaskExecutionReadiness(BUNDLED_TAGGER_ID, BUNDLED_TAGGER_VERSION, "tag_prediction")
+            if (ready["ready"] == true) {
+                bundledTaggerInstall.finish("ready", android.os.SystemClock.elapsedRealtime())
+                return
+            }
+            if (existing.sourceUri != BUNDLED_TAGGER_URI) {
+                modelSetupProblem = "The installed classifier was preserved. " +
+                    ready["message"]?.toString().orEmpty().ifBlank { "Check its files and dependencies." }
+                bundledTaggerInstall.finish("unavailable", android.os.SystemClock.elapsedRealtime())
+                return
+            }
         }
         if (appContext.assets.list("")?.contains(BUNDLED_TAGGER_ASSET) != true) {
+            modelSetupProblem = "This build has no bundled artwork classifier."
             bundledTaggerInstall.finish("unavailable", android.os.SystemClock.elapsedRealtime())
             Log.w("AsterionBundledTagger", "Alternate bundled model asset is missing")
             return
@@ -359,7 +371,7 @@ class LocalAiManager(
 
         val taskPlans = normalizedTasks.associateWith { taskType ->
             val candidates = modelRegistry.compatibleInstalledModels(taskType)
-                .filter(::modelArtifactsPresent)
+                .filter { packageBlocker(it) == null }
                 .filter { model ->
                     taskType !in normalizedImageInputTasks || modelSupportsImageInput(model, taskType)
                 }
@@ -406,14 +418,12 @@ class LocalAiManager(
                 "runtime_candidates" to emptyList<String>(),
             )
         }
-        if (!modelArtifactsPresent(model)) {
+        val issue = packageBlocker(model) ?: if (!AiTaskTypes.isExecutionTask(normalizedTask) ||
+            !AiModelTaskSupport.supports(model, normalizedTask)) "Package does not support $normalizedTask." else null
+        if (issue != null) {
             return mapOf(
-                "ready" to false,
-                "model_id" to model.modelId,
-                "version" to model.version,
-                "task_type" to normalizedTask,
-                "runtime_candidates" to emptyList<String>(),
-                "message" to "Installed model artifacts are missing from storage.",
+                "ready" to false, "model_id" to model.modelId, "version" to model.version,
+                "task_type" to normalizedTask, "runtime_candidates" to emptyList<String>(), "message" to issue,
             )
         }
         val runtimes = backendManager.snapshotProviders(availableOnly = true)
@@ -429,20 +439,66 @@ class LocalAiManager(
             "version" to model.version,
             "task_type" to normalizedTask,
             "runtime_candidates" to runtimes,
+            "message" to if (runtimes.isEmpty()) "No available provider supports $normalizedTask." else "",
         )
     }
 
-    private fun modelArtifactsPresent(model: AiModelDescriptor): Boolean {
-        val primary = model.installPath.trim()
-        val file = File(primary)
-        if (primary.isBlank() || !file.isFile ||
-            (model.sourceUri == BUNDLED_TAGGER_URI && file.length() != model.sizeBytes)) {
-            return false
+    private fun modelArtifactsPresent(model: AiModelDescriptor) =
+        LocalModelEligibility.artifactProblem(model) == null
+
+    private fun packageBlocker(model: AiModelDescriptor): String? {
+        if (isRetiredQwen(model)) return "This model is retired."
+        val installed = if (model.dependencies.isEmpty()) emptyList()
+            else repository.listModels(installedOnly = true).filterNot(::isRetiredQwen)
+        return LocalModelEligibility.packageProblem(model, installed)
+    }
+
+    private data class SelectionPlan(
+        val tasks: Map<String, List<String>> = emptyMap(),
+        val reason: String = "",
+    )
+
+    /** No inference, downloads, or activation. Intersect live providers with
+     * actual package capabilities instead of trusting a manifest ready flag. */
+    private fun selectionPlan(model: AiModelDescriptor): SelectionPlan {
+        packageBlocker(model)?.let { return SelectionPlan(reason = it) }
+        val errors = validationService.validateModelDescriptor(model).issues.filter { it.severity == "error" }
+        if (errors.isNotEmpty()) return SelectionPlan(reason = errors.joinToString { it.message.ifBlank { it.code } })
+        val providers = backendManager.snapshotProviders(availableOnly = true)
+            .filter { it.supportsModel(model) }.associate { it.runtimeId to it.queryCapabilities().supportedTasks }
+        val tasks = LocalModelEligibility.runtimeTasks(model, providers)
+        if (tasks.isEmpty()) {
+            val required = (model.supportedRuntimes + model.requiredRuntime).filter(String::isNotBlank)
+                .distinct().joinToString().ifBlank { "compatible runtime" }
+            return SelectionPlan(reason = "No available $required provider supports these tasks on this device.")
         }
-        val rolePaths = model.metadata["artifact_paths_by_role"] as? Map<*, *> ?: return true
-        return rolePaths.values
-            .mapNotNull { it?.toString()?.trim()?.takeIf(String::isNotBlank) }
-            .all { path -> File(path).isFile }
+        return SelectionPlan(tasks)
+    }
+
+    fun installedModelChoices(): List<Map<String, Any>> {
+        ensureInitialized()
+        return repository.listModels(installedOnly = true).filterNot(::isRetiredQwen).map { model ->
+            val plan = try {
+                selectionPlan(model)
+            } catch (error: Exception) {
+                SelectionPlan(reason = error.message.orEmpty().ifBlank { "Could not check runtime dependencies." })
+            }
+            val latest = repository.latestVerification(model.modelId, model.version)
+            val verified = LocalModelEligibility.currentVerification(model, latest)
+            val failure = latest?.takeIf { it.createdAtMs >= model.updatedAtMs && it.status == "failed" }
+            val reason = when {
+                plan.reason.isNotBlank() -> plan.reason
+                expectedInstalledArtifactHash(model).isBlank() -> "Re-import the original package to verify its artifact hash."
+                failure != null -> failure.errorMessage.ifBlank { "Verification failed. Check the package and verify again." }
+                !verified -> "Verify the installed files before assigning this model."
+                else -> ""
+            }
+            model.toMap() + mapOf(
+                "verified" to verified, "readiness_message" to reason,
+                "ready_tasks" to if (verified) plan.tasks.keys.toList() else emptyList<String>(),
+                "can_verify" to (plan.tasks.isNotEmpty() && expectedInstalledArtifactHash(model).isNotBlank()),
+            )
+        }
     }
 
     private fun modelSupportsImageInput(model: AiModelDescriptor, taskType: String): Boolean {
@@ -1011,7 +1067,12 @@ class LocalAiManager(
             )
         }
 
-        val report = validationService.validateInstalledModel(modelId, version)
+        val report = try {
+            validationService.validateInstalledModel(modelId, version)
+        } catch (error: Exception) {
+            AiValidationReport(false, listOf(AiValidationIssue("artifact_unreadable",
+                error.message.orEmpty().ifBlank { "Unable to read the installed files. Check read access." })))
+        }
         val status = if (report.valid) "succeeded" else "failed"
         val failureMessage = report.issues
             .filter { it.severity == "error" }
@@ -1059,43 +1120,24 @@ class LocalAiManager(
         val model = repository.getModel(modelId, version)
             ?: return mapOf("ok" to false, "status" to "not_found", "message" to "Model $modelId@$version is not registered")
 
-        val integrity = validationService.validateInstalledModel(modelId, version)
-        if (!integrity.valid) {
-            return mapOf(
-                "ok" to false,
-                "status" to "verification_failed",
-                "message" to "Model must pass installed-file verification before activation",
-                "validation" to integrity.toMap(),
-            )
+        val plan = selectionPlan(model)
+        if (plan.tasks.isEmpty() || (taskType.isNotBlank() && taskType !in plan.tasks) ||
+            expectedInstalledArtifactHash(model).isBlank()) {
+            return mapOf("ok" to false, "status" to "not_ready",
+                "message" to plan.reason.ifBlank {
+                    if (expectedInstalledArtifactHash(model).isBlank()) "Re-import the original package to verify the artifact."
+                    else "No compatible provider for task '$taskType'."
+                })
         }
 
-        val readiness = model.metadata["execution_readiness"].toStringMap()
-        if (readiness["ready"] == false) {
-            return mapOf(
-                "ok" to false,
-                "status" to "not_ready",
-                "message" to "Model is imported but not execution-ready",
-                "readiness" to readiness,
-            )
+        val verification = verifyInstalledModel(mapOf("model_id" to modelId, "version" to version))
+        if (verification["ok"] != true) {
+            return verification + ("status" to "verification_failed")
         }
 
-        if (taskType.isNotBlank() && taskType !in model.supportedTasks.map(AiTaskTypes::normalize).toSet()) {
-            return mapOf(
-                "ok" to false,
-                "status" to "task_unsupported",
-                "message" to "Model $modelId@$version does not support task '$taskType'",
-            )
-        }
-
-        val descriptorValidation = validationService.validateModelDescriptor(model)
-        val blockingDescriptorIssues = descriptorValidation.issues.filter { it.severity == "error" }
-        if (blockingDescriptorIssues.isNotEmpty()) {
-            return mapOf(
-                "ok" to false,
-                "status" to "incompatible",
-                "message" to "Model descriptor is not execution-compatible",
-                "validation" to descriptorValidation.toMap(),
-            )
+        if (repository.getModel(modelId, version) != model) {
+            return mapOf("ok" to false, "status" to "changed",
+                "message" to "The installed package changed during verification. Refresh and verify again.")
         }
 
         val suffix = if (taskType.isBlank()) "" else ".$taskType"
@@ -1113,7 +1155,7 @@ class LocalAiManager(
             "version" to model.version,
             "task_type" to taskType,
             "settings" to settings,
-            "validation" to integrity.toMap(),
+            "validation" to (verification["validation"] ?: emptyMap<String, Any>()),
         )
     }
 

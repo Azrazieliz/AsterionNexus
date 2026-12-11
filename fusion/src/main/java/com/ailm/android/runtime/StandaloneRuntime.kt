@@ -1647,6 +1647,13 @@ object StandaloneRuntime {
         return localAiManager.listInstalledModels()
     }
 
+    internal val localModelSetup get() = localAiManager.modelSetup
+    internal fun installedModelChoices(): List<Map<String, Any>> {
+        ensureInitialized()
+        return localAiManager.installedModelChoices()
+    }
+    internal fun localModelSetupProblem(): String = localAiManager.modelSetupProblem
+
     fun importLocalAiModel(payload: Map<String, Any>): Map<String, Any> {
         ensureInitialized()
         return localAiManager.importLocalModel(payload)

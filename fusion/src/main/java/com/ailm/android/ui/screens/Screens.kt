@@ -414,7 +414,8 @@ fun ScreenScaffold(
     val modelPackagePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocumentTree(),
     ) { uri ->
-        if (uri != null && persistAndVerifyTreePermission(context, uri)) {
+        // Immediate copy needs the picker read grant only, never a persisted write grant.
+        if (uri != null) {
             selectedModelPackageTree = uri
             selectedModelDocument = null
         }
@@ -757,7 +758,7 @@ fun ScreenScaffold(
 
         AppDestination.PluginManager -> AiModelManagerScreen(
             state = state,
-            onRefreshAi = appViewModel::refreshLocalAiState,
+            onRefreshAi = appViewModel::refreshModelChoices,
             onDetectHardware = appViewModel::detectAiHardwareProfile,
             onValidateInfrastructure = appViewModel::validateLocalAiInfrastructure,
             onDetectModelUpdates = appViewModel::detectAiModelUpdates,
@@ -766,8 +767,8 @@ fun ScreenScaffold(
             onRemoveModel = appViewModel::removeInstalledAiModel,
             onUpdateAiSetting = appViewModel::updateAiSetting,
             onRegisterAvailableModel = appViewModel::registerAvailableAiModel,
-            selectedModelDocumentName = selectedModelDocument?.lastPathSegment
-                ?: selectedModelPackageTree?.lastPathSegment.orEmpty(),
+            selectedModelSource = selectedModelDocument ?: selectedModelPackageTree,
+            selectedModelFolder = selectedModelPackageTree != null,
             onChooseModelDocument = chooseModelDocument,
             onChooseModelPackageDirectory = { modelPackagePickerLauncher.launch(null) },
             onImportModelDocument = { form ->
@@ -4658,7 +4659,8 @@ private fun AiModelManagerScreen(
     onRemoveModel: (String, String) -> Unit,
     onUpdateAiSetting: (String, String) -> Unit,
     onRegisterAvailableModel: (Map<String, String>) -> Unit,
-    selectedModelDocumentName: String,
+    selectedModelSource: Uri?,
+    selectedModelFolder: Boolean,
     onChooseModelDocument: () -> Unit,
     onChooseModelPackageDirectory: () -> Unit,
     onImportModelDocument: (Map<String, String>) -> Unit,
@@ -4685,50 +4687,90 @@ private fun AiModelManagerScreen(
     onCancelImport: (String) -> Unit,
     onNavigate: (AppDestination) -> Unit,
 ) {
+    val context = LocalContext.current
+    val embedded = LocalEmbeddedCore.current
+    var setup by remember { mutableStateOf("idle") }
+    var setupProblem by remember { mutableStateOf("") }
+    var selectedModelDocumentName by remember(selectedModelSource) { mutableStateOf("") }
+    var selectionProblem by remember(selectedModelSource) { mutableStateOf("") }
+    var filesProblem by remember { mutableStateOf("") }
+    var importVersion by remember(selectedModelSource) { mutableStateOf("1.0.0") }
+    LaunchedEffect(Unit) {
+        AppBootstrap.awaitInitialization()
+        if (AppBootstrap.isRuntimeInitialized()) {
+            StandaloneRuntime.localModelSetup.collect { stage ->
+                setup = stage
+                setupProblem = if (stage in setOf("failed", "unavailable"))
+                    StandaloneRuntime.localModelSetupProblem() else ""
+                onRefreshAi()
+            }
+        } else onRefreshAi()
+    }
+    LaunchedEffect(selectedModelSource, selectedModelFolder) {
+        val uri = selectedModelSource ?: return@LaunchedEffect
+        try {
+            selectedModelDocumentName = withContext(Dispatchers.IO) {
+                val document = if (selectedModelFolder) DocumentFile.fromTreeUri(context, uri)
+                    else DocumentFile.fromSingleUri(context, uri)
+                check(document != null && document.canRead()) { "Read access is unavailable. Choose the package again." }
+                document.name?.trim().orEmpty().ifBlank {
+                    uri.lastPathSegment?.substringAfterLast('/')?.substringAfterLast(':').orEmpty()
+                }.also { check(it.isNotBlank()) { "The provider did not supply a package name." } }
+            }
+        } catch (error: Exception) {
+            if (error is kotlinx.coroutines.CancellationException) throw error
+            selectionProblem = error.message.orEmpty().ifBlank { "Unable to read this selection. Choose it again." }
+        }
+    }
+    val isFilesDocument = !selectedModelFolder &&
+        selectedModelDocumentName.substringAfterLast('.', "").lowercase() in setOf("asterion", "astk", "asta", "astmodel")
+    fun openFiles(uri: Uri? = null) {
+        filesProblem = ""
+        try {
+            val target = if (uri == null) "NexusAsterionWorkspaceActivity" else "NexusAsterionPackageActivity"
+            val launch = Intent().setClassName(context.packageName, "com.asterion.nexus.$target")
+            if (uri != null) launch.setData(uri).putExtra("title", selectedModelDocumentName)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            check(embedded && context.packageManager.resolveActivity(launch, 0) != null) {
+                "The native Files workspace is unavailable in this host."
+            }
+            context.startActivity(launch)
+        } catch (error: Exception) {
+            filesProblem = error.message.orEmpty().ifBlank { "Unable to open the native Files workspace." }
+        }
+    }
+    val loaded = state.modelRegistryStatus == "loaded"
+    val models = if (loaded) state.modelChoices else emptyList()
+    fun usable(model: Map<String, Any>) = (model["ready_tasks"] as? List<*>)?.isNotEmpty() == true
     var previewedModelKey by rememberSaveable { mutableStateOf("") }
-    var modelImportMessage by rememberSaveable { mutableStateOf("") }
+
     var taskPickerKey by rememberSaveable { mutableStateOf("") }
     var showImportTools by rememberSaveable { mutableStateOf(false) }
-    var showTaskAssignments by rememberSaveable { mutableStateOf(false) }
-    var showResourceTools by rememberSaveable { mutableStateOf(false) }
-    var showInstallHistory by rememberSaveable { mutableStateOf(false) }
+    var modelSection by rememberSaveable { mutableStateOf("Packages") }
+    var visibleModelCount by rememberSaveable { mutableStateOf(12) }
     var modelSearchQuery by rememberSaveable { mutableStateOf("") }
     var modelStatusFilter by rememberSaveable { mutableStateOf("all") }
     var pendingModelRemoval by rememberSaveable { mutableStateOf("") }
-    var pendingKnowledgeRemoval by rememberSaveable { mutableStateOf("") }
-    var showAllKnowledgePacks by rememberSaveable { mutableStateOf(false) }
 
-    var fusionFormat by rememberSaveable { mutableStateOf("json") }
-    var fusionReplaceExisting by rememberSaveable { mutableStateOf(false) }
-    var fusionPrettyExport by rememberSaveable { mutableStateOf(true) }
 
     val hasSelectedModelDocument = selectedModelDocumentName.isNotBlank()
-    val hasSelectedKnowledgeDocument = selectedKnowledgeDocumentAvailable
-    val hasSelectedFusionDocument = selectedFusionDocumentName.isNotBlank()
-    val latestImportId = state.aiLastPipelineResult["import_id"]?.toString().orEmpty()
-    val importControlId = latestImportId
-    val importStatus = state.aiLastPipelineResult["status"]?.toString()?.lowercase().orEmpty()
-    val canRollbackImport = importControlId.isNotBlank()
-    val canCancelImport = importControlId.isNotBlank() && importStatus in setOf("queued", "running", "in_progress")
-    val selectedModelId = selectedModelDocumentName
-        .substringBeforeLast('.')
+    val importControlId = state.modelInstallId
+    val importRun = state.aiInstallRuns.firstOrNull { run ->
+        importControlId.isNotBlank() && run["install_id"] == importControlId && run["action"] == "local_import"
+    }
+    val sourceStem = if (selectedModelFolder) selectedModelDocumentName else selectedModelDocumentName.substringBeforeLast('.')
+    val selectedModelId = sourceStem
         .lowercase()
         .replace(Regex("[^a-z0-9._-]+"), "_")
         .trim('_', '-', '.')
         .ifBlank { "local_model" }
-    val selectedModelDisplayName = selectedModelDocumentName.substringBeforeLast('.').ifBlank { selectedModelId }
+    val selectedModelDisplayName = sourceStem.ifBlank { selectedModelId }
 
     val activeGlobalModelId = state.aiSettings["active_model_id"]?.toString().orEmpty()
     val activeGlobalModelVersion = state.aiSettings["active_model_version"]?.toString().orEmpty()
-    val executionReadyModels = state.aiInstalledModels.filter { model ->
-        val metadata = model["metadata"] as? Map<*, *>
-        val readiness = metadata?.get("execution_readiness") as? Map<*, *>
-        readiness?.get("ready") != false
-    }
-    val filteredModels = state.aiInstalledModels.filter { model ->
-        val metadata = model["metadata"] as? Map<*, *>
-        val readiness = metadata?.get("execution_readiness") as? Map<*, *>
-        val ready = readiness?.get("ready") != false
+    val executionReadyModels = models.filter { usable(it) }
+    val filteredModels = models.filter { model ->
+        val ready = usable(model)
         val identity = listOf(
             model["display_name"]?.toString().orEmpty(),
             model["model_id"]?.toString().orEmpty(),
@@ -4740,17 +4782,17 @@ private fun AiModelManagerScreen(
                 (modelStatusFilter == "attention" && !ready))
     }
     val taskCapabilities = executionReadyModels
-        .flatMap { model -> (model["supported_tasks"] as? List<*>)?.mapNotNull { it?.toString()?.trim()?.takeIf(String::isNotBlank) } ?: emptyList() }
+        .flatMap { model -> (model["ready_tasks"] as? List<*>)?.mapNotNull { it?.toString()?.trim()?.takeIf(String::isNotBlank) } ?: emptyList() }
         .distinct()
         .sorted()
     val modelTransferBusy = state.modelTransferStatus in setOf("transferring", "installing")
-    val selectedModelAlreadyInstalled = state.aiInstalledModels.any { model ->
+    val selectedModelAlreadyInstalled = models.any { model ->
         model["model_id"]?.toString() == selectedModelId &&
-            model["version"]?.toString() == "1.0.0"
+            model["version"]?.toString() == importVersion.trim()
     }
     val modelImportForm = mapOf(
         "model_id" to selectedModelId,
-        "version" to "1.0.0",
+        "version" to importVersion.trim(),
         "display_name" to selectedModelDisplayName,
         "required_runtime" to "",
         "supported_tasks" to "",
@@ -4759,8 +4801,6 @@ private fun AiModelManagerScreen(
         "source" to "local_import",
     )
 
-    val importForm = emptyMap<String, String>()
-    val fusionStatus = state.lastMaintenanceResult.takeIf { it["kind"]?.toString() == "fusion_management" } ?: emptyMap()
 
     Column(
         modifier = Modifier
@@ -4769,19 +4809,64 @@ private fun AiModelManagerScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            if(!LocalEmbeddedCore.current)Text("Models", style = MaterialTheme.typography.headlineMedium)
-            Text(
-                "${state.aiInstalledModels.size} installed · ${executionReadyModels.size} execution-ready",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+        if (embedded) {
+            Surface(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.primaryContainer, contentColor = MaterialTheme.colorScheme.onPrimaryContainer) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Asterion Files", style = MaterialTheme.typography.titleLarge)
+                    Text("Open an intelligence or Methodology and review its revisions and permissions.",
+                        style = MaterialTheme.typography.bodyMedium)
+                    Button(onClick = { openFiles() }) { Text("Open Files workspace") }
+                    if (filesProblem.isNotBlank()) Text(filesProblem, color = MaterialTheme.colorScheme.error)
+                }
+            }
         }
-
-        AssistChip(
-            onClick = { showImportTools = !showImportTools },
-            label = { Text(if (showImportTools) "Hide import" else "Import model") },
-        )
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Local packages", style = MaterialTheme.typography.titleMedium)
+                if (loaded && models.isNotEmpty()) Text(
+                    "${executionReadyModels.size} of ${models.size} verified with compatible tasks",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            TextButton(onClick = onRefreshAi, enabled = !state.modelActionPending && !modelTransferBusy &&
+                state.modelRegistryStatus != "loading") {
+                Text(if (state.modelRegistryStatus == "failed") "Retry" else "Refresh")
+            }
+        }
+        if (state.modelRegistryStatus == "loading" || state.modelActionPending || setup == "installing") {
+            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+        }
+        if (state.modelRegistryProblem.isNotBlank()) Text(state.modelRegistryProblem, color = MaterialTheme.colorScheme.error)
+        if (setup == "installing") Text("Preparing the bundled classifier.", style = MaterialTheme.typography.bodySmall)
+        if (setupProblem.isNotBlank()) Text(setupProblem, style = MaterialTheme.typography.bodySmall,
+            color = if (setup == "failed") MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
+        if (state.modelActionNotice.isNotBlank()) Text(state.modelActionNotice, style = MaterialTheme.typography.bodyMedium)
+        Surface(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant) {
+            Row(Modifier.padding(4.dp)) {
+                listOf("Packages", "Tasks", "History").forEach { label ->
+                    val selected = label == modelSection
+                    Surface(
+                        modifier = Modifier.weight(1f).clickable { modelSection = label },
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (selected) MaterialTheme.colorScheme.surface else Color.Transparent,
+                    ) {
+                        Box(Modifier.padding(vertical = 12.dp), contentAlignment = Alignment.Center) {
+                            Text(label, style = MaterialTheme.typography.labelLarge,
+                                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+            }
+        }
+        if (modelSection == "Packages") {
+        if (loaded && models.isEmpty() && !showImportTools) {
+            Text("No local package is registered. Import a readable file or folder, then verify it before selecting tasks.",
+                style = MaterialTheme.typography.bodyMedium)
+        }
+        Button(onClick = { showImportTools = !showImportTools }, enabled = !modelTransferBusy) {
+            Text(if (showImportTools) "Close import" else "Import local model")
+        }
         AnimatedVisibility(visible = showImportTools) {
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -4791,34 +4876,29 @@ private fun AiModelManagerScreen(
                     style = MaterialTheme.typography.bodySmall,
                 )
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = onChooseModelDocument) {
-                        Text("Choose package")
-                    }
-                    Button(onClick = onChooseModelPackageDirectory) {
-                        Text("Choose folder")
-                    }
-                    Button(
-                        onClick = {
-                            if (selectedModelAlreadyInstalled) {
-                                modelImportMessage = "Model already installed"
-                            } else {
-                                modelImportMessage = ""
-                                onImportModelDocument(modelImportForm)
-                            }
-                        },
-                        enabled = hasSelectedModelDocument && !modelTransferBusy,
-                    ) {
-                        Text("Import")
-                    }
+                    Button(onClick = onChooseModelDocument, enabled = !modelTransferBusy) { Text("Choose package") }
+                    Button(onClick = onChooseModelPackageDirectory, enabled = !modelTransferBusy) { Text("Choose folder") }
                 }
-                if (modelImportMessage.isNotBlank()) {
-                    Text(modelImportMessage, style = MaterialTheme.typography.bodySmall)
+                if (selectionProblem.isNotBlank()) AsterionStatusNotice(selectionProblem, isError = true)
+                if (isFilesDocument) {
+                    Text("This is an Asterion document, not a local model package.")
+                    if (embedded) Button(onClick = { selectedModelSource?.let { openFiles(it) } }) {
+                        Text("Open selected file in Asterion Files")
+                    }
+                } else if (hasSelectedModelDocument) {
+                    OutlinedTextField(value = importVersion, onValueChange = { importVersion = it.trim().take(80) },
+                        label = { Text("Package version") }, singleLine = true, enabled = !modelTransferBusy)
+                    if (selectedModelAlreadyInstalled) Text("That version is registered. Choose a different version or remove the registration first.")
+                    Button(onClick = { onImportModelDocument(modelImportForm) },
+                        enabled = loaded && !state.modelActionPending && !modelTransferBusy &&
+                            !selectedModelAlreadyInstalled && importVersion.isNotBlank()) { Text("Import") }
                 }
+
                 if (state.modelTransferStatus != "idle") {
                     val transferred = state.modelTransferBytes
                     val expected = state.modelTransferTotalBytes
                     val stage = when (state.modelTransferStatus) {
-                        "transferring" -> "Copying from cloud storage"
+                        "transferring" -> "Copying the selected package"
                         "installing" -> "Installing and validating local model"
                         "completed" -> "Model import completed"
                         "failed" -> "Model import failed"
@@ -4846,43 +4926,15 @@ private fun AiModelManagerScreen(
                     }
                 }
 
-                // Surface the most recent import control ID and status next to the import controls
-                if (importControlId.isNotBlank()) {
-                    when (importStatus) {
-                        "queued", "running", "in_progress" -> {
-                            AsterionProgressCard(
-                                title = "Import in progress",
-                                progress = 0.5f,
-                                detail = "Import ID: $importControlId",
-                            )
-                        }
-                        "succeeded" -> {
-                            AsterionStatusNotice("Import succeeded (id: $importControlId)")
-                        }
-                        "failed" -> {
-                            val importRun = state.aiInstallRuns.firstOrNull { run -> run["install_id"]?.toString() == importControlId }
-                            val runError = importRun?.get("error_message")?.toString().orEmpty()
-                            if (runError.isNotBlank()) {
-                                AsterionStatusNotice("Import failed: $runError", isError = true)
-                                val details = importRun?.get("details")
-                                if (details != null) {
-                                    Text(details.toString(), style = MaterialTheme.typography.bodySmall)
-                                }
-                            } else {
-                                AsterionStatusNotice("Import failed (id: $importControlId)", isError = true)
-                            }
-                        }
-                        else -> {
-                            AsterionStatusNotice("Import status: ${if (importStatus.isBlank()) "unknown" else importStatus} (id: $importControlId)")
-                        }
-                    }
+                if (importRun != null && importRun["status"] == "failed") {
+                    val reason = importRun["error_message"]?.toString().orEmpty()
+                    if (reason.isNotBlank() && reason != state.modelActionNotice) AsterionStatusNotice(reason, isError = true)
                 }
             }
         }
         }
 
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Installed models", style = MaterialTheme.typography.titleMedium)
+        if (models.isNotEmpty()) Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedTextField(
                 value = modelSearchQuery,
                 onValueChange = { modelSearchQuery = it },
@@ -4906,38 +4958,18 @@ private fun AiModelManagerScreen(
                 }
             }
         }
-        if (state.aiInstalledModels.isEmpty()) {
-            Text("No models installed. Import a file or package to begin.")
+        if (!loaded || models.isEmpty()) {
+            // Registry and import states are shown above. A failed read is never an empty registry.
         } else if (filteredModels.isEmpty()) {
             Text("No matching models. Change the filter or search.", color = MaterialTheme.colorScheme.onSurfaceVariant)
         } else {
-            filteredModels.take(60).forEach { model ->
+            filteredModels.take(visibleModelCount).forEach { model ->
                 val listedId = model["model_id"]?.toString().orEmpty()
                 val listedVersion = model["version"]?.toString().orEmpty()
                 val modelKey = "$listedId@$listedVersion"
-                val verificationRun = state.aiInstallRuns
-                    .filter { run ->
-                        run["action"]?.toString() == "verify" &&
-                            run["model_id"]?.toString() == listedId &&
-                            run["version"]?.toString() == listedVersion
-                    }
-                    .maxByOrNull { run -> run["created_at_ms"].asLongNullable() ?: 0L }
-                val verificationLabel = when (verificationRun?.get("status")?.toString()?.lowercase()) {
-                    "succeeded" -> "Verified"
-                    "failed" -> "Verification failed"
-                    else -> "Not verified"
-                }
-                val metadata = model["metadata"] as? Map<*, *>
-                val readiness = metadata?.get("execution_readiness") as? Map<*, *>
-                val executionReady = readiness?.get("ready") != false
-                val isActive = executionReady &&
-                    listedId == activeGlobalModelId &&
-                    (activeGlobalModelVersion.isBlank() || activeGlobalModelVersion == listedVersion)
-                val stateLabel = when {
-                    isActive -> "Selected (session)"
-                    !executionReady -> "Imported / not execution-ready"
-                    else -> "Ready"
-                }
+                val verificationLabel = if (model["verified"] == true) "Verified" else "Not verified"
+                val executionReady = usable(model)
+                val isActive = executionReady && listedId == activeGlobalModelId && listedVersion == activeGlobalModelVersion
                 Card(modifier = Modifier.fillMaxWidth()) {
                     Column(
                         modifier = Modifier
@@ -4980,7 +5012,9 @@ private fun AiModelManagerScreen(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                        val capabilities = (model["supported_tasks"] as? List<*>)
+                        val reason = model["readiness_message"]?.toString().orEmpty()
+                        if (reason.isNotBlank()) Text(reason, style = MaterialTheme.typography.bodySmall)
+                        val capabilities = (model["ready_tasks"] as? List<*>)
                             ?.mapNotNull { it?.toString() }?.distinct().orEmpty()
                         if (capabilities.isNotEmpty()) {
                             val summary = capabilities.take(4).joinToString(", ") { it.replace('_', ' ') }
@@ -4995,22 +5029,19 @@ private fun AiModelManagerScreen(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            TextButton(
-                                onClick = { onSetActiveModel(listedId, listedVersion, "") },
-                                enabled = listedId.isNotBlank() &&
-                                    !isActive &&
-                                    executionReady &&
-                                    verificationLabel == "Verified",
-                            ) {
-                                Text(if (isActive) "Active" else "Use model")
+                            if (executionReady) {
+                                TextButton(
+                                    enabled = !state.modelActionPending && !modelTransferBusy,
+                                    onClick = {
+                                        if (isActive) onClearActiveModel("") else onSetActiveModel(listedId, listedVersion, "")
+                                    },
+                                ) { Text(if (isActive) "Clear default" else "Use for compatible tasks") }
                             }
-                            if (verificationLabel != "Verified") {
+                            if (model["can_verify"] == true) {
                                 TextButton(
                                     onClick = { onVerifyModel(listedId, listedVersion) },
-                                    enabled = listedId.isNotBlank() && listedVersion.isNotBlank(),
-                                ) {
-                                    Text("Verify")
-                                }
+                                    enabled = !state.modelActionPending && !modelTransferBusy,
+                                ) { Text(if (model["verified"] == true) "Verify again" else "Verify") }
                             }
                             TextButton(onClick = { previewedModelKey = if (previewedModelKey == modelKey) "" else modelKey }) {
                                 Text(if (previewedModelKey == modelKey) "Less" else "Details")
@@ -5019,17 +5050,14 @@ private fun AiModelManagerScreen(
                         AnimatedVisibility(visible = previewedModelKey == modelKey) {
                             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Text(
-                                    if (executionReady) {
-                                        "Execution contract ready. Selection stays session-only until runtime work is requested."
-                                    } else {
-                                        "Imported successfully, but this package does not yet expose a complete execution contract."
-                                    },
+                                    "Runtime: " + model["required_runtime"]?.toString().orEmpty().ifBlank { "not declared" } +
+                                        ". Declared tasks: " + (model["supported_tasks"] as? List<*>).orEmpty().joinToString(),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                                 TextButton(
                                     onClick = { pendingModelRemoval = modelKey },
-                                    enabled = listedId.isNotBlank(),
+                                    enabled = !state.modelActionPending && !modelTransferBusy && listedId.isNotBlank(),
                                 ) {
                                     Text("Remove…")
                                 }
@@ -5038,6 +5066,9 @@ private fun AiModelManagerScreen(
                     }
                 }
             }
+            if (filteredModels.size > visibleModelCount) TextButton(onClick = { visibleModelCount += 12 }) {
+                Text("Show more packages")
+            }
         }
 
         if (pendingModelRemoval.isNotBlank()) {
@@ -5045,7 +5076,7 @@ private fun AiModelManagerScreen(
             AlertDialog(
                 onDismissRequest = { pendingModelRemoval = "" },
                 title = { Text("Remove installed model?") },
-                text = { Text("This model's local files will be removed. Other installed models and library data will remain unchanged.") },
+                text = { Text("This removes the registration and session selections. The local package files will remain.") },
                 confirmButton = {
                     TextButton(onClick = {
                         pendingModelRemoval = ""
@@ -5058,32 +5089,29 @@ private fun AiModelManagerScreen(
             )
         }
 
-        AssistChip(
-            onClick = { showTaskAssignments = !showTaskAssignments },
-            label = { Text(if (showTaskAssignments) "Hide task assignments" else "Task assignments") },
-        )
-        AnimatedVisibility(visible = showTaskAssignments) {
+        }
+        if (modelSection == "Tasks") {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("AI Tasks", style = MaterialTheme.typography.titleMedium)
+        Text("Task assignments", style = MaterialTheme.typography.titleMedium)
         if (taskCapabilities.isEmpty()) {
-            Text("Task assignments will appear when installed models report capabilities.")
+            Text("Verify a model with compatible runtime support to assign a task.")
         } else {
             taskCapabilities.forEach { taskType ->
                 val candidates = executionReadyModels.filter { model ->
-                    (model["supported_tasks"] as? List<*>)
-                        ?.any { it?.toString()?.trim() == taskType }
-                        ?: false
+                    taskType in (model["ready_tasks"] as? List<*>).orEmpty()
                 }
                 val selectedId = state.aiSettings["active_model_id.$taskType"]?.toString().orEmpty()
                 val selectedVersion = state.aiSettings["active_model_version.$taskType"]?.toString().orEmpty()
                 val selected = candidates.firstOrNull { model ->
                     model["model_id"]?.toString() == selectedId &&
-                        (selectedVersion.isBlank() || model["version"]?.toString() == selectedVersion)
+                        model["version"]?.toString() == selectedVersion
                 }
-                val assigned = selected ?: candidates.singleOrNull()
-                val assignedName = assigned?.get("display_name")?.toString()
-                    ?.ifBlank { assigned["model_id"]?.toString().orEmpty() }
-                    ?: "No compatible installed model"
+                val assigned = selected ?: candidates.firstOrNull {
+                    it["model_id"] == activeGlobalModelId && it["version"] == activeGlobalModelVersion
+                }
+                val assignedName = if (assigned == null) "Not assigned" else
+                    assigned["display_name"]?.toString().orEmpty().ifBlank { assigned["model_id"].toString() } +
+                        " · " + assigned["version"] + if (selected == null) " (default)" else ""
                 Card(modifier = Modifier.fillMaxWidth()) {
                     Row(
                         modifier = Modifier.padding(12.dp),
@@ -5093,13 +5121,17 @@ private fun AiModelManagerScreen(
                         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(taskType.replace('_', ' ').replaceFirstChar { it.uppercase() })
                             Text(assignedName, style = MaterialTheme.typography.bodySmall)
-                            if (candidates.size == 1) {
-                                Text("Automatically assigned", style = MaterialTheme.typography.bodySmall)
+                            if (selected != null) {
+                                TextButton(onClick = { onClearActiveModel(taskType) }, enabled = !state.modelActionPending) {
+                                    Text("Clear task selection")
+                                }
                             }
                         }
-                        if (candidates.size > 1) {
+                        if (candidates.isNotEmpty()) {
                             Box {
-                                Button(onClick = { taskPickerKey = taskType }) { Text("Change") }
+                                Button(onClick = { taskPickerKey = taskType }, enabled = !state.modelActionPending && !modelTransferBusy) {
+                                    Text(if (selected == null) "Assign" else "Change")
+                                }
                                 DropdownMenu(
                                     expanded = taskPickerKey == taskType,
                                     onDismissRequest = { taskPickerKey = "" },
@@ -5109,7 +5141,7 @@ private fun AiModelManagerScreen(
                                         val candidateVersion = candidate["version"]?.toString().orEmpty()
                                         val candidateName = candidate["display_name"]?.toString().orEmpty().ifBlank { candidateId }
                                         DropdownMenuItem(
-                                            text = { Text(candidateName) },
+                                            text = { Text("$candidateName · $candidateVersion") },
                                             onClick = {
                                                 taskPickerKey = ""
                                                 onSetActiveModel(candidateId, candidateVersion, taskType)
@@ -5124,24 +5156,8 @@ private fun AiModelManagerScreen(
             }
         }
 
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("AI Runtime", style = MaterialTheme.typography.titleMedium)
-                Text(
-                    "Status: " + if (activeGlobalModelId.isNotBlank()) {
-                        "Session model selected; runtime not initialized"
-                    } else {
-                        "No session model selected"
-                    },
-                )
-                Text("Configuration: Manual selection")
-                Text("Installed Models: ${state.aiInstalledModels.size} (${executionReadyModels.size} execution-ready)")
-                Text(
-                    "Capabilities Available: ${taskCapabilities.joinToString(", ") { it.replace('_', ' ').replaceFirstChar { letter -> letter.uppercase() } }}",
-                    style = MaterialTheme.typography.bodySmall,
-                )
-            }
-        }
+        Text("Choices apply to this session only. Selecting a package does not start inference.",
+            style = MaterialTheme.typography.bodySmall)
 
             }
         }
@@ -5150,14 +5166,9 @@ private fun AiModelManagerScreen(
         // are internal migration/diagnostic machinery, never user-facing UI.
         // Data recovery is available through the single verified SQLite export
         // in Settings, and native tags through the contextual tag editor.
-
-        AssistChip(
-            onClick = { showInstallHistory = !showInstallHistory },
-            label = { Text(if (showInstallHistory) "Hide history" else "Import history") },
-        )
-        AnimatedVisibility(visible = showInstallHistory) {
+        if (modelSection == "History") {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("Install and Import Runs", style = MaterialTheme.typography.titleMedium)
+        Text("Recent package activity", style = MaterialTheme.typography.titleMedium)
         if (state.aiInstallRuns.isEmpty()) {
             Text("No install runs recorded yet.")
         } else {
@@ -5167,14 +5178,17 @@ private fun AiModelManagerScreen(
                         val action = run["action"]?.toString().orEmpty()
                         val modelId = run["model_id"]?.toString().orEmpty()
                         val version = run["version"]?.toString().orEmpty()
-                        val status = run["status"]?.toString().orEmpty().replaceFirstChar { it.uppercase() }
-                        val retry = run["retry_count"] ?: 0
-                        Text(if (modelId.isNotBlank()) "$action $modelId@$version" else action)
-                        Text("Status: $status • Retries: $retry")
+                        val status = run["status"]?.toString().orEmpty().replace('_', ' ').replaceFirstChar { it.uppercase() }
+                        val timestamp = run["created_at_ms"].asLongNullable() ?: 0L
+                        Text(if (modelId.isNotBlank()) "$modelId · $version" else "Local package",
+                            style = MaterialTheme.typography.titleSmall)
+                        Text(action.replace('_', ' ').replaceFirstChar { it.uppercase() } + " · " + status,
+                            style = MaterialTheme.typography.bodyMedium)
+                        if (timestamp > 0) Text(java.text.DateFormat.getDateTimeInstance(
+                            java.text.DateFormat.MEDIUM, java.text.DateFormat.SHORT).format(java.util.Date(timestamp)),
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         val error = run["error_message"]?.toString().orEmpty()
-                        if (error.isNotBlank()) {
-                            AsterionStatusNotice("$error", isError = true)
-                        }
+                        if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
                     }
                 }
             }
@@ -5183,17 +5197,8 @@ private fun AiModelManagerScreen(
             }
         }
 
-        if (state.lastActionMessage != null) {
-            Text(state.lastActionMessage)
-        }
-        if (state.errorMessage != null) {
-            Text("Error: ${state.errorMessage}")
-        }
-
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = { onNavigate(AppDestination.RecognitionResults) }) { Text("Recognition") }
-            Button(onClick = { onNavigate(AppDestination.Automation) }) { Text("Automation") }
-            Button(onClick = { onNavigate(AppDestination.Dashboard) }) { Text("Dashboard") }
+        if (modelSection == "Tasks") {
+            TextButton(onClick = { onNavigate(AppDestination.Automation) }) { Text("Open organising controls") }
         }
     }
 }

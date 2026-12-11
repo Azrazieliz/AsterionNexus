@@ -175,6 +175,16 @@ class LocalAiRepository(
         }
     }
 
+    // The activity feed is truncated. Never infer an artifact's verification
+    // from a same-name entry or from the absence of a more recent failure.
+    fun latestVerification(modelId: String, version: String): AiInstallRunRecord? {
+        val sql = "SELECT * FROM ${LocalAiSchema.TABLE_INSTALL_RUNS} " +
+            "WHERE model_id=? AND version=? AND action='verify' ORDER BY created_at_ms DESC, rowid DESC LIMIT 1"
+        return database.readableDatabase.rawQuery(sql, arrayOf(modelId, version)).use { rows ->
+            if (rows.moveToFirst()) cursorToInstallRun(rows) else null
+        }
+    }
+
     fun listInstallRuns(limit: Int = 100): List<AiInstallRunRecord> {
         val rows = mutableListOf<AiInstallRunRecord>()
         val sql = """

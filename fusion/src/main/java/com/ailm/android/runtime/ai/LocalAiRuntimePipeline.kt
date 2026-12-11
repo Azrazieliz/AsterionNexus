@@ -215,8 +215,10 @@ class LocalAiValidationService(
             issues += AiValidationIssue("install_path_missing", "Installed model is missing install_path")
         } else {
             val file = File(model.installPath)
-            if (!file.exists()) {
-                issues += AiValidationIssue("file_missing", "Installed model file does not exist: ${model.installPath}")
+            if (!file.isFile) {
+                issues += AiValidationIssue("file_missing", "Installed model file is missing. Re-import the package.")
+            } else if (!file.canRead()) {
+                issues += AiValidationIssue("file_unreadable", "Read permission denied for the installed model.")
             } else {
                 if (model.sizeBytes > 0 && file.length() != model.sizeBytes) {
                     issues += AiValidationIssue(
@@ -253,16 +255,12 @@ class LocalAiValidationService(
             }
         }
 
+        val installed = if (model.dependencies.isEmpty()) emptyList() else repository.listModels(installedOnly = true)
         model.dependencies.forEach { dependency ->
-            val dependencyModelId = dependency.substringBefore('@').trim()
-            if (dependencyModelId.isBlank()) {
-                return@forEach
-            }
-            val installedDependency = repository.listModels(installedOnly = true).any { it.modelId == dependencyModelId }
-            if (!installedDependency) {
+            if (LocalModelEligibility.missingDependency(dependency, installed)) {
                 issues += AiValidationIssue(
                     "dependency_missing",
-                    "Required dependency model '$dependencyModelId' is not installed",
+                    "Required dependency '$dependency' is missing or unreadable.",
                 )
             }
         }
