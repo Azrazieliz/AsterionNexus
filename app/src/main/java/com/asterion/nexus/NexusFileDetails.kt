@@ -43,6 +43,7 @@ object NexusFileDetails {
             button.isAllCaps=false;button.textSize=14f;button.gravity=android.view.Gravity.CENTER_VERTICAL or android.view.Gravity.START
             button.setTypeface(android.graphics.Typeface.DEFAULT,android.graphics.Typeface.NORMAL)
             button.minHeight=design.px(context,48)
+            button.maxLines=2;button.ellipsize=android.text.TextUtils.TruncateAt.END
             button.setPadding(design.px(context,14),design.px(context,10),design.px(context,14),design.px(context,10))
             button.background=design.touch(context,design.raised,14,design.border)
             button.setTextColor(android.content.res.ColorStateList(arrayOf(intArrayOf(-android.R.attr.state_enabled),intArrayOf()),intArrayOf(design.subdued,design.white)))
@@ -51,7 +52,7 @@ object NexusFileDetails {
     }
     /** Preserve every existing action/listener. Put operations most relevant
      * to this selected media first; other commands expand in the same sheet. */
-    private fun groupActions(body:LinearLayout,type:String){
+    private fun groupActions(body:LinearLayout,type:String,embedded:Boolean=false){
         val activity=body.context
         val actions=(0 until body.childCount).mapNotNull{body.getChildAt(it) as? android.widget.Button}
         if(actions.isEmpty())return
@@ -94,8 +95,8 @@ object NexusFileDetails {
         group("Organise",setOf("Add to collection","Move or rename","Confirm cosplay identity","Confirm model identity"))
         group("Media tools",setOf("Extract archive","Media inspection","Extract audio track","Extract video frame","Resize or convert","Edit cloud video / transcode","Edit video / transcode"))
         group("Book tools",setOf("Offline translation","Offline translation & book tools","Series lore & terminology","Book index","Edit PDF copy"))
-        group("Related files and integrations",setOf("Send to specialist","Related editions and outputs","Find similar artwork"))
-        group("Storage and integrity",setOf("Verify cloud identity","Pin offline","Local storage and cloud copy","Verify or recover original"))
+        group(if(embedded)"Related" else "Related files and integrations",setOf("Send to specialist","Related editions and outputs","Find similar artwork"))
+        group(if(embedded)"Storage" else "Storage and integrity",setOf("Verify cloud identity","Pin offline","Local storage and cloud copy","Verify or recover original"))
         if(remaining.isNotEmpty())group("Other file actions",remaining.map{it.text.toString()}.toSet())
     }
 
@@ -219,6 +220,18 @@ object NexusFileDetails {
             check(registry.fileRating(sha)==score){"Content rating could not be confirmed. Reopen to check."}
         }
     }
+    /** The viewer owns one in-place panel. It reuses the same live controls,
+     * selection checks and operation listeners as non-viewer file actions. */
+    internal class ViewerPanel(val rating:Boolean,private val onClose:()->Unit){
+        private var cleanup:(()->Unit)?=null
+        val visible get()=cleanup!=null
+        fun mount(stop:()->Unit){check(cleanup==null);cleanup=stop}
+        fun dispose(){val stop=cleanup;cleanup=null;stop?.invoke()}
+        fun close(){if(visible){dispose();onClose()}}
+    }
+    internal fun show(activity:Activity,uri:Uri,mime:String,title:String,panel:ViewerPanel):android.view.View =
+        checkNotNull(showInternal(activity,uri,mime,title,null,panel.rating,panel))
+
     @JvmStatic fun show(activity:Activity,uri:Uri,mime:String?,title:String?){
         showInternal(activity,uri,mime,title,null)
     }
@@ -254,13 +267,15 @@ object NexusFileDetails {
             .joinToString(" · ")
     }
     private fun showInternal(activity:Activity,uri:Uri,mime:String?,title:String?,open:Runnable?,
-                             ratingOnly:Boolean=false){
+                             ratingOnly:Boolean=false,panel:ViewerPanel?=null):android.view.View?{
         val type=mime?:activity.contentResolver.getType(uri)?:"application/octet-stream"
         lateinit var dialog:AlertDialog
+        fun visible()=panel?.visible?:dialog.isShowing
+        fun closeSheet(){if(panel!=null)panel.close() else dialog.dismiss()}
         var target:Target?=null
         val body=LinearLayout(activity).apply{
             orientation=LinearLayout.VERTICAL
-            val pad=(20*resources.displayMetrics.density).toInt()
+            val pad=design.px(activity,if(panel==null)20 else 10)
             setPadding(pad,pad,pad,pad)
         }
         val info=design.text(activity,type,12f,design.secondary)
@@ -272,8 +287,11 @@ object NexusFileDetails {
             thumbTintList=android.content.res.ColorStateList.valueOf(design.primary)
             progressBackgroundTintList=android.content.res.ColorStateList.valueOf(design.border)
         }
-        if(!ratingOnly)body.addView(info)
-        section(body,"Personal rating");body.addView(status);body.addView(slider)
+        if(!ratingOnly&&panel==null)body.addView(info)
+        if(panel==null||ratingOnly){
+            if(panel==null)section(body,"Personal rating")
+            body.addView(status);body.addView(slider)
+        }
         val precisionRow=LinearLayout(activity).apply{orientation=LinearLayout.HORIZONTAL}
         val decrease=android.widget.Button(activity).apply{text="−1";isAllCaps=false;isEnabled=false
             contentDescription="Decrease personal rating by one"}
@@ -281,24 +299,24 @@ object NexusFileDetails {
             contentDescription="Increase personal rating by one"}
         precisionRow.addView(decrease,LinearLayout.LayoutParams(0,design.px(activity,48),1f))
         precisionRow.addView(increase,LinearLayout.LayoutParams(0,design.px(activity,48),1f))
-        body.addView(precisionRow)
+        if(panel==null||ratingOnly)body.addView(precisionRow)
         fun ratingControls(enabled:Boolean){
             slider.isEnabled=enabled;decrease.isEnabled=enabled;increase.isEnabled=enabled
         }
         if(!ratingOnly){
-        section(body,"File actions")
+        if(panel==null)section(body,"File actions")
         if(NexusArchiveOperation.supported(type,title)&&NexusArchiveOperation.extractable(activity,uri))body.addView(android.widget.Button(activity).apply{
             text="Extract archive"
-            setOnClickListener{dialog.dismiss();NexusArchiveOperation.show(activity,uri,title?:"Archive",type)}
+            setOnClickListener{closeSheet();NexusArchiveOperation.show(activity,uri,title?:"Archive",type)}
         })
         if(type.startsWith("image/"))body.addView(android.widget.Button(activity).apply{
             text="Artwork metadata"
-            setOnClickListener{dialog.dismiss();NexusArtworkMetadataActivity.open(activity,uri,type,title?:"Artwork")}
+            setOnClickListener{closeSheet();NexusArtworkMetadataActivity.open(activity,uri,type,title?:"Artwork")}
         })
         if (type.startsWith("image/")) body.addView(android.widget.Button(activity).apply {
             text = "Analyse artwork"
             setOnClickListener {
-                dialog.dismiss()
+                closeSheet()
                 NexusArtworkAnalysis.show(activity, uri, type, title ?: "Artwork")
             }
         })
@@ -311,7 +329,7 @@ object NexusFileDetails {
         if(uri.authority==com.openlocal.office.core.FgTeraboxDocumentsProvider.AUTHORITY){
             body.addView(android.widget.Button(activity).apply{
                 text="Verify cloud identity"
-                setOnClickListener{NexusCloudActions.verifyIdentity(activity,uri,title?:"File",type){dialog.dismiss();showInternal(activity,uri,type,title,open)}}
+                setOnClickListener{NexusCloudActions.verifyIdentity(activity,uri,title?:"File",type){closeSheet();if(panel==null)showInternal(activity,uri,type,title,open)}}
             })
             if(type.startsWith("video/"))body.addView(android.widget.Button(activity).apply{
                 text="Edit cloud video / transcode"
@@ -333,7 +351,7 @@ object NexusFileDetails {
         NexusDeviceOrganization.treeFor(activity,uri)?.let{tree->
             body.addView(android.widget.Button(activity).apply{
                 text=if(NexusDeviceOrganization.hasWrite(activity,tree))"Move, rename or copy" else "Copy to connected folder"
-                setOnClickListener{dialog.dismiss();NexusDeviceOrganizationActions.showDocument(activity,tree,uri)}
+                setOnClickListener{closeSheet();NexusDeviceOrganizationActions.showDocument(activity,tree,uri)}
             })
         }
         if(NexusArchiveOperation.available(activity,uri)||
@@ -380,14 +398,14 @@ object NexusFileDetails {
         if(type=="application/pdf"||title.orEmpty().endsWith(".pdf",true)){
             body.addView(android.widget.Button(activity).apply{
                 text="Edit PDF copy"
-                setOnClickListener{dialog.dismiss();NexusPdfEditor.show(activity,uri,title?:"Document.pdf")}
+                setOnClickListener{closeSheet();NexusPdfEditor.show(activity,uri,title?:"Document.pdf")}
             })
         }
         if(uri.authority==FgTeraboxDocumentsProvider.AUTHORITY&&NexusBookIndex.supported(type)){
             body.addView(android.widget.Button(activity).apply{
                 text="Offline translation & book tools"
                 setOnClickListener{
-                    dialog.dismiss()
+                    closeSheet()
                     NexusCloudActions.withVerifiedOriginal(activity,uri,title?:"Book",type){item->
                         showInternal(activity,NexusLibraryProvider.uriFor(activity,item.sha256),
                             item.mime,item.displayName,open)
@@ -517,7 +535,7 @@ object NexusFileDetails {
         if((NexusArchiveOperation.available(activity,uri)||uri.authority==FgTeraboxDocumentsProvider.AUTHORITY)&&
             (type.startsWith("image/")||type.startsWith("video/")||type.startsWith("audio/"))){
             fun mediaAction(action:(Uri)->Unit){
-                dialog.dismiss()
+                closeSheet()
                 if(uri.authority==FgTeraboxDocumentsProvider.AUTHORITY)
                     NexusMediaActions.withSelectedCloud(activity,uri,title?:"Media",type,action)
                 else action(uri)
@@ -606,35 +624,27 @@ object NexusFileDetails {
             })
         }
         styleActions(body)
-        groupActions(body,type)
+        groupActions(body,type,panel!=null)
         }
         var selected:Int?=null
         var saving=false
         val cancelled=java.util.concurrent.atomic.AtomicBoolean(false)
-        val builder=AlertDialog.Builder(activity).setTitle(title?:"File details")
-            .setView(android.widget.ScrollView(activity).apply{addView(body)}).setPositiveButton("Save rating",null)
-            .setNegativeButton("Close",null)
-            .setNeutralButton(if(open==null)"Clear rating" else "Open file",null)
-        dialog=builder.create()
+        val scroll=android.widget.ScrollView(activity).apply{addView(body)}
         val reads=kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob()+kotlinx.coroutines.Dispatchers.Main.immediate)
-        dialog.setOnDismissListener{
-            val left=(openSheets[uri]?:1)-1
-            if(left>0)openSheets[uri]=left else openSheets.remove(uri)
-            cancelled.set(true);reads.cancel()
+        fun stopWatching(){
+            if(cancelled.getAndSet(true))return
+            reads.cancel()
+            if(panel==null){
+                val left=(openSheets[uri]?:1)-1
+                if(left>0)openSheets[uri]=left else openSheets.remove(uri)
+            }
         }
-        dialog.setOnShowListener{
-            openSheets[uri]=(openSheets[uri]?:0)+1
-            if(!ratingOnly)reads.launch{
+        fun startWatching(save:android.widget.Button,neutral:android.widget.Button){
+            if(panel==null&&!ratingOnly)reads.launch{
                 try{info.text=NexusMetadataRead.read{describe(activity,uri,type)}}
                 catch(cancelled:CancellationException){throw cancelled}
                 catch(_:Exception){info.text="$type · source dimensions unavailable"}
             }
-            dialog.window?.setBackgroundDrawable(design.shape(activity,design.surface,24,design.border))
-            listOf(AlertDialog.BUTTON_POSITIVE,AlertDialog.BUTTON_NEGATIVE,AlertDialog.BUTTON_NEUTRAL).forEach{which->
-                dialog.getButton(which)?.apply{isAllCaps=false;textSize=14f;minHeight=design.px(activity,48);setTextColor(design.primary)}
-            }
-            val save=dialog.getButton(AlertDialog.BUTTON_POSITIVE)
-            val neutral=dialog.getButton(AlertDialog.BUTTON_NEUTRAL)
             save.isEnabled=false;neutral.isEnabled=open!=null
             fun commit(value:Int){
                 val identity=target?:return
@@ -659,7 +669,7 @@ object NexusFileDetails {
                                 title?:"File",type,expected,
                                 {cancelled.get()||activity.isFinishing||activity.isDestroyed}){received,total->
                                 activity.runOnUiThread{
-                                    if(dialog.isShowing&&!cancelled.get())status.text="Verifying unregistered original · "+
+                                    if(visible()&&!cancelled.get())status.text="Verifying unregistered original · "+
                                         android.text.format.Formatter.formatFileSize(activity,received)+" / "+
                                         android.text.format.Formatter.formatFileSize(activity,total)
                                 }
@@ -676,7 +686,7 @@ object NexusFileDetails {
                     }
                     activity.runOnUiThread{
                         if(result.isSuccess)ratingRevision.intValue++
-                        if(!dialog.isShowing||activity.isFinishing||activity.isDestroyed)return@runOnUiThread
+                        if(!visible()||activity.isFinishing||activity.isDestroyed)return@runOnUiThread
                         saving=false;ratingControls(true);neutral.isEnabled=true
                         result.onSuccess{resolved->
                             target=resolved
@@ -693,7 +703,7 @@ object NexusFileDetails {
                 override fun onStopTrackingTouch(bar:SeekBar){}
                 override fun onProgressChanged(bar:SeekBar,value:Int,fromUser:Boolean){
                     if(fromUser&&!saving){
-                        selected=value;status.text="Rating: "+value+"/100";save.isEnabled=target!=null
+                        selected=value;status.text="Unsaved: "+value+"/100";save.isEnabled=target!=null
                     }
                 }
             })
@@ -701,12 +711,12 @@ object NexusFileDetails {
                 if(saving||target==null)return
                 val bounded=value.coerceIn(0,100)
                 slider.progress=bounded
-                selected=bounded;status.text="Rating: $bounded/100";save.isEnabled=true
+                selected=bounded;status.text="Unsaved: $bounded/100";save.isEnabled=true
             }
             decrease.setOnClickListener{selectScore(slider.progress-1)}
             increase.setOnClickListener{selectScore(slider.progress+1)}
             save.setOnClickListener{selected?.let(::commit)}
-            neutral.setOnClickListener{if(open!=null){dialog.dismiss();open.run()}else commit(-1)}
+            neutral.setOnClickListener{if(open!=null){closeSheet();open.run()}else commit(-1)}
             fun loadRating(){
                 status.setOnClickListener(null)
                 status.text="Reading personal rating…"
@@ -717,7 +727,7 @@ object NexusFileDetails {
                             check(current.sha!=null||current.coreId!=null||current.remote!=null){"Stable file identity unavailable"}
                             current to read(activity,current)
                         }
-                        if(!dialog.isShowing||activity.isFinishing||activity.isDestroyed)return@launch
+                        if(!visible()||activity.isFinishing||activity.isDestroyed)return@launch
                         target=identity
                         slider.progress=if(scores.manual>=0)scores.manual else scores.pending?:50
                         ratingControls(true);neutral.isEnabled=true
@@ -737,6 +747,37 @@ object NexusFileDetails {
             }
             loadRating()
         }
+        if(panel!=null){
+            fun action(label:String)=android.widget.Button(activity).apply{
+                text=label;isAllCaps=false;textSize=14f;minHeight=design.px(activity,48)
+                contentDescription="$label personal rating"
+                setTextColor(design.primary);background=design.touch(activity,design.raised,12,design.border)
+            }
+            val save=action("Save")
+            val clear=action("Clear")
+            if(ratingOnly)body.addView(LinearLayout(activity).apply{
+                orientation=LinearLayout.HORIZONTAL
+                addView(clear,LinearLayout.LayoutParams(0,design.px(activity,48),1f))
+                addView(save,LinearLayout.LayoutParams(0,design.px(activity,48),1f))
+            },design.lp(activity,6,0))
+            panel.mount(::stopWatching)
+            startWatching(save,clear)
+            return scroll
+        }
+        dialog=AlertDialog.Builder(activity).setTitle(title?:"File details")
+            .setView(scroll).setPositiveButton("Save rating",null)
+            .setNegativeButton("Close",null)
+            .setNeutralButton(if(open==null)"Clear rating" else "Open file",null).create()
+        dialog.setOnDismissListener{stopWatching()}
+        dialog.setOnShowListener{
+            openSheets[uri]=(openSheets[uri]?:0)+1
+            dialog.window?.setBackgroundDrawable(design.shape(activity,design.surface,24,design.border))
+            listOf(AlertDialog.BUTTON_POSITIVE,AlertDialog.BUTTON_NEGATIVE,AlertDialog.BUTTON_NEUTRAL).forEach{which->
+                dialog.getButton(which)?.apply{isAllCaps=false;textSize=14f;minHeight=design.px(activity,48);setTextColor(design.primary)}
+            }
+            startWatching(dialog.getButton(AlertDialog.BUTTON_POSITIVE),dialog.getButton(AlertDialog.BUTTON_NEUTRAL))
+        }
         dialog.show()
+        return null
     }
 }

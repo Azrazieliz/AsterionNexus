@@ -86,6 +86,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.runtime.saveable.rememberSaveable
+internal enum class NexusViewerPane { Details, Rating, Actions }
+
 import kotlin.math.min
 import kotlin.math.max
 
@@ -117,6 +119,11 @@ internal fun NexusGalleryDialog(
     var scrolling by remember { mutableStateOf(false) }
     var restoreChrome by remember { mutableStateOf(false) }
     var metadataKey by rememberSaveable { mutableStateOf<String?>(null) }
+    var pane by rememberSaveable{mutableStateOf(NexusViewerPane.Details)}
+    fun inspect(item:NexusGalleryItem,section:NexusViewerPane){
+        if(scrolling)return
+        selectedKey=item.key;metadataKey=item.key;pane=section;chrome=false;showLayouts=false
+    }
     val horizontalContinuous=LocalConfiguration.current.orientation==android.content.res.Configuration.ORIENTATION_LANDSCAPE
     val navigationScope=rememberCoroutineScope()
     val activity=LocalContext.current.let{context->
@@ -158,7 +165,7 @@ internal fun NexusGalleryDialog(
             // changes the actual image viewport, page or zoom transform.
             Box(Modifier.fillMaxSize().background(Color.Black)
                 .nexusMetadataGesture(horizontal,NexusReaderPagePolicy.galleryPagingAllowed(zoomed!=null,metadataKey!=null)&&!scrolling&&current!=null){
-                    metadataKey=current?.key;chrome=false
+                    current?.let{inspect(it,NexusViewerPane.Details)}
                 }){
             if(mode=="Pages"){
                 val pager=rememberPagerState(initialPage=at.coerceIn(items.indices),pageCount={items.size})
@@ -194,7 +201,7 @@ internal fun NexusGalleryDialog(
                                 }
                             },
                             onZoom={value->if(value)zoomed=item.key else if(zoomed==item.key)zoomed=null},
-                            onLongPress=activity?.let{owner->{NexusFileDetails.showRating(owner,item.uri,item.mime,item.title)}})
+                            onLongPress=if(activity==null)null else ({inspect(item,NexusViewerPane.Rating)}))
                     }else if(thumbnail!=null){
                         Image(thumbnail.asImageBitmap(),item.title,Modifier.fillMaxSize(),contentScale=ContentScale.Fit)
                     }else{
@@ -253,7 +260,7 @@ internal fun NexusGalleryDialog(
                         NexusImageSurface(item,dimensions,preview=thumbnail,feedbackVisible=feedbackVisible,
                             onTap={if(metadataKey!=null)metadataKey=null else chrome=!chrome},
                             onZoom={value->if(value)zoomed=item.key else if(zoomed==item.key)zoomed=null},
-                            onLongPress=activity?.let{owner->{NexusFileDetails.showRating(owner,item.uri,item.mime,item.title)}})
+                            onLongPress=if(activity==null)null else ({inspect(item,NexusViewerPane.Rating)}))
                     }else if(thumbnail!=null){
                         Image(thumbnail.asImageBitmap(),item.title,dimensions.pointerInput(item.key){detectTapGestures(onTap={if(metadataKey!=null)metadataKey=null else chrome=!chrome})},contentScale=ContentScale.Fit)
                     }else NexusPendingImage(item,dimensions)
@@ -282,32 +289,21 @@ internal fun NexusGalleryDialog(
                         }
                     }
                     if(activity!=null){
-                        NexusFloatingAction("Info","File information and rating"){
-                            metadataKey=current.key;chrome=false
-                        }
-                        Box{
-                            var actions by remember{mutableStateOf(false)}
-                            NexusFloatingAction("More","Artwork actions"){actions=true}
-                            DropdownMenu(expanded=actions,onDismissRequest={actions=false}){
-                                DropdownMenuItem(text={Text(current.title,maxLines=2,overflow=TextOverflow.Ellipsis)},enabled=false,onClick={})
-                                DropdownMenuItem(text={Text("${at+1} / ${items.size}"+if(hasMore)"+" else "")},enabled=false,onClick={})
-                                DropdownMenuItem(text={Text("Artwork metadata")},onClick={
-                                    actions=false;NexusArtworkMetadataActivity.open(activity,current.uri,current.mime,current.title)
-                                })
-                                DropdownMenuItem(text={Text("Rate file")},onClick={
-                                    actions=false;NexusFileDetails.showRating(activity,current.uri,current.mime,current.title)
-                                })
-                            }
-                        }
+                        NexusFloatingAction("Info","Current file details"){inspect(current,NexusViewerPane.Details)}
+                        NexusFloatingAction("More","File actions"){inspect(current,NexusViewerPane.Actions)}
                     }
                 }
                 }
             }
             if(metadataItem!=null&&activity!=null){
+                val bottom=if(pane==NexusViewerPane.Details)horizontal else !wide
+                val width=if(pane==NexusViewerPane.Details)panelWidth
+                    else (maxWidth*.58f).coerceAtMost(380.dp)
                 NexusViewerMetadata(activity,metadataItem,
-                    if(horizontal)Modifier.align(Alignment.BottomCenter).fillMaxWidth().heightIn(max=panelHeight)
-                    else Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(panelWidth),
-                    horizontal,"${at+1} / ${items.size}"+if(hasMore)"+" else ""){metadataKey=null}
+                    if(bottom)Modifier.align(Alignment.BottomCenter).fillMaxWidth().heightIn(max=panelHeight)
+                    else Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(width),
+                    bottom,"${at+1} / ${items.size}"+if(hasMore)"+" else "",
+                    pane=pane,onPane={pane=it}){metadataKey=null}
             }
             if(chrome&&(loading||failed)&&at>=items.lastIndex-1){
                 Surface(modifier=Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(6.dp),
@@ -352,7 +348,30 @@ internal fun Modifier.nexusMetadataGesture(horizontalBrowsing:Boolean,enabled:Bo
 
 @Composable
 internal fun NexusViewerMetadata(activity:Activity,item:NexusGalleryItem,modifier:Modifier,horizontalBrowsing:Boolean,
-                                 position:String?=null,onClose:()->Unit){
+                                 position:String?=null,pane:NexusViewerPane=NexusViewerPane.Details,
+                                 onPane:(NexusViewerPane)->Unit={},onClose:()->Unit){
+    // Replace, rather than cover, the metadata contents. The selected
+    // original stays mounted with its current zoom, transform and lease.
+    if(pane!=NexusViewerPane.Details){
+        val close by rememberUpdatedState(onClose)
+        key(item.key,item.uri,pane){
+            val host=remember{NexusFileDetails.ViewerPanel(pane==NexusViewerPane.Rating){close()}}
+            DisposableEffect(host){onDispose{host.dispose()}}
+            Surface(modifier,color=NexusVisual.panel){
+                Column(Modifier.fillMaxSize()){
+                    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                        NexusFloatingAction("Back","Back to file details"){onPane(NexusViewerPane.Details)}
+                        Text(item.title,Modifier.weight(1f),maxLines=1,overflow=TextOverflow.Ellipsis,
+                            color=NexusVisual.text,fontSize=14.sp)
+                        TextButton(onClick=onClose){Text("Close")}
+                    }
+                    AndroidView(factory={NexusFileDetails.show(activity,item.uri,item.mime,item.title,host)},
+                        modifier=Modifier.fillMaxWidth().weight(1f))
+                }
+            }
+        }
+        return
+    }
     var retry by remember(item.key,item.uri){mutableIntStateOf(0)}
     val lifecycle=LocalLifecycleOwner.current.lifecycle
     DisposableEffect(lifecycle,item.uri){
@@ -396,8 +415,10 @@ internal fun NexusViewerMetadata(activity:Activity,item:NexusGalleryItem,modifie
         }
         val evidence:@Composable ()->Unit={
             Text(rating?:"Reading personal rating…",color=NexusVisual.text,fontSize=14.sp)
-            TextButton(onClick={NexusFileDetails.show(activity,item.uri,item.mime,item.title)}){Text("File actions and rating")}
-            TextButton(onClick={NexusArtworkMetadataActivity.open(activity,item.uri,item.mime,item.title)}){Text("Artwork metadata")}
+            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(4.dp)){
+                TextButton(onClick={onPane(NexusViewerPane.Rating)}){Text("Rate")}
+                TextButton(onClick={onPane(NexusViewerPane.Actions)}){Text("Actions")}
+            }
         }
         key(item.key,item.uri){
             BoxWithConstraints(Modifier.fillMaxWidth()){
@@ -445,7 +466,11 @@ internal fun NexusImageChrome(item:NexusGalleryItem,index:Int,total:Int,hasMore:
 /** Contextual controls float over the original without consuming its viewing area.
  * Both the collection and individual viewer use the same metadata/rating actions. */
 @Composable
-internal fun NexusImageActions(item:NexusGalleryItem,modifier:Modifier=Modifier){
+internal fun NexusImageActions(item:NexusGalleryItem,modifier:Modifier=Modifier,onActions:(()->Unit)?=null){
+    if(onActions!=null){
+        Row(modifier){NexusFloatingAction("More","File actions",onActions)}
+        return
+    }
     val activity=LocalContext.current.let { ctx ->
         var candidate=ctx
         while(candidate is android.content.ContextWrapper && candidate !is Activity)candidate=candidate.baseContext

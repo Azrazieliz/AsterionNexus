@@ -23,6 +23,8 @@ class NexusImageViewerActivity : ComponentActivity() {
             NexusSkin{
                 var chrome by rememberSaveable{mutableStateOf(false)}
                 var metadata by rememberSaveable{mutableStateOf(false)}
+                var pane by rememberSaveable{mutableStateOf(NexusViewerPane.Details)}
+                fun inspect(section:NexusViewerPane){pane=section;metadata=true;chrome=false}
                 var zoomed by remember{mutableStateOf(false)}
                 androidx.activity.compose.BackHandler(metadata){metadata=false}
                 val app=this@NexusImageViewerActivity.applicationContext
@@ -33,21 +35,26 @@ class NexusImageViewerActivity : ComponentActivity() {
                 BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black).safeDrawingPadding()){
                     val panelHeight=(maxHeight*.45f).coerceAtLeast(100.dp).coerceAtMost(maxHeight)
                     Box(Modifier.fillMaxSize()
-                        .nexusMetadataGesture(true,!zoomed&&!metadata){metadata=true;chrome=false}){
+                        .nexusMetadataGesture(true,!zoomed&&!metadata){inspect(NexusViewerPane.Details)}){
                         NexusImageSurface(item,Modifier.fillMaxSize(),preview=thumbnail,feedbackVisible=!metadata,
                             onTap={if(metadata)metadata=false else chrome=!chrome},onZoom={zoomed=it},
-                            onLongPress={NexusFileDetails.showRating(this@NexusImageViewerActivity,item.uri,item.mime,item.title)})
+                            onLongPress={inspect(NexusViewerPane.Rating)})
                     }
                     if(chrome&&!metadata){
                         androidx.compose.material3.Surface(Modifier.align(Alignment.TopCenter).fillMaxWidth(),color=NexusVisual.panel){
                             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-                                NexusImageChrome(item,1,1,false,Modifier.weight(1f),metadata={metadata=true;chrome=false}){finish()}
-                                NexusImageActions(item)
+                                NexusImageChrome(item,1,1,false,Modifier.weight(1f),metadata={inspect(NexusViewerPane.Details)}){finish()}
+                                NexusImageActions(item,onActions={inspect(NexusViewerPane.Actions)})
                             }
                         }
                     }
-                    if(metadata)NexusViewerMetadata(this@NexusImageViewerActivity,item,
-                        Modifier.align(Alignment.BottomCenter).fillMaxWidth().heightIn(max=panelHeight),true){metadata=false}
+                    if(metadata){
+                        val side=pane!=NexusViewerPane.Details&&maxWidth>=600.dp&&maxWidth>maxHeight
+                        NexusViewerMetadata(this@NexusImageViewerActivity,item,
+                            if(side)Modifier.align(Alignment.CenterEnd).fillMaxHeight().width((maxWidth*.48f).coerceAtMost(380.dp))
+                            else Modifier.align(Alignment.BottomCenter).fillMaxWidth().heightIn(max=panelHeight),
+                            !side,pane=pane,onPane={pane=it}){metadata=false}
+                    }
                 }
             }
         }
