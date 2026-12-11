@@ -1,0 +1,203 @@
+# Nexus repair register (11 December 2026)
+
+This is the resumable source checkpoint for `dot/nexus-wp09-defects-integration-20261212`, observed base of this register `a1a55121702a30949106edfdc72bb74dc034d747`. Canonical pre-work commit `b727d0a48389e1db00a599688e0fe53842d6953e`; existing repair parent `822c2d2dfc78535e69d61a3ccea3beb67e028535` is preserved. Neither branch nor any other project was edited. Upstream Files is read-only and the Nexus gitlink is the verified `0fdb60ae13975f1c1f4b2d9d5e711a82123082fe`.
+
+The private Visual Defect Evidence Ledger and owner recording remain outside the repo. IDs below are the stable cross-reference to the private reproduction/timestamps. A recorded symptom is not a diagnosis and the recorded APK was not matched to this source. **No row is released or Android-verified.** Source-corrected means the named mechanism was changed; partial, open and evidence-blocked rows remain actionable.
+
+Executed: **10 offline checks passed** for synthetic exact AAR/receipt/gitlink admission, actual source rating SQL in temporary SQLite, and exact selected expired-lease recovery/board source. No Android build, native/device test, provider operation or deployment ran. Added Android/JVM regression sources are not reported as executed.
+
+## Latest defect entries
+
+| ID | Disposition | Checkpoint | Reproduction / acceptance to exercise |
+| --- | --- | --- | --- |
+| NX11-D001 | Source corrected; device unverified | `dc89ebbe` | Open folders under a status bar or cutout; inspect usable card insets. |
+| NX11-D002 | Source corrected; device unverified | `dc89ebbe` | Open folder controls, scroll and return; controls must not cover entries. |
+| NX11-D003 | Source corrected; device unverified | `b304afeb` | Open Home video shelf; cards must follow preview aspect ratios. |
+| NX11-D004 | Source corrected; device unverified | `fdbc58c0` | Compare concise Home labels with full names in file details. |
+| NX11-D005 | Source corrected; device unverified | `b853d2da` | Compare Continue progress baselines across differently named items. |
+| NX11-D006 | Source corrected; device unverified | `dc89ebbe` | Open floating shell controls over scrolling content and restore the menu. |
+| NX11-D007 | Source corrected; device unverified | `fdbc58c0` | Open Home book shelf while a cover prepares, fails, and retries. |
+| NX11-D008 | Partial source correction | `fdbc58c0` | Retry one blank Home preview without reloading neighbors. Device latency unmeasured. |
+| NX11-D009 | Source corrected; device unverified | `681b5988` / `f8bc157c` | Restart a partially received worker; retry only the selected expired lease. Offline SQLite test passed. |
+| NX11-D010 | Partial source correction | `4445b1a7` / `681b5988` | Compare recent cards with full source ledger counts and waiting status. |
+| NX11-D011 | Source corrected; device unverified | `681b5988` | Open Downloads with queued work and no incoming bytes; show waiting separately from active. |
+| NX11-D012 | Source corrected; device unverified | `fdbc58c0` | Select a long-named video episode; retain semantic label and selection outside preview. |
+| NX11-D013 | Partial source correction | `d41aa15e` / `353b826c` | Open exact revision in a preview grid, retry separately after a saved preview fails. |
+| NX11-D014 | Source corrected; device unverified | `d41aa15e` | Open a scoped versioned video; compare first displayed preview, first real frame and timings. |
+| NX11-D015 | Source corrected; device unverified | `d41aa15e` / `353b826c` | Change and seek video selections; retain original identity and actual measured playback position. |
+| NX11-D016 | Source corrected; device unverified | `d41aa15e` | Open mixed-aspect gallery, scroll, resize and check the visible anchor against measured rows. |
+| NX11-D017 | Blocked on exact evidence or authorized reproduction | None | Compare repeated gallery entries by registered original/location and the exact recorded sequence before any merge. |
+| NX11-D018 | Source corrected; device unverified | `a630bf53` | Swipe or select another item; displayed selection and metadata must follow the actual original. |
+| NX11-D019 | Source corrected; device unverified | `9fddc88a` | Reopen the same versioned Gallery item; return retained Personal rating without unrelated analysis. Offline SQLite tests passed. |
+| NX11-D020 | Partial source correction | `a630bf53` | Open actual metadata and rating actions; source suppresses overlapping controls, complete duplication audit pending. |
+| NX11-D021 | Source corrected; device unverified | `d41aa15e` / `353b826c` | Open warm and cold previews under the selected account and registered original revision. |
+| NX11-D022 | Source corrected; device unverified | `9fddc88a` | Trigger an original checksum mismatch; retry at most the exact fresh full body, never a different original. |
+| NX11-D023 | Partial source correction | `a630bf53` | Compare provenance and metadata to the active gallery item; exact owner emphasis still needs the recording. |
+| NX11-D024 | Source corrected; device unverified | `a630bf53` | Open rating/metadata over an unavailable-original retry; error must not cover controls. |
+| NX11-D025 | Source corrected; device unverified | `a630bf53` | Rotate landscape in the viewer; preserve exact selected media and responsive metadata surface. |
+| NX11-D026 | Partial source correction | `581ad731` / `f81bfef1` | Open Organising Review; read actual signed pending counts and open authoritative workspace. |
+| NX11-D027 | Blocked on exact evidence or authorized reproduction | None | Use the recorded navigation context to identify which review/source gallery the owner compared. |
+| NX11-D028 | Blocked on exact evidence or authorized reproduction | None | Identify the marked control and intended action from the original annotation before changing it. |
+| NX11-D029 | Source corrected; device unverified | `7043add8` | Open Downloading modules with registered and retired sources; maintain distinct primary and setup routes. |
+| NX11-D030 | Source corrected; device unverified | `7043add8` | Open Audio module where records exist; verify real source access and distinct icon. |
+| NX11-D031 | Partial source correction | `7043add8` | Open Videos tile and actual source catalogue; route/icon adjusted, blank transition requires replay. |
+| NX11-D032 | Partial source correction | `7043add8` | Open the selected provider from its registered route; complete media-first provider UX audit remains. |
+| NX11-D033 | Blocked on exact evidence or authorized reproduction | None | Reproduce each authorized affected provider on the confirmed build; do not infer availability from catalogue counts. |
+| NX11-D034 | Source corrected; device unverified | `581ad731` | Open Suggestions on a cold retained index and on timeout; show status and exact retry, without starting online work automatically. |
+| NX11-D035 | Source corrected; device unverified | `15f45714` | Run account-bound following import over a page with duplicate/changed visibility and resume from raw offset. |
+| NX11-D036 | Source corrected; device unverified | `556e4833` | Open following cards with real and missing previews; no empty placeholder allocation. |
+| NX11-D037 | Source corrected; device unverified | `556e4833` | Select a creator; preserve page/account state and separate sync from backfill. |
+| NX11-D038 | Source corrected; device unverified | `372b6fa8` | Search from Library and Downloading separately; only External submits to providers. |
+| NX11-D039 | Partial source correction | `626847bc` | Compare incomplete provider-page coverage and retained results; exact available-provider breadth must be verified. |
+| NX11-D040 | Blocked on exact evidence or authorized reproduction | None | Determine whether the recorded blur was intentional concealment or a rendering failure; do not weaken privacy. |
+| NX11-D041 | Source corrected; device unverified | `626847bc` | Search across scopes with finished-empty, failed, and successful categories; only finished-empty sections collapse. |
+| NX11-D042 | Source corrected; device unverified | `4edd4490` | Retry one scoped directory error and a genuine expired root; reconnect does not change upload authority. |
+| NX11-D043 | Source corrected; device unverified | `4edd4490` / `372b6fa8` / `1ed92c98` | Open a registered media result in the exact connected account. Missing revision fields require live exact metadata, never size-only fallback. |
+| NX11-D044 | Source corrected; device unverified | `ac37bd70` | Search installed artwork using actual retained filename/semantic input; keep empty results distinct from all gallery rows. |
+| NX11-D045 | Source corrected; device unverified | `ac37bd70` | Enter an invalid or unmatched Artwork query and see its real applied and empty/error state. |
+| NX11-D046 | Source corrected; device unverified | `ac37bd70` | Apply and reset actual text, tags, collections and native taxonomy; match paged counts to the same scope. |
+| NX11-D047 | Partial source correction | `dc89ebbe` / `f81bfef1` | Check actual shell Core routes and native entries; recorded route-purpose emphasis remains to confirm. |
+| NX11-D048 | Source corrected; device unverified | `64dc236f` | Open assembly review with exact ordered clips and playable visible evidence. |
+| NX11-D049 | Source corrected; device unverified | `64dc236f` | Follow actual assembly stages and retain output/readback, not merely an operation completion flag. |
+| NX11-D050 | Source corrected; device unverified | `64dc236f` / `ebc6513c` | Leave or reopen during assembly and open the notification. Recover the exact retained request without queueing again; no recorded-crash diagnosis. |
+| NX11-D051 | Source corrected; device unverified | `a630bf53` | Open metadata in portrait and landscape with media-proportional preview. |
+| NX11-D052 | Source corrected; device unverified | `9fddc88a` | Open and retry image metadata with original/evidence unavailable; expose bounded results rather than indefinite pending. |
+| NX11-D053 | Partial source correction | `9fddc88a` | Reproduce the observed Android stop on a confirmed build and collect crash/ANR evidence; bounded work reduces exposure but no root cause is proven. |
+| NX11-D054 | Source corrected; device unverified | `a630bf53` | Load metadata with empty/real status; never render a blank error panel. |
+| NX11-D055 | Source corrected; device unverified | `a630bf53` | Open an account-bound file and show actual decoded folder context. |
+| NX11-D056 | Partial source correction | `a630bf53` | Show actual observed tags/evidence separately from pending analysis; native competence not measured. |
+| NX11-D057 | Source corrected; device unverified | `a630bf53` | Open suggested/personal rating with delayed subject resolution; show actual pending/unavailable/retry behavior, not fabricated quality. |
+| NX11-D058 | Source corrected; device unverified | `9fddc88a` / `a630bf53` | Check personal saved values independently of other rating categories and actual current input. |
+| NX11-D059 | Source corrected; device unverified | `0f6bb4f9` | Choose registered or Core Gallery density, reopen after process restart, and do not restore obsolete selections. |
+| NX11-D060 | Source corrected; device unverified | `9fddc88a` | Save a personal value against authorized unchanged original and reopen it; offline revision/conflict SQL tests passed. |
+| NX11-D061 | Source corrected; device unverified | `ffe7bc3c` / `581ad731` | Submit unsupported webpage, supported provider route and eligible direct original through both dialogs. |
+| NX11-D062 | Partial source correction | `7043add8` / `d9a5b45f` | Exercise registered donor functions and paged exact monitored sources; whole donor parity remains open. |
+| NX11-D063 | Blocked on exact evidence or authorized reproduction | None | Replay the exact recorded torrent redirect/warning and compare configured authorized network route. |
+| NX11-D064 | Blocked on exact evidence or authorized reproduction | None | Confirm which books account/source was intended and the exact sign-in/browse state. |
+| NX11-D065 | Blocked on exact evidence or authorized reproduction | None | Require selected creator identity/source attribution; do not equate provider labels or search text with follows. |
+| NX11-D066 | Open source work | None | Separate creator identity, follows, attribution and status before claiming original coverage. |
+| NX11-D067 | Source corrected; device unverified | `372b6fa8` | Check media groups and real owner scope in retained search; keep provider diagnostics separate. |
+| NX11-D068 | Source corrected; device unverified | `3cb2ed66` | Change Library sort with partially loaded vs completed windows; maintain only valid stable anchors. |
+| NX11-D069 | Source corrected; device unverified | `3d8973e5` | Restart missing selected-source metadata scan safely; do not request original bytes or alter unrelated accounts. |
+| NX11-D070 | Partial source correction | `dc89ebbe` / `fdbc58c0` | Check retained Library and Home routes; intended redundant surface needs original annotation. |
+| NX11-D071 | Source corrected; device unverified | `f81bfef1` / `b31a0881` | Open a registered `.asterion` by exact location/digest and resume retained native jobs; verify linked originals before opt-in working copies. |
+| NX11-D072 | Source corrected; device unverified | `6797e8fd` | Open Collections concurrently with normal activity and repair; reader must stay bounded and return a consistent view. |
+| NX11-D073 | Source corrected; device unverified | `6797e8fd` | Open default and manual Collections; real contextual contents/counts or clear actual errors. |
+| NX11-D074 | Blocked on exact evidence or authorized reproduction | None | Recover the exact handwritten Home discoverability concern before imposing a specific destination change. |
+| NX11-D075 | Partial source correction | `ffe7bc3c` / `681b5988` / `45d15e23` | Verify recent vs full counts, stalled-job recovery and the authored board’s actual activity/action hierarchy on device. |
+| NX11-D076 | Source corrected; device unverified | `a1a55121` | Read task-bound Files compatibility, import through read-only picker, activate only verified explicitly selected packages; reopen actual history. |
+| NX11-D077 | Source corrected; device unverified | `b43341e2` | Recreate missing category rows under historical receipt; preserve existing owner tags and block edits before registry readiness. |
+| NX11-D078 | Source corrected; device unverified | `dd382cf0` | Confirm internal donor bridges are not duplicate approval targets; retain established independent KK and existing revocation. |
+| NX11-D079 | Partial source correction | `ffe7bc3c` / `a45404d1` | Attempt selected direct request with authorized VPN, selected supported proxy and unavailable route; only independent device check proves reachability. |
+| NX11-D080 | Source corrected; device unverified | `ffe7bc3c` / `581ad731` / `a45404d1` | Submit direct supported original and unsupported page. View exact durable job ID on initiating route and Downloads, including restart/blocked/retry. |
+| NX11-D081 | Partial source correction | `fdbc58c0` | Compare retained Home personalization and Continue with real stored state in the original sequence. |
+| NX11-D082 | Partial source correction | `7043add8` / `46128e5f` | Nexus-owned progress notices open actual Downloads without enqueue. Recorded notification package/channel still needs local attribution. |
+
+## Owner annotation crosswalk
+
+Every evidence group is listed without reproducing the private image, recording or handwriting. The source and test disposition is on the linked defect rows. Annotation ownership or interpretation is not inferred from a UI checkmark.
+
+| Group | Linked defect IDs in the ledger |
+| --- | --- |
+| NX11-A001 | NX11-D016 |
+| NX11-A002 | NX11-D016 |
+| NX11-A003 | NX11-D016 |
+| NX11-A004 | NX11-D016 |
+| NX11-A005 | NX11-D016 |
+| NX11-A006 | NX11-D016 |
+| NX11-A007 | NX11-D018, NX11-D019, NX11-D020 |
+| NX11-A008 | NX11-D021, NX11-D022 |
+| NX11-A009 | NX11-D023 |
+| NX11-A010 | NX11-D019, NX11-D023 |
+| NX11-A011 | NX11-D022, NX11-D024 |
+| NX11-A012 | NX11-D025 |
+| NX11-A013 | NX11-D026, NX11-D047 |
+| NX11-A014 | NX11-D028 |
+| NX11-A015 | NX11-D027 |
+| NX11-A016 | NX11-D029 |
+| NX11-A017 | NX11-D029 |
+| NX11-A018 | NX11-D029 |
+| NX11-A019 | NX11-D030 |
+| NX11-A020 | NX11-D031, NX11-D062 |
+| NX11-A021 | NX11-D032, NX11-D033, NX11-D062 |
+| NX11-A022 | NX11-D034 |
+| NX11-A023 | NX11-D035, NX11-D036, NX11-D037 |
+| NX11-A024 | NX11-D036, NX11-D037 |
+| NX11-A025 | NX11-D036, NX11-D037 |
+| NX11-A026 | NX11-D039, NX11-D040 |
+| NX11-A027 | NX11-D039, NX11-D041 |
+| NX11-A028 | NX11-D038 |
+| NX11-A029 | NX11-D038 |
+| NX11-A030 | NX11-D044, NX11-D045, NX11-D047 |
+| NX11-A031 | NX11-D046 |
+| NX11-A032 | NX11-D046 |
+| NX11-A033 | NX11-D048, NX11-D049 |
+| NX11-A034 | NX11-D049, NX11-D050 |
+| NX11-A035 | NX11-D050 |
+| NX11-A036 | NX11-D051 |
+| NX11-A037 | NX11-D054 |
+| NX11-A038 | NX11-D055 |
+| NX11-A039 | NX11-D052, NX11-D056, NX11-D057, NX11-D058 |
+| NX11-A040 | NX11-D052, NX11-D053 |
+| NX11-A041 | NX11-D053 |
+| NX11-A042 | NX11-D059 |
+| NX11-A043 | NX11-D058, NX11-D060 |
+| NX11-A044 | NX11-D022, NX11-D024, NX11-D060 |
+| NX11-A045 | NX11-D065, NX11-D066 |
+| NX11-A046 | NX11-D042, NX11-D043, NX11-D067 |
+| NX11-A047 | NX11-D071 |
+| NX11-A048 | NX11-D072, NX11-D073 |
+| NX11-A049 | NX11-D070, NX11-D074, NX11-D081 |
+| NX11-A050 | NX11-D011, NX11-D061, NX11-D075, NX11-D080 |
+| NX11-A051 | NX11-D042, NX11-D043, NX11-D067 |
+| NX11-A052 | NX11-D065, NX11-D066 |
+| NX11-A053 | NX11-D078 |
+| NX11-A054 | NX11-D078 |
+| NX11-A055 | NX11-D078 |
+| NX11-A056 | NX11-D079 |
+| NX11-A057 | NX11-D011, NX11-D061, NX11-D075, NX11-D080 |
+
+## Older requirements
+
+[Issue #8](https://github.com/Azrazieliz/AsterionNexus/issues/8) and its linked master rejection #6 remain release gates. Preserve NX-001–NX-033 and A01–A17. This crosswalk identifies the corresponding current replay areas; **it does not close an older issue merely because a related source changed**. Supported-provider regressions, actual donor parity, confirmed APK, two historical recordings and the owner experience gates still require authorized verification.
+
+| Issue #8 defect | Related current replay |
+| --- | --- |
+| D01 | NX11-D053 |
+| D02 | NX11-D022, NX11-D052 |
+| D03 | NX11-D026, NX11-D056 |
+| D04 | NX11-D021, NX11-D022, NX11-D026 |
+| D05 | NX11-D038, NX11-D042, NX11-D043, NX11-D067 |
+| D06 | NX11-D051, NX11-D052, NX11-D055 |
+| D07 | NX11-D056, NX11-D057 |
+| D08 | NX11-D013, NX11-D021 |
+| D09 | NX11-D016 |
+| D10 | NX11-D024, NX11-D025 |
+| D11 | NX11-D025 |
+| D12 | NX11-D021, NX11-D022 |
+| D13 | NX11-D012, NX11-D016 |
+| D14 | NX11-D014, NX11-D015 |
+| D15 | NX11-D007 |
+| D16 | NX11-D007, NX11-D013 |
+| D17 | NX11-D004, NX11-D043 |
+| D18 | NX11-D034, NX11-D039, NX11-D040, NX11-D041 |
+| D19 | NX11-D013, NX11-D032, NX11-D033 |
+| D20 | NX11-D009, NX11-D010, NX11-D011, NX11-D061, NX11-D075, NX11-D079, NX11-D080 |
+| D21 | NX11-D035, NX11-D065, NX11-D066 |
+| D22 | NX11-D035, NX11-D036, NX11-D037, NX11-D053 |
+| D23 | NX11-D003, NX11-D004, NX11-D005, NX11-D007, NX11-D008, NX11-D070, NX11-D074, NX11-D081 |
+| D24 | NX11-D001, NX11-D002, NX11-D006, NX11-D047 |
+| D25 | NX11-D029, NX11-D030, NX11-D031, NX11-D032, NX11-D062 |
+| D26 | NX11-D033 |
+| D27 | NX11-D033, NX11-D079 |
+| D28 | NX11-D029, NX11-D035, NX11-D036, NX11-D037, NX11-D053 |
+| D29 | NX11-D001, NX11-D002, NX11-D006, NX11-D047 |
+| D30 | NX11-D029, NX11-D031, NX11-D047, NX11-D071, NX11-D078 |
+| D31 | NX11-D035, NX11-D065, NX11-D066 |
+| D32 | NX11-D009, NX11-D010, NX11-D011, NX11-D075, NX11-D080 |
+
+## Evidence and operational gates
+
+- Exact original recording / annotation needed to disambiguate: D017, D023, D027, D028, D037, D039, D040, D047, D063, D064, D070, D074, D081, D082. D050 needs the original departure context if recovered; D053 needs a confirmed installed build and crash/ANR evidence, not a visual-only cause. D033 and Issue #8 provider failures require authorized reproduction and any original request path retained with the owner. The Windows D: volume has not been available in the attached environments.
+- Build the verified pinned same-APK runtime only in the authorized phase; independently reopen the exact APK, native runtime and receipt. Confirm original bytes, rating, user data and accounts, job state across restart, device media and real provider routes.
+- Creating, preserving, independently reopening and benchmarking the first 16 real Files packages through Nexus is part of the Nexus completion scope, not a substitute for testing the Nexus UI. A pin, starter shell, imported arbitrary package or synthetic output cannot claim it. First-file construction, actual acquisition and any limited training remain separate authorized operations. No such output is reported here.
