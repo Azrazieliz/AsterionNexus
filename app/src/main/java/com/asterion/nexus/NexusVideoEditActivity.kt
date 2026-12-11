@@ -1,6 +1,7 @@
 package com.asterion.nexus
 
-import android.app.Activity
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
@@ -10,7 +11,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
 /** Native timeline editor. Millisecond boundaries, reordered clips, export profile and cancellation. */
-class NexusVideoEditActivity:Activity(){
+class NexusVideoEditActivity:ComponentActivity(){
     companion object{
         fun open(context:Context,ids:List<String>,title:String,automatic:Boolean=false)=
             open(context,ids,title,automatic,false)
@@ -46,7 +47,6 @@ class NexusVideoEditActivity:Activity(){
     private var lease=false
     private var running=false
     private var initialTask:java.util.concurrent.Future<*>?=null
-    private var automaticStarted=false
     private var ready=false
     private var draftKey=""
     private var initialRows=emptyList<Row>()
@@ -109,6 +109,21 @@ class NexusVideoEditActivity:Activity(){
                 cloudUris.any{android.net.Uri.parse(it).authority!=com.openlocal.office.core.FgTeraboxDocumentsProvider.AUTHORITY}||
                 cloudTypes.any{!it.startsWith("video/")}){finish();return}
         }else if(registeredIds.isEmpty()||registeredIds.size>100){finish();return}
+        if(intent.getBooleanExtra("automatic",false)&&intent.getBooleanExtra("auto_export",false)){
+            // Only the observer belongs to this Activity. Leaving it must
+            // not cancel staging, the verified assembly or its publication.
+            val order=try {
+                NexusAssemblyRequest(intent.getStringExtra("title").orEmpty().trim().ifBlank{"Assembled episodes"},
+                    if(cloud)emptyList() else registeredIds.toList(),cloudUris.indices.map{i->
+                        NexusAssemblyRequest.Remote(cloudUris[i],cloudNames[i],cloudTypes[i],cloudIdentities[i])
+                    },respectDraft=true)
+            } catch(e:IllegalArgumentException){
+                Toast.makeText(this,e.message?:"Cannot verify the episode order",Toast.LENGTH_LONG).show()
+                finish();return
+            }
+            setContent{NexusSkin{NexusEpisodeRun(order,state!=null){finish()}}}
+            return
+        }
         NexusVideoInputs.begin(applicationContext);lease=true
         val layout=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(16,16,16,16);setBackgroundColor(0xff101216.toInt())}
         fun heading(s:String)=TextView(this).apply{text=s;setTextColor(-1);textSize=16f}
@@ -159,7 +174,6 @@ class NexusVideoEditActivity:Activity(){
         setContentView(root)
         androidx.core.view.ViewCompat.requestApplyInsets(root)
         cancelButton.isEnabled=true
-        val initialTitle=titleField.text.toString()
         initialTask=worker.submit{
             fun report(message:String){
                 runOnUiThread{if(!isDestroyed&&!isFinishing&&!cancel.get())status.text=message}
@@ -185,50 +199,6 @@ class NexusVideoEditActivity:Activity(){
             if(cancel.get()||Thread.currentThread().isInterrupted)return@submit
             val ids=resolved.getOrThrow()
             draftKey=NexusOriginalStore.sourceKey(ids.joinToString(":")+":"+intent.getBooleanExtra("automatic",false))
-            val autoExport=intent.getBooleanExtra("auto_export",false)&&state==null&&
-                !getSharedPreferences("nexus-video-drafts",MODE_PRIVATE).contains(draftKey)
-            // Registered and selected-cloud automatic assembly use the same
-            // exact project identity and automatic transcode continuation.
-            if(autoExport&&!cancel.get()){
-                val assembled=runCatching{
-                    NexusEpisodeFallback.assemble(applicationContext,initialTitle,ids,{ stage,episode,total,time ->
-                        val label=assemblyStageLabel(stage,episode,total)
-                        runOnUiThread {
-                            if(!isDestroyed&&!isFinishing&&!cancel.get()) {
-                                status.text=when{
-                                    stage=="checking_bytes"||stage=="staging_bytes"->"$label · ${time/1048576L} MiB"
-                                    (stage=="assembling"||stage=="verifying")&&time>0->"$label · ${time/1_000_000L}s"
-                                    else->label
-                                }
-                            }
-                        }
-                    }){percent->report("Transcoding · "+percent.coerceIn(0,100)+"%")}
-                }
-                if(assembled.isSuccess&&!cancel.get()){
-                    val item=assembled.getOrThrow()
-                    val publication=runCatching{
-                        NexusCloudPublication.enqueueIfConnected(applicationContext,item)
-                        NexusCloudPublication.status(applicationContext,item)
-                    }.getOrElse{"Assembly saved; "+(it.message?:"publication status unavailable")}
-                    runOnUiThread{
-                        if(!isDestroyed&&!isFinishing){
-                            cancelButton.isEnabled=false
-                            status.text=publication
-                            showOutput(item)
-                        }
-                    }
-                    return@submit
-                }
-                if(cancel.get()||Thread.currentThread().isInterrupted)return@submit
-                val failure=assembled.exceptionOrNull()
-                if(failure !is NexusEpisodeFallback.ProfileReviewRequired){
-                    runOnUiThread{if(!isDestroyed&&!isFinishing){
-                        cancelButton.isEnabled=false
-                        status.text=failure?.message?:"Assembly unavailable"
-                    }}
-                    return@submit
-                }
-            }
             val result=runCatching{
                 val sources=ids.mapIndexed{index,id->
                     report("Opening episode "+(index+1)+" of "+ids.size)
@@ -255,13 +225,6 @@ class NexusVideoEditActivity:Activity(){
                     rows.addAll(restoreDraft(items));renderRows()
                     status.text=draftProblem?:if(intent.getBooleanExtra("automatic",false))"Verified repeated segments only; uncertain footage retained" else "Trim and reorder clips"
                     exportButton.isEnabled=true;ready=true;highlightButton.isEnabled=true;repeatsButton.isEnabled=items.map{it.source.item.sha256}.distinct().size in 2..100
-                    // If lossless assembly was impossible, keep the full
-                    // editable timeline available and avoid silently choosing
-                    // a lower output resolution or dropping extra tracks.
-                    if(autoExport&&!automaticStarted){
-                        automaticStarted=true
-                        status.text="Automatic profile unavailable for the selected media. Review the retained timeline and choose a supported output."
-                    }
                 }.onFailure{status.text="Cannot edit: "+it.message}
             }
         }

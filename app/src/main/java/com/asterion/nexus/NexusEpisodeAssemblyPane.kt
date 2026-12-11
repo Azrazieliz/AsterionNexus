@@ -3,6 +3,8 @@ package com.asterion.nexus
 import android.app.Activity
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -18,7 +20,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
-import java.util.concurrent.TimeUnit
+import java.util.UUID
 
 @Composable
 fun NexusEpisodeAssemblyPane(onRefresh: () -> Unit) {
@@ -28,8 +30,9 @@ fun NexusEpisodeAssemblyPane(onRefresh: () -> Unit) {
     val info by remember(manager) {
         manager.getWorkInfosForUniqueWorkFlow(NexusEpisodeAssemblyWorker.WORK)
     }.collectAsState(initial = emptyList())
+    var submitted by rememberSaveable { mutableStateOf<String?>(null) }
     val job = info.firstOrNull { !it.state.isFinished }
-        ?: info.maxByOrNull { NexusEpisodeAssemblyWorker.submissionTime(it.tags) }
+        ?: info.maxWithOrNull(compareBy<WorkInfo>({ NexusEpisodeAssemblyWorker.submissionTime(it.tags) }, { it.id.toString() == submitted }))
     val activeJob = job?.takeUnless { it.state.isFinished }
     val scope = rememberCoroutineScope()
     var title by rememberSaveable { mutableStateOf("") }
@@ -56,6 +59,32 @@ fun NexusEpisodeAssemblyPane(onRefresh: () -> Unit) {
         !availableIds.containsAll(selectionIds)
     val busy = starting || activeJob != null
     val availableVideos = videos.filter { it.sha256 !in selectionIds }
+
+    fun enqueue(request:()->NexusAssemblyRequest) {
+        if (starting || activeJob != null) return
+        operationProblem = ""
+        starting = true
+        scope.launch {
+            try {
+                val selection = request()
+                submitted = runInterruptible(Dispatchers.IO) {
+                    NexusEpisodeAssemblyWorker.submit(app, selection, UUID.randomUUID(), true)
+                }.toString()
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { operationProblem = e.cause?.message ?: e.message ?: "Assembly could not be queued" }
+            finally { starting = false }
+        }
+    }
+
+    // The stored order, not a fresh search or an unrelated form draft,
+    // owns the live stage, previews, stop target and eventual receipt.
+    if (activeJob != null) {
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(10.dp)) {
+            AssemblyStatus(activeJob, onStop = { manager.cancelWorkById(activeJob.id) }, onOpen = {})
+            if (operationProblem.isNotBlank()) Text(operationProblem, color = MaterialTheme.colorScheme.error)
+        }
+        return
+    }
 
     LaunchedEffect(query, page, libraryReload) {
         loadingVideos = true
@@ -103,17 +132,11 @@ fun NexusEpisodeAssemblyPane(onRefresh: () -> Unit) {
         if (job?.state == WorkInfo.State.SUCCEEDED) onRefresh()
     }
 
-    // Keep active progress and cancellation outside the scrollable form. The
-    // bottom padding reserves the existing contextual navigation controls.
     Column(
         Modifier.fillMaxSize().padding(start = 10.dp, end = 10.dp, top = 6.dp, bottom = 8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        if (activeJob != null) {
-            AssemblyStatus(activeJob, onStop = { manager.cancelWorkById(activeJob.id) }, onOpen = { sha ->
-                NexusFileOpen.open(activity, NexusLibraryProvider.uriFor(activity, sha), "video/mp4", "Assembled episodes")
-            })
-        } else if (starting) {
+        if (starting) {
             LinearProgressIndicator(Modifier.fillMaxWidth())
             Text("Queuing assembly", style = MaterialTheme.typography.bodySmall)
         }
@@ -126,7 +149,7 @@ fun NexusEpisodeAssemblyPane(onRefresh: () -> Unit) {
                     NexusFileOpen.open(activity, NexusLibraryProvider.uriFor(activity, sha), "video/mp4", "Assembled episodes")
                 }, onReview = { episodes, reviewTitle ->
                     NexusVideoEditActivity.open(activity, episodes, reviewTitle, automatic=true)
-                })
+                }, onRetry = { retained -> enqueue { retained } })
             }
             item {
                 OutlinedTextField(title, { title = it }, label = { Text("Series title") },
@@ -143,6 +166,9 @@ fun NexusEpisodeAssemblyPane(onRefresh: () -> Unit) {
                         }){Text("Episode order")}
                     }
                 }
+            }
+            if (chosen.size >= 2 && selectionReady) item {
+                NexusEpisodeStrip(NexusAssemblyRequest("Selection", chosen.toList()), 0)
             }
             items(chosen, key = { "selected:$it" }) { sha ->
                 val index = chosen.indexOf(sha)
@@ -223,19 +249,9 @@ fun NexusEpisodeAssemblyPane(onRefresh: () -> Unit) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Button(enabled = title.trim().length in 1..150 && chosen.size >= 2 && selectionReady,
                     onClick = {
-                        operationProblem = ""
-                        starting = true
-                        val requestedTitle = title
+                        val requestedTitle = title.trim()
                         val requestedOrder = chosen.toList()
-                        scope.launch {
-                            try {
-                                runInterruptible(Dispatchers.IO) {
-                                    NexusEpisodeAssemblyWorker.enqueue(app, requestedTitle, requestedOrder).result.get(10, TimeUnit.SECONDS)
-                                }
-                            } catch (e: CancellationException) { throw e }
-                            catch (e: Exception) { operationProblem = e.cause?.message ?: e.message ?: "Assembly could not be queued" }
-                            finally { starting = false }
-                        }
+                        enqueue { NexusAssemblyRequest(requestedTitle, requestedOrder) }
                     }) { Text("Assemble MP4") }
                 Box {
                     TextButton(enabled = chosen.isNotEmpty() && selectionReady,
@@ -257,8 +273,20 @@ fun NexusEpisodeAssemblyPane(onRefresh: () -> Unit) {
 }
 
 @Composable
-private fun AssemblyStatus(job: WorkInfo, onStop: () -> Unit, onOpen: (String) -> Unit,
-                           onReview: ((List<String>, String) -> Unit)? = null) {
+internal fun AssemblyStatus(job: WorkInfo, onStop: () -> Unit, onOpen: (String) -> Unit,
+                           onReview: ((List<String>, String) -> Unit)? = null,
+                           onRetry: ((NexusAssemblyRequest) -> Unit)? = null) {
+    val app = LocalContext.current.applicationContext
+    val pin = NexusEpisodeAssemblyWorker.requestPin(job.tags)
+    val retained by key(job.id) { produceState<NexusAssemblyRequest?>(null, job.id) {
+        if (pin != null) {
+            try { value = runInterruptible(Dispatchers.IO) { NexusAssemblyRequests.read(app, pin) } }
+            catch (e: CancellationException) { throw e }
+            catch (_: Exception) { value = null }
+        }
+    } }
+    val output = NexusAssemblyAdmission.output(job.state == WorkInfo.State.SUCCEEDED, pin,
+        job.outputData.getString("order"), job.outputData.getString("original"))
     val data = job.progress
     val stage = data.getString("stage")
     val episode = data.getInt("episode", 0)
@@ -266,7 +294,7 @@ private fun AssemblyStatus(job: WorkInfo, onStop: () -> Unit, onOpen: (String) -
     val sampleSeconds = data.getLong("time_us", 0) / 1_000_000L
     val percent = data.getInt("percent", -1)
     val progress = when (job.state) {
-        WorkInfo.State.SUCCEEDED -> "Assembly complete"
+        WorkInfo.State.SUCCEEDED -> if (output != null) "Assembly complete" else "Output receipt unavailable"
         WorkInfo.State.FAILED -> "Assembly needs attention"
         WorkInfo.State.CANCELLED -> "Assembly stopped"
         WorkInfo.State.RUNNING -> assemblyStageLabel(stage, episode, total)
@@ -275,6 +303,11 @@ private fun AssemblyStatus(job: WorkInfo, onStop: () -> Unit, onOpen: (String) -
     Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surfaceVariant) {
         Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(progress, style = MaterialTheme.typography.titleMedium)
+            retained?.let { selection ->
+                Text("${selection.title} · ${selection.count} episodes", style = MaterialTheme.typography.bodyMedium)
+                NexusEpisodeStrip(selection, if (job.state == WorkInfo.State.RUNNING &&
+                    total == selection.count && stage !in setOf("saving", "verifying", "transcoding")) episode else 0)
+            }
             if (!job.state.isFinished) {
                 if (stage == "assembling" && total > 0) {
                     LinearProgressIndicator(progress = { ((episode - 1f) / total).coerceIn(0f,1f) },
@@ -294,16 +327,24 @@ private fun AssemblyStatus(job: WorkInfo, onStop: () -> Unit, onOpen: (String) -
                     Text("$percent% · originals retained; re-encoding compatible output",
                         style = MaterialTheme.typography.bodySmall)
                 } else LinearProgressIndicator(Modifier.fillMaxWidth())
-                TextButton(onClick = onStop) { Text("Stop") }
+                Text("You can leave this screen. Reopen Episode assembly to follow this job.",
+                    style = MaterialTheme.typography.bodySmall)
+                TextButton(onClick = onStop) { Text("Stop assembly") }
             }
             job.outputData.getString("problem")?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             val reviewEpisodes=job.outputData.getStringArray("review_episodes")
             val reviewTitle=job.outputData.getString("review_title")
             if(onReview!=null&&!reviewEpisodes.isNullOrEmpty()&&!reviewTitle.isNullOrBlank()){
-                TextButton(onClick={onReview(reviewEpisodes.toList(),reviewTitle)}){Text("Review transcode settings")}
+                TextButton(onClick={onReview(reviewEpisodes.toList(),reviewTitle)}){Text("Review timeline and tracks")}
+            } else if (onRetry != null && job.state in setOf(WorkInfo.State.CANCELLED, WorkInfo.State.FAILED)) {
+                retained?.let { selection ->
+                    Text("Verified stages can be reused. Unfinished encoding may restart.",
+                        style = MaterialTheme.typography.bodySmall)
+                    Button(onClick = { onRetry(selection) }) { Text("Retry same order") }
+                }
             }
             job.outputData.getString("publication")?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-            job.outputData.getString("original")?.let { sha ->
+            output?.let { sha ->
                 TextButton(onClick = { onOpen(sha) }) { Text("Open assembled video") }
             }
         }
@@ -319,7 +360,7 @@ internal fun assemblyStageLabel(stage: String?, episode: Int, total: Int): Strin
     "edge_scan" -> "Checking opening and ending of episode $episode of $total"
     "boundaries" -> "Validating proposed cut in episode $episode of $total"
     "transcode_preparing" -> "Preparing episode $episode of $total for transcoding"
-    "transcoding" -> "Transcoding complete episodes"
+    "transcoding" -> "Transcoding combined timeline"
     "assembling" -> "Assembling episode $episode of $total"
     "verifying" -> "Verifying the completed output"
     "saving" -> "Saving the verified MP4"

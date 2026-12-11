@@ -10,7 +10,9 @@ import androidx.work.CoroutineWorker
 import androidx.work.ExistingWorkPolicy
 import androidx.work.ForegroundInfo
 import androidx.work.OneTimeWorkRequestBuilder
-import androidx.work.Operation
+import androidx.work.WorkInfo
+import java.util.UUID
+import java.util.concurrent.TimeUnit
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
@@ -23,12 +25,25 @@ import kotlinx.coroutines.runInterruptible
 internal class NexusEpisodeAssemblyWorker(context: Context, params: WorkerParameters) :
     CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {
-        val title = inputData.getString("title") ?: return Result.failure()
-        val ids = inputData.getStringArray("episodes")?.toList() ?: return Result.failure()
-        val app = applicationContext
+        val app=applicationContext
+        val pin=inputData.getString("order")
+        var ids=emptyList<String>()
+        var title=""
         try {
             // Do not start a long assembly if Android denies foreground execution.
             setForeground(foreground())
+            val selection=runInterruptible(Dispatchers.IO){
+                if(pin!=null){
+                    check(requestPin(tags)==pin){"Worker and ordered episode receipt differ"}
+                    NexusAssemblyRequests.read(app,pin)
+                }else{
+                    // Keep work queued before the ordered receipt was introduced.
+                    check(requestPin(tags)==null)
+                    NexusAssemblyRequest(inputData.getString("title").orEmpty(),
+                        inputData.getStringArray("episodes")?.toList().orEmpty())
+                }
+            }
+            title=selection.title
             val result = runInterruptible(Dispatchers.IO) {
                 // Hold staged sources across the exact-to-transcode decision.
                 NexusVideoInputs.begin(app)
@@ -42,6 +57,32 @@ internal class NexusEpisodeAssemblyWorker(context: Context, params: WorkerParame
                             previousStage=stage;previousEpisode=episode;lastUpdate=now
                             setProgressAsync(workDataOf("stage" to stage,"episode" to episode,"total" to total,"time_us" to time))
                         }
+                    }
+                    // Acquire the exact selected originals under the same
+                    // lease as the assembly. Activity destruction cannot end it.
+                    ids=if(selection.cloud.isEmpty())selection.ids else selection.cloud.mapIndexed{index,clip->
+                        val uri=android.net.Uri.parse(clip.uri)
+                        val file=com.openlocal.office.core.FgTeraboxDocumentsProvider.scopedFile(uri)
+                        val version=com.openlocal.office.core.FgTeraboxDocumentsProvider.revisionForUri(uri)
+                        if(version!=null){
+                            NexusPlaybackHistory.selectedCloud(file.scope,file.path,file.size,version,
+                                clip.uri,clip.identity,null)
+                        }else{
+                            // A legacy path may still carry an independent selected revision.
+                            // prepareCloud binds that revision live before and after intake.
+                            require(clip.identity!=clip.uri){"Reopen the folder and choose revision-bound originals for background assembly"}
+                        }
+                        progress("staging_bytes",index+1,selection.count,0L)
+                        NexusVideoInputs.prepareCloud(app,uri,clip.name,clip.mime,clip.identity,
+                            {isStopped||Thread.currentThread().isInterrupted}){received,_->
+                            progress("staging_bytes",index+1,selection.count,received)
+                        }.sha256
+                    }
+                    require(ids.distinct().size==ids.size){"Two selected episodes resolve to the same original"}
+                    if(selection.respectDraft){
+                        val draft=NexusOriginalStore.sourceKey(ids.joinToString(":")+":true")
+                        if(app.getSharedPreferences("nexus-video-drafts",Context.MODE_PRIVATE).contains(draft))
+                            throw NexusEpisodeFallback.ProfileReviewRequired("Review the saved timeline before exporting.")
                     }
                     NexusEpisodeFallback.assemble(app,title,ids,::progress){percent->
                         val now=SystemClock.elapsedRealtime()
@@ -60,8 +101,8 @@ internal class NexusEpisodeAssemblyWorker(context: Context, params: WorkerParame
                     NexusCloudPublication.status(app, result)
                 }.getOrDefault("Output saved. TeraBox publication status is unavailable.")
             }
-            return Result.success(workDataOf("original" to result.sha256,
-                "publication" to publication))
+            return Result.success(workDataOf("original" to result.sha256,"order" to pin,
+                "publication" to publication.take(500)))
         } catch (e: CancellationException) {
             throw e
         } catch (e: NexusEpisodeFallback.ProfileReviewRequired) {
@@ -91,16 +132,28 @@ internal class NexusEpisodeAssemblyWorker(context: Context, params: WorkerParame
             tag.takeIf { it.startsWith(SUBMITTED) }?.removePrefix(SUBMITTED)?.toLongOrNull()
         } ?: 0L
 
-        fun enqueue(context: Context, title: String, episodes: List<String>): Operation {
-            require(title.trim().length in 1..150 && episodes.size in 2..100 &&
-                episodes.distinct().size == episodes.size && episodes.all { it.matches(Regex("[a-f0-9]{64}")) }) {
-                "Choose a title and at least two verified episodes"
+        private const val ORDER="nexus_episode_order:"
+        fun requestPin(tags:Set<String>):String?=tags.singleOrNull{it.startsWith(ORDER)}
+            ?.removePrefix(ORDER)?.takeIf{NexusAssemblyRequest.HEX.matches(it)}
+        private fun observed(job:WorkInfo)=NexusAssemblyAdmission.Seen(job.id,requestPin(job.tags),job.state.isFinished)
+
+        /** Worker-thread admission. A retained launch can reattach, but never
+         * silently creates a second job after cancellation or retirement. */
+        fun submit(context:Context,selection:NexusAssemblyRequest,proposed:UUID,
+                   allowEnqueue:Boolean):UUID {
+            val manager=WorkManager.getInstance(context)
+            val pin=NexusAssemblyRequest.digest(selection.bytes())
+            val existing=manager.getWorkInfoById(proposed).get(10,TimeUnit.SECONDS)
+            if(existing!=null)return NexusAssemblyAdmission.accepted(proposed,pin,listOf(observed(existing)))
+            if(allowEnqueue){
+                check(NexusAssemblyRequests.save(context,selection)==pin)
+                val request=OneTimeWorkRequestBuilder<NexusEpisodeAssemblyWorker>()
+                    .setId(proposed).setInputData(workDataOf("order" to pin))
+                    .addTag(ORDER+pin).addTag(SUBMITTED+System.currentTimeMillis()).build()
+                manager.enqueueUniqueWork(WORK,ExistingWorkPolicy.KEEP,request).result.get(10,TimeUnit.SECONDS)
             }
-            val request = OneTimeWorkRequestBuilder<NexusEpisodeAssemblyWorker>()
-                .setInputData(workDataOf("title" to title.trim(), "episodes" to episodes.toTypedArray()))
-                .addTag(SUBMITTED + System.currentTimeMillis())
-                .build()
-            return WorkManager.getInstance(context).enqueueUniqueWork(WORK, ExistingWorkPolicy.KEEP, request)
+            val jobs=manager.getWorkInfosForUniqueWork(WORK).get(10,TimeUnit.SECONDS)
+            return NexusAssemblyAdmission.accepted(proposed,pin,jobs.map(::observed))
         }
     }
 }

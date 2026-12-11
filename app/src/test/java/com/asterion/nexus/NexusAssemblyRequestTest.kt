@@ -1,0 +1,72 @@
+package com.asterion.nexus
+
+import java.util.UUID
+import org.junit.Assert.*
+import org.junit.Test
+
+class NexusAssemblyRequestTest {
+    private val a="a".repeat(64)
+    private val b="b".repeat(64)
+    private val order=NexusAssemblyRequest("Épisodes 1–2",listOf(a,b),respectDraft=true)
+    private val pin=NexusAssemblyRequest.digest(order.bytes())
+    private val mine=UUID(1,1)
+    private val previous=UUID(1,2)
+
+    @Test fun orderTitleAndDraftPolicyArePartOfOneReceipt(){
+        assertEquals(order,NexusAssemblyRequest.decode(order.bytes(),pin))
+        for(other in listOf(order.copy(ids=listOf(b,a)),order.copy(title="Different"),order.copy(respectDraft=false))){
+            assertTrue(runCatching{NexusAssemblyRequest.decode(other.bytes(),pin)}.isFailure)
+        }
+        assertTrue(runCatching{order.copy(ids=listOf(a,a))}.isFailure)
+        assertTrue(runCatching{order.copy(ids=listOf(a))}.isFailure)
+    }
+
+    @Test fun noTruncatedTrailingOrReplacedBytes(){
+        val bytes=order.bytes()
+        val changed=bytes.clone().also{it[it.lastIndex]='f'.code.toByte()}
+        assertTrue(runCatching{NexusAssemblyRequest.decode(changed,pin)}.isFailure)
+        for(bad in listOf(bytes.copyOf(bytes.size-1),bytes+byteArrayOf(0))){
+            assertTrue(runCatching{NexusAssemblyRequest.decode(bad,NexusAssemblyRequest.digest(bad))}.isFailure)
+        }
+    }
+
+    @Test fun hundredCloudClipsCanExceedWorkDataWithoutLosingRevisionOrOrder(){
+        val clips=List(100){i->
+            NexusAssemblyRequest.Remote("content://test/series/"+a+"/$i","Episode $i.mp4",
+                "video/mp4","account:$i:50000:1750000000000")
+        }
+        val cloud=NexusAssemblyRequest("Series",emptyList(),clips,true)
+        val bytes=cloud.bytes()
+        assertTrue(bytes.size>10240)
+        val token=NexusAssemblyRequest.digest(bytes)
+        assertEquals(64,token.length)
+        assertEquals(cloud,NexusAssemblyRequest.decode(bytes,token))
+        val revised=cloud.copy(cloud=clips.dropLast(1)+clips.last().copy(identity="account:99:50000:1760000000000"))
+        assertTrue(runCatching{NexusAssemblyRequest.decode(revised.bytes(),token)}.isFailure)
+        assertTrue(runCatching{cloud.copy(cloud=clips+clips.first())}.isFailure)
+        assertTrue(runCatching{cloud.copy(ids=listOf(a),cloud=clips.take(2))}.isFailure)
+    }
+
+    @Test fun keepIsNotAReceiptAndCannotBorrowAnotherRun(){
+        fun observed(id:UUID,digest:String?,finished:Boolean)=
+            NexusAssemblyAdmission.Seen(id,digest,finished)
+        fun accept(vararg rows:NexusAssemblyAdmission.Seen)=
+            NexusAssemblyAdmission.accepted(mine,pin,rows.toList())
+        assertEquals(mine,accept(observed(mine,pin,true)))
+        assertEquals(previous,accept(observed(previous,pin,false)))
+        assertTrue(runCatching{accept(observed(previous,pin,true))}.isFailure)
+        assertTrue(runCatching{accept(observed(previous,a,false))}.isFailure)
+        assertTrue(runCatching{accept(observed(previous,null,false))}.isFailure)
+        assertTrue(runCatching{accept(observed(mine,a,false),observed(previous,pin,false))}.isFailure)
+        assertTrue(runCatching{accept()}.isFailure)
+    }
+
+    @Test fun onlySuccessfulMatchingOutputCanOpen(){
+        assertEquals(a,NexusAssemblyAdmission.output(true,pin,pin,a))
+        assertEquals(a,NexusAssemblyAdmission.output(true,null,null,a)) // pre-upgrade job
+        assertNull(NexusAssemblyAdmission.output(false,pin,pin,a))
+        assertNull(NexusAssemblyAdmission.output(true,pin,b,a))
+        assertNull(NexusAssemblyAdmission.output(true,pin,null,a))
+        assertNull(NexusAssemblyAdmission.output(true,pin,pin,"partial"))
+    }
+}
