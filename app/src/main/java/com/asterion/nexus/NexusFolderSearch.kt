@@ -80,7 +80,14 @@ internal class ScopedFolderSearch(
     var pendingPages by mutableLongStateOf(0L)
         private set
     private var scannerWarning by mutableStateOf("")
-    val problem get()=queryFailure.ifBlank{scannerWarning}
+    var coverage by mutableStateOf(BrowseCoverage())
+        private set
+    private var snapshotRetry=false
+    val needsSession get()=!accessLost&&BrowseCoverage.needsSession(scannerWarning)
+    val problem get()=queryFailure.ifBlank{
+        if(needsSession)"Could not verify this TeraBox session. Retry or sign in separately."
+        else scannerWarning
+    }
     var catalogueChanged by mutableStateOf(false)
         private set
     private var refreshPending = false
@@ -98,6 +105,8 @@ internal class ScopedFolderSearch(
         private set
 
     fun search(value: String) {
+        if(closed||!stillAuthorized())return
+        snapshotRetry=false
         if (value != term) { rows = emptyList(); observedScope = null }
         term = value
         next = 0
@@ -111,6 +120,7 @@ internal class ScopedFolderSearch(
     }
 
     private fun request(offset: Int) {
+        if(closed||!stillAuthorized())return
         loading = true
         if (offset == 0) lastRefreshMs = android.os.SystemClock.elapsedRealtime()
         val indexedKind=when(category){
@@ -135,6 +145,8 @@ internal class ScopedFolderSearch(
 
     // The index verifies the binding on its worker. Recheck at publication:
     // account removal can race a response already queued on the main looper.
+    fun recheckAccess():Boolean = !closed&&stillAuthorized()
+
     private fun stillAuthorized():Boolean {
         try {
             client.requireScope(account.scope)
@@ -153,6 +165,8 @@ internal class ScopedFolderSearch(
             refreshPending=false
             pendingPages=0L
             blockedPages=0L
+            coverage=BrowseCoverage()
+            scannerWarning=""
             unavailable=true
             queryFailure="Account changed or disconnected. Check this TeraBox connection."
             return false
@@ -167,6 +181,16 @@ internal class ScopedFolderSearch(
             loading = false
             // A query exception is not evidence that the background scan
             // finished. Preserve the last known catalogue state.
+            coverage=coverage.update(result)
+            if(result.optBoolean("catalogue_changed")){
+                if(!snapshotRetry){
+                    snapshotRetry=true
+                    request(0)
+                    return@post
+                }
+                catalogueChanged=true
+                hasMore=false
+            }
             if (result.has("building")) building = result.optBoolean("building")
             observedCount = result.optLong("indexed", observedCount)
             val validPage=result.has("hasMore")&&result.optJSONArray("items")!=null
@@ -201,7 +225,7 @@ internal class ScopedFolderSearch(
             val page = result.optInt("offset")
             val revision = result.optInt("generation")
             val metadataRevision=result.optLong("intake_revision",-1L)
-            val mutableVisible=result.optInt("active_generation")==0||!building
+            snapshotRetry=false
             if (page > 0 && (catalogueGeneration != revision||
                     (metadataRevision>=0&&catalogueRevision>=0&&metadataRevision!=catalogueRevision))) {
                 catalogueChanged = false
@@ -239,6 +263,7 @@ internal class ScopedFolderSearch(
         main.post {
             if (closed || status.optString("scope") != account.scope) return@post
             if (!stillAuthorized()) return@post
+            coverage=coverage.update(status)
             scannerWarning=status.optString("error")
             blockedPages=status.optLong("blocked_pages",blockedPages)
             pendingPages=status.optLong("pending_pages",pendingPages)
@@ -246,7 +271,8 @@ internal class ScopedFolderSearch(
             val count = status.optLong("indexed", observedCount)
             val revision=status.optInt("generation")
             val metadataRevision=status.optLong("intake_revision",-1L)
-            val mutableVisible=status.optInt("active_generation")==0||!state
+            // Scans update the active generation in place, even while building.
+            val mutableVisible=status.optInt("active_generation")==revision||!state
             val changed = building != state || revision!=catalogueGeneration ||
                 (mutableVisible&&(observedCount!=count||catalogueRevision!=metadataRevision))
             building = state
@@ -282,7 +308,10 @@ internal fun NexusFolderSearch(
     onOpen: (android.net.Uri, String, String, Int) -> Unit
 ) {
     val context = LocalContext.current
-    val scopes = accounts.map { it.scope }
+    var reconnect by remember{mutableStateOf<ScopedFolderSearch?>(null)}
+    var additional by remember(accounts.map{it.scope}){mutableStateOf(emptyList<FgTeraboxClient.Account>())}
+    val selectedAccounts=(accounts+additional).distinctBy{it.scope}
+    val scopes=selectedAccounts.map{it.scope}
     val viewPrefs=remember(context){context.getSharedPreferences("nexus_library_search_views",Context.MODE_PRIVATE)}
     var order by androidx.compose.runtime.saveable.rememberSaveable{mutableStateOf(viewPrefs.getString("order","Relevance")?.takeIf{it=="Relevance"||it in NexusFolderViewPolicy.orders.drop(1)}?:"Relevance")}
     var filterName by androidx.compose.runtime.saveable.rememberSaveable{mutableStateOf(viewPrefs.getString("name","").orEmpty())}
@@ -297,11 +326,19 @@ internal fun NexusFolderSearch(
         .putString("minimum",filterMinimum).putString("maximum",filterMaximum).apply()}
     var connectionRetry by remember(context,scopes,category){mutableIntStateOf(0)}
     val searches = remember(context, scopes, category,connectionRetry,order,filter) {
-        accounts.mapNotNull { account ->
+        selectedAccounts.mapNotNull { account ->
             runCatching { ScopedFolderSearch(context, account, category,order,filter) }.getOrNull()
         }
     }
     DisposableEffect(searches) { onDispose { searches.forEach(ScopedFolderSearch::close) } }
+    RecheckBrowseAccess(searches)
+    reconnect?.let{selected->
+        BrowseReconnect(selected.account,{reconnect=null}){account->
+            reconnect=null
+            if(account.scope !in scopes)additional=additional+account
+            else searches.firstOrNull{it.account.scope==account.scope}?.refreshCatalogue()
+        }
+    }
     LaunchedEffect(searches, query) {
         delay(240)
         searches.forEach { it.search(query.trim()) }
@@ -322,11 +359,11 @@ internal fun NexusFolderSearch(
     val building = searches.any { it.building }
     val indexing = searches.any { it.building && !it.unavailable }
     val searching = searches.any { it.loading }
-    val failed = searches.size != accounts.size || searches.any { it.unavailable }
+    val failed = searches.size != selectedAccounts.size || searches.any { it.unavailable }
     val blocked=searches.sumOf{it.blockedPages}
     val pending=searches.sumOf{it.pendingPages}
     fun retry(){
-        if(searches.size!=accounts.size)connectionRetry++
+        if(searches.size!=selectedAccounts.size)connectionRetry++
         else {
             val affected=searches.filter{it.problem.isNotBlank()||it.catalogueChanged||it.blockedPages>0}
             affected.ifEmpty{searches}.forEach(ScopedFolderSearch::refreshCatalogue)
@@ -343,7 +380,7 @@ internal fun NexusFolderSearch(
                 else "Searching library",color=NexusVisual.muted,
                 style=MaterialTheme.typography.bodySmall,modifier=Modifier.padding(8.dp))
         }
-        if(accounts.isEmpty())Text("No connected account in this search scope",
+        if(selectedAccounts.isEmpty())Text("No connected account in this search scope",
             color=NexusVisual.muted,modifier=Modifier.padding(12.dp))
         if (failed) Text(
             if (results.isEmpty()) "Search coverage incomplete · some accounts are unavailable"
@@ -356,14 +393,17 @@ internal fun NexusFolderSearch(
             Text(search.account.label+" · "+search.problem.ifBlank{if(search.blockedPages>0)"Waiting to retry" else "Catalogue changed · refresh results"},
                 color=NexusVisual.muted,style=MaterialTheme.typography.bodySmall,
                 modifier=Modifier.padding(horizontal=8.dp,vertical=2.dp))
-            TextButton(enabled=!search.loading,onClick={search.refreshCatalogue()}){
-                Text("Retry "+search.account.label)
+            Text(search.coverage.caption(),color=NexusVisual.muted,style=MaterialTheme.typography.bodySmall,
+                modifier=Modifier.padding(horizontal=8.dp))
+            Row{
+                TextButton(enabled=!search.loading,onClick={search.refreshCatalogue()}){Text("Retry "+search.account.label)}
+                if(search.needsSession)TextButton(onClick={reconnect=search}){Text("Sign in")}
             }
         }
-        if (searches.size!=accounts.size && !searching) TextButton(onClick = {connectionRetry++}) {
+        if (searches.size!=selectedAccounts.size && !searching) TextButton(onClick = {connectionRetry++}) {
             Text("Retry unavailable TeraBox accounts")
         }
-        if (accounts.isNotEmpty() && results.isEmpty() && !searching && !building && !failed && blocked==0L && searches.none { it.hasMore }) {
+        if (selectedAccounts.isNotEmpty() && results.isEmpty() && !searching && !building && !failed && blocked==0L && searches.none { it.hasMore }) {
             Text("No matching files", color = NexusVisual.muted, modifier = Modifier.padding(12.dp))
         }
         val more:@Composable ()->Unit={
@@ -373,6 +413,8 @@ internal fun NexusFolderSearch(
             Spacer(Modifier.height(64.dp))
         }
         fun open(match:FolderMatch){
+            val source=searches.firstOrNull{it.account.scope==match.account.scope}?:return
+            if(!source.recheckAccess())return
             if(match.directory)onFolder(match.path,match.account.scope)
             else onOpen(match.uri,match.mime,match.name,-1)
         }
@@ -462,7 +504,7 @@ internal fun NexusFolderSearch(
 
 /** Search results use the same exact source revision as folder browsing. */
 @Composable
-private fun searchPreview(match:FolderMatch):Bitmap?{
+internal fun searchPreview(match:FolderMatch):Bitmap?{
     if(match.directory||(!match.book&&!match.mime.startsWith("image/")&&!match.mime.startsWith("video/")))return null
     val context=LocalContext.current.applicationContext
     val warm=remember(match.version){

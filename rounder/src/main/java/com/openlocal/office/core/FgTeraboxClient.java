@@ -145,7 +145,38 @@ public final class FgTeraboxClient {
             (fixedScope!=null&&!fixedScope.equals(scope))||!accountDirectoryContains(scope))
             throw new IOException("Cloud account changed or disconnected");
     }
+    /** A read-side reconnect must never replace the primary credential or
+     * redirect queued uploads. Only an exact credential match can safely
+     * reuse an existing scope without a provider-issued account identity. */
+    public static synchronized Account reconnectForBrowsing(Context context,String expectedScope,
+            String label,String token)throws Exception{
+        FgTeraboxClient previous=forScope(context,expectedScope);
+        previous.requireScope(expectedScope);
+        if(token==null||token.length()<12||token.length()>4096||token.matches("(?s).*[;\\s].*"))
+            throw new IOException("Invalid session");
+        java.util.List<Account> allowed=accounts(context);
+        allowed.sort(java.util.Comparator.comparingInt(account->expectedScope.equals(account.scope)?0:1));
+        for(Account account:allowed){
+            if(Thread.currentThread().isInterrupted())throw new java.io.InterruptedIOException("Sign in cancelled");
+            FgTeraboxClient candidate=forScope(context,account.scope);
+            boolean matches;
+            try{matches=candidate.cookie().equals("ndus="+token);}
+            catch(Exception unavailable){continue;}
+            if(!matches)continue;
+            candidate.listPage("/",1);
+            candidate.requireScope(account.scope);
+            previous.requireScope(expectedScope);
+            return account;
+        }
+        previous.requireScope(expectedScope);
+        // The new scope is published only after a successful live root read.
+        // addAccount does not select a publication account or migrate old rows.
+        return registerAccount(context,label,"ndus="+token,expectedScope);
+    }
     public static synchronized Account addAccount(Context context,String label,String token)throws Exception{
+        return registerAccount(context,label,token,null);
+    }
+    private static Account registerAccount(Context context,String label,String token,String expectedScope)throws Exception{
         String name=label==null?"":label.trim();
         if(name.isEmpty()||name.length()>60||name.contains("\\n")||name.contains("\\r"))
             throw new IllegalArgumentException("Account label must contain 1–60 characters");
@@ -154,6 +185,8 @@ public final class FgTeraboxClient {
         try{
             if(!candidate.setCookie(token))throw new IOException("Invalid cloud session");
             candidate.listPage("/",1);
+            if(expectedScope!=null)forScope(context,expectedScope).requireScope(expectedScope);
+            if(Thread.currentThread().isInterrupted())throw new java.io.InterruptedIOException("Sign in cancelled");
             if(!context.getSharedPreferences(ACCOUNTS_PREFS,Context.MODE_PRIVATE).edit().putString(id,name).commit())
                 throw new IOException("Account directory could not be saved");
             return new Account(id,name,false);

@@ -302,8 +302,23 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
     private static final class PaginationChanged extends java.io.IOException {
         PaginationChanged(){super("Directory pagination changed; restart this folder enumeration");}
     }
+    private Exception classifyDirectoryFailure(String scope,FgTeraboxClient scoped,Task task,
+            Exception failure,java.util.function.BooleanSupplier keepGoing,long deadline)throws Exception{
+        return FgDirectoryFailure.classify(task.path,failure,()->{
+            if(closed||Thread.currentThread().isInterrupted()||!keepGoing.getAsBoolean()||
+                    SystemClock.elapsedRealtime()>=deadline)
+                throw new java.io.InterruptedIOException("Catalogue check interrupted");
+            scoped.requireScope(scope);
+            if(!scope.equals(connectedScope()))throw new java.io.IOException("Cloud account changed");
+            scoped.listPage("/",1); // Never accept a retained root page as a live session check.
+            scoped.requireScope(scope);
+            if(closed||Thread.currentThread().isInterrupted()||!keepGoing.getAsBoolean()||
+                    !scope.equals(connectedScope()))throw new java.io.InterruptedIOException("Catalogue check interrupted");
+        });
+    }
     private static boolean folderFailure(Exception error){
-        return error instanceof IncompleteListing || error instanceof PaginationChanged ||
+        return error instanceof FgDirectoryFailure.UnavailablePage||
+            error instanceof IncompleteListing || error instanceof PaginationChanged ||
             error instanceof FgTeraboxClient.DirectoryChanged ||
             (error instanceof FgTeraboxClient.MetadataFailure&&
                 "directory listing".equals(((FgTeraboxClient.MetadataFailure)error).operation)&&
@@ -483,9 +498,11 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
                 });
                 consecutiveFailures=0;
             }catch(Exception failure){
-                if(Thread.currentThread().isInterrupted()||!keepGoing.getAsBoolean()||!folderFailure(failure))throw failure;
+                if(Thread.currentThread().isInterrupted()||!keepGoing.getAsBoolean())throw failure;
+                Exception classified=classifyDirectoryFailure(scope,scoped,task,failure,keepGoing,deadline);
+                if(!folderFailure(classified))throw classified;
                 scoped.requireScope(scope);
-                deferPage(db,scope,generation,task,failure);
+                deferPage(db,scope,generation,task,classified);
                 // Avoid hammering the provider if an apparently folder-local
                 // error is in fact an account-wide outage.
                 if(++consecutiveFailures>=4){
@@ -694,7 +711,7 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         }
     }
     private static String safeCatalogFailure(Exception error){
-        if(error instanceof FgTeraboxClient.MetadataFailure||
+        if(error instanceof FgDirectoryFailure.UnavailablePage||error instanceof FgTeraboxClient.MetadataFailure||
                 error instanceof FgProviderRateGate.RateLimitedException||
                 error instanceof IncompleteListing||error instanceof PaginationChanged||error instanceof FgTeraboxClient.DirectoryChanged)
             return error.getMessage();
@@ -1000,8 +1017,7 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
                     .put("active_generation",s.active).put("intake_revision",s.intakeRevision)
                     .put("error",s.error).put("offset",Math.max(0,offset));
                 PendingStatus pending=pendingStatus(getReadableDatabase(),scope,s.building);
-                reply.put("pending_pages",pending.count).put("blocked_pages",pending.blocked)
-                    .put("retry_at_ms",pending.nextRetry);
+                searchCoverage(reply,scope,s,pending);
                 JSONArray results=new JSONArray();
                 boolean more=false;
                 boolean affected="affected".equals(category);
@@ -1084,19 +1100,32 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
                     }
                 }
                 cancellation.throwIfCanceled();
+                State after=state(getReadableDatabase(),scope);
                 if(boundScope!=null)cloud.requireScope(boundScope);
                 if(!scope.equals(connectedScope()))throw new java.io.IOException("Search account changed");
-                reply.put("items",results).put("hasMore",more);
+                if(gen!=(after.active>0?after.active:after.building)||s.intakeRevision!=after.intakeRevision){
+                    // The offset belongs to a different frontier. Never relabel
+                    // this page as that frontier or splice it onto older rows.
+                    reply.put("catalogue_changed",true).put("items",new JSONArray()).put("error","Catalogue changed; refresh results");
+                }else reply.put("items",results).put("hasMore",more);
                 if(listener!=null&&!closed&&!cancellation.isCanceled())listener.onSearch(reply.toString());
             }catch(Exception e){
                 if(closed||cancellation.isCanceled())return;
-                android.util.Log.w("FG_CLOUD_SEARCH","Query rejected",e);
+                android.util.Log.w("FG_CLOUD_SEARCH","Query rejected: "+e.getClass().getSimpleName());
                 try{if(listener!=null)listener.onSearch(new JSONObject().put("token",request)
                     .put("scope",boundScope==null?scope:boundScope).put("items",new JSONArray())
-                    .put("error",e.getMessage()==null?e.getClass().getSimpleName():e.getMessage()).toString());}
+                    .put("error","Index query unavailable. Retry this source.").toString());}
                 catch(Exception ignored){}
             }
         });
+    }
+    private JSONObject searchCoverage(JSONObject message,String scope,State state,PendingStatus pending)throws Exception{
+        // A targeted directory check never renews the whole catalogue.
+        long rootChecked=android.database.DatabaseUtils.longForQuery(getReadableDatabase(),
+            "SELECT COALESCE(MAX(checked_at),0) FROM directory_checks WHERE scope=? AND path='/'",new String[]{scope});
+        return message.put("pending_pages",pending.count).put("blocked_pages",pending.blocked)
+            .put("baseline_at_ms",state.completedAt).put("root_checked_at_ms",rootChecked)
+            .put("retry_at_ms",Math.max(Math.max(pending.nextRetry,state.scanRetryAt),retryAfter.getOrDefault(scope,0L)));
     }
     private void progress(String scope,boolean force) {
         long now=SystemClock.elapsedRealtime();
@@ -1106,14 +1135,12 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
             State s=state(getReadableDatabase(),scope);
             if(listener==null)return;
             PendingStatus pending=pendingStatus(getReadableDatabase(),scope,s.building);
-            listener.onProgress(new JSONObject().put("scope",scope)
+            listener.onProgress(searchCoverage(new JSONObject().put("scope",scope),scope,s,pending)
                 .put("indexed",s.indexed).put("building",s.building!=0)
                 .put("active_generation",s.active).put("intake_revision",s.intakeRevision)
-                .put("pending_pages",pending.count).put("blocked_pages",pending.blocked)
                 .put("locations_awaiting_verification",android.database.DatabaseUtils.longForQuery(getReadableDatabase(),
                     "SELECT COUNT(*) FROM suspect_locations WHERE scope=? AND generation=?",
                     new String[]{scope,Integer.toString(s.active)}))
-                .put("retry_at_ms",pending.nextRetry)
                 .put("generation",s.active>0?s.active:s.building).put("error",s.error).toString());
         }catch(Exception ignored){}
     }
@@ -1658,9 +1685,13 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
                         writePage(db,scope,gen,task,rows);
                     });
                 }catch(Exception failure){
-                    if(!Thread.currentThread().isInterrupted()&&folderFailure(failure))
-                        deferPage(db,scope,gen,task,failure);
-                    throw failure;
+                    if(Thread.currentThread().isInterrupted())throw failure;
+                    Exception classified=classifyDirectoryFailure(scope,scoped,task,failure,()->true,deadline);
+                    if(folderFailure(classified)){
+                        scoped.requireScope(scope);
+                        deferPage(db,scope,gen,task,classified);
+                    }
+                    throw classified;
                 }
             }
             db.beginTransactionNonExclusive();
