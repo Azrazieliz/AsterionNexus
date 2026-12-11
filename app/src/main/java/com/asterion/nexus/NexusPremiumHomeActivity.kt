@@ -636,7 +636,7 @@ private fun NexusHome(
     val librarySearch=cloudContent||section=="Library:DeviceFolders"
     val episodeContext=section=="EpisodeAssembly"
     val destination=NexusNavigationFrame.destination(section)
-    val hasSearchAction=destination=="Library"||destination=="Downloading"&&section!="Search"
+    val hasSearchAction=destination=="Library"&&section!="Library:Search"||destination=="Downloading"&&section!="Search"
     val context=when(destination){
         "Organising"->organisingContext
         "Downloading"->downloadingContext
@@ -733,12 +733,14 @@ private fun NexusHome(
         NexusFloatingPill{
             Row(verticalAlignment=Alignment.CenterVertically){
                 if(hasSearchAction){
-                    NexusFloatingAction("Search",if(destination=="Library")"Search Library" else "External search"){
-                        if(destination=="Library"){
-                            if(section=="Library:RetainedSearch"){onRoute("Library");onShowSearch(true)}
-                            else if(!librarySearch){select("Library","Folders");onShowSearch(true)}
-                            else onShowSearch(true)
-                        }else select("Downloading","Search")
+                    NexusFloatingAction("Search",when{
+                        destination!="Library"->"External search"
+                        librarySearch->"Search connected folders"
+                        else->"Search Library"
+                    }){
+                        if(destination!="Library")select("Downloading","Search")
+                        else if(librarySearch)onShowSearch(true)
+                        else onRoute("Library:Search")
                     }
                 }
                 Box{
@@ -843,7 +845,7 @@ private fun NexusHome(
                     if(target==destination)DropdownMenu(expanded=showMore,onDismissRequest={showMore=false}){
                         contexts.getValue(target).forEach{choice->
                             val current=choice==context
-                            val label=when(choice){"Transfers"->"Downloads";"Activity"->"Automation";else->choice}
+                            val label=when(choice){"Search"->"External search";"Transfers"->"Downloads";"Activity"->"Automation";else->choice}
                             DropdownMenuItem(text={Text(label,fontWeight=if(current)FontWeight.SemiBold else FontWeight.Normal)},
                                 trailingIcon=if(current){{NexusActionMark("Review",NexusVisual.silver,18)}}else null,
                                 onClick={showMore=false;select(target,choice)})

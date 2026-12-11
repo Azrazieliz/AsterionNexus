@@ -32,6 +32,21 @@ import org.json.JSONObject
  * Every source owns its cursor and its failure; private results never enter
  * the public search engine or its saved discovery seeds. */
 internal object NexusFederationPolicy {
+    fun contentKind(folder:Boolean,mime:String,book:Boolean)=when{
+        folder->"Folder"
+        mime.startsWith("video/")->"Video"
+        mime.startsWith("image/")->"Image"
+        mime.startsWith("audio/")->"Audio"
+        book->"Book"
+        else->"File"
+    }
+    fun emptyMessage(ready:Boolean,blocked:Boolean,pending:Boolean,more:Boolean)=when{
+        !ready->"Searching connected sources"
+        blocked->"No matches yet · coverage incomplete"
+        pending->"Checking available sources"
+        more->"More results available"
+        else->"No matches"
+    }
     fun nextOffset(offset:Int,count:Int,more:Boolean):Int?{
         require(offset>=0&&count>=0)
         if(!more)return null
@@ -47,6 +62,8 @@ private data class LibraryHit(
     val cloud:FolderMatch?=null,val localPreview:(()->Bitmap?)?=null,
     val location:String="",val open:suspend ()->Unit
 )
+private fun LibraryHit.kind()=NexusFederationPolicy.contentKind(folder,mime,
+    !folder&&NexusFolderPolicy.visible("Books",name,mime,false))
 private fun LibraryHit.orderValue()=NexusSearchOrder.Value(name,bytes,modified,folder,sortTie)
 private data class SearchFrontier(val id:String,val group:String,val label:String,val rows:List<LibraryHit>,val more:Boolean,
     val busy:Boolean,val pending:Boolean,val problem:String,val page:()->Unit,val retry:()->Unit,
@@ -218,14 +235,7 @@ private fun LibraryResultRow(hit:LibraryHit,choose:()->Unit){
         }
         else->null
     }
-    val kind=when{
-        hit.folder->"Folder"
-        hit.mime.startsWith("video/")->"Video"
-        hit.mime.startsWith("image/")->"Image"
-        hit.mime.startsWith("audio/")->"Audio"
-        NexusFolderPolicy.visible("Books",hit.name,hit.mime,false)->"Book"
-        else->"File"
-    }
+    val kind=hit.kind()
     Row(Modifier.fillMaxWidth().clickable(onClick=choose).padding(horizontal=8.dp,vertical=6.dp),
         verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)){
         val area=when(kind){
@@ -273,6 +283,7 @@ internal fun NexusFederatedLibraryResults(query:String,onOpen:(Uri,String,String
     var sourceFilter by rememberSaveable{mutableStateOf("All sources")}
     var selectedScope by rememberSaveable{mutableStateOf<String?>(null)}
     var reconnect by remember{mutableStateOf<ScopedFolderSearch?>(null)}
+    var showEvidence by rememberSaveable(query,sourceFilter,selectedScope){mutableStateOf(false)}
     var menu by remember{mutableStateOf(false)}
     val viewPrefs=remember{context.getSharedPreferences("nexus_library_search_view_v1",Context.MODE_PRIVATE)}
     val orders=listOf("Relevance")+com.openlocal.office.core.FgDirectoryOrder.ORDERS.drop(1)
@@ -433,70 +444,79 @@ internal fun NexusFederatedLibraryResults(query:String,onOpen:(Uri,String,String
         if(opening)LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
         LazyColumn(Modifier.weight(1f).fillMaxWidth(),contentPadding=PaddingValues(start=6.dp,end=6.dp,bottom=72.dp)){
             fun visible(group:String)=sourceFilter=="All sources"||sourceFilter==group
-            fun androidx.compose.foundation.lazy.LazyListScope.group(id:String,label:String,hits:List<LibraryHit>,busy:Boolean,
-                pending:Boolean,error:String,more:Boolean,loadMore:()->Unit,retry:()->Unit,cloud:ScopedFolderSearch?=null){
-                item(key="heading:"+id){
-                    Column(Modifier.fillMaxWidth().padding(8.dp)){
-                        Text(label+" · "+hits.size,fontWeight=androidx.compose.ui.text.font.FontWeight.Medium)
-                        if(busy||pending)Text(if(pending)"Catalogue incomplete · available results shown" else "Searching",color=NexusVisual.muted,fontSize=12.sp)
-                        if(error.isNotBlank())Text(error,color=MaterialTheme.colorScheme.error,fontSize=12.sp)
-                        if(cloud!=null)Text(cloud.coverage.caption(),color=NexusVisual.muted,fontSize=12.sp)
-                        if(error.isNotBlank())Row{
-                            TextButton(enabled=!busy,onClick=retry){Text("Retry "+label)}
+            val unavailable=visible("TeraBox")&&clouds.size!=selectedAccounts.size
+            val blocked=unavailable||sourceError.isNotBlank()||frontiers.any{it.problem.isNotBlank()}
+            val searching=!sourcesReady||frontiers.any{it.busy}
+            val incomplete=frontiers.any{it.pending}
+            val summary=when{
+                blocked->"Coverage incomplete · source details and retry"
+                searching->"Searching · source details"
+                incomplete->"Indexing · available matches shown"
+                else->"Source details"
+            }
+            if(frontiers.isNotEmpty())item(key="coverage"){
+                TextButton(onClick={showEvidence=!showEvidence}){
+                    Text(if(showEvidence)"Hide source details" else summary)
+                }
+            }
+            // Keep zero-result sources and separate scanner evidence available
+            // on disclosure, never as empty sections above the real matches.
+            if(showEvidence)frontiers.forEach{f->item(key="evidence:"+f.id){
+                val cloud=clouds.firstOrNull{"cloud:"+it.account.scope==f.id}
+                Column(Modifier.padding(horizontal=8.dp,vertical=4.dp)){
+                    Text(f.label+" · "+f.rows.size+" loaded"+
+                        (if(f.busy)" · searching" else if(f.pending)" · partial" else ""),
+                        style=MaterialTheme.typography.labelMedium)
+                    if(cloud!=null)Text(cloud.coverage.caption(),color=NexusVisual.muted,fontSize=12.sp)
+                    if(f.problem.isNotBlank()){
+                        Text(f.problem,color=MaterialTheme.colorScheme.error,fontSize=12.sp)
+                        Row{
+                            TextButton(enabled=!f.busy,onClick=f.retry){Text("Retry "+f.label)}
                             if(cloud?.needsSession==true)TextButton(onClick={reconnect=cloud}){Text("Sign in")}
                         }
-                        if(!busy&&!pending&&error.isBlank()&&hits.isEmpty()&&!more)Text("No matches",color=NexusVisual.muted,fontSize=12.sp)
                     }
                 }
-                items(hits,key={id+":"+it.key}){hit->LibraryResultRow(hit){choose(hit)}}
-                if(more)item(key="more:"+id){TextButton(enabled=!busy,onClick=loadMore){Text("More "+label+" results")}}
-            }
+            }}
             if(order=="Relevance"){
-                if(visible("Registered originals"))group("registry","Registered originals",local.rows,local.busy,false,local.problem,local.next!=null,{local.page()},{local.page(true)})
-                if(visible("Book text"))group("text","Book text",texts.rows,texts.busy,false,texts.problem,texts.next!=null,{texts.page()},{texts.page(true)})
-                if(visible("Device folders"))devices.forEach{d->group("device:"+d.root,d.label,d.rows,d.busy,d.building,d.problem,d.next!=null,{d.page()},{d.refresh()})}
-                if(visible("TeraBox"))clouds.forEach{c->group("cloud:"+c.account.scope,c.account.label,c.rows.map(::cloudHit),c.loading,c.building,
-                    c.problem.ifBlank{if(c.catalogueChanged)"Catalogue changed · refresh results" else ""},c.hasMore,{c.more()},{c.refreshCatalogue()},c)}
+                // Group only nonempty content. The owning frontier and exact
+                // open closure survive grouping; no shared source cursor.
+                val groups=frontiers.flatMap{f->f.rows.map{f.id to it}}.groupBy{(_,hit)->hit.kind()}
+                groups.forEach{(kind,matches)->
+                    item(key="kind:"+kind){Text(kind+" · "+matches.size,style=MaterialTheme.typography.titleSmall,
+                        modifier=Modifier.padding(horizontal=8.dp,vertical=4.dp))}
+                    items(matches,key={it.first+":"+it.second.key}){(_,hit)->LibraryResultRow(hit){choose(hit)}}
+                }
+                if(groups.isEmpty()&&frontiers.isNotEmpty())item{
+                    Text(NexusFederationPolicy.emptyMessage(!searching,blocked,incomplete,frontiers.any{it.more}),
+                        modifier=Modifier.padding(8.dp),color=NexusVisual.muted)
+                }
+                frontiers.filter{it.more&&!it.busy}.forEach{f->item(key="more:"+f.id){
+                    TextButton(onClick=f.page){Text("More "+f.label+" results")}
+                }}
             }else{
-                if(visible("TeraBox"))clouds.filter{it.problem.isBlank()}.forEach{c->
-                    item(key="coverage:"+c.account.scope){Text(c.account.label+" · "+c.coverage.caption(),
-                        modifier=Modifier.padding(8.dp),color=NexusVisual.muted,fontSize=12.sp)}
-                }
-                if(!sourcesReady||frontiers.any{it.busy})item(key="ordered-searching"){
-                    Text("Searching ordered source pages",modifier=Modifier.padding(8.dp),color=NexusVisual.muted)
-                }
-                if(frontiers.any{it.pending})item(key="ordered-coverage"){
-                    Text("Available indexed observations · some catalogues are incomplete",modifier=Modifier.padding(8.dp),color=NexusVisual.muted)
-                }
                 if(order in listOf("Newest first","Oldest first"))item(key="unknown-dates"){
                     Text("Unknown original dates appear last.",fontSize=12.sp,color=NexusVisual.muted,modifier=Modifier.padding(horizontal=8.dp))
                 }
                 ordered?.exceptionOrNull()?.let{error->item(key="ordered-error"){
                     Text(error.message?:"Source order changed · refresh results",color=MaterialTheme.colorScheme.error,modifier=Modifier.padding(8.dp))
                 }}
-                frontiers.filter{it.problem.isNotEmpty()}.forEach{f->item(key="failed:"+f.id){
-                    Column(Modifier.padding(8.dp)){
-                        Text(f.label+" · "+f.problem,color=MaterialTheme.colorScheme.error)
-                        if(f.orderedPage.rows.isNotEmpty())Text("Showing indexed matches · cloud coverage incomplete",color=NexusVisual.muted,fontSize=12.sp)
-                        val cloud=clouds.firstOrNull{"cloud:"+it.account.scope==f.id}
-                        if(cloud!=null)Text(cloud.coverage.caption(),color=NexusVisual.muted,fontSize=12.sp)
-                        Row{
-                            TextButton(enabled=!f.busy,onClick=f.retry){Text("Retry "+f.label)}
-                            if(cloud?.needsSession==true)TextButton(onClick={reconnect=cloud}){Text("Sign in")}
-                        }
-                    }
-                }}
                 prefix?.let{result->
                     items(result.rows,key={it.key}){hit->LibraryResultRow(hit){choose(hit)}}
                     if(result.more)item(key="ordered-more"){
                         TextButton(enabled=frontiers.none{it.busy},onClick={requested=Math.addExact(requested,64)}){Text("More ordered results")}
                     }
-                    if(result.rows.isEmpty()&&!result.more&&sourceError.isBlank()&&frontiers.isNotEmpty()&&
-                        (!visible("TeraBox")||clouds.size==selectedAccounts.size)&&
-                        frontiers.all{it.problem.isEmpty()&&!it.pending&&!it.busy})item{Text("No matches")}
+                    if(result.rows.isEmpty()&&frontiers.isNotEmpty())item{
+                        Text(NexusFederationPolicy.emptyMessage(!searching,blocked,incomplete,result.more),
+                            modifier=Modifier.padding(8.dp),color=NexusVisual.muted)
+                    }
                 }
             }
-            if(visible("TeraBox")&&selectedAccounts.isEmpty()&&sourcesReady&&sourceError.isBlank())item{
+            if(visible("Device folders")&&devices.isEmpty()&&sourcesReady&&sourceError.isBlank()&&
+                (showEvidence||sourceFilter=="Device folders"))item{
+                Text("No authorized device folders.",modifier=Modifier.padding(8.dp),color=NexusVisual.muted)
+            }
+            if(visible("TeraBox")&&selectedAccounts.isEmpty()&&sourcesReady&&sourceError.isBlank()&&
+                (showEvidence||sourceFilter=="TeraBox"))item{
                 Text(if(selectedScope!=null)"Selected account disconnected. Choose another source." else "No connected TeraBox account.",
                     modifier=Modifier.padding(8.dp),color=NexusVisual.muted)
             }

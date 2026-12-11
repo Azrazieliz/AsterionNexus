@@ -4,6 +4,14 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class NexusNavigationFrameTest {
+    @Test fun privateAndExternalQueriesNeverResumeEachOthersDestination(){
+        val privateSearch=NexusNavigationFrame("Library:Search","All","private title",true,"primary",true)
+        val external=NexusNavigationFrame("Search","All","",true,"",false)
+        assertEquals("Library",NexusNavigationFrame.destination(privateSearch.section))
+        assertEquals("Downloading",NexusNavigationFrame.destination(external.section))
+        assertEquals(external,NexusNavigationFrame.resumeDestination(external,privateSearch))
+        assertEquals(privateSearch,NexusNavigationFrame.resumeDestination(privateSearch,external))
+    }
     @org.junit.Test fun directDestinationSwitchRestoresTheWholeInnerContext(){
         val requested=NexusNavigationFrame("Modules","All","",true,"",false)
         val saved=NexusNavigationFrame("Acquire:Pixiv","Images","artist",true,"owner",true)
