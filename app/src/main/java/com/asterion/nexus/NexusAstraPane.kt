@@ -39,7 +39,7 @@ internal object NexusAstraProfiles {
 /** Application workflow context around the existing native derivative UI.
  * No specialist Activity, second renderer, copied native Laboratory or model
  * service is launched. Projects retain donor identities and are optional. */
-@Composable internal fun NexusAstraPane(specialist:String,modifier:Modifier=Modifier){
+@Composable internal fun NexusAstraPane(specialist:String,modifier:Modifier=Modifier,onSpecialist:(String)->Unit){
     val activity=LocalContext.current as Activity
     val prefs=remember(activity){activity.getSharedPreferences("nexus_astra_workspaces",Context.MODE_PRIVATE)}
     val scope=rememberCoroutineScope()
@@ -54,19 +54,34 @@ internal object NexusAstraProfiles {
     var selectedRevision by remember(workspace){mutableStateOf(prefs.getString("revision:$workspace",null))}
     var selectionVersion by remember(workspace){mutableIntStateOf(0)}
     var pendingWorkspace by rememberSaveable{mutableStateOf<String?>(null)}
+    var restoring by remember(specialist){mutableStateOf(prefs.getString("restoreSpecialist",null)==specialist)}
     LaunchedEffect(specialist){
-        if(prefs.getString("restoreSpecialist",null)==specialist){
+        if(restoring){
             val restored=prefs.getString("restoreMode",null)
             if(modes.any{it.id==restored}){
-                modeId=checkNotNull(restored);projectId=prefs.getString("restoreProject","").orEmpty()
-                // activate() already wrote the exact file and revision to the restored context.
+                val nextMode=checkNotNull(restored)
+                val nextProject=prefs.getString("restoreProject","").orEmpty()
+                val nextWorkspace=NexusAstraRecents.workspaceKey(specialist,nextMode,nextProject)
+                if(nextWorkspace==workspace){
+                    selectedUri=prefs.getString("file:$nextWorkspace","").orEmpty()
+                    selectedRevision=prefs.getString("revision:$nextWorkspace",null);selectionVersion++
+                }
+                modeId=nextMode;projectId=nextProject
             }
             prefs.edit().remove("restoreSpecialist").remove("restoreMode").remove("restoreProject").remove("restoreFile").apply()
+            restoring=false
         }
+    }
+    // A previous saveable workspace must never briefly open its old file
+    // while an exact cross-specialist history selection is being restored.
+    if(restoring){
+        Box(modifier.fillMaxWidth().padding(16.dp)){LinearProgressIndicator(Modifier.fillMaxWidth())}
+        return
     }
     var chooseMode by remember{mutableStateOf(false)}
     var chooseProject by remember{mutableStateOf(false)}
     var showProjectFiles by remember{mutableStateOf(false)}
+    var projectFileQuery by remember(projectId){mutableStateOf("")}
     var retainedProjectFiles by remember(projectId){mutableStateOf<List<NexusAstraRecents.Entry>>(emptyList())}
     var creatingProject by remember{mutableStateOf(false)}
     var projectName by rememberSaveable{mutableStateOf("")}
@@ -89,26 +104,41 @@ internal object NexusAstraProfiles {
     if(showProjectFiles&&projectId.isNotBlank())AlertDialog(
         onDismissRequest={showProjectFiles=false},title={Text("Project files and revisions")},
         text={
-            val rows=retainedProjectFiles.filter{it.specialist==specialist}
-            if(rows.isEmpty())Text("No inspected native files retained for this specialist and project yet.")
+            val rows=retainedProjectFiles.filter{
+                NexusAstraRecents.matchesProjectQuery(projectFileQuery,it.specialist,it.mode,it.namespace,it.profile,it.revision)
+            }
+            Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
+            OutlinedTextField(projectFileQuery,{projectFileQuery=it},singleLine=true,
+                label={Text("Find specialist, file or revision")},modifier=Modifier.fillMaxWidth())
+            Text("All specialists · "+rows.size+" of "+retainedProjectFiles.size+" inspected references",style=MaterialTheme.typography.bodySmall)
+            if(rows.isEmpty())Text(if(retainedProjectFiles.isEmpty())"No inspected native files retained for this project yet." else "No matching retained references.")
             else LazyColumn(Modifier.fillMaxWidth().heightIn(max=360.dp),verticalArrangement=Arrangement.spacedBy(4.dp)){
                 items(rows,key={NexusAstraRecents.historyKey(it.uri.toString(),it.specialist,it.mode,it.project,it.namespace,it.revision)}){entry->
                     TextButton(onClick={
                         try{
                             NexusAstraRecents.activateProjectFile(activity,entry)
                             // Use the exact native revision; never substitute provider latest.
-                            if(entry.mode==mode.id){selectedUri=entry.uri.toString();selectedRevision=entry.revision;selectionVersion++}
-                            else modeId=entry.mode
-                            prefs.edit().remove("restoreSpecialist").remove("restoreMode").remove("restoreProject").remove("restoreFile").apply()
                             showProjectFiles=false;failure=""
+                            if(entry.specialist!=specialist){
+                                // Reuse the existing Astra destination and its
+                                // exact stored restoration marker, not a second renderer.
+                                onSpecialist(entry.specialist)
+                            }else{
+                                if(entry.mode==mode.id){selectedUri=entry.uri.toString();selectedRevision=entry.revision;selectionVersion++}
+                                else modeId=entry.mode
+                                prefs.edit().remove("restoreSpecialist").remove("restoreMode").remove("restoreProject").remove("restoreFile").apply()
+                            }
                         }catch(e:Exception){failure=e.message?:"Retained file no longer available";showProjectFiles=false}
                     }){
                         Column(Modifier.fillMaxWidth()){
                             Text(entry.namespace)
+                            val title=NexusAstraProfiles.modes(entry.specialist).first{it.id==entry.mode}.title
+                            Text(entry.specialist+" · "+title,style=MaterialTheme.typography.bodySmall)
                             Text(entry.profile+" · "+entry.revision.take(16),style=MaterialTheme.typography.bodySmall)
                         }
                     }
                 }
+            }
             }
         },confirmButton={TextButton(onClick={showProjectFiles=false}){Text("Close")}})
     val select=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->

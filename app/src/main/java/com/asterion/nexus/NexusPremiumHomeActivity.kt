@@ -882,7 +882,9 @@ private fun NexusHome(
                     },onLibraryRefresh=onLibraryRefresh,
                     customization=customizeHome,onCloseCustomization={customizeHome=false})
             }else if(destination=="Astra"){
-                NexusAstraPane(astraContext,Modifier.weight(1f).fillMaxWidth())
+                NexusAstraPane(astraContext,Modifier.weight(1f).fillMaxWidth()){specialist->
+                    select("Astra",specialist)
+                }
             }else if(cloudContent){
                 Box(Modifier.weight(1f).fillMaxWidth()){
                     NexusCloudMediaPane(category,query,previewEnabled,effectiveCloudScope,onWorkspaceOpen,

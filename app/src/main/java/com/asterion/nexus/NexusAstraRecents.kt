@@ -24,6 +24,10 @@ internal object NexusAstraRecents {
     internal fun historyKey(uri:String,specialist:String,mode:String,project:String,namespace:String,revision:String)=
         NexusCorpusProtocol.digest(NexusCorpusProtocol.canonical(JSONArray().put(uri).put(specialist).put(mode).put(project).put(namespace).put(revision)))
     private fun historyKey(r:Entry)=historyKey(r.uri.toString(),r.specialist,r.mode,r.project,r.namespace,r.revision)
+    internal fun matchesProjectQuery(query:String,vararg fields:String):Boolean =
+        query.trim().split(Regex("\\s+")).filter{it.isNotBlank()}.all{word->
+            fields.any{it.contains(word,ignoreCase=true)}
+        }
     fun read(c:Context):List<Entry> = runCatching{
         val rows=JSONArray(prefs(c).getString("opened","[]"))
         (0 until rows.length()).mapNotNull{index->runCatching{entry(rows.getJSONObject(index))}.getOrNull()}

@@ -27,6 +27,14 @@ class NexusAstraRevisionTest {
         assertNotEquals(key(a),key(a,mode="realistic"))
         assertNotEquals(key(a),key(a,specialist="Sound",mode="voice"))
     }
+    @Test fun projectHistorySearchCanLocateCooperatingSpecialistsAndExactRevisions(){
+        val fields=arrayOf("Sound","voice","character narrator","E06","a".repeat(64))
+        assertTrue(NexusAstraRecents.matchesProjectQuery("sound narrator",*fields))
+        assertTrue(NexusAstraRecents.matchesProjectQuery("E06 aaaaaaaa",*fields))
+        assertTrue(NexusAstraRecents.matchesProjectQuery(" ",*fields))
+        assertFalse(NexusAstraRecents.matchesProjectQuery("Art narrator",*fields))
+        assertFalse(NexusAstraRecents.matchesProjectQuery("bbbbbbbb",*fields))
+    }
     @Test fun onlyExactNativeRevisionIdentifiersAreRetained(){
         assertTrue(NexusAstraRecents.validRevision("a".repeat(64)))
         assertFalse(NexusAstraRecents.validRevision(null))
