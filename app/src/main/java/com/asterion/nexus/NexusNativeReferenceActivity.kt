@@ -22,7 +22,8 @@ class NexusNativeReferenceActivity:ComponentActivity(){
     private var grant:NexusNativeReference.Grant?=null
     private var material:JSONObject?=null
     private var selectedMaterial:String?=null
-    private var retainedRows:List<NexusReferenceInbox.Row>?=null
+    private var retainedPage:NexusReferenceInbox.Page?=null
+    private var inboxTrail:List<String?> = listOf(null)
     private var key:Uri?=null
     private var dependencies=emptyList<Uri>()
     private var operation:CancellationSignal?=null
@@ -60,8 +61,10 @@ class NexusNativeReferenceActivity:ComponentActivity(){
     override fun onSaveInstanceState(outState:Bundle){
         outState.putString("reference.material",selectedMaterial);super.onSaveInstanceState(outState)
     }
-    private fun refreshInbox(){
-        work("Read retained reference inbox",{s->NexusReferenceInbox.rows(this,s)}){rows->retainedRows=rows;form()}
+    private fun refreshInbox(trail:List<String?> = listOf(null)){
+        work("Read retained reference inbox",{s->NexusReferenceInbox.page(this,trail.last(),s)}){page->
+            retainedPage=page;inboxTrail=trail;form()
+        }
     }
     private fun showContent(root:android.view.View){
         androidx.core.view.WindowCompat.setDecorFitsSystemWindows(window,false)
@@ -88,11 +91,13 @@ class NexusNativeReferenceActivity:ComponentActivity(){
         text(root,"Independent portrait reference").textSize=22f
         text(root,"Inspect original pairs and grounded regions without prediction scores. Independent reviewer authority and exact source dependencies remain required.")
         text(root,"Retained reference inbox").textSize=18f
-        val rows=retainedRows
-        text(root,if(rows==null)"Reference inbox not yet loaded" else "${rows.size} retained pair(s); this is not a count of unresolved adjudications.")
+        val page=retainedPage;val rows=page?.rows
+        text(root,if(page==null)"Reference inbox not yet loaded" else if(page.total==0)"No retained pairs" else
+            "References ${page.start+1}–${page.end} of ${page.total}; retained evidence, not unresolved adjudications.")
+        if(page!=null&&page.unavailable>0)text(root,"${page.unavailable} unavailable reference record(s) on this page; original files retained.")
         if(selectedMaterial!=null)text(root,"Selected evidence: "+selectedMaterial!!.take(16))
         button(root,"Select retained reference",rows?.isNotEmpty()==true){
-            val current=retainedRows.orEmpty()
+            val current=retainedPage?.rows.orEmpty()
             val labels=current.map{it.label}.toTypedArray()
             AlertDialog.Builder(this).setTitle("Select exact original pair").setItems(labels){_,index->
                 val selected=current[index]
@@ -111,6 +116,8 @@ class NexusNativeReferenceActivity:ComponentActivity(){
                 }
             }.setNegativeButton("Cancel",null).show()
         }
+        if(inboxTrail.size>1)button(root,"Previous references"){refreshInbox(inboxTrail.dropLast(1))}
+        page?.next?.let{next->button(root,"More references"){refreshInbox(inboxTrail+next)}}
         button(root,"Refresh retained references"){refreshInbox()}
         button(root,"Select independent reviewer opening"){grantPicker.launch(arrayOf("application/json","text/*","application/octet-stream"))}
         grant?.let{g->
@@ -145,17 +152,9 @@ class NexusNativeReferenceActivity:ComponentActivity(){
         showContent(ScrollView(this).apply{addView(root)})
     }
     private fun matchingMaterial(g:NexusNativeReference.Grant,s:CancellationSignal):JSONObject?{
-        for(file in NexusNativeReference.retainedMaterial(this)){
-            s.throwIfCanceled()
-            try{
-                val actual=NexusReferenceInbox.readFile(file,s)
-                NexusNativeReference.matchMaterial(g,actual)
-                s.throwIfCanceled()
-                return actual
-            }catch(e:android.os.OperationCanceledException){throw e}
-            catch(e:Exception){s.throwIfCanceled() /* unrelated or unavailable retained material */}
+        return NexusReferenceInbox.readIfRetained(this,NexusReferenceInbox.assignedDigest(g.plan),s)?.also{
+            NexusNativeReference.matchMaterial(g,it);s.throwIfCanceled()
         }
-        return null
     }
     private fun <T> work(label:String,action:(CancellationSignal)->T,done:(T)->Unit){
         if(operation!=null)return

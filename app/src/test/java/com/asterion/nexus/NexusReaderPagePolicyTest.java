@@ -34,6 +34,17 @@ public class NexusReaderPagePolicyTest {
         org.junit.Assert.assertEquals(0,NexusReaderPagePolicy.metadataGesture(true,50,70,24,64));
         org.junit.Assert.assertEquals(0,NexusReaderPagePolicy.metadataGesture(true,0,20,24,64));
     }
+    @Test public void galleryPagingCannotStealZoomOrMetadata(){
+        assertTrue(NexusReaderPagePolicy.galleryPagingAllowed(false,false));
+        assertFalse(NexusReaderPagePolicy.galleryPagingAllowed(true,false));
+        assertFalse(NexusReaderPagePolicy.galleryPagingAllowed(false,true));
+        assertFalse(NexusReaderPagePolicy.galleryPagingAllowed(true,true));
+        assertFalse(NexusReaderPagePolicy.transformOwnsMotion(false,1,1f));
+        assertTrue(NexusReaderPagePolicy.transformOwnsMotion(false,2,1f));
+        assertTrue(NexusReaderPagePolicy.transformOwnsMotion(false,1,2f));
+        assertTrue(NexusReaderPagePolicy.transformOwnsMotion(true,1,1f));
+        assertTrue(NexusReaderPagePolicy.transformOwnsMotion(true,0,1f));
+    }
     @Test public void pdfRasterFollowsRealViewportWithoutUnboundedBitmap(){
         int[] portrait=NexusReaderPagePolicy.pdfRasterSize(612,792,1080,false);
         assertEquals(1152,portrait[0]);

@@ -73,5 +73,13 @@ final class NexusReaderPagePolicy {
         if(along>=slop&&along>=cross)return -1;
         return cross>=threshold&&cross>along*1.5f?1:0;
     }
+    /** Gallery pages retain both owner tap navigation and direct swipe.
+     * A zoomed original or open perpendicular panel owns its viewport. */
+    static boolean galleryPagingAllowed(boolean zoomed,boolean metadataOpen){
+        return !zoomed&&!metadataOpen;
+    }
+    static boolean transformOwnsMotion(boolean alreadyOwned,int pressed,float scale){
+        return alreadyOwned||pressed>=2||(pressed==1&&Float.isFinite(scale)&&scale>1.01f);
+    }
     private NexusReaderPagePolicy(){}
 }

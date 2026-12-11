@@ -113,7 +113,7 @@ internal fun NexusGalleryDialog(
     var showLayouts by remember { mutableStateOf(false) }
     var scrolling by remember { mutableStateOf(false) }
     var restoreChrome by remember { mutableStateOf(false) }
-    var metadataKey by remember { mutableStateOf<String?>(null) }
+    var metadataKey by rememberSaveable { mutableStateOf<String?>(null) }
     val horizontalContinuous=LocalConfiguration.current.orientation==android.content.res.Configuration.ORIENTATION_LANDSCAPE
     val navigationScope=rememberCoroutineScope()
     val activity=LocalContext.current.let{context->
@@ -123,6 +123,9 @@ internal fun NexusGalleryDialog(
     }
     val current=items.getOrNull(at)
     val latestItems by rememberUpdatedState(items)
+    LaunchedEffect(items,metadataKey){
+        if(metadataKey!=null&&items.none{it.key==metadataKey})metadataKey=null
+    }
     LaunchedEffect(at,items.size,hasMore,loading,failed){
         if(!loading&&!failed&&hasMore&&at>=items.lastIndex-3)onMore()
     }
@@ -141,7 +144,7 @@ internal fun NexusGalleryDialog(
             // Navigation and metadata are temporary overlays; neither
             // changes the actual image viewport, page or zoom transform.
             Box(Modifier.fillMaxSize().background(Color.Black)
-                .nexusMetadataGesture(horizontal,zoomed==null&&metadataKey==null&&current!=null){
+                .nexusMetadataGesture(horizontal,NexusReaderPagePolicy.galleryPagingAllowed(zoomed!=null,metadataKey!=null)&&!scrolling&&current!=null){
                     metadataKey=current?.key;chrome=false
                 }){
             if(mode=="Pages"){
@@ -157,7 +160,7 @@ internal fun NexusGalleryDialog(
                     else if(restoreChrome){restoreChrome=false;if(metadataKey==null)chrome=true}
                 }
                 HorizontalPager(state=pager,modifier=Modifier.fillMaxSize(),
-                    userScrollEnabled=false,key={items[it].key}){index->
+                    userScrollEnabled=NexusReaderPagePolicy.galleryPagingAllowed(zoomed!=null,metadataKey!=null),key={items[it].key}){index->
                     val item=items[index]
                     val thumbnail=preview(item)
                     if(index==pager.settledPage)key(item.key){
@@ -185,7 +188,9 @@ internal fun NexusGalleryDialog(
                     }
                 }
             }else{
-                val list=rememberLazyListState(initialFirstVisibleItemIndex=at.coerceIn(items.indices))
+                // Never reuse a raw pixel offset from the old orientation. The
+                // exact selected original remains the anchor across axis changes.
+                val list=key(horizontal){rememberLazyListState(initialFirstVisibleItemIndex=at.coerceIn(items.indices))}
                 // The first visible item may be a tiny remnant of the
                 // previous image. Track the item occupying the largest
                 // part of the viewport, including the metadata/rating target.
@@ -315,12 +320,11 @@ internal fun Modifier.nexusMetadataGesture(horizontalBrowsing:Boolean,enabled:Bo
                     val event=awaitPointerEvent(PointerEventPass.Initial)
                     if(event.changes.count{it.pressed}>1)break
                     val change=event.changes.firstOrNull{it.id==down.id}?:break
+                    if(change.isConsumed)break
                     val offset=change.position-down.position
-                    val cross=kotlin.math.abs(if(horizontalBrowsing)offset.y else offset.x)
-                    val along=kotlin.math.abs(if(horizontalBrowsing)offset.x else offset.y)
-                    if(along>24.dp.toPx()&&along>=cross)break
-                    if(cross>64.dp.toPx()&&cross>along*1.5f&&change.pressed){
-                        change.consume();reveal();break
+                    when(NexusReaderPagePolicy.metadataGesture(horizontalBrowsing,offset.x,offset.y,24.dp.toPx(),64.dp.toPx())){
+                        -1->break
+                        1->if(change.pressed){change.consume();reveal();break}
                     }
                 }while(event.changes.any{it.pressed})
             }
@@ -484,16 +488,23 @@ private fun NexusImageSurfaceContent(item:NexusGalleryItem,modifier:Modifier,vie
             .pointerInput(item.key){
                 awaitEachGesture{
                     awaitFirstDown(requireUnconsumed=false,pass=PointerEventPass.Initial)
+                    var ownsTransform=scale>1.01f
+                    var multiTouch=false
                     do{
                         val event=awaitPointerEvent(PointerEventPass.Initial)
                         val pressed=event.changes.count{it.pressed}
-                        if(pressed>=2||(pressed==1&&scale>1.01f)){
-                            val zoom=if(pressed>=2)event.calculateZoom() else 1f
-                            val delta=event.calculatePan()
-                            val anchor=event.calculateCentroid(useCurrent=false)
-                            if(zoom.isFinite()&&zoom>0f&&anchor.x.isFinite()&&anchor.y.isFinite())applyTransform(zoom,delta,anchor)
-                            // Consume motion before parent pager/list handles it.
-                            event.changes.filter{it.position!=it.previousPosition}.forEach{it.consume()}
+                        if(pressed>=2)multiTouch=true
+                        ownsTransform=NexusReaderPagePolicy.transformOwnsMotion(ownsTransform,pressed,scale)
+                        if(ownsTransform){
+                            if(pressed>=1){
+                                val zoom=if(pressed>=2)event.calculateZoom() else 1f
+                                val delta=event.calculatePan()
+                                val anchor=event.calculateCentroid(useCurrent=false)
+                                if(zoom.isFinite()&&zoom>0f&&anchor.x.isFinite()&&anchor.y.isFinite())applyTransform(zoom,delta,anchor)
+                            }
+                            // Once a pinch owns the stream, even its last finger
+                            // cannot accidentally page after returning to 1x.
+                            event.changes.filter{multiTouch||it.position!=it.previousPosition}.forEach{it.consume()}
                         }
                     }while(event.changes.any{it.pressed})
                 }
