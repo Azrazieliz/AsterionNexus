@@ -240,6 +240,18 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                 authorized=false;receipt=null;creatorReceipt=null;retained=null;creatorHistory=null
             }
         }
+        var checkedOriginal by remember(grant,local){mutableStateOf("")}
+        val originalPicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
+            val target=local;val g=grant
+            checkedOriginal=""
+            if(uri!=null&&target!=null&&g!=null)run{signal->
+                val hash=withContext(Dispatchers.IO){
+                    NexusNativeWorkingSource.verify(applicationContext,target,g.namespace,g.revision,uri,signal)
+                }
+                sourcePackageUri=uri
+                checkedOriginal="Original bytes verified · SHA-256 "+hash
+            }
+        }
         val keyPicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
             if(uri!=null){retainedSetupId=null;key=uri;authorized=false;receipt=null}
         }
@@ -284,7 +296,11 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
             if(uri!=null&&selected!=null)run{signal->
                 val protected=listOfNotNull(sourceGrantUri,sourcePackageUri,targetGrantUri,key,targetKey,
                     creatorGrantUri,creatorKey,reviewerFile,baselineUri)+dependencies
-                withContext(Dispatchers.IO){NexusPrivateAcquiredCandidate.export(applicationContext,selected,uri,protected,signal,resume)}
+                val f=checkNotNull(local);val g=checkNotNull(grant)
+                withContext(Dispatchers.IO){
+                    val original=NexusNativeWorkingSource.source(applicationContext,f,g.namespace,g.revision)
+                    NexusPrivateAcquiredCandidate.export(applicationContext,selected,uri,protected+listOfNotNull(original),signal,resume)
+                }
                 receipt=JSONObject(selected.toString()).put("reviewCopyReadbackVerified",true)
             }
         }
@@ -294,8 +310,10 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
             if(uri!=null&&selected!=null&&g!=null&&target!=null)run{signal->
                 val protected=listOfNotNull(sourceGrantUri,sourcePackageUri,targetGrantUri,key,targetKey,
                     creatorGrantUri,creatorKey,reviewerFile,baselineUri)+dependencies
+                val f=checkNotNull(local)
                 withContext(Dispatchers.IO){
-                    NexusNativeCreator.exportPublished(applicationContext,g,target,dependencies,selected,uri,protected,signal,resume)
+                    val original=NexusNativeWorkingSource.source(applicationContext,f,g.namespace,g.revision)
+                    NexusNativeCreator.exportPublished(applicationContext,g,target,dependencies,selected,uri,protected+listOfNotNull(original),signal,resume)
                 }
                 creatorReceipt=JSONObject(selected.toString()).put("portableExportReadbackVerified",true)
             }
@@ -685,6 +703,10 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
             }}
             TextButton(enabled=!busy,onClick={refresh()}){Text("Refresh working packages")}
             TextButton(enabled=!busy&&grant!=null,onClick={packagePicker.launch(arrayOf("*/*"))}){Text("Adopt verified portable E09 as working package")}
+            if(grant!=null&&local!=null)TextButton(enabled=!busy,onClick={originalPicker.launch(arrayOf("*/*"))}){
+                Text("Verify linked E09 original · read only")
+            }
+            if(checkedOriginal.isNotBlank())Text(checkedOriginal)
             Button(enabled=!busy,onClick={keyPicker.launch(arrayOf("*/*"))}){Text(if(key==null)"Select owner signing key" else "Change selected signing key")}
             TextButton(enabled=!busy,onClick={depsPicker.launch(arrayOf("*/*"))}){Text("Cooperating native files ("+dependencies.size+")")}
             if(grant!=null&&local!=null&&key!=null)TextButton(onClick={showSetup=false}){Text("Hide advanced configuration")}

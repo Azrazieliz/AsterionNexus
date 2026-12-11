@@ -5,7 +5,6 @@ import android.net.Uri
 import android.os.CancellationSignal
 import android.os.ParcelFileDescriptor
 import android.system.Os
-import android.system.ErrnoException
 import android.system.OsConstants
 import org.asterion.runtime.FusionArchiveMigration
 import org.asterion.runtime.NativePackage
@@ -121,6 +120,7 @@ internal object NexusNativeMigration {
         val target=File(root(c),exactWorkingName(profile,revision))
         if(!target.exists())return null
         inspectBaseline(c,target,profile,namespace,revision,trust,signal)
+        NexusNativeWorkingSource.source(c,target,namespace,revision)
         return target
     }
 
@@ -131,46 +131,9 @@ internal object NexusNativeMigration {
         val dir=root(c)
         check(dir.isDirectory||dir.mkdirs()||dir.isDirectory)
         val dest=File(dir,exactWorkingName(profile,baseline))
-        // Recover an interrupted publication only when the retained file
-        // is still the exact independently authorized baseline. A working
-        // file with a later signed head must be selected through its own
-        // continuation, never replaced or presented as the old baseline.
-        if(dest.exists()){
-            inspectBaseline(c,dest,profile,namespace,baseline,trust,signal)
-            return dest
+        return NexusNativeWorkingSource.adopt(c,uri,dest,profile,namespace,baseline,signal){branch->
+            inspectBaseline(c,branch,profile,namespace,baseline,trust,signal)
         }
-        val tmp=File.createTempFile("native-"+profile.lowercase()+"-", ".part",dir)
-        try{
-            val max=dir.usableSpace/2
-            require(max>0){"Insufficient working-package space"}
-            val fd=c.contentResolver.openFileDescriptor(uri,"r",signal)?:throw IOException("Selected native package unavailable")
-            ParcelFileDescriptor.AutoCloseInputStream(fd).use{input->
-                tmp.outputStream().use{output->
-                    val block=ByteArray(128*1024)
-                    var total=0L
-                    while(true){
-                        signal.throwIfCanceled()
-                        val n=input.read(block)
-                        if(n<0)break
-                        require(n>0&&n<=max-total){"Working package exceeds available storage allowance"}
-                        output.write(block,0,n);total+=n
-                    }
-                    output.fd.sync()
-                }
-            }
-            inspectBaseline(c,tmp,profile,namespace,baseline,trust,signal)
-            signal.throwIfCanceled()
-            // An exclusive hard link publishes the already fsynced package
-            // in the same private directory without a check-then-rename
-            // race. Never replace another continuation's working file.
-            try{
-                Os.link(tmp.path,dest.path)
-            }catch(e:ErrnoException){
-                if(e.errno!=OsConstants.EEXIST)throw IOException("Could not publish native working package without replacement",e)
-                inspectBaseline(c,dest,profile,namespace,baseline,trust,signal)
-            }
-            return dest
-        }finally{if(tmp.exists())tmp.delete()}
     }
 
     internal fun <T> pinned(c:Context,uri:Uri,signal:CancellationSignal,max:Long,block:(File)->T):T{
@@ -190,6 +153,7 @@ internal object NexusNativeMigration {
     @Synchronized private fun <T> session(c:Context,file:File,grant:Grant,key:Uri,signal:CancellationSignal,
                             block:(NativePackage,JSONObject)->T):T{
         val target=local(c,file)
+        NexusNativeWorkingSource.source(c,target,grant.namespace,grant.baseline)
         NexusNativeHost.initialize(c)
         return pinned(c,key,signal,32){keyPath->
             require(keyPath.length()==32L){"Select the exact owner 32-byte signing key"}

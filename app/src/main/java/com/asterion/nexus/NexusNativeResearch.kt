@@ -250,6 +250,7 @@ internal object NexusNativeResearch {
              collection:NexusNativeCharacterCollection.Opening?=null):Session{
         val target=file.canonicalFile
         require(target.name==NexusNativeMigration.exactWorkingName("E09",g.revision)&&target.isFile&&target.parentFile==File(c.filesDir,"asterion-documents").canonicalFile)
+        NexusNativeWorkingSource.source(c,target,g.namespace,g.revision)
         require(dependencies.size<=256&&dependencies.distinct().size==dependencies.size)
         NexusNativeHost.initialize(c)
         val host=hostSigner(c,hostKey,g.hostPublicKey,signal)

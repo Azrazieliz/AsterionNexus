@@ -142,6 +142,7 @@ internal object NexusNativeAcquisition {
         require(operation in setOf("start","advance","inspect","publish","cancel"))
         val producer=file.canonicalFile
         require(producer.parentFile==File(c.filesDir,"asterion-documents").canonicalFile&&producer.isFile)
+        NexusNativeWorkingSource.source(c,producer,g.namespace,g.revision)
         requireLiveGrant(g)
         require(g.evaluationBindings.length()>0)
         val history=NexusAcquisitionReceipts.retained(c,producer,g,dependencies)
@@ -200,6 +201,7 @@ internal object NexusNativeAcquisition {
         require(materialization==null||operation=="candidate")
         val target=file.canonicalFile
         require(target.parentFile==File(c.filesDir,"asterion-documents").canonicalFile&&target.isFile)
+        NexusNativeWorkingSource.source(c,target,g.namespace,g.revision)
         signal.throwIfCanceled()
         // The current upstream opening path still requires live corpus
         // admission even for native inspect/cancel. Do not renew rights

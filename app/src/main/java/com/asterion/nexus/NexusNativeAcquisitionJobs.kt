@@ -113,7 +113,10 @@ internal object NexusNativeAcquisitionJobs {
     private fun workingFile(c:Context,j:JSONObject):File{
         val root=File(c.filesDir,"asterion-documents").canonicalFile
         val f=File(root,j.getString("workingName")).canonicalFile
-        require(f.parentFile==root&&f.isFile){"The exact private working native file is unavailable"}
+        require(f.parentFile==root&&f.isFile&&f.name==j.getString("workingName")){"The exact private working native file is unavailable"}
+        if(j.has("workingSourcePin"))require(NexusNativeWorkingSource.pin(c,f,j.getString("namespace"),j.getString("revision"))==j.getString("workingSourcePin")){
+            "Retained working URI admission changed or is unavailable"
+        }
         return f
     }
     internal fun workerName(id:String,generation:Long)="nexus-native-continuation:$id:$generation"
@@ -186,6 +189,10 @@ internal object NexusNativeAcquisitionJobs {
             .put("dependencies",JSONArray(dependencies.map{it.toString()}))
             .put("generation",Math.addExact(previous?.optLong("generation",0L)?:0L,1L))
             .put("mode",mode).put("startAttempted",false).put("state","queued").put("updated",System.currentTimeMillis())
+        NexusNativeWorkingSource.pin(c,f,g.namespace,g.revision)?.let{j.put("workingSourcePin",it)}
+        if(previous?.has("workingSourcePin")==true)require(j.optString("workingSourcePin")==previous.getString("workingSourcePin")){
+            "Cannot replace the previous continuation's bound original"
+        }
         workingFile(c,j)
         if(creator!=null){
             val parsed=NexusNativeCreator.parse(NexusNativeMigration.readText(c,checkNotNull(creatorGrantUri),signal),g)
@@ -229,6 +236,7 @@ internal object NexusNativeAcquisitionJobs {
             .put("dependencies",JSONArray(dependencies.map{it.toString()}))
             .put("generation",1L).put("mode","start").put("startAttempted",false)
             .put("state","queued").put("updated",System.currentTimeMillis())
+        NexusNativeWorkingSource.pin(c,file,g.namespace,g.revision)?.let{row.put("workingSourcePin",it)}
         require(file.name==NexusNativeMigration.exactWorkingName("E09",g.revision)&&workingFile(c,row)==file.canonicalFile)
         if(calibrationUri!=null){
             val selected=JSONArray(NexusNativeMigration.readText(c,calibrationUri,signal,2*1024*1024))

@@ -121,6 +121,15 @@ class NexusNativeMigrationActivity:ComponentActivity(){
                 authorized=false;status=null
             }
         }
+        val originalPicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
+            val target=local;val selected=grant
+            if(uri!=null&&target!=null&&selected!=null)run{signal->
+                val hash=withContext(Dispatchers.IO){
+                    NexusNativeWorkingSource.verify(applicationContext,target,selected.namespace,selected.baseline,uri,signal)
+                }
+                message="Original bytes verified · SHA-256 "+hash+" · no change to signed staging"
+            }
+        }
         val keyPicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
             if(uri!=null){key=uri;authorized=false;status=null}
         }
@@ -174,6 +183,9 @@ class NexusNativeMigrationActivity:ComponentActivity(){
             }}
             TextButton(enabled=!busy,onClick={refreshFiles()}){Text("Refresh working packages")}
             TextButton(enabled=!busy&&grant!=null,onClick={packagePicker.launch(arrayOf("*/*"))}){Text("Adopt verified portable K07 as working package")}
+            if(grant!=null&&local!=null)TextButton(enabled=!busy,onClick={originalPicker.launch(arrayOf("*/*"))}){
+                Text("Verify linked K07 original · read only")
+            }
             Button(enabled=!busy,onClick={keyPicker.launch(arrayOf("*/*"))}){Text(if(key==null)"Select owner signing key" else "Change selected signing key")}
             Button(enabled=!busy,onClick={archivePicker.launch(arrayOf("*/*"))}){Text(if(archive==null)"Select original Fusion ZIP" else "Change selected Fusion ZIP")}
             Text("Independent source reconciliation",style=MaterialTheme.typography.titleMedium)
