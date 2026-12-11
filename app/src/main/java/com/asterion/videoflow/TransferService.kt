@@ -135,9 +135,18 @@ object VideoEngine {
     fun resumeVideo(context:Context,id:Long){
         // A tap on Running/Saved is NOT a retry: do not clear a live
         // worker's stop signal, steal its lease or start a second writer.
-        val changed=VideoDb(context).use{it.retry(id)}
+        val changed=VideoDb(context).use{db->
+            if(db.retry(id))true
+            else if(db.recoverExpired(id)){
+                // The selected lease was stale, not live. An expired first
+                // attempt is already queued; a terminal recovery is retried
+                // only because the owner explicitly pressed Retry on this row.
+                db.stateAndUpdated(id)?.first=="queued"||db.retry(id)
+            }else false
+        }
         if(changed){
             stopRequests.remove(id)
+            com.azrael.pixivdumpsync.DownloadStateSignals.changed(context)
             launch(context,false)
         }
     }

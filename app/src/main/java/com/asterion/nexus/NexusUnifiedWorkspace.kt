@@ -1869,6 +1869,8 @@ private fun NexusUnifiedTransfers(){
                 Text(if(!loaded&&refreshing)"Reading download records…"
                     else if(!latestReadOk)"Download records unavailable"
                     else if(filter=="Board"&&(activeCount?:0)>0)"Source work is running. Open Active work for preparation and verification."
+                    else if(filter=="Board"&&(snapshot.count("Queued")?:0)>0)
+                        "No originals receiving bytes. Queued shows waiting jobs; Needs action shows blocked or interrupted work."
                     else if(filter=="Board")"No active downloads"
                     else "No recent "+filter.lowercase()+" records",color=C_MUTED,fontSize=13.sp,
                     modifier=Modifier.fillMaxWidth().padding(top=22.dp))

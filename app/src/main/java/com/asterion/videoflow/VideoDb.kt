@@ -833,7 +833,10 @@ class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", n
             return it.executeUpdateDelete()
         }
     }
-    fun recover():Int {
+    fun recover():Int = recoverStale(null)
+    internal fun recoverExpired(id:Long):Boolean = recoverStale(id)==1
+
+    private fun recoverStale(selectedId:Long?):Int {
         // This is safe to invoke from either worker OR the Downloads monitor:
         // only leases whose heartbeat truly expired can be reclaimed. New
         // active lease owners update heartbeat every few seconds. A recovered
@@ -848,10 +851,12 @@ class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", n
                 error=CASE WHEN attempts>=1 THEN
                   'Transfer process repeatedly terminated; retry manually'
                   ELSE 'Source worker stopped; retrying retained original' END
-                WHERE state='running' AND heartbeat_at<?""")
+                WHERE state='running' AND heartbeat_at<?""" +
+                (if(selectedId==null)"" else " AND id=?"))
         statement.use{
             it.bindLong(1,now)
             it.bindLong(2,deadline)
+            if(selectedId!=null)it.bindLong(3,selectedId)
             return it.executeUpdateDelete()
         }
     }

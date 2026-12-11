@@ -216,7 +216,7 @@ object UnifiedDownloadsUi {
                 // bytes disappear from the UI. The durable stage journal
                 // survives both retry_wait and user pause.
                 val journal=if(item.status in setOf(
-                    "running","paused","retry_wait","error","full_only_hold"))
+                    "running","paused","queued","retry_wait","error","full_only_hold"))
                     VideoTransferJournal.current(a,item.id) else null
                 val bytes=journal?.verifiedBytes?.coerceAtLeast(0L)?:0L
                 val received=if(bytes>0)
@@ -254,7 +254,9 @@ object UnifiedDownloadsUi {
                         "Video · TeraBox verified" else "Video · Saved on device"
                     State.FAILED->"Video · "+(item.error?:"Saved file is missing")
                     State.HELD->{
-                        val reason=if(item.status=="retry_wait")
+                        val reason=if(item.status=="running")
+                            "Worker stopped or lease expired · retry this retained job"
+                        else if(item.status=="retry_wait")
                             "Retry scheduled: "+item.error.orEmpty().take(95)
                         else item.error.orEmpty().ifBlank{
                             "Previous source verification inconclusive; retry available"
@@ -267,6 +269,8 @@ object UnifiedDownloadsUi {
                             if(bytes>0L)"$received original retained"
                             else "progress retained"
                     State.QUEUED->if(item.status=="publication_pending")"Video · Awaiting TeraBox verification"
+                        else if(journal?.stage in setOf("worker_interrupted","resume_pending")||item.error?.startsWith("Source worker stopped")==true)
+                            "Video · Waiting to resume original"+(if(bytes>0)" · $received previously verified" else "")
                         else "Video · Waiting for transfer worker"
                     State.ACTIVE->"Video · "+when {
                         bytes>0L && hlsFragments!=null->
