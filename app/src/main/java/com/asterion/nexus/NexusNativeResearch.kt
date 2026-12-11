@@ -203,7 +203,8 @@ internal object NexusNativeResearch {
     fun open(c:Context,file:File,g:Grant,packageKey:Uri,hostKey:Uri,dependencies:List<Uri>,
              calibrationRights:JSONArray?,signal:CancellationSignal):Session{
         val target=file.canonicalFile
-        require(target.isFile&&target.parentFile==File(c.filesDir,"asterion-documents").canonicalFile)
+        require(target.name==NexusNativeMigration.exactWorkingName("E09",g.revision)&&target.isFile&&target.parentFile==File(c.filesDir,"asterion-documents").canonicalFile)
+        require(dependencies.size<=256&&dependencies.distinct().size==dependencies.size)
         NexusNativeHost.initialize(c)
         val host=hostSigner(c,hostKey,g.hostPublicKey,signal)
         val resources=ArrayList<Closeable>()
