@@ -575,6 +575,25 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                                         if(counts!=null)Text(counts.keys().asSequence().map{it+": "+counts.optLong(it)}.joinToString(" · "))
                                         Text(if(result.optBoolean("approvedSubsetComplete"))"Approved subset independently verified"
                                             else "Approved subset not yet independently verified")
+                                        result.optJSONObject("entryPage")?.optJSONArray("entries")?.let{entries->
+                                            for(i in 0 until entries.length()){
+                                                val item=entries.getJSONObject(i)
+                                                val identity=item.getString("identity")
+                                                val itemState=item.getString("status")
+                                                if(itemState !in setOf("associated","unchanged","retired")){
+                                                    Text(identity+" · "+itemState)
+                                                    item.optString("reason").takeIf{it.isNotBlank()&&it!="null"}?.let{Text(it)}
+                                                    if(state=="blocked"&&itemState in setOf("unavailable","conflict","paused"))
+                                                        TextButton(enabled=!foregroundBusy&&!batchBusy,onClick={
+                                                            run(allowDuringBackground=true){_->withContext(Dispatchers.IO){
+                                                                NexusNativeAcquisitionJobs.retryCollectionEntry(applicationContext,id,identity)
+                                                            }}
+                                                        }){Text("Retry "+identity)}
+                                                }
+                                            }
+                                            if(result.getJSONObject("entryPage").optBoolean("complete")==false)
+                                                Text("First 16 native entries shown; additional incomplete entries remain in the native journal.")
+                                        }
                                     }
                                     TextButton(enabled=!foregroundBusy&&!batchBusy,onClick={
                                         startActivity(android.content.Intent(this@NexusNativeAcquisitionActivity,NexusNativeResearchActivity::class.java)

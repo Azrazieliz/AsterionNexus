@@ -31,8 +31,10 @@ class NexusNativeResearchActivity:ComponentActivity(){
     companion object {
         const val EXTRA_JOB="nexus.research.retained-job"
         private const val EXTRA_SETUP="nexus.research.retained-setup"
+        private const val EXTRA_COLLECTION="nexus.research.collection-parent"
     }
     private var setupId:String?=null
+    private var pendingCollectionParent:String?=null
     private var advancedSetup=false
     private var grant:NexusNativeResearch.Grant?=null
     private var grantUri:Uri?=null
@@ -48,7 +50,8 @@ class NexusNativeResearchActivity:ComponentActivity(){
     private var nativeView:PackageView?=null
     private var status:TextView?=null
     private val collectionPicker=registerForActivityResult(ActivityResultContracts.OpenDocument()){uri->
-        if(uri!=null)retainedJob?.let{confirmCollection(it.getString("id"),uri)}
+        val parent=pendingCollectionParent;pendingCollectionParent=null
+        if(uri!=null&&parent!=null)confirmCollection(parent,uri)
     }
     private val grantPicker=registerForActivityResult(ActivityResultContracts.OpenDocument()){uri->
         if(uri!=null)runOwner("Read owner research opening",{signal->
@@ -79,7 +82,7 @@ class NexusNativeResearchActivity:ComponentActivity(){
         }){calibration=it;calibrationUri=uri;setupId=null;showForm("Calibration rights selected; native verification still required")}
     }
     override fun onCreate(savedInstanceState:Bundle?){
-        super.onCreate(savedInstanceState);showForm()
+        super.onCreate(savedInstanceState);pendingCollectionParent=savedInstanceState?.getString(EXTRA_COLLECTION);showForm()
         val id=savedInstanceState?.getString(EXTRA_JOB)?:intent.getStringExtra(EXTRA_JOB)
         val setup=savedInstanceState?.getString(EXTRA_SETUP)
         if(id!=null)restoreJob(id)
@@ -89,6 +92,7 @@ class NexusNativeResearchActivity:ComponentActivity(){
     override fun onSaveInstanceState(outState:Bundle){
         retainedJob?.optString("id")?.let{outState.putString(EXTRA_JOB,it)}
         setupId?.let{outState.putString(EXTRA_SETUP,it)}
+        pendingCollectionParent?.let{outState.putString(EXTRA_COLLECTION,it)}
         super.onSaveInstanceState(outState)
     }
     private fun showJobs(){
@@ -116,17 +120,21 @@ class NexusNativeResearchActivity:ComponentActivity(){
                 }){child->showForm("Character construction retained: "+child.take(12));showJobs()}
             }.show()
     }
+    private fun selectCollectionPolicy(id:String){
+        pendingCollectionParent=id
+        collectionPicker.launch(arrayOf("application/json","text/*","application/octet-stream"))
+    }
     private fun startCollection(id:String){
         runOwner("Recover retained construction authority",{signal->
             signal.throwIfCanceled();NexusNativeAcquisitionJobs.collectionAuthorities(this,id)
         }){choices->
             showForm()
             when(choices.size){
-                0->collectionPicker.launch(arrayOf("application/json","text/*","application/octet-stream"))
+                0->selectCollectionPolicy(id)
                 1->confirmCollection(id,choices.single())
                 else->AlertDialog.Builder(this).setTitle("Select existing construction authority")
                     .setItems(choices.map{it.lastPathSegment?:it.toString()}.toTypedArray()){_,index->confirmCollection(id,choices[index])}
-                    .setNeutralButton("Select another authorized policy"){_,_->collectionPicker.launch(arrayOf("application/json","text/*","application/octet-stream"))}
+                    .setNeutralButton("Select another authorized policy"){_,_->selectCollectionPolicy(id)}
                     .setNegativeButton("Cancel",null).show()
             }
         }

@@ -15,7 +15,7 @@ internal object NexusNativeCollectionContinuation {
         fun inspect(value:JSONObject):JSONObject{
             check(value)
             require(value.getString("producer")==producer&&value.getString("producerRevision")==revision&&
-                NexusCorpusProtocol.same(value.getJSONObject("taxonomy"),taxonomy))
+                NexusCorpusProtocol.same(value.getJSONObject("taxonomy"),taxonomy)){"Native collection opening changed"}
             require(value.getString("status") in setOf("active","paused","cancelled"))
             val entries=value.getLong("entries")
             require(entries in 0..count.toLong()&&(!value.getBoolean("enumerated")||entries==count.toLong()))
@@ -31,8 +31,9 @@ internal object NexusNativeCollectionContinuation {
         }
     }
     fun run(scope:Scope,cancel:Boolean,hasTime:()->Boolean,invoke:(JSONObject)->JSONObject,
-            persist:(JSONObject)->Boolean):NexusNativeContinuation.Outcome{
-        fun call(op:String)=invoke(scope.request(op)).also(scope::check)
+            persist:(JSONObject)->Boolean,retryIdentity:String?=null,prior:JSONObject?=null):NexusNativeContinuation.Outcome{
+        fun call(op:String,configure:(JSONObject)->Unit={}):JSONObject=
+            invoke(scope.request(op).also(configure)).also(scope::check)
         var latest=scope.inspect(call("inspect"))
         fun finish(end:NexusNativeContinuation.End)=NexusNativeContinuation.Outcome(end,latest)
         fun save()=persist(latest)
@@ -48,13 +49,31 @@ internal object NexusNativeCollectionContinuation {
             latest=scope.inspect(call("resume"))
             if(!save())return finish(NexusNativeContinuation.End.PAUSED)
         }
-        // Recover interrupted native tasks before advancing. Recovery itself
-        // is not a new task and cannot certify a missing original.
         if(!hasTime())return finish(NexusNativeContinuation.End.CONTINUE)
-        if(latest.getJSONObject("counts").optLong("active")>0){
-            call("recover")
-            latest=scope.inspect(call("inspect"))
+        if(retryIdentity!=null){
+            // Only an explicit owner-selected identity can request a native
+            // retry. Retained grants and native retry limits remain binding.
+            val result=call("retry"){it.put("identity",retryIdentity)}
+            latest=scope.inspect(call("inspect")).put("lastRetry",result)
             if(!save())return finish(NexusNativeContinuation.End.PAUSED)
+        }
+        // Recover interrupted native tasks in bounded native pages. The
+        // host retains only a traversal cursor, never a second task state.
+        if(latest.getJSONObject("counts").optLong("active")>0||latest.getJSONObject("counts").optLong("conflict")>0){
+            var cursor=prior?.opt("recoveryAfter")?.takeUnless{it==JSONObject.NULL}
+            for(page in 0 until 4){
+                if(!hasTime())return finish(NexusNativeContinuation.End.CONTINUE)
+                val recovery=call("recover"){q->q.put("limit",1);cursor?.let{q.put("after",it)}}
+                latest=scope.inspect(call("inspect"))
+                if(recovery.getBoolean("complete")){
+                    if(!save())return finish(NexusNativeContinuation.End.PAUSED)
+                    break
+                }
+                val next=recovery.getLong("after")
+                require(next>=0&&(cursor==null||next>(cursor as Number).toLong())){"Native collection recovery cursor regressed"}
+                cursor=next;latest.put("recoveryAfter",next)
+                if(!save())return finish(NexusNativeContinuation.End.PAUSED)
+            }
         }
         repeat(12){
             if(!hasTime())return finish(NexusNativeContinuation.End.CONTINUE)
@@ -73,19 +92,31 @@ internal object NexusNativeCollectionContinuation {
                     advanced.optString("reason").takeIf{it.isNotBlank()}?.let{latest.put("lastNativeReason",it)}
                     advanced.optString("identity").takeIf{it.isNotBlank()}?.let{latest.put("lastNativeIdentity",it)}
                     if(!save())return finish(NexusNativeContinuation.End.PAUSED)
-                    if(!advanced.getBoolean("advanced"))return finish(NexusNativeContinuation.End.WAITING)
+                    if(!advanced.getBoolean("advanced")){
+                        // Preserve the actual blocked entry details, rather
+                        // than retry indefinitely when no work is admissible.
+                        val active=latest.getJSONObject("counts").optLong("active")
+                        if(active>0)return finish(NexusNativeContinuation.End.WAITING)
+                        return finish(NexusNativeContinuation.End.CONTINUE)
+                    }
                 }else{
                     val sweep=call("sweep")
                     latest=scope.inspect(call("inspect"))
                     sweep.optJSONObject("sweep")?.let{latest.put("sweep",it)}
                     if(!save())return finish(NexusNativeContinuation.End.PAUSED)
                     if(latest.getBoolean("approvedSubsetComplete"))return finish(NexusNativeContinuation.End.BOUNDARY)
-                    if(sweep.optString("status")=="maintenance-required"||sweep.optBoolean("maintenanceRequired")||
-                        sweep.optJSONObject("sweep")?.optBoolean("traversed")==true){
+                    if(sweep.optString("status")=="maintenance-required"||sweep.optBoolean("maintenanceRequired")){
                         latest.put("incomplete",true).put("lastNativeReason",sweep.optString("reason","Native final sweep did not verify every approved identity"))
+                        val page=call("list"){it.put("limit",16)}
+                        latest.put("entryPage",page)
                         if(!save())return finish(NexusNativeContinuation.End.PAUSED)
                         return finish(NexusNativeContinuation.End.BOUNDARY)
                     }
+                    // If the canonical source changed during inspection the
+                    // native sweep must re-establish its current census. Do
+                    // not interpret a traversed stale sweep as completion.
+                    if(sweep.optJSONObject("sweep")?.let{it.optBoolean("traversed")&&!it.optBoolean("current")}==true)
+                        return finish(NexusNativeContinuation.End.WAITING)
                 }
             }
         }
