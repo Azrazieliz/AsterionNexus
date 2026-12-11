@@ -18,6 +18,26 @@ internal object NexusRetainedRead {
                 (tree.id==document.id||runCatching{child(tree,document)}.getOrDefault(false))
         }
     }
+    /** A repair can recover an exact retained reference, or its already
+     * recorded tree identity. An identically named substitute is not enough. */
+    internal fun repairMatches(required:Document,selectedReference:String,selectedTree:Tree?):Boolean=
+        selectedReference==required.reference||
+            (selectedTree!=null&&required.tree!=null&&selectedTree.authority==required.authority&&
+                selectedTree.id==required.tree)
+    private fun document(uri:Uri):Document=Document(
+        uri.authority.orEmpty(),runCatching{DocumentsContract.getTreeDocumentId(uri)}.getOrNull(),
+        runCatching{DocumentsContract.getDocumentId(uri)}.getOrDefault(""),uri.toString())
+    fun repairMatches(required:Uri,selected:Uri,treeSelection:Boolean):Boolean{
+        if(required.scheme!="content"||selected.scheme!="content")return false
+        val tree=if(treeSelection)runCatching{
+            require(DocumentsContract.isTreeUri(selected))
+            val authority=checkNotNull(selected.authority)
+            val root=DocumentsContract.getTreeDocumentId(selected)
+            require(DocumentsContract.buildTreeDocumentUri(authority,root)==selected)
+            Tree(authority,root,selected.toString())
+        }.getOrNull()?:return false else null
+        return repairMatches(document(required),selected.toString(),tree)
+    }
     fun has(c:Context,uri:Uri):Boolean{
         if(uri.scheme!="content")return false
         val owned=runCatching{c.packageManager.resolveContentProvider(uri.authority.orEmpty(),0)?.packageName==c.packageName}.getOrDefault(false)

@@ -92,6 +92,24 @@ internal object NexusNativeAcquisitionJobs {
     private fun requirePermissions(c:Context,j:JSONObject){
         require(references(j).all{NexusRetainedRead.has(c,it)}){"A retained document permission was revoked; restore it before resuming"}
     }
+    data class AccessRepair(val id:String,val generation:Long,val missing:List<Uri>)
+    fun accessRepair(c:Context,id:String):AccessRepair{
+        val j=read(c,id)?:error("Retained job unavailable")
+        require(j.optString("state") in setOf("paused","blocked","waiting")){"Pause the job before restoring its document access"}
+        return AccessRepair(id,j.getLong("generation"),references(j).filterNot{NexusRetainedRead.has(c,it)})
+    }
+    /** Restore only existing references. Never change the retained URI,
+     * public grant pin, signing selection, job generation or native state. */
+    fun repairAccess(c:Context,id:String,generation:Long,selected:List<Uri>,treeSelection:Boolean):AccessRepair{
+        val request=accessRepair(c,id)
+        require(request.generation==generation){"Job changed; inspect its current access requirements"}
+        require(selected.isNotEmpty()&&selected.size<=260)
+        require(selected.all{uri->request.missing.any{required->NexusRetainedRead.repairMatches(required,uri,treeSelection)}}){
+            "Select only the exact missing original documents or their recorded folder. No replacement is permitted."
+        }
+        selected.distinct().forEach{NexusRetainedRead.retain(c,it)}
+        return accessRepair(c,id)
+    }
     private fun workingFile(c:Context,j:JSONObject):File{
         val root=File(c.filesDir,"asterion-documents").canonicalFile
         val f=File(root,j.getString("workingName")).canonicalFile

@@ -67,6 +67,10 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
         var jobFilter by rememberSaveable{mutableStateOf(NexusNativeJobPresentation.CURRENT)}
         var jobLimit by rememberSaveable{mutableIntStateOf(12)}
         var stopJobId by remember{mutableStateOf<String?>(null)}
+        var accessRepair by remember{mutableStateOf<NexusNativeAcquisitionJobs.AccessRepair?>(null)}
+        var pendingRepairId by rememberSaveable{mutableStateOf<String?>(null)}
+        var pendingRepairGeneration by rememberSaveable{mutableLongStateOf(-1L)}
+        var accessMessage by remember{mutableStateOf("")}
         var jobReadError by remember{mutableStateOf("")}
         val jobChanges=remember{Channel<Unit>(Channel.CONFLATED)}
         val ownerLifecycle=this@NexusNativeAcquisitionActivity.lifecycle
@@ -164,6 +168,31 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
             creatorReceipt=null;receipt=null;retained=null;creatorHistory=null;exportReceipt=null;creatorExportReceipt=null
             authorized=false;pane="configure"
         }}
+        fun inspectAccess(id:String){run(allowDuringBackground=true){_->
+            accessMessage=""
+            accessRepair=withContext(Dispatchers.IO){NexusNativeAcquisitionJobs.accessRepair(applicationContext,id)}
+        }}
+        fun finishAccessRepair(selected:List<Uri>,treeSelection:Boolean){
+            val id=pendingRepairId;val generation=pendingRepairGeneration
+            pendingRepairId=null;pendingRepairGeneration=-1
+            if(id==null||selected.isEmpty())return
+            run(allowDuringBackground=true){_->
+                val repaired=withContext(Dispatchers.IO){
+                    NexusNativeAcquisitionJobs.repairAccess(applicationContext,id,generation,selected,treeSelection)
+                }
+                accessRepair=repaired
+                accessMessage=if(repaired.missing.isEmpty())
+                    "Document access restored. Resume separately to verify the unchanged grant, signatures and native journal."
+                    else "Some original references still need access."
+                jobChanges.trySend(Unit)
+            }
+        }
+        val repairDocuments=rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()){uris->
+            finishAccessRepair(uris,false)
+        }
+        val repairTree=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()){uri->
+            finishAccessRepair(listOfNotNull(uri),true)
+        }
         val planPicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
             if(uri!=null)run{signal->
                 // Retained grant/receipt inspection must not require a live
@@ -334,6 +363,28 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                 }){Text("Confirm")}},
                 dismissButton={TextButton(onClick={batchConfirm=null}){Text("Cancel")}})
         }
+        accessRepair?.let{repair->
+            AlertDialog(onDismissRequest={accessRepair=null},title={Text("Restore original document access")},
+                text={
+                    Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
+                        if(repair.missing.isEmpty())Text("All retained document references have read access. Resume still requires the live original authority.")
+                        else{
+                            Text(repair.missing.size.toString()+" original reference(s) need read access. Select the same documents or their recorded folder; another file is not a substitute.")
+                            Column(Modifier.heightIn(max=180.dp).verticalScroll(rememberScrollState())){
+                                repair.missing.forEach{uri->Text(uri.toString(),style=MaterialTheme.typography.bodySmall)}
+                            }
+                            TextButton(enabled=!foregroundBusy&&!batchBusy,onClick={
+                                pendingRepairId=repair.id;pendingRepairGeneration=repair.generation;accessRepair=null
+                                repairDocuments.launch(arrayOf("*/*"))
+                            }){Text("Select original documents")}
+                            TextButton(enabled=!foregroundBusy&&!batchBusy,onClick={
+                                pendingRepairId=repair.id;pendingRepairGeneration=repair.generation;accessRepair=null
+                                repairTree.launch(null)
+                            }){Text("Select original folder")}
+                        }
+                    }
+                },confirmButton={TextButton(onClick={accessRepair=null}){Text("Close")}})
+        }
         stopJobId?.let{id->
             AlertDialog(onDismissRequest={stopJobId=null},title={Text("Stop this native job?")},
                 text={Text("Stop further scheduling for this exact job and request native cancellation. Committed work remains retained; a cancellation receipt is required before reporting success.")},
@@ -476,6 +527,8 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                                     TextButton(enabled=!foregroundBusy,onClick={changeJob{NexusNativeAcquisitionJobs.resume(applicationContext,id)}}){Text("Resume")}
                                 if(state !in setOf("cancelled","withdrawn"))TextButton(enabled=!foregroundBusy,onClick={stopJobId=id}){Text("Stop job")}
                             }
+                            if(!job.optBoolean("unreadable")&&state in setOf("paused","blocked","waiting"))
+                                TextButton(enabled=!foregroundBusy&&!batchBusy,onClick={inspectAccess(id)}){Text("Repair document access")}
                             if(!job.optBoolean("unreadable"))TextButton(enabled=!foregroundBusy&&!batchBusy,onClick={restore(job)}){Text("Open exact file controls")}
                         }
                     }
@@ -616,6 +669,7 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
             }
             }
             if(foregroundBusy){LinearProgressIndicator(Modifier.fillMaxWidth());TextButton(onClick={running?.cancel()}){Text("Interrupt current slice")}}
+            if(accessMessage.isNotBlank())Text(accessMessage)
             if(error.isNotBlank())Text(error,color=MaterialTheme.colorScheme.error)
         }
     }
