@@ -384,9 +384,12 @@ internal fun NexusFederatedLibraryResults(query:String,onOpen:(Uri,String,String
     fun cloudHit(match:FolderMatch)=LibraryHit("cloud:"+match.version,match.name,match.mime,match.size,
         com.openlocal.office.core.FgCloudRevision.canonicalMillis(match.modified),match.account.label,folder=match.directory,
         sortTie="cloud:"+match.account.scope+":"+match.path,cloud=match,location=match.parent){
-        runInterruptible(Dispatchers.IO){FgTeraboxClient.forScope(context,match.account.scope).requireScope(match.account.scope)}
-        if(match.directory)folder(null,match.account.scope,match.path)
-        else open(match.uri,match.mime,match.name,-1)
+        val source=clouds.firstOrNull{it.account.scope==match.account.scope}?:error("Account disconnected")
+        val exact=if(match.directory)null else try{runInterruptible(Dispatchers.IO){match.selectedUri(context)}}
+            catch(cancelled:CancellationException){throw cancelled}
+            catch(_:Exception){error("Original changed or unavailable. Refresh this source.")}
+        check(source.recheckAccess()&&source.rows.any{it.version==match.version}){"Result changed. Refresh this source."}
+        if(exact==null)folder(null,match.account.scope,match.path) else open(exact,match.mime,match.name,-1)
     }
     val frontiers=buildList{
         add(SearchFrontier("registry","Registered originals","Registered originals",local.rows,local.next!=null,

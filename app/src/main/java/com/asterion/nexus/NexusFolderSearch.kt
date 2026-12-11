@@ -15,6 +15,8 @@ import androidx.compose.ui.layout.ContentScale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.launch
+import com.openlocal.office.core.FgCloudRevision
 import com.openlocal.office.core.ReaderCovers
 import android.os.Handler
 import android.os.Looper
@@ -34,6 +36,24 @@ import kotlinx.coroutines.delay
 import org.json.JSONArray
 import org.json.JSONObject
 
+/** Never downgrade a search result to a path + size URI. Complete
+ * observations need no extra network lookup. A legacy partial observation
+ * may be completed only when the remaining revision evidence still agrees. */
+internal object NexusSearchSelection {
+    fun pin(path:String,size:Long,objectId:String,modified:Long,observe:()->JSONObject):FgCloudRevision.Selection{
+        val expectedId=if(objectId.isBlank()||objectId=="0")null else
+            objectId.toLongOrNull()?.takeIf{it>0}?:error("Invalid object identity")
+        val expectedTime=FgCloudRevision.canonicalMillis(modified)
+        if(expectedId!=null&&expectedTime>0)return FgCloudRevision.Selection(path,expectedId,size,expectedTime)
+        check(expectedId!=null||expectedTime>0){"No retained revision. Refresh this source."}
+        val row=observe()
+        val id=row.optLong("fs_id",-1)
+        val time=FgCloudRevision.fromProviderSeconds(row.optLong("server_mtime",0))
+        check((expectedId==null||expectedId==id)&&(expectedTime<=0||expectedTime==time)){"Selected revision changed"}
+        return FgCloudRevision.Selection(path,id,size,time).also{it.requireDetails(row)}
+    }
+}
+
 internal data class FolderMatch(
     val account: FgTeraboxClient.Account,
     val path: String,
@@ -49,6 +69,14 @@ internal data class FolderMatch(
     val key get() = account.scope + ":" + path
     val version get() = key + ":" + objectId + ":" + size + ":" + modified
     val uri get() = FgTeraboxDocumentsProvider.uriForAccountVersion(account.scope,path,size,objectId,modified)
+    fun selectedUri(context:Context):android.net.Uri{
+        check(!directory)
+        val client=FgTeraboxClient.forScope(context,account.scope)
+        client.requireScope(account.scope)
+        val pin=NexusSearchSelection.pin(path,size,objectId,modified){client.fileDetails(path)}
+        client.requireScope(account.scope)
+        return FgTeraboxDocumentsProvider.uriForAccountVersion(account.scope,pin.path,pin.size,pin.objectId.toString(),pin.modified)
+    }
     val book get() = !directory&&NexusFolderPolicy.visible("Books",path,mime,false)
 }
 
@@ -356,6 +384,11 @@ internal fun NexusFolderSearch(
     LaunchedEffect(order,searches.flatMap{listOf(it.loading,it.hasMore,it.rows.size,it.observedScope,it.catalogueChanged)}){
         if(order!="Relevance"&&searches.size>1)searches.filter{it.hasMore&&!it.loading&&it.observedScope==it.account.scope&&!it.catalogueChanged}.forEach(ScopedFolderSearch::more)
     }
+    val selectionTasks=key(query,searches){rememberCoroutineScope()}
+    val latestRows by rememberUpdatedState(results)
+    var opening by remember(query,searches){mutableStateOf(false)}
+    var selectionError by remember(query,searches){mutableStateOf("")}
+    var failedSelection by remember(query,searches){mutableStateOf<ScopedFolderSearch?>(null)}
     val building = searches.any { it.building }
     val indexing = searches.any { it.building && !it.unavailable }
     val searching = searches.any { it.loading }
@@ -372,6 +405,11 @@ internal fun NexusFolderSearch(
     var options by remember { mutableStateOf(false) }
     Box(Modifier.fillMaxSize()){
     Column(Modifier.fillMaxSize().padding(horizontal = 4.dp)) {
+        if(opening)LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
+        if(selectionError.isNotBlank())Row(verticalAlignment=Alignment.CenterVertically){
+            Text(selectionError,Modifier.weight(1f),style=MaterialTheme.typography.bodySmall)
+            TextButton(onClick={selectionError="";failedSelection?.refreshCatalogue();failedSelection=null}){Text("Refresh")}
+        }
         if(order!="Relevance"&&!globalOrderReady)Text("Ordering across selected sources…",modifier=Modifier.padding(8.dp),color=NexusVisual.muted)
         if (indexing || searching) {
             LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
@@ -414,9 +452,18 @@ internal fun NexusFolderSearch(
         }
         fun open(match:FolderMatch){
             val source=searches.firstOrNull{it.account.scope==match.account.scope}?:return
-            if(!source.recheckAccess())return
-            if(match.directory)onFolder(match.path,match.account.scope)
-            else onOpen(match.uri,match.mime,match.name,-1)
+            if(opening||!source.recheckAccess())return
+            if(match.directory){onFolder(match.path,match.account.scope);return}
+            opening=true;selectionError="";failedSelection=null
+            selectionTasks.launch{
+                try{
+                    val exact=runInterruptible(Dispatchers.IO){match.selectedUri(context)}
+                    check(source.recheckAccess()&&latestRows.any{it.version==match.version})
+                    onOpen(exact,match.mime,match.name,-1)
+                }catch(cancelled:CancellationException){throw cancelled}
+                catch(_:Exception){failedSelection=source;selectionError="Original changed or unavailable. Refresh this source."}
+                finally{opening=false}
+            }
         }
         val onVisible:(Int)->Unit={position->
             if(position>=0&&position>=results.size-6)searches.filter{it.hasMore&&!it.loading}.forEach(ScopedFolderSearch::more)
