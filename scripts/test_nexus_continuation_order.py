@@ -1,0 +1,134 @@
+#!/usr/bin/env python3
+"""Exercise production reading/watching SQL without reading original media."""
+import base64
+import pathlib
+import random
+import shutil
+import sqlite3
+import subprocess
+import tempfile
+import unittest
+
+ROOT=pathlib.Path(__file__).resolve().parents[1]
+APP=ROOT/"app/src/main/java/com/asterion/nexus"
+HARNESS=r'''
+package com.asterion.nexus;
+import java.io.*;
+import java.util.*;
+import com.ailm.android.runtime.FusionCollectionOrder;
+public class HistorySqlHarness {
+  static class Cursor implements AutoCloseable{int row=-1;String[]names;Cursor(boolean warm){names=warm?new String[]{"source_bytes","source_modified"}:new String[0];}boolean moveToNext(){return ++row<names.length;}String getString(int i){return names[row];}public void close(){}}
+  static class SQLiteDatabase{boolean warm;List<String> statements=new ArrayList<>();SQLiteDatabase(boolean w){warm=w;}void execSQL(String s){statements.add(s);}Cursor rawQuery(String s,String[]a){return new Cursor(warm);}}
+  /* MIGRATION */
+  static String decode(String s){return new String(Base64.getDecoder().decode(s),java.nio.charset.StandardCharsets.UTF_8);}
+  static String encode(String s){return Base64.getEncoder().encodeToString(s.getBytes(java.nio.charset.StandardCharsets.UTF_8));}
+  public static void main(String[] args)throws Exception{
+    BufferedReader in=new BufferedReader(new InputStreamReader(System.in));String line;
+    while((line=in.readLine())!=null){
+      String[] p=line.split("\t",-1);for(int i=1;i<p.length;i++)p[i]=decode(p[i]);
+      if(p[0].startsWith("migration")){
+        SQLiteDatabase db=new SQLiteDatabase(p[0].equals("migration-warm"));new HistorySqlHarness().ensureHistoryMetadata(db);
+        System.out.println(String.join("\t",db.statements.stream().map(HistorySqlHarness::encode).toArray(String[]::new)));continue;
+      }
+      FusionCollectionOrder.View view=new FusionCollectionOrder.View(p[1],p[2],p[3].isEmpty()?null:Long.valueOf(p[3]),p[4].isEmpty()?null:Long.valueOf(p[4]));
+      NexusContinuationOrder.Plan plan=new NexusContinuationOrder.Plan(p[5].equals("1"),view,Arrays.asList("a","b"));
+      NexusContinuationOrder.Anchor anchor=p.length==7?null:new NexusContinuationOrder.Anchor(p[7],p[8],Long.parseLong(p[9]),Long.parseLong(p[10]));
+      NexusContinuationOrder.Query q=plan.page(anchor,Integer.parseInt(p[6]));
+      System.out.print(encode(q.sql));for(String arg:q.args)System.out.print("\t"+encode(arg));System.out.println();
+    }
+  }
+}
+'''
+
+
+class ContinuationOrderTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        registry=(APP/"NexusRegistry.java").read_text();start=registry.index('        private void ensureHistoryMetadata(SQLiteDatabase db){');end=registry.index('        @Override public void onCreate',start)
+        code=HARNESS.replace("/* MIGRATION */",registry[start:end])
+        cls.temp=tempfile.TemporaryDirectory();harness=pathlib.Path(cls.temp.name)/"HistorySqlHarness.java";harness.write_text(code)
+        compiler=["javac"] if shutil.which("javac") else ["java","com.sun.tools.javac.Main"]
+        subprocess.run(compiler+["-d",cls.temp.name,str(APP/"NexusContinuationOrder.java"),str(ROOT/"fusion/src/main/java/com/ailm/android/runtime/FusionCollectionOrder.java"),str(ROOT/"rounder/src/main/java/com/openlocal/office/core/FgDirectoryOrder.java"),str(harness)],check=True)
+        cls.java=subprocess.Popen(["java","-cp",cls.temp.name,"com.asterion.nexus.HistorySqlHarness"],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.java.stdin.close();cls.java.wait(timeout=10);cls.java.stdout.close();cls.temp.cleanup()
+
+    def query(self,order="Collection order",name="",minimum="",maximum="",watching=False,limit=17,anchor=None,operation="page"):
+        fields=[order,name,minimum,maximum,int(watching),limit]+([] if anchor is None else list(anchor))
+        self.java.stdin.write("\t".join([operation]+[base64.b64encode(str(x).encode()).decode() for x in fields])+"\n");self.java.stdin.flush()
+        line=self.java.stdout.readline().strip()
+        return [] if not line else [base64.b64decode(v).decode() for v in line.split("\t")]
+
+    def population(self,legacy=False):
+        db=sqlite3.connect(":memory:")
+        db.executescript("""
+          CREATE TABLE originals(sha256 TEXT,byte_length INTEGER,mime TEXT);CREATE TABLE locations(id INTEGER,sha256 TEXT,display_name TEXT);
+          CREATE TABLE playback_progress(sha256 TEXT,position_ms INTEGER,duration_ms INTEGER,updated_at INTEGER);
+          CREATE TABLE reading_progress(sha256 TEXT,position INTEGER,total INTEGER,updated_at INTEGER);
+          CREATE TABLE device_progress(uri TEXT,kind TEXT,name TEXT,mime TEXT,identity TEXT,position INTEGER,total INTEGER,updated_at INTEGER);
+          CREATE TABLE cloud_progress(uri TEXT,kind TEXT,scope TEXT,name TEXT,mime TEXT,identity TEXT,position INTEGER,total INTEGER,updated_at INTEGER);
+        """)
+        if not legacy:
+            for sql in self.query(operation="migration"):db.execute(sql)
+        rng=random.Random(9203);self.rows=[]
+        for i in range(317):
+            sha=f"{i:064x}";name=rng.choice(["same","Same","A%_","Zebra","α"]);size=rng.choice([-1,0,7,10000000000]);modified=rng.choice([0,1700000000000,1700000001000]);updated=i%23;position=0 if i%7==0 else 4;total=5 if i%11==0 else 10
+            kind="watch" if i%2 else "read";mime="video/mp4" if kind=="watch" else "text/plain"
+            source=i%3
+            if source==0:
+                db.execute("INSERT INTO originals VALUES(?,?,?)",(sha,max(size,1),mime));db.execute("INSERT INTO locations VALUES(?,?,?)",(i+1,sha,name))
+                db.execute("INSERT INTO "+("playback_progress" if kind=="watch" else "reading_progress")+" VALUES(?,?,?,?)",(sha,position,total,updated))
+                self.rows.append(("local",sha,name,mime,sha,position,total,updated,max(size,1),0,"local:"+sha))
+            elif source==1:
+                uri="content://device/"+str(i);row=(uri,kind,name,mime,"device-revision:"+sha,position,total,updated)
+                db.execute("INSERT INTO device_progress VALUES("+",".join(["?"]*(8 if legacy else 10))+")",row if legacy else (*row,size,modified))
+                self.rows.append(("device",uri,name,mime,row[4],position,total,updated,size,modified,"device:"+uri))
+            else:
+                scope="revoked" if i%13==0 else "a" if i%2 else "b";uri="content://cloud/"+scope+"/"+str(i);identity=scope+":"+sha
+                row=(uri,kind,scope,name,mime,identity,position,total,updated)
+                db.execute("INSERT INTO cloud_progress VALUES("+",".join(["?"]*(9 if legacy else 11))+")",row if legacy else (*row,size,modified))
+                if scope!="revoked":self.rows.append(("cloud",uri,name,mime,identity,position,total,updated,size,modified,"cloud:"+uri))
+                # Invalid newer evidence cannot supersede the admitted scope.
+                if not legacy:db.execute("INSERT INTO cloud_progress VALUES(?,?,?,?,?,?,?,?,?,?,?)",(uri,kind,scope,name,mime,"wrong:"+sha,position,total,updated+100,size,modified))
+        db.commit();return db
+
+    def expected(self,order,name,minimum,maximum,watching):
+        rows=[r for r in self.rows if (r[3].startswith("video/") and r[5]>0 if watching else not r[3].startswith("video/") and r[5]<r[6]-1) and
+            name.lower() in r[2].lower() and (minimum=="" or r[8]>=minimum) and (maximum=="" or 0<=r[8]<=maximum)]
+        fold=lambda s:s.translate(str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ","abcdefghijklmnopqrstuvwxyz"))
+        if order=="Collection order":return sorted(rows,key=lambda r:(-r[7],r[10]))
+        if order=="Name Z–A":
+            rows.sort(key=lambda r:r[10]);rows.sort(key=lambda r:fold(r[2]),reverse=True);return rows
+        def key(r):
+            tail=(fold(r[2]),r[10])
+            if order=="Name A–Z":return tail
+            dates=order in ["Newest first","Oldest first"];value=r[9] if dates else r[8];known=value>0 if dates else value>=0
+            return (not known,-(value if known else 0) if order in ["Newest first","Largest first"] else value if known else 0,*tail)
+        return sorted(rows,key=key)
+
+    def test_entire_multi_source_history_orders_and_filters_before_pagination(self):
+        for watching in [False,True]:
+            for order in ["Collection order","Name A–Z","Name Z–A","Newest first","Oldest first","Largest first","Smallest first"]:
+                for name,minimum,maximum in [("","",""),("a%_",0,10000000000)]:
+                    with self.subTest(watching=watching,order=order,name=name),self.population() as db:
+                        found=[];anchor=None
+                        while True:
+                            sql,*args=self.query(order,name,minimum,maximum,watching,17,anchor)
+                            page=db.execute(sql,args).fetchall();found+=page
+                            if len(page)<17:break
+                            r=page[-1];anchor=(r[10],r[2],r[8],r[11])
+                        self.assertEqual(self.expected(order,name,minimum,maximum,watching),[r[:11] for r in found])
+                        self.assertEqual(len(found),len({r[10] for r in found}))
+
+    def test_history_metadata_upgrade_preserves_positions_and_missing_values(self):
+        with self.population(legacy=True) as db:
+            before=db.execute("SELECT uri,identity,position,total FROM device_progress ORDER BY uri").fetchall()
+            for sql in self.query(operation="migration"):db.execute(sql)
+            self.assertEqual(before,db.execute("SELECT uri,identity,position,total FROM device_progress ORDER BY uri").fetchall())
+            self.assertTrue(all(r==(None,None) for r in db.execute("SELECT source_bytes,source_modified FROM device_progress")))
+            self.assertEqual([],self.query(operation="migration-warm"))
+
+
+if __name__=="__main__":unittest.main()

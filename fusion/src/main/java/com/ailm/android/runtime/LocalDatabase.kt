@@ -154,6 +154,7 @@ class LocalDatabase @JvmOverloads constructor(
         db.execSQL("UPDATE library_folders SET last_scan_status='interrupted' WHERE last_scan_status='running'")
         ensureVisualReferenceIndex(db)
         LocalAiSchema.ensureArtifacts(db)
+        if(!db.isReadOnly)db.transaction{FusionCollectionRevision.install(this)}
     }
 
     private fun ensureVisualReferenceIndex(db: SQLiteDatabase) = db.transaction {

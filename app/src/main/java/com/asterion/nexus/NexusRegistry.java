@@ -23,6 +23,23 @@ public final class NexusRegistry {
         @Override public void onConfigure(SQLiteDatabase db){
             super.onConfigure(db);db.setForeignKeyConstraintsEnabled(true);
         }
+        @Override public void onOpen(SQLiteDatabase db){
+            super.onOpen(db);
+            if(!db.isReadOnly()){
+                db.beginTransactionNonExclusive();
+                try{
+                    ensureHistoryMetadata(db);NexusCollectionRevision.install(db);db.setTransactionSuccessful();
+                }finally{db.endTransaction();}
+            }
+        }
+        private void ensureHistoryMetadata(SQLiteDatabase db){
+            for(String table:new String[]{"cloud_progress","device_progress"}){
+                java.util.Set<String> columns=new java.util.HashSet<>();
+                try(Cursor c=db.rawQuery("PRAGMA table_info("+table+")",null)){while(c.moveToNext())columns.add(c.getString(1));}
+                if(!columns.contains("source_bytes"))db.execSQL("ALTER TABLE "+table+" ADD COLUMN source_bytes INTEGER");
+                if(!columns.contains("source_modified"))db.execSQL("ALTER TABLE "+table+" ADD COLUMN source_modified INTEGER");
+            }
+        }
         @Override public void onCreate(SQLiteDatabase db){
             db.execSQL("CREATE TABLE originals(sha256 TEXT PRIMARY KEY,byte_length INTEGER NOT NULL CHECK(byte_length>0),mime TEXT NOT NULL,verified_at INTEGER NOT NULL)");
             db.execSQL("CREATE TABLE locations(id INTEGER PRIMARY KEY AUTOINCREMENT,sha256 TEXT NOT NULL REFERENCES originals(sha256),source_kind TEXT NOT NULL,account_key TEXT NOT NULL,origin_key TEXT NOT NULL,display_name TEXT NOT NULL,created_at INTEGER NOT NULL,UNIQUE(sha256,source_kind,account_key,origin_key))");
@@ -484,6 +501,10 @@ public final class NexusRegistry {
         // Initialize only the actual canonical registry, including additive
         // migrations, before an indexed text query joins its metadata.
         searchViewStamp();return app.getDatabasePath(DB_NAME);
+    }
+    String collectionViewStamp(){
+        Database helper=new Database(app);
+        try{return NexusCollectionRevision.stamp(helper.getReadableDatabase());}finally{helper.close();}
     }
     private List<Item> searchPage(String query,int offset,int limit,String category,boolean deviceOnly,String order,String literalName,Long minimum,Long maximum){
         if(!order.equals("Relevance")&&(!com.openlocal.office.core.FgDirectoryOrder.ORDERS.contains(order)||order.equals("Folder order")))
@@ -1160,7 +1181,8 @@ public final class NexusRegistry {
             return c.moveToFirst()?c.getLong(0):-1L;
         }finally{helper.close();}
     }
-    public record Continuation(Uri uri,String mime,String name,String identity,long position,long updatedAt,long total) {
+    public record Continuation(Uri uri,String mime,String name,String identity,long position,long updatedAt,long total,long originalBytes,long originalModified) {
+        public Continuation(Uri uri,String mime,String name,String identity,long position,long updatedAt,long total){this(uri,mime,name,identity,position,updatedAt,total,-1,0);}
         public Continuation(Uri uri,String mime,String name,String identity,long position,long updatedAt){this(uri,mime,name,identity,position,updatedAt,0);}
     }
 
@@ -1174,6 +1196,8 @@ public final class NexusRegistry {
             row.put("scope",scope);row.put("kind",video?"watch":"read");row.put("identity",identity);
             row.put("uri",uri.toString());row.put("mime",mime!=null?mime:"application/octet-stream");row.put("name",label(name,"File"));
             row.put("position",position);row.put("total",total);row.put("updated_at",System.currentTimeMillis());
+            long bytes=FgTeraboxDocumentsProvider.sizeHint(uri);if(bytes>=0)row.put("source_bytes",bytes);
+            try{com.openlocal.office.core.FgCloudRevision.Selection revision=FgTeraboxDocumentsProvider.revisionForUri(uri);if(revision!=null)row.put("source_modified",revision.modified);}catch(IOException|IllegalArgumentException unavailable){}
             helper.getWritableDatabase().insertWithOnConflict("cloud_progress",null,row,SQLiteDatabase.CONFLICT_REPLACE);
         }finally{helper.close();}
     }
@@ -1193,6 +1217,70 @@ public final class NexusRegistry {
     }
 
     public record ContinuationPage(List<Continuation> items,long nextUpdatedAt,String nextKey,boolean hasMore) {}
+    public record ContinuationViewPage(List<Continuation> items,String nextCursor,boolean hasMore) {}
+    /** Sorted, filtered source history. The cursor holds observed metadata,
+     * never a capability to write, train or reopen an ungranted original. */
+    public ContinuationViewPage continuationViewPage(boolean watching,com.ailm.android.runtime.FusionCollectionOrder.View view,String after,int limit)throws IOException{
+        if(limit<1||limit>100||after==null||after.length()>65536)throw new IllegalArgumentException("Invalid history view cursor");
+        List<String> scopes=FgTeraboxClient.accounts(app).stream().map(a->a.scope).distinct().sorted().collect(java.util.stream.Collectors.toList());
+        org.json.JSONObject selection=new org.json.JSONObject();
+        try{
+            selection.put("watching",watching).put("order",view.order).put("name",view.name)
+                .put("minimum",view.minimum==null?org.json.JSONObject.NULL:view.minimum)
+                .put("maximum",view.maximum==null?org.json.JSONObject.NULL:view.maximum).put("scopes",new org.json.JSONArray(scopes));
+            String pin=NexusCorpusProtocol.INSTANCE.digest(selection);
+            NexusContinuationOrder.Anchor anchor=null;
+            if(!after.isEmpty()){
+                org.json.JSONObject cursor=new org.json.JSONObject(after);
+                if(!pin.equals(cursor.getString("view")))throw new IOException("History view changed; refresh the collection");
+                anchor=new NexusContinuationOrder.Anchor(cursor.getString("key"),cursor.getString("name"),cursor.getLong("size"),cursor.getLong("modified"));
+            }
+            NexusContinuationOrder.Plan plan=new NexusContinuationOrder.Plan(watching,view,scopes);
+            ArrayList<Continuation> result=new ArrayList<>(limit);
+            NexusContinuationOrder.Anchor last=null;
+            boolean more=false,finished=false;
+            Database helper=new Database(app);
+            try{
+                SQLiteDatabase db=helper.getReadableDatabase();
+                String historyStamp=NexusCollectionRevision.stamp(db);
+                while(!finished){
+                    if(Thread.currentThread().isInterrupted())throw new java.io.InterruptedIOException("History query stopped");
+                    NexusContinuationOrder.Query q=plan.page(anchor,limit+1);int seen=0;
+                    try(Cursor c=db.rawQuery(q.sql,q.args)){
+                        while(c.moveToNext()){
+                            if(Thread.currentThread().isInterrupted())throw new java.io.InterruptedIOException("History query stopped");
+                            seen++;
+                            NexusContinuationOrder.Anchor observed=new NexusContinuationOrder.Anchor(c.getString(10),c.getString(2),c.getLong(8),c.getLong(11));
+                            anchor=observed;
+                            String source=c.getString(0);Uri uri;String identity=c.getString(4);
+                            if(source.equals("local")){uri=NexusLibraryProvider.uriFor(app,c.getString(1));identity=uri.toString();}
+                            else{
+                                uri=Uri.parse(c.getString(1));
+                                if(source.equals("device")){
+                                    NexusDeviceRevision current=NexusDeviceRevision.read(app,uri);
+                                    if(current==null||!current.identity().equals(identity))continue;
+                                }else{
+                                    String actualScope=cloudScope(uri);
+                                    if(actualScope==null||!scopes.contains(actualScope)||!identity.startsWith(actualScope+":"))continue;
+                                }
+                            }
+                            if(result.size()==limit){more=true;finished=true;break;}
+                            result.add(new Continuation(uri,c.getString(3),c.getString(2),identity,c.getLong(5),c.getLong(7),c.getLong(6),c.getLong(8),c.getLong(9)));
+                            last=observed;
+                        }
+                    }
+                    if(seen<limit+1)finished=true;
+                }
+                if(!historyStamp.equals(NexusCollectionRevision.stamp(db)))throw new IOException("History changed during query; refresh the collection");
+            }finally{helper.close();}
+            if(!scopes.equals(FgTeraboxClient.accounts(app).stream().map(a->a.scope).distinct().sorted().collect(java.util.stream.Collectors.toList())))
+                throw new IOException("Connected history sources changed; refresh the collection");
+            String next="";
+            if(more&&last!=null)next=new org.json.JSONObject().put("view",pin).put("key",last.key).put("name",last.name)
+                .put("size",last.size).put("modified",last.modified).toString();
+            return new ContinuationViewPage(result,next,more);
+        }catch(org.json.JSONException invalid){throw new IOException("Invalid history view",invalid);}
+    }
     private static String continuationKey(Continuation item){
         if(cloudScope(item.uri())!=null)return "cloud:"+item.uri();
         if(item.identity().startsWith("device-revision:"))return "device:"+item.uri();
@@ -1211,6 +1299,7 @@ public final class NexusRegistry {
             row.put("uri",uri.toString());row.put("kind",video?"watch":"read");row.put("identity",identity);
             row.put("mime",mime==null?"application/octet-stream":mime);row.put("name",label(name,"File"));
             row.put("position",position);row.put("total",total);row.put("updated_at",System.currentTimeMillis());
+            row.put("source_bytes",actual.size());row.put("source_modified",actual.modified());
             helper.getWritableDatabase().insertWithOnConflict("device_progress",null,row,SQLiteDatabase.CONFLICT_REPLACE);
         }finally{helper.close();}
     }
@@ -1239,13 +1328,13 @@ public final class NexusRegistry {
         Database helper=new Database(app);
         try{
             SQLiteDatabase db=helper.getReadableDatabase();
-            try(Cursor c=db.rawQuery("SELECT p.sha256,o.mime,l.display_name,p."+position+",p.updated_at,p."+total+" FROM "+table+
+            try(Cursor c=db.rawQuery("SELECT p.sha256,o.mime,l.display_name,p."+position+",p.updated_at,p."+total+",o.byte_length FROM "+table+
                 " p JOIN originals o ON o.sha256=p.sha256 JOIN locations l ON l.id=(SELECT MIN(id) FROM locations WHERE sha256=p.sha256)"+
                 " WHERE "+filter+" AND (p.updated_at<? OR (p.updated_at=? AND ('local:'||p.sha256)>?))"+
                 " ORDER BY p.updated_at DESC,p.sha256 ASC LIMIT ?",new String[]{time,time,afterKey,size})){
                 while(c.moveToNext()){
                     Uri uri=NexusLibraryProvider.uriFor(app,c.getString(0));
-                    result.add(new Continuation(uri,c.getString(1),c.getString(2),uri.toString(),c.getLong(3),c.getLong(4),c.getLong(5)));
+                    result.add(new Continuation(uri,c.getString(1),c.getString(2),uri.toString(),c.getLong(3),c.getLong(4),c.getLong(5),c.getLong(6),0));
                 }
             }
             // No new provider scan: inspect the small retained continuation
@@ -1259,14 +1348,14 @@ public final class NexusRegistry {
                     Uri uri=Uri.parse(c.getString(0));
                     NexusDeviceRevision revision=NexusDeviceRevision.read(app,uri);
                     if(revision==null||!revision.identity().equals(c.getString(3)))continue;
-                    result.add(new Continuation(uri,c.getString(1),c.getString(2),c.getString(3),c.getLong(4),c.getLong(5),c.getLong(6)));
+                    result.add(new Continuation(uri,c.getString(1),c.getString(2),c.getString(3),c.getLong(4),c.getLong(5),c.getLong(6),revision.size(),revision.modified()));
                     admitted++;
                 }
             }
             for(FgTeraboxClient.Account account:FgTeraboxClient.accounts(app)){
                 String cloudFilter=(watching?"p.mime LIKE 'video/%' AND p.position>0":"p.position<p.total-1")+
                     " AND substr(p.identity,1,length(p.scope)+1)=p.scope||':'";
-                try(Cursor c=db.rawQuery("SELECT p.uri,p.mime,p.name,p.identity,p.position,p.updated_at,p.total FROM cloud_progress p"+
+                try(Cursor c=db.rawQuery("SELECT p.uri,p.mime,p.name,p.identity,p.position,p.updated_at,p.total,COALESCE(p.source_bytes,-1),COALESCE(p.source_modified,0) FROM cloud_progress p"+
                     " WHERE p.kind=? AND p.scope=? AND "+cloudFilter+
                     " AND (p.updated_at<? OR (p.updated_at=? AND ('cloud:'||p.uri)>?))"+
                     " AND NOT EXISTS (SELECT 1 FROM cloud_progress newer WHERE newer.scope=p.scope AND newer.kind=p.kind AND newer.uri=p.uri"+
@@ -1274,7 +1363,7 @@ public final class NexusRegistry {
                     " AND (newer.updated_at>p.updated_at OR (newer.updated_at=p.updated_at AND newer.rowid>p.rowid)))"+
                     " ORDER BY p.updated_at DESC,p.uri ASC LIMIT ?",
                     new String[]{watching?"watch":"read",account.scope,time,time,afterKey,size})){
-                    while(c.moveToNext())result.add(new Continuation(Uri.parse(c.getString(0)),c.getString(1),c.getString(2),c.getString(3),c.getLong(4),c.getLong(5),c.getLong(6)));
+                    while(c.moveToNext())result.add(new Continuation(Uri.parse(c.getString(0)),c.getString(1),c.getString(2),c.getString(3),c.getLong(4),c.getLong(5),c.getLong(6),c.getLong(7),c.getLong(8)));
                 }
             }
         }finally{helper.close();}
@@ -1372,10 +1461,12 @@ public final class NexusRegistry {
     /** Membership is computed on demand over canonical SHA identities.
      * Each result is one content item irrespective of multiple proven locations. */
     public List<Item> collectionPage(String kind,String value,long after,int limit){
+        return collectionPage(kind,value,after,limit,new com.ailm.android.runtime.FusionCollectionOrder.View());
+    }
+    public List<Item> collectionPage(String kind,String value,long after,int limit,com.ailm.android.runtime.FusionCollectionOrder.View view){
         if(after<0||limit<1||limit>100)throw new IllegalArgumentException("Invalid collection page");
         String filter;
         ArrayList<String> args=new ArrayList<>();
-        args.add(Long.toString(after));
         switch(kind){
             case "manual":
                 filter="EXISTS(SELECT 1 FROM collection_members m WHERE m.sha256=o.sha256 AND m.collection_id=?)";args.add(value);break;
@@ -1402,13 +1493,33 @@ public final class NexusRegistry {
                 }break;
             default:throw new IllegalArgumentException("Unsupported content collection");
         }
-        args.add(Integer.toString(limit));
         ArrayList<Item> rows=new ArrayList<>();
         Database helper=new Database(app);
-        try(Cursor c=helper.getReadableDatabase().rawQuery(
-            "SELECT l.id,l.sha256,l.display_name,o.mime,l.source_kind,l.account_key,o.byte_length FROM locations l JOIN originals o ON o.sha256=l.sha256 WHERE l.id>? AND l.id=(SELECT MIN(other.id) FROM locations other WHERE other.sha256=l.sha256) AND "+filter+" ORDER BY l.id LIMIT ?",
-            args.toArray(new String[0]))){
-            while(c.moveToNext())rows.add(item(c));
+        try{
+            SQLiteDatabase db=helper.getReadableDatabase();
+            com.ailm.android.runtime.FusionCollectionOrder.Predicate metadata=com.ailm.android.runtime.FusionCollectionOrder.filter(view);
+            String population="SELECT l.id AS image_id,l.sha256,l.display_name AS filename,o.mime AS mime_type,l.source_kind,l.account_key,o.byte_length AS size_bytes,NULL AS modified_at_ms "+
+                "FROM locations l JOIN originals o ON o.sha256=l.sha256 WHERE l.id=(SELECT MIN(other.id) FROM locations other WHERE other.sha256=l.sha256) AND "+filter;
+            String from=" FROM ("+population+") i WHERE "+metadata.sql;
+            args.addAll(metadata.args);
+            db.beginTransactionNonExclusive();
+            try{
+                com.ailm.android.runtime.FusionCollectionOrder.Anchor anchor=null;
+                if(after>0&&!view.order.equals("Collection order")){
+                    ArrayList<String> bound=new ArrayList<>(args);bound.add(Long.toString(after));
+                    try(Cursor c=db.rawQuery("SELECT i.image_id,i.filename,i.size_bytes,COALESCE(i.modified_at_ms,0)"+from+" AND i.image_id=?",bound.toArray(new String[0]))){
+                        if(!c.moveToFirst())throw new IllegalStateException("Collection membership or metadata changed; refresh the view");
+                        anchor=new com.ailm.android.runtime.FusionCollectionOrder.Anchor(c.getLong(0),c.getString(1),c.getLong(2),c.getLong(3));
+                    }
+                }
+                com.ailm.android.runtime.FusionCollectionOrder.Predicate continuation=com.ailm.android.runtime.FusionCollectionOrder.after(view,after,anchor);
+                args.addAll(continuation.args);args.add(Integer.toString(limit));
+                try(Cursor c=db.rawQuery("SELECT i.image_id,i.sha256,i.filename,i.mime_type,i.source_kind,i.account_key,i.size_bytes"+from+
+                    " AND ("+continuation.sql+") ORDER BY "+com.ailm.android.runtime.FusionCollectionOrder.orderBy(view)+" LIMIT ?",args.toArray(new String[0]))){
+                    while(c.moveToNext())rows.add(item(c));
+                }
+                db.setTransactionSuccessful();
+            }finally{db.endTransaction();}
         }finally{helper.close();}
         return rows;
     }

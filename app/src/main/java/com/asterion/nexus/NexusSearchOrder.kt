@@ -33,13 +33,13 @@ internal object NexusSearchOrder {
         return if(c!=0)c else binary(a.tie,b.tie)
     }
     fun <T> prefix(order:String,streams:List<Stream<T>>,limit:Int,value:(T)->Value):Prefix<T>{
-        require(limit in 1..100_000)
+        require(limit>0)
         val missing=streams.indices.filter{streams[it].rows.isEmpty()&&streams[it].more}.toSet()
         if(missing.isNotEmpty())return Prefix(emptyList(),missing,true)
         data class Head(val stream:Int,val offset:Int)
         val queue=java.util.PriorityQueue<Head>{a,b->compare(order,value(streams[a.stream].rows[a.offset]),value(streams[b.stream].rows[b.offset]))}
         streams.forEachIndexed{index,s->if(s.rows.isNotEmpty())queue.add(Head(index,0))}
-        val result=ArrayList<T>(limit)
+        val result=ArrayList<T>(minOf(limit.toLong(),streams.sumOf{it.rows.size.toLong()}).toInt())
         while(queue.isNotEmpty()&&result.size<limit){
             val head=queue.remove();val s=streams[head.stream]
             result.add(s.rows[head.offset])

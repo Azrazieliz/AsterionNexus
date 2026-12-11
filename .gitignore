@@ -19,6 +19,7 @@ google-services.json
 **/diagnostic-private/
 # Android native outputs are artifacts, not source.
 .gradle/
+.kotlin/
 build/
 **/build/
 .local/

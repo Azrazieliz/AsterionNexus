@@ -9,6 +9,7 @@ import java.util.UUID
  * query uses canonical IDs, not display-name substring guesses. No separate
  * image catalog, rating store, or copied media bytes. */
 class FusionSmartCollections(private val database:LocalDatabase){
+    fun viewStamp():String=FusionCollectionRevision.stamp(database.readableDatabase)
     data class Rule(val kind:String,val value:String,val minRating:Int=-1){
         init{
             require(kind in setOf("character","series","tag","artist","manual_rating","media_type","local_rating","offline_pin","continue_reading","continue_watching","related_output"))
@@ -33,7 +34,7 @@ class FusionSmartCollections(private val database:LocalDatabase){
     }
     data class Option(val id:String,val title:String)
     data class Collection(val id:String,val name:String,val kind:String,val rule:Rule?,val supported:Boolean)
-    data class Entry(val imageId:Int,val uri:String,val filename:String,val mime:String)
+    data class Entry(val imageId:Int,val uri:String,val filename:String,val mime:String,val bytes:Long=-1,val modified:Long=0)
     data class Page(val entries:List<Entry>,val next:Int?)
     private fun catalog(kind:String):Triple<String,String,String> = when(kind){
         "character"->Triple("fusion_characters","character_id","canonical_name")
@@ -111,7 +112,7 @@ class FusionSmartCollections(private val database:LocalDatabase){
         check(clauses.isNotEmpty())
         return clauses.joinToString(" AND ") to args
     }
-    fun page(id:String,after:Int=0,limit:Int=60):Page{
+    fun page(id:String,after:Int=0,limit:Int=60,view:FusionCollectionOrder.View=FusionCollectionOrder.View()):Page{
         require(after>=0&&limit in 1..100)
         val db=database.readableDatabase
         val collection=get(db,id)
@@ -120,18 +121,33 @@ class FusionSmartCollections(private val database:LocalDatabase){
         val (where,args)=if(collection.kind=="manual")
             "i.image_id IN (SELECT image_id FROM fusion_collection_images WHERE collection_id=?)" to listOf(id)
         else predicate(collection.rule!!)
-        return query(db,where,args,after,limit)
+        return query(db,where,args,after,limit,view)
     }
-    fun previewRule(rule:Rule,after:Int,limit:Int):Page{
+    fun previewRule(rule:Rule,after:Int,limit:Int,view:FusionCollectionOrder.View=FusionCollectionOrder.View()):Page{
         require(rule.coreRule&&after>=0&&limit in 1..100)
         val (where,args)=predicate(rule)
-        return query(database.readableDatabase,where,args,after,limit)
+        return query(database.readableDatabase,where,args,after,limit,view)
     }
-    private fun query(db:SQLiteDatabase,where:String,args:List<String>,after:Int,limit:Int):Page{
-        val rows=db.rawQuery("SELECT i.image_id,i.uri,i.filename,i.mime_type FROM images i WHERE i.active=1 AND i.image_id>? AND "+where+" ORDER BY i.image_id LIMIT ?",
-            (listOf(after.toString())+args+(limit+1).toString()).toTypedArray()).use{c->
-            buildList{while(c.moveToNext())add(Entry(c.getInt(0),c.getString(1),c.getString(2),c.getString(3)?:"image/*"))}
-        }
+    private fun query(db:SQLiteDatabase,where:String,args:List<String>,after:Int,limit:Int,view:FusionCollectionOrder.View):Page{
+        val filter=FusionCollectionOrder.filter(view)
+        val selected="i.active=1 AND ("+where+") AND ("+filter.sql+")"
+        val bound=args+filter.args
+        db.beginTransactionNonExclusive()
+        val rows=try{
+            val anchor=if(after==0||view.order=="Collection order")null else db.rawQuery(
+                "SELECT i.image_id,i.filename,COALESCE(i.size_bytes,-1),COALESCE(i.modified_at_ms,0) FROM images i WHERE "+selected+" AND i.image_id=?",
+                (bound+after.toString()).toTypedArray()).use{c->
+                check(c.moveToFirst()){"Collection membership or metadata changed; refresh the view"}
+                FusionCollectionOrder.Anchor(c.getLong(0),c.getString(1),c.getLong(2),c.getLong(3))
+            }
+            val continuation=FusionCollectionOrder.after(view,after.toLong(),anchor)
+            val result=db.rawQuery("SELECT i.image_id,i.uri,i.filename,i.mime_type,COALESCE(i.size_bytes,-1),COALESCE(i.modified_at_ms,0) FROM images i WHERE "+
+                selected+" AND ("+continuation.sql+") ORDER BY "+FusionCollectionOrder.orderBy(view)+" LIMIT ?",
+                (bound+continuation.args+(limit+1).toString()).toTypedArray()).use{c->
+                buildList{while(c.moveToNext())add(Entry(c.getInt(0),c.getString(1),c.getString(2),c.getString(3)?:"image/*",c.getLong(4),c.getLong(5)))}
+            }
+            db.setTransactionSuccessful();result
+        }finally{db.endTransaction()}
         val items=rows.take(limit)
         return Page(items,if(rows.size>limit)items.last().imageId else null)
     }

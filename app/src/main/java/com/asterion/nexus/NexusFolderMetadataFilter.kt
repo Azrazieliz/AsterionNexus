@@ -20,7 +20,7 @@ internal data class NexusFolderMetadataFilter(val name:String="",val minimum:Lon
         (folder||((minimum==null||size>=minimum)&&(maximum==null||size>=0&&size<=maximum)))
 }
 
-@Composable internal fun NexusFolderMetadataFilterDialog(current:NexusFolderMetadataFilter,onClose:()->Unit,
+@Composable internal fun NexusFolderMetadataFilterDialog(current:NexusFolderMetadataFilter,onClose:()->Unit,title:String="Filter folder",
                                                          onApply:(NexusFolderMetadataFilter)->Unit){
     var name by rememberSaveable{mutableStateOf(current.name)}
     var minimum by rememberSaveable{mutableStateOf(current.minimum?.toString().orEmpty())}
@@ -28,7 +28,7 @@ internal data class NexusFolderMetadataFilter(val name:String="",val minimum:Lon
     val valid=(minimum.isBlank()||minimum.toLongOrNull()?.let{it>=0}==true)&&
         (maximum.isBlank()||maximum.toLongOrNull()?.let{it>=0}==true)&&
         (minimum.isBlank()||maximum.isBlank()||minimum.toLongOrNull()?.let{lo->maximum.toLongOrNull()?.let{lo<=it}}==true)
-    AlertDialog(onDismissRequest=onClose,title={Text("Filter folder")},text={
+    AlertDialog(onDismissRequest=onClose,title={Text(title)},text={
         Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
             OutlinedTextField(name,{name=it.take(256)},singleLine=true,label={Text("Filename contains")})
             OutlinedTextField(minimum,{minimum=it},singleLine=true,label={Text("Minimum bytes")},isError=!valid)

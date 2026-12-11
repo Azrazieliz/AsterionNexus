@@ -303,26 +303,28 @@ internal fun NexusFederatedLibraryResults(query:String,onOpen:(Uri,String,String
             frontiers[index].let{if(!it.busy&&it.problem.isEmpty())it.page()}
         }
     }
-    if(filterDialog)NexusFolderMetadataFilterDialog(metadata,{filterDialog=false}){metadata=it}
+    if(filterDialog)NexusFolderMetadataFilterDialog(metadata,{filterDialog=false},"Filter results"){metadata=it}
     Column(Modifier.fillMaxSize()){
-        Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically){
+        if(LocalNexusChromeVisible.current)Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically){
             Box{
-                TextButton(onClick={menu=true}){Text(sourceFilter)}
-                DropdownMenu(menu,{menu=false}){choices.forEach{choice->DropdownMenuItem(text={Text(choice)},onClick={sourceFilter=choice;menu=false})}}
-            }
-            Text((local.rows.size+texts.rows.size+devices.sumOf{it.rows.size}+clouds.sumOf{it.rows.size}).toString()+" matches loaded",
-                fontSize=12.sp,color=NexusVisual.muted,modifier=Modifier.weight(1f))
-            TextButton(onClick={epoch++;local.page(true);texts.page(true);devices.forEach{it.refresh()};clouds.forEach{it.refreshCatalogue()};if(clouds.size!=accounts.size)cloudRetry++}){Text("Refresh")}
-        }
-        Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically){
-            Box{
-                TextButton(onClick={orderMenu=true}){Text(order)}
+                TextButton(modifier=Modifier.widthIn(max=232.dp),onClick={menu=true}){
+                    Text(sourceFilter+(if(order!="Relevance")" · "+order else "")+(if(metadata.active)" · Filtered" else ""),
+                        maxLines=1,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                }
+                DropdownMenu(menu,{menu=false}){
+                    choices.forEach{choice->DropdownMenuItem(text={Text(choice)},onClick={sourceFilter=choice;menu=false})}
+                    HorizontalDivider()
+                    DropdownMenuItem(text={Text("Sort · "+order)},onClick={menu=false;orderMenu=true})
+                    DropdownMenuItem(text={Text(if(metadata.active)"Filters active" else "Filter results")},onClick={menu=false;filterDialog=true})
+                    if(metadata.active)DropdownMenuItem(text={Text("Clear filters")},onClick={menu=false;metadata=NexusFolderMetadataFilter()})
+                }
                 DropdownMenu(orderMenu,{orderMenu=false}){orders.forEach{value->
                     DropdownMenuItem(text={Text(value)},onClick={order=value;orderMenu=false})
                 }}
             }
-            TextButton(onClick={filterDialog=true}){Text(if(metadata.active)"Filters active" else "Filter results")}
-            if(metadata.active)TextButton(onClick={metadata=NexusFolderMetadataFilter()}){Text("Clear")}
+            Text((local.rows.size+texts.rows.size+devices.sumOf{it.rows.size}+clouds.sumOf{it.rows.size}).toString()+" matches loaded",
+                fontSize=12.sp,color=NexusVisual.muted,modifier=Modifier.weight(1f))
+            TextButton(onClick={epoch++;local.page(true);texts.page(true);devices.forEach{it.refresh()};clouds.forEach{it.refreshCatalogue()};if(clouds.size!=accounts.size)cloudRetry++}){Text("Refresh")}
         }
         if(sourceError.isNotBlank()||openError.isNotBlank())Text(listOf(sourceError,openError).filter{it.isNotBlank()}.joinToString(" · "),color=MaterialTheme.colorScheme.error,modifier=Modifier.padding(8.dp))
         if(opening)LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
@@ -374,7 +376,7 @@ internal fun NexusFederatedLibraryResults(query:String,onOpen:(Uri,String,String
                         NexusCompactFileRow(hit.name,hit.mime,hit.bytes,hit.modified,account=hit.detail,folder=hit.folder,onOpen={choose(hit)})
                     }
                     if(result.more)item(key="ordered-more"){
-                        TextButton(enabled=frontiers.none{it.busy},onClick={requested=(requested+64).coerceAtMost(100_000)}){Text("More ordered results")}
+                        TextButton(enabled=frontiers.none{it.busy},onClick={requested=Math.addExact(requested,64)}){Text("More ordered results")}
                     }
                     if(result.rows.isEmpty()&&!result.more&&frontiers.all{it.problem.isEmpty()&&!it.pending&&!it.busy})item{Text("No matches")}
                 }

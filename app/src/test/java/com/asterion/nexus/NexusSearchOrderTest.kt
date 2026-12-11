@@ -41,4 +41,8 @@ class NexusSearchOrderTest {
         val rows=listOf(v("unknown",modified=0),v("old",modified=1),v("new",modified=Long.MAX_VALUE),v("folder",folder=true))
         assertEquals(listOf("folder","new","old","unknown"),rows.sortedWith{a,b->NexusSearchOrder.compare("Newest first",a,b)}.map{it.name})
     }
+    @Test fun aLargeRequestedViewAllocatesOnlyItsActualLoadedRows(){
+        val result=prefix(listOf(NexusSearchOrder.Stream(listOf(v("a"),v("b")),false)),Int.MAX_VALUE)
+        assertEquals(listOf("a","b"),result.rows.map{it.name});assertFalse(result.more)
+    }
 }
