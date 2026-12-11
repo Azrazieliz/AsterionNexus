@@ -113,8 +113,37 @@ import kotlinx.coroutines.runInterruptible
             }finally{observing=null}
         }
     }
+    // A remembered bitmap is not authority to show the account again.
+    // Hide the old rows across app switches; recheck only local grants and
+    // the pinned journal, without rebuilding or repaging a valid snapshot.
+    val lifecycle=androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    val listState=androidx.compose.foundation.lazy.rememberLazyListState()
+    var paused by remember(lifecycle){mutableStateOf(false)}
+    var recheck by remember(lifecycle){mutableStateOf(false)}
+    DisposableEffect(lifecycle){
+        val observer=androidx.lifecycle.LifecycleEventObserver{_,event->
+            if(event==androidx.lifecycle.Lifecycle.Event.ON_PAUSE){paused=true;recheck=true}
+            if(event==androidx.lifecycle.Lifecycle.Event.ON_RESUME)paused=false
+        }
+        lifecycle.addObserver(observer)
+        onDispose{lifecycle.removeObserver(observer)}
+    }
+    LaunchedEffect(paused,recheck,pin?.digest,busy){
+        if(paused||!recheck||busy)return@LaunchedEffect
+        val current=pin
+        try{
+            if(current!=null)runInterruptible(Dispatchers.IO){NexusRetainedLibraryQuery.authorize(c,current)}
+        }catch(cancelled:CancellationException){throw cancelled}
+        catch(_:Exception){
+            invalidate()
+            error="Saved Library access changed or is unavailable. Search again."
+        }
+        if(pin==null){labels=emptyMap();cloudScopes=emptyMap();availableSources=emptyList()}
+        recheck=false
+    }
     LaunchedEffect(Unit){search()}
-    LaunchedEffect(pin?.digest,busy){
+    LaunchedEffect(pin?.digest,busy,recheck){
+        if(recheck)return@LaunchedEffect
         val current=pin?:return@LaunchedEffect
         if(busy)return@LaunchedEffect
         try{
@@ -152,6 +181,13 @@ import kotlinx.coroutines.runInterruptible
             if(e is NexusCorpusProtocol.Denied){invalidate();error=e.safeReason}
             else changed=true
         }
+    }
+    if(recheck){
+        if(!paused)Column(modifier.padding(12.dp)){
+            LinearProgressIndicator(Modifier.fillMaxWidth())
+            if(observing!=null)TextButton(onClick={observing?.cancel()}){Text("Stop checking")}
+        }
+        return
     }
     Column(modifier.padding(horizontal=8.dp)){
         val activeFilters=listOf(mime,source,minimum,maximum).count{it.isNotBlank()}
@@ -235,7 +271,7 @@ import kotlinx.coroutines.runInterruptible
         if(changed)TextButton(enabled=!busy,onClick={search()}){Text("Refresh saved results")}
         if(busy)LinearProgressIndicator(Modifier.fillMaxWidth())
         if(error.isNotBlank())Text(error,color=MaterialTheme.colorScheme.error)
-        LazyColumn(Modifier.weight(1f).fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(4.dp)){
+        LazyColumn(Modifier.weight(1f).fillMaxWidth(),state=listState,verticalArrangement=Arrangement.spacedBy(4.dp)){
             if(showSources)items(pin?.selected.orEmpty().filter{it.state=="READY"},key={"ready:"+it.collection}){item->
                 Text(label(item)+" · "+item.count+" saved locations",style=MaterialTheme.typography.bodySmall,
                     color=NexusVisual.muted,modifier=Modifier.padding(horizontal=8.dp,vertical=4.dp))

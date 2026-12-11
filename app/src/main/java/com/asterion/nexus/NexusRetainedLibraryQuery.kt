@@ -38,6 +38,7 @@ internal object NexusRetainedLibraryQuery{
         // Keep every connection in the integrity digest. Presentation and
         // retry, however, refer only to the selected source population.
         val selected get()=sources.filter{filter.collection.isEmpty()||it.collection==filter.collection}
+        fun acceptsOriginal(source:Source,mime:String)=source in selected&&mime.startsWith(filter.mimePrefix)
         val pending get()=selected.any{it.state=="PENDING"||it.state=="SCANNING"}
         val incomplete get()=selected.filter{it.state!="READY"}
         fun emptyMessage()=when{
@@ -97,7 +98,7 @@ internal object NexusRetainedLibraryQuery{
         val result=pin(filter,sources)
         authorize(c,result);return result
     }
-    private fun authorize(c:Context,pin:Pin){
+    internal fun authorize(c:Context,pin:Pin){
         require(pin.digest==NexusRetainedLibraryQuery.pin(pin.filter,pin.sources).digest){"Retained query was altered"}
         val current=NexusCorpusConsent.scopes(c,NexusPartnerBridge.embeddedOwner(c))
         P.require(current.map{it.id}.toSet()==pin.sources.map{it.collection}.toSet()&&
@@ -134,7 +135,7 @@ internal object NexusRetainedLibraryQuery{
     }
     fun openOriginal(c:Context,pin:Pin,row:Row):Uri{
         authorize(c,pin)
-        require(pin.sources.any{it==row.source})
+        require(pin.acceptsOriginal(row.source,row.entry.mime)){"Selected source or media filter changed"}
         val uri=NexusCorpusInventory.openRetainedHostOriginal(c,NexusPartnerBridge.embeddedOwner(c),row.source,row.entry)
         authorize(c,pin);return uri
     }

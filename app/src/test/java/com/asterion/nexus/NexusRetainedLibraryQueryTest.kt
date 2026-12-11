@@ -38,6 +38,15 @@ class NexusRetainedLibraryQueryTest{
         assertFalse(all.pending)
         assertTrue(NexusRetainedLibraryQuery.pin(all.filter,listOf(source(a,5,"SCANNING"))).pending)
     }
+    @Test fun otherSourcesInTheIntegrityDigestAreNotOpenTargets(){
+        val first=source(a,1);val second=source(b,1)
+        val pin=NexusRetainedLibraryQuery.pin(NexusRetainedLibraryQuery.Filter(collection=a,mimePrefix="image/"),
+            listOf(first,second))
+        assertTrue(pin.acceptsOriginal(first,"image/png"))
+        assertFalse(pin.acceptsOriginal(first,"video/mp4"))
+        assertFalse(pin.acceptsOriginal(second,"image/png"))
+        assertFalse(pin.acceptsOriginal(first.copy(connectionEpoch="reconnected"),"image/png"))
+    }
     @Test fun uncapturedSourceReconnectionChangesThePin(){
         val missing=NexusRetainedLibraryQuery.Source(b,"device-tree","root","",0,"NOT_CAPTURED","","epoch-one")
         val pin=NexusRetainedLibraryQuery.pin(NexusRetainedLibraryQuery.Filter(),listOf(missing))
