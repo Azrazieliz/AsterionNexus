@@ -31,6 +31,30 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import java.io.File
 import java.util.concurrent.Semaphore
 
+/** A qualified SAF document is authoritative. An older folder index can
+ * fill holes in a legacy selection but must never relabel its pixels. */
+internal data class NexusCloudPreviewKey(val size:Long,val modified:Long,val objectId:String){
+    fun accepts(bytes:Long,time:Long,id:String):Boolean =
+        (size<0||size==bytes)&&(modified<=0||modified==com.openlocal.office.core.FgCloudRevision.canonicalMillis(time))&&
+            (objectId.isEmpty()||objectId==id)
+
+    companion object{
+        fun select(path:String,version:com.openlocal.office.core.FgCloudRevision.Selection?,
+                   extent:Long,size:Long,modified:Long,objectId:String):NexusCloudPreviewKey{
+            if(extent>=0&&size>=0&&extent!=size)
+                throw java.io.IOException("Selected preview extent changed")
+            val supplied=NexusCloudPreviewKey(if(size>=0)size else extent,
+                com.openlocal.office.core.FgCloudRevision.canonicalMillis(modified),
+                objectId.takeUnless{it.isBlank()||it=="0"}.orEmpty())
+            if(version==null)return supplied
+            val id=version.objectId.toString()
+            if(version.path!=path||!supplied.accepts(version.size,version.modified,id))
+                throw java.io.IOException("Selected preview revision changed")
+            return NexusCloudPreviewKey(version.size,version.modified,id)
+        }
+    }
+}
+
 /** Shared visible still-image preview service. All cloud keys contain the
  * account-scoped SAF identity; authentication is checked even on a memory hit.
  * Source originals are never retained by this cache. */
@@ -75,6 +99,17 @@ internal object NexusMediaPreviews {
             cloud.requireScope(scope)
             image?.takeIf{!com.openlocal.office.core.FgRounderVideoPreviews.isVideo(path)||
                 com.openlocal.office.core.FgRounderVideoPreviews.usableFrame(it)}
+        }catch(_:Exception){null}
+    }
+
+    /** A standalone selection may already have an original-derived thumbnail.
+     * Reuse only the exact memory entry; never consult the path index on UI. */
+    fun cachedSelection(context:Context,uri:Uri):Bitmap?{
+        if(uri.authority!=FgTeraboxDocumentsProvider.AUTHORITY)return null
+        return try{
+            val version=FgTeraboxDocumentsProvider.revisionForUri(uri)?:return null
+            val file=FgTeraboxDocumentsProvider.scopedFile(uri)
+            cachedCloud(context,file.scope,version.path,version.size,version.modified,version.objectId.toString(),false)
         }catch(_:Exception){null}
     }
 
@@ -144,16 +179,15 @@ internal object NexusMediaPreviews {
             val scope = cloud.metadataScope()
             cloud.requireScope(scope)
             val path = FgTeraboxDocumentsProvider.cloudPath(uri)
-            val length = if (size >= 0) size else FgTeraboxDocumentsProvider.sizeHint(uri)
-            val knownObjectId=objectId.takeUnless{it.isBlank()||it=="0"}.orEmpty()
-            val indexed=if(modified<=0||knownObjectId.isEmpty())
-                com.openlocal.office.core.FgTeraboxSearchIndex.cachedPreviewMetadata(context,cloud,path,length)
+            val selected=NexusCloudPreviewKey.select(path,FgTeraboxDocumentsProvider.revisionForUri(uri),
+                FgTeraboxDocumentsProvider.sizeHint(uri),size,modified,objectId)
+            val indexed=if(selected.size<0||selected.modified<=0||selected.objectId.isEmpty())
+                com.openlocal.office.core.FgTeraboxSearchIndex.cachedPreviewMetadata(context,cloud,path,selected.size)
                 else null
-            val suppliedRevision=com.openlocal.office.core.FgCloudRevision.canonicalMillis(modified)
-            val compatible=indexed?.takeIf{suppliedRevision<=0||it.modified==suppliedRevision}
-            val revision=if(suppliedRevision>0)suppliedRevision else compatible?.modified?:0L
-            val id=knownObjectId.ifEmpty{compatible?.objectId.orEmpty()}
-            val actualSize=if(length>=0)length else compatible?.size?:-1L
+            val compatible=indexed?.takeIf{selected.accepts(it.size,it.modified,it.objectId)}
+            val revision=if(selected.modified>0)selected.modified else compatible?.modified?:0L
+            val id=selected.objectId.ifEmpty{compatible?.objectId.orEmpty()}
+            val actualSize=if(selected.size>=0)selected.size else compatible?.size?:-1L
             // The common service checks both memory and persistent derived
             // pixels BEFORE opening even a small provider thumbnail.
             val bitmap = FgRounderOriginalPreviews(context,cloud).loadPreview(path,actualSize,revision,id,parent?:compatible?.parent,if(page>0)page else compatible?.page?:-1,allowOriginal)
@@ -220,8 +254,9 @@ internal fun NexusSharedArtworkPreview(raw: String, description: String, modifie
     }
     var retry by remember(raw) { mutableIntStateOf(0) }
     data class Result(val bitmap: Bitmap? = null, val failed: Boolean = false)
-    val result by key(raw, retry) { produceState(Result(), raw, retry) {
-        NexusMediaPreviews.progressive(context,uri,onPreview={value=Result(it)})
+    val warm=remember(uri,retry){NexusMediaPreviews.cachedSelection(context,uri)}
+    val result by key(raw, retry) { produceState(Result(warm), raw, retry) {
+        NexusMediaPreviews.progressive(context,uri,warm=warm,onPreview={value=Result(it)})
         if(value.bitmap==null)value=Result(failed=true)
     } }
     Box(modifier, contentAlignment = Alignment.Center) {

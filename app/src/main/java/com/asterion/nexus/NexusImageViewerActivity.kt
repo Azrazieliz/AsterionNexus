@@ -25,8 +25,10 @@ class NexusImageViewerActivity : ComponentActivity() {
                 var metadata by rememberSaveable{mutableStateOf(false)}
                 var zoomed by remember{mutableStateOf(false)}
                 androidx.activity.compose.BackHandler(metadata){metadata=false}
-                val thumbnail by produceState<android.graphics.Bitmap?>(null,item.key){
-                    value=NexusMediaPreviews.thumbnailOnly(this@NexusImageViewerActivity.applicationContext,item.uri)
+                val app=this@NexusImageViewerActivity.applicationContext
+                val warm=remember(item.key){NexusMediaPreviews.cachedSelection(app,item.uri)}
+                val thumbnail by produceState<android.graphics.Bitmap?>(warm,item.key){
+                    if(warm==null)value=NexusMediaPreviews.thumbnailOnly(app,item.uri)
                 }
                 BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black).safeDrawingPadding()){
                     val panelHeight=(maxHeight*.45f).coerceAtLeast(100.dp).coerceAtMost(maxHeight)

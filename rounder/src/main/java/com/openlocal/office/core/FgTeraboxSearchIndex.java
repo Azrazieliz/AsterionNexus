@@ -1422,7 +1422,7 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
             this.scope=scope;this.path=path;this.name=name;this.kind=kind;this.size=size;
             this.modified=modified;this.objectId=objectId;this.parent=parent;this.page=page;
         }
-        public Uri uri(){return FgTeraboxDocumentsProvider.uriForAccount(scope,path,size);}
+        public Uri uri(){return FgTeraboxDocumentsProvider.uriForAccountVersion(scope,path,size,objectId,modified);}
     }
     public static final class PreviewItem {
         public final HomeMedia media;

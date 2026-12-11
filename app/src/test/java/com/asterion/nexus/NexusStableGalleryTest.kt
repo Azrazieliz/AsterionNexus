@@ -23,6 +23,25 @@ class NexusStableGalleryTest {
         val next=NexusGalleryRows.layout(first,first.keys,listOf(2f,.5f),4)
         assertEquals(listOf(2f,.5f),next.proportions)
     }
+    @Test fun visiblePreviewsCorrectFallbackWithoutRepackingUnrelatedRows(){
+        val keys=(0..7).map{"v:$it"}
+        val first=NexusGalleryRows.layout(null,keys,List(keys.size){1f},3)
+        val next=NexusGalleryRows.measuredLayout(first,mapOf(
+            2 to ("v:2" to 1.9f),3 to ("v:3" to .7f),4 to ("v:4" to .6f),5 to ("v:5" to .7f)))
+        assertEquals(first.rows.first(),next.rows.first())
+        assertEquals(first.rows.last(),next.rows.last())
+        assertEquals(listOf(1f,1f,1.9f,.7f,.6f,.7f,1f,1f),next.proportions)
+        assertEquals(keys,next.rows.flatMap{keys.subList(it.start,it.end)})
+        assertEquals(2,next.rows[NexusGalleryRows.anchorRow(keys,next.rows,"v:2")].start)
+        next.rows.forEach{row->assertEquals(next.proportions.subList(row.start,row.end).sum(),row.sum,.0001f)}
+    }
+    @Test fun staleAndRoundedMeasurementsCannotReflowCurrentVersions(){
+        val first=NexusGalleryRows.layout(null,listOf("a:v2","b:v1"),listOf(1f,1f),3)
+        assertSame(first,NexusGalleryRows.measuredLayout(first,mapOf(
+            0 to ("a:v1" to 2f),1 to ("b:v1" to .995f),2 to ("other" to 1.9f))))
+        assertSame(first,NexusGalleryRows.measuredLayout(first,mapOf(
+            0 to ("a:v2" to Float.NaN),1 to ("b:v1" to 0f))))
+    }
     @Test fun tapsAndOrientation(){
         assertEquals(-1,NexusReaderPagePolicy.tapDelta(10f,100f))
         assertEquals(0,NexusReaderPagePolicy.tapDelta(50f,100f))

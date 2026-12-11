@@ -10,6 +10,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
 import kotlin.math.abs
+import kotlinx.coroutines.flow.collectLatest
 
 /** Row composition is driven by actual preview proportions, not fixed lanes.
  * The catalogue remains the source of order and identity. No original is
@@ -99,8 +100,8 @@ internal object NexusGalleryRows {
     }
     data class Row(val start:Int,val end:Int,val sum:Float,val tail:Boolean=false)
     data class Layout(val keys:List<String>,val proportions:List<Float>,val rows:List<Row>,val density:Int)
-    /** An append cannot repack already-visible rows. Apply newly learned geometry
-     * at the next explicit density change or catalogue replacement. */
+    /** Appending metadata alone does not invalidate existing rows. At idle
+     * a separate version-checked pass applies actual preview measurements. */
     fun layout(previous:Layout?,keys:List<String>,measured:List<Float>,density:Int):Layout=
         layout(previous,keys,density){index->measured[index]}
     fun layout(previous:Layout?,keys:List<String>,density:Int,measured:(Int)->Float):Layout{
@@ -112,6 +113,33 @@ internal object NexusGalleryRows {
         val tail=(start until keys.size).map{ratio(measured(it))}
         return Layout(keys,(prefix?.proportions?:emptyList())+tail,
             (prefix?.rows?:emptyList())+plan(tail,density).map{it.copy(start=it.start+start,end=it.end+start)},density)
+    }
+    /** A preview may finish after an indexed page or version was replaced.
+     * Never apply its geometry to whatever happens to occupy its old slot.
+     * A 1% tolerance ignores decoder rounding between preview qualities. */
+    fun measuredLayout(layout:Layout,measurements:Map<Int,Pair<String,Float>>):Layout{
+        val changed=measurements.filter{(index,entry)->
+            val (key,value)=entry
+            layout.keys.getOrNull(index)==key && value.isFinite() && value>0f &&
+                abs(ratio(value)-layout.proportions[index])>layout.proportions[index]*.01f
+        }
+        if(changed.isEmpty())return layout
+        val proportions=layout.proportions.toMutableList()
+        changed.forEach{(index,entry)->proportions[index]=ratio(entry.second)}
+        val first=changed.keys.minOrNull()?:return layout
+        val last=changed.keys.maxOrNull()?:return layout
+        var begin=layout.rows.indexOfFirst{it.end>first}
+        var finish=layout.rows.indexOfLast{it.start<=last}
+        // An append may have left a short page tail between two settled bands.
+        if(begin>0&&layout.rows[begin-1].tail)begin--
+        if(finish<layout.rows.lastIndex&&layout.rows[finish].tail)finish++
+        val start=layout.rows[begin].start
+        val end=layout.rows[finish].end
+        val band=plan(proportions.subList(start,end),layout.density).map{
+            it.copy(start=it.start+start,end=it.end+start,tail=it.tail&&end==layout.keys.size)
+        }
+        return layout.copy(proportions=proportions,
+            rows=layout.rows.take(begin)+band+layout.rows.drop(finish+1))
     }
     fun anchorRow(keys:List<String>,rows:List<Row>,key:String):Int{
         val entry=keys.indexOf(key)
@@ -165,7 +193,7 @@ internal fun <T> NexusAdaptiveGallery(
     val keys=entries.map(keyOf)
     // Preload only the initial/new catalogue keys, not every stored image.
     // Wait for this small local metadata lookup before planning a new page;
-    // never repack existing rows after a preview arrives.
+    // never block a page on network previews.
     var primed by remember{mutableStateOf<List<String>>(emptyList())}
     LaunchedEffect(context,keys){
         val prefix=primed.size.takeIf{keys.size>=it&&keys.subList(0,it)==primed}?:0
@@ -177,10 +205,12 @@ internal fun <T> NexusAdaptiveGallery(
     }
     val plannedCount=if(primed==keys)keys.size else if(keys.size>=primed.size&&keys.subList(0,primed.size)==primed)primed.size else 0
     val plannedKeys=keys.take(plannedCount)
-    // Keep row identity and geometry through late thumbnails and paging.
-    // Preview dimensions are learned without triggering a layout invalidation.
-    val previous=remember{arrayOfNulls<NexusGalleryRows.Layout>(1)}
-    val layout=remember(plannedKeys,density){
+    // Batch measurements instead of invalidating the list on every thumbnail.
+    val previous=remember(anchorScope){arrayOfNulls<NexusGalleryRows.Layout>(1)}
+    val pending=remember(anchorScope,density){mutableStateMapOf<Int,Pair<String,Float>>()}
+    var geometryEpoch by remember(anchorScope){mutableIntStateOf(0)}
+    var pinching by remember{mutableStateOf(false)}
+    val layout=remember(plannedKeys,density,geometryEpoch,anchorScope){
         NexusGalleryRows.layout(previous[0],plannedKeys,density){index->
             NexusGalleryRows.known(plannedKeys[index],initialRatio(entries[index]))
         }
@@ -195,6 +225,26 @@ internal fun <T> NexusAdaptiveGallery(
     var anchorKey by androidx.compose.runtime.saveable.rememberSaveable(anchorScope){mutableStateOf<String?>(null)}
     var anchorOffset by androidx.compose.runtime.saveable.rememberSaveable(anchorScope){mutableIntStateOf(0)}
     val requestAnchorPage by rememberUpdatedState(onMissingAnchor)
+    LaunchedEffect(list,layout,anchorScope){
+        snapshotFlow{pending.isNotEmpty()&&!pinching&&!list.isScrollInProgress}.collectLatest{idle->
+            if(!idle)return@collectLatest
+            kotlinx.coroutines.delay(160L)
+            if(pinching||list.isScrollInProgress)return@collectLatest
+            val corrected=NexusGalleryRows.measuredLayout(layout,pending.toMap())
+            pending.clear()
+            if(corrected!==layout){
+                layout.rows.getOrNull(list.firstVisibleItemIndex)?.let{row->
+                    // Never replace an outstanding cold-restore key with page one.
+                    if(anchorKey==null||anchorKey in layout.keys){
+                        anchorKey=layout.keys[row.start]
+                        anchorOffset=list.firstVisibleItemScrollOffset
+                    }
+                }
+                previous[0]=corrected
+                geometryEpoch++
+            }
+        }
+    }
     LaunchedEffect(list,rows,keys,entriesComplete,restoreCanPage,anchorScope){
         val prior=anchorKey
         if(prior!=null&&!list.isScrollInProgress){
@@ -232,17 +282,20 @@ internal fun <T> NexusAdaptiveGallery(
         LazyColumn(state=list,modifier=Modifier.fillMaxSize().pointerInput(Unit){
             awaitEachGesture{
                 var zoom=1f
-                do{
-                    val event=awaitPointerEvent()
-                    if(event.changes.count{it.pressed}>=2){
-                        zoom*=event.calculateZoom()
-                        if(zoom>=1.24f||zoom<=.81f){
-                            updateDensity((currentDensity+if(zoom>=1.24f)-1 else 1).coerceIn(2,5))
-                            zoom=1f
+                try{
+                    do{
+                        val event=awaitPointerEvent()
+                        if(event.changes.count{it.pressed}>=2){
+                            pinching=true
+                            zoom*=event.calculateZoom()
+                            if(zoom>=1.24f||zoom<=.81f){
+                                updateDensity((currentDensity+if(zoom>=1.24f)-1 else 1).coerceIn(2,5))
+                                zoom=1f
+                            }
+                            event.changes.forEach{it.consume()}
                         }
-                        event.changes.forEach{it.consume()}
-                    }
-                }while(event.changes.any{it.pressed})
+                    }while(event.changes.any{it.pressed})
+                }finally{pinching=false}
             }
         },verticalArrangement=Arrangement.spacedBy(1.dp),contentPadding=contentPadding){
             items(count=rows.size,key={index->"row:"+keys[rows[index].start]}){index->
@@ -256,7 +309,7 @@ internal fun <T> NexusAdaptiveGallery(
                 // A completed aspect-aware row fills its available width.
                 // Only an unfinished last row keeps the current density;
                 // do not shrink completed media merely to meet a height cap.
-                val height=if(row.tail&&count<density&&row.sum<1.45f)
+                val height=if(index==rows.lastIndex&&row.tail&&count<density&&row.sum<1.45f)
                     naturalHeight.coerceAtMost(cap) else naturalHeight
                 Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(1.dp,androidx.compose.ui.Alignment.Start)){
                     for(i in row.start until row.end){
@@ -264,9 +317,12 @@ internal fun <T> NexusAdaptiveGallery(
                         val id=keys[i]
                         key(id){
                             cell(item,Modifier.width((height*proportions[i]).coerceAtLeast(1.dp)).height(height)){measured->
-                                val value=NexusGalleryRows.ratio(measured)
-                                NexusGalleryRows.remember(context,id,value)
-
+                                if(measured.isFinite()&&measured>0f){
+                                    val value=NexusGalleryRows.ratio(measured)
+                                    NexusGalleryRows.remember(context,id,value)
+                                    if(abs(value-proportions[i])>proportions[i]*.01f)pending[i]=id to value
+                                    else pending.remove(i)
+                                }
                             }
                         }
                     }

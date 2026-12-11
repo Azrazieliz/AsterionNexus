@@ -167,19 +167,20 @@ public final class FgRounderOriginalPreviews {
             ()->produceOriginal(scope,path,objectId,extent,revision,false));
         try{cloud.requireScope(scope);return result;}catch(Exception changed){result.close();throw changed;}
     }
-    private Bitmap original(String path,long size)throws Exception{
+    private Bitmap original(String path,long size,FgCloudRevision.Selection selected)throws Exception{
         // Ranged document decoding is attempted even for large originals.
         // The fallback still obeys the existing two-slot 64 MiB limits.
         String scope=cloud.metadataScope();cloud.requireScope(scope);
-        if(size>0){
+        if(size>0&&selected!=null){
             try{
                 Bitmap result=decodePreviewSource(ImageDecoder.createSource(context.getContentResolver(),
-                    FgTeraboxDocumentsProvider.uriForAccount(scope,path,size)));
+                    FgTeraboxDocumentsProvider.uriForAccountVersion(scope,path,size,
+                        Long.toString(selected.objectId),selected.modified)));
                 try{cloud.requireScope(scope);return result;}catch(Exception changed){result.recycle();throw changed;}
             }catch(InterruptedIOException interrupted){throw interrupted;}
             catch(Exception unavailable){cloud.requireScope(scope);}
         }
-        try(InputStream source=cloud.openRangeStream(path,0)){
+        try(InputStream source=cloud.openVerificationStream(path,size,selected)){
             Bitmap result=decodeOriginalPreview(context,source,size);
             try{cloud.requireScope(scope);return result;}catch(Exception changed){result.recycle();throw changed;}
         }
@@ -187,7 +188,9 @@ public final class FgRounderOriginalPreviews {
     private FgDerivedPreviewCache.Produced produceOriginal(String scope,String path,String objectId,
             long size,long modified,boolean video)throws Exception{
         FgCloudPreviewRevision pin=FgCloudPreviewRevision.observe(cloud,scope,path,objectId,size,modified);
-        Bitmap bitmap=video?FgRounderVideoPreviews.cloudFrame(cloud,path,size):original(path,size);
+        FgCloudRevision.Selection selected=pin.selection();
+        Bitmap bitmap=video?FgRounderVideoPreviews.cloudFrame(cloud,path,pin.observedSize(),selected):
+            original(path,pin.observedSize(),selected);
         if(bitmap==null)throw new IOException("No original-derived preview");
         try{
             pin.verify(cloud);

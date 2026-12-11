@@ -33,7 +33,15 @@ public final class FgCloudPreviewRevision {
         cloud.requireScope(scope);
         return result;
     }
-    public boolean durable(){return durable;}
+    /** Carry the actual observed identity into the decoder, not just the
+     * surrounding checks. Path-only cached ranges can refer to an older file. */
+    FgCloudRevision.Selection selection(){
+        if(!knownId(id)||modified<=0)return null;
+        try{return new FgCloudRevision.Selection(path,Long.parseLong(id),size,modified);}
+        catch(IllegalArgumentException unavailable){return null;}
+    }
+    long observedSize(){return size;}
+    public boolean durable(){return durable&&selection()!=null;}
     public void verify(FgTeraboxClient cloud)throws Exception{
         cloud.requireScope(scope);
         JSONObject row=cloud.fileDetails(path);

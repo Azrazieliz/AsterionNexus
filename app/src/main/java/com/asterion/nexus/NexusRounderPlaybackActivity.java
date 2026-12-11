@@ -31,6 +31,9 @@ public final class NexusRounderPlaybackActivity extends Activity {
     private final ExecutorService progressIO=Executors.newSingleThreadExecutor();
     private NexusPlaybackHistory.Binding openedBinding;
     private int openingGeneration;
+    private String openingRevision;
+    private long openingPosition;
+    private boolean openingRequested;
     private Future<?> pageWork;
     private AlertDialog pageDialog;
     private int pageGeneration;
@@ -141,6 +144,8 @@ public final class NexusRounderPlaybackActivity extends Activity {
     private void open(long start,boolean initiallyPlaying,String restoredRevision) {
         final NexusFileOpen.PlaybackItem item=queue.get(index);
         final int request=++openingGeneration;
+        final long startedAt=android.os.SystemClock.elapsedRealtime();
+        openingRevision=restoredRevision;openingPosition=start;openingRequested=initiallyPlaying;
         final android.content.Context app=getApplicationContext();
         lastSavedOffset=-1L;lastSavedDuration=-1L;openedBinding=null;player=null;
         android.widget.TextView loading=new android.widget.TextView(this);
@@ -157,10 +162,11 @@ public final class NexusRounderPlaybackActivity extends Activity {
                     openedBinding=opened.binding();
                     long offset=start>=0?start:opened.position();
                     resumeAfterPause=!resumed&&initiallyPlaying;
-                    player=new FgMediaPlayer(this,item.uri(),item.name(),!item.mime().startsWith("audio/"),
+                    player=new FgMediaPlayer(this,opened.playbackUri(),item.name(),!item.mime().startsWith("audio/"),
                         this::finish,hasQueueNavigation()?this::navigate:null,
                         ()->NexusFileDetails.show(this,item.uri(),item.mime(),item.name()),Math.max(0L,offset),
                         hasQueueNavigation()?this::continueAfterEnd:null,resumed&&initiallyPlaying);
+                    player.includeSourceLookup(startedAt);
                     setContentView(player.getView());
                     if(resumed&&pendingAdvance)navigate(pendingDirection,pendingShuffle,true);
                 });
@@ -354,6 +360,14 @@ public final class NexusRounderPlaybackActivity extends Activity {
             state.putString("playback_revision",openedBinding.identity());
             state.putLong("playback_position",player.completedPlayback()?0L:player.requestedPositionMs());
             state.putBoolean("playback_requested",resumed?player.playbackRequested():resumeAfterPause);
+        }else if(player==null){
+            // Another rotation can interrupt source resolution itself. Preserve
+            // the original validated request, never an unbound provisional offset.
+            state.putBoolean("playback_requested",openingRequested);
+            if(openingRevision!=null){
+                state.putString("playback_revision",openingRevision);
+                state.putLong("playback_position",openingPosition);
+            }
         }
     }
 

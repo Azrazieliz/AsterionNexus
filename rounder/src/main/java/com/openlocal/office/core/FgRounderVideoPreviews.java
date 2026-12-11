@@ -127,10 +127,17 @@ public final class FgRounderVideoPreviews {
         return result;
     }
     static Bitmap cloudFrame(FgTeraboxClient provider,String path,long size)throws Exception{
+        var pin=FgCloudPreviewRevision.observe(provider,provider.metadataScope(),path,"",size,0);
+        Bitmap frame=cloudFrame(provider,path,pin.observedSize(),pin.selection());
+        try{pin.verify(provider);return frame;}
+        catch(Exception changed){if(frame!=null)frame.recycle();throw changed;}
+    }
+    static Bitmap cloudFrame(FgTeraboxClient provider,String path,long size,
+                             FgCloudRevision.Selection selected)throws Exception{
         if(size<=0)throw new IOException("Video size unavailable");
         String scope=provider.metadataScope();provider.requireScope(scope);
         MediaMetadataRetriever retriever=new MediaMetadataRetriever();
-        try(RangedVideo source=new RangedVideo(provider,path,size)){
+        try(RangedVideo source=new RangedVideo(provider,path,size,selected)){
             retriever.setDataSource(source);
             Bitmap result=frame(retriever);
             try{
@@ -162,7 +169,9 @@ public final class FgRounderVideoPreviews {
         private final java.util.LinkedHashMap<Long,byte[]> windows=
             new java.util.LinkedHashMap<Long,byte[]>(16,.75f,true);
         private boolean closed=false;
-        RangedVideo(FgTeraboxClient client,String path,long size){
+        private final FgCloudRevision.Selection selected;
+        RangedVideo(FgTeraboxClient client,String path,long size,FgCloudRevision.Selection selected){
+            this.selected=selected;
             this.client=client;this.path=path;this.length=size;this.scope=client.metadataScope();
         }
         @Override public synchronized int readAt(long position,byte[] destination,
@@ -178,7 +187,7 @@ public final class FgRounderVideoPreviews {
             byte[] window=windows.get(start);
             if(window==null){
                 int request=(int)Math.min(WINDOW,length-start);
-                try{window=client.readRange(path,start,request);}
+                try{window=client.readRange(path,start,request,length,selected);}
                 catch(java.io.InterruptedIOException cancelled){throw cancelled;}
                 catch(Exception failure){throw new IOException("Video range not available",failure);}
                 client.requireScope(scope);
