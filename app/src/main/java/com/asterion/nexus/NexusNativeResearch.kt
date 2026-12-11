@@ -53,7 +53,7 @@ internal object NexusNativeResearch {
         val revision=label(j,"revision",64);require(digest.matches(revision))
         val r=j.getJSONObject("research")
         exactFields(r,bounds.keys+setOf("executionAuthorized","researchGrant","hostIssuer","networkScope",
-            "linguisticProvider","taxonomy","nexusOriginalCapture","maximumStateBytes","maximumJournalBytes"),setOf("ownerSubmissionGrant",
+            "linguisticProvider","taxonomy","maximumStateBytes","maximumJournalBytes"),setOf("nexusOriginalCapture","ownerSubmissionGrant",
             "canonicalAdmissionGrant","portraitProvider","portraitTaxonomy","portraitCharacters","portraitCalibrationCapture","webOriginalCapture"))
         require(r.get("executionAuthorized")==true&&r.get("researchGrant")==true)
         val issuer=label(r,"hostIssuer",256);label(r,"networkScope")
@@ -66,12 +66,18 @@ internal object NexusNativeResearch {
         if(r.has("portraitProvider")&&!r.isNull("portraitProvider")){
             r.getJSONObject("portraitProvider");r.getJSONObject("portraitTaxonomy");r.getJSONArray("portraitCharacters")
         }
-        val capture=r.getJSONObject("nexusOriginalCapture")
-        exactFields(capture,setOf("maximumCacheBytes","maximumReadWork","chunkBytes","maximumTextWindowScalars"))
-        positive(capture,"maximumCacheBytes",1L shl 36)
-        positive(capture,"maximumReadWork")
-        require(positive(capture,"chunkBytes",1L shl 20)>=4096)
-        positive(capture,"maximumTextWindowScalars",65536)
+        // Files accepts local, HTTPS or mixed grants. Never silently
+        // drop an explicitly requested transport if its opening fails.
+        val local=r.has("nexusOriginalCapture")
+        require(local||r.has("webOriginalCapture")){"Explicit research transport required"}
+        if(local){
+            val capture=r.getJSONObject("nexusOriginalCapture")
+            exactFields(capture,setOf("maximumCacheBytes","maximumReadWork","chunkBytes","maximumTextWindowScalars"))
+            positive(capture,"maximumCacheBytes",1L shl 36)
+            positive(capture,"maximumReadWork")
+            require(positive(capture,"chunkBytes",1L shl 20)>=4096)
+            positive(capture,"maximumTextWindowScalars",65536)
+        }
         if(r.has("webOriginalCapture"))NexusResearchWebAuthority.validate(r.getJSONObject("webOriginalCapture"),r.getLong("maximumOriginalBytes"))
         r.optJSONObject("portraitCalibrationCapture")?.let{q->
             exactFields(q,setOf("enabled","consumerNamespace","maximumFileBytes","maximumRecords","maximumReadWork"))
@@ -84,7 +90,9 @@ internal object NexusNativeResearch {
         require((0 until keys.length()).any{keys.getString(it).equals(pub,true)}&&
             (0 until revoked.length()).none{revoked.getString(it).equals(pub,true)}){"Host signer not approved by selected trust roots"}
         val sources=j.getJSONArray("sources")
-        require(sources.length() in 1..64)
+        require(sources.length()<=64&&(sources.length()>0)==local){
+            "Supply exact Library sources for local capture and an empty source list for HTTPS-only research"
+        }
         val grants=(0 until sources.length()).map{NexusResearchSourceAuthority.parse(sources.getJSONObject(it))}
         require(grants.map{it.id}.distinct().size==grants.size)
         val page=positive(j,"pageSize",256);require(page<=r.getLong("maximumHits"))
@@ -158,6 +166,13 @@ internal object NexusNativeResearch {
     }
     fun prepare(c:Context,g:Grant,signal:CancellationSignal):JSONArray{
         NexusNativeHost.initialize(c)
+        // Keep the same exclusive metadata lock during grant changes and
+        // staging cleanup, even when no Library source has been authorized.
+        if(g.sources.isEmpty())return metadata(c,g).use{
+            signal.throwIfCanceled()
+            NexusResearchWebAuthority.authorize(c,g)
+            JSONArray()
+        }
         return NexusCorpusClient.embedded(c).use{client->metadata(c,g).use{store->
             signal.throwIfCanceled();NexusResearchWebAuthority.authorize(c,g)
             for(source in g.sources){signal.throwIfCanceled();NexusResearchSourceAuthority.authorize(c,source)}
@@ -243,10 +258,9 @@ internal object NexusNativeResearch {
         try{
             val signer=if(collection==null)packageSigner(c,packageKey,signal).also{resources.add(it)} else null
             val deps=if(collection==null)NexusNativeTaskOptions.DependencyPins.open(c,dependencies,signal).also{resources.add(it)} else null
-            val client=NexusCorpusClient.embedded(c);resources.add(client)
+            val client=if(g.sources.isEmpty())null else NexusCorpusClient.embedded(c).also{resources.add(it)}
             val store=metadata(c,g);resources.add(store)
             NexusResearchWebAuthority.requireLive(c,g)
-            val selected=snapshots(c,g,client,store,signal,false)
             val dir=root(c,g)
             val journal=File(dir,"journal").canonicalFile
             check(journal.parentFile==dir&&(journal.isDirectory||journal.mkdirs()||journal.isDirectory))
@@ -256,9 +270,12 @@ internal object NexusNativeResearch {
                 // the host supplies only its private temporary staging path.
                 web.put("cacheDirectory",NexusResearchWebAuthority.privateCache(dir).path)
             }
-            val owner=NexusPartnerBridge.embeddedOwner(c)
-            config.getJSONObject("nexusOriginalCapture").put("providerPackage",owner.pkg)
-                .put("providerSigner",owner.signer).put("snapshots",selected)
+            if(client!=null){
+                val selected=snapshots(c,g,client,store,signal,false)
+                val owner=NexusPartnerBridge.embeddedOwner(c)
+                config.getJSONObject("nexusOriginalCapture").put("providerPackage",owner.pkg)
+                    .put("providerSigner",owner.signer).put("snapshots",selected)
+            }
             val task=NexusNativeTaskOptions.durable(c,g.revision,g.trust)
                 .put("taskGrant",false).put("executionAuthorized",false).put("research",config)
             val options=P.copy(g.trust.trust).put("compute",true).put("edit",true).put("revision",g.revision)
@@ -273,7 +290,9 @@ internal object NexusNativeResearch {
             }
             NexusNativeHost.configureTrustedCompute(c,options,g.trust)
             signal.throwIfCanceled()
-            val actual=NexusResearch.open(target,options,client,store,g.hostPublicKey,host,g.pageSize,g.receiptBytes)
+            val actual=if(client==null)
+                NexusResearch.openWeb(target,options,g.hostPublicKey,host,g.pageSize,g.receiptBytes)
+            else NexusResearch.open(target,options,client,store,g.hostPublicKey,host,g.pageSize,g.receiptBytes)
             runtime=actual
             signal.setOnCancelListener(actual::cancel)
             try{

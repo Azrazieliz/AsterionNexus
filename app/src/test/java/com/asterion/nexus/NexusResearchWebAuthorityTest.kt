@@ -14,6 +14,31 @@ class NexusResearchWebAuthorityTest {
         .put("chunkBytes",4096).put("maximumTextWindowScalars",2048).put("maximumApiBytes",8192)
         .put("timeoutMs",5000).put("userAgent","Nexus authorized research").put("providers",JSONArray().put(p))
     private fun validate(o:JSONObject)=NexusResearchWebAuthority.validate(o,1048576L,10000L)
+    @Test fun webOnlyGrantHasNoLocalCorpusOrFallback(){
+        val pin="a".repeat(64)
+        val raw=JSONObject("""{
+          "trust":{"trustedKeys":{"owner":["$pin"]}},"namespace":"owner","revision":"$pin",
+          "research":{"executionAuthorized":true,"researchGrant":true,"hostIssuer":"owner",
+            "networkScope":"selected","linguisticProvider":{},"taxonomy":{},
+            "maximumStateBytes":4096,"maximumJournalBytes":8192,"maximumActions":5,"maximumSources":2,
+            "maximumHits":8,"maximumWindows":10,"maximumCandidates":7,"maximumOriginalBytes":1048576},
+          "sources":[],"hostPublicKey":"$pin","pageSize":4,"maximumReceiptBytes":8192,
+          "maximumMetadataBytes":16777216
+        }""")
+        fun read()=NexusNativeResearch.parse(raw.toString())
+        val policy=raw.getJSONObject("research")
+        assertTrue(runCatching{read()}.isFailure)
+        val web=provider().put("expiresAtEpochMs",System.currentTimeMillis()+600000L)
+        policy.put("webOriginalCapture",opening(web))
+        assertTrue(read().sources.isEmpty())
+        assertFalse(read().research.has("nexusOriginalCapture"))
+        policy.put("nexusOriginalCapture",JSONObject().put("maximumCacheBytes",1048576)
+            .put("maximumReadWork",1000000).put("chunkBytes",4096).put("maximumTextWindowScalars",2048))
+        assertTrue(runCatching{read()}.isFailure)
+        policy.remove("nexusOriginalCapture")
+        web.put("researchAuthorized",false)
+        assertTrue(runCatching{read()}.isFailure)
+    }
     @Test fun exactPublicResearchRightsAndOriginsAreAdmitted(){
         validate(opening())
         assertTrue(runCatching{validate(opening(provider().put("constructionAuthorized",true)))}.isFailure)

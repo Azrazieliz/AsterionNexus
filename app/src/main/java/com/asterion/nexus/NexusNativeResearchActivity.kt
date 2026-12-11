@@ -176,6 +176,10 @@ class NexusNativeResearchActivity:ComponentActivity(){
             }
         }
     }
+    private fun evidence(g:NexusNativeResearch.Grant):String{
+        val providers=g.research.optJSONObject("webOriginalCapture")?.getJSONArray("providers")
+        return "Evidence: "+g.sources.size+" Library sources · "+(providers?.length()?:0)+" HTTPS providers"
+    }
     private fun startInvestigation(){
         val g=grant?:return;val uri=grantUri?:return;val file=target?:return
         val pk=packageKey?:return;val hk=hostKey?:return
@@ -189,7 +193,14 @@ class NexusNativeResearchActivity:ComponentActivity(){
         val reference=EditText(this).apply{hint="Series title or exact SE identifier";isSingleLine=true}
         val locale=EditText(this).apply{hint="Evidence language";isSingleLine=true;setText(java.util.Locale.getDefault().toLanguageTag())}
         body.addView(reference);body.addView(locale)
-        text(body,"Evidence: "+g.sources.size+" retained source grants; "+deps.size+" cooperating native files")
+        text(body,evidence(g)+" · "+deps.size+" cooperating native files")
+        g.research.optJSONObject("webOriginalCapture")?.getJSONArray("providers")?.let{providers->
+            for(i in 0 until providers.length()){
+                val provider=providers.getJSONObject(i)
+                text(body,provider.getString("id")+" · "+provider.getString("api")+
+                    "\nResearch rights: "+provider.getString("researchRightsReference"))
+            }
+        }
         text(body,"Use only these exact authorized sources. Investigation stops at owner review; no canonical write or construction is inferred.")
         val dialog=AlertDialog.Builder(this).setTitle("Start native investigation").setView(ScrollView(this).apply{addView(body)})
             .setNegativeButton("Cancel",null).setPositiveButton("Authorize and start",null).create()
@@ -253,7 +264,7 @@ class NexusNativeResearchActivity:ComponentActivity(){
         if(g!=null){
             val ready=target!=null&&packageKey!=null&&hostKey!=null&&grantUri!=null
             if(restored==null){
-                text(root,"Evidence: "+g.sources.size+" authorized source grants")
+                text(root,evidence(g))
                 button(root,"Start",ready){startInvestigation()}
                 button(root,if(advancedSetup)"Hide setup details" else "Setup details"){
                     advancedSetup=!advancedSetup;showForm()
@@ -261,7 +272,7 @@ class NexusNativeResearchActivity:ComponentActivity(){
             }
             if(restored!=null||advancedSetup||!ready){
             text(root,"E09 namespace: "+g.namespace+"\nSigned revision: "+g.revision)
-            text(root,"Sources: "+g.sources.size+" · construction authorized: "+g.sources.count{it.constructionReceipt!=null})
+            text(root,"Library sources: "+g.sources.size+" · construction authorized: "+g.sources.count{it.constructionReceipt!=null})
             for(source in g.sources){
                 text(root,"Collection "+source.query.getString("collectionId")+"\n"+source.purposes.toString()+
                     "\nExpires "+java.text.DateFormat.getDateTimeInstance().format(java.util.Date(source.expires)))
@@ -281,10 +292,10 @@ class NexusNativeResearchActivity:ComponentActivity(){
             if(restored==null){
             button(root,"Authorize and prepare exact research sources"){
                 AlertDialog.Builder(this).setTitle("Authorize these exact original uses?")
-                    .setMessage("Prepare the selected immutable research snapshots. Only the displayed source grants and their separate construction rights are admitted. No research or learning is executed.")
+                    .setMessage("Prepare only the listed Library snapshots and HTTPS permissions. Construction rights remain separate. No research or learning is executed.")
                     .setNegativeButton("Cancel",null).setPositiveButton("Authorize"){_,_->
                         runOwner("Prepare or recover exact research sources",{s->NexusNativeResearch.prepare(this,g,s)}){
-                            showForm(it.length().toString()+" exact research snapshots retained")
+                            showForm(evidence(g)+" · "+it.length()+" Library snapshots retained")
                         }
                     }.show()
             }
