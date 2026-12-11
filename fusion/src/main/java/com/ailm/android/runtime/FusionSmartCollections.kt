@@ -163,12 +163,25 @@ class FusionSmartCollections(private val database:LocalDatabase){
         }finally{db.endTransaction()}
     }
     fun remove(id:String,imageId:Int){
+        removeCount(id,imageId)
+    }
+    fun memberIdsForUris(id:String,uris:List<String>):List<Int>{
+        require(uris.size in 1..4&&uris.all{it.isNotBlank()})
+        val db=database.readableDatabase
+        check(get(db,id).kind=="manual")
+        return db.rawQuery("SELECT i.image_id FROM images i JOIN fusion_collection_images m ON m.image_id=i.image_id WHERE m.collection_id=? AND i.uri IN ("+
+            uris.joinToString(","){"?"}+") ORDER BY i.image_id",(listOf(id)+uris).toTypedArray()).use{c->
+            buildList{while(c.moveToNext())add(c.getInt(0))}
+        }
+    }
+    fun removeCount(id:String,imageId:Int):Int{
         val db=database.writableDatabase
         db.beginTransactionNonExclusive()
         try{
             check(get(db,id).kind=="manual")
-            db.delete("fusion_collection_images","collection_id=? AND image_id=?",arrayOf(id,imageId.toString()))
+            val removed=db.delete("fusion_collection_images","collection_id=? AND image_id=?",arrayOf(id,imageId.toString()))
             db.setTransactionSuccessful()
+            return removed
         }finally{db.endTransaction()}
     }
 }

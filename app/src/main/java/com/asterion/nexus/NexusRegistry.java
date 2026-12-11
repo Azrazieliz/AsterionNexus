@@ -33,6 +33,9 @@ public final class NexusRegistry {
             }
         }
         private void ensureHistoryMetadata(SQLiteDatabase db){
+            // Same-version recovery must retain usable Library access even
+            // when an older interrupted installation omitted history artifacts.
+            createCloudProgress(db);createDeviceProgress(db);
             for(String table:new String[]{"cloud_progress","device_progress"}){
                 java.util.Set<String> columns=new java.util.HashSet<>();
                 try(Cursor c=db.rawQuery("PRAGMA table_info("+table+")",null)){while(c.moveToNext())columns.add(c.getString(1));}
@@ -1160,9 +1163,12 @@ public final class NexusRegistry {
         }finally{helper.close();}
     }
     public void removeCollectionMember(String collection,String sha){
+        removeCollectionMemberCount(collection,sha);
+    }
+    public int removeCollectionMemberCount(String collection,String sha){
         requireRatingIdentity(sha);
         Database helper=new Database(app);
-        try{helper.getWritableDatabase().delete("collection_members","collection_id=? AND sha256=?",new String[]{collection,sha});}
+        try{return helper.getWritableDatabase().delete("collection_members","collection_id=? AND sha256=?",new String[]{collection,sha});}
         finally{helper.close();}
     }
     public void notePlaybackProgress(String sha,long position,long duration){

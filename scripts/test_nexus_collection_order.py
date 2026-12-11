@@ -181,5 +181,29 @@ class CollectionOrderTest(unittest.TestCase):
                 self.assertEqual(before[1]+1,db.execute("SELECT revision FROM collection_view_revision").fetchone()[0])
                 db.rollback();self.assertEqual(before,db.execute("SELECT epoch,revision FROM collection_view_revision").fetchone())
 
+    def test_removed_page_tail_rewinds_to_the_last_surviving_membership_without_touching_originals(self):
+        for order in ["Collection order","Name A–Z","Name Z–A","Largest first","Smallest first"]:
+            with self.subTest(order=order),self.population() as db:
+                db.executescript("CREATE TABLE originals(sha256 TEXT,byte_length INTEGER,mime TEXT);CREATE TABLE locations(id INTEGER PRIMARY KEY,sha256 TEXT,display_name TEXT,source_kind TEXT,account_key TEXT);CREATE TABLE collection_members(collection_id TEXT,sha256 TEXT);")
+                for id,name,size,_ in db.execute("SELECT image_id,filename,size_bytes,modified_at_ms FROM images").fetchall():
+                    sha=f"{id:064x}"
+                    db.execute("INSERT INTO originals VALUES(?,?,?)",(sha,abs(size or 1)+1,"image/png"))
+                    db.execute("INSERT INTO locations VALUES(?,?,?,?,?)",(id,sha,name,"device",""))
+                    db.execute("INSERT INTO collection_members VALUES('set',?)",(sha,))
+                sql,*args=self.query(order,limit=17,operation="registry-page");loaded=db.execute(sql,args).fetchall()
+                removed={loaded[0][1],loaded[-1][1]}
+                db.executemany("DELETE FROM collection_members WHERE collection_id='set' AND sha256=?",[(s,) for s in removed])
+                surviving=[r for r in loaded if r[1] not in removed];found=list(surviving)
+                last=surviving[-1];after=last[0];anchor=(last[2],last[6],0)
+                while True:
+                    sql,*args=self.query(order,after=after,limit=17,anchor=anchor,operation="registry-page")
+                    page=db.execute(sql,args).fetchall();found+=page
+                    if len(page)<17:break
+                    last=page[-1];after=last[0];anchor=(last[2],last[6],0)
+                self.assertEqual(515,len(found));self.assertEqual(515,len({r[0] for r in found}))
+                self.assertTrue(all(r[1] not in removed for r in found))
+                self.assertEqual(517,db.execute("SELECT count(*) FROM originals").fetchone()[0])
+                self.assertEqual(517,db.execute("SELECT count(*) FROM locations").fetchone()[0])
+
 
 if __name__=="__main__":unittest.main()

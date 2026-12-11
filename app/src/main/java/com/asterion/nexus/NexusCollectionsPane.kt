@@ -39,7 +39,8 @@ import java.util.concurrent.Executors
 
 private data class CollectionMedia(val key:String,val uri:Uri,val title:String,val mime:String,
                                    val sha:String?=null,val imageId:Int?=null,
-                                   val continuation:NexusRegistry.Continuation?=null,val bytes:Long=-1,val modified:Long=0,val tie:String=key)
+                                   val continuation:NexusRegistry.Continuation?=null,val bytes:Long=-1,val modified:Long=0,val tie:String=key,
+                                   val locationId:Long?=null)
 private data class CollectionPageResult(val entries:List<CollectionMedia>,val core:Int?,val local:Long?,val continuationKey:String,
     val coreRows:List<CollectionMedia>,val localRows:List<CollectionMedia>,val coreStamp:String,val localStamp:String)
 private fun continuationMedia(row:NexusRegistry.Continuation):CollectionMedia{
@@ -61,7 +62,7 @@ private val builtins=listOf(
     FusionSmartCollections.Collection("virtual-rated","Highly rated artwork","smart",FusionSmartCollections.Rule("manual_rating","",80),true)
 )
 private fun localMedia(ctx:android.content.Context,item:NexusRegistry.Item)=CollectionMedia("sha:"+item.sha256,NexusLibraryProvider.uriFor(ctx,item.sha256),item.displayName,item.mime,item.sha256,
-    bytes=item.length,tie="registry:"+item.locationId.toString().padStart(19,'0'))
+    bytes=item.length,tie="registry:"+item.locationId.toString().padStart(19,'0'),locationId=item.locationId)
 private fun coreMedia(item:FusionSmartCollections.Entry)=CollectionMedia("core:"+item.imageId,NexusMediaPreviews.source(item.uri)?:Uri.parse(item.uri),item.filename,item.mime,imageId=item.imageId,
     bytes=item.bytes,modified=item.modified,tie="core:"+item.imageId.toString().padStart(19,'0'))
 private fun collectionCover(ctx:android.content.Context,item:CollectionMedia):Bitmap?{
@@ -317,14 +318,41 @@ internal fun NexusCollectionsPane(onOpen:(Uri,String,String,Int)->Unit,onCoreRou
                                 if(canAssemble)DropdownMenuItem(text={Text("Assemble videos")},enabled=!busy,onClick={mediaOptions=false;assemble()})
                                 if(chosen.kind=="manual")DropdownMenuItem(text={Text("Remove from collection")},enabled=!busy,onClick={
                                     mediaOptions=false;busy=true
+                                    val related=(coreRows+localRows+current).filter{it.uri==current.uri}
+                                    val imageIds=related.mapNotNull{it.imageId}.toMutableSet()
+                                    val shas=related.mapNotNull{it.sha}.toMutableSet()
+                                    if(current.uri.authority==ctx.packageName+".library"&&current.uri.pathSegments.size==2&&current.uri.pathSegments[0]=="original")
+                                        current.uri.lastPathSegment?.takeIf{it.matches(Regex("[0-9a-f]{64}"))}?.let{shas.add(it)}
+                                    val expectedCore=coreStamp;val expectedLocal=localStamp
                                     scope.launch{
                                         try{
-                                            withContext(Dispatchers.IO){
-                                                if(current.sha!=null)NexusRegistry(ctx).removeCollectionMember(chosen.id,current.sha)
-                                                else LocalDatabase(ctx).use{FusionSmartCollections(it).remove(chosen.id,current.imageId!!)}
+                                            val rebased=withContext(Dispatchers.IO){
+                                                var coreStable=false;var nextCore=""
+                                                LocalDatabase(ctx).use{db->
+                                                    val store=FusionSmartCollections(db)
+                                                    val before=store.viewStamp()
+                                                    val uris=listOfNotNull(current.uri.toString(),current.uri.path?.takeIf{current.uri.scheme=="file"}).distinct()
+                                                    imageIds.addAll(store.memberIdsForUris(chosen.id,uris))
+                                                    val removed=imageIds.sumOf{store.removeCount(chosen.id,it)}
+                                                    nextCore=store.viewStamp();coreStable=NexusCollectionEdit.canRebase(expectedCore,before,nextCore,removed)
+                                                }
+                                                val registry=NexusRegistry(ctx);val before=registry.collectionViewStamp()
+                                                val removed=shas.sumOf{registry.removeCollectionMemberCount(chosen.id,it)}
+                                                val nextLocal=registry.collectionViewStamp()
+                                                val coreCurrent=LocalDatabase(ctx).use{FusionSmartCollections(it).viewStamp()}
+                                                Triple(nextCore,nextLocal,coreStable&&nextCore==coreCurrent&&NexusCollectionEdit.canRebase(expectedLocal,before,nextLocal,removed))
                                             }
-                                            entries=entries.filterNot{it.key==current.key}
-                                        }catch(e:Exception){status="Membership not removed"}
+                                            if(selected?.id==chosen.id){
+                                                fun removed(item:CollectionMedia)=item.uri==current.uri||item.imageId in imageIds||item.sha in shas
+                                                coreRows=coreRows.filterNot(::removed);localRows=localRows.filterNot(::removed);entries=entries.filterNot(::removed)
+                                                if(rebased.third){
+                                                    coreStamp=rebased.first;localStamp=rebased.second
+                                                    if(coreAfter!=null)coreAfter=coreRows.lastOrNull()?.imageId?:0
+                                                    if(localAfter!=null)localAfter=localRows.lastOrNull()?.locationId?:0L
+                                                    status=""
+                                                }else status="Membership removed. The collection also changed; refresh to load more."
+                                            }
+                                        }catch(e:Exception){status="Collection change interrupted. Refresh to verify the remaining membership."}
                                         finally{busy=false}
                                     }
                                 })

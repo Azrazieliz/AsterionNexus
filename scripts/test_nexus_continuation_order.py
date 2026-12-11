@@ -45,7 +45,11 @@ class ContinuationOrderTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         registry=(APP/"NexusRegistry.java").read_text();start=registry.index('        private void ensureHistoryMetadata(SQLiteDatabase db){');end=registry.index('        @Override public void onCreate',start)
-        code=HARNESS.replace("/* MIGRATION */",registry[start:end])
+        methods=registry[start:end]
+        for name in ["createCloudProgress","createDeviceProgress"]:
+            begin=registry.index('        private void '+name+'(SQLiteDatabase db){');finish=registry.index('\n        }',begin)+len('\n        }')
+            methods+=registry[begin:finish]
+        code=HARNESS.replace("/* MIGRATION */",methods)
         cls.temp=tempfile.TemporaryDirectory();harness=pathlib.Path(cls.temp.name)/"HistorySqlHarness.java";harness.write_text(code)
         compiler=["javac"] if shutil.which("javac") else ["java","com.sun.tools.javac.Main"]
         subprocess.run(compiler+["-d",cls.temp.name,str(APP/"NexusContinuationOrder.java"),str(ROOT/"fusion/src/main/java/com/ailm/android/runtime/FusionCollectionOrder.java"),str(ROOT/"rounder/src/main/java/com/openlocal/office/core/FgDirectoryOrder.java"),str(harness)],check=True)
@@ -128,7 +132,20 @@ class ContinuationOrderTest(unittest.TestCase):
             for sql in self.query(operation="migration"):db.execute(sql)
             self.assertEqual(before,db.execute("SELECT uri,identity,position,total FROM device_progress ORDER BY uri").fetchall())
             self.assertTrue(all(r==(None,None) for r in db.execute("SELECT source_bytes,source_modified FROM device_progress")))
-            self.assertEqual([],self.query(operation="migration-warm"))
+            warm=self.query(operation="migration-warm")
+            self.assertFalse(any("ALTER TABLE" in sql for sql in warm))
+            for sql in warm:db.execute(sql)
+            self.assertEqual(before,db.execute("SELECT uri,identity,position,total FROM device_progress ORDER BY uri").fetchall())
+
+    def test_missing_history_artifact_is_recovered_without_changing_other_history(self):
+        with self.population(legacy=True) as db:
+            before=db.execute("SELECT uri,identity,position,total FROM device_progress ORDER BY uri").fetchall()
+            db.execute("DROP TABLE cloud_progress")
+            for sql in self.query(operation="migration"):db.execute(sql)
+            self.assertEqual(before,db.execute("SELECT uri,identity,position,total FROM device_progress ORDER BY uri").fetchall())
+            columns={r[1] for r in db.execute("PRAGMA table_info(cloud_progress)")}
+            self.assertTrue({"scope","identity","position","total","source_bytes","source_modified"}.issubset(columns))
+            self.assertEqual(0,db.execute("SELECT count(*) FROM cloud_progress").fetchone()[0])
 
 
 if __name__=="__main__":unittest.main()
