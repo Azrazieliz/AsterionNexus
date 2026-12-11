@@ -406,7 +406,7 @@ class NexusNativeAcquisitionWorker(context:Context,parameters:WorkerParameters):
                 return Result.retry()
             }
             val message=e.message?:"Native continuation unavailable"
-            if(message.startsWith("E_PARTNER_PENDING:")||message.startsWith("E_CONFLICT: metadata store is already owned")){
+            if(e is NexusNativeExecutionGate.Busy||message.startsWith("E_PARTNER_PENDING:")||message.startsWith("E_CONFLICT: metadata store is already owned")){
                 NexusNativeAcquisitionJobs.update(c,id,generation,"waiting",error=message);return Result.retry()
             }
             NexusNativeAcquisitionJobs.update(c,id,generation,"blocked",error=message)

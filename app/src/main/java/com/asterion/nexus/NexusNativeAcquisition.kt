@@ -18,6 +18,7 @@ internal object NexusNativeAcquisition {
     private val hash=Regex("[0-9a-f]{64}")
     private val id=Regex("[A-Za-z0-9_-]{1,128}")
     private const val METADATA_BYTES=2L*1024*1024*1024
+    private val execution=NexusNativeExecutionGate()
     data class Grant(val trust:NexusNativeTaskOptions.Admission,val namespace:String,val revision:String,
         val configuration:JSONObject,val bindings:JSONObject,val job:String,val request:JSONObject,
         val pageSize:Int,val chunkBytes:Long,val cacheBytes:Long,val readWork:Long,val originals:Int,
@@ -130,9 +131,10 @@ internal object NexusNativeAcquisition {
 
     /** Same exact acquisition opening, with separately selected native
      * Creator review and target capabilities. No host model or validator. */
-    @Synchronized fun creatorOperation(c:Context,file:File,g:Grant,key:Uri,dependencies:List<Uri>,
+    fun creatorOperation(c:Context,file:File,g:Grant,key:Uri,dependencies:List<Uri>,
                             selection:NexusNativeCreator.Selection,operation:String,signal:CancellationSignal,
-                            continueUntilBoundary:Boolean=false,onProgress:(JSONObject)->Unit={}):JSONObject{
+                            continueUntilBoundary:Boolean=false,onProgress:(JSONObject)->Unit={}):JSONObject=execution.admit{
+        signal.throwIfCanceled()
         require(!continueUntilBoundary||operation=="advance")
         require(operation in setOf("start","advance","inspect","publish","cancel"))
         val producer=file.canonicalFile
@@ -145,7 +147,7 @@ internal object NexusNativeAcquisition {
         val evaluation=JSONObject()
         for(role in g.evaluationBindings.keys())evaluation.put(role,frontiers(c,g.evaluationBindings.getJSONObject(role)))
         NexusNativeHost.initialize(c)
-        return NexusNativeCreator.withOpening(c,g,selection,dependencies,signal){creator,target->
+        NexusNativeCreator.withOpening(c,g,selection,dependencies,signal){creator,target->
             NexusNativeMigration.pinned(c,key,signal,32){keyPath->
                 require(keyPath.length()==32L)
                 val owner=NexusPartnerBridge.embeddedOwner(c)
@@ -186,9 +188,10 @@ internal object NexusNativeAcquisition {
     /** Only the typed upstream acquisition methods are available here. Each
      * activation reopens the signed source and the actual retained index;
      * interruption does not start a different population or job. */
-    @Synchronized fun operation(c:Context,file:File,g:Grant,key:Uri,dependencies:List<Uri>,operation:String,
+    fun operation(c:Context,file:File,g:Grant,key:Uri,dependencies:List<Uri>,operation:String,
                   signal:CancellationSignal,materialization:NexusPrivateAcquiredCandidate.Authorization?=null,
-                  continueUntilBoundary:Boolean=false,onProgress:(JSONObject)->Unit={}):JSONObject{
+                  continueUntilBoundary:Boolean=false,onProgress:(JSONObject)->Unit={}):JSONObject=execution.admit{
+        signal.throwIfCanceled()
         require(!continueUntilBoundary||operation=="advance")
         require(operation in setOf("start","advance","inspect","candidate","cancel"))
         require(materialization==null||operation=="candidate")
@@ -209,7 +212,7 @@ internal object NexusNativeAcquisition {
             for(role in g.evaluationBindings.keys())evaluation.put(role,frontiers(c,g.evaluationBindings.getJSONObject(role)))
         }
         NexusNativeHost.initialize(c)
-        return NexusNativeMigration.pinned(c,key,signal,32){keyPath->
+        NexusNativeMigration.pinned(c,key,signal,32){keyPath->
             require(keyPath.length()==32L){"Exact owner signing key required"}
             val owner=NexusPartnerBridge.embeddedOwner(c)
             val work=File(c.noBackupFilesDir,"asterion-native-acquisition-work/"+g.revision).canonicalFile
