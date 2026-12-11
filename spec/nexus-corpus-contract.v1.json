@@ -5,13 +5,14 @@
   "reviewedConsumer": {
     "repository": "Azrazieliz/.asterion",
     "branch": "implementation/checkpoint19-wp09-integration",
-    "latestInspected": "ebb84bf9d9830455f5f4ec3054606c775cc53f84",
+    "latestInspected": "0fdb60ae13975f1c1f4b2d9d5e711a82123082fe",
     "firstContractInspected": "f5a66222c04f5e8526db542a8b15c7dee50e6efb",
-    "readOnly": false,
-    "nexusPinnedRuntime": "ebb84bf9d9830455f5f4ec3054606c775cc53f84",
+    "readOnly": true,
+    "nexusPinnedRuntime": "0fdb60ae13975f1c1f4b2d9d5e711a82123082fe",
+    "nexusPinnedRuntimeTree": "90f6bac78deae1861d5e96d285b9cf596e1a073e",
     "architectureReconciliationIssue": "https://github.com/Azrazieliz/.asterion/issues/2",
-    "previousNexusPinnedRuntime": "2171227a35fd74c774a5a8d12d132bf07e273ab5",
-    "runtimeStatus": "integrated source candidate only; exact existing pre-WP04 WP09 pin, including the native link corrections already adopted at the production baseline. Final WP09 closure, host contract reconciliation, runtime execution and device qualification remain open."
+    "previousNexusPinnedRuntime": "ebb84bf9d9830455f5f4ec3054606c775cc53f84",
+    "runtimeStatus": "Final WP09 Files checkpoint; Nexus integration is a source candidate only. Build, execution, acquisition, migration, device qualification and owner acceptance are separate."
   },
   "authority": {
     "endpoint": "content://${applicationId}.corpus",
@@ -533,6 +534,6 @@
     "Native migration, independent population/revision comparison, exclusive authority cutover, rollback and qualified recognition/organization",
     "Actual live TeraBox/device provider and nonseekable stream behavior, source drift, source revocation and phone throughput; full provider-wide atomic revision not claimed",
     "Remaining Nexus operational/UI defects; full video review and actual device acceptance",
-    "E09 research and independently signed reviewer source routes are connected; end-to-end live evidence, native committed-revision recovery, reference/calibration consumer qualification and final WP09 pin remain unqualified."
+    "E09 research and independently signed reviewer source routes are connected; end-to-end live evidence, native committed-revision recovery, reference/calibration consumer qualification and actual packaged WP09 runtime remain unqualified."
   ]
 }

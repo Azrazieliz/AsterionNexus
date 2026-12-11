@@ -8,14 +8,16 @@ provider, storage, application, authorization and file-effect operations.
 Existing Fusion records and functions remain recoverable until their qualified
 replacement; they are not the final taxonomy authority.
 
-Nexus's shared runtime gitlink is pinned at
-[`9692ff08`](https://github.com/Azrazieliz/.asterion/commit/9692ff0837343d355d1460063b1cec0bcd6eb305).
-The newer upstream [`02654709`](https://github.com/Azrazieliz/.asterion/commit/02654709ef3397bdfa49d08447afb79ffce9ecbd)
-adds NexusAcquisition and native source-window binding, but NexusCorpusClient
-still requires an external single-authority canonical contract. This conflicts
-with the owner clarification. See [upstream issue #2](https://github.com/Azrazieliz/.asterion/issues/2).
-Do not claim compatibility or change the Nexus gitlink to an unreviewed evolving
-implementation merely because its HEAD advanced. No upstream source writes.
+Nexus consumes the read-only [final WP09 Files checkpoint](https://github.com/Azrazieliz/.asterion/commit/0fdb60ae13975f1c1f4b2d9d5e711a82123082fe)
+through the committed `vendor/asterion-format` gitlink. The source gate checks
+commit `0fdb60ae13975f1c1f4b2d9d5e711a82123082fe`,
+tree `90f6bac78deae1861d5e96d285b9cf596e1a073e` and the exact Cargo lock.
+A production AAR must bind that clean checkpoint in its embedded build receipt;
+the local Android 36 platform, Java bridge, native ABI libraries and V81 assets
+are checked on private admission and before packaging. Retain the separate
+`nexus.native-runtime-handoff/1` record, including `sourceRevision`,
+`sourceGitTree`, `aarSha256` and the exact `receiptSha256` for D29.
+These are build inputs and integrity checks, not device or product approval.
 
 ## Actual host
 
@@ -46,8 +48,7 @@ when needed. There is no fabricated hash. The existing OS device descriptor
 semantics still apply after opening.
 
 The [machine-readable contract](../spec/nexus-corpus-contract.v1.json)
-records implemented operations, payloads, limits and errors. Nexus pins native
-runtime `f77330ead926913364b229fb76b39750e62662af`. Neutral packages open in
+records implemented operations, payloads, limits and errors. Neutral packages open in
 `NexusNativeAsterionActivity` through `NexusNativeDocumentSession`,
 `NexusCorpusClient.embedded` and `DocumentPackage.openEmbedded`, using the
 shared native `PackageView`. Inherited Library reads do not require new

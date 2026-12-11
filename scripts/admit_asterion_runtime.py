@@ -6,6 +6,7 @@ local QAIRT license acknowledgement. This script validates the resulting
 artifact identity, not an independent evaluator signature or competence.
 """
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -20,13 +21,23 @@ import zipfile
 FILES = ("asterion-runtime.aar", "native-build-receipt.json",
          "asterion-runtime.aar.sha256", "nexus-runtime-source.json")
 HEX = re.compile(r"[0-9a-f]{64}")
-REV = re.compile(r"[0-9a-f]{40}")
 QNN = {"libQnnHtp.so", "libQnnHtpPrepare.so", "libQnnSystem.so",
        "libQnnHtpV81Stub.so", "libQnnHtpV81CalculatorStub.so"}
 DSP = {"libQnnHtpV81Skel.so", "libQnnHtpV81.so", "libQnnSystem.so"}
 RUNTIME = {"libasterion_store.so", "libasterion_accel.so"}
 QAIRT_SHA = "e821833cff67b0c55a413c920658cf9132a92e06309b6c26900149fd1a8809da"
 MAX_META = 1024 * 1024
+# Owner-selected final Files source, not a branch tip, build or acceptance result.
+FILES_COMMIT = "0fdb60ae13975f1c1f4b2d9d5e711a82123082fe"
+FILES_TREE = "90f6bac78deae1861d5e96d285b9cf596e1a073e"
+LOCK_SHA = "280b0bb21feed6441b97d1e7eccf16bc96c9e47ca6127313ec7539fa78ac73b7"
+MANIFEST_SHA = "fe23393a1eac639d85c70881be1647dc3adb15c16ad653cbbd9af3cee5c16a86"
+RECEIPT_ASSET = "assets/asterion/native-build-receipt.json"
+CHECKPOINT = {"commit": FILES_COMMIT, "gitTree": FILES_TREE,
+              "scope": "exact working tree checked before build and before AAR assembly"}
+BRIDGE_CLASSES = {"DocumentPackage", "NativePackage", "PackageView", "NexusCorpusClient",
+                  "NexusLibraryOriginal", "NexusLibraryPort", "NexusResearch", "NexusAcquisition",
+                  "NexusAssetProvider", "NexusAssetJobService", "CollectionJobService"}
 
 def require(condition, reason):
     if not condition:
@@ -42,16 +53,35 @@ def sha(path):
     with path.open("rb") as stream:
         return sha_stream(stream)
 
+def unique_fields(pairs):
+    result = {}
+    for key, value in pairs:
+        require(key not in result, "Duplicate handoff metadata key")
+        result[key] = value
+    return result
+
+def parse_meta(data):
+    value = json.loads(data, object_pairs_hook=unique_fields)
+    require(type(value) is dict, "Expected a runtime metadata object")
+    return value
+
 def read_meta(path):
     require(path.is_file() and path.stat().st_size <= MAX_META, "Missing or oversized handoff metadata: " + path.name)
-    return json.loads(path.read_bytes())
+    return parse_meta(path.read_bytes())
 
 def git(repo, *args):
     return subprocess.check_output(["git", "-C", str(repo), *args], stderr=subprocess.STDOUT).strip()
 
 def pin(repo):
     value = git(repo, "rev-parse", "HEAD:vendor/asterion-format").decode("ascii")
-    require(REV.fullmatch(value), "Expected exact native gitlink")
+    require(value == FILES_COMMIT and git(repo, "ls-tree", "HEAD", "--", "vendor/asterion-format") ==
+            ("160000 commit " + value + "\tvendor/asterion-format").encode("ascii"),
+            "Nexus must commit the exact final Files gitlink")
+    require(git(repo, "ls-files", "--stage", "--", "vendor/asterion-format") ==
+            ("160000 " + value + " 0\tvendor/asterion-format").encode("ascii"),
+            "Staged Files gitlink differs from the committed source; preserve local work")
+    require(os.environ.get("ASTERION_EXPECTED_SOURCE_REVISION") in (None, "", value),
+            "Explicit Files revision differs from Nexus")
     return value
 
 def source_lock(repo, revision, initialize=False):
@@ -62,14 +92,18 @@ def source_lock(repo, revision, initialize=False):
         require(not git(native, "status", "--porcelain", "--untracked-files=normal"), "Native dependency has local changes")
     if not exists or git(native, "rev-parse", "HEAD").decode("ascii") != revision:
         require(initialize, "Native build source differs from the exact pinned revision")
-        subprocess.run(["git", "-C", str(repo), "submodule", "update", "--init", "--checkout",
+        subprocess.run(["git", "-C", str(repo), "-c", "core.autocrlf=false", "submodule", "update", "--init", "--checkout",
                         "vendor/asterion-format"], check=True)
-    require(git(native, "rev-parse", "HEAD").decode("ascii") == revision, "Native dependency checkout differs from gitlink")
+    require((native / ".git").exists() and not git(native, "rev-parse", "--show-prefix")
+            and git(native, "rev-parse", "HEAD").decode("ascii") == revision == FILES_COMMIT
+            and git(native, "rev-parse", "HEAD^{tree}").decode("ascii") == FILES_TREE,
+            "Native dependency checkout differs from the exact final commit and tree")
     require(not git(native, "status", "--porcelain", "--untracked-files=normal"), "Native dependency is not clean")
     # The receipt binds repository bytes, not Windows checkout line endings.
     raw_lock = subprocess.check_output(["git", "-C", str(native), "cat-file", "blob",
                                         revision + ":native/Cargo.lock"])
-    return hashlib.sha256(raw_lock).hexdigest()
+    require(hashlib.sha256(raw_lock).hexdigest() == LOCK_SHA, "Unexpected final Files Cargo lock")
+    return LOCK_SHA
 
 def platform(repo):
     root = os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT")
@@ -86,10 +120,23 @@ def platform(repo):
     require(jar.is_file(), "Local Android API 36 platform missing")
     return sha(jar)
 
-def member_json(z, name):
+def member_bytes(z, name, maximum=MAX_META):
     info = z.getinfo(name)
-    require(info.file_size <= MAX_META, "Oversized embedded receipt")
-    return json.loads(z.read(info))
+    require(0 < info.file_size <= maximum, "Missing or oversized embedded member: " + name)
+    return z.read(info)
+
+def verify_bridge(z):
+    manifest = member_bytes(z, "AndroidManifest.xml")
+    require(hashlib.sha256(manifest).hexdigest() == MANIFEST_SHA, "AAR Android manifest differs from Files")
+    with zipfile.ZipFile(io.BytesIO(member_bytes(z, "classes.jar", 32 << 20))) as classes:
+        names = classes.namelist()
+        require(len(set(names)) == len(names), "Duplicate native runtime class")
+        for name in BRIDGE_CLASSES:
+            path = "org/asterion/runtime/" + name + ".class"
+            require(path in names and 8 < classes.getinfo(path).file_size <= 8 << 20,
+                    "Missing or invalid Asterion Java bridge: " + name)
+            with classes.open(path) as f:
+                require(f.read(8) == bytes.fromhex("cafebabe00000034"), "Expected upstream Java 8 binding: " + name)
 
 def verify_member(z, name, size, digest):
     require(type(size) is int and size > 0 and isinstance(digest, str) and HEX.fullmatch(digest),
@@ -102,6 +149,10 @@ def verify_member(z, name, size, digest):
 def verify_aar(directory, receipt, profile):
     aar = directory / FILES[0]
     expected_abis = {"arm64-v8a"} if profile == "phone" else {"arm64-v8a", "x86_64"}
+    require(profile in ("phone", "ndk") and receipt.get("sourceCheckpoint") == CHECKPOINT,
+            "Missing or different final Files source checkpoint")
+    require(receipt.get("qualificationFixtures") is False,
+            "Production Nexus requires an upstream fixture-free linked runtime")
     require(receipt.get("schema") == "asterion.phone-native-build/1" and receipt.get("profile") == profile
             and receipt.get("sdkLicenseLocalPackagingAcknowledged") is True
             and type(receipt.get("nativeApi")) is int and 26 <= receipt["nativeApi"] <= 37,
@@ -113,19 +164,25 @@ def verify_aar(directory, receipt, profile):
                     and "\\" not in row.filename and ".." not in row.filename.split("/")
                     and not stat.S_ISLNK(row.external_attr >> 16), "Unsafe or duplicate AAR member")
             names.add(row.filename)
-        require(z.getinfo("classes.jar").file_size > 0 and z.getinfo("AndroidManifest.xml").file_size > 0,
-                "AAR classes or manifest absent")
-        require(member_json(z, "assets/asterion/native-build-receipt.json") == receipt,
-                "Embedded upstream receipt differs from local handoff")
+        verify_bridge(z)
+        embedded = member_bytes(z, RECEIPT_ASSET, 256 << 10)
+        # D29 uses the exact receipt bytes, not equality after JSON coercion.
+        require(hashlib.sha256(embedded).hexdigest() == sha(directory / FILES[1])
+                and parse_meta(embedded) == receipt, "Embedded upstream receipt differs from local handoff")
         libraries = receipt.get("libraryReceipts")
         require(isinstance(libraries, list) and len(libraries) <= 64, "Invalid native ELF inventory")
         seen = set()
         for row in libraries:
             abi, name = row["abi"], row["name"]
-            require(abi in expected_abis and re.fullmatch(r"lib[A-Za-z0-9_.+-]+\.so", name),
-                    "Unexpected native ABI or library")
+            allowed = RUNTIME | (QNN | {"libc++_shared.so"} if abi == "arm64-v8a" else set())
+            require(abi in expected_abis and name in allowed, "Unexpected native ABI or library")
             path = "jni/" + abi + "/" + name
             require(path not in seen, "Duplicate ELF receipt")
+            with z.open(path) as f:
+                header = f.read(20)
+            machine = 183 if abi == "arm64-v8a" else 62
+            require(header[:7] == b"\x7fELF\x02\x01\x01" and header[16:20] == bytes((3, 0, machine, 0)),
+                    "Expected a linked shared ELF for " + abi + ": " + name)
             verify_member(z, path, row["bytes"], row["sha256"])
             seen.add(path)
         actual = {name for name in names if name.startswith("jni/") and name.endswith(".so")}
@@ -133,7 +190,10 @@ def verify_aar(directory, receipt, profile):
         required |= {"jni/arm64-v8a/" + lib for lib in QNN}
         require(actual == seen and required <= seen, "Incomplete native runtime or unexpected ABI")
         dsp_root = "assets/asterion/qairt/v81/"
-        dsp = member_json(z, dsp_root + "manifest.json")
+        manifest = member_bytes(z, dsp_root + "manifest.json", 64 << 10)
+        require(hashlib.sha256(manifest).hexdigest() == receipt.get("qairtDspManifestSha256"),
+                "V81 manifest differs from its upstream receipt")
+        dsp = parse_meta(manifest)
         require(dsp.get("schema") == "asterion.qairt-dsp-assets/1" and dsp.get("architecture") == "hexagon-v81"
                 and dsp.get("sdk") == "2.50.40.260831", "Unexpected DSP manifest")
         if profile == "phone":
@@ -159,9 +219,17 @@ def validate(repo, directory, profile, initialize=False):
     checksum = (directory / FILES[2]).read_text(encoding="ascii").split()
     require(bool(checksum) and checksum[0] == digest, "AAR checksum differs")
     return {"schema": "nexus.native-runtime-handoff/1", "sourceRevision": revision,
-            "profile": profile, "cargoLockSha256": lock, "androidJavaPlatformSha256": jar,
+            "sourceGitTree": FILES_TREE, "profile": profile,
+            "cargoLockSha256": lock, "androidJavaPlatformSha256": jar,
             "aarSha256": digest, "receiptSha256": sha(directory / FILES[1]),
-            "qualificationFixtures": os.environ.get("ASTERION_PHONE_QUALIFICATION_FIXTURES", "0") == "1"}
+            "qualificationFixtures": receipt["qualificationFixtures"]}
+
+def verify_record(repo, directory, profile, initialize=False):
+    recorded = read_meta(directory / FILES[3])
+    actual = validate(repo, directory, profile, initialize=initialize)
+    require(recorded.get("qualificationFixtures") is False and recorded == actual,
+            "Runtime handoff differs from the exact production build")
+    return actual
 
 def record(repo, directory, profile):
     require(profile in {"phone", "ndk"}, "Unknown native build profile")
@@ -172,17 +240,14 @@ def admit(repo, source, output):
     require(source.resolve() != output.resolve(), "Private input and generated Gradle output must differ")
     require(os.environ.get("ASTERION_QAIRT_LOCAL_LICENSE_ACK") == "1",
             "Local QAIRT packaging acknowledgement required on the packaging host")
-    recorded = read_meta(source / FILES[3])
-    actual = validate(repo, source, "phone", initialize=True)
-    require(not recorded.get("qualificationFixtures") and recorded == actual,
-            "Runtime handoff differs from the exact production phone build")
+    actual = verify_record(repo, source, "phone", initialize=True)
     output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="native-admission-", dir=output) as temp:
         staged = Path(temp)
         for name in FILES:
             shutil.copyfile(source / name, staged / name)
         # Recheck copied bytes before committing generated Gradle inputs.
-        require(validate(repo, staged, "phone") == actual and read_meta(staged / FILES[3]) == recorded,
+        require(verify_record(repo, staged, "phone") == actual,
                 "Native handoff changed during copy")
         for name in FILES:
             os.replace(staged / name, output / name)
@@ -190,10 +255,20 @@ def admit(repo, source, output):
 
 if __name__ == "__main__":
     try:
+        if len(sys.argv) == 3 and sys.argv[1] in ("check-source", "prepare-source"):
+            repo = Path(sys.argv[2]).resolve()
+            preparing = sys.argv[1] == "prepare-source"
+            if preparing:
+                require(os.environ.get("ASTERION_PHONE_QUALIFICATION_FIXTURES", "0") == "0",
+                        "Fixture builds cannot be packaged through Nexus")
+            source_lock(repo, pin(repo), initialize=preparing)
+            sys.exit(0)
         mode, root, source, arg = sys.argv[1:]
         repo, directory = Path(root).resolve(), Path(source).resolve()
         if mode == "record":
             record(repo, directory, arg)
+        elif mode == "verify":
+            verify_record(repo, directory, arg)
         elif mode == "admit":
             admit(repo, directory, Path(arg).resolve())
         else:

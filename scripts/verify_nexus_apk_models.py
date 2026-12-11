@@ -51,14 +51,9 @@ def source_assets(fusion=FUSION, app=APP):
     return entries
 
 def verified_runtime(sdk=SDK_OUTPUT):
+    profile = runtime.read_meta(sdk / runtime.FILES[3])["profile"]
+    handoff = runtime.verify_record(ROOT, sdk, profile)
     receipt = runtime.read_meta(sdk / runtime.FILES[1])
-    handoff = runtime.read_meta(sdk / runtime.FILES[3])
-    profile = handoff["profile"]
-    assert profile in {"phone", "ndk"}
-    assert handoff["qualificationFixtures"] is False, "Production APK must not use a fixture runtime"
-    assert handoff["sourceRevision"] == runtime.pin(ROOT), "APK runtime is not the pinned submodule"
-    assert handoff == runtime.validate(ROOT, sdk, profile), "Native handoff receipt differs"
-    assert runtime.sha(sdk / runtime.FILES[0]) == handoff["aarSha256"]
     expected = {}
     with zipfile.ZipFile(sdk / runtime.FILES[0]) as aar:
         for record in receipt["libraryReceipts"]:
@@ -67,6 +62,10 @@ def verified_runtime(sdk=SDK_OUTPUT):
         for member in aar.namelist():
             if member.startswith("assets/asterion/") and not member.endswith("/"):
                 expected[member] = (aar.getinfo(member).file_size, entry_hash(aar, member))
+    runtime.require(expected[runtime.RECEIPT_ASSET][1] == handoff["receiptSha256"]
+                    and runtime.sha(sdk / runtime.FILES[0]) == handoff["aarSha256"]
+                    and runtime.sha(sdk / runtime.FILES[1]) == handoff["receiptSha256"],
+                    "Runtime or production receipt changed during APK verification")
     return profile, handoff, expected
 
 def verify_apk(path, sources, sdk=SDK_OUTPUT):
@@ -75,7 +74,12 @@ def verify_apk(path, sources, sdk=SDK_OUTPUT):
               "lib/arm64-v8a/libonnxruntime.so", "lib/arm64-v8a/libonnxruntime4j_jni.so"}
     with zipfile.ZipFile(path) as apk:
         names = apk.namelist()
-        assert len(names) == len(set(names)), "Duplicate APK ZIP entries"
+        runtime.require(len(names) == len(set(names)), "Duplicate APK ZIP entries")
+        runtime_members = {name for name in names if not name.endswith("/") and (
+            name.startswith("assets/asterion/qairt/") or name == runtime.RECEIPT_ASSET
+            or (name.startswith("lib/") and name.rsplit("/", 1)[-1] in runtime.RUNTIME | runtime.QNN))}
+        runtime.require(set(expected_runtime) <= set(names) and runtime_members <= set(expected_runtime),
+                        "APK runtime, ABI or V81 asset set differs from the admitted AAR")
         required = set(sources) | native | set(expected_runtime)
         assert required <= set(names), sorted(required - set(names))
         if profile == "phone":
@@ -95,7 +99,7 @@ def verify_apk(path, sources, sdk=SDK_OUTPUT):
                 assert file_hash(source) == digest, f"APK asset differs from validated build input: {name}"
             if name in expected_runtime:
                 size, expected = expected_runtime[name]
-                assert size == info.file_size and digest == expected, "APK changed pinned runtime bytes: " + name
+                runtime.require(size == info.file_size and digest == expected, "APK changed pinned runtime bytes: " + name)
             digests[name] = digest
         assert digests[DETECTOR] == DETECTOR_SHA
         assert digests['assets/video-models/transnetv2.onnx'] == '43d4e5c404c8ae06f8cb5a196c13bebf739381d432ddb6bd2d9d3a488e77b436'
@@ -104,12 +108,18 @@ def verify_apk(path, sources, sdk=SDK_OUTPUT):
 
 def main():
     path = ROOT / "app/build/outputs/apk/release/app-release-unsigned.apk"
-    assert len(sys.argv) == 2 and len(sys.argv[1]) == 40
+    runtime.require(len(sys.argv) == 2 and sys.argv[1] == runtime.git(ROOT, "rev-parse", "HEAD").decode("ascii"),
+                    "Release revision must be the exact checked-out Nexus commit")
+    handoff = runtime.read_meta(SDK_OUTPUT / runtime.FILES[3])
     digests = verify_apk(path, source_assets())
+    runtime.require(handoff.get("qualificationFixtures") is False
+                    and handoff == runtime.read_meta(SDK_OUTPUT / runtime.FILES[3])
+                    and digests[runtime.RECEIPT_ASSET] == handoff["receiptSha256"],
+                    "APK receipt is not the retained native handoff")
     receipt = {"commit": sys.argv[1], "sha256": file_hash(path),
                "bytes": path.stat().st_size, "signing": "unsigned_private_owner_signing_required",
                "model_components": sorted(digests), "component_sha256": digests,
-               "native_runtime_handoff": runtime.read_meta(SDK_OUTPUT / runtime.FILES[3])}
+               "native_runtime_handoff": handoff}
     (ROOT / "nexus-release-receipt.json").write_text(json.dumps(receipt, indent=2))
     print("Verified actual APK assets and native runtime components:", len(digests))
 

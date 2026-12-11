@@ -5,19 +5,10 @@ python_bin=${ASTERION_PYTHON:-python3}
 output=${1:?AAR output directory required}
 repo=$(cd "$(dirname "$0")/.." && pwd)
 source_dir="$repo/vendor/asterion-format"
-expected=$(git -C "$repo" rev-parse HEAD:vendor/asterion-format)
-# Do not overwrite a developer's uncommitted dependency changes.
-if [[ -f "$source_dir/.git" || -d "$source_dir/.git" ]]; then
-    test -z "$(git -C "$source_dir" status --porcelain --untracked-files=normal)" || {
-        echo 'Asterion dependency has local changes; preserve them before building' >&2
-        exit 2
-    }
-fi
-if [[ ! -f "$source_dir/native/android/build.sh" ]] || [[ "$(git -C "$source_dir" rev-parse HEAD 2>/dev/null || true)" != "$expected" ]]; then
-    git -C "$repo" submodule update --init --checkout vendor/asterion-format
-fi
-test "$(git -C "$source_dir" rev-parse HEAD)" = "$expected"
-git -C "$source_dir" diff --quiet "$expected" -- native
+# Check the committed and staged gitlink before touching an existing
+# checkout. Prepare only the exact clean, production Files source.
+"$python_bin" "$repo/scripts/admit_asterion_runtime.py" prepare-source "$repo"
+export ASTERION_EXPECTED_SOURCE_REVISION="$(git -C "$repo" rev-parse HEAD:vendor/asterion-format)"
 # Select the existing upstream build profile. The phone host must never
 # be sent through the desktop NDK or asked to build an unrelated ABI.
 profile=${ASTERION_ANDROID_HOST:-}

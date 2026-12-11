@@ -5,6 +5,8 @@ set -euo pipefail
 out=${1:?Source verification JAR output required}
 root=$(cd "$(dirname "$0")/.." && pwd)
 source_dir="$root/vendor/asterion-format"
+python_bin=${ASTERION_PYTHON:-python3}
+"$python_bin" "$root/scripts/admit_asterion_runtime.py" check-source "$root"
 expected=$(git -C "$root" rev-parse HEAD:vendor/asterion-format)
 test "$(git -C "$source_dir" rev-parse HEAD)" = "$expected"
 test -z "$(git -C "$source_dir" status --porcelain --untracked-files=normal -- native/android/src)"
@@ -21,5 +23,6 @@ mkdir "$stage/classes"
 echo "Compiling ${#sources[@]} actual upstream Java files at $expected for source verification only"
 javac --release 8 -classpath "$jar_file" -d "$stage/classes" "${sources[@]}"
 jar cf "$stage/runtime-java-only.jar" -C "$stage/classes" .
+"$python_bin" "$root/scripts/admit_asterion_runtime.py" check-source "$root"
 mv "$stage/runtime-java-only.jar" "$out"
 sha256sum "$out"

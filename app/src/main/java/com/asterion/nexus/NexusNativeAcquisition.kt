@@ -24,13 +24,7 @@ internal object NexusNativeAcquisition {
         val pageSize:Int,val chunkBytes:Long,val cacheBytes:Long,val readWork:Long,val originals:Int,
         val evaluationBindings:JSONObject=JSONObject())
 
-    private fun positive(j:JSONObject,key:String):Long{
-        val value=j.get(key)
-        require(value is Number)
-        val n=value.toLong()
-        require(n>0&&value.toDouble()==n.toDouble()){"Invalid positive resource: "+key}
-        return n
-    }
+    private fun positive(j:JSONObject,key:String):Long=NexusNativeTaskOptions.positiveInteger(j,key)
     fun parse(text:String):Grant{
         val j=JSONObject(text)
         val required=setOf("trust","namespace","revision","acquisition",
@@ -63,7 +57,16 @@ internal object NexusNativeAcquisition {
             require(!declaration.has("source")&&!declaration.has("count")&&!declaration.has("indexDigest")){
                 "Nexus source pins must come from the retained native admission"
             }
-            require(declaration.getString("rightsReceipt").isNotBlank()&&declaration.getJSONArray("preparations").length()>0)
+            // Match NexusAcquisition.openingOptions. Keep the entire selected
+            // plan in configuration (and thus its receipt pin); the native
+            // corpus validates exact types, original use and field coherence.
+            val fixed=declaration.has("preparations")
+            val routed=declaration.has("mimePreparations")
+            require(declaration.getString("rightsReceipt").isNotBlank() && fixed!=routed &&
+                (if(fixed)declaration.getJSONArray("preparations").length()>0
+                 else declaration.getJSONObject("mimePreparations").length()>0)){
+                "A rights receipt and exactly one nonempty preparation plan or MIME map are required"
+            }
             val purposes=declaration.getJSONArray("purposes")
             require((0 until purposes.length()).any{purposes.getString(it)=="train_owned_candidate"})
             // Retained grant documents must remain selectable for historical

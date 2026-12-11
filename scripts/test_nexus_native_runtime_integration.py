@@ -4,6 +4,7 @@ from pathlib import Path
 import json
 import subprocess
 import unittest
+import admit_asterion_runtime as admission
 
 ROOT = Path(__file__).resolve().parents[1]
 class NativeRuntimeIntegration(unittest.TestCase):
@@ -34,6 +35,9 @@ class NativeRuntimeIntegration(unittest.TestCase):
         contract = json.loads((ROOT / "spec/nexus-corpus-contract.v1.json").read_text())
         self.assertEqual(contract["reviewedConsumer"]["nexusPinnedRuntime"], subprocess.check_output(
             ["git", "rev-parse", "HEAD:vendor/asterion-format"], cwd=ROOT, text=True).strip())
+        self.assertEqual(contract["reviewedConsumer"]["nexusPinnedRuntime"], admission.FILES_COMMIT)
+        self.assertEqual(contract["reviewedConsumer"]["nexusPinnedRuntimeTree"], admission.FILES_TREE)
+        self.assertTrue(contract["reviewedConsumer"]["readOnly"])
         self.assertIn("researchBegin", contract["methods"])
         self.assertIn("researchCheck", contract["methods"])
         self.assertIn("source candidate only", contract["reviewedConsumer"]["runtimeStatus"])

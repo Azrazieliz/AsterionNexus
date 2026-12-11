@@ -223,7 +223,7 @@ val buildAsterionSdk by tasks.registering(Exec::class) {
             "ANDROID_NDK_HOST","JAVA_HOME","PREFIX","QNN_SDK_ROOT","QNN_ANDROID_LIB_DIR","QNN_DSP_LIB_DIR",
             "QNN_SDK_ARCHIVE","ASTERION_QAIRT_LOCAL_LICENSE_ACK","ASTERION_ANDROID_API",
             "ASTERION_COOPERATIVE_SHADERS","ASTERION_PHONE_QUALIFICATION_FIXTURES","GLSLC","ASTERION_GLSLANG",
-            "ASTERION_PYTHON","ASTERION_VULKAN_HEADERS","CARGO_HOME","RUSTUP_HOME","RUSTFLAGS")) {
+            "ASTERION_PYTHON","ASTERION_EXPECTED_SOURCE_REVISION","ASTERION_VULKAN_HEADERS","CARGO_HOME","RUSTUP_HOME","RUSTFLAGS")) {
         inputs.property(name, providers.environmentVariable(name).orElse(""))
     }
     for (name in listOf("QNN_SDK_ROOT","QNN_ANDROID_LIB_DIR","QNN_DSP_LIB_DIR")) {
@@ -256,11 +256,23 @@ val buildAsterionSdk by tasks.registering(Exec::class) {
     }
 }
 
+// Even an up-to-date local AAR must match the current checkout, linked
+// production receipt and installed platform. Do not rebuild just to verify.
+val verifyAsterionSdk by tasks.registering(Exec::class) {
+    dependsOn(buildAsterionSdk)
+    val root = rootProject.layout.projectDirectory
+    commandLine(providers.environmentVariable("ASTERION_PYTHON").orElse("python3").get(),
+        root.file("scripts/admit_asterion_runtime.py").asFile, "verify", root.asFile,
+        asterionSdk.get().asFile, nativeRuntimeProfile)
+}
+
 val sourceVerificationJar = layout.buildDirectory.file("asterion-source-verification/runtime-java-only.jar")
 val compileAsterionSourceVerification by tasks.registering(Exec::class) {
     val root = rootProject.layout.projectDirectory
     val script = root.file("scripts/compile_asterion_source_verification.sh")
     inputs.file(script)
+    inputs.file(root.file("scripts/admit_asterion_runtime.py"))
+    inputs.property("expectedFilesRevision", providers.environmentVariable("ASTERION_EXPECTED_SOURCE_REVISION").orElse(""))
     inputs.dir(root.dir("vendor/asterion-format/native/android/src"))
     inputs.property("runtimeRevision", providers.exec {
         workingDir(root.asFile)
@@ -271,7 +283,7 @@ val compileAsterionSourceVerification by tasks.registering(Exec::class) {
 }
 if (sourceVerification) gradle.taskGraph.whenReady {
     check(allTasks.none { task ->
-        task.path == ":app:buildAsterionSdk" ||
+        task.path in setOf(":app:buildAsterionSdk", ":app:verifyAsterionSdk") ||
             (task.project == project && task.name.matches(Regex("^(assemble|bundle|install|package|sign)(Debug|Release|Preview|Pilot|Phonepilot|Fieldpilot|Providerpilot|Acceptance)$")))
     }) { "Source-only verification must never produce an APK or consume a native runtime build" }
 }
@@ -281,7 +293,7 @@ dependencies {
         compileOnly(files(sourceVerificationJar).builtBy(compileAsterionSourceVerification))
         testImplementation(files(sourceVerificationJar).builtBy(compileAsterionSourceVerification))
     } else {
-        implementation(files(asterionSdk.map { it.file("asterion-runtime.aar") }).builtBy(buildAsterionSdk))
+        implementation(files(asterionSdk.map { it.file("asterion-runtime.aar") }).builtBy(verifyAsterionSdk))
     }
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.webkit:webkit:1.12.1")
