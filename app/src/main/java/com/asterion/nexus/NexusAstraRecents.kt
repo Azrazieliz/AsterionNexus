@@ -22,7 +22,7 @@ internal object NexusAstraRecents {
         .put("mode",r.mode).put("project",r.project).put("namespace",r.namespace).put("profile",r.profile)
         .put("revision",r.revision).put("opened",r.opened)
     internal fun historyKey(uri:String,specialist:String,mode:String,project:String,namespace:String,revision:String)=
-        NexusCorpusProtocol.digest(JSONArray().put(uri).put(specialist).put(mode).put(project).put(namespace).put(revision))
+        NexusCorpusProtocol.digest(NexusCorpusProtocol.canonical(JSONArray().put(uri).put(specialist).put(mode).put(project).put(namespace).put(revision)))
     private fun historyKey(r:Entry)=historyKey(r.uri.toString(),r.specialist,r.mode,r.project,r.namespace,r.revision)
     fun read(c:Context):List<Entry> = runCatching{
         val rows=JSONArray(prefs(c).getString("opened","[]"))
