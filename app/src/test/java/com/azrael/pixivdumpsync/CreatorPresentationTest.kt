@@ -4,6 +4,12 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CreatorPresentationTest {
+    @Test fun noPosterIsNotAHiddenOrLoadingPoster(){
+        assertEquals("Previews hidden",CreatorPresentation.preview(null))
+        assertEquals("Loading preview",CreatorPresentation.preview(RemotePreviewState.LOADING))
+        assertEquals("Preview unavailable",CreatorPresentation.preview(RemotePreviewState.UNAVAILABLE))
+        assertEquals("",CreatorPresentation.preview(RemotePreviewState.READY))
+    }
     @Test fun geometryUsesPanelWidthAndAccessibleType(){
         val narrow=CreatorPresentation.measure(212,1f,false)
         assertTrue(narrow.stack)

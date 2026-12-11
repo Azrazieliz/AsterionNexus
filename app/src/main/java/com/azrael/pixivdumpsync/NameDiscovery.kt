@@ -13,6 +13,12 @@ import java.net.URLEncoder
 data class NameWatch(val id:Long,val name:String,val source:String,val enabled:Boolean,
     val lastCheck:Long,val lastError:String?)
 class NameWatchDb(context:Context):SQLiteOpenHelper(context,"asterion_name_watches.sqlite",null,1){
+    override fun onConfigure(db:SQLiteDatabase){
+        super.onConfigure(db)
+        // SQLite LOWER/NOCASE alone does not normalize non-ASCII names.
+        db.setCustomScalarFunction("nexus_watch_key"){searchQueryKey(it.orEmpty())}
+    }
+
     override fun onCreate(db:SQLiteDatabase){
         db.execSQL("""CREATE TABLE name_watches(
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -114,20 +120,58 @@ class NameWatchDb(context:Context):SQLiteOpenHelper(context,"asterion_name_watch
             "id=? AND name=? AND source=? AND enabled=1",key(watch))==1
     }
 
-    internal data class Page(val rows:List<NameWatch>,val total:Int,val active:Int,val index:Int)
+    // Projection only: keep the original ids, spelling, history and switches.
+    // Never combine a blank search, a publisher article or another profile.
+    private val projected="""WITH watches AS (
+        SELECT id,name,source,enabled,last_check,last_error,
+            ROW_NUMBER() OVER(PARTITION BY nexus_watch_key(name),source ORDER BY enabled DESC,id) AS chosen,
+            COUNT(*) OVER(PARTITION BY nexus_watch_key(name),source) AS spellings
+        FROM name_watches) """
+    internal data class Page(val rows:List<NameWatch>,val total:Int,val active:Int,val index:Int,
+                             val variants:Set<Long>)
     internal fun page(index:Int,size:Int=12):Page {
         val limit=size.coerceIn(1,40)
-        val (total,active)=readableDatabase.rawQuery(
-            "SELECT COUNT(*),COALESCE(SUM(enabled),0) FROM name_watches",null)
+        val (total,active)=readableDatabase.rawQuery(projected+
+            "SELECT COUNT(*),COALESCE(SUM(enabled),0) FROM watches WHERE chosen=1",null)
             .use{it.moveToFirst();it.getInt(0) to it.getInt(1)}
         val actual=index.coerceIn(0,(total-1).coerceAtLeast(0)/limit)
         val rows=ArrayList<NameWatch>()
-        readableDatabase.rawQuery("""SELECT id,name,source,enabled,last_check,last_error
-            FROM name_watches ORDER BY name COLLATE NOCASE,id LIMIT ? OFFSET ?""",
+        val variants=HashSet<Long>()
+        readableDatabase.rawQuery(projected+"""SELECT id,name,source,enabled,last_check,last_error,spellings
+            FROM watches WHERE chosen=1 ORDER BY nexus_watch_key(name),id LIMIT ? OFFSET ?""",
             arrayOf(limit.toString(),(actual*limit).toString())).use{c->
-            while(c.moveToNext())rows.add(NameWatch(c.getLong(0),c.getString(1),
+            while(c.moveToNext()){
+                rows.add(NameWatch(c.getLong(0),c.getString(1),c.getString(2),
+                    c.getInt(3)==1,c.getLong(4),c.getString(5)))
+                if(c.getInt(6)>1)variants.add(c.getLong(0))
+            }
+        }
+        return Page(rows,total,active,actual,variants)
+    }
+
+    internal fun pageFor(watch:NameWatch,size:Int):Int=readableDatabase.rawQuery(projected+
+        """SELECT position FROM (SELECT name,source,
+            ROW_NUMBER() OVER(ORDER BY nexus_watch_key(name),id)-1 AS position
+            FROM watches WHERE chosen=1) WHERE nexus_watch_key(name)=? AND source=?""",
+        arrayOf(searchQueryKey(watch.name),watch.source)).use{c->
+            if(c.moveToFirst())c.getInt(0)/size.coerceIn(1,40) else 0
+        }
+
+    internal fun spellings(watch:NameWatch):List<NameWatch> {
+        val out=ArrayList<NameWatch>()
+        readableDatabase.rawQuery("""SELECT id,name,source,enabled,last_check,last_error
+            FROM name_watches WHERE nexus_watch_key(name)=? AND source=? ORDER BY id""",
+            arrayOf(searchQueryKey(watch.name),watch.source)).use{c->
+            while(c.moveToNext())out.add(NameWatch(c.getLong(0),c.getString(1),
                 c.getString(2),c.getInt(3)==1,c.getLong(4),c.getString(5)))}
-        return Page(rows,total,active,actual)
+        return out
+    }
+
+    internal fun activeIds():List<Long> {
+        val out=ArrayList<Long>()
+        readableDatabase.rawQuery(projected+"SELECT id FROM watches WHERE chosen=1 AND enabled=1",null)
+            .use{c->while(c.moveToNext())out.add(c.getLong(0))}
+        return out
     }
 
     fun setEnabled(id:Long,value:Boolean){
@@ -147,7 +191,7 @@ object NameCrawler {
      * Slow providers never block downloads or unrelated performers.
      */
     fun scan(context:Context,onStatus:(String)->Unit={}){
-        val ids=NameWatchDb(context).use{it.list().filter{watch->watch.enabled}.map{watch->watch.id}}
+        val ids=NameWatchDb(context).use{it.activeIds()}
         for(id in ids)scanCreator(context,id,onStatus)
     }
     /** Live, federated search of the currently enabled provider sites.

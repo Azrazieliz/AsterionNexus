@@ -33,6 +33,13 @@ internal object CreatorPresentation {
         return Geometry(columns,poster,stacked)
     }
 
+    fun preview(state:RemotePreviewState?)=when(state){
+        null->"Previews hidden"
+        RemotePreviewState.LOADING->"Loading preview"
+        RemotePreviewState.UNAVAILABLE->"Preview unavailable"
+        RemotePreviewState.READY->""
+    }
+
     fun source(watch:NameWatch):String {
         val host=SiteControls.key(watch.source)
         return when{
@@ -140,7 +147,7 @@ internal class CreatorFollowingPanel(private val a:Activity,private val retry:()
             subtitle.text=if(page.total==0)"No saved names yet"
                 else page.active.toString()+" active · "+(page.total-page.active)+" paused"
             if(page.total==0 && entry.childCount==0)form()
-            for(watch in page.rows)card(watch,watch.id==focus)
+            for(watch in page.rows)card(watch,watch.id==focus,watch.id in page.variants)
             if(page.total>perPage)pager(feed,index,(index+1)*perPage<page.total){directory(it)}
         }
     }
@@ -199,7 +206,7 @@ internal class CreatorFollowingPanel(private val a:Activity,private val retry:()
                 }
                 val current=checkNotNull(db.row(id))
                 CreatorNames.remember(app,name,"PERFORMERS",true)
-                val destination=db.list().indexOfFirst{it.id==id}.coerceAtLeast(0)/perPage
+                val destination=db.pageFor(current,perPage)
                 destination to current
             }
         }){(destination,watch)->
@@ -232,7 +239,7 @@ internal class CreatorFollowingPanel(private val a:Activity,private val retry:()
         }
     }
 
-    private fun card(watch:NameWatch,focus:Boolean) {
+    private fun card(watch:NameWatch,focus:Boolean,variants:Boolean) {
         val box=ui.card(a,if(dense)10 else 15)
         val headline=ui.row(a)
         val actions=column()
@@ -296,13 +303,31 @@ internal class CreatorFollowingPanel(private val a:Activity,private val retry:()
                 if(watch.enabled&&!retired)item(if(profile)"Check profile" else "Check title matches"){
                     checkSource(watch,actions)
                 }
-                if(!retired || watch.enabled)item(if(watch.enabled)"Pause" else "Resume"){
+                if(variants)item("Manage saved spellings"){
+                    read(actions,"Opening spellings…",{NameWatchDb(app).use{it.spellings(watch)}}){rows->
+                        val labels=rows.map{it.name+(if(it.enabled)" · Active" else " · Paused")}.toTypedArray()
+                        show(box,AlertDialog.Builder(a).setTitle("Saved spellings")
+                            .setItems(labels){_,position->
+                                val chosen=rows[position]
+                                val editor=AlertDialog.Builder(a).setTitle(chosen.name)
+                                    .setMessage("Only this saved spelling will change. Other entries stay as they are.")
+                                    .setNegativeButton("Cancel",null)
+                                    .setNeutralButton("Remove"){_,_->change(chosen,null,actions)}
+                                if(!retired||chosen.enabled)
+                                    editor.setPositiveButton(if(chosen.enabled)"Pause" else "Resume"){_,_->
+                                        change(chosen,!chosen.enabled,actions)
+                                    }
+                                show(box,editor)
+                            })
+                    }
+                }
+                else if(!retired || watch.enabled)item(if(watch.enabled)"Pause" else "Resume"){
                     change(watch,!watch.enabled,actions)
                 }
                 if(profile || PublicCreatorEvidence.isPublisherPage(watch.source))
                     item(if(profile)"Open profile" else "Open publisher reference"){visit(watch.source)}
                 item("Find a verified profile"){verify(watch.name,watch)}
-                item("Remove…"){
+                if(!variants)item("Remove…"){
                     show(box,AlertDialog.Builder(a).setTitle("Remove "+watch.name+"?")
                         .setMessage("This stops tracking without deleting saved videos.")
                         .setNegativeButton("Cancel",null)
@@ -376,6 +401,7 @@ internal class CreatorFollowingPanel(private val a:Activity,private val retry:()
                     else->"No exact title matches yet."
                 })
             }else{
+                if(!previews)body.addView(label(CreatorPresentation.preview(null),12f),ui.lp(a,6))
                 val grid=column()
                 body.addView(grid,ui.lp(a,6))
                 var layout:CreatorPresentation.Geometry?=null
@@ -412,6 +438,7 @@ internal class CreatorFollowingPanel(private val a:Activity,private val retry:()
                     isFocusable=true
                     setOnClickListener{select(it,watch,hit,attributed)}
                 }
+                val previewStatus=label("",12f).apply{visibility=View.GONE}
                 if(previews){
                     val poster=ImageView(a).apply{
                         visibility=View.GONE
@@ -423,6 +450,9 @@ internal class CreatorFollowingPanel(private val a:Activity,private val retry:()
                     })
                     VideoSearchPreviews.display(a,poster,hit.thumbnail,hit.url,width){state->
                         poster.visibility=if(state==RemotePreviewState.READY)View.VISIBLE else View.GONE
+                        val status=CreatorPresentation.preview(state)
+                        previewStatus.text=status
+                        previewStatus.visibility=if(status.isEmpty())View.GONE else View.VISIBLE
                     }
                 }
                 val host=SiteControls.key(hit.url)
@@ -436,7 +466,9 @@ internal class CreatorFollowingPanel(private val a:Activity,private val retry:()
                     maxLines=3;ellipsize=TextUtils.TruncateAt.END
                 })
                 text.addView(label(host+" · "+context,12f),ui.lp(a,4))
-                item.contentDescription=hit.title+", "+host+", "+context+". Show details"
+                text.addView(previewStatus,ui.lp(a,2))
+                // Keep the changing preview state accessible with the title and source.
+                item.isScreenReaderFocusable=true
                 item.addView(text,if(geometry.stack)ui.lp(a) else stretch())
                 line.addView(item,stretch().apply{if(position>0)marginStart=px(6)})
             }

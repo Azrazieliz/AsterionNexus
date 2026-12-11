@@ -75,6 +75,19 @@ internal object SearchEvidenceSimulation {
                 check(db.change(assigned,false) && !db.current(assigned,true))
                 check(!db.report(assigned,"stale check") && !db.change(assigned,null))
                 check(db.page(999,2).rows.size==1)
+                // Rows predate normalized insertion checks. Present one exact
+                // source identity without rewriting any of the physical rows.
+                db.writableDatabase.execSQL("INSERT INTO name_watches(name) VALUES('tina'),('élodie')")
+                check(db.add("Tina","https://www.pornhub.com/model/tina"))
+                val directory=db.page(0,12)
+                check(directory.total==4 && directory.active==3 && directory.variants.size==2)
+                check(db.list().size==6 && db.activeIds().size==3)
+                val tina=directory.rows.single{it.name=="Tina" && it.source.isEmpty()}
+                val spellings=db.spellings(tina)
+                check(spellings.map{it.name}==listOf("Tina","tina"))
+                check(db.pageFor(spellings.last(),1)==db.pageFor(tina,1))
+                check(db.change(tina,false) && db.current(spellings.last(),true))
+                check(db.list().size==6 && db.page(0).total==4)
                 SearchResultsDb(context).use{results->
                     val address="https://www.pornhub.com/view_video.php?viewkey=ph"
                     val ignored=(1..30).map{RankedHit("Jane with another Example",address+it,"Name match",score=500)}
