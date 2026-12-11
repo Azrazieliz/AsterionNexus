@@ -34,9 +34,7 @@ private data class AssemblyObservation(val job:WorkInfo?)
  * and a restored task all reconnect to the admitted WorkManager UUID. */
 @Composable
 internal fun NexusEpisodeRun(selection:NexusAssemblyRequest,recreated:Boolean,onClose:()->Unit){
-    val activity=LocalContext.current as Activity
-    val app=activity.applicationContext
-    val manager=remember(app){WorkManager.getInstance(app)}
+    val app=LocalContext.current.applicationContext
     var proposed by rememberSaveable{mutableStateOf(UUID.randomUUID().toString())}
     var submitted by rememberSaveable{mutableStateOf<String?>(null)}
     var enqueue by rememberSaveable{mutableStateOf(!recreated)}
@@ -75,23 +73,50 @@ internal fun NexusEpisodeRun(selection:NexusAssemblyRequest,recreated:Boolean,on
             LinearProgressIndicator(Modifier.fillMaxWidth())
             Text("Confirming ${selection.count} episodes…")
         }else key(id){
-            val observed by produceState<AssemblyObservation?>(null,id){
-                manager.getWorkInfoByIdFlow(UUID.fromString(id)).collect{value=AssemblyObservation(it)}
-            }
-            val job=observed?.job
-            when {
-                observed==null -> LinearProgressIndicator(Modifier.fillMaxWidth())
-                job==null -> {
-                    Text("This job is no longer retained. Check Library for an existing output before submitting again.")
-                    TextButton(onClick={retry()}){Text("Submit this order")}
-                }
-                else -> AssemblyStatus(job,onStop={manager.cancelWorkById(job.id)},onOpen={sha->
-                    NexusFileOpen.open(activity,NexusLibraryProvider.uriFor(activity,sha),"video/mp4",selection.title)
-                },onReview={episodes,title->
-                    NexusVideoEditActivity.open(activity,episodes,title,automatic=true)
-                },onRetry={retained->if(retained==selection)retry()})
-            }
+            EpisodeObserver(UUID.fromString(id),null,selection.title,
+                onMissing={retry()},onRetry={retained->if(retained==selection)retry()})
         }
+    }
+}
+
+/** Read the exact live/terminal job. Opening the notification, including
+ * after task death, cannot submit a job or silently follow a replacement. */
+@Composable
+internal fun NexusEpisodeReturn(id:UUID,pin:String,onClose:()->Unit){
+    Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(12.dp),
+        verticalArrangement=Arrangement.spacedBy(8.dp)){
+        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+            Text("Episode assembly",Modifier.weight(1f),style=MaterialTheme.typography.titleLarge)
+            TextButton(onClick=onClose){Text("Back")}
+        }
+        EpisodeObserver(id,pin,"Assembled episodes")
+    }
+}
+
+@Composable
+private fun EpisodeObserver(id:UUID,pin:String?,title:String,onMissing:(()->Unit)?=null,
+                            onRetry:((NexusAssemblyRequest)->Unit)?=null){
+    val activity=LocalContext.current as Activity
+    val app=activity.applicationContext
+    val manager=remember(app){WorkManager.getInstance(app)}
+    val observed by produceState<AssemblyObservation?>(null,id){
+        manager.getWorkInfoByIdFlow(id).collect{value=AssemblyObservation(it)}
+    }
+    val job=observed?.job
+    when {
+        observed==null -> LinearProgressIndicator(Modifier.fillMaxWidth())
+        job==null -> {
+            Text("This job is no longer retained. Check Library for an existing output before submitting again.")
+            if(onMissing!=null)TextButton(onClick=onMissing){Text("Submit this order")}
+        }
+        pin!=null && !NexusAssemblyAdmission.matchesNotice(id,pin,NexusAssemblyAdmission.Seen(
+            job.id,NexusEpisodeAssemblyWorker.requestPin(job.tags),job.state.isFinished)) ->
+            Text("This notification no longer matches its episode order.",color=MaterialTheme.colorScheme.error)
+        else -> AssemblyStatus(job,onStop={manager.cancelWorkById(job.id)},onOpen={sha->
+            NexusFileOpen.open(activity,NexusLibraryProvider.uriFor(activity,sha),"video/mp4",title)
+        },onReview={episodes,reviewTitle->
+            NexusVideoEditActivity.open(activity,episodes,reviewTitle,automatic=true)
+        },onRetry=onRetry)
     }
 }
 

@@ -61,6 +61,15 @@ class NexusAssemblyRequestTest {
         assertTrue(runCatching{accept()}.isFailure)
     }
 
+    @Test fun notificationNeverFollowsAReplacementEvenWithSameOrder(){
+        val seen=NexusAssemblyAdmission.Seen(mine,pin,false)
+        assertTrue(NexusAssemblyAdmission.matchesNotice(mine,pin,seen))
+        assertTrue(NexusAssemblyAdmission.matchesNotice(mine,pin,seen.copy(finished=true)))
+        assertFalse(NexusAssemblyAdmission.matchesNotice(mine,pin,seen.copy(id=previous)))
+        assertFalse(NexusAssemblyAdmission.matchesNotice(mine,pin,seen.copy(pin=b)))
+        assertFalse(NexusAssemblyAdmission.matchesNotice(mine,pin,null))
+    }
+
     @Test fun onlySuccessfulMatchingOutputCanOpen(){
         assertEquals(a,NexusAssemblyAdmission.output(true,pin,pin,a))
         assertEquals(a,NexusAssemblyAdmission.output(true,null,null,a)) // pre-upgrade job

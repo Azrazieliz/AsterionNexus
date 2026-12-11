@@ -72,6 +72,11 @@ internal object NexusAssemblyAdmission {
             (pin==null || NexusAssemblyRequest.HEX.matches(pin)) }
 
     data class Seen(val id:UUID,val pin:String?,val finished:Boolean)
+    // Unlike concurrent KEEP admission, a notification must never attach
+    // to a later run, even one with exactly the same selection.
+    fun matchesNotice(id:UUID,pin:String,seen:Seen?):Boolean =
+        seen != null && seen.id==id && seen.pin==pin && NexusAssemblyRequest.HEX.matches(pin)
+
     fun accepted(proposed:UUID,pin:String,seen:List<Seen>):UUID {
         require(NexusAssemblyRequest.HEX.matches(pin))
         seen.singleOrNull{it.id==proposed}?.let{

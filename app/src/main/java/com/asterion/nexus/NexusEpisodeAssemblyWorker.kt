@@ -119,8 +119,15 @@ internal class NexusEpisodeAssemblyWorker(context: Context, params: WorkerParame
         manager.createNotificationChannel(NotificationChannel(CHANNEL, "Episode assembly", NotificationManager.IMPORTANCE_LOW))
         val notification = Notification.Builder(applicationContext, CHANNEL)
             .setSmallIcon(android.R.drawable.stat_sys_upload)
-            .setContentTitle("Assembling episodes").setOngoing(true).build()
-        return ForegroundInfo(4405, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+            .setContentTitle("Assembling episodes").setOngoing(true)
+        val pin = inputData.getString("order")
+        if (pin != null && requestPin(tags) == pin) {
+            val target = NexusVideoEditActivity.observeAssembly(applicationContext, id, pin)
+            val open = android.app.PendingIntent.getActivity(applicationContext, 0, target,
+                android.app.PendingIntent.FLAG_IMMUTABLE or android.app.PendingIntent.FLAG_UPDATE_CURRENT)
+            notification.setContentText("See clip order, progress and stop controls").setContentIntent(open)
+        }
+        return ForegroundInfo(4405, notification.build(), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
     }
 
     companion object {

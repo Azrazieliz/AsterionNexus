@@ -13,6 +13,14 @@ import java.util.concurrent.atomic.AtomicBoolean
 /** Native timeline editor. Millisecond boundaries, reordered clips, export profile and cancellation. */
 class NexusVideoEditActivity:ComponentActivity(){
     companion object{
+        private const val OBSERVE="com.asterion.nexus.OBSERVE_EPISODE_ASSEMBLY"
+        // PendingIntent identity includes the worker UUID. No source URI,
+        // file name or credential is placed on the notification.
+        internal fun observeAssembly(context:Context,id:java.util.UUID,pin:String)=
+            Intent(context,NexusVideoEditActivity::class.java).setAction(OBSERVE)
+                .setData(android.net.Uri.fromParts("nexus-episode",id.toString(),null))
+                .putExtra("order",pin)
+
         fun open(context:Context,ids:List<String>,title:String,automatic:Boolean=false)=
             open(context,ids,title,automatic,false)
         fun open(context:Context,ids:List<String>,title:String,automatic:Boolean,autoExport:Boolean){
@@ -97,6 +105,14 @@ class NexusVideoEditActivity:ComponentActivity(){
     private lateinit var highlightButton:Button
     override fun onCreate(state:Bundle?){
         super.onCreate(state)
+        if(intent.action==OBSERVE){
+            val id=intent.data?.takeIf{it.scheme=="nexus-episode"}?.schemeSpecificPart
+                ?.let{runCatching{java.util.UUID.fromString(it)}.getOrNull()}
+            val pin=intent.getStringExtra("order")
+            if(id==null||pin==null||!NexusAssemblyRequest.HEX.matches(pin)){finish();return}
+            setContent{NexusSkin{NexusEpisodeReturn(id,pin){finish()}}}
+            return
+        }
         val registeredIds=intent.getStringArrayListExtra("sources").orEmpty()
         val cloudUris=intent.getStringArrayListExtra("cloud_uris").orEmpty()
         val cloudNames=intent.getStringArrayListExtra("cloud_names").orEmpty()
