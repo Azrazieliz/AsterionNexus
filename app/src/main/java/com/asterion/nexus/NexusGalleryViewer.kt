@@ -86,10 +86,11 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.runtime.saveable.rememberSaveable
-internal enum class NexusViewerPane { Details, Rating, Actions }
 
 import kotlin.math.min
 import kotlin.math.max
+
+internal enum class NexusViewerPane { Details, Rating, Actions }
 
 internal data class NexusGalleryItem(val key:String,val uri:Uri,val mime:String,val title:String,
     val geometryKey:String?=null)

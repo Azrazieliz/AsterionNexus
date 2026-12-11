@@ -1118,8 +1118,8 @@ object UnifiedDownloadsUi {
         // records, not the UI's recent subset; an unverified OS success is
         // not a verified acquisition. Publication remains a separate phase.
         val manager=a.getSystemService(DownloadManager::class.java)
-        val direct=DirectDownloadTracker.allStates(a)
-        val directStates=direct.mapNotNull{item->
+        val retainedDirect=DirectDownloadTracker.allStates(a)
+        val directStates=retainedDirect.mapNotNull{item->
             val receipt=OriginalReceiptState.get(a,item.job.id)
             when{
                 receipt in setOf("STAGED","DISMISSED")->null
