@@ -1,7 +1,6 @@
 package com.asterion.nexus
 
 import android.content.Context
-import android.content.Intent
 import android.net.Uri
 import org.json.JSONArray
 import org.json.JSONObject
@@ -21,13 +20,12 @@ internal object NexusNativeOpeningSettings {
         val value=JSONObject(raw)
         Saved(Uri.parse(value.getString("uri")),value.getString("digest"),value.getBoolean("durable")).also{
             require(it.uri.scheme=="content"&&it.digest.matches(Regex("[a-f0-9]{64}")))
-            require(c.contentResolver.persistedUriPermissions.any{grant->grant.uri==it.uri&&grant.isReadPermission})
+            require(NexusRetainedRead.has(c,it.uri))
         }
     }.getOrNull()
     fun remember(c:Context,source:Uri,revision:String,dependencies:List<Uri>,saved:Saved){
         require(saved.uri.scheme=="content"&&saved.digest.matches(Regex("[a-f0-9]{64}")))
-        c.contentResolver.takePersistableUriPermission(saved.uri,Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        require(c.contentResolver.persistedUriPermissions.any{it.uri==saved.uri&&it.isReadPermission})
+        NexusRetainedRead.retain(c,saved.uri)
         val store=prefs(c);val edit=store.edit()
         val records=store.all.entries.mapNotNull{(key,value)->runCatching{key to JSONObject(value as String).getLong("saved")}.getOrNull()}
             .sortedByDescending{it.second}

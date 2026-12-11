@@ -1,7 +1,6 @@
 package com.asterion.nexus
 
 import android.content.Context
-import android.content.Intent
 import android.net.Uri
 import android.os.CancellationSignal
 import android.os.SystemClock
@@ -87,16 +86,10 @@ internal object NexusNativeAcquisitionJobs {
         for(i in 0 until rows.length())add(Uri.parse(rows.getString(i)))
     }.distinct()
     private fun retain(c:Context,uri:Uri){
-        require(uri.scheme=="content"){"Background work requires a retained Android document permission"}
-        if(c.contentResolver.persistedUriPermissions.none{it.uri==uri&&it.isReadPermission})
-            c.contentResolver.takePersistableUriPermission(uri,Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        require(c.contentResolver.persistedUriPermissions.any{it.uri==uri&&it.isReadPermission}){
-            "This provider did not retain read permission; use one slice or choose a persistent document provider"
-        }
+        NexusRetainedRead.retain(c,uri)
     }
     private fun requirePermissions(c:Context,j:JSONObject){
-        val granted=c.contentResolver.persistedUriPermissions.filter{it.isReadPermission}.map{it.uri}.toSet()
-        require(references(j).all{it in granted}){"A retained document permission was revoked; restore it before resuming"}
+        require(references(j).all{NexusRetainedRead.has(c,it)}){"A retained document permission was revoked; restore it before resuming"}
     }
     private fun workingFile(c:Context,j:JSONObject):File{
         val root=File(c.filesDir,"asterion-documents").canonicalFile

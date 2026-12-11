@@ -1,0 +1,47 @@
+package com.asterion.nexus
+
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.provider.DocumentsContract
+
+/** Durable document read access only. This confers no native trust, compute,
+ * signing, learning or publication authority. Contents remain live inputs. */
+internal object NexusRetainedRead {
+    data class Tree(val authority:String,val id:String,val reference:String)
+    data class Document(val authority:String,val tree:String?,val id:String,val reference:String)
+    internal fun admitted(owned:Boolean,direct:Boolean,trees:List<Tree>,document:Document,
+                          child:(Tree,Document)->Boolean):Boolean{
+        if(owned||direct)return true
+        return trees.any{tree->
+            tree.authority==document.authority&&tree.id==document.tree&&
+                (tree.id==document.id||runCatching{child(tree,document)}.getOrDefault(false))
+        }
+    }
+    fun has(c:Context,uri:Uri):Boolean{
+        if(uri.scheme!="content")return false
+        val owned=runCatching{c.packageManager.resolveContentProvider(uri.authority.orEmpty(),0)?.packageName==c.packageName}.getOrDefault(false)
+        val permissions=c.contentResolver.persistedUriPermissions.filter{it.isReadPermission}
+        val direct=permissions.any{it.uri==uri}
+        if(owned||direct)return true
+        return runCatching{
+            if(!DocumentsContract.isTreeUri(uri)||!DocumentsContract.isDocumentUri(c,uri))return false
+            val document=Document(uri.authority?:return false,DocumentsContract.getTreeDocumentId(uri),
+                DocumentsContract.getDocumentId(uri),uri.toString())
+            val trees=permissions.mapNotNull{permission->runCatching{
+                val grant=permission.uri
+                if(!DocumentsContract.isTreeUri(grant))null else
+                    Tree(grant.authority?:return@runCatching null,DocumentsContract.getTreeDocumentId(grant),grant.toString())
+            }.getOrNull()}
+            admitted(false,false,trees,document){tree,doc->
+                val root=DocumentsContract.buildDocumentUriUsingTree(Uri.parse(tree.reference),tree.id)
+                DocumentsContract.isChildDocument(c.contentResolver,root,Uri.parse(doc.reference))
+            }
+        }.getOrDefault(false)
+    }
+    fun retain(c:Context,uri:Uri){
+        require(uri.scheme=="content"){"A durable Android document reference is required"}
+        if(!has(c,uri))c.contentResolver.takePersistableUriPermission(uri,Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        require(has(c,uri)){"Read access could not be retained; choose a persistent document provider"}
+    }
+}
