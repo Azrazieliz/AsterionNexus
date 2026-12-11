@@ -12,10 +12,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.GridItemSpan
-import androidx.compose.foundation.lazy.grid.items
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runInterruptible
 import androidx.compose.foundation.pager.HorizontalPager
@@ -38,9 +34,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.concurrent.Executors
 
+private val collectionReads = CollectionReadGate()
+
 private suspend fun <T> collectionQuery(read: () -> T): T =
     retryCollectionRead({ it is SQLiteDatabaseLockedException }) {
-        runInterruptible(Dispatchers.IO) { read() }
+        collectionReads.query { runInterruptible(Dispatchers.IO) { read() } }
     }
 
 private fun collectionReadMessage(error: Exception): String = when (error) {
@@ -108,6 +106,7 @@ internal fun NexusCollectionsPane(onOpen:(Uri,String,String,Int)->Unit,onCoreRou
     var retryRead by remember{mutableStateOf(false)}
     var busy by remember{mutableStateOf(false)}
     var moreDefs by remember{mutableStateOf(false)}
+    var previewEpoch by remember{mutableIntStateOf(0)}
     var entries by remember{mutableStateOf<List<CollectionMedia>>(emptyList())}
     var coreAfter by remember{mutableStateOf<Int?>(0)}
     var localAfter by remember{mutableStateOf<Long?>(0L)}
@@ -138,6 +137,7 @@ internal fun NexusCollectionsPane(onOpen:(Uri,String,String,Int)->Unit,onCoreRou
                 val rows=collectionQuery{StandaloneRuntime.nexusSmartCollections(ctx).list(60,offset)}
                 saved=if(reset)rows else saved+rows
                 moreDefs=rows.size==60;status=""
+                if(reset)previewEpoch++
             }catch(cancelled:CancellationException){throw cancelled}
             catch(e:Exception){status=collectionReadMessage(e);retryRead=true}
             finally{busy=false}
@@ -175,7 +175,7 @@ internal fun NexusCollectionsPane(onOpen:(Uri,String,String,Int)->Unit,onCoreRou
                     val registryRule=if(c.kind=="manual")"manual" to c.id else registryKind(c.rule)
                     if(registryRule!=null){
                         val registry=NexusRegistry(ctx)
-                        observedLocal=registry.collectionViewStamp()
+                        observedLocal=if(continued)registry.historyViewStamp() else registry.collectionViewStamp()
                         check(reset||observedLocal==expectedLocal){"Collection changed · refresh the view"}
                         if(la!=null&&continued){
                             if(capturedOrder!="Collection order"||capturedMetadata.active){
@@ -193,10 +193,10 @@ internal fun NexusCollectionsPane(onOpen:(Uri,String,String,Int)->Unit,onCoreRou
                             freshLocal=rows.map{localMedia(ctx,it)};all.addAll(freshLocal)
                             nextLocal=if(rows.size==60)rows.last().locationId else null
                         }
-                        check(observedLocal==registry.collectionViewStamp()){"Collection changed during query · refresh the view"}
+                        check(observedLocal==(if(continued)registry.historyViewStamp() else registry.collectionViewStamp())){"Collection changed during query · refresh the view"}
                     }
                     if(observedCore!="none")check(observedCore==StandaloneRuntime.nexusSmartCollections(ctx).viewStamp()){"Collection changed · refresh the view"}
-                    if(observedLocal!="none")check(observedLocal==NexusRegistry(ctx).collectionViewStamp()){"Collection changed · refresh the view"}
+                    if(observedLocal!="none")check(observedLocal==NexusRegistry(ctx).let{if(continued)it.historyViewStamp() else it.collectionViewStamp()}){"Collection changed · refresh the view"}
                     val accumulatedCore=previousCore+freshCore;val accumulatedLocal=previousLocal+freshLocal
                     val visible=if(capturedOrder=="Collection order"||continued)(if(reset)emptyList()else entries)+all else
                         NexusSearchOrder.prefix(capturedOrder,listOf(NexusSearchOrder.Stream(accumulatedCore,nextCore!=null),
@@ -246,12 +246,11 @@ internal fun NexusCollectionsPane(onOpen:(Uri,String,String,Int)->Unit,onCoreRou
             if(retryRead)TextButton(enabled=!busy,onClick={if(chosen==null)refresh() else load(true)}){Text("Refresh collections")}
         }
         if(chosen==null){
-            LazyVerticalGrid(columns=GridCells.Fixed(2),contentPadding=PaddingValues(6.dp),
-                horizontalArrangement=Arrangement.spacedBy(8.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
+            LazyColumn(contentPadding=PaddingValues(8.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
                 items(builtins+saved,key={it.id}){c->
-                    CollectionRow(c,enabled=!busy){select(c)}
+                    CollectionRow(c,enabled=!busy,revision=previewEpoch){select(c)}
                 }
-                if(moreDefs)item(span={GridItemSpan(2)}){TextButton(onClick={refresh(false)},enabled=!busy){Text("More collections")}}
+                if(moreDefs)item{TextButton(onClick={refresh(false)},enabled=!busy){Text("More collections")}}
             }
         }else if(!chosen.supported){
             Text("This imported collection has an unsupported rule format. Existing records are preserved.",modifier=Modifier.padding(12.dp))
@@ -415,43 +414,84 @@ internal fun NexusCollectionsPane(onOpen:(Uri,String,String,Int)->Unit,onCoreRou
         metadata=value;entries=emptyList();load(true)
     }
 }
-@Composable
-private fun CollectionRow(c:FusionSmartCollections.Collection,enabled:Boolean,onOpen:()->Unit){
-    val ctx=LocalContext.current
-    val preview by produceState<Bitmap?>(null,c.id,c.rule){
-        value=try{
-            val media=collectionQuery{
-                val r=if(c.kind=="manual")"manual" to c.id else registryKind(c.rule)
-                val registry=NexusRegistry(ctx)
-                val continuation=if(c.rule?.kind in setOf("continue_reading","continue_watching"))
-                    registry.recentContinuation(c.rule?.kind=="continue_watching",1).firstOrNull() else null
-                val local=if(continuation!=null)null else r?.let{registry.collectionPage(it.first,it.second,0,1).firstOrNull()}
-                when{
-                    continuation!=null->continuationMedia(continuation)
-                    local!=null->localMedia(ctx,local)
-                    c.kind!="manual"&&c.rule?.coreRule!=true->null // Registry-only rules have no Fusion row.
-                    else->{
-                        val store=StandaloneRuntime.nexusSmartCollections(ctx)
-                        val page=if(c.id=="virtual-rated")store.previewRule(c.rule!!,0,1) else store.page(c.id,0,1)
-                        page.entries.firstOrNull()?.let(::coreMedia)
-                    }
-                }
-            }
-            media?.let{withContext(Dispatchers.IO){collectionCover(ctx,it)}}
-        }catch(cancelled:CancellationException){throw cancelled}
-        catch(_:Exception){null}
+private data class CollectionSummary(
+    val candidates:List<CollectionMedia> = emptyList(),
+    val count:String = "Loading…",
+    val cover:Bitmap? = null,
+    val failed:Boolean = false
+)
+
+/** Sample the same complete set of stores as the collection viewer. A
+ * truncated page is a lower bound, never a guessed total or an empty tile. */
+private fun collectionSummary(ctx:android.content.Context,c:FusionSmartCollections.Collection):CollectionSummary{
+    if(!c.supported)return CollectionSummary(count="Imported rule unavailable")
+    val limit=8
+    val candidates=mutableListOf<CollectionMedia>()
+    var more=false
+    val core=if(c.kind=="manual"||c.rule?.coreRule==true)StandaloneRuntime.nexusSmartCollections(ctx) else null
+    val before=core?.viewStamp()
+    if(core!=null){
+        val page=if(c.id=="virtual-rated")core.previewRule(c.rule!!,0,limit) else core.page(c.id,0,limit)
+        candidates.addAll(page.entries.map(::coreMedia))
+        more=page.next!=null
     }
-    Surface(shape=androidx.compose.foundation.shape.RoundedCornerShape(14.dp),color=MaterialTheme.colorScheme.surfaceVariant){
-        Column(Modifier.fillMaxWidth().clickable(enabled=enabled,onClick=onOpen)){
-            Box(Modifier.fillMaxWidth().aspectRatio(1.25f).background(NexusVisual.imageBackdrop),contentAlignment=Alignment.Center){
-                preview?.let{Image(it.asImageBitmap(),null,Modifier.fillMaxSize(),contentScale=ContentScale.Fit)}
-                    ?:Text(c.name,Modifier.padding(12.dp),style=MaterialTheme.typography.titleMedium,maxLines=3,overflow=TextOverflow.Ellipsis)
+    val rule=if(c.kind=="manual")"manual" to c.id else registryKind(c.rule)
+    if(rule!=null){
+        val registry=NexusRegistry(ctx)
+        if(rule.first=="continue_reading"||rule.first=="continue_watching"){
+            val page=registry.continuationPage(rule.first=="continue_watching",Long.MAX_VALUE,"",limit)
+            candidates.addAll(page.items().map(::continuationMedia))
+            more=page.hasMore()
+        }else{
+            val rows=registry.collectionPage(rule.first,rule.second,0,limit+1)
+            candidates.addAll(rows.take(limit).map{localMedia(ctx,it)})
+            more=more||rows.size>limit
+        }
+    }
+    check(before==core?.viewStamp()){"Collection changed during query; refresh the view"}
+    val unique=candidates.distinctBy{it.uri.toString()}
+    return CollectionSummary(unique.take(3),collectionCount(unique.size,more))
+}
+
+private fun collectionContext(c:FusionSmartCollections.Collection):String=when(c.rule?.kind){
+    "continue_watching","continue_reading"->"Last opened"
+    "local_rating","manual_rating"->"Rated "+c.rule?.minRating+" or higher"
+    "offline_pin"->"Pinned for offline use"
+    "related_output"->"Linked originals"
+    "media_type"->c.rule?.value.orEmpty()
+    "character","series","tag","artist"->"By "+c.rule?.kind
+    else->if(c.kind=="manual")"Manual" else "Imported"
+}
+
+@Composable
+private fun CollectionRow(c:FusionSmartCollections.Collection,enabled:Boolean,revision:Int,onOpen:()->Unit){
+    val ctx=LocalContext.current
+    var retry by remember(c.id){mutableIntStateOf(0)}
+    val summary by key(c,revision,retry){produceState(CollectionSummary(),c,revision,retry){
+        try{
+            val snapshot=collectionQuery{collectionSummary(ctx,c)}
+            value=snapshot
+            // Never serialize decoding or original access behind the read gate.
+            for(item in snapshot.candidates){
+                val bitmap=runInterruptible(Dispatchers.IO){collectionCover(ctx,item)}?:continue
+                value=snapshot.copy(cover=bitmap)
+                break
             }
-            Column(Modifier.fillMaxWidth().padding(12.dp)){
+        }catch(cancelled:CancellationException){throw cancelled}
+        catch(error:Exception){value=CollectionSummary(count=collectionReadMessage(error),failed=true)}
+    }}
+    Surface(shape=androidx.compose.foundation.shape.RoundedCornerShape(12.dp),color=MaterialTheme.colorScheme.surfaceVariant){
+        Row(Modifier.fillMaxWidth().clickable(enabled=enabled,onClick=onOpen).padding(12.dp),
+            verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)){
+            summary.cover?.let{Image(it.asImageBitmap(),null,Modifier.size(64.dp),contentScale=ContentScale.Crop)}
+            Column(Modifier.weight(1f)){
                 Text(c.name,maxLines=2,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.titleSmall)
-                Text(if(!c.supported)"Imported rule" else if(c.kind=="manual")"Manual collection" else "Smart collection",
-                    style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                val titles=summary.candidates.take(2).joinToString(" · "){it.title.substringAfterLast('/')}
+                if(titles.isNotBlank())Text(titles,maxLines=1,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.bodyMedium)
+                Text(if(!c.supported||summary.failed)summary.count else summary.count+" · "+collectionContext(c),
+                    style=MaterialTheme.typography.bodySmall,color=if(summary.failed)MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
             }
+            if(summary.failed)TextButton(enabled=enabled,onClick={retry++}){Text("Retry")}
         }
     }
 }

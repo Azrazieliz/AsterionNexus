@@ -25,10 +25,14 @@ public final class NexusRegistry {
         }
         @Override public void onOpen(SQLiteDatabase db){
             super.onOpen(db);
-            if(!db.isReadOnly()){
+            if(!db.isReadOnly()&&!NexusCollectionRevision.installed(db)){
                 db.beginTransactionNonExclusive();
                 try{
-                    ensureHistoryMetadata(db);NexusCollectionRevision.install(db);db.setTransactionSuccessful();
+                    if(!NexusCollectionRevision.installed(db)){
+                        ensureHistoryMetadata(db);
+                        NexusCollectionRevision.install(db);
+                    }
+                    db.setTransactionSuccessful();
                 }finally{db.endTransaction();}
             }
         }
@@ -504,6 +508,12 @@ public final class NexusRegistry {
         // Initialize only the actual canonical registry, including additive
         // migrations, before an indexed text query joins its metadata.
         searchViewStamp();return app.getDatabasePath(DB_NAME);
+    }
+    private List<String> connectedHistoryScopes(){
+        return FgTeraboxClient.accounts(app).stream().map(a->a.scope).distinct().sorted().collect(java.util.stream.Collectors.toList());
+    }
+    String historyViewStamp(){
+        return collectionViewStamp()+":"+String.join(",",connectedHistoryScopes());
     }
     String collectionViewStamp(){
         Database helper=new Database(app);
@@ -1228,7 +1238,7 @@ public final class NexusRegistry {
      * never a capability to write, train or reopen an ungranted original. */
     public ContinuationViewPage continuationViewPage(boolean watching,com.ailm.android.runtime.FusionCollectionOrder.View view,String after,int limit)throws IOException{
         if(limit<1||limit>100||after==null||after.length()>65536)throw new IllegalArgumentException("Invalid history view cursor");
-        List<String> scopes=FgTeraboxClient.accounts(app).stream().map(a->a.scope).distinct().sorted().collect(java.util.stream.Collectors.toList());
+        List<String> scopes=connectedHistoryScopes();
         org.json.JSONObject selection=new org.json.JSONObject();
         try{
             selection.put("watching",watching).put("order",view.order).put("name",view.name)
@@ -1279,7 +1289,7 @@ public final class NexusRegistry {
                 }
                 if(!historyStamp.equals(NexusCollectionRevision.stamp(db)))throw new IOException("History changed during query; refresh the collection");
             }finally{helper.close();}
-            if(!scopes.equals(FgTeraboxClient.accounts(app).stream().map(a->a.scope).distinct().sorted().collect(java.util.stream.Collectors.toList())))
+            if(!scopes.equals(connectedHistoryScopes()))
                 throw new IOException("Connected history sources changed; refresh the collection");
             String next="";
             if(more&&last!=null)next=new org.json.JSONObject().put("view",pin).put("key",last.key).put("name",last.name)
@@ -1331,9 +1341,11 @@ public final class NexusRegistry {
         String total=watching?"duration_ms":"total";
         String filter=watching?"o.mime LIKE 'video/%' AND p.position_ms>0":"p.position<p.total-1";
         String time=Long.toString(afterUpdatedAt),size=Integer.toString(limit+1);
+        List<String> scopes=connectedHistoryScopes();
         Database helper=new Database(app);
         try{
             SQLiteDatabase db=helper.getReadableDatabase();
+            String historyStamp=NexusCollectionRevision.stamp(db);
             try(Cursor c=db.rawQuery("SELECT p.sha256,o.mime,l.display_name,p."+position+",p.updated_at,p."+total+",o.byte_length FROM "+table+
                 " p JOIN originals o ON o.sha256=p.sha256 JOIN locations l ON l.id=(SELECT MIN(id) FROM locations WHERE sha256=p.sha256)"+
                 " WHERE "+filter+" AND (p.updated_at<? OR (p.updated_at=? AND ('local:'||p.sha256)>?))"+
@@ -1358,20 +1370,36 @@ public final class NexusRegistry {
                     admitted++;
                 }
             }
-            for(FgTeraboxClient.Account account:FgTeraboxClient.accounts(app)){
+            for(String scope:scopes){
                 String cloudFilter=(watching?"p.mime LIKE 'video/%' AND p.position>0":"p.position<p.total-1")+
                     " AND substr(p.identity,1,length(p.scope)+1)=p.scope||':'";
-                try(Cursor c=db.rawQuery("SELECT p.uri,p.mime,p.name,p.identity,p.position,p.updated_at,p.total,COALESCE(p.source_bytes,-1),COALESCE(p.source_modified,0) FROM cloud_progress p"+
-                    " WHERE p.kind=? AND p.scope=? AND "+cloudFilter+
-                    " AND (p.updated_at<? OR (p.updated_at=? AND ('cloud:'||p.uri)>?))"+
-                    " AND NOT EXISTS (SELECT 1 FROM cloud_progress newer WHERE newer.scope=p.scope AND newer.kind=p.kind AND newer.uri=p.uri"+
-                    " AND substr(newer.identity,1,length(newer.scope)+1)=newer.scope||':'"+
-                    " AND (newer.updated_at>p.updated_at OR (newer.updated_at=p.updated_at AND newer.rowid>p.rowid)))"+
-                    " ORDER BY p.updated_at DESC,p.uri ASC LIMIT ?",
-                    new String[]{watching?"watch":"read",account.scope,time,time,afterKey,size})){
-                    while(c.moveToNext())result.add(new Continuation(Uri.parse(c.getString(0)),c.getString(1),c.getString(2),c.getString(3),c.getLong(4),c.getLong(5),c.getLong(6),c.getLong(7),c.getLong(8)));
+                String scanTime=time,scanKey=afterKey;
+                int admitted=0;
+                while(admitted<=limit){
+                    int seen=0;
+                    try(Cursor c=db.rawQuery("SELECT p.uri,p.mime,p.name,p.identity,p.position,p.updated_at,p.total,COALESCE(p.source_bytes,-1),COALESCE(p.source_modified,0) FROM cloud_progress p"+
+                        " WHERE p.kind=? AND p.scope=? AND "+cloudFilter+
+                        " AND (p.updated_at<? OR (p.updated_at=? AND ('cloud:'||p.uri)>?))"+
+                        " AND NOT EXISTS (SELECT 1 FROM cloud_progress newer WHERE newer.scope=p.scope AND newer.kind=p.kind AND newer.uri=p.uri"+
+                        " AND substr(newer.identity,1,length(newer.scope)+1)=newer.scope||':'"+
+                        " AND (newer.updated_at>p.updated_at OR (newer.updated_at=p.updated_at AND newer.rowid>p.rowid)))"+
+                        " ORDER BY p.updated_at DESC,p.uri ASC LIMIT ?",
+                        new String[]{watching?"watch":"read",scope,scanTime,scanTime,scanKey,size})){
+                        while(admitted<=limit&&c.moveToNext()){
+                            if(Thread.currentThread().isInterrupted())throw new java.util.concurrent.CancellationException();
+                            seen++;
+                            Uri uri=Uri.parse(c.getString(0));
+                            scanTime=Long.toString(c.getLong(5));scanKey="cloud:"+uri;
+                            if(!scope.equals(cloudScope(uri)))continue;
+                            result.add(new Continuation(uri,c.getString(1),c.getString(2),c.getString(3),c.getLong(4),c.getLong(5),c.getLong(6),c.getLong(7),c.getLong(8)));
+                            admitted++;
+                        }
+                    }
+                    if(seen<limit+1)break;
                 }
             }
+            if(!historyStamp.equals(NexusCollectionRevision.stamp(db))||!scopes.equals(connectedHistoryScopes()))
+                throw new IllegalStateException("History sources changed; refresh the collection");
         }finally{helper.close();}
         result.sort(Comparator.comparingLong(Continuation::updatedAt).reversed().thenComparing(NexusRegistry::continuationKey));
         HashSet<Uri> seen=new HashSet<>();
@@ -1508,24 +1536,25 @@ public final class NexusRegistry {
                 "FROM locations l JOIN originals o ON o.sha256=l.sha256 WHERE l.id=(SELECT MIN(other.id) FROM locations other WHERE other.sha256=l.sha256) AND "+filter;
             String from=" FROM ("+population+") i WHERE "+metadata.sql;
             args.addAll(metadata.args);
-            db.beginTransactionNonExclusive();
-            try{
-                com.ailm.android.runtime.FusionCollectionOrder.Anchor anchor=null;
-                if(after>0&&!view.order.equals("Collection order")){
-                    ArrayList<String> bound=new ArrayList<>(args);bound.add(Long.toString(after));
-                    try(Cursor c=db.rawQuery("SELECT i.image_id,i.filename,i.size_bytes,COALESCE(i.modified_at_ms,0)"+from+" AND i.image_id=?",bound.toArray(new String[0]))){
-                        if(!c.moveToFirst())throw new IllegalStateException("Collection membership or metadata changed; refresh the view");
-                        anchor=new com.ailm.android.runtime.FusionCollectionOrder.Anchor(c.getLong(0),c.getString(1),c.getLong(2),c.getLong(3));
-                    }
+            // BEGIN IMMEDIATE reserves the single WAL writer, even for a SELECT.
+            // Compare the trigger-backed frontier on both sides instead.
+            String before=NexusCollectionRevision.stamp(db);
+            com.ailm.android.runtime.FusionCollectionOrder.Anchor anchor=null;
+            if(after>0&&!view.order.equals("Collection order")){
+                ArrayList<String> bound=new ArrayList<>(args);bound.add(Long.toString(after));
+                try(Cursor c=db.rawQuery("SELECT i.image_id,i.filename,i.size_bytes,COALESCE(i.modified_at_ms,0)"+from+" AND i.image_id=?",bound.toArray(new String[0]))){
+                    if(!c.moveToFirst())throw new IllegalStateException("Collection membership or metadata changed; refresh the view");
+                    anchor=new com.ailm.android.runtime.FusionCollectionOrder.Anchor(c.getLong(0),c.getString(1),c.getLong(2),c.getLong(3));
                 }
-                com.ailm.android.runtime.FusionCollectionOrder.Predicate continuation=com.ailm.android.runtime.FusionCollectionOrder.after(view,after,anchor);
-                args.addAll(continuation.args);args.add(Integer.toString(limit));
-                try(Cursor c=db.rawQuery("SELECT i.image_id,i.sha256,i.filename,i.mime_type,i.source_kind,i.account_key,i.size_bytes"+from+
-                    " AND ("+continuation.sql+") ORDER BY "+com.ailm.android.runtime.FusionCollectionOrder.orderBy(view)+" LIMIT ?",args.toArray(new String[0]))){
-                    while(c.moveToNext())rows.add(item(c));
-                }
-                db.setTransactionSuccessful();
-            }finally{db.endTransaction();}
+            }
+            com.ailm.android.runtime.FusionCollectionOrder.Predicate continuation=com.ailm.android.runtime.FusionCollectionOrder.after(view,after,anchor);
+            args.addAll(continuation.args);args.add(Integer.toString(limit));
+            try(Cursor c=db.rawQuery("SELECT i.image_id,i.sha256,i.filename,i.mime_type,i.source_kind,i.account_key,i.size_bytes"+from+
+                " AND ("+continuation.sql+") ORDER BY "+com.ailm.android.runtime.FusionCollectionOrder.orderBy(view)+" LIMIT ?",args.toArray(new String[0]))){
+                while(c.moveToNext())rows.add(item(c));
+            }
+            if(!before.equals(NexusCollectionRevision.stamp(db)))
+                throw new IllegalStateException("Collection changed during query; refresh the view");
         }finally{helper.close();}
         return rows;
     }

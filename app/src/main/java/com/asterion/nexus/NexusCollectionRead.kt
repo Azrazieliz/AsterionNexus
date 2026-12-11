@@ -4,6 +4,23 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+
+/** Keep simultaneous tile subscriptions from repeatedly opening competing
+ * registry helpers. Never hold this gate during backoff or media decoding. */
+internal class CollectionReadGate {
+    private val gate = Mutex()
+    suspend fun <T> query(read: suspend () -> T): T = gate.withLock { read() }
+}
+
+internal fun collectionCount(visible: Int, more: Boolean): String = when {
+    visible == 0 && more -> "More items available"
+    visible == 0 -> "No items"
+    more -> "$visible+ items"
+    visible == 1 -> "1 item"
+    else -> "$visible items"
+}
 
 /** Only for side-effect-free collection queries. Never retry a write, a changed
  * snapshot or a media fetch. Back off outside the SQLite cursor and I/O worker. */

@@ -2,12 +2,37 @@ package com.asterion.nexus
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
 import org.junit.Assert.*
 import org.junit.Test
 
 class NexusCollectionReadTest {
     private class Locked : Exception()
     private val isLock: (Exception) -> Boolean = { it is Locked }
+
+    @Test fun overlappingPreviewReadsQueueAndReleaseOnCancellation() = runBlocking {
+        val gate = CollectionReadGate()
+        val wait = CompletableDeferred<Unit>()
+        val holder = async(start = CoroutineStart.UNDISPATCHED) { gate.query { wait.await() } }
+        val queued = async(start = CoroutineStart.UNDISPATCHED) { gate.query { "cancelled" } }
+        assertFalse(queued.isCompleted)
+        queued.cancelAndJoin()
+        val next = async(start = CoroutineStart.UNDISPATCHED) { gate.query { "complete" } }
+        assertFalse(next.isCompleted)
+        holder.cancelAndJoin()
+        assertEquals("complete", next.await())
+    }
+
+    @Test fun summaryDoesNotInventATotalOrCallAnIncompletePageEmpty() {
+        assertEquals("No items", collectionCount(0, false))
+        assertEquals("1 item", collectionCount(1, false))
+        assertEquals("5 items", collectionCount(5, false))
+        assertEquals("8+ items", collectionCount(8, true))
+        assertEquals("More items available", collectionCount(0, true))
+    }
 
     @Test fun transientLockReissuesReadAndReturnsOnlyCompleteRows() = runBlocking {
         var calls = 0

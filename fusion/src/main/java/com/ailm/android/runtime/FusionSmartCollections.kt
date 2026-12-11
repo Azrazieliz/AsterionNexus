@@ -132,22 +132,22 @@ class FusionSmartCollections(private val database:LocalDatabase){
         val filter=FusionCollectionOrder.filter(view)
         val selected="i.active=1 AND ("+where+") AND ("+filter.sql+")"
         val bound=args+filter.args
-        db.beginTransactionNonExclusive()
-        val rows=try{
-            val anchor=if(after==0||view.order=="Collection order")null else db.rawQuery(
-                "SELECT i.image_id,i.filename,COALESCE(i.size_bytes,-1),COALESCE(i.modified_at_ms,0) FROM images i WHERE "+selected+" AND i.image_id=?",
-                (bound+after.toString()).toTypedArray()).use{c->
-                check(c.moveToFirst()){"Collection membership or metadata changed; refresh the view"}
-                FusionCollectionOrder.Anchor(c.getLong(0),c.getString(1),c.getLong(2),c.getLong(3))
-            }
-            val continuation=FusionCollectionOrder.after(view,after.toLong(),anchor)
-            val result=db.rawQuery("SELECT i.image_id,i.uri,i.filename,i.mime_type,COALESCE(i.size_bytes,-1),COALESCE(i.modified_at_ms,0) FROM images i WHERE "+
-                selected+" AND ("+continuation.sql+") ORDER BY "+FusionCollectionOrder.orderBy(view)+" LIMIT ?",
-                (bound+continuation.args+(limit+1).toString()).toTypedArray()).use{c->
-                buildList{while(c.moveToNext())add(Entry(c.getInt(0),c.getString(1),c.getString(2),c.getString(3)?:"image/*",c.getLong(4),c.getLong(5)))}
-            }
-            db.setTransactionSuccessful();result
-        }finally{db.endTransaction()}
+        // Never claim the WAL writer for anchor + page reads. Reject an
+        // intervening mutation rather than exposing a mixed snapshot.
+        val before=FusionCollectionRevision.stamp(db)
+        val anchor=if(after==0||view.order=="Collection order")null else db.rawQuery(
+            "SELECT i.image_id,i.filename,COALESCE(i.size_bytes,-1),COALESCE(i.modified_at_ms,0) FROM images i WHERE "+selected+" AND i.image_id=?",
+            (bound+after.toString()).toTypedArray()).use{c->
+            check(c.moveToFirst()){"Collection membership or metadata changed; refresh the view"}
+            FusionCollectionOrder.Anchor(c.getLong(0),c.getString(1),c.getLong(2),c.getLong(3))
+        }
+        val continuation=FusionCollectionOrder.after(view,after.toLong(),anchor)
+        val rows=db.rawQuery("SELECT i.image_id,i.uri,i.filename,i.mime_type,COALESCE(i.size_bytes,-1),COALESCE(i.modified_at_ms,0) FROM images i WHERE "+
+            selected+" AND ("+continuation.sql+") ORDER BY "+FusionCollectionOrder.orderBy(view)+" LIMIT ?",
+            (bound+continuation.args+(limit+1).toString()).toTypedArray()).use{c->
+            buildList{while(c.moveToNext())add(Entry(c.getInt(0),c.getString(1),c.getString(2),c.getString(3)?:"image/*",c.getLong(4),c.getLong(5)))}
+        }
+        check(before==FusionCollectionRevision.stamp(db)){"Collection changed during query; refresh the view"}
         val items=rows.take(limit)
         return Page(items,if(rows.size>limit)items.last().imageId else null)
     }
