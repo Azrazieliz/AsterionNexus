@@ -174,7 +174,8 @@ def check():
     assert '"ACTIVE" -> {' in board and '"Active"' in board
     assert all(x in downloads for x in ('"Downloaded"','"Failed"','"Queued"','"Back to board"'))
     recent,history=downloads.split("    if(showCounts){",1)
-    assert 'val snapshot=ledger' in recent and 'val visible=snapshot.rows(filter)' in recent
+    assert 'val snapshot=ledger' in recent and 'else snapshot.rows(filter)' in recent
+    assert 'snapshot.rows("All").filter{it.key=="nexus-direct:"+focusedJob}' in recent, "Selected direct job is found by its own exact ID in the same snapshot"
     assert 'NexusDownloadBoardPolicy.project(UnifiedDownloadsUi.snapshotForNexus(ctx))' in recent
     assert 'totalsForNexus' not in recent and 'UnifiedDownloadsUi.totalsForNexus(ctx)' in history
     assert 'counts.filterKeys{it!="TeraBox"}.values' in history, "Historical acquisitions exclude storage"
@@ -183,7 +184,7 @@ def check():
     assert '"HELD","PAUSED" -> "Needs action"' in board and 'if(row.state!="DONE" || row.hasAction)' in board
     assert 'groups.getValue("Needs action").add(item)' in board, "Keep storage recovery and pending cleanup"
     assert 'if(filter=="Board"&&!fresh) emptyList()' in board, "Stale rows must not claim to be downloading now"
-    assert '"Recent records"' in recent and '"Full source counts"' in recent
+    assert '"Recent records"' in recent and '"Source ledger counts"' in recent
     fixed_feedback,scrolling_lane=downloads.split('        LazyColumn(modifier=Modifier.weight(1f)',1)
     assert 'actionError?.let{error->' in fixed_feedback and 'actionError?.let{error->' not in scrolling_lane, (
         "Download action failures must stay visible outside a scrolled history"
