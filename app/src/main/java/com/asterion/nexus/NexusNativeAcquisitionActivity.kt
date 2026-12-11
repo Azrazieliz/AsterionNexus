@@ -1,5 +1,8 @@
 package com.asterion.nexus
 
+import android.database.ContentObserver
+import android.os.Handler
+import android.os.Looper
 import android.net.Uri
 import android.os.Bundle
 import android.os.CancellationSignal
@@ -12,11 +15,16 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.channels.Channel
 import java.io.File
 import org.json.JSONObject
 
@@ -54,6 +62,15 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
         var confirming by remember{mutableStateOf<String?>(null)}
         var foregroundBusy by remember{mutableStateOf(false)}
         var backgroundJobs by remember{mutableStateOf<List<JSONObject>>(emptyList())}
+        var pane by rememberSaveable{mutableStateOf("jobs")}
+        var jobsLoaded by remember{mutableStateOf(false)}
+        var jobFilter by rememberSaveable{mutableStateOf(NexusNativeJobPresentation.CURRENT)}
+        var jobLimit by rememberSaveable{mutableIntStateOf(12)}
+        var stopJobId by remember{mutableStateOf<String?>(null)}
+        var jobReadError by remember{mutableStateOf("")}
+        val jobChanges=remember{Channel<Unit>(Channel.CONFLATED)}
+        val ownerLifecycle=this@NexusNativeAcquisitionActivity.lifecycle
+        var screenStarted by remember{mutableStateOf(ownerLifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))}
         var batchSelection by remember{mutableStateOf<Set<String>>(emptySet())}
         var batchConfirm by remember{mutableStateOf<String?>(null)}
         var batchBusy by remember{mutableStateOf(false)}
@@ -65,8 +82,8 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
         val backgroundActive=backgroundJobs.any{it.optString("family")==selectedFamily&&
             it.optString("state") in setOf("queued","running","waiting")}
         val busy=foregroundBusy||backgroundActive||batchBusy
-        fun run(action:suspend(CancellationSignal)->Unit){
-            if(busy)return
+        fun run(allowDuringBackground:Boolean=false,action:suspend(CancellationSignal)->Unit){
+            if(foregroundBusy||batchBusy||(!allowDuringBackground&&backgroundActive))return
             foregroundBusy=true;error=""
             val signal=CancellationSignal();running=signal
             scope.launch{
@@ -76,7 +93,27 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                 finally{if(running===signal)running=null;foregroundBusy=false}
             }
         }
-        fun refresh(){run{_->files=withContext(Dispatchers.IO){NexusNativeMigration.workingPackages(applicationContext)}}}
+        fun refresh(){run(allowDuringBackground=true){_->files=withContext(Dispatchers.IO){NexusNativeMigration.workingPackages(applicationContext)}}}
+        fun resetConfiguration(){
+            if(foregroundBusy||batchBusy)return
+            grant=null;sourceGrantUri=null;sourcePackageUri=null;local=null;key=null;dependencies=emptyList()
+            targetGrant=null;targetGrantUri=null;targetKey=null
+            creatorGrant=null;creatorGrantUri=null;creatorKey=null;reviewerFile=null;baselineUri=null
+            receipt=null;retained=null;creatorReceipt=null;creatorHistory=null;exportReceipt=null;creatorExportReceipt=null
+            confirming=null;authorized=false;error="";pane="configure"
+        }
+        fun changeJob(action:()->Unit){
+            if(batchBusy||foregroundBusy)return
+            batchBusy=true;error=""
+            scope.launch{
+                try{
+                    withContext(Dispatchers.IO){action()}
+                    jobChanges.trySend(Unit)
+                }catch(e:kotlinx.coroutines.CancellationException){throw e}
+                catch(e:Exception){error=e.message?:"Background operation unavailable";jobChanges.trySend(Unit)}
+                finally{batchBusy=false}
+            }
+        }
         fun execute(operation:String,materialize:Boolean=false,continuous:Boolean=false){
             val g=grant?:return;val f=local?:return;val k=key?:return
             if(!authorized)return
@@ -85,7 +122,7 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                 val plan=sourceGrantUri?:return
                 run{_->withContext(Dispatchers.IO){
                     NexusNativeAcquisitionJobs.enqueue(applicationContext,f,g,plan,k,selected,startInBackground=operation=="start")
-                };backgroundJobs=withContext(Dispatchers.IO){NexusNativeAcquisitionJobs.records(applicationContext)}}
+                };jobChanges.trySend(Unit);jobFilter=NexusNativeJobPresentation.CURRENT;pane="jobs"}
                 return
             }
             val materialization=if(materialize)NexusPrivateAcquiredCandidate.Authorization(targetGrant?:return,targetKey?:return)else null
@@ -104,7 +141,7 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                 val plan=sourceGrantUri?:return;val creatorPlan=creatorGrantUri?:return
                 run{_->withContext(Dispatchers.IO){
                     NexusNativeAcquisitionJobs.enqueue(applicationContext,f,g,plan,sourceKey,cooperating,creatorPlan,selected,startInBackground=operation=="start")
-                };backgroundJobs=withContext(Dispatchers.IO){NexusNativeAcquisitionJobs.records(applicationContext)}}
+                };jobChanges.trySend(Unit);jobFilter=NexusNativeJobPresentation.CURRENT;pane="jobs"}
                 return
             }
             creatorReceipt=null
@@ -114,15 +151,18 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                 }
             }}
         }
-        fun restore(job:JSONObject){run{signal->
-            val opening=withContext(Dispatchers.IO){NexusNativeAcquisitionJobs.opening(applicationContext,job,signal,requireLive=false)}
-            grant=opening.grant;sourceGrantUri=Uri.parse(job.getString("grantUri"));sourcePackageUri=null
+        fun restore(job:JSONObject){run(allowDuringBackground=true){signal->
+            val (fresh,opening)=withContext(Dispatchers.IO){
+                val record=checkNotNull(NexusNativeAcquisitionJobs.read(applicationContext,job.getString("id"))){"Retained job unavailable"}
+                record to NexusNativeAcquisitionJobs.opening(applicationContext,record,signal,requireLive=false)
+            }
+            grant=opening.grant;sourceGrantUri=Uri.parse(fresh.getString("grantUri"));sourcePackageUri=null
             local=opening.file;key=opening.key;dependencies=opening.dependencies
             creatorGrant=opening.creator?.grant;creatorKey=opening.creator?.targetKey;reviewerFile=opening.creator?.reviewerFile
-            creatorGrantUri=job.optString("creatorGrantUri").takeIf{it.isNotBlank()}?.let(Uri::parse)
+            creatorGrantUri=fresh.optString("creatorGrantUri").takeIf{it.isNotBlank()}?.let(Uri::parse)
             targetGrant=null;targetGrantUri=null;targetKey=null;baselineUri=null
             creatorReceipt=null;receipt=null;retained=null;creatorHistory=null;exportReceipt=null;creatorExportReceipt=null
-            authorized=false
+            authorized=false;pane="configure"
         }}
         val planPicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
             if(uri!=null)run{signal->
@@ -223,12 +263,35 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
         val creatorExportPicker=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")){uri->exportCreator(uri,false)}
         val creatorResumePicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->exportCreator(uri,true)}
         LaunchedEffect(Unit){refresh()}
-        LaunchedEffect(Unit){
+        DisposableEffect(jobChanges,ownerLifecycle){
+            val observer=object:ContentObserver(Handler(Looper.getMainLooper())){
+                override fun onChange(selfChange:Boolean){jobChanges.trySend(Unit)}
+            }
+            val subscribed=runCatching{
+                applicationContext.contentResolver.registerContentObserver(NexusNativeAcquisitionJobs.changes(applicationContext),false,observer)
+            }.isSuccess
+            val lifeObserver=LifecycleEventObserver{_,_->
+                screenStarted=ownerLifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+                if(screenStarted)jobChanges.trySend(Unit)
+            }
+            ownerLifecycle.addObserver(lifeObserver)
+            onDispose{
+                if(subscribed)applicationContext.contentResolver.unregisterContentObserver(observer)
+                ownerLifecycle.removeObserver(lifeObserver)
+            }
+        }
+        LaunchedEffect(screenStarted){
+            if(!screenStarted)return@LaunchedEffect
             while(true){
-                try{backgroundJobs=withContext(Dispatchers.IO){NexusNativeAcquisitionJobs.records(applicationContext)}}
-                catch(e:kotlinx.coroutines.CancellationException){throw e}
-                catch(e:Exception){error=e.message?:"Background native work unavailable"}
-                kotlinx.coroutines.delay(1500L)
+                try{
+                    backgroundJobs=withContext(Dispatchers.IO){NexusNativeAcquisitionJobs.records(applicationContext)}
+                    if(!jobsLoaded&&backgroundJobs.isEmpty()&&grant==null)pane="configure"
+                    jobsLoaded=true;jobReadError=""
+                }catch(e:kotlinx.coroutines.CancellationException){throw e}
+                catch(e:Exception){jobReadError=e.message?:"Background native work unavailable"}
+                // Durable writes notify immediately; the slow fallback also
+                // covers missed provider notifications and process recovery.
+                withTimeoutOrNull(15000L){jobChanges.receive()}
             }
         }
         LaunchedEffect(grant,local,dependencies,foregroundBusy,backgroundActive){
@@ -263,13 +326,21 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                     scope.launch{
                         try{
                             batchResult=withContext(Dispatchers.IO){NexusNativeAcquisitionJobs.applyBatch(applicationContext,selected,operation)}
-                            batchSelection=emptySet()
+                            batchSelection=emptySet();jobChanges.trySend(Unit)
                         }catch(e:kotlinx.coroutines.CancellationException){throw e}
                         catch(e:Exception){error=e.message?:"Selected work unavailable"}
                         finally{batchBusy=false}
                     }
                 }){Text("Confirm")}},
                 dismissButton={TextButton(onClick={batchConfirm=null}){Text("Cancel")}})
+        }
+        stopJobId?.let{id->
+            AlertDialog(onDismissRequest={stopJobId=null},title={Text("Stop this native job?")},
+                text={Text("Stop further scheduling for this exact job and request native cancellation. Committed work remains retained; a cancellation receipt is required before reporting success.")},
+                confirmButton={TextButton(enabled=!batchBusy&&!foregroundBusy,onClick={
+                    stopJobId=null;changeJob{NexusNativeAcquisitionJobs.stop(applicationContext,id)}
+                }){Text("Stop job")}},
+                dismissButton={TextButton(onClick={stopJobId=null}){Text("Keep job")}})
         }
         confirming?.let{operation->
             AlertDialog(onDismissRequest={confirming=null},title={Text(when(operation){
@@ -309,14 +380,36 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                 }}){Text("Confirm")}},
                 dismissButton={TextButton(onClick={confirming=null}){Text("Cancel")}})
         }
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+        val scroll=rememberScrollState()
+        LaunchedEffect(pane){scroll.scrollTo(0)}
+        Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(16.dp),
             verticalArrangement=Arrangement.spacedBy(8.dp)){
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
-                Text("Native File Creator acquisition",style=MaterialTheme.typography.titleLarge)
+                Text("Native work",modifier=Modifier.weight(1f),style=MaterialTheme.typography.titleLarge)
                 TextButton(onClick={finish()}){Text("Done")}
             }
-            if(backgroundJobs.isNotEmpty()){
-                Text("Native work",style=MaterialTheme.typography.titleMedium)
+            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                FilterChip(selected=pane=="jobs",onClick={pane="jobs"},label={Text("Jobs ("+backgroundJobs.size+")")})
+                FilterChip(selected=pane=="configure",onClick={pane="configure"},label={Text("Configure")})
+            }
+            if(pane=="jobs"){
+                Button(enabled=!foregroundBusy&&!batchBusy,onClick={resetConfiguration()}){Text("New operation")}
+                if(!jobsLoaded&&jobReadError.isBlank())LinearProgressIndicator(Modifier.fillMaxWidth())
+                if(jobReadError.isNotBlank()){
+                    Text(jobReadError,color=MaterialTheme.colorScheme.error)
+                    TextButton(onClick={jobChanges.trySend(Unit)}){Text("Retry")}
+                }
+                if(jobsLoaded&&backgroundJobs.isEmpty())Text("No retained native jobs. Configure an authorized operation to begin.")
+                val filtered=backgroundJobs.filter{NexusNativeJobPresentation.matches(jobFilter,it.optString("state"),it.optBoolean("unreadable"))}
+                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                    for(filter in NexusNativeJobPresentation.filters){
+                        val count=backgroundJobs.count{NexusNativeJobPresentation.matches(filter,it.optString("state"),it.optBoolean("unreadable"))}
+                        FilterChip(selected=jobFilter==filter,onClick={jobFilter=filter;jobLimit=12},
+                            label={Text(filter+" "+count)})
+                    }
+                }
+                if(backgroundJobs.isNotEmpty()&&filtered.isEmpty())Text("No jobs in this view.")
+                if(backgroundJobs.isNotEmpty()){
                 val selected=backgroundJobs.filter{it.optString("id") in batchSelection}
                 val resumeSelected=selected.isNotEmpty()&&selected.size==batchSelection.size&&
                     selected.all{NexusNativeAcquisitionJobs.batchEligible(it,"resume")}&&
@@ -348,7 +441,7 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                         catch(e:Exception){error=e.message?:"Continuation scheduling recovery unavailable"}
                     }
                 }){Text("Recover queued work")}
-                backgroundJobs.forEach{job->
+                filtered.take(jobLimit).forEach{job->
                     val id=job.getString("id");val state=job.getString("state")
                     ElevatedCard(Modifier.fillMaxWidth()){
                         Column(Modifier.padding(12.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
@@ -377,23 +470,24 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                             if(state=="boundary")Text("Reached the native stage boundary. No new publication or acceptance is implied.")
                             job.optString("error").takeIf{it.isNotBlank()}?.let{Text(it,color=MaterialTheme.colorScheme.error)}
                             if(!job.optBoolean("unreadable")&&!batchBusy)Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                                fun change(action:()->Unit){
-                                    scope.launch{
-                                        try{withContext(Dispatchers.IO){action()};backgroundJobs=withContext(Dispatchers.IO){NexusNativeAcquisitionJobs.records(applicationContext)}}
-                                        catch(e:kotlinx.coroutines.CancellationException){throw e}
-                                        catch(e:Exception){error=e.message?:"Background operation unavailable"}
-                                    }
-                                }
                                 if(state in setOf("queued","running","waiting"))
-                                    TextButton(onClick={change{NexusNativeAcquisitionJobs.pause(applicationContext,id)}}){Text("Pause")}
+                                    TextButton(enabled=!foregroundBusy,onClick={changeJob{NexusNativeAcquisitionJobs.pause(applicationContext,id)}}){Text("Pause")}
                                 if(state in setOf("paused","blocked","waiting"))
-                                    TextButton(onClick={change{NexusNativeAcquisitionJobs.resume(applicationContext,id)}}){Text("Resume")}
-                                if(state !in setOf("cancelled","withdrawn"))TextButton(onClick={change{NexusNativeAcquisitionJobs.stop(applicationContext,id)}}){Text("Stop native job")}
+                                    TextButton(enabled=!foregroundBusy,onClick={changeJob{NexusNativeAcquisitionJobs.resume(applicationContext,id)}}){Text("Resume")}
+                                if(state !in setOf("cancelled","withdrawn"))TextButton(enabled=!foregroundBusy,onClick={stopJobId=id}){Text("Stop job")}
                             }
-                            if(!job.optBoolean("unreadable"))TextButton(enabled=!busy,onClick={restore(job)}){Text("Open exact file controls")}
+                            if(!job.optBoolean("unreadable"))TextButton(enabled=!foregroundBusy&&!batchBusy,onClick={restore(job)}){Text("Open exact file controls")}
                         }
                     }
                 }
+                if(filtered.size>jobLimit)TextButton(onClick={jobLimit+=12}){Text("Show more jobs")}
+                }
+            }
+            if(pane=="configure"){
+            if(backgroundActive){
+                Text("This exact native family is already active. Its signed progress is retained in Jobs.")
+                TextButton(onClick={pane="jobs"}){Text("View active work")}
+                TextButton(enabled=!foregroundBusy&&!batchBusy,onClick={resetConfiguration()}){Text("Configure a different operation")}
             }
             Text("Configure native work once, then start or resume the retained operation. Ordinary Library reading remains independent.")
             Button(enabled=!busy,onClick={planPicker.launch(arrayOf("application/json","text/plain"))}){Text("Select exact owner acquisition grant")}
@@ -519,6 +613,7 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
             receipt?.let{r->
                 Text("Native result",style=MaterialTheme.typography.titleMedium)
                 NexusNativeReceiptCard(r)
+            }
             }
             if(foregroundBusy){LinearProgressIndicator(Modifier.fillMaxWidth());TextButton(onClick={running?.cancel()}){Text("Interrupt current slice")}}
             if(error.isNotBlank())Text(error,color=MaterialTheme.colorScheme.error)
