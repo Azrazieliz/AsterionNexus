@@ -161,6 +161,9 @@ internal object NexusNativeAcquisitionJobs {
         val mode=if(startInBackground&&(creator!=null||!exactStart))"start" else "advance"
         val j=JSONObject().put("id",id).put("family",family).put("kind",kind)
             .put("workingName",f.name).put("namespace",g.namespace).put("revision",g.revision).put("job",g.job)
+            .put("targetNamespace",creator?.grant?.namespace?:g.request.getString("namespace"))
+            .put("targetDerivative",creator?.grant?.profile?:g.request.getString("derivative"))
+            .put("evidenceSummary",evidenceSummary(g))
             .put("grantUri",grantUri.toString()).put("grantPin",grantPin(g)).put("keyUri",key.toString())
             .put("dependencies",JSONArray(dependencies.map{it.toString()}))
             .put("generation",Math.addExact(previous?.optLong("generation",0L)?:0L,1L))
@@ -180,6 +183,57 @@ internal object NexusNativeAcquisitionJobs {
         write(c,j)
         previous?.let{cancelActivation(c,it)}
         schedule(c,j);return id
+    }
+    internal fun evidenceSummary(g:NexusNativeAcquisition.Grant):JSONObject{
+        fun count(bindings:JSONObject):Long=bindings.keys().asSequence().fold(0L){n,name->
+            Math.addExact(n,bindings.getJSONObject(name).getLong("selectionCount"))
+        }
+        return JSONObject().put("construction",count(g.bindings))
+            .put("development",count(g.evaluationBindings.optJSONObject("development")?:JSONObject()))
+            .put("sealed",count(g.evaluationBindings.optJSONObject("sealed")?:JSONObject()))
+    }
+    internal fun batchEligible(j:JSONObject,operation:String):Boolean=
+        !j.optBoolean("unreadable")&&ids.matches(j.optString("id"))&&ids.matches(j.optString("family"))&&
+            when(operation){
+                "resume"->j.optString("mode") in setOf("start","advance")&&j.optString("state") in setOf("paused","blocked","waiting")
+                "pause"->j.optString("state") in activeStates
+                else->false
+            }
+    internal fun batchRoster(rows:List<JSONObject>,selected:List<String>,operation:String):List<JSONObject>{
+        require(operation in setOf("resume","pause"))
+        require(selected.size in 1..16&&selected.distinct().size==selected.size&&selected.all{ids.matches(it)}){
+            "Select one to sixteen distinct retained jobs"
+        }
+        val roster=selected.map{id->rows.singleOrNull{it.optString("id")==id}
+            ?:error("Selected retained job unavailable")}
+        require(roster.all{batchEligible(it,operation)}){"One selected job changed state; inspect the current selection"}
+        if(operation=="resume")require(roster.map{it.getString("family")}.distinct().size==roster.size){
+            "Select only one continuation per exact signed job"
+        }
+        return roster
+    }
+    /** An explicit batch action over existing host records. Each activation
+     * remains independently pinned, verified and bounded by the existing
+     * native worker. A partial failure never relabels other jobs successful. */
+    @Synchronized fun applyBatch(c:Context,selected:List<String>,operation:String):JSONObject{
+        val roster=batchRoster(records(c),selected,operation)
+        val results=JSONObject()
+        for(row in roster){
+            val id=row.getString("id")
+            try{
+                if(operation=="resume"){
+                    // Verify the live public grant and retained dependencies
+                    // before scheduling; the worker independently reopens it.
+                    opening(c,row,CancellationSignal())
+                    resume(c,id)
+                }else pause(c,id)
+                results.put(id,JSONObject().put("requested",operation).put("state",read(c,id)?.optString("state")?:"unavailable"))
+            }catch(e:Exception){
+                if(e is InterruptedException){Thread.currentThread().interrupt();throw e}
+                results.put(id,JSONObject().put("requested",operation).put("error",e.message?:"Retained activation unavailable"))
+            }
+        }
+        return results
     }
     private fun cancelActivation(c:Context,j:JSONObject){
         val name=workerName(j.getString("id"),j.getLong("generation"))

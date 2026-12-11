@@ -54,13 +54,17 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
         var confirming by remember{mutableStateOf<String?>(null)}
         var foregroundBusy by remember{mutableStateOf(false)}
         var backgroundJobs by remember{mutableStateOf<List<JSONObject>>(emptyList())}
+        var batchSelection by remember{mutableStateOf<Set<String>>(emptySet())}
+        var batchConfirm by remember{mutableStateOf<String?>(null)}
+        var batchBusy by remember{mutableStateOf(false)}
+        var batchResult by remember{mutableStateOf<JSONObject?>(null)}
         var receipt by remember{mutableStateOf<JSONObject?>(null)}
         var retained by remember{mutableStateOf<JSONObject?>(null)}
         var error by remember{mutableStateOf("")}
         val selectedFamily=grant?.let{g->local?.let{f->NexusAcquisitionReceipts.identity(g.namespace,g.revision,g.job,f.name)}}
         val backgroundActive=backgroundJobs.any{it.optString("family")==selectedFamily&&
             it.optString("state") in setOf("queued","running","waiting")}
-        val busy=foregroundBusy||backgroundActive
+        val busy=foregroundBusy||backgroundActive||batchBusy
         fun run(action:suspend(CancellationSignal)->Unit){
             if(busy)return
             foregroundBusy=true;error=""
@@ -234,6 +238,26 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
             }catch(e:kotlinx.coroutines.CancellationException){throw e}
             catch(e:Exception){error=e.message?:"Retained Creator receipt unavailable"}
         }
+        batchConfirm?.let{operation->
+            val selected=batchSelection.toList()
+            AlertDialog(onDismissRequest={batchConfirm=null},
+                title={Text(if(operation=="resume")"Resume selected native work?" else "Pause selected native work?")},
+                text={Text(if(operation=="resume")
+                    "Continue "+selected.size+" selected retained job(s) with their existing targets, evidence, authority and numerical controls. Each reopens its own native signed journal. No new learning rights or publication."
+                    else "Pause "+selected.size+" selected job(s). Already committed native progress is preserved.")},
+                confirmButton={TextButton(enabled=!batchBusy,onClick={
+                    batchConfirm=null;batchBusy=true;error=""
+                    scope.launch{
+                        try{
+                            batchResult=withContext(Dispatchers.IO){NexusNativeAcquisitionJobs.applyBatch(applicationContext,selected,operation)}
+                            batchSelection=emptySet()
+                        }catch(e:kotlinx.coroutines.CancellationException){throw e}
+                        catch(e:Exception){error=e.message?:"Selected work unavailable"}
+                        finally{batchBusy=false}
+                    }
+                }){Text("Confirm")}},
+                dismissButton={TextButton(onClick={batchConfirm=null}){Text("Cancel")}})
+        }
         confirming?.let{operation->
             AlertDialog(onDismissRequest={confirming=null},title={Text(when(operation){
                 "authorize"->"Authorize native E09 acquisition?"
@@ -279,7 +303,27 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                 TextButton(onClick={finish()}){Text("Done")}
             }
             if(backgroundJobs.isNotEmpty()){
-                Text("Background native work",style=MaterialTheme.typography.titleMedium)
+                Text("Native work",style=MaterialTheme.typography.titleMedium)
+                val selected=backgroundJobs.filter{it.optString("id") in batchSelection}
+                val resumeSelected=selected.isNotEmpty()&&selected.size==batchSelection.size&&
+                    selected.all{NexusNativeAcquisitionJobs.batchEligible(it,"resume")}&&
+                    selected.map{it.optString("family")}.distinct().size==selected.size
+                val pauseSelected=selected.isNotEmpty()&&selected.size==batchSelection.size&&
+                    selected.all{NexusNativeAcquisitionJobs.batchEligible(it,"pause")}
+                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(4.dp)){
+                    TextButton(enabled=!foregroundBusy&&!batchBusy&&resumeSelected,onClick={batchConfirm="resume"}){Text("Resume selected ("+selected.size+")")}
+                    TextButton(enabled=!foregroundBusy&&!batchBusy&&pauseSelected,onClick={batchConfirm="pause"}){Text("Pause selected")}
+                    if(batchSelection.isNotEmpty())TextButton(enabled=!batchBusy,onClick={batchSelection=emptySet()}){Text("Clear")}
+                }
+                batchResult?.let{result->
+                    for(id in result.keys()){
+                        val row=result.getJSONObject(id)
+                        val target=backgroundJobs.firstOrNull{it.optString("id")==id}
+                        Text((target?.optString("targetNamespace")?.takeIf{it.isNotBlank()}?:id.take(12))+
+                            ": "+row.optString("error",row.optString("state")),
+                            color=if(row.has("error"))MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface)
+                    }
+                }
                 Text("Actual signed journals own progress. Pausing interrupts the current slice; resuming inspects it before advancing. Stopping is confirmed only by a native cancellation receipt.")
                 TextButton(enabled=!foregroundBusy,onClick={
                     scope.launch{
@@ -295,7 +339,21 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                     val id=job.getString("id");val state=job.getString("state")
                     ElevatedCard(Modifier.fillMaxWidth()){
                         Column(Modifier.padding(12.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
-                            Text(job.getString("kind")+" · "+job.getString("namespace"))
+                            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(4.dp)){
+                                if(NexusNativeAcquisitionJobs.batchEligible(job,"resume")||NexusNativeAcquisitionJobs.batchEligible(job,"pause"))
+                                    Checkbox(checked=id in batchSelection,enabled=!batchBusy&&(id in batchSelection||batchSelection.size<16),onCheckedChange={
+                                        batchSelection=if(it)batchSelection+id else batchSelection-id
+                                    })
+                                Column(Modifier.weight(1f)){
+                                    Text(if(job.optString("kind")=="creator")"Construction" else "Acquisition",style=MaterialTheme.typography.titleMedium)
+                                    Text(job.optString("targetNamespace").ifBlank{job.getString("namespace")})
+                                    job.optString("targetDerivative").takeIf{it.isNotBlank()}?.let{Text(it+" · exact retained target")}
+                                    job.optJSONObject("evidenceSummary")?.let{evidence->
+                                        Text("Evidence locations: "+evidence.optLong("construction")+" construction · "+
+                                            evidence.optLong("development")+" development · "+evidence.optLong("sealed")+" sealed")
+                                    }
+                                }
+                            }
                             Text(when{
                                  state=="withdrawn"->"Start request withdrawn before dispatch; no native cancellation attempted"
                                  job.optString("mode")=="cancel"&&state!="cancelled"->"Cancellation requested · "+state
@@ -305,7 +363,7 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                             job.optJSONObject("receipt")?.let{NexusNativeReceiptCard(it)}
                             if(state=="boundary")Text("Reached the native stage boundary. No new publication or acceptance is implied.")
                             job.optString("error").takeIf{it.isNotBlank()}?.let{Text(it,color=MaterialTheme.colorScheme.error)}
-                            if(!job.optBoolean("unreadable"))Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                            if(!job.optBoolean("unreadable")&&!batchBusy)Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
                                 fun change(action:()->Unit){
                                     scope.launch{
                                         try{withContext(Dispatchers.IO){action()};backgroundJobs=withContext(Dispatchers.IO){NexusNativeAcquisitionJobs.records(applicationContext)}}

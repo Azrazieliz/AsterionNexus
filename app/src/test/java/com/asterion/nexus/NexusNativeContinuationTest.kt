@@ -102,6 +102,23 @@ class NexusNativeContinuationTest {
         }
         j.put("state","queued");j.remove("snapshotRequestId");assertFalse(NexusNativePreparation.recoverable(j))
     }
+    @Test fun batchOnlyResumesExplicitlySelectedDistinctNativeFamilies(){
+        fun job(id:Char,family:Char,state:String,mode:String="advance")=JSONObject()
+            .put("id",id.toString().repeat(64)).put("family",family.toString().repeat(64))
+            .put("state",state).put("mode",mode)
+        val a=job('a','1',"paused");val b=job('b','2',"blocked");val other=job('c','1',"paused")
+        val terminal=job('d','3',"boundary");val cancelling=job('e','4',"waiting","cancel")
+        val rows=listOf(a,b,other,terminal,cancelling)
+        fun select(vararg ids:JSONObject)=NexusNativeAcquisitionJobs.batchRoster(rows,ids.map{it.getString("id")},"resume")
+        assertEquals(listOf(a,b),select(a,b))
+        assertTrue(runCatching{select(a,other)}.isFailure)
+        assertTrue(runCatching{select(a,a)}.isFailure)
+        assertTrue(runCatching{select(terminal)}.isFailure)
+        assertTrue(runCatching{select(cancelling)}.isFailure)
+        assertTrue(runCatching{select()}.isFailure)
+        assertTrue(NexusNativeAcquisitionJobs.batchEligible(cancelling,"pause"))
+        assertFalse(NexusNativeAcquisitionJobs.batchEligible(terminal,"pause"))
+    }
     @Test fun publicGrantChangesCannotRetargetBackgroundAuthority(){
         val admission=NexusNativeTaskOptions.Admission(JSONObject().put("trustedKeys",JSONObject().put("owner","public")),
             JSONObject().put("work",10),4096,8192,16384)
