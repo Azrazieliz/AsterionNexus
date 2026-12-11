@@ -125,36 +125,51 @@ object NexusCloudIdentity{
         check(expected==null||expected==remote){"Selected cloud file changed; reopen its details"}
         val client=FgTeraboxClient.forScope(context,remote.account)
         client.requireScope(remote.account)
-        val sha=MessageDigest.getInstance("SHA-256");val md5=MessageDigest.getInstance("MD5")
         val key="nexus-cloud-identity:"+remote.account+":"+remote.fsId
         val registry=NexusRegistry(context)
         registry.job(key,"QUEUED",0,null)
         var count=0L
         try{
             registry.job(key,"RECEIVING",0,null)
-            client.openRangeStream(remote.path,0,remote.bytes,FgTeraboxDocumentsProvider.revisionForUri(uri)).use{input->
-                val buffer=ByteArray(262144);var last=0L;var emptyReads=0
-                while(true){
-                    if(stop()||Thread.currentThread().isInterrupted)throw InterruptedIOException("Verification stopped")
-                    val n=input.read(buffer);if(n<0)break
-                    if(n==0){if(++emptyReads>8)throw IOException("Cloud verification made no progress");continue}
-                    emptyReads=0
-                    if(n>remote.bytes-count)throw IOException("Cloud stream exceeded selected size")
-                    destination?.write(buffer,0,n)
-                    count+=n;sha.update(buffer,0,n);md5.update(buffer,0,n)
-                    if(count-last>=4L*1024*1024){client.requireScope(remote.account);progress(count,remote.bytes);last=count}
+            if(stop()||Thread.currentThread().isInterrupted)throw NexusCloudReadback.Stopped()
+            val revision=FgTeraboxDocumentsProvider.revisionForUri(uri)
+            // Explicit rating saves must not keep retrying a cached link for a
+            // previous same-size object when the scoped URI has no revision.
+            val stream=if(expected!=null&&destination==null)
+                client.openVerificationStream(remote.path,remote.bytes,revision)
+            else client.openRangeStream(remote.path,0,remote.bytes,revision)
+            val fingerprint=stream.use{input->
+                var last=0L
+                NexusCloudReadback.read(input,remote.bytes,remote.md5,destination,stop){received->
+                    count=received
+                    if(count-last>=4L*1024*1024){
+                        client.requireScope(remote.account)
+                        progress(count,remote.bytes)
+                        last=count
+                    }
                 }
             }
-            check(!stop()&&count==remote.bytes&&hex(md5.digest())==remote.md5){"Complete cloud bytes not confirmed"}
+            if(stop()||Thread.currentThread().isInterrupted)throw NexusCloudReadback.Stopped()
             val current=selected(context,uri)
             check(current==remote){"Remote identity changed during verification"}
-            if(stop()||Thread.currentThread().isInterrupted)throw InterruptedIOException("Verification stopped")
+            if(stop()||Thread.currentThread().isInterrupted)throw NexusCloudReadback.Stopped()
             client.requireScope(remote.account)
             registry.job(key,"BYTES_COMPLETE",count,null)
-            val item=registry.registerVerifiedRemote(hex(sha.digest()),remote.account,remote.fsId,remote.path,count,remote.md5,mime,title)
+            val item=registry.registerVerifiedRemote(fingerprint,remote.account,remote.fsId,remote.path,count,remote.md5,mime,title)
             registry.job(key,"INDEXED",count,null)
             progress(count,count)
             return item
-        }catch(e:Exception){registry.job(key,"FAILED",count,e.javaClass.simpleName);throw e}
+        }catch(e:Exception){
+            val code=when(e){
+                is NexusCloudReadback.Incomplete->"CLOUD_SHORT_READ"
+                is NexusCloudReadback.ChecksumMismatch->"CLOUD_MD5_MISMATCH"
+                is NexusCloudReadback.Stopped->"CLOUD_VERIFY_STOPPED"
+                else->e.javaClass.simpleName
+            }
+            // A second failure writing the diagnostic must not hide the first.
+            try{registry.job(key,"FAILED",count,code)}
+            catch(logging:Exception){if(logging!==e)e.addSuppressed(logging)}
+            throw e
+        }
     }
 }

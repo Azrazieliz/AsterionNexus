@@ -1,0 +1,63 @@
+package com.asterion.nexus
+
+import java.io.EOFException
+import java.io.IOException
+import java.io.InputStream
+import java.io.InterruptedIOException
+import java.io.OutputStream
+import java.security.MessageDigest
+
+/** First proof of a selected cloud original, when there is no trusted SHA yet.
+ * Stream ownership and post-read account/revision checks stay with the caller. */
+internal object NexusCloudReadback {
+    class Incomplete(val received: Long, val expected: Long) :
+        EOFException("Original ended early ($received/$expected bytes). Retry verification.")
+    class ChecksumMismatch : IOException("Original checksum mismatch. Retry verification.")
+    class Stopped : InterruptedIOException("Verification stopped")
+
+    fun read(
+        input: InputStream,
+        extent: Long,
+        expectedMd5: String,
+        destination: OutputStream?,
+        stop: () -> Boolean,
+        received: (Long) -> Unit
+    ): String {
+        require(extent > 0 && expectedMd5.matches(Regex("[0-9a-f]{32}")))
+        fun active() {
+            if (Thread.currentThread().isInterrupted || stop()) throw Stopped()
+        }
+        val sha = MessageDigest.getInstance("SHA-256")
+        val md5 = MessageDigest.getInstance("MD5")
+        val buffer = ByteArray(256 * 1024)
+        var count = 0L
+        var emptyReads = 0
+        while (true) {
+            active()
+            val n = try { input.read(buffer) } catch (e: EOFException) {
+                active()
+                if (count < extent) throw Incomplete(count, extent).also { it.initCause(e) }
+                throw e
+            }
+            // Cancellation can arrive while a blocking read returns EOF.
+            active()
+            if (n < 0) break
+            if (n == 0) {
+                if (++emptyReads > 8) throw IOException("Cloud verification made no progress")
+                continue
+            }
+            emptyReads = 0
+            if (n > extent - count) throw IOException("Cloud stream exceeded selected size")
+            destination?.write(buffer, 0, n)
+            sha.update(buffer, 0, n)
+            md5.update(buffer, 0, n)
+            count += n
+            received(count)
+        }
+        if (count != extent) throw Incomplete(count, extent)
+        if (hex(md5.digest()) != expectedMd5) throw ChecksumMismatch()
+        return hex(sha.digest())
+    }
+
+    private fun hex(bytes: ByteArray) = bytes.joinToString("") { "%02x".format(it.toInt() and 255) }
+}

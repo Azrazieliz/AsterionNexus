@@ -1216,14 +1216,27 @@ public final class FgTeraboxClient {
         return originalStream(path,offset,expectedLength,revision);
     }
 
+    /** Integrity retries must not reuse a path-only link for an older object.
+     * This is still one authorized read; a supplied revision is always checked. */
+    public InputStream openVerificationStream(String path,long expectedLength,FgCloudRevision.Selection revision)throws Exception{
+        if(expectedLength<=0||(revision!=null&&expectedLength!=revision.size))
+            throw new IllegalArgumentException("Invalid verification extent");
+        return originalStream(path,0L,expectedLength,revision,true);
+    }
+
     private InputStream originalStream(String path,long offset,long expectedLength,FgCloudRevision.Selection revision)throws Exception{
+        return originalStream(path,offset,expectedLength,revision,false);
+    }
+
+    private InputStream originalStream(String path,long offset,long expectedLength,FgCloudRevision.Selection revision,
+                                       boolean freshLink)throws Exception{
         String safe=safePath(path);
         String scope=metadataScope();
         for(int attempt=0;attempt<2;attempt++){
             if(!scope.isEmpty())requireScope(scope);
             // Each new media stream/seek revalidates the selected version;
             // it cannot inherit a link resolved for a newer same-sized path.
-            URL url=new URL(liveLink(safe,revision,revision!=null));
+            URL url=new URL(liveLink(safe,revision,freshLink||revision!=null));
             for(int redirect=0;redirect<7;redirect++){
                 if(!"https".equalsIgnoreCase(url.getProtocol()))
                     throw new IOException("Insecure TeraBox media redirect");
