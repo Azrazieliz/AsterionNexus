@@ -6,6 +6,7 @@ import android.os.CancellationSignal
 import android.os.ParcelFileDescriptor
 import android.system.Os
 import android.util.AtomicFile
+import com.openlocal.office.core.FgTeraboxDocumentsProvider
 import org.json.JSONObject
 import java.io.File
 import java.io.FileNotFoundException
@@ -53,6 +54,37 @@ internal object NexusNativeWorkingSource {
         requireSame(checkNotNull(read(record)),pin)
     }
 
+    // SAF listings can still supply a tb:/, tb2: or size-only tb3: locator.
+    // Keep the selected grant verbatim. Never manufacture a new URI or treat
+    // today's metadata as evidence of an older, unobserved object identity.
+    internal fun cloudRecord(bound:NexusViewerOriginalPin.Bound)=JSONObject()
+        .put("account",bound.account).put("path",bound.revision.path)
+        .put("fsId",bound.revision.objectId).put("modified",bound.revision.modified)
+        .put("bytes",bound.revision.size).put("md5",bound.md5)
+
+    internal fun requireCloud(pin:JSONObject,observed:JSONObject?){
+        if(observed==null&&!pin.has("cloudRevision"))return
+        val recorded=pin.optJSONObject("cloudRevision")
+        require(recorded!=null&&observed!=null&&observed.getLong("bytes")==pin.getLong("bytes")&&
+            p.same(recorded,observed)){"Original cloud revision changed or was never captured"}
+    }
+
+    private fun cloud(c:Context,uri:Uri,signal:CancellationSignal):JSONObject?{
+        if(uri.authority!=FgTeraboxDocumentsProvider.AUTHORITY||
+            FgTeraboxDocumentsProvider.revisionForUri(uri)!=null)return null
+        signal.throwIfCanceled()
+        val hint=FgTeraboxDocumentsProvider.sizeHint(uri)
+        require(hint>=0||android.provider.DocumentsContract.getDocumentId(uri).startsWith("tb:/"))
+        val client=FgTeraboxDocumentsProvider.clientForUri(c,uri)
+        val scope=client.metadataScope()
+        val path=FgTeraboxDocumentsProvider.cloudPath(uri)
+        client.requireScope(scope)
+        val row=client.fileDetails(path)
+        signal.throwIfCanceled()
+        client.requireScope(scope)
+        return cloudRecord(NexusViewerOriginalPin().bind(scope,path,hint,null,row))
+    }
+
     /** Pre-link crash: a pin alone is not an admitted file. Retry rechecks
      * the selected URI, independent SHA and actual native baseline. A linked
      * file is never silently retargeted or reset to an earlier revision. */
@@ -73,6 +105,11 @@ internal object NexusNativeWorkingSource {
                 // filename exists. An existing signed file is not URI proof.
                 val tmp=if(existing)null else File.createTempFile("native-source-", ".part",dir)
                 try{
+                    val record=ledger(c,dest)
+                    val previous=read(record)
+                    val observed=cloud(c,uri,signal)
+                    if(previous!=null&&observed!=null)requireCloud(previous,observed)
+                    val md5=observed?.getString("md5")?.takeIf{it.isNotEmpty()}?.let{MessageDigest.getInstance("MD5")}
                     val digest=MessageDigest.getInstance("SHA-256")
                     var total=0L
                     val fd=c.contentResolver.openFileDescriptor(uri,"r",signal)
@@ -87,12 +124,16 @@ internal object NexusNativeWorkingSource {
                                     val n=input.read(block)
                                     if(n<0)break
                                     require(n>0&&n<=max-total){"Working package exceeds admitted extent"}
-                                    digest.update(block,0,n);output?.write(block,0,n);total+=n
+                                    digest.update(block,0,n);md5?.update(block,0,n)
+                                    output?.write(block,0,n);total+=n
                                 }
                                 fd.checkError()
                                 output?.fd?.sync()
                             }
                         }finally{signal.setOnCancelListener(null)}
+                    }
+                    if(md5!=null)require(p.hex(md5.digest())==checkNotNull(observed).getString("md5")){
+                        "Cloud original checksum changed"
                     }
                     val sha=p.hex(digest.digest())
                     val branch=tmp?:dest
@@ -100,9 +141,12 @@ internal object NexusNativeWorkingSource {
                     if(!existing)inspect(branch)
                     val pin=JSONObject().put("version",1).put("profile",profile).put("namespace",namespace)
                         .put("baseline",baseline).put("uri",uri.toString()).put("bytes",total).put("sha256",sha)
+                    if(observed!=null){
+                        pin.put("cloudRevision",observed)
+                        requireCloud(pin,cloud(c,uri,signal))
+                    }
                     signal.throwIfCanceled()
-                    val record=ledger(c,dest)
-                    val previouslyBound=read(record)!=null
+                    val previouslyBound=previous!=null
                     try{
                         remember(record,pin)
                         if(tmp!=null){
@@ -135,10 +179,12 @@ internal object NexusNativeWorkingSource {
     }
 
     /** Owner-requested recheck, not an implicit refresh of a historical
-     * branch. TeraBox account and SAF locator are part of the exact URI. */
+     * branch. An unversioned grant also needs its original cloud receipt. */
     fun verify(c:Context,f:File,namespace:String,revision:String,selected:Uri,signal:CancellationSignal):String{
         require(source(c,f,namespace,revision)==selected){"Select the exact originally linked document"}
         val receipt=checkNotNull(read(ledger(c,f)))
+        val observed=cloud(c,selected,signal)
+        requireCloud(receipt,observed)
         val hash=receipt.getString("sha256")
         val fd=c.contentResolver.openFileDescriptor(selected,"r",signal)
             ?:throw IOException("Original document unavailable")
@@ -149,6 +195,7 @@ internal object NexusNativeWorkingSource {
                 fd.checkError()
             }finally{signal.setOnCancelListener(null)}
         }
+        if(observed!=null)requireCloud(receipt,cloud(c,selected,signal))
         return hash
     }
 
