@@ -34,14 +34,14 @@ class NexusImageViewerActivity : ComponentActivity() {
                     val panelHeight=(maxHeight*.45f).coerceAtLeast(100.dp).coerceAtMost(maxHeight)
                     Box(Modifier.fillMaxSize()
                         .nexusMetadataGesture(true,!zoomed&&!metadata){metadata=true;chrome=false}){
-                        NexusImageSurface(item,Modifier.fillMaxSize(),preview=thumbnail,
+                        NexusImageSurface(item,Modifier.fillMaxSize(),preview=thumbnail,feedbackVisible=!metadata,
                             onTap={if(metadata)metadata=false else chrome=!chrome},onZoom={zoomed=it},
                             onLongPress={NexusFileDetails.showRating(this@NexusImageViewerActivity,item.uri,item.mime,item.title)})
                     }
                     if(chrome&&!metadata){
                         androidx.compose.material3.Surface(Modifier.align(Alignment.TopCenter).fillMaxWidth(),color=NexusVisual.panel){
                             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-                                NexusImageChrome(item,1,1,false,Modifier.weight(1f)){finish()}
+                                NexusImageChrome(item,1,1,false,Modifier.weight(1f),metadata={metadata=true;chrome=false}){finish()}
                                 NexusImageActions(item)
                             }
                         }

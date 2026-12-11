@@ -17,7 +17,7 @@ internal class NexusViewerOriginalPin {
 
         fun verifyDigest(digest: ByteArray) {
             if (hasChecksum && digest.joinToString("") { "%02x".format(it.toInt() and 255) } != md5)
-                throw NexusCloudReadback.ChecksumMismatch()
+                throw NexusCloudReadback.ChecksumMismatch("Original image checksum mismatch")
         }
 
         fun requireSame(scope: String, checksum: String) {

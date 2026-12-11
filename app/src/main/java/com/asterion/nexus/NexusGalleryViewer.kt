@@ -13,6 +13,9 @@ import androidx.activity.compose.setContent
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.border
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -136,11 +139,21 @@ internal fun NexusGalleryDialog(
             viewerWindow?.let(::configureNexusViewerWindow)
             onDispose{}
         }
-        val metadataItem=items.firstOrNull{it.key==metadataKey}
+        // Always derive both highlight and sheet from the current selection,
+        // including a restored orientation or a late settled-page callback.
+        val metadataItem=current?.takeIf{metadataKey!=null}
         val horizontal=mode=="Pages"||horizontalContinuous
         BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black).safeDrawingPadding()){
-            val panelWidth=(maxWidth*.46f).coerceAtLeast(120.dp).coerceAtMost(maxWidth)
-            val panelHeight=(maxHeight*.45f).coerceAtLeast(100.dp).coerceAtMost(maxHeight)
+            val wide=maxWidth>=600.dp&&maxWidth>maxHeight
+            val panelWidth=(maxWidth*.48f).coerceAtLeast(184.dp).coerceAtMost(maxWidth)
+            val panelHeight=(maxHeight*(if(wide)0.48f else 0.45f)).coerceAtLeast(136.dp).coerceAtMost(maxHeight)
+            val feedbackVisible=metadataItem==null&&!(chrome&&(loading||failed)&&at>=items.lastIndex-1)
+            fun Modifier.activeTarget(item:NexusGalleryItem):Modifier=
+                if(metadataItem==null||metadataItem.key!=item.key||metadataItem.uri!=item.uri)this
+                else border(3.dp,NexusVisual.silver).semantics{
+                    selected=true
+                    stateDescription="Showing details for "+item.title
+                }
             // Navigation and metadata are temporary overlays; neither
             // changes the actual image viewport, page or zoom transform.
             Box(Modifier.fillMaxSize().background(Color.Black)
@@ -164,7 +177,8 @@ internal fun NexusGalleryDialog(
                     val item=items[index]
                     val thumbnail=preview(item)
                     if(index==pager.settledPage)key(item.key){
-                        NexusImageSurface(item,Modifier.fillMaxSize(),preview=thumbnail,
+                        NexusImageSurface(item,Modifier.fillMaxSize().activeTarget(item),preview=thumbnail,
+                            feedbackVisible=feedbackVisible,
                             onTap={if(metadataKey!=null)metadataKey=null else chrome=!chrome},
                             onPageTap={fraction->
                                 if(metadataKey!=null)metadataKey=null
@@ -194,7 +208,11 @@ internal fun NexusGalleryDialog(
                 // The first visible item may be a tiny remnant of the
                 // previous image. Track the item occupying the largest
                 // part of the viewport, including the metadata/rating target.
-                LaunchedEffect(list){
+                LaunchedEffect(list,metadataKey){
+                    // During a rotation keep the explicitly highlighted image;
+                    // a taller neighbour is not a new selection. Closing the
+                    // sheet resumes live viewport tracking.
+                    if(metadataKey!=null)return@LaunchedEffect
                     snapshotFlow{
                         val info=list.layoutInfo
                         info.visibleItemsInfo.maxByOrNull{entry->
@@ -229,10 +247,11 @@ internal fun NexusGalleryDialog(
                         val fallback=measured?:.82f
                         (item.geometryKey?.let{NexusGalleryRows.known(it,fallback)}?:fallback).coerceIn(.18f,8f)
                     }
-                    val dimensions=if(horizontal)Modifier.fillMaxHeight().aspectRatio(ratio,matchHeightConstraintsFirst=true)
-                        else Modifier.fillMaxWidth().aspectRatio(ratio)
+                    val dimensions=(if(horizontal)Modifier.fillMaxHeight().aspectRatio(ratio,matchHeightConstraintsFirst=true)
+                        else Modifier.fillMaxWidth().aspectRatio(ratio)).activeTarget(item)
                     if(loadedKey==item.key||zoomed==item.key){
-                        NexusImageSurface(item,dimensions,preview=thumbnail,onTap={if(metadataKey!=null)metadataKey=null else chrome=!chrome},
+                        NexusImageSurface(item,dimensions,preview=thumbnail,feedbackVisible=feedbackVisible,
+                            onTap={if(metadataKey!=null)metadataKey=null else chrome=!chrome},
                             onZoom={value->if(value)zoomed=item.key else if(zoomed==item.key)zoomed=null},
                             onLongPress=activity?.let{owner->{NexusFileDetails.showRating(owner,item.uri,item.mime,item.title)}})
                     }else if(thumbnail!=null){
@@ -250,7 +269,7 @@ internal fun NexusGalleryDialog(
                 Surface(Modifier.align(Alignment.TopCenter).fillMaxWidth(),color=NexusVisual.panel){
                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
                     Text("${(at+1).coerceIn(1,items.size)} / ${items.size}"+if(hasMore)"+" else "",
-                        Modifier.weight(1f).padding(start=12.dp),color=NexusVisual.text,fontSize=12.sp)
+                        Modifier.weight(1f).padding(start=12.dp),color=NexusVisual.text,fontSize=15.sp,maxLines=1)
                     NexusFloatingAction("Back","Close viewer",onClose)
                     Box{
                         NexusFloatingAction("Filter","Viewing mode"){showLayouts=true}
@@ -288,7 +307,7 @@ internal fun NexusGalleryDialog(
                 NexusViewerMetadata(activity,metadataItem,
                     if(horizontal)Modifier.align(Alignment.BottomCenter).fillMaxWidth().heightIn(max=panelHeight)
                     else Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(panelWidth),
-                    horizontal){metadataKey=null}
+                    horizontal,"${at+1} / ${items.size}"+if(hasMore)"+" else ""){metadataKey=null}
             }
             if(chrome&&(loading||failed)&&at>=items.lastIndex-1){
                 Surface(modifier=Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(6.dp),
@@ -332,7 +351,8 @@ internal fun Modifier.nexusMetadataGesture(horizontalBrowsing:Boolean,enabled:Bo
 }
 
 @Composable
-internal fun NexusViewerMetadata(activity:Activity,item:NexusGalleryItem,modifier:Modifier,horizontalBrowsing:Boolean,onClose:()->Unit){
+internal fun NexusViewerMetadata(activity:Activity,item:NexusGalleryItem,modifier:Modifier,horizontalBrowsing:Boolean,
+                                 position:String?=null,onClose:()->Unit){
     var retry by remember(item.key,item.uri){mutableIntStateOf(0)}
     val lifecycle=LocalLifecycleOwner.current.lifecycle
     DisposableEffect(lifecycle,item.uri){
@@ -350,23 +370,46 @@ internal fun NexusViewerMetadata(activity:Activity,item:NexusGalleryItem,modifie
         catch(_:Exception){"Metadata unavailable"}
     }}
     val rating by key(item.key,item.uri,retry,NexusFileDetails.ratingRevision.intValue){produceState<String?>(null){
-        value=try{com.ailm.android.runtime.NexusMetadataRead.read{NexusFileDetails.ratingSummary(activity,item.uri,item.mime)}}
+        value=try{com.ailm.android.runtime.NexusMetadataRead.read{
+            NexusFileDetails.ratingSummary(activity,item.uri,item.mime,includeEvidence=true)
+        }}
         catch(cancelled:CancellationException){throw cancelled}
         catch(_:Exception){"Personal rating unavailable"}
     }}
     val extent=if(horizontalBrowsing)Modifier.fillMaxWidth()
         else Modifier.fillMaxHeight()
     Surface(modifier.then(extent),color=NexusVisual.panel){
-        Column(Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState()).padding(12.dp)){
+        val location=remember(item.uri){
+            runCatching{com.ailm.android.runtime.FolderUriUtils.artworkFolder(item.uri.toString())}
+                .getOrDefault("Folder unavailable")
+        }
+        val summary:@Composable ()->Unit={
             Row(verticalAlignment=Alignment.CenterVertically){
-                Text(item.title,Modifier.weight(1f),color=NexusVisual.text,maxLines=2,overflow=TextOverflow.Ellipsis)
+                Text((position?.let{"$it · "}?:"")+item.title,
+                    Modifier.weight(1f),color=NexusVisual.text,maxLines=2,fontSize=16.sp,overflow=TextOverflow.Ellipsis)
                 TextButton(onClick=onClose){Text("Close")}
             }
-            Text(description?:"Reading source metadata…",color=NexusVisual.muted,fontSize=13.sp)
-            Text(rating?:"Reading personal rating…",color=NexusVisual.text,fontSize=13.sp)
+            Text(location,color=NexusVisual.muted,fontSize=14.sp)
+            Text(description?:"Reading source metadata…",color=NexusVisual.muted,fontSize=14.sp)
             if(description=="Metadata unavailable"||rating=="Personal rating unavailable")
                 TextButton(onClick={retry++}){Text("Retry metadata")}
+        }
+        val evidence:@Composable ()->Unit={
+            Text(rating?:"Reading personal rating…",color=NexusVisual.text,fontSize=14.sp)
             TextButton(onClick={NexusFileDetails.show(activity,item.uri,item.mime,item.title)}){Text("File actions and rating")}
+            TextButton(onClick={NexusArtworkMetadataActivity.open(activity,item.uri,item.mime,item.title)}){Text("Artwork metadata")}
+        }
+        key(item.key,item.uri){
+            BoxWithConstraints(Modifier.fillMaxWidth()){
+                if(horizontalBrowsing&&maxWidth>=600.dp){
+                    Row(Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=6.dp),horizontalArrangement=Arrangement.spacedBy(16.dp)){
+                        Column(Modifier.weight(1f).verticalScroll(androidx.compose.foundation.rememberScrollState())){summary()}
+                        Column(Modifier.weight(1f).verticalScroll(androidx.compose.foundation.rememberScrollState())){evidence()}
+                    }
+                }else Column(Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState()).padding(12.dp)){
+                    summary();evidence()
+                }
+            }
         }
     }
 }
@@ -384,12 +427,13 @@ private fun NexusPendingImage(item:NexusGalleryItem,modifier:Modifier){
 }
 
 @Composable
-internal fun NexusImageChrome(item:NexusGalleryItem,index:Int,total:Int,hasMore:Boolean,modifier:Modifier,onClose:()->Unit){
+internal fun NexusImageChrome(item:NexusGalleryItem,index:Int,total:Int,hasMore:Boolean,modifier:Modifier,
+                              metadata:(()->Unit)?=null,onClose:()->Unit){
     Row(modifier,verticalAlignment=Alignment.CenterVertically){
         NexusFloatingAction("Back","Close viewer",onClose)
         var details by remember{mutableStateOf(false)}
         Box{
-            NexusFloatingAction("Info","Current file details"){details=true}
+            NexusFloatingAction("Info","Current file details"){if(metadata!=null)metadata() else details=true}
             DropdownMenu(expanded=details,onDismissRequest={details=false}){
                 DropdownMenuItem(text={Text(item.title,maxLines=2,overflow=TextOverflow.Ellipsis)},enabled=false,onClick={})
                 if(total>1||hasMore)DropdownMenuItem(text={Text("$index / $total"+if(hasMore)"+" else "")},enabled=false,onClick={})
@@ -415,17 +459,18 @@ internal fun NexusImageActions(item:NexusGalleryItem,modifier:Modifier=Modifier)
 
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-internal fun NexusImageSurface(item:NexusGalleryItem,modifier:Modifier=Modifier,preview:Bitmap?=null,onTap:()->Unit,onZoom:(Boolean)->Unit={},onLongPress:(()->Unit)?=null,onPageTap:((Float)->Unit)?=null){
+internal fun NexusImageSurface(item:NexusGalleryItem,modifier:Modifier=Modifier,preview:Bitmap?=null,onTap:()->Unit,onZoom:(Boolean)->Unit={},onLongPress:(()->Unit)?=null,onPageTap:((Float)->Unit)?=null,feedbackVisible:Boolean=true){
     BoxWithConstraints(modifier.clipToBounds().background(Color.Black)){
         val viewport=IntSize(constraints.maxWidth.coerceAtLeast(1),constraints.maxHeight.coerceAtLeast(1))
-        NexusImageSurfaceContent(item,Modifier.fillMaxSize(),viewport,preview,onTap,onZoom,onLongPress,onPageTap)
+        NexusImageSurfaceContent(item,Modifier.fillMaxSize(),viewport,preview,onTap,onZoom,onLongPress,onPageTap,
+            feedbackVisible&&!NexusFileDetails.sheetOpen(item.uri))
     }
 }
 
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 private fun NexusImageSurfaceContent(item:NexusGalleryItem,modifier:Modifier,viewport:IntSize,
-    preview:Bitmap?,onTap:()->Unit,onZoom:(Boolean)->Unit,onLongPress:(()->Unit)?,onPageTap:((Float)->Unit)?){
+    preview:Bitmap?,onTap:()->Unit,onZoom:(Boolean)->Unit,onLongPress:(()->Unit)?,onPageTap:((Float)->Unit)?,feedbackVisible:Boolean){
     val context=LocalContext.current.applicationContext
     val lifecycle=LocalLifecycleOwner.current.lifecycle
     var reload by remember(item.key){mutableIntStateOf(0)}
@@ -453,7 +498,11 @@ private fun NexusImageSurfaceContent(item:NexusGalleryItem,modifier:Modifier,vie
             else failure.message.orEmpty().ifBlank{"Original image is unavailable"})}
         catch(_:OutOfMemoryError){value=ImageOpen.Failed("Image could not be decoded with available memory")}
         finally{
-            kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable+Dispatchers.IO){active?.close()}
+            kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable+Dispatchers.IO){
+                try{active?.close()}catch(problem:IOException){
+                    android.util.Log.w("NexusViewer","Original cleanup failed: "+problem.javaClass.simpleName)
+                }
+            }
         }
     }}
     val decoded=(opened as? ImageOpen.Ready)?.decoded
@@ -562,7 +611,7 @@ private fun NexusImageSurfaceContent(item:NexusGalleryItem,modifier:Modifier,vie
                     catch(failure:Exception){detailFailure=failure.message?:"Original detail unavailable";null}
                     catch(_:OutOfMemoryError){detailFailure="Not enough memory for original detail";null}
                 }}
-                if(detailFailure!=null)TextButton(onClick={detailFailure=null},
+                if(detailFailure!=null&&feedbackVisible)TextButton(onClick={detailFailure=null},
                     modifier=Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom=64.dp)){
                     Text("Original detail unavailable · Retry",color=NexusVisual.text)
                 }
@@ -582,28 +631,30 @@ private fun NexusImageSurfaceContent(item:NexusGalleryItem,modifier:Modifier,vie
                 // Original retrieval failure must not discard an attributable
                 // preview or imply that thumbnail pixels are full resolution.
                 if(preview!=null)Image(preview.asImageBitmap(),item.title,imageModifier,contentScale=ContentScale.Fit)
-                Surface(
+                if(feedbackVisible)Surface(
                     modifier=Modifier.align(if(preview!=null)Alignment.BottomCenter else Alignment.Center)
-                        .navigationBarsPadding().padding(12.dp).widthIn(max=420.dp),
-                    color=NexusVisual.panel,
-                    shape=RoundedCornerShape(14.dp)
+                        .navigationBarsPadding().padding(8.dp).widthIn(max=440.dp),
+                    color=NexusVisual.panel,shape=RoundedCornerShape(14.dp)
                 ){
-                    Column(Modifier.padding(12.dp),horizontalAlignment=Alignment.CenterHorizontally){
-                        Text(if(preview!=null)"Original unavailable · preview shown" else "Image unavailable",
-                            color=NexusVisual.text,style=MaterialTheme.typography.titleSmall)
-                        Text((opened as ImageOpen.Failed).message,color=NexusVisual.muted,fontSize=12.sp,
-                            maxLines=4,overflow=TextOverflow.Ellipsis)
-                        Row(horizontalArrangement=Arrangement.Center){
-                            TextButton(onClick={reload++}){Text("Retry original")}
-                            TextButton(onClick=onTap){Text("Viewer controls")}
+                    Row(Modifier.padding(horizontal=10.dp,vertical=4.dp),verticalAlignment=Alignment.CenterVertically){
+                        Column(Modifier.weight(1f)){
+                            Text(if(preview!=null)"Original unavailable · preview shown" else "Image unavailable",
+                                color=NexusVisual.text,style=MaterialTheme.typography.titleSmall,maxLines=2,
+                                overflow=TextOverflow.Ellipsis)
+                            Text((opened as ImageOpen.Failed).message,color=NexusVisual.muted,fontSize=13.sp,
+                                maxLines=2,overflow=TextOverflow.Ellipsis)
                         }
+                        TextButton(onClick={reload++}){Text("Retry original")}
                     }
+                }else if(preview!=null&&!NexusFileDetails.sheetOpen(item.uri)){
+                    Text("Preview only",Modifier.align(Alignment.TopStart).background(NexusVisual.panel).padding(6.dp),
+                        color=NexusVisual.text,fontSize=13.sp)
                 }
             }
             else->Box(gestures,contentAlignment=Alignment.Center){
                 if(preview!=null){
                     Image(preview.asImageBitmap(),item.title,imageModifier,contentScale=ContentScale.Fit)
-                    Surface(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(12.dp),
+                    if(feedbackVisible)Surface(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(12.dp),
                         color=NexusVisual.panel,shape=RoundedCornerShape(20.dp)){
                         Text("Preview shown · loading original",modifier=Modifier.padding(horizontal=12.dp,vertical=8.dp),
                             color=NexusVisual.text,fontSize=12.sp)
@@ -642,8 +693,7 @@ internal object NexusOriginalImage {
         @Synchronized override fun close(){
             if(closed)return
             closed=true
-            (drawable as? AnimatedImageDrawable)?.stop()
-            lease?.close()
+            try{(drawable as? AnimatedImageDrawable)?.stop()}finally{lease?.close()}
         }
     }
     private val openDecoders=java.util.concurrent.Semaphore(2,true)

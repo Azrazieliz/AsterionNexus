@@ -70,6 +70,9 @@ fun AsterionStatusNotice(
     isError: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
+    // An absent/cleared error must not leave an empty red card behind.
+    val visible=message.trim { it.isWhitespace()||it.isISOControl()||it=='\u200B'||it=='\uFEFF' }
+    if(visible.isBlank())return
     val container = if (isError) MaterialTheme.colorScheme.errorContainer else AsterionColors.SurfaceElevated
     val content = if (isError) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurface
     val accent = if (isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
@@ -91,7 +94,7 @@ fun AsterionStatusNotice(
                     .background(accent),
             )
             Text(
-                text = message,
+                text = visible,
                 color = content,
                 style = MaterialTheme.typography.bodyMedium,
                 maxLines = 4,

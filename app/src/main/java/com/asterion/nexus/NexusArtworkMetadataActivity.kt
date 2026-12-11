@@ -112,7 +112,10 @@ class NexusArtworkMetadataActivity:ComponentActivity(){
                     catch(_:Exception){/* Keep unverified geometry unknown. */}
                 }
                 BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding()){
-                    val previewHeight=maxHeight*.30f
+                    var previewRatio by remember(uri){mutableFloatStateOf(1f)}
+                    val wide=maxWidth>=600.dp&&maxWidth>maxHeight
+                    val previewWidth=(maxHeight*previewRatio).coerceIn(maxWidth*.24f,maxWidth*.49f)
+                    val previewHeight=(maxWidth/previewRatio).coerceIn(maxHeight*.2f,maxHeight*.50f)
                     Column(Modifier.fillMaxSize()){
                     Row(Modifier.fillMaxWidth().padding(horizontal=6.dp),verticalAlignment=Alignment.CenterVertically){
                         TextButton(onClick={finish()}){NexusActionMark("Back",NexusVisual.silver,22,"Return to artwork")}
@@ -125,18 +128,17 @@ class NexusArtworkMetadataActivity:ComponentActivity(){
                                     status=withContext(Dispatchers.IO){NexusArtworkAnalysis.analyze(this@NexusArtworkMetadataActivity,uri,mime,title)}
                                     revision++
                                 }catch(cancelled:CancellationException){throw cancelled}
-                                catch(failure:Exception){status=failure.message?:"Analysis unavailable"}
+                                catch(failure:Exception){status=failure.message.orEmpty().ifBlank{"Analysis unavailable"}.take(250)}
+                                catch(_:OutOfMemoryError){status="Analysis stopped: insufficient memory. Original retained."}
                                 finally{analysing=false}
                             }
                         }){Text("Legacy analysis")}
                     }
-                    // Keep the selected artwork visible with its metadata,
-                    // including while Core registration/analysis is pending.
-                    MetadataArtworkPreview(uri,title,Modifier.fillMaxWidth().height(previewHeight))
                     if(analysing)LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
                     if(status.isNotBlank())Text(status,Modifier.padding(horizontal=12.dp,vertical=5.dp),
-                        style=MaterialTheme.typography.bodySmall)
-                    Box(Modifier.weight(1f).fillMaxWidth()){
+                        style=MaterialTheme.typography.bodySmall,maxLines=3,overflow=TextOverflow.Ellipsis)
+                    val details:@Composable (Modifier)->Unit={extent->
+                    Box(extent){
                         if(id>0)NexusCoreArtworkMetadata(id,revision,geometryRevision){finish()}
                         else Column(Modifier.align(Alignment.Center),horizontalAlignment=Alignment.CenterHorizontally){
                             Text(mime,style=MaterialTheme.typography.bodySmall)
@@ -146,10 +148,21 @@ class NexusArtworkMetadataActivity:ComponentActivity(){
                                 Text("Opening artwork metadata",Modifier.padding(12.dp),
                                     style=MaterialTheme.typography.bodySmall)
                             }else{
-                                Text(error.orEmpty(),Modifier.padding(16.dp))
+                                Text(error.orEmpty().ifBlank{"Metadata unavailable. Check the source and retry."},
+                                    Modifier.padding(16.dp),maxLines=3,overflow=TextOverflow.Ellipsis)
                                 TextButton(onClick={retry++}){Text("Retry metadata")}
                             }
                         }
+                    }
+                    }
+                    if(wide){
+                        Row(Modifier.fillMaxWidth().weight(1f)){
+                            MetadataArtworkPreview(uri,title,Modifier.width(previewWidth).fillMaxHeight()){previewRatio=it}
+                            details(Modifier.fillMaxHeight().weight(1f))
+                        }
+                    }else{
+                        MetadataArtworkPreview(uri,title,Modifier.fillMaxWidth().height(previewHeight)){previewRatio=it}
+                        details(Modifier.weight(1f).fillMaxWidth())
                     }
                 }
                 }
@@ -162,7 +175,7 @@ private data class MetadataPreviewState(val bitmap:Bitmap?=null,val unavailable:
 
 /** Use the same account-scoped, revision-checked preview pipeline as browsing. */
 @Composable
-private fun MetadataArtworkPreview(uri:Uri,title:String,modifier:Modifier){
+private fun MetadataArtworkPreview(uri:Uri,title:String,modifier:Modifier,onRatio:(Float)->Unit){
     val app=LocalContext.current.applicationContext
     var retry by remember(uri){mutableIntStateOf(0)}
     val preview by key(uri,retry){produceState(MetadataPreviewState(),uri,retry){
@@ -178,7 +191,10 @@ private fun MetadataArtworkPreview(uri:Uri,title:String,modifier:Modifier){
         catch(_:Exception){if(value.bitmap==null)value=MetadataPreviewState(unavailable=true)}
         catch(_:OutOfMemoryError){if(value.bitmap==null)value=MetadataPreviewState(unavailable=true)}
     }}
-    Box(modifier.background(NexusVisual.imageBackdrop),contentAlignment=Alignment.Center){
+    LaunchedEffect(preview.bitmap){
+        preview.bitmap?.let{onRatio(it.width.coerceAtLeast(1).toFloat()/it.height.coerceAtLeast(1))}
+    }
+    Box(modifier.background(MaterialTheme.colorScheme.background),contentAlignment=Alignment.Center){
         val bitmap=preview.bitmap
         when{
             bitmap!=null->Image(bitmap.asImageBitmap(),title,Modifier.fillMaxSize(),contentScale=ContentScale.Fit)

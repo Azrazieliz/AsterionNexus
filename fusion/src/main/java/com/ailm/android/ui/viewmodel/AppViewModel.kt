@@ -2296,30 +2296,55 @@ class AppViewModel : ViewModel() {
         }
     }
 
+    private var ratingRead:Job?=null
+    private var subjectRead:Job?=null
+
+    private fun loadRating(imageId:Int){
+        ratingRead?.cancel()
+        ratingRead=viewModelScope.launch {
+            fun stillSelected()=_uiState.value.selectedImage?.get("image_id")?.toString()?.toIntOrNull()==imageId
+            try{
+                val manual=com.ailm.android.runtime.NexusMetadataRead.read{StandaloneRuntime.manualArtworkRating(imageId)}
+                if(!stillSelected())return@launch
+                _uiState.value=_uiState.value.copy(artworkRating=_uiState.value.artworkRating+
+                    mapOf("manual_score" to manual,"read_state" to "checking"))
+                val scores=com.ailm.android.runtime.NexusMetadataRead.read{StandaloneRuntime.artworkRating(imageId)}
+                if(stillSelected())_uiState.value=_uiState.value.copy(artworkRating=scores+("read_state" to "loaded"))
+            }catch(cancelled:CancellationException){throw cancelled}
+            catch(_:Exception){
+                if(stillSelected())_uiState.value=_uiState.value.copy(artworkRating=
+                    _uiState.value.artworkRating+("read_state" to "unavailable"))
+            }
+        }
+    }
+
     fun selectImage(image: Map<String, Any>) {
+        ratingRead?.cancel()
+        subjectRead?.cancel()
         val normalized = normalizeSelectedImage(image)
         val id = (normalized["image_id"] as? Number)?.toInt()
             ?: normalized["image_id"]?.toString()?.toIntOrNull()
         _uiState.value = _uiState.value.copy(
-            selectedImage = normalized, artworkRating = emptyMap(), viewerDetails = null,
+            selectedImage=normalized,artworkRating=mapOf("read_state" to "checking"),viewerDetails=null,
+            errorMessage=null,lastActionMessage=null,
         )
         if (id != null && id > 0) {
-            runIoAction {
-                refreshViewerDetails(id)
-                val saved = StandaloneRuntime.artworkRating(id)
-                withContext(Dispatchers.Main) {
-                    val selectedId = (_uiState.value.selectedImage?.get("image_id") as? Number)?.toInt()
-                        ?: _uiState.value.selectedImage?.get("image_id")?.toString()?.toIntOrNull()
-                    if (selectedId == id) {
-                        _uiState.value = _uiState.value.copy(artworkRating = saved)
-                    }
+            // Subject resolution may be unavailable without preventing a
+            // retained score or technical suggestion from loading.
+            loadRating(id)
+            subjectRead=viewModelScope.launch{
+                try{refreshViewerDetails(id)}
+                catch(cancelled:CancellationException){throw cancelled}
+                catch(_:Exception){
+                    if(_uiState.value.selectedImage?.get("image_id")?.toString()?.toIntOrNull()==id)
+                        _uiState.value=_uiState.value.copy(errorMessage="Recognition details unavailable. Reopen the artwork to retry.")
                 }
             }
         }
     }
 
     private suspend fun refreshViewerDetails(imageId: Int) {
-        val details = StandaloneRuntime.viewerDetails(imageId)
+        val details=com.ailm.android.runtime.NexusMetadataRead.read{StandaloneRuntime.viewerDetails(imageId)}
         withContext(Dispatchers.Main) {
             if (_uiState.value.selectedImage?.get("image_id")?.toString()?.toIntOrNull() == imageId) {
                 _uiState.value = _uiState.value.copy(viewerDetails = details)
@@ -2336,18 +2361,33 @@ class AppViewModel : ViewModel() {
     /** Precision overall score: 0..100; -1 clears the manual score. */
     fun rateArtwork(imageId: Int, stars: Int) {
         if (imageId <= 0 || stars !in -1..100) return
-        runIoAction {
-            val ok = StandaloneRuntime.setArtworkRating(imageId, stars)
-            val updated = if (ok) StandaloneRuntime.artworkRating(imageId)
-                else emptyMap<String, Any>()
-            withContext(Dispatchers.Main) {
-                if (_uiState.value.selectedImage?.get("image_id")?.toString()?.toIntOrNull() != imageId) return@withContext
-                _uiState.value = _uiState.value.copy(
-                    artworkRating = if (ok) updated else _uiState.value.artworkRating,
-                    lastActionMessage = if (ok) "Your artwork rating was saved."
-                        else "Rating could not be saved.",
-                )
-            }
+        val selected=_uiState.value.selectedImage?:return
+        if(selected["image_id"]?.toString()?.toIntOrNull()!=imageId||
+            _uiState.value.artworkRating["write_state"]=="saving")return
+        ratingRead?.cancel()
+        val source=selected["uri"]?.toString().orEmpty()
+        val metadata=selected["metadata"] as? Map<*,*>
+        val bytes=(metadata?.get("size_bytes") as? Number)?.toLong()
+        val modified=((metadata?.get("modified_at_ms")?:metadata?.get("last_modified_ms")) as? Number)?.toLong()
+        _uiState.value=_uiState.value.copy(artworkRating=_uiState.value.artworkRating+("write_state" to "saving"))
+        viewModelScope.launch {
+            val ok=try{
+                withContext(Dispatchers.IO){
+                    StandaloneRuntime.setSelectedArtworkRating(imageId,stars,source,bytes,modified)&&
+                        StandaloneRuntime.manualArtworkRating(imageId)==stars
+                }
+            }catch(cancelled:CancellationException){throw cancelled}
+            catch(_:Exception){false}
+            val now=_uiState.value.selectedImage
+            if(now?.get("image_id")?.toString()?.toIntOrNull()!=imageId||now?.get("uri")!=source)return@launch
+            val scores=_uiState.value.artworkRating
+            _uiState.value=_uiState.value.copy(
+                artworkRating=if(ok)scores+mapOf("manual_score" to stars,"write_state" to "saved")
+                    else scores+mapOf("write_state" to "unconfirmed","read_state" to "unavailable"),
+                lastActionMessage=if(ok)"Your artwork rating was saved." else null,
+                errorMessage=if(ok)null else "Rating not confirmed. Reopen the original to check or retry."
+            )
+            if(ok)loadRating(imageId)
         }
     }
 

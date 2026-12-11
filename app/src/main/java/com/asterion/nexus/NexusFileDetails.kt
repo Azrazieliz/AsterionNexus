@@ -25,6 +25,8 @@ import com.ailm.android.runtime.NexusMetadataRead
 object NexusFileDetails {
     private val worker=Executors.newSingleThreadExecutor()
     internal val ratingRevision=androidx.compose.runtime.mutableIntStateOf(0)
+    private val openSheets=androidx.compose.runtime.mutableStateMapOf<Uri,Int>()
+    internal fun sheetOpen(uri:Uri)=(openSheets[uri]?:0)>0
     private val design=com.azrael.pixivdumpsync.NocturneDesign
     private fun section(body:LinearLayout,label:String){
         val activity=body.context
@@ -162,13 +164,31 @@ object NexusFileDetails {
     }
     /** Read an existing manual rating only. Revealing metadata must not
      * hash an unindexed local file or start the recognition runtime. */
-    internal fun ratingSummary(activity:Activity,uri:Uri,mime:String):String{
+    internal fun ratingSummary(activity:Activity,uri:Uri,mime:String,includeEvidence:Boolean=false):String{
         val identity=identify(activity,uri,mime,metadataOnly=true)
-        if(identity.sha==null&&identity.coreId==null)return "Personal rating: open rating to verify identity"
-        val scores=read(activity,identity)
-        val manual=if(scores.manual>=0)"${scores.manual}/100" else "Unrated"
-        return if(scores.pending!=null)"Personal rating: $manual · saved content rating ${scores.pending}/100"
+        val rating=if(identity.sha==null&&identity.coreId==null)"Personal rating: open rating to verify identity"
+        else {
+            val scores=read(activity,identity)
+            val manual=if(scores.manual>=0)"${scores.manual}/100" else "Unrated"
+            if(scores.pending!=null)"Personal rating: $manual · saved content rating ${scores.pending}/100"
             else "Personal rating: $manual"
+        }
+        if(!includeEvidence)return rating
+        val evidence=identity.coreId?.let{id->
+            try{
+                val retained=StandaloneRuntime.nexusRetainedEvidence(activity,id,identity.coreUri?:uri.toString())
+                if(identity.boundCloud&&identity.remote!=null&&
+                    NexusCloudIdentity.boundArtwork(activity,uri,identity.remote)?.imageId!=id)null else retained
+            }catch(_:Exception){null}
+        }
+        return buildString{
+            append(rating)
+            append("\nIdentity: "+evidence?.identities.orEmpty().joinToString().ifBlank{"Unconfirmed"})
+            append("\nCanonical tags: "+evidence?.tags.orEmpty().joinToString().ifBlank{
+                if(evidence==null)"Unknown" else "None recorded for this revision"
+            })
+            append("\nRecognition: "+(evidence?.provenance?:"Original not linked to verified evidence"))
+        }
     }
     private fun write(activity:Activity,uri:Uri,target:Target,score:Int){
         check(score in -1..100)
@@ -598,9 +618,12 @@ object NexusFileDetails {
         dialog=builder.create()
         val reads=kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob()+kotlinx.coroutines.Dispatchers.Main.immediate)
         dialog.setOnDismissListener{
+            val left=(openSheets[uri]?:1)-1
+            if(left>0)openSheets[uri]=left else openSheets.remove(uri)
             cancelled.set(true);reads.cancel()
         }
         dialog.setOnShowListener{
+            openSheets[uri]=(openSheets[uri]?:0)+1
             if(!ratingOnly)reads.launch{
                 try{info.text=NexusMetadataRead.read{describe(activity,uri,type)}}
                 catch(cancelled:CancellationException){throw cancelled}

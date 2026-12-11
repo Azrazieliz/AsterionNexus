@@ -2819,18 +2819,35 @@ private fun ImageViewerScreen(
                 var overallDraft by rememberSaveable(imageId) {
                     mutableStateOf(50f)
                 }
-                LaunchedEffect(imageId, manualScore, suggestedScore) {
-                    overallDraft = (manualScore.takeIf { it >= 0 }
-                        ?: suggestedScore.takeIf { it >= 0 } ?: 50).toFloat()
+                var editing by remember(imageId){mutableStateOf(false)}
+                val reading=state.artworkRating["read_state"]
+                val writing=state.artworkRating["write_state"]
+                LaunchedEffect(imageId,manualScore,suggestedScore,editing,writing){
+                    if(!editing&&writing!="saving"&&writing!="unconfirmed")
+                        overallDraft=(manualScore.takeIf{it>=0}?:suggestedScore.takeIf{it>=0}?:50).toFloat()
                 }
-                Text("Overall artwork quality · ${overallDraft.toInt()}/100",
+                val ratingLabel=when{
+                    editing->"Draft: ${overallDraft.toInt()}/100"
+                    writing=="saving"->"Saving your rating…"
+                    writing=="unconfirmed"->"Save not confirmed"
+                    manualScore>=0->"Your rating: $manualScore/100"
+                    state.artworkRating.containsKey("manual_score")->"Not rated"
+                    reading=="unavailable"->"Saved rating unavailable"
+                    else->"Reading your rating…"
+                }
+                Text("Overall artwork quality · $ratingLabel",
                     style = MaterialTheme.typography.titleSmall)
                 Text(
-                    if (suggestedScore >= 0) "Automatic suggestion: $suggestedScore/100"
-                    else "Automatic suggestion pending verified artwork evidence",
+                    when{
+                        reading=="unavailable"->"Suggestion unavailable. Retry the evidence lookup."
+                        suggestedScore in 0..100->"Automatic suggestion: $suggestedScore/100"
+                        reading=="checking"->"Checking artwork evidence…"
+                        else->"No verified score available. Analyse the original to obtain evidence."
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                if(reading=="unavailable")TextButton(onClick={onSelectImage(selected)}){Text("Retry rating")}
                 val automaticBase = (state.artworkRating["automatic_base_score"] as? Number)
                     ?.toInt() ?: -1
                 val preferencePoints = (state.artworkRating["preference_adjustment_points"] as? Number)
@@ -2865,15 +2882,17 @@ private fun ImageViewerScreen(
                 )
                 Slider(
                     value = overallDraft,
-                    onValueChange = { overallDraft = it },
+                    enabled=writing!="saving"&&imageId!=null,
+                    onValueChange = { editing=true;overallDraft=it },
                     onValueChangeFinished = {
-                        if (imageId != null) onRateArtwork(imageId, overallDraft.toInt())
+                        if(imageId!=null)onRateArtwork(imageId,overallDraft.toInt())
+                        editing=false
                     },
                     valueRange = 0f..100f,
                     steps = 99,
                 )
                 if (manualScore >= 0) {
-                    TextButton(onClick = { if (imageId != null) onRateArtwork(imageId, -1) }) {
+                    TextButton(enabled=writing!="saving",onClick = { if (imageId != null) onRateArtwork(imageId, -1) }) {
                         Text("Clear my overall rating")
                     }
                 }
@@ -2929,6 +2948,12 @@ private fun ImageViewerScreen(
                 AnimatedVisibility(visible = showMetadata) {
                     Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
                         Text("File details", style = MaterialTheme.typography.titleSmall)
+                        val retained=state.viewerDetails?.evidence
+                        Text("Identities: "+retained?.identities.orEmpty().joinToString().ifBlank{"Unconfirmed"})
+                        Text("Canonical tags: "+retained?.tags.orEmpty().joinToString().ifBlank{
+                            if(retained==null)"Evidence unavailable" else "No current tags recorded"
+                        })
+                        Text("Recognition: "+(retained?.provenance?:"Evidence unavailable"))
                         metadataRows(selected).forEach { line ->
                             Text(
                                 line,
@@ -7361,17 +7386,11 @@ private fun metadataRows(selected: Map<String, Any>): List<String> {
     lines += "File size: ${humanBytes(metadata["size_bytes"].asLongNullable() ?: 0L)}"
     lines += "Modified date: ${formatTimestamp(metadata["modified_at_ms"] ?: metadata["last_modified_ms"])}"
     lines += "Indexed date: ${formatTimestamp(metadata["date_indexed_ms"])}"
-    lines += "Folder: ${displayFolderName(metadata)}"
-    lines += "Tags: ${tags.joinToString(separator = ", ") { it }.ifBlank { "none" }}"
+    lines += "Folder: " + FolderUriUtils.artworkFolder(selected["uri"]?.toString().orEmpty(),
+        metadata["relative_path"]?.toString().orEmpty(), metadata["folder_uri"]?.toString()
+            ?: metadata["scan_source"]?.toString() ?: metadata["folder_name"]?.toString().orEmpty())
+    lines += "Personal labels: " + tags.joinToString(", ").ifBlank { "No personal labels recorded" }
     return lines
-}
-
-private fun displayFolderName(metadata: Map<*, *>): String {
-    val raw = metadata["folder_name"]?.toString()
-        ?: metadata["folder_uri"]?.toString()
-        ?: metadata["scan_source"]?.toString()
-        ?: return "n/a"
-    return raw.displayFolderLabel("n/a")
 }
 
 private fun formatTimestamp(value: Any?): String {

@@ -12,7 +12,7 @@ import java.security.MessageDigest
 internal object NexusCloudReadback {
     class Incomplete(val received: Long, val expected: Long) :
         EOFException("Original ended early ($received/$expected bytes). Retry verification.")
-    class ChecksumMismatch : IOException("Original checksum mismatch. Retry verification.")
+    class ChecksumMismatch(message:String="Original checksum mismatch. Retry verification.") : IOException(message)
     class Stopped : InterruptedIOException("Verification stopped")
 
     /** Discard the failed stage and repeat at most once using an independent

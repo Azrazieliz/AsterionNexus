@@ -805,7 +805,54 @@ object StandaloneRuntime {
     }
 
     data class ViewerSubject(val index: Int, val identity: String?, val tags: Map<String, String>)
-    data class ViewerDetails(val favorite: Boolean, val subjects: List<ViewerSubject>)
+    data class RetainedArtworkEvidence(
+        val identities:List<String>,val tags:List<String>,val provenance:String
+    )
+    data class ViewerDetails(val favorite:Boolean,val subjects:List<ViewerSubject>,
+        val evidence:RetainedArtworkEvidence?=null)
+
+    /** Read only persisted, scoped observations. Never infer recognition from
+     * the filename, a personal label, or results retained for an older revision. */
+    fun nexusRetainedEvidence(context:Context,imageId:Int,sourceUri:String):RetainedArtworkEvidence?{
+        val db=libraryDatabase(context).readableDatabase
+        val state=db.rawQuery(
+            """SELECT s.state,s.pipeline_complete,s.needs_review,
+                s.source_modified_at_ms=COALESCE(i.modified_at_ms,i.last_modified_ms,0)
+                FROM images i LEFT JOIN fusion_automation_state s ON s.image_id=i.image_id
+                WHERE i.image_id=? AND i.uri=? AND i.active=1
+                AND ${NexusArtworkCatalogStore.ELIGIBLE_SCOPE}""".trimIndent(),
+            arrayOf(imageId.toString(),sourceUri)
+        ).use{row->
+            if(!row.moveToFirst())return null
+            when{
+                row.isNull(0)->"Not analysed"
+                row.getInt(3)!=1->"Original changed · fresh analysis required"
+                row.getInt(2)==1->"Review pending"
+                row.getString(0)=="failed"->"Analysis failed"
+                row.getInt(1)!=1->"Analysis incomplete"
+                else->"Recorded analysis"
+            }
+        }
+        val current=state=="Recorded analysis"
+        val identities=if(!current)emptyList() else db.rawQuery(
+            """SELECT DISTINCT c.canonical_name FROM fusion_image_subjects s
+                JOIN fusion_characters c ON c.character_id=s.resolved_character_id
+                WHERE s.image_id=? ORDER BY c.canonical_name LIMIT 16""".trimIndent(),
+            arrayOf(imageId.toString())).use{rows->buildList<String>{
+                while(rows.moveToNext())rows.getString(0)?.takeIf{it.isNotBlank()}?.let{add(it)}
+            }}
+        val tags=db.rawQuery(
+            """SELECT DISTINCT t.tag_name,t.source FROM fusion_image_canonical_tags t
+                WHERE t.image_id=? AND (t.source='manual' OR (?='1' AND t.confidence>=0.65))
+                ORDER BY t.source,t.tag_name LIMIT 64""".trimIndent(),
+            arrayOf(imageId.toString(),if(current)"1" else "0")).use{rows->buildList<String>{
+                while(rows.moveToNext()){
+                    val label=rows.getString(0)?.takeIf{it.isNotBlank()}?:continue
+                    add(if(rows.getString(1)=="manual")"$label (manual)" else label)
+                }
+            }}
+        return RetainedArtworkEvidence(identities,tags,state)
+    }
 
     fun viewerDetails(imageId: Int): ViewerDetails? {
         ensureInitialized()
@@ -823,7 +870,10 @@ object StandaloneRuntime {
                 add(ViewerSubject(rows.getInt(0), identity?.let { fusionKnowledge.resolveCharacter(it)?.canonicalName ?: it }, tags))
             }
         } }
-        return ViewerDetails(favorite, subjects)
+        val source=db.rawQuery("SELECT uri FROM images WHERE image_id=? AND active=1",
+            arrayOf(imageId.toString())).use{if(it.moveToFirst())it.getString(0) else null}
+        val evidence=source?.let{nexusRetainedEvidence(appContext,imageId,it)}
+        return ViewerDetails(favorite,subjects,evidence)
     }
 
     /** Read explicit positive preference evidence locally. Sampling bounds CPU work,
@@ -5037,7 +5087,8 @@ object StandaloneRuntime {
                 visualFeatures = artworkVisualFeatures(json)
             }
         }
-        val automaticBase = ArtworkPrecisionRatingPolicy.automaticScore(rawScore)
+        val automaticBase=ArtworkPrecisionRatingPolicy.automaticScore(rawScore)
+            ?.takeIf{source.isNotBlank()&&!nexusArtworkCatalogStore().hasSourceConflict(imageId)}
         val features = resolutionStore.currentImageCanonicalTags(imageId)
             .filter { it.tagId.take(2) != "RT" &&
                 (it.source == "manual" || it.confidence >= 0.65) }.map { it.tagId }
@@ -5206,6 +5257,18 @@ object StandaloneRuntime {
     /** 0 is a real rating. -1 clears the manual overall override. */
     fun setArtworkRating(imageId: Int, score: Int): Boolean =
         setArtworkRatingChecked(imageId,score,null)
+
+    fun setSelectedArtworkRating(imageId:Int,score:Int,source:String,bytes:Long?,modified:Long?):Boolean =
+        setArtworkRatingChecked(imageId,score){
+            database.readableDatabase.rawQuery(
+                """SELECT i.size_bytes,COALESCE(i.modified_at_ms,i.last_modified_ms,0)
+                    FROM images i WHERE i.image_id=? AND i.uri=? AND i.active=1
+                    AND ${NexusArtworkCatalogStore.ELIGIBLE_SCOPE}""".trimIndent(),
+                arrayOf(imageId.toString(),source)).use{row->
+                    row.moveToFirst()&&(bytes==null||row.getLong(0)==bytes)&&
+                        (modified==null||row.getLong(1)==modified)
+                }
+        }
 
     /** Check the bound provider identity again inside the same SQLite write
      * transaction as the rating, so concurrent catalogue reconciliation
