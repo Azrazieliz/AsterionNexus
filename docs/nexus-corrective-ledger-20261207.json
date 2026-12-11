@@ -3,7 +3,7 @@
   "recorded_date": "2026-12-09",
   "branch": "work/nexus-production-correction-20261206",
   "starting_checkpoint": "7b8e30bccc38824171794af904583e063e34c8f7",
-  "code_candidate": "65f0eb7bc67c74a3e31c59ad7bde3724003a4d52",
+  "code_candidate": "a86f357786d6d4cda04549a56b6c05977e4868dd",
   "release_ready": false,
   "completion": false,
   "owner_accepted": false,
@@ -3147,7 +3147,8 @@
       "limits": "Two executed Java/SQLite regressions cover all seven orders over 517 shuffled rows each, repeated values, unknown metadata and zero size. Android compilation, existing-data migration and device behavior remain unqualified. Device providers without a retained catalogue still require complete direct-child enumeration for global sort. Canonical/tag/rating and cross-source search filters remain separate open requirements. No Files implementation or runtime pin change.",
       "android_compilation": "passed",
       "physical_device_accepted": false,
-      "commit": "c7cf5e364945ff35d879e286a7c6f6730609209b"
+      "commit": "c7cf5e364945ff35d879e286a7c6f6730609209b",
+      "publishedCommit": "d0dcd0c1bf6913daafeac7689e313ea5485f1f62"
     },
     {
       "id": "C172",
@@ -3174,7 +3175,8 @@
       "limits": "Actual pinned Astra workflow/geometry/audio and compatible Writer persistence sources are reused. Donor Android apps, native runtimes, conventional Writer model manager, prompt assembly and generator services are excluded. Existing PackageView is the single derivative renderer; actual final production, full methodology workflow bridging, initial operative files, background native production and phone usability remain open. No source or owner quality acceptance inferred from a functional route.",
       "android_compilation": "passed",
       "physical_device_accepted": false,
-      "commit": "8ef45cc80e61c03fcccfc14d90e298379494e7e1"
+      "commit": "8ef45cc80e61c03fcccfc14d90e298379494e7e1",
+      "publishedCommit": "d0dcd0c1bf6913daafeac7689e313ea5485f1f62"
     },
     {
       "id": "C173",
@@ -3190,7 +3192,8 @@
       "limits": "Only explicitly selected public trust configuration and its digest are retained; actual native signature, resource and authority checks remain mandatory. No private signing keys, training/canonical rights or automatic computation on open. Full simple acquisition/creation/training/benchmarking workflow, configured signer management, restart and permission-revocation behavior remain unqualified.",
       "android_compilation": "passed",
       "physical_device_accepted": false,
-      "commit": "8ef45cc80e61c03fcccfc14d90e298379494e7e1"
+      "commit": "8ef45cc80e61c03fcccfc14d90e298379494e7e1",
+      "publishedCommit": "d0dcd0c1bf6913daafeac7689e313ea5485f1f62"
     },
     {
       "id": "C174",
@@ -3207,7 +3210,8 @@
       "limits": "Executed Java/SQLite order and additive migration tests exercise all seven orders, ties, unknown versus zero, transactions, moves, deletion and unaffected accounts. One indexed account orders without full UI enumeration; aggregate account order waits for complete relevant result prefixes. Device folders without a retained index still enumerate direct children for global sort. Canonical/tag/rating and combined device/text/retained-source search sorting are separate remaining obligations; Android and physical qualification remain open.",
       "android_compilation": "passed",
       "physical_device_accepted": false,
-      "commit": "8ef45cc80e61c03fcccfc14d90e298379494e7e1"
+      "commit": "8ef45cc80e61c03fcccfc14d90e298379494e7e1",
+      "publishedCommit": "d0dcd0c1bf6913daafeac7689e313ea5485f1f62"
     },
     {
       "id": "C175",
@@ -3266,6 +3270,32 @@
       "android_compilation": "passed",
       "physical_device_accepted": false,
       "commit": "65f0eb7bc67c74a3e31c59ad7bde3724003a4d52"
+    },
+    {
+      "id": "C178",
+      "scope": "Whole-scope manual/smart collection and Continue reading/watching sorting/filtering with exact resume identities, metadata migrations and source revision barriers",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/asterion/nexus/NexusCollectionsPane.kt",
+        "app/src/main/java/com/asterion/nexus/NexusContinuationOrder.java",
+        "app/src/main/java/com/asterion/nexus/NexusCollectionRevision.java",
+        "app/src/main/java/com/asterion/nexus/NexusRegistry.java",
+        "fusion/src/main/java/com/ailm/android/runtime/FusionSmartCollections.kt",
+        "fusion/src/main/java/com/ailm/android/runtime/FusionCollectionOrder.java",
+        "fusion/src/main/java/com/ailm/android/runtime/FusionCollectionRevision.java",
+        "fusion/src/main/java/com/ailm/android/runtime/LocalDatabase.kt",
+        "app/src/main/java/com/asterion/nexus/NexusSearchOrder.kt",
+        "app/src/main/java/com/asterion/nexus/NexusFederatedLibrarySearch.kt"
+      ],
+      "tests": [
+        "scripts/test_nexus_collection_order.py",
+        "scripts/test_nexus_continuation_order.py",
+        "app/src/test/java/com/asterion/nexus/NexusSearchOrderTest.kt"
+      ],
+      "limits": "Actual Java query assembly/predicates/keysets/revision DDL executed against SQLite in every collection order, ties, unknown versus zero, literal/range filters, large registry IDs, canonical minimum-location de-duplication, rollback, relevant changes versus harmless scan ticks, connected cloud scope isolation and registered/device/cloud reading/watching history. Additive history metadata columns retain all original positions and identities; missing historical values remain unknown. Sorting/filtering never changes files or membership. UI preserves per-collection view settings, merges ordered prefixes without guessing unseen tails, retains old continuation constructor compatibility, and stops automatic paging on a real failure. Search controls use the existing contextual menu and immersive chrome; no added persistent sorting toolbar. Source compilation, Core/app JVM and offline SQL tests passed. Re-entry, interruption, concurrent on-device changes, real gallery/reader gesture fidelity, large-library timing, final Files competence and physical acceptance remain unqualified. No final APK, install or owner acceptance is asserted.",
+      "android_compilation": "passed",
+      "physical_device_accepted": false,
+      "commit": "a86f357786d6d4cda04549a56b6c05977e4868dd"
     }
   ],
   "requirements": [
@@ -6404,7 +6434,8 @@
         "C27",
         "C29",
         "C176",
-        "C177"
+        "C177",
+        "C178"
       ],
       "physical_device_accepted": false,
       "closed": false,
@@ -11534,7 +11565,8 @@
         "C148",
         "C152",
         "C176",
-        "C177"
+        "C177",
+        "C178"
       ],
       "physical_device_accepted": false,
       "closed": false,
@@ -11622,9 +11654,12 @@
       "baseline_implementation": "NexusCollectionsPane",
       "baseline_result": "Two-column directory opens current collection; genuine image, video or book cover uses shared/specialist source handling.",
       "current_status": "open",
-      "current_change_ids": [],
+      "current_change_ids": [
+        "C178"
+      ],
       "physical_device_accepted": false,
-      "closed": false
+      "closed": false,
+      "source_evidence_20261211": "Additional source-tested components only; remaining implementation and physical acceptance obligations are not closed."
     },
     {
       "namespace": "specialist_control",
@@ -11636,10 +11671,12 @@
       "baseline_result": "Keyset paging combines registered originals and every connected cloud account; saved playback identity and position are preserved.",
       "current_status": "open",
       "current_change_ids": [
-        "C43"
+        "C43",
+        "C178"
       ],
       "physical_device_accepted": false,
-      "closed": false
+      "closed": false,
+      "source_evidence_20261211": "Additional source-tested components only; remaining implementation and physical acceptance obligations are not closed."
     },
     {
       "namespace": "specialist_control",
@@ -11650,9 +11687,12 @@
       "baseline_implementation": "NexusCollectionsPane.refresh/load",
       "baseline_result": "Loads definitions or selected collection without changing membership.",
       "current_status": "open",
-      "current_change_ids": [],
+      "current_change_ids": [
+        "C178"
+      ],
       "physical_device_accepted": false,
-      "closed": false
+      "closed": false,
+      "source_evidence_20261211": "Additional source-tested components only; remaining implementation and physical acceptance obligations are not closed."
     },
     {
       "namespace": "specialist_control",
@@ -16341,7 +16381,8 @@
       "C174",
       "C175",
       "C176",
-      "C177"
+      "C177",
+      "C178"
     ],
     "operationallyQualified": false,
     "apkBuilt": false,
@@ -16357,7 +16398,7 @@
       "reachable": true,
       "captureActive": false
     },
-    "publishing": "Owner explicitly authorized publication. Connected GitHub route published the exact locally tested tree at 65f0eb7bc67c74a3e31c59ad7bde3724003a4d52 on work/nexus-production-correction-20261206. Original local test commits are preserved on archive branches; the Git transport has no write credentials.",
+    "publishing": "Owner-authorized source publication: exact locally compiled/tested tree a86f357786d6d4cda04549a56b6c05977e4868dd on work/nexus-production-correction-20261206. Original remote corrective history is preserved; original local test snapshots are retained on archive branches and their published code-equivalent revisions are identified.",
     "functionalQualification": "Open. These source corrections do not complete the entire Nexus/Astra product or any upstream Files competency.",
     "wp09ObservedSourceAnchor": "42b051506a8af54be50f230275ffe3aad09861f9",
     "wp09PinMayAdvance": false,
@@ -16449,10 +16490,10 @@
       "writerReuse": "Compiled adapter JAR inspected: no SingleModelHost, DraftEngine, NarrativeController or ModelContracts classes.",
       "qualificationBoundary": "These are actual source/JVM/offline checks. No native product inference, acquisition, learning, phone UI, migration cutover, signed APK, transfer or installation was qualified."
     },
-    "testedSourceCommit": "65f0eb7bc67c74a3e31c59ad7bde3724003a4d52",
-    "testedSourceTree": "76576dd69860c2e0b337234832cc8c673aac43b1",
+    "testedSourceCommit": "a86f357786d6d4cda04549a56b6c05977e4868dd",
+    "testedSourceTree": "5cdea02db77055c3626e7e279208c3ca54a76462",
     "priorPublishedSourceCI": {
-      "commit": "d0dcd0c1bf6913daafeac7689e313ea5485f1f62",
+      "commit": "65f0eb7bc67c74a3e31c59ad7bde3724003a4d52",
       "uiContract": "passed",
       "specification": "passed",
       "sourceCompilationAndRegressions": "passed"
@@ -16460,7 +16501,7 @@
     "continuationValidation": {
       "modules": {
         "app": {
-          "tests": 1625,
+          "tests": 1626,
           "failures": 0,
           "errors": 0,
           "skipped": 13
@@ -16502,16 +16543,23 @@
           "skipped": 0
         }
       },
-      "passed": 2060,
+      "passed": 2061,
       "skipped": 125,
-      "newSourceSqlTests": {
+      "sourceSqlTests": {
         "retainedDirectory": 3,
         "retainedMultiSource": 3,
-        "federatedAndBookMigration": 4
+        "federatedAndBookMigration": 4,
+        "collectionsAndRevisions": 4,
+        "continuationHistoryAndMigration": 2
+      },
+      "remoteCorpusOffline": {
+        "run": 123,
+        "passed": 122,
+        "skipped": 1
       },
       "nativeRuntimeExecuted": false,
       "apkBuilt": false,
-      "note": "App/rounder suites rerun on latest source. Unchanged Fusion and donor utility modules retain their previous actual executed results; no skipped test is called passed."
+      "note": "Latest Core/app suites rerun on this source; unchanged Rounder and donor utility modules retain their previous actual executed results. All 16 production-SQL tests and unified/native-source/specification contracts passed. No skipped test, simulated login fixture, native execution or physical acceptance is counted as a pass."
     },
     "controlPackagePreflight": {
       "command": "nexus-definitive-20261211-42380-phone-apps-05",
@@ -16525,6 +16573,11 @@
         "roundtripMs": 23.4
       },
       "note": "Package-list failure is distinct from the healthy paired phone transport. No APK transfer or installation."
-    }
+    },
+    "currentPublishedSourceCI": {
+      "commit": "a86f357786d6d4cda04549a56b6c05977e4868dd",
+      "state": "pending-exact-source-runs"
+    },
+    "remainingExternalBoundary": "Dot has not issued a qualified final checkpoint or permitted Nexus pin advancement. Do not rebuild its implementation or advance vendor/asterion-format from ebb84bf9d9830455f5f4ec3054606c775cc53f84. Final native integration, full modality production/learning qualification, owner-signed APK build/install and physical acceptance remain open. Continue independent host implementation and correct genuine remaining deficiencies."
   }
 }
