@@ -31,7 +31,10 @@ import org.json.JSONObject
 /** The owner can resume the actual E09 native journal, not a second Nexus
  * acquisition model. Preparation alone never starts learning. */
 class NexusNativeAcquisitionActivity:ComponentActivity(){
-    companion object { const val EXTRA_RESEARCH_ONLY="nexus.native.research-only" }
+    companion object {
+        const val EXTRA_RESEARCH_ONLY="nexus.native.research-only"
+        const val EXTRA_FOCUS_JOB="nexus.native.focus-job"
+    }
     private var running:CancellationSignal?=null
     override fun onCreate(savedInstanceState:Bundle?){
         super.onCreate(savedInstanceState);setContent{NexusSkin{AcquisitionPane()}}
@@ -69,6 +72,10 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
         var showSetup by rememberSaveable{mutableStateOf(false)}
         var chooseSetup by remember{mutableStateOf(false)}
         var jobsLoaded by remember{mutableStateOf(false)}
+        // Selection only: an incoming row ID cannot authorize opening keys,
+        // executing, resuming a task or substituting another operation.
+        var focusedJob by rememberSaveable{mutableStateOf(intent.getStringExtra(EXTRA_FOCUS_JOB)
+            ?.takeIf{it.matches(Regex("[a-f0-9]{64}"))})}
         var jobFilter by rememberSaveable{mutableStateOf(NexusNativeJobPresentation.CURRENT)}
         var jobLimit by rememberSaveable{mutableIntStateOf(12)}
         var stopJobId by remember{mutableStateOf<String?>(null)}
@@ -323,7 +330,7 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
             while(true){
                 try{
                     backgroundJobs=withContext(Dispatchers.IO){NexusNativeAcquisitionJobs.records(applicationContext)}
-                    if(!researchOnly&&!jobsLoaded&&backgroundJobs.isEmpty()&&grant==null)pane="configure"
+                    if(!researchOnly&&!jobsLoaded&&backgroundJobs.isEmpty()&&grant==null&&focusedJob==null)pane="configure"
                     jobsLoaded=true;jobReadError=""
                 }catch(e:kotlinx.coroutines.CancellationException){throw e}
                 catch(e:Exception){jobReadError=e.message?:"Background native work unavailable"}
@@ -494,12 +501,18 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                         it.optBoolean("reviewReady")||NexusNativeResearchContinuation.reviewedAction(it)!=null||
                             it.optBoolean("constructionQueueRetained")&&it.optString("phase")=="admitted"
                     }==true)
-                val filtered=visibleJobs.filter{matches(jobFilter,it)}
+                val focus=focusedJob
+                val filtered=visibleJobs.filter{if(focus!=null)it.optString("id")==focus else matches(jobFilter,it)}
+                if(focus!=null){
+                    Text("Selected operation · "+focus.take(12))
+                    if(jobsLoaded&&filtered.isEmpty())Text("This retained operation is no longer available.")
+                    TextButton(onClick={focusedJob=null;jobFilter=NexusNativeJobPresentation.ALL;jobLimit=12}){Text("All operations")}
+                }
                 if(researchOnly&&jobsLoaded&&visibleJobs.isEmpty())Text("No retained research investigations.")
                 Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)){
                     for(filter in NexusNativeJobPresentation.filters){
                         val count=visibleJobs.count{matches(filter,it)}
-                        FilterChip(selected=jobFilter==filter,onClick={jobFilter=filter;jobLimit=12},
+                        FilterChip(selected=focus==null&&jobFilter==filter,onClick={focusedJob=null;jobFilter=filter;jobLimit=12},
                             label={Text(filter+" "+count)})
                     }
                 }

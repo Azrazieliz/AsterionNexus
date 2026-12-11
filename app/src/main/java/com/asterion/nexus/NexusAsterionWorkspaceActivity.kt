@@ -32,11 +32,44 @@ class NexusAsterionWorkspaceActivity : org.asterion.runtime.DocumentWorkspaceAct
         return org.json.JSONObject().put("edit",localFile!=null).put("wasm",componentAllowed)
     }
 
+    // The shared runtime calls home() both for the landing page and just
+    // before appending working-file actions, object links or a failure.
+    // Supply a browser only on the landing page. Never discard those native
+    // actions, infer their targets from labels or install a second editor.
+    private var documentScroll:android.widget.ScrollView?=null
+    private var browser:NexusAsterionShelf?=null
     override fun home(){
-        super.home()
-        action("Embedded data and migration source"){
-            startActivity(android.content.Intent(this,NexusEmbeddedDataActivity::class.java))
+        browser?.close()
+        browser=null
+        val panel=documentScroll?.getChildAt(0) as? LinearLayout
+        if(panel==null){
+            super.home()
+            action("Embedded data and migration source"){
+                startActivity(android.content.Intent(this,NexusEmbeddedDataActivity::class.java))
+            }
+            return
         }
+        panel.removeAllViews()
+        title="Asterion files"
+        documentScroll?.scrollTo(0,0)
+        val back=NocturneDesign.action(this,"Back to files"){home()}
+        panel.addView(back)
+        panel.post{
+            if(isFinishing||isDestroyed||panel.childCount!=1||back.parent!==panel)return@post
+            val next=NexusAsterionShelf(this,{pickDocument()},{newDocument()},{workingDocuments()})
+            browser=next
+            panel.removeView(back)
+            panel.addView(next)
+            next.refresh()
+        }
+    }
+    override fun onResume(){
+        super.onResume()
+        browser?.refresh()
+    }
+    override fun onDestroy(){
+        browser?.close()
+        super.onDestroy()
     }
     // The upstream workspace still uses the historical v2 reader/editor
     // presentation protocol. Route selected neutral files to the genuine
@@ -76,6 +109,11 @@ class NexusAsterionWorkspaceActivity : org.asterion.runtime.DocumentWorkspaceAct
             setBackgroundColor(ui.surface)
         }
         root.addView(heading,LinearLayout.LayoutParams(-1,-2))
+        // showSurface reuses its original ScrollView on Back, Library,
+        // working documents and failed opens. Detach it from our old host.
+        if(view is android.widget.ScrollView&&documentScroll==null)documentScroll=view
+        if(view!==documentScroll){browser?.close();browser=null}
+        (view.parent as? android.view.ViewGroup)?.removeView(view)
         root.addView(view,LinearLayout.LayoutParams(-1,0,1f))
         // The shared runtime also respects insets. Consume the ones applied
         // here so its own content does not receive duplicate bar padding.

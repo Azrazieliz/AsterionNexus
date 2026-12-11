@@ -558,6 +558,12 @@ public final class NexusRegistry {
                 "o.mime LIKE '%comic%' OR o.mime='application/x-cbz' OR o.mime='application/x-cbr' OR LOWER(l.display_name) LIKE '%.cbr' OR o.mime LIKE '%wordprocessingml%' OR o.mime='text/plain')";
         String restriction;
         switch(category==null?"All":category){
+            // Same wire candidates as NexusAsterionPackage.supports. Filter
+            // before LIMIT so an unrelated media page cannot hide documents.
+            case "Asterion":restriction=" AND (o.mime='application/x-asterion' OR "+
+                    "LOWER(l.display_name) LIKE '%.asterion' OR LOWER(l.display_name) LIKE '%.astk' OR "+
+                    "LOWER(l.display_name) LIKE '%.asta' OR LOWER(l.display_name) LIKE '%.astmodel' OR "+
+                    "LOWER(l.display_name) LIKE '%.aststate')";break;
             case "Images":restriction=" AND o.mime LIKE 'image/%'";break;
             case "Videos":restriction=" AND o.mime LIKE 'video/%'";break;
             case "Audio":restriction=" AND o.mime LIKE 'audio/%'";break;
