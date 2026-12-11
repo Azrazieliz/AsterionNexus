@@ -17,6 +17,16 @@ class NexusAstraRevisionTest {
         assertFalse(NexusAstraRecents.validProfile("Unrecognized","anime","E01"))
         assertFalse(NexusAstraRecents.validProfile("Sound","writing","E07"))
     }
+    @Test fun projectHistorySeparatesNativeRevisionsAndCooperatingWorkspaces(){
+        fun key(revision:String,project:String="p",specialist:String="Art",mode:String="anime")=
+            NexusAstraRecents.historyKey("content://native/file",specialist,mode,project,"namespace",revision)
+        val a="a".repeat(64);val b="b".repeat(64)
+        assertEquals(key(a),key(a))
+        assertNotEquals(key(a),key(b))
+        assertNotEquals(key(a),key(a,project="q"))
+        assertNotEquals(key(a),key(a,mode="realistic"))
+        assertNotEquals(key(a),key(a,specialist="Sound",mode="voice"))
+    }
     @Test fun onlyExactNativeRevisionIdentifiersAreRetained(){
         assertTrue(NexusAstraRecents.validRevision("a".repeat(64)))
         assertFalse(NexusAstraRecents.validRevision(null))

@@ -66,6 +66,8 @@ internal object NexusAstraProfiles {
     }
     var chooseMode by remember{mutableStateOf(false)}
     var chooseProject by remember{mutableStateOf(false)}
+    var showProjectFiles by remember{mutableStateOf(false)}
+    var retainedProjectFiles by remember(projectId){mutableStateOf<List<NexusAstraRecents.Entry>>(emptyList())}
     var creatingProject by remember{mutableStateOf(false)}
     var projectName by rememberSaveable{mutableStateOf("")}
     var projects by remember{mutableStateOf<List<ProductionProject>>(emptyList())}
@@ -77,6 +79,38 @@ internal object NexusAstraProfiles {
         catch(e:Exception){failure=e.message?:"Projects could not be opened"}
     }
     LaunchedEffect(mode.id,projectId){prefs.edit().putString("mode:$specialist",mode.id).putString("project",projectId).apply()}
+    LaunchedEffect(projectId,selectedRevision,selectionVersion,showProjectFiles){
+        if(projectId.isNotBlank()){
+            try{retainedProjectFiles=withContext(Dispatchers.IO){NexusAstraRecents.projectFiles(activity,projectId)}}
+            catch(e:kotlinx.coroutines.CancellationException){throw e}
+            catch(e:Exception){failure=e.message?:"Retained project references unavailable"}
+        }
+    }
+    if(showProjectFiles&&projectId.isNotBlank())AlertDialog(
+        onDismissRequest={showProjectFiles=false},title={Text("Project files and revisions")},
+        text={
+            val rows=retainedProjectFiles.filter{it.specialist==specialist}
+            if(rows.isEmpty())Text("No inspected native files retained for this specialist and project yet.")
+            else LazyColumn(Modifier.fillMaxWidth().heightIn(max=360.dp),verticalArrangement=Arrangement.spacedBy(4.dp)){
+                items(rows,key={NexusAstraRecents.historyKey(it.uri.toString(),it.specialist,it.mode,it.project,it.namespace,it.revision)}){entry->
+                    TextButton(onClick={
+                        try{
+                            NexusAstraRecents.activateProjectFile(activity,entry)
+                            // Use the exact native revision; never substitute provider latest.
+                            if(entry.mode==mode.id){selectedUri=entry.uri.toString();selectedRevision=entry.revision;selectionVersion++}
+                            else modeId=entry.mode
+                            prefs.edit().remove("restoreSpecialist").remove("restoreMode").remove("restoreProject").remove("restoreFile").apply()
+                            showProjectFiles=false;failure=""
+                        }catch(e:Exception){failure=e.message?:"Retained file no longer available";showProjectFiles=false}
+                    }){
+                        Column(Modifier.fillMaxWidth()){
+                            Text(entry.namespace)
+                            Text(entry.profile+" · "+entry.revision.take(16),style=MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+            }
+        },confirmButton={TextButton(onClick={showProjectFiles=false}){Text("Close")}})
     val select=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
         val requested=pendingWorkspace;pendingWorkspace=null
         if(uri!=null&&requested!=null){
@@ -130,6 +164,7 @@ internal object NexusAstraProfiles {
                     DropdownMenuItem(text={Text("New project")},onClick={chooseProject=false;creatingProject=true})
                 }
             }
+            if(projectId.isNotBlank())TextButton(onClick={showProjectFiles=true}){Text("Files")}
             if(selectedUri.isNotEmpty())TextButton(onClick={chooseFile()}){Text("Change file")}
         }
         if(failure.isNotEmpty())Text(failure,color=MaterialTheme.colorScheme.error,modifier=Modifier.padding(8.dp))
@@ -154,6 +189,7 @@ internal object NexusAstraProfiles {
         }else{
             LazyColumn(Modifier.weight(1f).fillMaxWidth(),contentPadding=PaddingValues(16.dp)){
                 item{TextButton(onClick={chooseFile()}){Text("Open ${mode.title.lowercase()} file")}}
+                if(projectId.isNotBlank())item{TextButton(onClick={showProjectFiles=true}){Text("Retained project files and revisions")}}
                 // Only real saved project entries are displayed; no sample output cards.
                 items(projects,key={it.id}){project->
                     TextButton(onClick={projectId=project.id}){Text(project.name)}
