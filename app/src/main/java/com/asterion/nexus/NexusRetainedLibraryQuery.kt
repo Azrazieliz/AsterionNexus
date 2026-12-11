@@ -10,6 +10,7 @@ import org.json.JSONObject
  * live provider freshness or native Asterion search support. */
 internal object NexusRetainedLibraryQuery{
     private val P=NexusCorpusProtocol
+    val orders=listOf("Observation order")+com.openlocal.office.core.FgDirectoryOrder.ORDERS.drop(1)
     data class Source(val collection:String,val kind:String,val root:String,val inventory:String,
                       val count:Long,val state:String,val capture:String,
                       val connectionEpoch:String=NexusCorpusConsent.LEGACY_CONNECTION){
@@ -17,7 +18,7 @@ internal object NexusRetainedLibraryQuery{
             .put("inventory",inventory).put("count",count).put("state",state).put("capture",capture).put("connectionEpoch",connectionEpoch)
     }
     data class Filter(val name:String="",val mimePrefix:String="",val collection:String="",
-                      val minimumBytes:Long?=null,val maximumBytes:Long?=null){
+                      val minimumBytes:Long?=null,val maximumBytes:Long?=null,val order:String="Observation order"){
         init{
             require(name.length<=256&&!name.contains('\u0000'))
             require(mimePrefix.isEmpty()||mimePrefix.matches(Regex("[a-zA-Z0-9.+-]+/")))
@@ -25,9 +26,12 @@ internal object NexusRetainedLibraryQuery{
             require(minimumBytes==null||minimumBytes>=0)
             require(maximumBytes==null||maximumBytes>=0)
             require(minimumBytes==null||maximumBytes==null||minimumBytes<=maximumBytes)
+            require(order in orders)
         }
         fun json()=JSONObject().put("name",name).put("mimePrefix",mimePrefix).put("collection",collection)
             .put("minimumBytes",minimumBytes?:JSONObject.NULL).put("maximumBytes",maximumBytes?:JSONObject.NULL)
+            // Existing queued native queries retain their exact prior digest.
+            .also{if(order!="Observation order")it.put("order",order)}
     }
     data class Pin(val filter:Filter,val sources:List<Source>,val digest:String){
         val covered get()=sources.count{it.state=="READY"}
@@ -45,7 +49,7 @@ internal object NexusRetainedLibraryQuery{
         return Pin(filter,ordered,digest)
     }
     internal fun parseFilter(j:JSONObject):Filter{
-        P.keys(j,setOf("name","mimePrefix","collection","minimumBytes","maximumBytes"))
+        P.keys(j,setOf("name","mimePrefix","collection","minimumBytes","maximumBytes","order"))
         fun optionalText(key:String):String{
             if(!j.has(key))return ""
             val v=j.get(key)
@@ -54,7 +58,7 @@ internal object NexusRetainedLibraryQuery{
         }
         fun bound(key:String):Long?=if(!j.has(key)||j.isNull(key))null else P.integer(j,key,0,Long.MAX_VALUE)
         return Filter(optionalText("name"),optionalText("mimePrefix"),optionalText("collection"),
-            bound("minimumBytes"),bound("maximumBytes"))
+            bound("minimumBytes"),bound("maximumBytes"),optionalText("order").ifEmpty{"Observation order"})
     }
     internal fun encodePin(pin:Pin):JSONObject=JSONObject().put("filter",pin.filter.json())
         .put("sources",JSONArray(pin.sources.map{it.json()})).put("digest",pin.digest)
@@ -95,6 +99,13 @@ internal object NexusRetainedLibraryQuery{
         require(limit in 1..128)
         authorize(c,pin)
         val owner=NexusPartnerBridge.embeddedOwner(c)
+        if(pin.filter.order!="Observation order"){
+            position(pin,cursor)
+            val found=NexusCorpusInventory.retainedOrderedQuery(c,owner,pin,cursor,limit+1)
+            val next=found.getOrNull(limit)?.let{Cursor(pin.digest,pin.sources.indexOf(it.source),it.entry.ordinal)}
+            authorize(c,pin)
+            return Page(found.take(limit),next)
+        }
         val (start,offset)=position(pin,cursor)
         val rows=ArrayList<Row>(limit);var next:Cursor?=null
         for(index in start until pin.sources.size){

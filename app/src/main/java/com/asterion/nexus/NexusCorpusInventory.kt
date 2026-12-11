@@ -473,6 +473,37 @@ internal object NexusCorpusInventory{
         }
         scope(c,p,get(db,i.id));result
     }
+    internal fun retainedOrderedQuery(c:Context,p:NexusPartnerBridge.Partner,pin:NexusRetainedLibraryQuery.Pin,
+                                      cursor:NexusRetainedLibraryQuery.Cursor?,limit:Int):List<NexusRetainedLibraryQuery.Row> = Journal(c).use{h->
+        val sources=pin.sources.withIndex().filter{(_,s)->s.inventory.isNotEmpty()&&
+            (pin.filter.collection.isEmpty()||pin.filter.collection==s.collection)}
+        if(sources.isEmpty())return@use emptyList()
+        val db=h.readableDatabase
+        if(android.os.Build.VERSION.SDK_INT>=35)db.beginTransactionReadOnly()else db.beginTransactionNonExclusive()
+        try{
+            for((_,source) in sources){
+                val i=get(db,source.inventory);val s=scope(c,p,i)
+                P.require(s.id==source.collection&&s.kind==source.kind&&s.root==source.root&&s.connectionEpoch==source.connectionEpoch&&
+                    s.inherited&&i.purpose=="library_read"&&i.count>=source.count&&
+                    (source.state!="READY"||i.state=="READY"&&i.count==source.count),"STALE","Pinned ordered source changed")
+            }
+            val f=pin.filter
+            val plan=NexusRetainedOrder.Plan(sources.map{(index,s)->NexusRetainedOrder.Source(index,s.inventory,s.count,s.collection,s.kind)},
+                f.order,f.name,f.mimePrefix,f.minimumBytes,f.maximumBytes)
+            val anchor=cursor?.let{
+                val q=plan.anchor(it.source,it.nextOrdinal)
+                db.rawQuery(q.sql,q.args).use{row->
+                    P.require(row.moveToFirst(),"STALE","Retained ordered continuation no longer belongs to the filtered population")
+                    NexusRetainedOrder.Anchor(row.getString(0),row.getLong(1),row.getLong(2),row.getString(3))
+                }
+            }
+            val q=plan.page(anchor,limit)
+            val rows=db.rawQuery(q.sql,q.args).use{cursor->buildList{
+                while(cursor.moveToNext())add(NexusRetainedLibraryQuery.Row(pin.sources[cursor.getInt(11)],entry(cursor)))
+            }}
+            db.setTransactionSuccessful();rows
+        }finally{db.endTransaction()}
+    }
     internal fun openRetainedHostOriginal(c:Context,p:NexusPartnerBridge.Partner,source:NexusRetainedLibraryQuery.Source,row:Entry):android.net.Uri{
         // Revalidate the exact historical observation, then use its real
         // operational source URI for existing specialist readers. A normal

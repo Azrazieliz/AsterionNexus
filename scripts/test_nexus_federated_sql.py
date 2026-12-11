@@ -1,0 +1,184 @@
+#!/usr/bin/env python3
+"""Compile actual source SQL assembly and execute it against SQLite/FTS4."""
+import base64
+import pathlib
+import shutil
+import sqlite3
+import subprocess
+import tempfile
+import unittest
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+APP = ROOT / "app/src/main/java/com/asterion/nexus"
+CORE = ROOT / "rounder/src/main/java/com/openlocal/office/core"
+HARNESS = r'''
+package com.asterion.nexus;
+import java.io.*;
+import java.util.*;
+import com.openlocal.office.core.*;
+public class FederatedSqlHarness {
+  static class SQLiteDatabase{List<String> statements=new ArrayList<>();void execSQL(String sql){statements.add(sql);}}
+  /* MIGRATION */
+  static class Query{String sql;List<String> args;Query(String s,List<String>a){sql=s;args=a;}}
+  static final int PAGE=96;
+  static String decode(String s){return new String(Base64.getDecoder().decode(s),java.nio.charset.StandardCharsets.UTF_8);}
+  static String encode(String s){return Base64.getEncoder().encodeToString(s.getBytes(java.nio.charset.StandardCharsets.UTF_8));}
+  static String escapeLike(String s){return FgFilenameSearch.escapeLike(s);}
+  static Query registry(String query,int offset,int limit,String order,String literalName,Long minimum,Long maximum){
+    boolean deviceOnly=true;String category="All";
+    /* REGISTRY */
+    return new Query(/* REGISTRY_SQL */,arguments);
+  }
+  static Query device(String phrase,int offset,String order,String literalName,Long minimum,Long maximum){
+    String root="fixture",filter="all";int gen=1;
+    /* DEVICE */
+    return new Query(sql,args);
+  }
+  static Query book(String query,int offset,int limit,String order,String literalName,Long minimum,Long maximum){
+    String sanitized=query.trim(),escaped="\""+sanitized.replace("\"","\"\"")+"\"";
+    boolean cjk=NexusCjkTerms.contains(sanitized);
+    /* BOOK */
+    return new Query(sql,args);
+  }
+  public static void main(String[] args)throws Exception{
+    BufferedReader in=new BufferedReader(new InputStreamReader(System.in));String line;
+    while((line=in.readLine())!=null){
+      String[] p=line.split("\t",-1);for(int i=1;i<p.length;i++)p[i]=decode(p[i]);
+      if(p[0].equals("migration")){
+        SQLiteDatabase db=new SQLiteDatabase();new FederatedSqlHarness().addV5(db);
+        System.out.println(String.join("\t",db.statements.stream().map(FederatedSqlHarness::encode).toArray(String[]::new)));continue;
+      }
+      Long minimum=p[4].isEmpty()?null:Long.valueOf(p[4]),maximum=p[5].isEmpty()?null:Long.valueOf(p[5]);
+      Query q=p[0].equals("registry")?registry(p[2],Integer.parseInt(p[6]),Integer.parseInt(p[7]),p[1],p[3],minimum,maximum):
+        p[0].equals("device")?device(p[2],Integer.parseInt(p[6]),p[1],p[3],minimum,maximum):
+        book(p[2],Integer.parseInt(p[6]),Integer.parseInt(p[7]),p[1],p[3],minimum,maximum);
+      System.out.print(encode(q.sql));for(String arg:q.args)System.out.print("\t"+encode(arg));System.out.println();
+    }
+  }
+}
+'''
+
+
+class FederatedSqlTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        registry=(APP / "NexusRegistry.java").read_text()
+        start=registry.index("        String needle=FgFilenameSearch.needle(query);")
+        end=registry.index("        ArrayList<Item> found=",start)
+        sqlstart=registry.index('"SELECT l.id,l.sha256,l.display_name,o.mime,l.source_kind,l.account_key,o.byte_length "',end)
+        sqlend=registry.index(",\n            arguments.toArray",sqlstart)
+        device=(CORE / "FgSearchIndex.java").read_text()
+        devstart=device.index('                    String sql="SELECT doc,name,mime,kind,folder,size,modified,parent_path')
+        endtoken='                    args.add(Integer.toString(Math.max(0,offset)));'
+        devend=device.index(endtoken,devstart)+len(endtoken)
+        book=(APP / "NexusBookIndex.java").read_text()
+        bookstart=book.index('        boolean metadata=!order.equals("Relevance")')
+        token='        args.add(Integer.toString(limit));args.add(Integer.toString(offset));'
+        bookend=book.index(token,bookstart)+len(token)
+        migrationstart=book.index('        private void addV5(SQLiteDatabase db){')
+        migrationend=book.index('        private void addV4(',migrationstart)
+        code=HARNESS.replace("/* REGISTRY */",registry[start:end]).replace("/* REGISTRY_SQL */",registry[sqlstart:sqlend])
+        code=code.replace("/* DEVICE */",device[devstart:devend]).replace("/* BOOK */",book[bookstart:bookend])
+        code=code.replace("/* MIGRATION */",book[migrationstart:migrationend])
+        cls.temp=tempfile.TemporaryDirectory(); harness=pathlib.Path(cls.temp.name)/"FederatedSqlHarness.java";harness.write_text(code)
+        compiler=["javac"] if shutil.which("javac") else ["java","com.sun.tools.javac.Main"]
+        subprocess.run(compiler+["-d",cls.temp.name,str(CORE/"FgDirectoryOrder.java"),str(CORE/"FgFilenameSearch.java"),str(APP/"NexusCjkTerms.java"),str(harness)],check=True)
+        cls.java=subprocess.Popen(["java","-cp",cls.temp.name,"com.asterion.nexus.FederatedSqlHarness"],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.java.stdin.close();cls.java.wait(timeout=10);cls.java.stdout.close();cls.temp.cleanup()
+
+    def query(self,kind,order="Relevance",phrase="needle",name="",minimum="",maximum="",offset=0,limit=64):
+        values=[order,phrase,name,minimum,maximum,offset,limit]
+        self.java.stdin.write("\t".join([kind]+[base64.b64encode(str(x).encode()).decode() for x in values])+"\n");self.java.stdin.flush()
+        return [base64.b64decode(v).decode() for v in self.java.stdout.readline().strip().split("\t")]
+
+    def population(self):
+        db=sqlite3.connect(":memory:")
+        db.executescript("""
+          CREATE TABLE originals(sha256 TEXT PRIMARY KEY,byte_length INTEGER,mime TEXT);
+          CREATE TABLE locations(id INTEGER PRIMARY KEY,sha256 TEXT,display_name TEXT,source_kind TEXT,account_key TEXT,created_at INTEGER);
+          CREATE TABLE publication_staging(sha256 TEXT);CREATE TABLE local_evictions(sha256 TEXT);
+          CREATE TABLE files(root TEXT,generation INTEGER,doc TEXT,name TEXT,lookup TEXT,mime TEXT,kind TEXT,folder INTEGER,size INTEGER,modified INTEGER,parent_path TEXT);
+          CREATE TABLE books(sha TEXT PRIMARY KEY,title TEXT,updated INTEGER);
+          CREATE TABLE chapters(rowid INTEGER PRIMARY KEY,sha TEXT,chapter INTEGER,title TEXT,cjk_ready INTEGER,cjk_full INTEGER);
+          CREATE VIRTUAL TABLE book_text USING fts4(chapter_id,title,body,tokenize=unicode61);
+          CREATE VIRTUAL TABLE book_cjk USING fts4(terms,tokenize=unicode61);
+          ATTACH ':memory:' AS registry;
+          CREATE TABLE registry.originals(sha256 TEXT PRIMARY KEY,byte_length INTEGER,mime TEXT);
+          CREATE TABLE registry.locations(id INTEGER PRIMARY KEY,sha256 TEXT,display_name TEXT);
+        """)
+        self.samples=[]
+        for i in range(317):
+            sha=f"{i:064x}"; name=["Same needle","same needle","Z needle","100%_needle","Α needle","α needle"][i%6]
+            size=[1,7,10000000000][(i//6)%3];kind="cloud-verified" if i%17==0 else "device";modified=[0,1700000000000,1700000001000][i%3]
+            self.samples.append((i,sha,name,size,kind,modified))
+            db.execute("INSERT INTO originals VALUES(?,?,?)",(sha,size,"text/plain"))
+            db.execute("INSERT INTO locations VALUES(?,?,?,?,?,?)",(i+1,sha,name,kind,"",i%20))
+            db.execute("INSERT INTO registry.originals VALUES(?,?,?)",(sha,size,"text/plain"))
+            db.execute("INSERT INTO registry.locations VALUES(?,?,?)",(i+1,sha,name))
+            db.execute("INSERT INTO books VALUES(?,?,?)",(sha,"Outdated title",i))
+            db.execute("INSERT INTO chapters VALUES(?,?,?,?,0,0)",(i+1,sha,0,"Chapter"))
+            db.execute("INSERT INTO book_text(docid,chapter_id,title,body) VALUES(?,?,?,?)",(i+1,i+1,"Chapter","needle 日本髪"))
+            db.execute("INSERT INTO files VALUES('fixture',1,?,?,?,?,?,?,?,?,?)",(f"{i:019}",name,name.lower(),"text/plain","document",0,[-1,0,7,10000000000][i%4],modified,"Folder"))
+        db.commit();return db
+
+    def test_device_and_registered_filters_apply_before_offset_and_limit(self):
+        for kind in ["device","registry"]:
+            for order in ["Relevance","Name A–Z","Name Z–A","Largest first","Smallest first","Newest first","Oldest first"]:
+                with self.subTest(kind=kind,order=order),self.population() as db:
+                    allrows=[];offset=0
+                    while True:
+                        sql,*args=self.query(kind,order,name="100%_",minimum=0,maximum=10000000000,offset=offset,limit=11)
+                        page=db.execute(sql,args).fetchall();allrows.extend(page);offset+=len(page)
+                        if len(page)<(97 if kind=="device" else 11):break
+                    expected=[x for x in self.samples if "100%_" in x[2] and (kind!="registry" or x[4]!="cloud-verified")]
+                    self.assertEqual(len(expected),len(allrows))
+                    self.assertTrue(all("100%_" in r[1 if kind=="device" else 2] for r in allrows))
+                    self.assertEqual(len(allrows),len({r[0] for r in allrows}))
+                    if order=="Largest first":self.assertEqual(sorted([r[5 if kind=="device" else 6] for r in allrows],reverse=True),[r[5 if kind=="device" else 6] for r in allrows])
+
+    def test_text_metadata_join_uses_current_names_and_original_extents(self):
+        for phrase in ["needle","日本髪"]:
+            for order in ["Relevance","Name A–Z","Name Z–A","Largest first","Smallest first","Newest first","Oldest first"]:
+                with self.subTest(phrase=phrase,order=order),self.population() as db:
+                    found=[];offset=0
+                    while True:
+                        sql,*args=self.query("book",order,phrase,"100%_",7,10000000000,offset,9)
+                        page=db.execute(sql,args).fetchall();found+=page;offset+=len(page)
+                        if len(page)<9:break
+                    expected=[x for x in self.samples if "100%_" in x[2] and x[3]>=7]
+                    self.assertEqual(len(expected),len(found));self.assertTrue(all("100%_" in r[1] for r in found))
+                    self.assertEqual(len(found),len({r[0] for r in found}))
+
+    def test_additive_book_revision_is_transactional_and_preserves_searchable_text(self):
+        with self.population() as db:
+            before=db.execute("SELECT count(*) FROM book_text").fetchone()[0]
+            for sql in self.query("migration"):db.execute(sql)
+            db.commit();stamp=db.execute("SELECT epoch,revision FROM book_search_revision").fetchone()
+            db.execute("UPDATE chapters SET title='Changed' WHERE rowid=1")
+            self.assertEqual(stamp[1]+1,db.execute("SELECT revision FROM book_search_revision").fetchone()[0])
+            db.rollback();self.assertEqual(stamp,db.execute("SELECT epoch,revision FROM book_search_revision").fetchone())
+            self.assertEqual(before,db.execute("SELECT count(*) FROM book_text WHERE book_text MATCH 'needle'").fetchone()[0])
+
+    def test_metadata_attachment_is_read_only_without_changing_live_writer_wal(self):
+        with self.population() as source,tempfile.TemporaryDirectory() as directory:
+            bookpath=pathlib.Path(directory)/"book.sqlite";registrypath=pathlib.Path(directory)/"registry.sqlite"
+            with sqlite3.connect(bookpath) as books,sqlite3.connect(registrypath) as registry:
+                source.backup(books);source.backup(registry)
+                self.assertEqual("wal",books.execute("PRAGMA journal_mode=WAL").fetchone()[0])
+                self.assertEqual("wal",registry.execute("PRAGMA journal_mode=WAL").fetchone()[0])
+                reader=sqlite3.connect(bookpath.as_uri()+"?mode=ro",uri=True)
+                try:
+                    reader.execute("ATTACH DATABASE ? AS registry",(registrypath.as_uri()+"?mode=ro",))
+                    sql,*args=self.query("book","Largest first","needle","100%_",7,10000000000)
+                    rows=reader.execute(sql,args).fetchall();self.assertGreater(len(rows),0)
+                    with self.assertRaises(sqlite3.OperationalError):reader.execute("UPDATE books SET updated=updated+1")
+                    books.execute("UPDATE books SET updated=updated+1");books.commit()
+                    self.assertEqual("wal",books.execute("PRAGMA journal_mode").fetchone()[0])
+                    self.assertEqual("wal",registry.execute("PRAGMA journal_mode").fetchone()[0])
+                finally:reader.close()
+
+
+if __name__=="__main__":unittest.main()

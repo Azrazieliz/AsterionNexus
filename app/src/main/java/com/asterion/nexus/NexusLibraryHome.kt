@@ -97,6 +97,7 @@ internal fun NexusLibraryHome(
     var showRecent by remember { mutableStateOf(prefs.getBoolean("recent_media", true)) }
     var showRecommendations by remember { mutableStateOf(prefs.getBoolean("recommendations", true)) }
     var showCreative by remember { mutableStateOf(prefs.getBoolean("creative_continuation",true)) }
+    var showNativeWork by remember{mutableStateOf(prefs.getBoolean("native_work",true))}
     val shortcutChoices=linkedMapOf("Folders" to "Folders","Review" to "Review","Activity" to "Automation",
         "Transfers" to "Downloads","EpisodeAssembly" to "Episode assembly","Astra:Art" to "Art", "Astra:Sound" to "Sound",
         "Astra:Writer" to "Writer","Astra:Foundry" to "Foundry")
@@ -121,6 +122,29 @@ internal fun NexusLibraryHome(
     }
     val creative by produceState(emptyList<NexusAstraRecents.Entry>(),refresh,resumeEpoch,showCreative){
         value=if(showCreative)withContext(Dispatchers.IO){NexusAstraRecents.read(activity)}else emptyList()
+    }
+    var nativeWorkUnavailable by remember{mutableStateOf(false)}
+    val nativeWork by produceState(emptyList<org.json.JSONObject>(),activity,resumeEpoch,showNativeWork){
+        nativeWorkUnavailable=false
+        if(!showNativeWork){value=emptyList();return@produceState}
+        val updates=kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
+        val observer=object:android.database.ContentObserver(android.os.Handler(android.os.Looper.getMainLooper())){
+            override fun onChange(selfChange:Boolean){updates.trySend(Unit)}
+        }
+        try{
+            activity.contentResolver.registerContentObserver(NexusNativeAcquisitionJobs.changes(activity),false,observer)
+            updates.trySend(Unit)
+            for(update in updates){
+                try{
+                    value=withContext(Dispatchers.IO){NexusNativeAcquisitionJobs.records(activity).filter{
+                        it.getString("state") in setOf("queued","running","waiting","paused","blocked")
+                    }};nativeWorkUnavailable=false
+                }catch(cancelled:CancellationException){throw cancelled}
+                catch(_:Exception){nativeWorkUnavailable=true}
+            }
+        }catch(cancelled:CancellationException){throw cancelled}
+        catch(_:Exception){nativeWorkUnavailable=true}
+        finally{updates.close();runCatching{activity.contentResolver.unregisterContentObserver(observer)}}
     }
     val recommendations by produceState(emptyList<AsterionContentSuggestions.Pick>(),refresh,resumeEpoch,showRecommendations,suggestionEpoch){
         value=if(!showRecommendations)emptyList() else try{
@@ -333,6 +357,12 @@ internal fun NexusLibraryHome(
                     showCreative=it;prefs.edit().putBoolean("creative_continuation",it).apply()
                 })
             }
+            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                Text("Native work",Modifier.weight(1f))
+                androidx.compose.material3.Switch(checked=showNativeWork,onCheckedChange={
+                    showNativeWork=it;prefs.edit().putBoolean("native_work",it).apply()
+                })
+            }
             Text("Shortcuts",style=MaterialTheme.typography.labelLarge)
             shortcutChoices.forEach{(route,label)->
                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
@@ -435,6 +465,26 @@ internal fun NexusLibraryHome(
         val active=downloadActivity.values.sumOf{it.active}
         val queued=downloadActivity.values.sumOf{it.queued}
         val paused=downloadActivity.values.sumOf{it.paused+it.held}
+        if(nativeWorkUnavailable)item(key="native-work-unavailable"){
+            TextButton(onClick={activity.startActivity(android.content.Intent(activity,NexusNativeAcquisitionActivity::class.java))}){
+                Text("Native work status unavailable — open retained jobs")
+            }
+        }
+        if(nativeWork.isNotEmpty())item(key="native-work"){
+            Surface(Modifier.fillMaxWidth().clickable{
+                activity.startActivity(android.content.Intent(activity,NexusNativeAcquisitionActivity::class.java))
+            },color=NexusVisual.panel,shape=RoundedCornerShape(10.dp)){
+                Column(Modifier.padding(12.dp),verticalArrangement=Arrangement.spacedBy(4.dp)){
+                    Text("Native work",fontWeight=FontWeight.Medium)
+                    nativeWork.take(3).forEach{job->
+                        val phase=job.optJSONObject("receipt")?.optString("phase").orEmpty()
+                        Text(job.getString("kind")+" · "+job.getString("state")+
+                            phase.takeIf{it.isNotBlank()}?.let{" · "+it}.orEmpty(),fontSize=12.sp,color=NexusVisual.muted)
+                    }
+                    Text("Open progress and controls",fontSize=12.sp,color=NexusVisual.silver)
+                }
+            }
+        }
         if(downloadActivityUnavailable)item(key="download-unavailable"){
             TextButton(onClick={onRoute("Transfers")}){Text("Download status unavailable — open queue")}
         }

@@ -33,6 +33,12 @@ public final class FgDirectoryOrder {
         return "folder DESC," + (metric==null ? "" : unknown(order)+" ASC,"+metric+(descending(order)?" DESC,":" ASC,")) +
             "name COLLATE NOCASE"+(order.equals("Name Z–A")?" DESC,":" ASC,")+"path COLLATE BINARY ASC";
     }
+    /** Same observed-metadata order for sources containing only files. Column
+     * expressions are host constants; the selected order is still whitelisted. */
+    public static String files(String order,String name,String size,String modified,String key){
+        return orderBy(order).replace("folder DESC,","").replace("folder=0 AND ","").replace("folder=1 OR ","")
+            .replace("modified",modified).replace("size",size).replace("name",name).replace("path",key);
+    }
     public static final class Predicate {
         public final String sql;
         public final List<String> args;

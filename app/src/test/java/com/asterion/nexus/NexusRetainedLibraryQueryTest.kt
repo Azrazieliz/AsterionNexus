@@ -43,4 +43,19 @@ class NexusRetainedLibraryQueryTest{
     @Test fun exactByteRangeRejectsContradictoryBounds(){
         assertTrue(runCatching{NexusRetainedLibraryQuery.Filter(minimumBytes=10,maximumBytes=5)}.isFailure)
     }
+    @Test fun oldPinsKeepTheirDigestAndExplicitSortBindsEveryContinuation(){
+        val filter=NexusRetainedLibraryQuery.Filter()
+        val legacy=org.json.JSONObject().put("name","").put("mimePrefix","").put("collection","")
+            .put("minimumBytes",org.json.JSONObject.NULL).put("maximumBytes",org.json.JSONObject.NULL)
+        assertEquals(NexusCorpusProtocol.canonical(legacy),NexusCorpusProtocol.canonical(filter.json()))
+        assertEquals(filter,NexusRetainedLibraryQuery.parseFilter(legacy))
+        val pin=NexusRetainedLibraryQuery.pin(filter,listOf(source(a,10),source(b,5)))
+        val cursor=NexusRetainedLibraryQuery.Cursor(pin.digest,0,9)
+        for(order in NexusRetainedLibraryQuery.orders.drop(1)){
+            val sorted=NexusRetainedLibraryQuery.pin(filter.copy(order=order),pin.sources)
+            assertNotEquals(pin.digest,sorted.digest)
+            assertEquals(sorted,NexusRetainedLibraryQuery.decodePin(NexusRetainedLibraryQuery.encodePin(sorted)))
+            assertTrue(runCatching{NexusRetainedLibraryQuery.position(sorted,cursor)}.isFailure)
+        }
+    }
 }

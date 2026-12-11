@@ -52,18 +52,23 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
         var files by remember{mutableStateOf<List<File>>(emptyList())}
         var authorized by remember{mutableStateOf(false)}
         var confirming by remember{mutableStateOf<String?>(null)}
-        var busy by remember{mutableStateOf(false)}
+        var foregroundBusy by remember{mutableStateOf(false)}
+        var backgroundJobs by remember{mutableStateOf<List<JSONObject>>(emptyList())}
         var receipt by remember{mutableStateOf<JSONObject?>(null)}
         var retained by remember{mutableStateOf<JSONObject?>(null)}
         var error by remember{mutableStateOf("")}
+        val selectedFamily=grant?.let{g->local?.let{f->NexusAcquisitionReceipts.identity(g.namespace,g.revision,g.job,f.name)}}
+        val backgroundActive=backgroundJobs.any{it.optString("family")==selectedFamily&&
+            it.optString("state") in setOf("queued","running","waiting")}
+        val busy=foregroundBusy||backgroundActive
         fun run(action:suspend(CancellationSignal)->Unit){
             if(busy)return
-            busy=true;error=""
+            foregroundBusy=true;error=""
             val signal=CancellationSignal();running=signal
             scope.launch{
                 try{action(signal)}
                 catch(e:Exception){error=e.message?:"Native acquisition interrupted"}
-                finally{if(running===signal)running=null;busy=false}
+                finally{if(running===signal)running=null;foregroundBusy=false}
             }
         }
         fun refresh(){run{_->files=withContext(Dispatchers.IO){NexusNativeMigration.workingPackages(applicationContext)}}}
@@ -71,6 +76,13 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
             val g=grant?:return;val f=local?:return;val k=key?:return
             if(!authorized)return
             val selected=dependencies.toList()
+            if(continuous){
+                val plan=sourceGrantUri?:return
+                run{_->withContext(Dispatchers.IO){
+                    NexusNativeAcquisitionJobs.enqueue(applicationContext,f,g,plan,k,selected)
+                };backgroundJobs=withContext(Dispatchers.IO){NexusNativeAcquisitionJobs.records(applicationContext)}}
+                return
+            }
             val materialization=if(materialize)NexusPrivateAcquiredCandidate.Authorization(targetGrant?:return,targetKey?:return)else null
             run{signal->receipt=withContext(Dispatchers.IO){
                 NexusNativeAcquisition.operation(applicationContext,f,g,k,selected,operation,signal,materialization,continuous){progress->
@@ -83,6 +95,13 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
             val selected=NexusNativeCreator.Selection(creatorGrant?:return,creatorKey?:return,reviewerFile?:return)
             if(!authorized)return
             val cooperating=dependencies.toList()
+            if(continuous){
+                val plan=sourceGrantUri?:return;val creatorPlan=creatorGrantUri?:return
+                run{_->withContext(Dispatchers.IO){
+                    NexusNativeAcquisitionJobs.enqueue(applicationContext,f,g,plan,sourceKey,cooperating,creatorPlan,selected)
+                };backgroundJobs=withContext(Dispatchers.IO){NexusNativeAcquisitionJobs.records(applicationContext)}}
+                return
+            }
             creatorReceipt=null
             run{signal->creatorReceipt=withContext(Dispatchers.IO){
                 NexusNativeAcquisition.creatorOperation(applicationContext,f,g,sourceKey,cooperating,selected,operation,signal,continuous){progress->
@@ -90,6 +109,16 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                 }
             }}
         }
+        fun restore(job:JSONObject){run{signal->
+            val opening=withContext(Dispatchers.IO){NexusNativeAcquisitionJobs.opening(applicationContext,job,signal)}
+            grant=opening.grant;sourceGrantUri=Uri.parse(job.getString("grantUri"));sourcePackageUri=null
+            local=opening.file;key=opening.key;dependencies=opening.dependencies
+            creatorGrant=opening.creator?.grant;creatorKey=opening.creator?.targetKey;reviewerFile=opening.creator?.reviewerFile
+            creatorGrantUri=job.optString("creatorGrantUri").takeIf{it.isNotBlank()}?.let(Uri::parse)
+            targetGrant=null;targetGrantUri=null;targetKey=null;baselineUri=null
+            creatorReceipt=null;receipt=null;retained=null;creatorHistory=null;exportReceipt=null;creatorExportReceipt=null
+            authorized=false
+        }}
         val planPicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
             if(uri!=null)run{signal->
                 // Retained grant/receipt inspection must not require a live
@@ -176,6 +205,14 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
         val creatorExportPicker=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")){uri->exportCreator(uri,false)}
         val creatorResumePicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->exportCreator(uri,true)}
         LaunchedEffect(Unit){refresh()}
+        LaunchedEffect(Unit){
+            while(true){
+                try{backgroundJobs=withContext(Dispatchers.IO){NexusNativeAcquisitionJobs.records(applicationContext)}}
+                catch(e:kotlinx.coroutines.CancellationException){throw e}
+                catch(e:Exception){error=e.message?:"Background native work unavailable"}
+                kotlinx.coroutines.delay(1500L)
+            }
+        }
         LaunchedEffect(grant,local,dependencies,busy){
             retained=null
             val g=grant;val f=local
@@ -209,8 +246,8 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
             })},
                 text={Text(if(operation=="authorize")
                     "The exact signed E09 file, separately granted learning rights, admitted evidence populations, resource ceilings and native job will be used. No training runs merely by authorizing. Advance runs a bounded native slice on this phone; all results remain unaccepted."
-                    else if(operation=="continue-acquisition")"Continue the exact signed native job while this screen is active. Each native slice retains its actual checkpoint. Stops at completion, lack of progress, cancellation or changed authority. No candidate publication."
-                    else if(operation=="continue-creator")"Continue the actual native Creator through its admitted stages. Stops before publication, on a terminal result, no progress, or changed authority. Publication still requires separate confirmation."
+                    else if(operation=="continue-acquisition")"Continue this exact signed job in the background, including after leaving this screen. Retain read access to the selected documents. Each bounded activation inspects the signed journal, backs off while waiting, and stops on changed authority. Pause and stop remain available. No candidate publication."
+                    else if(operation=="continue-creator")"Continue this exact native Creator in the background using retained document permissions. Stop before a new publication, at a terminal result or changed authority; back off when no progress is made. Publication still requires separate confirmation."
                     else if(operation=="materialize")"Use the separately selected target key and public trust to sign the actual native closure into a private file. No publication, canonical write or acceptance is granted."
                     else if(operation=="creator-start")"Use the exact completed acquisition, separately owned target and frozen independent reviewer. Each advance is bounded; publication is a separate confirmation."
                     else if(operation=="creator-publish")"Publish only the exact independently accepted candidate to the private working target. The original selected parent document remains unchanged. This is not a K07 authority transfer."
@@ -233,6 +270,37 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
                 Text("Native File Creator acquisition",style=MaterialTheme.typography.titleLarge)
                 TextButton(onClick={finish()}){Text("Done")}
+            }
+            if(backgroundJobs.isNotEmpty()){
+                Text("Background native work",style=MaterialTheme.typography.titleMedium)
+                Text("Actual signed journals own progress. Pausing interrupts the current slice; resuming inspects it before advancing. Stopping is confirmed only by a native cancellation receipt.")
+                backgroundJobs.forEach{job->
+                    val id=job.getString("id");val state=job.getString("state")
+                    ElevatedCard(Modifier.fillMaxWidth()){
+                        Column(Modifier.padding(12.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
+                            Text(job.getString("kind")+" · "+job.getString("namespace"))
+                            Text(if(job.optString("mode")=="cancel"&&state!="cancelled")"Cancellation requested · "+state else state)
+                            job.optJSONObject("receipt")?.let{NexusNativeReceiptCard(it)}
+                            if(state=="boundary")Text("Reached the native stage boundary. No new publication or acceptance is implied.")
+                            job.optString("error").takeIf{it.isNotBlank()}?.let{Text(it,color=MaterialTheme.colorScheme.error)}
+                            if(!job.optBoolean("unreadable"))Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                                fun change(action:()->Unit){
+                                    scope.launch{
+                                        try{withContext(Dispatchers.IO){action()};backgroundJobs=withContext(Dispatchers.IO){NexusNativeAcquisitionJobs.records(applicationContext)}}
+                                        catch(e:kotlinx.coroutines.CancellationException){throw e}
+                                        catch(e:Exception){error=e.message?:"Background operation unavailable"}
+                                    }
+                                }
+                                if(state in setOf("queued","running","waiting"))
+                                    TextButton(onClick={change{NexusNativeAcquisitionJobs.pause(applicationContext,id)}}){Text("Pause")}
+                                if(state in setOf("paused","blocked","waiting"))
+                                    TextButton(onClick={change{NexusNativeAcquisitionJobs.resume(applicationContext,id)}}){Text("Resume")}
+                                if(state!="cancelled")TextButton(onClick={change{NexusNativeAcquisitionJobs.stop(applicationContext,id)}}){Text("Stop native job")}
+                            }
+                            if(!job.optBoolean("unreadable"))TextButton(enabled=!busy,onClick={restore(job)}){Text("Open exact file controls")}
+                        }
+                    }
+                }
             }
             Text("Ordinary Library reading is independent. Select the owner grant for the already prepared native evidence and exact E09 revision.")
             Button(enabled=!busy,onClick={planPicker.launch(arrayOf("application/json","text/plain"))}){Text("Select exact owner acquisition grant")}
@@ -267,7 +335,7 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                 val exactStart=retained?.optBoolean("exactNativeStartConfirmed")==true
                 val recovered=retained?.optString("state")!="pending-native-inspection"
                 val independent=grant?.evaluationBindings?.length()?.let{it>0}==true
-                Button(enabled=!busy&&exactStart&&recovered&&independent,onClick={confirming="continue-acquisition"}){Text("Continue acquisition")}
+                Button(enabled=!busy&&exactStart&&recovered&&independent&&sourceGrantUri!=null,onClick={confirming="continue-acquisition"}){Text("Continue acquisition in background")}
                 TextButton(enabled=!busy&&exactStart&&recovered&&independent,onClick={execute("advance")}){Text("Advance one slice")}
                 TextButton(enabled=!busy&&exactStart&&recovered&&independent,onClick={execute("candidate")}){Text("Inspect unaccepted candidate receipt")}
                 TextButton(enabled=!busy&&independent,onClick={targetGrantPicker.launch(arrayOf("application/json","text/plain"))}){Text("Select independent private candidate grant")}
@@ -288,7 +356,7 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                     val ready=!busy&&creatorKey!=null&&reviewerFile!=null&&exactStart&&independent
                     Button(enabled=ready,onClick={confirming="creator-start"}){Text("Start or reopen native Creator")}
                     TextButton(enabled=ready,onClick={executeCreator("inspect")}){Text("Inspect actual signed Creator job")}
-                    Button(enabled=ready&&creatorReceipt?.let{NexusNativeAdvancePolicy.creatorContinues(it)}==true,onClick={confirming="continue-creator"}){Text("Continue Creator")}
+                    Button(enabled=ready&&sourceGrantUri!=null&&creatorGrantUri!=null&&creatorReceipt?.let{NexusNativeAdvancePolicy.creatorContinues(it)}==true,onClick={confirming="continue-creator"}){Text("Continue Creator in background")}
                     TextButton(enabled=ready&&creatorReceipt?.let{NexusNativeAdvancePolicy.creatorContinues(it)}==true,onClick={executeCreator("advance")}){Text("Advance one Creator slice")}
                     if(creatorReceipt?.optString("phase")=="publication"&&review.target.optBoolean("publicationGrant"))
                         Button(enabled=ready,onClick={confirming="creator-publish"}){Text("Publish exact independently reviewed target")}
@@ -352,7 +420,7 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                 Text("Native result",style=MaterialTheme.typography.titleMedium)
                 NexusNativeReceiptCard(r)
             }
-            if(busy){LinearProgressIndicator(Modifier.fillMaxWidth());TextButton(onClick={running?.cancel()}){Text("Interrupt current slice")}}
+            if(foregroundBusy){LinearProgressIndicator(Modifier.fillMaxWidth());TextButton(onClick={running?.cancel()}){Text("Interrupt current slice")}}
             if(error.isNotBlank())Text(error,color=MaterialTheme.colorScheme.error)
         }
     }

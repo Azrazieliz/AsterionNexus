@@ -267,6 +267,13 @@ public final class FgSearchIndex extends SQLiteOpenHelper {
         return s.replace("\\","\\\\").replace("%","\\%").replace("_","\\_");
     }
     public void search(Uri tree,String phrase,String filter,int offset,int request){
+        search(tree,phrase,filter,offset,request,"Relevance","",null,null);
+    }
+    public void search(Uri tree,String phrase,String filter,int offset,int request,String order,String literalName,Long minimum,Long maximum){
+        if(!order.equals("Relevance")&&(!FgDirectoryOrder.ORDERS.contains(order)||order.equals("Folder order")))
+            throw new IllegalArgumentException("Unsupported device search order");
+        if(literalName==null||literalName.length()>256||literalName.indexOf(0)>=0||minimum!=null&&minimum<0||maximum!=null&&maximum<0||
+            minimum!=null&&maximum!=null&&minimum>maximum)throw new IllegalArgumentException("Invalid device search filter");
         if(tree==null||closed)return;
         ensure(tree,false);
         queries.execute(()->{
@@ -291,7 +298,10 @@ public final class FgSearchIndex extends SQLiteOpenHelper {
                     if(filter!=null&&!filter.equals("all")&&!filter.isEmpty()){
                         sql+=" AND kind=?";args.add(filter);
                     }
-                    sql+=" ORDER BY lookup,doc LIMIT ? OFFSET ?";
+                    if(!literalName.isEmpty()){sql+=" AND instr(lower(name),lower(?))>0";args.add(literalName);}
+                    if(minimum!=null){sql+=" AND (folder=1 OR size>=CAST(? AS INTEGER))";args.add(minimum.toString());}
+                    if(maximum!=null){sql+=" AND (folder=1 OR (size>=0 AND size<=CAST(? AS INTEGER)))";args.add(maximum.toString());}
+                    sql+=" ORDER BY "+(order.equals("Relevance")?"lookup,doc":FgDirectoryOrder.orderBy(order).replace("path","doc"))+" LIMIT ? OFFSET ?";
                     args.add(Integer.toString(PAGE+1));
                     args.add(Integer.toString(Math.max(0,offset)));
                     try(Cursor c=db.rawQuery(sql,args.toArray(new String[0]))){
@@ -307,7 +317,7 @@ public final class FgSearchIndex extends SQLiteOpenHelper {
                                 .put("title",dot>0?name.substring(0,dot):name)
                                 .put("mime",c.getString(2)).put("category",c.getString(3))
                                 .put("folder",c.getInt(4)!=0)
-                                .put("size",c.getLong(5)).put("modified",c.getLong(6))
+                                .put("size",c.isNull(5)?-1:c.getLong(5)).put("modified",c.isNull(6)?0:c.getLong(6))
                                 .put("searchPath",path).put("indexedSearch",true)
                                 .put("uri",DocumentsContract.buildDocumentUriUsingTree(tree,doc).toString());
                             rows.put(item);

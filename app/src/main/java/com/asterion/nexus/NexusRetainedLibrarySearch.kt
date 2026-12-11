@@ -6,6 +6,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -18,11 +19,14 @@ import kotlinx.coroutines.runInterruptible
  * ordinary live folders remain available without this optional inventory. */
 @Composable internal fun NexusRetainedLibrarySearch(modifier:Modifier,onOpen:(Uri,String,String,Int)->Unit){
     val c=LocalContext.current.applicationContext;val tasks=rememberCoroutineScope()
-    var name by remember{mutableStateOf("")}
-    var mime by remember{mutableStateOf("")}
-    var source by remember{mutableStateOf("")}
-    var minimum by remember{mutableStateOf("")}
-    var maximum by remember{mutableStateOf("")}
+    val prefs=remember{c.getSharedPreferences("nexus_retained_search_view_v1",android.content.Context.MODE_PRIVATE)}
+    var name by rememberSaveable{mutableStateOf(prefs.getString("name","").orEmpty())}
+    var mime by rememberSaveable{mutableStateOf(prefs.getString("mime","").orEmpty())}
+    var source by rememberSaveable{mutableStateOf(prefs.getString("source","").orEmpty())}
+    var minimum by rememberSaveable{mutableStateOf(prefs.getString("minimum","").orEmpty())}
+    var maximum by rememberSaveable{mutableStateOf(prefs.getString("maximum","").orEmpty())}
+    var order by rememberSaveable{mutableStateOf(prefs.getString("order","Observation order")
+        .takeIf{it in NexusRetainedLibraryQuery.orders}?:"Observation order")}
     var pin by remember{mutableStateOf<NexusRetainedLibraryQuery.Pin?>(null)}
     var availableSources by remember{mutableStateOf<List<NexusRetainedLibraryQuery.Source>>(emptyList())}
     var cursor by remember{mutableStateOf<NexusRetainedLibraryQuery.Cursor?>(null)}
@@ -31,6 +35,7 @@ import kotlinx.coroutines.runInterruptible
     var error by remember{mutableStateOf("")}
     var mimeMenu by remember{mutableStateOf(false)}
     var sourceMenu by remember{mutableStateOf(false)}
+    var orderMenu by remember{mutableStateOf(false)}
     fun invalidate(){pin=null;rows=emptyList();cursor=null}
     fun search(more:Boolean=false){
         if(busy)return
@@ -39,13 +44,15 @@ import kotlinx.coroutines.runInterruptible
             try{
                 val previous=pin
                 val filter=if(more)checkNotNull(previous).filter else NexusRetainedLibraryQuery.Filter(name.trim(),mime,source,
-                    minimum.takeIf{it.isNotBlank()}?.toLong(),maximum.takeIf{it.isNotBlank()}?.toLong())
+                    minimum.takeIf{it.isNotBlank()}?.toLong(),maximum.takeIf{it.isNotBlank()}?.toLong(),order)
                 val result=runInterruptible(Dispatchers.IO){
                     val p=if(more)checkNotNull(previous) else NexusRetainedLibraryQuery.open(c,filter)
                     p to NexusRetainedLibraryQuery.page(c,p,if(more)cursor else null)
                 }
                 pin=result.first;availableSources=result.first.sources;cursor=result.second.next
                 rows=if(more)rows+result.second.rows else result.second.rows
+                if(!more)prefs.edit().putString("name",name).putString("mime",mime).putString("source",source)
+                    .putString("minimum",minimum).putString("maximum",maximum).putString("order",order).apply()
             }catch(cancelled:CancellationException){throw cancelled}
             catch(e:Exception){invalidate();error=e.message?:"Retained source search unavailable"}
             finally{busy=false}
@@ -56,6 +63,19 @@ import kotlinx.coroutines.runInterruptible
         Text("Retained Library search",style=MaterialTheme.typography.titleMedium)
         Text("Literal names, MIME and extent. Results are retained observations, not live verification or Asterion semantic search.")
         OutlinedTextField(name,{name=it;invalidate()},enabled=!busy,singleLine=true,label={Text("Filename contains")},modifier=Modifier.fillMaxWidth())
+        Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+            Box{
+                OutlinedButton(enabled=!busy,onClick={orderMenu=true}){Text(order)}
+                DropdownMenu(orderMenu,{orderMenu=false}){
+                    NexusRetainedLibraryQuery.orders.forEach{value->
+                        DropdownMenuItem(text={Text(value)},onClick={order=value;orderMenu=false;invalidate();search()})
+                    }
+                }
+            }
+            TextButton(enabled=!busy,onClick={
+                name="";mime="";source="";minimum="";maximum="";order="Observation order";invalidate();search()
+            }){Text("Clear filters")}
+        }
         Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
             Box{
                 OutlinedButton(enabled=!busy,onClick={mimeMenu=true}){Text(mime.ifBlank{"All media"})}

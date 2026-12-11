@@ -1,0 +1,280 @@
+package com.asterion.nexus
+
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.CancellationSignal
+import android.os.SystemClock
+import android.util.AtomicFile
+import androidx.work.BackoffPolicy
+import androidx.work.Constraints
+import androidx.work.ExistingWorkPolicy
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.WorkManager
+import androidx.work.Worker
+import androidx.work.WorkerParameters
+import androidx.work.workDataOf
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+
+/** Durable host scheduling of the existing signed E09 journals. Records hold
+ * document references and exact public grant pins, never signing key bytes or
+ * an alternate learning state. Every activation inspects the actual journal
+ * before another advance. Publication is deliberately a separate owner action. */
+internal object NexusNativeAcquisitionJobs {
+    private val P=NexusCorpusProtocol
+    private val ids=Regex("[0-9a-f]{64}")
+    private const val MAX_RECORD=2*1024*1024
+    private val signals=ConcurrentHashMap<String,CancellationSignal>()
+    fun changes(c:Context):Uri=Uri.parse("content://"+c.packageName+".download-events/native-continuation")
+    private fun root(c:Context)=File(c.noBackupFilesDir,"nexus-native-continuations").also{
+        check(it.isDirectory||it.mkdirs()||it.isDirectory)
+    }
+    private fun file(c:Context,id:String):AtomicFile{
+        require(ids.matches(id));return AtomicFile(File(root(c),id+".json"))
+    }
+    @Synchronized fun read(c:Context,id:String):JSONObject?{
+        val source=file(c,id)
+        return try{source.openRead().use{input->
+            val out=java.io.ByteArrayOutputStream();val block=ByteArray(8192)
+            while(true){
+                val n=input.read(block);if(n<0)break
+                require(n>0&&n<=MAX_RECORD-out.size()){"Native continuation record exceeds its admitted extent"}
+                out.write(block,0,n)
+            }
+            JSONObject(out.toString("UTF-8"))
+        }}catch(e:java.io.FileNotFoundException){if(source.baseFile.exists())throw e else null}
+    }
+    private fun write(c:Context,record:JSONObject){
+        val bytes=record.toString().toByteArray(Charsets.UTF_8)
+        require(bytes.size<=MAX_RECORD)
+        val target=file(c,record.getString("id"));val out=target.startWrite()
+        try{out.write(bytes);target.finishWrite(out)}catch(e:Throwable){target.failWrite(out);throw e}
+        runCatching{c.contentResolver.notifyChange(changes(c),null)}
+    }
+    @Synchronized fun records(c:Context):List<JSONObject> = root(c).listFiles().orEmpty()
+        .map{it.name.removeSuffix(".bak").removeSuffix(".new").removeSuffix(".json")}
+        .filter{ids.matches(it)}.distinct().mapNotNull{id->
+            try{read(c,id)}catch(e:Exception){
+                // One damaged host record must not hide independent jobs or
+                // acquire enough authority to replace its signed native state.
+                JSONObject().put("id",id).put("family",id).put("kind","Retained job").put("namespace","Unavailable")
+                    .put("state","blocked").put("unreadable",true).put("error",e.message?:"Host record unavailable; original bytes retained")
+            }
+        }.sortedByDescending{it.optLong("updated")}
+
+    /** Includes every admitted resource and authority field; changing a public
+     * document after authorization never retargets a retained continuation. */
+    internal fun grantPin(g:NexusNativeAcquisition.Grant):String=P.digest(JSONObject()
+        .put("namespace",g.namespace).put("revision",g.revision).put("job",g.job)
+        .put("trust",g.trust.trust).put("resources",g.trust.resources)
+        .put("maximumStoreBytes",g.trust.maximumStoreBytes)
+        .put("maximumScratchStorageBytes",g.trust.maximumScratchStorageBytes)
+        .put("maximumScratchWriteBytes",g.trust.maximumScratchWriteBytes)
+        .put("accelerationQualifications",g.trust.accelerationQualifications?:JSONObject.NULL)
+        .put("configuration",g.configuration).put("bindings",g.bindings)
+        .put("evaluationBindings",g.evaluationBindings).put("request",g.request)
+        .put("pageSize",g.pageSize).put("chunkBytes",g.chunkBytes).put("cacheBytes",g.cacheBytes)
+        .put("readWork",g.readWork).put("originals",g.originals))
+    private fun references(j:JSONObject):List<Uri> = buildList{
+        for(key in listOf("grantUri","keyUri","creatorGrantUri","creatorKeyUri","reviewerUri"))
+            if(j.has(key))add(Uri.parse(j.getString(key)))
+        val rows=j.getJSONArray("dependencies")
+        for(i in 0 until rows.length())add(Uri.parse(rows.getString(i)))
+    }.distinct()
+    private fun retain(c:Context,uri:Uri){
+        require(uri.scheme=="content"){"Background work requires a retained Android document permission"}
+        if(c.contentResolver.persistedUriPermissions.none{it.uri==uri&&it.isReadPermission})
+            c.contentResolver.takePersistableUriPermission(uri,Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        require(c.contentResolver.persistedUriPermissions.any{it.uri==uri&&it.isReadPermission}){
+            "This provider did not retain read permission; use one slice or choose a persistent document provider"
+        }
+    }
+    private fun requirePermissions(c:Context,j:JSONObject){
+        val granted=c.contentResolver.persistedUriPermissions.filter{it.isReadPermission}.map{it.uri}.toSet()
+        require(references(j).all{it in granted}){"A retained document permission was revoked; restore it before resuming"}
+    }
+    private fun workingFile(c:Context,j:JSONObject):File{
+        val root=File(c.filesDir,"asterion-documents").canonicalFile
+        val f=File(root,j.getString("workingName")).canonicalFile
+        require(f.parentFile==root&&f.isFile){"The exact private working native file is unavailable"}
+        return f
+    }
+    internal fun workerName(id:String,generation:Long)="nexus-native-continuation:$id:$generation"
+    private fun schedule(c:Context,j:JSONObject){
+        val request=OneTimeWorkRequestBuilder<NexusNativeAcquisitionWorker>()
+            .setInputData(workDataOf("id" to j.getString("id"),"generation" to j.getLong("generation")))
+            .setConstraints(Constraints.Builder().setRequiresStorageNotLow(true).setRequiresBatteryNotLow(true).build())
+            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL,30,TimeUnit.SECONDS).build()
+        WorkManager.getInstance(c).enqueueUniqueWork(workerName(j.getString("id"),j.getLong("generation")),ExistingWorkPolicy.KEEP,request)
+    }
+    @Synchronized fun enqueue(c:Context,f:File,g:NexusNativeAcquisition.Grant,grantUri:Uri,key:Uri,dependencies:List<Uri>,
+                              creatorGrantUri:Uri?=null,creator:NexusNativeCreator.Selection?=null):String{
+        require((creatorGrantUri==null)==(creator==null))
+        require(dependencies.size<=256&&dependencies.distinct().size==dependencies.size)
+        NexusNativeAcquisition.requireLiveGrant(g)
+        require(g.evaluationBindings.length()>0){"Independent development and sealed populations are required"}
+        val family=NexusAcquisitionReceipts.identity(g.namespace,g.revision,g.job,f.name)
+        val kind=if(creator==null)"acquisition" else "creator"
+        val id=P.digest(family+":"+kind)
+        val previous=read(c,id)
+        require(records(c).none{it.getString("family")==family&&it.getString("id")!=id&&
+            it.getString("state") in setOf("queued","running","waiting")}){"Pause the other continuation for this exact native job first"}
+        require(previous==null||previous.optString("mode")=="advance"){"Native cancellation has already been requested; recover its actual outcome"}
+        val signal=CancellationSignal()
+        val selected=NexusNativeAcquisition.parse(NexusNativeMigration.readText(c,grantUri,signal))
+        require(grantPin(selected)==grantPin(g)){"The selected acquisition grant changed after authorization"}
+        val retained=NexusAcquisitionReceipts.retained(c,f,g,dependencies)
+        require(retained?.optBoolean("exactNativeStartConfirmed")==true){"Start the exact signed native job before scheduling continuation"}
+        val j=JSONObject().put("id",id).put("family",family).put("kind",kind)
+            .put("workingName",f.name).put("namespace",g.namespace).put("revision",g.revision).put("job",g.job)
+            .put("grantUri",grantUri.toString()).put("grantPin",grantPin(g)).put("keyUri",key.toString())
+            .put("dependencies",JSONArray(dependencies.map{it.toString()}))
+            .put("generation",Math.addExact(previous?.optLong("generation",0L)?:0L,1L))
+            .put("mode","advance").put("state","queued").put("updated",System.currentTimeMillis())
+        workingFile(c,j)
+        if(creator!=null){
+            val parsed=NexusNativeCreator.parse(NexusNativeMigration.readText(c,checkNotNull(creatorGrantUri),signal),g)
+            require(P.same(parsed.raw,creator.grant.raw)){"The selected Creator grant changed after authorization"}
+            j.put("creatorGrantUri",creatorGrantUri.toString()).put("creatorGrantPin",P.digest(parsed.raw))
+                .put("creatorKeyUri",creator.targetKey.toString()).put("reviewerUri",creator.reviewerFile.toString())
+        }
+        references(j).forEach{retain(c,it)}
+        previous?.optJSONObject("receipt")?.let{j.put("receipt",it)}
+        write(c,j)
+        previous?.let{cancelActivation(c,it)}
+        schedule(c,j);return id
+    }
+    private fun cancelActivation(c:Context,j:JSONObject){
+        val name=workerName(j.getString("id"),j.getLong("generation"))
+        signals[name]?.cancel();WorkManager.getInstance(c).cancelUniqueWork(name)
+    }
+    @Synchronized fun pause(c:Context,id:String){
+        val j=read(c,id)?:return
+        if(j.getString("state") !in setOf("queued","running","waiting"))return
+        val old=P.copy(j)
+        j.put("generation",Math.addExact(j.getLong("generation"),1L)).put("state","paused")
+            .put("updated",System.currentTimeMillis())
+        write(c,j);cancelActivation(c,old)
+    }
+    @Synchronized fun resume(c:Context,id:String){
+        val j=read(c,id)?:error("Retained native continuation unavailable")
+        require(j.getString("state") in setOf("paused","blocked","waiting"))
+        require(records(c).none{it.getString("family")==j.getString("family")&&it.getString("id")!=id&&
+            it.getString("state") in setOf("queued","running","waiting")}){"Pause the other continuation for this exact native job first"}
+        requirePermissions(c,j)
+        val old=P.copy(j)
+        j.put("generation",Math.addExact(j.getLong("generation"),1L)).put("state","queued").remove("error")
+        j.put("updated",System.currentTimeMillis());write(c,j);cancelActivation(c,old);schedule(c,j)
+    }
+    /** Stop scheduling advances immediately. Only an actual native cancel
+     * receipt changes the visible state to cancelled. Expired authority can
+     * therefore block cancellation without being described as a success. */
+    @Synchronized fun stop(c:Context,id:String){
+        val j=read(c,id)?:return
+        if(j.getString("state")=="cancelled")return
+        val old=P.copy(j)
+        j.put("generation",Math.addExact(j.getLong("generation"),1L)).put("state","queued")
+            .put("mode","cancel").put("updated",System.currentTimeMillis()).remove("error")
+        write(c,j);cancelActivation(c,old);schedule(c,j)
+    }
+    internal fun active(j:JSONObject?,generation:Long):Boolean=j!=null&&j.getLong("generation")==generation&&
+        j.getString("state") in setOf("queued","running","waiting")
+    @Synchronized fun update(c:Context,id:String,generation:Long,state:String,receipt:JSONObject?=null,error:String?=null):Boolean{
+        val j=read(c,id)
+        if(!active(j,generation))return false
+        checkNotNull(j).put("state",state).put("updated",System.currentTimeMillis())
+        if(receipt!=null)j.put("receipt",receipt)
+        if(error==null)j.remove("error") else j.put("error",error)
+        write(c,j);return true
+    }
+    @Synchronized fun attach(c:Context,id:String,generation:Long,signal:CancellationSignal):Boolean{
+        if(!active(read(c,id),generation))return false
+        return signals.putIfAbsent(workerName(id,generation),signal)==null
+    }
+    fun detach(id:String,generation:Long,signal:CancellationSignal){signals.remove(workerName(id,generation),signal)}
+
+    data class Opening(val file:File,val grant:NexusNativeAcquisition.Grant,val key:Uri,val dependencies:List<Uri>,
+                       val creator:NexusNativeCreator.Selection?)
+    fun opening(c:Context,j:JSONObject,signal:CancellationSignal):Opening{
+        requirePermissions(c,j)
+        val g=NexusNativeAcquisition.parse(NexusNativeMigration.readText(c,Uri.parse(j.getString("grantUri")),signal))
+        require(grantPin(g)==j.getString("grantPin")){"The retained public acquisition grant changed; no new authority was inferred"}
+        NexusNativeAcquisition.requireLiveGrant(g)
+        val rows=j.getJSONArray("dependencies")
+        val dependencies=(0 until rows.length()).map{Uri.parse(rows.getString(it))}
+        val creator=if(j.getString("kind")!="creator")null else{
+            val grant=NexusNativeCreator.parse(NexusNativeMigration.readText(c,Uri.parse(j.getString("creatorGrantUri")),signal),g)
+            require(P.digest(grant.raw)==j.getString("creatorGrantPin")){"The frozen Creator grant changed"}
+            NexusNativeCreator.Selection(grant,Uri.parse(j.getString("creatorKeyUri")),Uri.parse(j.getString("reviewerUri")))
+        }
+        return Opening(workingFile(c,j),g,Uri.parse(j.getString("keyUri")),dependencies,creator)
+    }
+}
+
+/** Bounded continuations, rather than a screen coroutine or periodic training
+ * watchdog. WorkManager retains each exact activation across process death. */
+class NexusNativeAcquisitionWorker(context:Context,parameters:WorkerParameters):Worker(context,parameters){
+    private val signal=CancellationSignal()
+    override fun onStopped(){signal.cancel();super.onStopped()}
+    override fun doWork():Result{
+        val c=applicationContext
+        val id=inputData.getString("id")?:return Result.failure()
+        val generation=inputData.getLong("generation",0L)
+        if(!NexusNativeAcquisitionJobs.attach(c,id,generation,signal))return Result.success()
+        val timer=Executors.newSingleThreadScheduledExecutor()
+        val deadline=SystemClock.elapsedRealtime()+4*60*1000L
+        timer.schedule({signal.cancel()},250,TimeUnit.SECONDS)
+        fun current()=NexusNativeAcquisitionJobs.active(NexusNativeAcquisitionJobs.read(c,id),generation)&&!isStopped
+        try{
+            if(!NexusNativeAcquisitionJobs.update(c,id,generation,"running"))return Result.success()
+            val job=checkNotNull(NexusNativeAcquisitionJobs.read(c,id))
+            val opening=NexusNativeAcquisitionJobs.opening(c,job,signal)
+            fun invoke(operation:String):JSONObject{
+                signal.throwIfCanceled()
+                check(current()){"Native continuation was paused or superseded"}
+                val creator=opening.creator
+                return if(creator==null)NexusNativeAcquisition.operation(c,opening.file,opening.grant,opening.key,
+                    opening.dependencies,operation,signal)
+                else NexusNativeAcquisition.creatorOperation(c,opening.file,opening.grant,opening.key,
+                    opening.dependencies,creator,operation,signal)
+            }
+            val outcome=NexusNativeContinuation.run(opening.creator!=null,job.getString("mode")=="cancel",
+                {SystemClock.elapsedRealtime()<deadline},::invoke){receipt->
+                NexusNativeAcquisitionJobs.update(c,id,generation,"running",receipt)
+            }
+            return when(outcome.end){
+                NexusNativeContinuation.End.PAUSED->Result.success()
+                NexusNativeContinuation.End.CANCELLED->{
+                    NexusNativeAcquisitionJobs.update(c,id,generation,"cancelled",outcome.receipt);Result.success()
+                }
+                NexusNativeContinuation.End.BOUNDARY->{
+                    NexusNativeAcquisitionJobs.update(c,id,generation,"boundary",outcome.receipt);Result.success()
+                }
+                NexusNativeContinuation.End.WAITING->{
+                    NexusNativeAcquisitionJobs.update(c,id,generation,"waiting",outcome.receipt,
+                        "The native journal made no new progress; continuation is backed off.");Result.retry()
+                }
+                NexusNativeContinuation.End.CONTINUE->{
+                    NexusNativeAcquisitionJobs.update(c,id,generation,"queued",outcome.receipt);Result.retry()
+                }
+            }
+        }catch(e:Exception){
+            if(!current())return Result.success()
+            if(signal.isCanceled){
+                NexusNativeAcquisitionJobs.update(c,id,generation,"waiting",error="The bounded activation ended; the next activation will inspect the signed journal before advancing.")
+                return Result.retry()
+            }
+            val message=e.message?:"Native continuation unavailable"
+            if(message.startsWith("E_PARTNER_PENDING:")||message.startsWith("E_CONFLICT: metadata store is already owned")){
+                NexusNativeAcquisitionJobs.update(c,id,generation,"waiting",error=message);return Result.retry()
+            }
+            NexusNativeAcquisitionJobs.update(c,id,generation,"blocked",error=message)
+            return Result.success()
+        }finally{timer.shutdownNow();NexusNativeAcquisitionJobs.detach(id,generation,signal)}
+    }
+}

@@ -471,6 +471,25 @@ public final class NexusRegistry {
     }
 
     private List<Item> searchPage(String query,int offset,int limit,String category,boolean deviceOnly){
+        return searchPage(query,offset,limit,category,deviceOnly,"Relevance","",null,null);
+    }
+    public List<Item> searchDevicePage(String query,int offset,int limit,String category,String order,String literalName,Long minimum,Long maximum){
+        return searchPage(query,offset,limit,category,true,order,literalName,minimum,maximum);
+    }
+    String searchViewStamp(){
+        Database helper=new Database(app);
+        try{return NexusCorpusProofRevision.stamp(helper.getReadableDatabase());}finally{helper.close();}
+    }
+    File searchDatabase(){
+        // Initialize only the actual canonical registry, including additive
+        // migrations, before an indexed text query joins its metadata.
+        searchViewStamp();return app.getDatabasePath(DB_NAME);
+    }
+    private List<Item> searchPage(String query,int offset,int limit,String category,boolean deviceOnly,String order,String literalName,Long minimum,Long maximum){
+        if(!order.equals("Relevance")&&(!com.openlocal.office.core.FgDirectoryOrder.ORDERS.contains(order)||order.equals("Folder order")))
+            throw new IllegalArgumentException("Unsupported registered-original search order");
+        if(literalName==null||literalName.length()>256||literalName.indexOf(0)>=0||minimum!=null&&minimum<0||maximum!=null&&maximum<0||
+            minimum!=null&&maximum!=null&&minimum>maximum)throw new IllegalArgumentException("Invalid registered-original search filter");
         if(limit<1||limit>200||offset<0||offset>1000000)
             throw new IllegalArgumentException("Invalid library page");
         String needle=FgFilenameSearch.needle(query);
@@ -480,6 +499,7 @@ public final class NexusRegistry {
         ArrayList<String> arguments=new ArrayList<>();
         String search="";
         String ranking="";
+        ArrayList<String> rankingArguments=new ArrayList<>();
         if(!needle.isEmpty()){
             search=" AND ("+match;
             arguments.add("%"+escaped+"%");
@@ -490,10 +510,14 @@ public final class NexusRegistry {
             }
             search+=")";
             ranking="CASE WHEN "+name+"=? THEN 0 WHEN "+match+" THEN 1 WHEN "+match+" THEN 2 ELSE 3 END,";
-            arguments.add(needle);
-            arguments.add(escaped+"%");
-            arguments.add("%"+escaped+"%");
+            rankingArguments.add(needle);
+            rankingArguments.add(escaped+"%");
+            rankingArguments.add("%"+escaped+"%");
         }
+        if(!literalName.isEmpty()){search+=" AND instr(lower(l.display_name),lower(?))>0";arguments.add(literalName);}
+        if(minimum!=null){search+=" AND o.byte_length>=CAST(? AS INTEGER)";arguments.add(minimum.toString());}
+        if(maximum!=null){search+=" AND o.byte_length<=CAST(? AS INTEGER)";arguments.add(maximum.toString());}
+        if(order.equals("Relevance"))arguments.addAll(rankingArguments);
         arguments.add(Integer.toString(limit));
         arguments.add(Integer.toString(offset));
         String book="(o.mime LIKE '%pdf%' OR o.mime LIKE '%epub%' OR "+
@@ -519,7 +543,8 @@ public final class NexusRegistry {
             "WHERE 1=1"+search+restriction+
             (deviceOnly?" AND l.source_kind<>'cloud-verified' AND NOT EXISTS (SELECT 1 FROM publication_staging s WHERE s.sha256=o.sha256)"+
             " AND NOT EXISTS (SELECT 1 FROM local_evictions e WHERE e.sha256=o.sha256)":"")+
-            " ORDER BY "+ranking+"l.created_at DESC,l.id DESC LIMIT ? OFFSET ?",
+            " ORDER BY "+(order.equals("Relevance")?ranking+"l.created_at DESC,l.id DESC":
+                com.openlocal.office.core.FgDirectoryOrder.files(order,"l.display_name","o.byte_length","NULL","l.id"))+" LIMIT ? OFFSET ?",
             arguments.toArray(new String[0]))){
             while(c.moveToNext())found.add(item(c));
         }finally{helper.close();}

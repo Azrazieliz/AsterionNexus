@@ -35,7 +35,7 @@ public final class NexusBookIndex {
         }
     }
     private static final class DB extends SQLiteOpenHelper {
-        DB(Context c){super(c,"nexus_book_index_v1.sqlite",null,4);setWriteAheadLoggingEnabled(true);}
+        DB(Context c){super(c,"nexus_book_index_v1.sqlite",null,5);setWriteAheadLoggingEnabled(true);}
         @Override public void onCreate(SQLiteDatabase db){
             db.execSQL("CREATE TABLE books(sha TEXT PRIMARY KEY,title TEXT NOT NULL,mime TEXT NOT NULL,chapter_count INTEGER NOT NULL DEFAULT 0,next_chapter INTEGER NOT NULL DEFAULT 0,state TEXT NOT NULL DEFAULT 'queued',error TEXT,updated INTEGER NOT NULL)");
             db.execSQL("CREATE TABLE chapters(rowid INTEGER PRIMARY KEY AUTOINCREMENT,sha TEXT NOT NULL REFERENCES books(sha),chapter INTEGER NOT NULL,title TEXT NOT NULL,characters INTEGER NOT NULL,UNIQUE(sha,chapter))");
@@ -45,6 +45,14 @@ public final class NexusBookIndex {
             addV2(db);
             addV3(db);
             addV4(db);
+            addV5(db);
+        }
+        private void addV5(SQLiteDatabase db){
+            db.execSQL("CREATE TABLE book_search_revision(id INTEGER PRIMARY KEY CHECK(id=1),epoch TEXT NOT NULL,revision INTEGER NOT NULL)");
+            db.execSQL("INSERT INTO book_search_revision VALUES(1,lower(hex(randomblob(16))),0)");
+            for(String table:new String[]{"books","chapters"})for(String event:new String[]{"INSERT","UPDATE","DELETE"})
+                db.execSQL("CREATE TRIGGER book_search_"+table+"_"+event+" AFTER "+event+" ON "+table+
+                    " BEGIN UPDATE book_search_revision SET revision=revision+1 WHERE id=1; END");
         }
         private void addV4(SQLiteDatabase db){
             db.execSQL("ALTER TABLE books ADD COLUMN declared_languages TEXT");
@@ -73,6 +81,7 @@ public final class NexusBookIndex {
             }
             if(before==2&&after>=3){addV3(db);before=3;}
             if(before==3&&after>=4){addV4(db);before=4;}
+            if(before==4&&after>=5){addV5(db);before=5;}
             if(before==after)return;
             throw new IllegalStateException("No destructive book-index migration");
         }
@@ -565,6 +574,20 @@ public final class NexusBookIndex {
     }
     public List<Hit> search(String phrase,int limit){return searchPage(phrase,0,limit);}
     public List<Hit> searchPage(String phrase,int offset,int limit){
+        return searchPage(phrase,offset,limit,"Relevance","",null,null);
+    }
+    String searchViewStamp(){
+        DB helper=new DB(app);
+        try(Cursor row=helper.getReadableDatabase().rawQuery("SELECT epoch,revision FROM book_search_revision WHERE id=1",null)){
+            if(!row.moveToFirst())throw new IllegalStateException("Missing book search frontier");
+            return row.getString(0)+":"+row.getLong(1)+":"+new NexusRegistry(app).searchViewStamp();
+        }finally{helper.close();}
+    }
+    public List<Hit> searchPage(String phrase,int offset,int limit,String order,String literalName,Long minimum,Long maximum){
+        if(!order.equals("Relevance")&&(!com.openlocal.office.core.FgDirectoryOrder.ORDERS.contains(order)||order.equals("Folder order")))
+            throw new IllegalArgumentException("Unsupported book-text search order");
+        if(literalName==null||literalName.length()>256||literalName.indexOf(0)>=0||minimum!=null&&minimum<0||maximum!=null&&maximum<0||
+            minimum!=null&&maximum!=null&&minimum>maximum)throw new IllegalArgumentException("Invalid book-text metadata filter");
         if(limit<1||limit>100||offset<0)throw new IllegalArgumentException("Invalid search page");
         String sanitized=phrase==null?"":phrase.trim();
         if(sanitized.isEmpty()||sanitized.length()>180)return Collections.emptyList();
@@ -572,13 +595,30 @@ public final class NexusBookIndex {
         ArrayList<Hit> found=new ArrayList<>();
         DB helper=new DB(app);
         boolean cjk=NexusCjkTerms.contains(sanitized);
-        String sql=cjk?
-            "SELECT c.sha,b.title,c.chapter,substr(book_text.body,max(1,instr(book_text.body,?)-60),240) FROM book_text JOIN chapters c ON book_text.docid=c.rowid JOIN books b ON c.sha=b.sha WHERE (c.rowid IN (SELECT docid FROM book_cjk WHERE book_cjk MATCH ?) OR c.cjk_ready=0 OR c.cjk_full=0) AND (instr(book_text.body,?)>0 OR instr(c.title,?)>0) ORDER BY b.updated DESC,c.sha,c.chapter LIMIT ? OFFSET ?":
-            "SELECT c.sha,b.title,c.chapter,snippet(book_text,'','','…',2,36) FROM book_text JOIN chapters c ON book_text.docid=c.rowid JOIN books b ON c.sha=b.sha WHERE book_text MATCH ? ORDER BY b.updated DESC,c.sha,c.chapter LIMIT ? OFFSET ?";
-        String[] args=cjk?new String[]{sanitized,NexusCjkTerms.query(sanitized),sanitized,sanitized,Integer.toString(limit),Integer.toString(offset)}:
-            new String[]{escaped,Integer.toString(limit),Integer.toString(offset)};
-        try(Cursor c=helper.getReadableDatabase().rawQuery(sql,args)){
-            while(c.moveToNext())found.add(new Hit(c.getString(0),c.getString(1),c.getString(3),c.getInt(2)));
+        boolean metadata=!order.equals("Relevance")||!literalName.isEmpty()||minimum!=null||maximum!=null;
+        String title=metadata?"l.display_name":"b.title";
+        String sql="SELECT c.sha,"+title+",c.chapter,"+(cjk?"substr(book_text.body,max(1,instr(book_text.body,?)-60),240)":"snippet(book_text,'','','…',2,36)")+
+            " FROM book_text JOIN chapters c ON book_text.docid=c.rowid JOIN books b ON c.sha=b.sha"+
+            (metadata?" JOIN registry.originals o ON o.sha256=c.sha JOIN registry.locations l ON l.sha256=c.sha AND l.id=(SELECT MIN(other.id) FROM registry.locations other WHERE other.sha256=c.sha)":"")+
+            (cjk?" WHERE (c.rowid IN (SELECT docid FROM book_cjk WHERE book_cjk MATCH ?) OR c.cjk_ready=0 OR c.cjk_full=0) AND (instr(book_text.body,?)>0 OR instr(c.title,?)>0)":" WHERE book_text MATCH ?");
+        ArrayList<String> args=new ArrayList<>(cjk?Arrays.asList(sanitized,NexusCjkTerms.query(sanitized),sanitized,sanitized):Collections.singletonList(escaped));
+        if(!literalName.isEmpty()){sql+=" AND instr(lower(l.display_name),lower(?))>0";args.add(literalName);}
+        if(minimum!=null){sql+=" AND o.byte_length>=CAST(? AS INTEGER)";args.add(minimum.toString());}
+        if(maximum!=null){sql+=" AND o.byte_length<=CAST(? AS INTEGER)";args.add(maximum.toString());}
+        sql+=" ORDER BY "+(order.equals("Relevance")?"b.updated DESC,c.sha":
+            com.openlocal.office.core.FgDirectoryOrder.files(order,"l.display_name","o.byte_length","NULL","c.sha"))+",c.chapter LIMIT ? OFFSET ?";
+        args.add(Integer.toString(limit));args.add(Integer.toString(offset));
+        try{
+            SQLiteDatabase indexed=helper.getReadableDatabase();
+            // A dedicated read-only connection avoids changing the live
+            // index writer's WAL mode when attaching registry metadata.
+            SQLiteDatabase db=metadata?SQLiteDatabase.openDatabase(indexed.getPath(),null,SQLiteDatabase.OPEN_READONLY):indexed;
+            try{
+                if(metadata)db.execSQL("ATTACH DATABASE ? AS registry",new Object[]{new NexusRegistry(app).searchDatabase().toURI().toASCIIString()+"?mode=ro"});
+                try(Cursor c=db.rawQuery(sql,args.toArray(new String[0]))){
+                    while(c.moveToNext())found.add(new Hit(c.getString(0),c.getString(1),c.getString(3),c.getInt(2)));
+                }
+            }finally{if(metadata)db.close();}
         }finally{helper.close();}
         return found;
     }
