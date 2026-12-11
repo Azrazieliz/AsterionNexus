@@ -112,7 +112,7 @@ internal object NexusNativeCharacterCollection {
         try{
             val stat=Os.lstat(file.path)
             require(OsConstants.S_ISLNK(stat.st_mode)){"Unexpected ordinary file at a private continuation alias"}
-            Os.unlink(file.path)
+            Os.remove(file.path)
         }catch(e:ErrnoException){if(e.errno!=OsConstants.ENOENT)throw e}
     }
     class Opening(val config:JSONObject,val creator:JSONObject,val dependencies:JSONArray,val signer:String,
