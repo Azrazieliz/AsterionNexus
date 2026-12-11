@@ -930,7 +930,7 @@ object StandaloneRuntime {
         val candidateLimit = payload["candidate_limit"].toIntOrNullValue()?.coerceIn(1, 2_000) ?: 600
         val baseOptions = payload.toQueryOptions().copy(
             query = null,
-            fullText = null,
+            fullText = payload["full_text"]?.toString()?.trim()?.takeIf{it.isNotBlank()},
             sortBy = "import_order",
             sortDirection = "desc",
             page = 1,
@@ -981,12 +981,25 @@ object StandaloneRuntime {
     fun advancedSearch(payload: Map<String, Any>): Map<String, Any> {
         ensureInitialized()
         val options = payload.toQueryOptions()
+        val route=payload["artwork_route"]?.toString()
+        val coverage=if(route!=null&&options.page==1)
+            repository.artworkSearchCoverage(options.includeInactive) else emptyMap()
+        if(route=="semantic"){
+            require(!options.query.isNullOrBlank()){"Enter a description for semantic ranking."}
+            val candidates=repository.countImages(options.copy(query=null))
+            // Only the installed semantic engine can produce a ranking.
+            // Never relabel a filename or tag match as a model result.
+            val matches=semanticSearch(emptyList(),payload+mapOf("candidate_limit" to 600,"top_k" to 200))
+            return mapOf("ok" to true,"items" to matches,"count" to matches.size,
+                "coverage" to (coverage+mapOf("candidates" to candidates,"candidate_limit" to 600)))
+        }
         val items = repository.searchImages(options)
         val total = repository.countImages(options)
         return mapOf(
             "ok" to true,
             "items" to items,
             "count" to total,
+            "coverage" to coverage,
             "sort_by" to options.sortBy,
             "sort_direction" to options.sortDirection,
         )

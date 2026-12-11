@@ -46,6 +46,9 @@ data class AppUiState(
     val galleryHasMore: Boolean = false,
     val galleryPagingError: String? = null,
     val searchResults: List<Map<String, Any>> = emptyList(),
+    val appliedArtworkSearch:Map<String,Any> = emptyMap(),
+    val artworkCoverage:Map<String,Int> = emptyMap(),
+    val artworkPage:Int=0,
     val searchLoadingMore: Boolean = false,
     val searchPagingError: String? = null,
     val totalResults: Int = 0,
@@ -317,7 +320,8 @@ class AppViewModel : ViewModel() {
                     if (generation != galleryGeneration) return@withContext
                     val current = _uiState.value
                     val selectedImageId = current.selectedImage?.resolvedImageIdOrZero() ?: 0
-                    val search = reconcileSearchResults(current.images, current.searchResults, images)
+                    val search=if(current.appliedArtworkSearch.isNotEmpty())current.searchResults
+                        else reconcileSearchResults(current.images,current.searchResults,images)
                     _uiState.value = current.copy(
                         loading = false,
                         images = images,
@@ -325,7 +329,7 @@ class AppViewModel : ViewModel() {
                         galleryHasMore = images.size >= 200,
                         galleryPagingError = null,
                         searchResults = search,
-                        totalResults = search.size,
+                        totalResults=if(current.appliedArtworkSearch.isNotEmpty())current.totalResults else search.size,
                         selectedImage = images.firstOrNull { it.resolvedImageIdOrZero() == selectedImageId }
                             ?: current.selectedImage,
                     )
@@ -515,18 +519,9 @@ class AppViewModel : ViewModel() {
         }
     }
 
-    fun searchByFilename(query: String) {
-        runIoAction {
-            val items = StandaloneRuntime.searchByFilename(query, page = 1, pageSize = 200)
-            withContext(Dispatchers.Main) {
-                _uiState.value = _uiState.value.copy(
-                    searchResults = items,
-                    totalResults = items.size,
-                    errorMessage = null,
-                    lastActionMessage = "Filename search returned ${items.size} item(s).",
-                )
-            }
-        }
+    fun searchByFilename(query:String){
+        runAdvancedSearch(mapOf("query" to query.trim(),"page" to 1,"page_size" to 200,
+            "sort_by" to "filename","sort_direction" to "asc"))
     }
 
     /** Open an indexed artwork by its stable ID without assuming the remote
@@ -548,37 +543,14 @@ class AppViewModel : ViewModel() {
         }
     }
 
-    fun searchByImageId(rawId: String) {
-        val normalized = rawId.trim()
-        if (normalized.isBlank()) {
-            _uiState.value = _uiState.value.copy(
-                searchResults = _uiState.value.images,
-                totalResults = _uiState.value.images.size,
-                errorMessage = null,
-            )
+    fun searchByImageId(rawId:String){
+        val id=rawId.trim().toIntOrNull()
+        if(id==null||id<=0){
+            clearSearchResults()
+            if(rawId.isNotBlank())_uiState.value=_uiState.value.copy(searchPagingError="Enter a positive image ID.")
             return
         }
-        val imageId = normalized.toIntOrNull()
-        if (imageId == null) {
-            _uiState.value = _uiState.value.copy(
-                searchResults = emptyList(),
-                totalResults = 0,
-                errorMessage = null,
-            )
-            return
-        }
-        runIoAction {
-            val item = StandaloneRuntime.searchByImageId(imageId)
-            val items = if (item == null) emptyList() else listOf(item)
-            withContext(Dispatchers.Main) {
-                _uiState.value = _uiState.value.copy(
-                    searchResults = items,
-                    totalResults = items.size,
-                    errorMessage = null,
-                    lastActionMessage = "Image ID search returned ${items.size} item(s).",
-                )
-            }
-        }
+        runAdvancedSearch(mapOf("image_id" to id,"page" to 1,"page_size" to 1))
     }
 
     fun runAdvancedSearch(payload: Map<String, Any>) {
@@ -586,7 +558,12 @@ class AppViewModel : ViewModel() {
         if (append && _uiState.value.searchLoadingMore) return
         val generation = if (append) searchGeneration else ++searchGeneration
         val previous = _uiState.value
+        val request=payload-"page"-"append"
+        if(append&&previous.appliedArtworkSearch.isNotEmpty()&&previous.appliedArtworkSearch!=request)return
         _uiState.value = previous.copy(
+            appliedArtworkSearch=if(payload.containsKey("artwork_route"))request else emptyMap(),
+            artworkCoverage=if(append)previous.artworkCoverage else emptyMap(),
+            artworkPage=if(append)previous.artworkPage else 0,
             searchResults = if (append) previous.searchResults else emptyList(),
             totalResults = if (append) previous.totalResults else 0,
             searchLoadingMore = true,
@@ -610,7 +587,11 @@ class AppViewModel : ViewModel() {
                                 id == null || ids.add(id)
                             }
                         } else batch
+                        @Suppress("UNCHECKED_CAST")
+                        val coverage=response["coverage"] as? Map<String,Int>?:emptyMap()
                         _uiState.value = current.copy(
+                            artworkPage=(payload["page"] as? Number)?.toInt()?:1,
+                            artworkCoverage=if(append)current.artworkCoverage else coverage,
                             searchResults = merged,
                             totalResults = response["count"].asIntOrZero(),
                             searchLoadingMore = false,
@@ -621,8 +602,13 @@ class AppViewModel : ViewModel() {
                     onFailure = { error ->
                         _uiState.value = current.copy(
                             searchLoadingMore = false,
-                            searchPagingError = error.message?.takeIf(String::isNotBlank)
-                                ?: "Could not load more images.",
+                            searchPagingError=when{
+                                error is android.database.sqlite.SQLiteException&&payload.containsKey("full_text")->
+                                    "Full-text search failed. Check the expression or index, then retry."
+                                error is android.database.sqlite.SQLiteException->"Artwork index unavailable. Check the library and retry."
+                                else->error.message?.takeIf(String::isNotBlank)?.take(240)
+                                    ?: "Artwork search failed. Check your filters and retry."
+                            },
                         )
                     },
                 )
@@ -694,38 +680,16 @@ class AppViewModel : ViewModel() {
         }
     }
 
-    fun runSemanticSearch(query: String) {
-        val normalizedQuery = query.trim()
-        runIoAction {
-            val items = StandaloneRuntime.semanticSearch(
-                queryVector = emptyList(),
-                payload = mapOf(
-                    "query" to normalizedQuery,
-                    "top_k" to 200,
-                    "candidate_limit" to 600,
-                ),
-            )
-            withContext(Dispatchers.Main) {
-                val message = if (normalizedQuery.isBlank()) {
-                    "Semantic search returned ${items.size} item(s)."
-                } else {
-                    "Semantic search for '$normalizedQuery' returned ${items.size} item(s)."
-                }
-                _uiState.value = _uiState.value.copy(
-                    searchResults = items,
-                    totalResults = items.size,
-                    errorMessage = null,
-                    lastActionMessage = message,
-                )
-            }
-        }
+    fun runSemanticSearch(query:String){
+        runAdvancedSearch(mapOf("query" to query.trim(),"artwork_route" to "semantic","page" to 1,
+            "page_size" to 100,"sort_by" to "import_order","sort_direction" to "desc","include_inactive" to false))
     }
 
-    fun clearSearchResults() {
-        _uiState.value = _uiState.value.copy(
-            searchResults = _uiState.value.images,
-            totalResults = _uiState.value.images.size,
-        )
+    fun clearSearchResults(){
+        ++searchGeneration
+        _uiState.value=_uiState.value.copy(appliedArtworkSearch=emptyMap(),artworkCoverage=emptyMap(),
+            artworkPage=0,searchLoadingMore=false,searchPagingError=null,
+            searchResults=emptyList(),totalResults=0)
     }
 
     fun configureTeraBox(clientId: String, clientSecret: String, privateSecret: String) {

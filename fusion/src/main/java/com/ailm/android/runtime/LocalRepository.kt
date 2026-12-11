@@ -368,12 +368,12 @@ class LocalRepository(
         )
     }
 
-    fun searchImages(options: LibraryQueryOptions): List<Map<String, Any>> {
-        val normalizedPage = if (options.page < 1) 1 else options.page
-        val normalizedSize = if (options.pageSize < 0) 0 else options.pageSize
-        val offset = (normalizedPage - 1) * normalizedSize
+    private data class ImageCriteria(val where:String,val args:List<String>,val joinFts:Boolean)
 
-        val whereClauses = mutableListOf<String>()
+    /** Both the page and its count must represent exactly the same authorized
+     * selection, including native tag IDs and source-revision eligibility. */
+    private fun imageCriteria(options:LibraryQueryOptions):ImageCriteria{
+        val whereClauses=mutableListOf(NexusArtworkCatalogStore.ELIGIBLE_SCOPE)
         val args = mutableListOf<String>()
 
         if (!options.includeInactive) {
@@ -402,16 +402,27 @@ class LocalRepository(
             whereClauses += "LOWER(i.folder_uri) LIKE ?"
             args += "%${it.trim().lowercase()}%"
         }
-        if (!options.query.isNullOrBlank()) {
-            whereClauses += "(LOWER(i.filename) LIKE ? OR LOWER(i.uri) LIKE ? OR LOWER(i.metadata_text) LIKE ?)"
-            val term = "%${options.query.trim().lowercase()}%"
-            args += term
-            args += term
-            args += term
+        val current="""EXISTS (SELECT 1 FROM fusion_automation_state a WHERE a.image_id=i.image_id
+            AND a.source_modified_at_ms=COALESCE(i.modified_at_ms,i.last_modified_ms,0)
+            AND a.pipeline_complete=1 AND a.needs_review=0 AND a.state!='failed')"""
+        val evidence="""(t.source='manual' OR (t.confidence>=0.65 AND $current))"""
+        val tagMatch="""EXISTS (SELECT 1 FROM fusion_image_canonical_tags t
+            WHERE t.image_id=i.image_id AND $evidence AND
+            (instr(lower(t.tag_name),?)>0 OR lower(t.tag_id)=?))"""
+        options.query?.trim()?.takeIf{it.isNotEmpty()}?.let{query->
+            val term=query.lowercase()
+            // Literal text, never LIKE wildcards or an opaque encoded cloud ID.
+            whereClauses+="""(instr(lower(i.filename),?)>0 OR instr(lower(i.relative_path),?)>0
+                OR instr(lower(i.metadata_text),?)>0 OR instr(lower(i.tags_text),?)>0
+                OR instr(lower(i.taxonomy_text),?)>0 OR $tagMatch
+                OR ($current AND EXISTS(SELECT 1 FROM fusion_image_subjects s
+                    JOIN fusion_characters c ON c.character_id=s.resolved_character_id
+                    WHERE s.image_id=i.image_id AND instr(lower(c.canonical_name),?)>0)))"""
+            repeat(8){args+=term}
         }
-        for (tag in options.tags.map { it.trim().lowercase() }.filter { it.isNotBlank() }) {
-            whereClauses += "LOWER(i.tags_text) LIKE ?"
-            args += "%$tag%"
+        for(tag in options.tags.map{it.trim().lowercase()}.filter{it.isNotBlank()}){
+            whereClauses+="(instr(lower(i.tags_text),?)>0 OR $tagMatch)"
+            repeat(3){args+=tag}
         }
         options.minWidth?.let {
             whereClauses += "COALESCE(i.width, 0) >= ?"
@@ -439,8 +450,13 @@ class LocalRepository(
             if (key.isBlank() || value.isBlank()) {
                 continue
             }
-            whereClauses += "LOWER(i.taxonomy_text) LIKE ?"
-            args += "%${key.lowercase()}=${value.lowercase()}%"
+            val family=key.trim().lowercase()
+            val code=value.trim().lowercase()
+            whereClauses+="""(EXISTS(SELECT 1 FROM fusion_image_canonical_tags t
+                WHERE t.image_id=i.image_id AND $evidence AND lower(substr(t.tag_id,1,2))=?
+                AND (lower(t.tag_id)=? OR lower(t.tag_name)=?))
+                OR instr('|'||lower(COALESCE(i.taxonomy_text,''))||'|',?)>0)"""
+            args+=listOf(family,code,code,"|$family=$code|")
         }
 
         val joinFts = !options.fullText.isNullOrBlank()
@@ -450,6 +466,30 @@ class LocalRepository(
         }
 
         val where = if (whereClauses.isEmpty()) "" else "WHERE ${whereClauses.joinToString(" AND ")}"
+        return ImageCriteria(where,args,joinFts)
+    }
+
+    fun artworkSearchCoverage(includeInactive:Boolean):Map<String,Int>{
+        val scope=NexusArtworkCatalogStore.ELIGIBLE_SCOPE
+        val eligible=if(includeInactive)"1" else "i.active=1"
+        return database.readableDatabase.rawQuery(
+            """SELECT COUNT(*),COALESCE(SUM(CASE WHEN a.pipeline_complete=1 AND a.needs_review=0
+                    AND a.source_modified_at_ms=COALESCE(i.modified_at_ms,i.last_modified_ms,0)
+                    AND a.state!='failed' THEN 1 ELSE 0 END),0),
+                    (SELECT COUNT(*) FROM nexus_artwork_catalog_accounts WHERE authorized=1 AND complete=0)
+                FROM images i LEFT JOIN fusion_automation_state a ON a.image_id=i.image_id
+                WHERE $eligible AND i.filename NOT LIKE '.%' AND $scope""".trimIndent(),null
+        ).use{row->
+            check(row.moveToFirst()){"Artwork index coverage unavailable"}
+            mapOf("indexed" to row.getInt(0),"analysed" to row.getInt(1),"pending_accounts" to row.getInt(2))
+        }
+    }
+
+    fun searchImages(options: LibraryQueryOptions): List<Map<String, Any>> {
+        val normalizedPage = if (options.page < 1) 1 else options.page
+        val normalizedSize = if (options.pageSize < 0) 0 else options.pageSize
+        val offset = (normalizedPage - 1) * normalizedSize
+        val (where,args,joinFts)=imageCriteria(options)
         val orderBy = when (options.sortBy.lowercase()) {
             "filename", "filename_asc", "filename_desc" -> {
                 val dir = when (options.sortBy.lowercase()) {
@@ -475,7 +515,7 @@ class LocalRepository(
             FusionDatabaseSchema.TABLE_IMAGE_FINGERPRINTS +
             " dimensions ON dimensions.image_id = i.image_id"
         val from = if (joinFts) {
-            "FROM images i JOIN image_fts fts ON fts.rowid = i.image_id" + dimensionJoin
+            "FROM images i JOIN image_fts ON image_fts.rowid = i.image_id" + dimensionJoin
         } else {
             "FROM images i" + dimensionJoin
         }
@@ -490,7 +530,7 @@ class LocalRepository(
                      i.extension, i.mime_type, i.resolution_text, i.aspect_ratio, i.orientation, i.folder_name, i.relative_path
             $from
             $where
-            ORDER BY $orderBy
+            ORDER BY $orderBy, i.image_id ASC
         """.trimIndent()
 
         val pagedSql = if (normalizedSize > 0) "$sql LIMIT ? OFFSET ?" else sql
@@ -1215,79 +1255,8 @@ class LocalRepository(
     }
 
     fun countImages(options: LibraryQueryOptions): Int {
-        val whereClauses = mutableListOf<String>()
-        val args = mutableListOf<String>()
-
-        if (!options.includeInactive) {
-            whereClauses += "i.active = 1"
-        }
-        when (options.organizationStatus) {
-            "organized" -> whereClauses +=
-                "EXISTS (SELECT 1 FROM fusion_automation_state organized " +
-                    "WHERE organized.image_id = i.image_id " +
-                    "AND organized.state = 'complete' AND organized.organization_complete = 1)"
-            "not_organized" -> whereClauses +=
-                "NOT EXISTS (SELECT 1 FROM fusion_automation_state organized " +
-                    "WHERE organized.image_id = i.image_id " +
-                    "AND organized.state = 'complete' AND organized.organization_complete = 1)"
-        }
-
-        options.imageId?.let {
-            whereClauses += "i.image_id = ?"
-            args += it.toString()
-        }
-        options.collection?.takeIf { it.isNotBlank() }?.let {
-            whereClauses += "i.folder_uri = ?"
-            args += it
-        }
-        options.folderQuery?.takeIf { it.isNotBlank() }?.let {
-            whereClauses += "LOWER(i.folder_uri) LIKE ?"
-            args += "%${it.trim().lowercase()}%"
-        }
-        if (!options.query.isNullOrBlank()) {
-            whereClauses += "(LOWER(i.filename) LIKE ? OR LOWER(i.uri) LIKE ? OR LOWER(i.metadata_text) LIKE ?)"
-            val term = "%${options.query.trim().lowercase()}%"
-            args += term
-            args += term
-            args += term
-        }
-        for (tag in options.tags.map { it.trim().lowercase() }.filter { it.isNotBlank() }) {
-            whereClauses += "LOWER(i.tags_text) LIKE ?"
-            args += "%$tag%"
-        }
-        options.minWidth?.let {
-            whereClauses += "COALESCE(i.width, 0) >= ?"
-            args += it.toString()
-        }
-        options.minHeight?.let {
-            whereClauses += "COALESCE(i.height, 0) >= ?"
-            args += it.toString()
-        }
-        options.fileFormat?.takeIf { it.isNotBlank() }?.let {
-            whereClauses += "LOWER(COALESCE(i.extension, '')) = ?"
-            args += it.trim().lowercase()
-        }
-        options.orientation?.takeIf { it.isNotBlank() && !it.equals("any", ignoreCase = true) }?.let {
-            whereClauses += "LOWER(COALESCE(i.orientation, '')) = ?"
-            args += it.trim().lowercase()
-        }
-        if (!options.includeHidden) {
-            whereClauses += "i.filename NOT LIKE '.%'"
-        }
-        if (options.missingOnly) {
-            whereClauses += "i.active = 0"
-        }
-        val joinFts = !options.fullText.isNullOrBlank()
-        if (joinFts) {
-            whereClauses += "image_fts MATCH ?"
-            args += options.fullText!!.trim()
-        }
-        val from = if (joinFts) {
-            "FROM images i JOIN image_fts fts ON fts.rowid = i.image_id"
-        } else {
-            "FROM images i"
-        }
-        val where = if (whereClauses.isEmpty()) "" else "WHERE ${whereClauses.joinToString(" AND ")}" 
+        val (where,args,joinFts)=imageCriteria(options)
+        val from=if(joinFts)"FROM images i JOIN image_fts ON image_fts.rowid = i.image_id" else "FROM images i"
         val sql = "SELECT COUNT(*) $from $where"
         database.readableDatabase.rawQuery(sql, args.toTypedArray()).use { cursor ->
             if (!cursor.moveToFirst()) {

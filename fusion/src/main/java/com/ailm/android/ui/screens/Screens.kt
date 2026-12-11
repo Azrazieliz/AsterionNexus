@@ -653,56 +653,18 @@ fun ScreenScaffold(
             onNavigate = onNavigate,
         )
 
-        AppDestination.Search -> SearchScreen(
-            title = "Search",
-            state = state,
-            mode = "search",
-            onSearchByFilename = appViewModel::searchByFilename,
-            onSearchByImageId = appViewModel::searchByImageId,
-            onAdvancedSearch = appViewModel::runAdvancedSearch,
-            onSemanticSearch = appViewModel::runSemanticSearch,
-            onClearResults = appViewModel::clearSearchResults,
-            onOpenImage = { item ->
-                // For search screens, the visible list is `state.searchResults` already
-                appViewModel.setActiveViewerContext(state.searchResults.ifEmpty { state.images })
+        AppDestination.Search,AppDestination.AdvancedSearch,AppDestination.SemanticSearch -> SearchScreen(
+            state=state,vm=appViewModel,
+            mode=when(destination){
+                AppDestination.AdvancedSearch->"advanced"
+                AppDestination.SemanticSearch->"semantic"
+                else->"search"
+            },
+            onOpenImage={item->
+                appViewModel.setActiveViewerContext(state.searchResults)
                 appViewModel.selectImage(item)
                 onNavigate(AppDestination.ImageViewer)
-            },
-            onNavigate = onNavigate,
-        )
-
-        AppDestination.AdvancedSearch -> SearchScreen(
-            title = "Advanced Search",
-            state = state,
-            mode = "advanced",
-            onSearchByFilename = appViewModel::searchByFilename,
-            onSearchByImageId = appViewModel::searchByImageId,
-            onAdvancedSearch = appViewModel::runAdvancedSearch,
-            onSemanticSearch = appViewModel::runSemanticSearch,
-            onClearResults = appViewModel::clearSearchResults,
-            onOpenImage = { item ->
-                appViewModel.setActiveViewerContext(state.searchResults.ifEmpty { state.images })
-                appViewModel.selectImage(item)
-                onNavigate(AppDestination.ImageViewer)
-            },
-            onNavigate = onNavigate,
-        )
-
-        AppDestination.SemanticSearch -> SearchScreen(
-            title = "Semantic Search",
-            state = state,
-            mode = "semantic",
-            onSearchByFilename = appViewModel::searchByFilename,
-            onSearchByImageId = appViewModel::searchByImageId,
-            onAdvancedSearch = appViewModel::runAdvancedSearch,
-            onSemanticSearch = appViewModel::runSemanticSearch,
-            onClearResults = appViewModel::clearSearchResults,
-            onOpenImage = { item ->
-                appViewModel.setActiveViewerContext(state.searchResults.ifEmpty { state.images })
-                appViewModel.selectImage(item)
-                onNavigate(AppDestination.ImageViewer)
-            },
-            onNavigate = onNavigate,
+            },onNavigate=onNavigate
         )
 
         AppDestination.CharacterPage -> AiTaskFilterScreen(
@@ -5628,227 +5590,167 @@ private fun RuntimeLogsScreen(
 
 @Composable
 private fun SearchScreen(
-    title: String,
-    state: AppUiState,
-    mode: String,
-    onSearchByFilename: (String) -> Unit,
-    onSearchByImageId: (String) -> Unit,
-    onAdvancedSearch: (Map<String, Any>) -> Unit,
-    onSemanticSearch: (String) -> Unit,
-    onClearResults: () -> Unit,
-    onOpenImage: (Map<String, Any>) -> Unit,
-    onNavigate: (AppDestination) -> Unit,
-) {
-    var query by rememberSaveable { mutableStateOf("") }
-    var imageIdQuery by rememberSaveable { mutableStateOf("") }
-    var fullText by rememberSaveable { mutableStateOf("") }
-    var collection by rememberSaveable { mutableStateOf("") }
-    var tagsCsv by rememberSaveable { mutableStateOf("") }
-    var taxonomyKey by rememberSaveable { mutableStateOf("") }
-    var taxonomyValue by rememberSaveable { mutableStateOf("") }
-    var includeInactive by rememberSaveable { mutableStateOf(false) }
-    var sortBy by rememberSaveable { mutableStateOf("import_order") }
-    var sortDirection by rememberSaveable { mutableStateOf("desc") }
-    var sortMenuExpanded by rememberSaveable { mutableStateOf(false) }
-    var showAdvanced by rememberSaveable { mutableStateOf(mode == "advanced") }
-    var recentQueries by rememberSaveable { mutableStateOf(emptyList<String>()) }
-
-    val results = state.searchResults.ifEmpty { state.images }
-
-    fun runPrimarySearch() {
-        val normalized = query.trim()
-        if (normalized.isBlank()) return
-        recentQueries = (listOf(normalized) + recentQueries.filterNot { it.equals(normalized, ignoreCase = true) }).take(6)
-        if (mode == "semantic") onSemanticSearch(normalized) else onSearchByFilename(normalized)
-    }
-
-    fun runAdvanced() {
-        val payload = mutableMapOf<String, Any>(
-            "query" to query,
-            "sort_by" to sortBy,
-            "sort_direction" to sortDirection,
-            "include_inactive" to includeInactive,
-            "page" to 1,
-            "page_size" to 0,
-        )
-        if (fullText.isNotBlank()) payload["full_text"] = fullText
-        if (collection.isNotBlank()) payload["collection"] = collection
-        val tags = tagsCsv.split(',', '|').map { it.trim() }.filter { it.isNotBlank() }
-        if (tags.isNotEmpty()) payload["tags"] = tags
-        if (taxonomyKey.isNotBlank() && taxonomyValue.isNotBlank()) {
-            payload["taxonomy_filters"] = mapOf(taxonomyKey.trim() to taxonomyValue.trim())
+    state:AppUiState,mode:String,vm:AppViewModel,
+    onOpenImage:(Map<String,Any>)->Unit,onNavigate:(AppDestination)->Unit
+){
+    val applied=state.appliedArtworkSearch.takeIf{it["artwork_route"]==mode}.orEmpty()
+    val semantic=mode=="semantic"
+    val submitted=applied.isNotEmpty()
+    val results=if(submitted)state.searchResults else emptyList()
+    val busy=submitted&&state.searchLoadingMore
+    val error=state.searchPagingError?.takeIf{submitted&&it.isNotBlank()}
+    val indexed=state.artworkCoverage["indexed"]
+    val analysed=state.artworkCoverage["analysed"]
+    val pending=state.artworkCoverage["pending_accounts"]?:0
+    val savedTags=applied["tags"] as? List<*>
+    val savedFilter=applied["taxonomy_filters"] as? Map<*,*>
+    var query by rememberSaveable(mode){mutableStateOf(applied["query"]?.toString().orEmpty())}
+    var imageId by rememberSaveable(mode){mutableStateOf(applied["image_id"]?.toString().orEmpty())}
+    var fullText by rememberSaveable(mode){mutableStateOf(applied["full_text"]?.toString().orEmpty())}
+    var collection by rememberSaveable(mode){mutableStateOf(applied["collection"]?.toString().orEmpty())}
+    var tags by rememberSaveable(mode){mutableStateOf(savedTags.orEmpty().joinToString(", "))}
+    var code by rememberSaveable(mode){mutableStateOf(savedFilter?.values?.firstOrNull()?.toString().orEmpty())}
+    var tagName by rememberSaveable(mode){mutableStateOf(applied["tag_label"]?.toString().orEmpty())}
+    var inactive by rememberSaveable(mode){mutableStateOf(applied["include_inactive"]==true)}
+    var sort by rememberSaveable(mode){mutableStateOf(applied["sort_by"]?.toString()?:"import_order")}
+    var descending by rememberSaveable(mode){mutableStateOf(applied["sort_direction"]!="asc")}
+    var filters by rememberSaveable(mode){mutableStateOf(false)}
+    var chooseTag by rememberSaveable(mode){mutableStateOf(false)}
+    var more by rememberSaveable(mode){mutableStateOf(false)}
+    var recent by rememberSaveable(mode){mutableStateOf(emptyList<String>())}
+    val parsed=imageId.toIntOrNull()
+    val validId=imageId.isBlank()||(parsed!=null&&parsed>0)
+    val valid=validId&&(!semantic||query.isNotBlank())
+    val draft=buildMap<String,Any>{
+        put("artwork_route",mode);put("query",query.trim());put("page_size",100)
+        put("sort_by",sort);put("sort_direction",if(descending)"desc" else "asc")
+        put("include_inactive",inactive)
+        if(parsed!=null)put("image_id",parsed)
+        if(fullText.isNotBlank())put("full_text",fullText.trim())
+        if(collection.isNotBlank())put("collection",collection)
+        val labels=tags.split(',', '|').map{it.trim()}.filter{it.isNotBlank()}
+        if(labels.isNotEmpty())put("tags",labels)
+        if(code.isNotBlank()){
+            put("taxonomy_filters",mapOf(code.take(2) to code))
+            put("tag_label",tagName)
         }
-        imageIdQuery.trim().toIntOrNull()?.let { payload["image_id"] = it }
-        onAdvancedSearch(payload)
     }
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(horizontal = 14.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        if(!LocalEmbeddedCore.current)Text(if (mode == "semantic") "Semantic search" else "Search", style = MaterialTheme.typography.headlineMedium)
-
-        OutlinedTextField(
-            value = query,
-            onValueChange = { query = it },
-            modifier = Modifier.fillMaxWidth(),
-            singleLine = true,
-            label = { Text(if (mode == "semantic") "Describe what you want to find" else "Filename or keyword") },
-        )
-
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Button(onClick = { runPrimarySearch() }, enabled = query.isNotBlank()) { Text("Search") }
-            TextButton(onClick = {
-                query = ""
-                imageIdQuery = ""
-                fullText = ""
-                collection = ""
-                tagsCsv = ""
-                taxonomyKey = ""
-                taxonomyValue = ""
-                includeInactive = false
-                onClearResults()
-            }) { Text("Clear") }
-            AssistChip(
-                onClick = { showAdvanced = !showAdvanced },
-                label = { Text(if (showAdvanced) "Hide filters" else "Filters") },
-            )
-        }
-
-        if (recentQueries.isNotEmpty()) {
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                recentQueries.forEach { recent ->
-                    AssistChip(
-                        onClick = { query = recent },
-                        label = { Text(recent, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                    )
+    fun submit(){
+        if(!valid)return
+        val term=query.trim()
+        if(term.isNotBlank())recent=(listOf(term)+recent.filterNot{it.equals(term,true)}).take(6)
+        filters=false
+        vm.runAdvancedSearch(draft+("page" to 1))
+    }
+    fun reset(){
+        query="";imageId="";fullText="";collection="";tags="";tagName="";code=""
+        sort="import_order";descending=true;inactive=false;more=false
+        vm.clearSearchResults()
+    }
+    val dirty=submitted&&draft!=applied
+    val scope=if(semantic)"Semantic ranking" else "Artwork index"
+    val count=listOf(code,collection,imageId,fullText,tags).count{it.isNotBlank()}+
+        (if(inactive)1 else 0)+(if(sort!="import_order"||!descending)1 else 0)
+    val folders=remember(state.libraryFolders,state.collections){
+        (state.libraryFolders.filter{it["enabled"]!=false}.mapNotNull{it["folder_uri"]?.toString()}+
+            state.collections.mapNotNull{row->
+                val info=row["metadata"] as? Map<*,*>
+                if(info?.get("enabled")==false)null else info?.get("folder_uri")?.toString()
+            })
+            .filter{it.isNotBlank()}.distinct()
+    }
+    if(chooseTag)CanonicalTagPicker(
+        imageId=-1,families=state.canonicalTagPickerFamilies,options=state.reviewCanonicalOptions,
+        onLoadFamilies=vm::loadCanonicalTagPickerFamilies,onSelectFamily=vm::selectReviewCanonicalFamily,
+        onAddTag={selected->
+            code=selected
+            tagName=state.reviewCanonicalOptions.firstOrNull{it["id"]==selected}?.get("name")?:selected
+        },onDismiss={chooseTag=false})
+    else if(filters)AlertDialog(
+        onDismissRequest={filters=false},
+        title={Text("Artwork filters")},
+        text={
+            Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)){
+                Text("Taxonomy",style=MaterialTheme.typography.titleSmall)
+                Row(verticalAlignment=Alignment.CenterVertically){
+                    AssistChip(onClick={chooseTag=true},label={Text(tagName.ifBlank{"Choose a family and tag"})})
+                    if(code.isNotBlank())TextButton(onClick={code="";tagName=""}){Text("Clear")}
                 }
-            }
-        }
-
-        AnimatedVisibility(visible = showAdvanced) {
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Column(
-                    modifier = Modifier.padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text("Filters", style = MaterialTheme.typography.titleSmall)
-                    OutlinedTextField(
-                        value = imageIdQuery,
-                        onValueChange = { imageIdQuery = it },
-                        modifier = Modifier.fillMaxWidth(),
-                        singleLine = true,
-                        label = { Text("Image ID") },
-                    )
-                    OutlinedTextField(
-                        value = fullText,
-                        onValueChange = { fullText = it },
-                        modifier = Modifier.fillMaxWidth(),
-                        singleLine = true,
-                        label = { Text("Full text") },
-                    )
-                    OutlinedTextField(
-                        value = tagsCsv,
-                        onValueChange = { tagsCsv = it },
-                        modifier = Modifier.fillMaxWidth(),
-                        singleLine = true,
-                        label = { Text("Tags") },
-                    )
-                    OutlinedTextField(
-                        value = collection,
-                        onValueChange = { collection = it },
-                        modifier = Modifier.fillMaxWidth(),
-                        singleLine = true,
-                        label = { Text("Collection") },
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(
-                            value = taxonomyKey,
-                            onValueChange = { taxonomyKey = it },
-                            modifier = Modifier.weight(1f),
-                            singleLine = true,
-                            label = { Text("Taxonomy key") },
-                        )
-                        OutlinedTextField(
-                            value = taxonomyValue,
-                            onValueChange = { taxonomyValue = it },
-                            modifier = Modifier.weight(1f),
-                            singleLine = true,
-                            label = { Text("Value") },
-                        )
-                    }
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Box {
-                            AssistChip(
-                                onClick = { sortMenuExpanded = true },
-                                label = { Text("Sort: $sortBy") },
-                            )
-                            DropdownMenu(
-                                expanded = sortMenuExpanded,
-                                onDismissRequest = { sortMenuExpanded = false },
-                            ) {
-                                listOf("import_order", "filename", "date", "size", "resolution", "random").forEach { key ->
-                                    DropdownMenuItem(
-                                        text = { Text(key.replace('_', ' ')) },
-                                        onClick = {
-                                            sortBy = key
-                                            sortMenuExpanded = false
-                                        },
-                                    )
-                                }
-                            }
+                if(folders.isNotEmpty()){
+                    Text("Collection",style=MaterialTheme.typography.titleSmall)
+                    var folderMenu by remember{mutableStateOf(false)}
+                    Box{
+                        AssistChip(onClick={folderMenu=true},label={Text(if(collection.isBlank())"All indexed folders"
+                            else folderLabelFromUri(collection),maxLines=1,overflow=TextOverflow.Ellipsis)})
+                        DropdownMenu(expanded=folderMenu,onDismissRequest={folderMenu=false}){
+                            DropdownMenuItem(text={Text("All indexed folders")},onClick={collection="";folderMenu=false})
+                            folders.forEach{uri->DropdownMenuItem(text={Text(folderLabelFromUri(uri))},
+                                onClick={collection=uri;folderMenu=false})}
                         }
-                        AssistChip(
-                            onClick = { sortDirection = if (sortDirection == "asc") "desc" else "asc" },
-                            label = { Text(sortDirection.uppercase()) },
-                        )
-                        AssistChip(
-                            onClick = { includeInactive = !includeInactive },
-                            label = { Text(if (includeInactive) "Inactive included" else "Active only") },
-                        )
                     }
-                    Button(onClick = { runAdvanced() }) { Text("Apply filters") }
                 }
+                if(!semantic){
+                    Text("Order",style=MaterialTheme.typography.titleSmall)
+                    FlowRow(horizontalArrangement=Arrangement.spacedBy(5.dp)){
+                        listOf("import_order","filename","date","size","resolution","random").forEach{key->
+                            AssistChip(onClick={sort=key},label={Text((if(key==sort)"✓ " else "")+key.replace('_',' '))})
+                        }
+                        if(sort!="random")AssistChip(onClick={descending=!descending},label={Text(if(descending)"Descending" else "Ascending")})
+                    }
+                }
+                AssistChip(onClick={inactive=!inactive},label={Text(if(inactive)"Include inactive records ✓" else "Active artwork only")})
+                TextButton(onClick={more=!more}){Text(if(more)"Hide exact filters" else "Labels, full text and image ID")}
+                if(more){
+                    OutlinedTextField(tags,{tags=it.take(240)},label={Text("Tags · comma separated")},singleLine=true)
+                    OutlinedTextField(fullText,{fullText=it.take(240)},label={Text("Full-text expression")},singleLine=true)
+                    OutlinedTextField(imageId,{imageId=it.trim().take(12)},label={Text("Image ID")},singleLine=true,isError=!validId)
+                }
+                if(!validId)Text("Choose a positive image ID.")
+                if(semantic&&query.isBlank())Text("Enter a description before ranking.")
+                if(dirty)Text("Changes not yet applied",style=MaterialTheme.typography.bodySmall)
+            }
+        },
+        confirmButton={Button(onClick={submit()},enabled=valid&&!busy){Text("Apply")}},
+        dismissButton={TextButton(onClick={reset()}){Text("Reset all")}}
+    )
+    Column(Modifier.fillMaxSize().padding(horizontal=12.dp,vertical=6.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
+        OutlinedTextField(query,{query=it.take(256)},modifier=Modifier.fillMaxWidth(),singleLine=true,
+            label={Text(if(semantic)"Describe the artwork" else "Name, character, tag or keyword")})
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)){
+            Button(onClick={submit()},enabled=valid&&!busy){Text(if(semantic)"Rank" else "Search")}
+            AssistChip(onClick={filters=true},label={Text(if(count==0)"Filters" else "Filters · $count")})
+            TextButton(onClick={reset()}){Text("Reset")}
+            if(!semantic)TextButton(onClick={onNavigate(AppDestination.SemanticSearch)}){Text("Semantic")}
+        }
+        if(!submitted){
+            Text(if(semantic)"Describe an artwork to rank indexed candidates with an installed model."
+                else "Search indexed artwork or apply filters to browse.",style=MaterialTheme.typography.bodyMedium)
+            if(recent.isNotEmpty())LazyRow(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                items(recent){term->AssistChip(onClick={query=term},label={Text(term,maxLines=1)})}
+            }
+        }else{
+            if(dirty)Text("Unapplied changes · showing the previous search",style=MaterialTheme.typography.bodySmall)
+            if(busy)LinearProgressIndicator(Modifier.fillMaxWidth())
+            if(error!=null){
+                AsterionStatusNotice(error,isError=true)
+                TextButton(onClick={vm.runAdvancedSearch(applied+("page" to 1))}){Text("Retry $scope")}
+            }else if(indexed!=null){
+                Text(if(indexed==0)"No accessible artwork indexed. Check Library folders and intake."
+                    else "$scope · $indexed indexed · ${analysed?:0} analysed"+
+                        (if(pending>0)" · $pending account(s) still indexing" else ""),
+                    style=MaterialTheme.typography.bodySmall)
+                if(semantic){
+                    val candidates=state.artworkCoverage["candidates"]?:0
+                    Text("Ranked up to ${minOf(candidates,600)} of $candidates filtered candidates · top 200",
+                        style=MaterialTheme.typography.bodySmall)
+                }
+                if(!busy&&indexed>0&&results.isEmpty())Text(if(semantic)"No ranked matches in these candidates."
+                    else "No matches in the current index. Try broader filters.")
+                if(results.isNotEmpty())Text("${results.size} of ${state.totalResults}"+
+                    (if(applied["sort_by"]=="random")" · random sample" else ""),style=MaterialTheme.typography.titleSmall)
             }
         }
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text("${results.size} results", style = MaterialTheme.typography.titleSmall)
-            Text(
-                "$sortBy · ${sortDirection.uppercase()}",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-
-        state.lastActionMessage?.let { AsterionStatusNotice(it) }
-        state.errorMessage?.let { AsterionStatusNotice(it, isError = true) }
-
-        if (state.loading) {
-            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-        }
-
-        if (results.isEmpty()) {
-            AsterionEmptyState(
-                title = "No results",
-                detail = "Try a broader query or remove filters.",
-            )
-        } else {
+        if(results.isNotEmpty()){
             LazyColumn(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -5890,12 +5792,15 @@ private fun SearchScreen(
                         }
                     }
                 }
+                if(!busy&&error==null&&!semantic&&applied["sort_by"]!="random"&&results.size<state.totalResults){
+                    item{TextButton(onClick={vm.runAdvancedSearch(applied+mapOf(
+                        "page" to state.artworkPage+1,"append" to true))}){Text("Load more")}}
+                }
             }
         }
-
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            TextButton(onClick = { onNavigate(AppDestination.Dashboard) }) { Text("Dashboard") }
-            TextButton(onClick = { onNavigate(AppDestination.LibraryBrowser) }) { Text("Library") }
+        if(!LocalEmbeddedCore.current)Row{
+            TextButton(onClick={onNavigate(AppDestination.Dashboard)}){Text("Dashboard")}
+            TextButton(onClick={onNavigate(AppDestination.LibraryBrowser)}){Text("Library")}
         }
     }
 }

@@ -32,15 +32,21 @@ object FolderUriUtils {
             }
             else->return@runCatching null
         }
+        val folder=id.startsWith("tb3:")&&id.endsWith(".-1")
+        if(folder&&path=="/")return@runCatching "TeraBox · /"
         if(!path.startsWith('/')||path.endsWith('/')||path.any{it.isISOControl()}||
             path.drop(1).split('/').any{it.isEmpty()||it=="."||it==".."})return@runCatching null
-        "TeraBox · "+path.substringBeforeLast('/').ifEmpty{"/"}
+        "TeraBox · "+if(folder)path else path.substringBeforeLast('/').ifEmpty{"/"}
     }.getOrNull()
 
     fun displayName(uri: String): String {
         val normalized = uri.trim().trimEnd('/')
         if (normalized.isBlank()) {
             return ""
+        }
+        if(normalized.startsWith("content://com.asterion.nexus.terabox.documents/")){
+            val id=runCatching{android.provider.DocumentsContract.getDocumentId(Uri.parse(normalized))}.getOrNull()
+            return id?.let(::cloudParent)?:"TeraBox folder"
         }
         val decoded = Uri.decode(normalized)
         val segment = decoded.substringAfterLast('/').substringAfterLast(':').substringBefore('?').substringBefore('#').trim()
