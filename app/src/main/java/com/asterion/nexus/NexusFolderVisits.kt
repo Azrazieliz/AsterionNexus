@@ -23,7 +23,21 @@ internal object NexusFolderVisits{
     fun ranked(rows:List<NexusFolderVisit>,authorized:Set<String>,limit:Int=6):List<NexusFolderVisit> =
         rows.filter{it.target.scope in authorized&&valid(it.target)&&it.target.path!="/"}
             .sortedWith(compareByDescending<NexusFolderVisit>{it.visits}.thenByDescending{it.lastOpened})
-            .take(limit.coerceIn(0,LIMIT))
+            .distinctBy{it.target}.take(limit.coerceIn(0,LIMIT))
+    /** Preserve every real location. Distinguish identical leaf names with
+     * their nearest differing ancestor and, when necessary, account label. */
+    fun hint(target:NexusFolderTarget,locations:List<NexusFolderVisit>,accounts:Map<String,String>):String{
+        val leaf=target.path.substringAfterLast('/')
+        val peers=locations.map{it.target}.filter{it!=target&&it.path.substringAfterLast('/')==leaf}
+        val account=if(peers.any{it.scope!=target.scope})accounts[target.scope] else null
+        fun parents(entry:NexusFolderTarget)=entry.path.split('/').dropLast(1).asReversed()
+            .filter{it.isNotBlank()&&it!=leaf}
+        val local=peers.filter{it.scope==target.scope}.map(::parents)
+        val names=parents(target)
+        val hint=names.indices.firstOrNull{index->local.none{it.getOrNull(index)==names[index]}}
+            ?.let{names[it]}?:names.firstOrNull()
+        return listOfNotNull(account,hint).distinct().joinToString(" · ")
+    }
     private fun read(context:Context):List<NexusFolderVisit> = runCatching{
         val array=JSONArray(prefs(context).getString("locations","[]")?:"[]")
         (0 until minOf(array.length(),LIMIT)).mapNotNull{index->

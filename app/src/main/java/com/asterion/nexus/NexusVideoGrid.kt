@@ -164,7 +164,7 @@ internal fun NexusVideoTile(title:String,preview:Bitmap?,selected:Boolean,onOpen
             val position=NexusVideoHandoff.position(active,ready,failed,runCatching{player?.positionMs()}.getOrNull())
             runCatching{player?.pause()}
             if(position!=null&&onOpenAt!=null)onOpenAt(position)else onOpen()
-        },onLongClick=onLong).semantics{contentDescription="Open "+title}){
+        },onLongClick=onLong).semantics{contentDescription=if(selected)"Selected: "+title else "Open "+title}){
         BoxWithConstraints(Modifier.fillMaxWidth().aspectRatio(16f/9f).background(NexusVisual.imageBackdrop),contentAlignment=Alignment.Center){
             if(preview!=null)Image(preview.asImageBitmap(),title,Modifier.fillMaxSize(),contentScale=ContentScale.Fit)
             else if(!ready||failed){
@@ -198,12 +198,15 @@ internal fun NexusVideoTile(title:String,preview:Bitmap?,selected:Boolean,onOpen
                         view.tag=null
                     },update={})
             }
-            Surface(Modifier.align(Alignment.BottomEnd).padding(5.dp),shape=RoundedCornerShape(6.dp),color=NexusVisual.panel){
-                Text(if(selected)"Selected" else if(active&&ready&&!failed)"Muted" else "▶",
+            if(!selected)Surface(Modifier.align(Alignment.BottomEnd).padding(5.dp),shape=RoundedCornerShape(6.dp),color=NexusVisual.panel){
+                Text(if(active&&ready&&!failed)"Muted" else "▶",
                     Modifier.padding(horizontal=7.dp,vertical=3.dp),color=NexusVisual.text)
             }
         }
-        Text(title,Modifier.padding(horizontal=5.dp,vertical=4.dp),color=NexusVisual.text,
-            style=MaterialTheme.typography.labelMedium,maxLines=2,overflow=TextOverflow.Ellipsis)
+        Row(Modifier.fillMaxWidth().padding(horizontal=5.dp,vertical=4.dp)){
+            if(selected)Text("✓",Modifier.padding(end=4.dp),color=NexusVisual.silver)
+            Text(remember(title){NexusMediaCaption.title(title)},Modifier.weight(1f),color=NexusVisual.text,
+                style=MaterialTheme.typography.labelMedium,minLines=2,maxLines=2,overflow=TextOverflow.Ellipsis)
+        }
     }
 }

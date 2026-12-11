@@ -15,6 +15,18 @@ class NexusFolderVisitsTest{
         assertEquals(listOf(other),NexusFolderVisits.ranked(rows,setOf("account-b")).map{it.target})
         assertEquals(2,rows.single{it.target==a}.visits)
     }
+    @Test fun equalLeafsKeepTheirActualParentAndAccount(){
+        val a=NexusFolderTarget("one","/Alpha/Art/Series")
+        val b=NexusFolderTarget("one","/Beta/Art/Series")
+        val c=NexusFolderTarget("two",a.path)
+        val visits=listOf(a,b,c,a).map{NexusFolderVisit(it,1,1L)}
+        val labels=mapOf("one" to "Work","two" to "Personal")
+        assertEquals(3,NexusFolderVisits.ranked(visits,labels.keys).size)
+        assertEquals("Work · Alpha",NexusFolderVisits.hint(a,visits,labels))
+        assertEquals("Work · Beta",NexusFolderVisits.hint(b,visits,labels))
+        assertEquals("Personal · Art",NexusFolderVisits.hint(c,visits,labels))
+        assertEquals("",NexusFolderVisits.hint(NexusFolderTarget("one","/Books/Books"),visits,labels))
+    }
     @Test fun historyIsBoundedAndInvalidPathsNotRecorded(){
         var rows=emptyList<NexusFolderVisit>()
         repeat(70){rows=NexusFolderVisits.increment(rows,NexusFolderTarget("scope","/Folder "+it),it.toLong())}
