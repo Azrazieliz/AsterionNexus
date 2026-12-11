@@ -31,6 +31,93 @@ internal object NexusLibraryInventory {
         NexusLibraryInventoryJob.schedule(c)
         NexusLibraryInventoryJob.scheduleContinuation(c)
     }
+    /** Called only by a selected saved-search source's metadata action.
+     * Recheck the same connection before and after any provider work. No
+     * sibling traversal, original fetch, semantic request or upload change. */
+    internal fun observeForSearch(c:Context,target:NexusRetainedLibraryQuery.Source,
+            retainedOnly:Boolean=false):String{
+        if(retainedOnly&&(target.kind!="terabox"||target.state!="NOT_CAPTURED"))return ""
+        val owner=NexusPartnerBridge.embeddedOwner(c)
+        fun authorized():NexusCorpusConsent.Scope{
+            if(Thread.currentThread().isInterrupted)throw java.io.InterruptedIOException("Observation cancelled")
+            val source=NexusCorpusConsent.requireScope(c,owner,target.collection)
+            NexusCorpusConsent.requireConnection(source,target.connectionEpoch)
+            NexusCorpusProtocol.require(source.inherited&&source.kind==target.kind&&source.root==target.root&&
+                source.allowsInventoryPurpose("library_read"),"PERMISSION","Selected Library source changed")
+            return source
+        }
+        val source=authorized()
+        NexusCorpusInventory.validateRetainedQuerySources(c,owner,listOf(target))
+        val existing=NexusCorpusInventory.latestRetainedObservation(c,owner,source.id)
+        if(existing!=null){
+            if(existing.state=="READY")return "Saved observations are available."
+            if(!retainedOnly)NexusCorpusInventory.status(c,owner,existing.id)
+            return "Updating saved metadata."
+        }
+        if(source.kind=="terabox"){
+            val client=FgTeraboxClient.forScope(c,source.account)
+            FgTeraboxSearchIndex(c,client,source.account,null).use{index->
+                // Consult the retained frontier first. Do not refresh a
+                // directory merely because an existing index has not yet
+                // been copied into the host observation journal.
+                val prior=index.previewFrontier()
+                if(!prior.complete||prior.generation<=0){
+                    if(retainedOnly)return ""
+                    var revision=prior.revision
+                    // Continue only a productive, eligible task. A blocked
+                    // provider or a non-advancing cursor requires explicit recovery.
+                    while(true){
+                        val slice=index.prepareArtworkCatalogSlice{!Thread.currentThread().isInterrupted}
+                        authorized()
+                        if(slice.complete)break
+                        if(BrowseCoverage.needsSession(slice.reason))
+                            return "Account access needs verification. Use Library search to sign in."
+                        if(!slice.continuationReady||slice.revision<=revision)
+                            return "Index incomplete. Check account access or retry this source later."
+                        revision=slice.revision
+                    }
+                }
+            }
+        }
+        return synchronized(this){
+            val current=authorized()
+            val run=load(c)?:JSONObject().put("sources",JSONArray())
+            val rows=run.getJSONArray("sources")
+            syncConnections(c,owner,rows,listOf(current))
+            val selected=(0 until rows.length()).map{rows.getJSONObject(it)}.first{it.getString("collectionId")==current.id}
+            // Persist the operation key before admission so an interrupted
+            // dispatch cannot create a second independent observation.
+            run.put("maintainRetainedCatalogues",true);save(c,run)
+            val key=selected.getString("key")
+            val adopted=NexusCorpusInventory.latestRetainedObservation(c,owner,current.id)
+                ?:NexusCorpusInventory.findObservationByKey(c,owner,current.id,key)
+            val prior=adopted?.id?:target.inventory.ifBlank{selected.optString("inventoryId")}
+            val actual=if(prior.isNotBlank()){
+                val state=NexusCorpusInventory.status(c,owner,prior).getJSONObject("inventory")
+                if(retainedOnly&&state.getString("state")=="FAILED")return@synchronized ""
+                when(NexusInventoryRefreshPolicy.action(state.getString("state"),state.optString("errorCode"))){
+                    NexusInventoryRefreshPolicy.Action.RETRY->NexusCorpusInventory.resume(c,owner,prior).getJSONObject("inventory")
+                    NexusInventoryRefreshPolicy.Action.WAIT,NexusInventoryRefreshPolicy.Action.PROMOTE->state
+                    NexusInventoryRefreshPolicy.Action.REPLACE->return@synchronized "Check source permission or integrity before retrying."
+                }
+            }else if(current.kind=="terabox"){
+                NexusCorpusInventory.beginCatalogueObservation(c,owner,current.id,key).getJSONObject("inventory")
+            }else{
+                NexusCorpusInventory.begin(c,owner,JSONObject().put("collectionId",current.id)
+                    .put("purpose","library_read").put("inventoryKey",key)).getJSONObject("inventory")
+            }
+            authorized()
+            val id=actual.getString("inventoryId")
+            val registered=NexusCorpusInventory.latestRetainedObservation(c,owner,current.id)
+            if(registered!=null&&registered.id==id)selected.put("key",registered.key)
+            selected.put("inventoryId",id);selected.remove("error");save(c,run)
+            when(actual.getString("state")){
+                "READY"->"Saved observations are available."
+                "SCANNING","PENDING"->"Updating saved metadata."
+                else->"Source observation incomplete; check access before retrying."
+            }
+        }
+    }
     /** Explicit new source observation, not a rescan of the Library index.
      * Preserve earlier inventory identities so existing native jobs retain
      * their exact population. A complete TeraBox catalogue is reused. */

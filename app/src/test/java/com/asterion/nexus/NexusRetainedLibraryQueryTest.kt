@@ -23,6 +23,21 @@ class NexusRetainedLibraryQueryTest{
         assertEquals(1,pin.covered)
         assertEquals(2,pin.sources.size)
     }
+    @Test fun sourceFilterLimitsRecoveryButStillPinsEveryConnection(){
+        val missing=NexusRetainedLibraryQuery.Source(b,"terabox","/","",0,"NOT_CAPTURED","","old")
+        val ready=source(a,0)
+        val filtered=NexusRetainedLibraryQuery.pin(NexusRetainedLibraryQuery.Filter(collection=a),listOf(ready,missing))
+        assertEquals(listOf(ready),filtered.selected)
+        assertTrue(filtered.incomplete.isEmpty())
+        assertEquals(2,filtered.sources.size)
+        assertNotEquals(filtered.digest,NexusRetainedLibraryQuery.pin(filtered.filter,
+            listOf(ready,missing.copy(connectionEpoch="new"))).digest)
+        val all=NexusRetainedLibraryQuery.pin(NexusRetainedLibraryQuery.Filter(),filtered.sources)
+        assertEquals(listOf(missing),all.incomplete)
+        assertNotEquals(filtered.emptyMessage(),all.emptyMessage())
+        assertFalse(all.pending)
+        assertTrue(NexusRetainedLibraryQuery.pin(all.filter,listOf(source(a,5,"SCANNING"))).pending)
+    }
     @Test fun uncapturedSourceReconnectionChangesThePin(){
         val missing=NexusRetainedLibraryQuery.Source(b,"device-tree","root","",0,"NOT_CAPTURED","","epoch-one")
         val pin=NexusRetainedLibraryQuery.pin(NexusRetainedLibraryQuery.Filter(),listOf(missing))

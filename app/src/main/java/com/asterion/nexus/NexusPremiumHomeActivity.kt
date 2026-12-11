@@ -446,7 +446,7 @@ class NexusPremiumHomeActivity : ComponentActivity() {
                 runOnUiThread{
                     if(version==generation.get()){
                         loading=false;indexFailure=true;indexComplete=false
-                        error="Library index unavailable: "+t.javaClass.simpleName
+                        error="The registered-originals index is unavailable. Retry to reload it."
                     }
                 }
             }
@@ -1040,7 +1040,7 @@ private fun NexusHome(
                                     onOpen={if(selected.isNotEmpty())choose(item)else onOpen(item)},
                                     onSelect={choose(item)},onDetails={details(item)})
                             }
-                            if(visible.isEmpty()&&!loading)item{Text("No matching indexed files",fontSize=13.sp,
+                            if(visible.isEmpty()&&indexComplete&&!indexFailure&&!loading)item{Text("No matching registered originals",fontSize=13.sp,
                                 color=MutedColor,modifier=Modifier.padding(12.dp))}
                             if(loading)item{LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))}
                             if(hasMore&&!loading)item{TextButton(onClick=onMore,modifier=Modifier.fillMaxWidth()){
@@ -1055,7 +1055,7 @@ private fun NexusHome(
                         initialRatio={item->if(item.mime.startsWith("video/"))16f/9f else if(item.mime.startsWith("image/"))1f else 3.8f},
                         onVisible={lastVisible=it},anchorScope=anchorScope,entriesComplete=indexComplete,
                         restoreCanPage=hasMore&&!loading&&!indexFailure,onMissingAnchor=onMore,footer={
-                            if(visible.isEmpty())Text("No matching indexed files",fontSize=13.sp,color=MutedColor,modifier=Modifier.padding(12.dp))
+                            if(visible.isEmpty()&&indexComplete&&!indexFailure&&!loading)Text("No matching registered originals",fontSize=13.sp,color=MutedColor,modifier=Modifier.padding(12.dp))
                             if(loading)LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
                             if(hasMore&&!loading)TextButton(onClick=onMore,modifier=Modifier.fillMaxWidth()){Text("More files")}
                         }){item,cellSize,onRatio->

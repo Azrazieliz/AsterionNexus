@@ -35,6 +35,16 @@ internal object NexusRetainedLibraryQuery{
     }
     data class Pin(val filter:Filter,val sources:List<Source>,val digest:String){
         val covered get()=sources.count{it.state=="READY"}
+        // Keep every connection in the integrity digest. Presentation and
+        // retry, however, refer only to the selected source population.
+        val selected get()=sources.filter{filter.collection.isEmpty()||it.collection==filter.collection}
+        val pending get()=selected.any{it.state=="PENDING"||it.state=="SCANNING"}
+        val incomplete get()=selected.filter{it.state!="READY"}
+        fun emptyMessage()=when{
+            selected.isEmpty()->"No connected sources."
+            incomplete.isNotEmpty()->"No matches in the observations available so far. Coverage is incomplete."
+            else->"No matching saved observations."
+        }
     }
     data class Cursor(val digest:String,val source:Int,val nextOrdinal:Long)
     data class Row(val source:Source,val entry:NexusCorpusInventory.Entry)
