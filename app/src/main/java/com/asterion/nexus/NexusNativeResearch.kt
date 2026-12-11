@@ -241,7 +241,7 @@ internal object NexusNativeResearch {
         val resources=ArrayList<Closeable>()
         var runtime:NativePackage?=null
         try{
-            val signer=packageSigner(c,packageKey,signal);resources.add(signer)
+            val signer=if(collection==null)packageSigner(c,packageKey,signal).also{resources.add(it)} else null
             val deps=if(collection==null)NexusNativeTaskOptions.DependencyPins.open(c,dependencies,signal).also{resources.add(it)} else null
             val client=NexusCorpusClient.embedded(c);resources.add(client)
             val store=metadata(c,g);resources.add(store)
@@ -262,12 +262,15 @@ internal object NexusNativeResearch {
             val task=NexusNativeTaskOptions.durable(c,g.revision,g.trust)
                 .put("taskGrant",false).put("executionAuthorized",false).put("research",config)
             val options=P.copy(g.trust.trust).put("compute",true).put("edit",true).put("revision",g.revision)
-                .put("signingKeyFile","/proc/self/fd/"+signer.fd).put("taskRuntime",task)
+                .put("taskRuntime",task)
             if(collection!=null){
                 // This policy is supplied by the separately retained owner
                 // opening, not an incoming native package or research result.
                 collection.apply(task,options)
-            }else if(dependencies.isNotEmpty())options.put("dependencies",checkNotNull(deps).bindings)
+            }else{
+                options.put("signingKeyFile","/proc/self/fd/"+checkNotNull(signer).fd)
+                if(dependencies.isNotEmpty())options.put("dependencies",checkNotNull(deps).bindings)
+            }
             NexusNativeHost.configureTrustedCompute(c,options,g.trust)
             signal.throwIfCanceled()
             val actual=NexusResearch.open(target,options,client,store,g.hostPublicKey,host,g.pageSize,g.receiptBytes)

@@ -337,14 +337,21 @@ internal object NexusNativeAcquisitionJobs {
         requirePermissions(c,row)
         require(records(c).none{it.optString("family")==row.getString("family")&&it.optString("state") in activeStates})
         val old=P.copy(row)
-        row.put("collectionRetryIdentity",identity).put("generation",Math.addExact(row.getLong("generation"),1L))
+        row.put("collectionRetryIdentity",identity).put("collectionRetryAttempted",false)
+            .put("generation",Math.addExact(row.getLong("generation"),1L))
             .put("state","queued").put("updated",System.currentTimeMillis()).remove("error")
         write(c,row);cancelActivation(c,old);schedule(c,row)
+    }
+    @Synchronized fun beginCollectionRetry(c:Context,id:String,generation:Long,identity:String):Boolean{
+        val row=read(c,id)?:return false
+        if(!active(row,generation))return false
+        require(row.getString("collectionRetryIdentity")==identity&&!row.optBoolean("collectionRetryAttempted"))
+        row.put("collectionRetryAttempted",true);write(c,row);return true
     }
     @Synchronized fun clearCollectionRetry(c:Context,id:String,generation:Long):Boolean{
         val row=read(c,id)?:return false
         if(!active(row,generation))return false
-        row.remove("collectionRetryIdentity");write(c,row);return true
+        row.remove("collectionRetryIdentity");row.remove("collectionRetryAttempted");write(c,row);return true
     }
     @Synchronized fun bindConstructionQueue(c:Context,id:String,generation:Long,pin:String):Boolean{
         val row=read(c,id)?:return false
@@ -733,14 +740,15 @@ class NexusNativeAcquisitionWorker(context:Context,parameters:WorkerParameters):
         }
         if(!NexusNativeAcquisitionJobs.bindConstructionQueue(c,id,generation,queue.pin))
             return NexusNativeContinuation.Outcome(NexusNativeContinuation.End.PAUSED,JSONObject())
-        val opening=NexusNativeCharacterCollection.opening(c,source,policy,queue,signal)
         val scope=NexusNativeCollectionContinuation.Scope(run,g.namespace,g.revision,queue.taxonomy,queue.count)
-        return NexusNativeResearch.open(c,source.file,g,source.packageKey,source.hostKey,source.dependencies,source.calibration,signal,opening).use{session->
+        return NexusNativeCharacterCollection.opening(c,source,policy,queue,signal).use{opening->
+        NexusNativeResearch.open(c,source.file,g,source.packageKey,source.hostKey,source.dependencies,source.calibration,signal,opening).use{session->
             signal.setOnCancelListener(session.runtime::cancel)
             try{
                 fun request(q:JSONObject):JSONObject{
                     signal.throwIfCanceled();check(current()){"Character construction activation superseded"}
                     NexusResearchWebAuthority.requireLive(c,g)
+                    if(q.getString("operation")=="retry")check(NexusNativeAcquisitionJobs.beginCollectionRetry(c,id,generation,q.getString("identity")))
                     return JSONObject(session.runtime.request(q.toString())).also(scope::check)
                 }
                 if(job.getString("mode")=="start"){
@@ -750,13 +758,15 @@ class NexusNativeAcquisitionWorker(context:Context,parameters:WorkerParameters):
                     if(!NexusNativeAcquisitionJobs.confirmStart(c,id,generation,started))
                         return@use NexusNativeContinuation.Outcome(NexusNativeContinuation.End.PAUSED,JSONObject())
                 }
-                val retry=job.optString("collectionRetryIdentity").takeIf{it.isNotBlank()}
+                val attempted=job.optBoolean("collectionRetryAttempted")
+                val retry=job.optString("collectionRetryIdentity").takeIf{it.isNotBlank()&&!attempted}
                 NexusNativeCollectionContinuation.run(scope,job.getString("mode")=="cancel",
                     {SystemClock.elapsedRealtime()<deadline},::request,{receipt->
                     val saved=NexusNativeAcquisitionJobs.update(c,id,generation,"running",receipt)
-                    if(saved&&receipt.has("lastRetry"))NexusNativeAcquisitionJobs.clearCollectionRetry(c,id,generation) else saved
+                    if(saved&&(attempted||receipt.has("lastRetry")))NexusNativeAcquisitionJobs.clearCollectionRetry(c,id,generation) else saved
                 },retry,job.optJSONObject("receipt"))
             }finally{signal.setOnCancelListener(null)}
+        }
         }
     }
     private fun runResearch(c:Context,job:JSONObject,id:String,generation:Long,deadline:Long,current:()->Boolean):NexusNativeContinuation.Outcome{

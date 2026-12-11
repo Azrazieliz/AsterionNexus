@@ -6,7 +6,11 @@ import android.os.CancellationSignal
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
-import java.security.MessageDigest
+import android.system.Os
+import android.system.OsConstants
+import android.system.ErrnoException
+import java.io.Closeable
+import java.io.RandomAccessFile
 
 /** Host admission and dispatch of the existing native E09 collection. Never
  * reconstruct signed roster decisions, invent evidence rights, or certify K01. */
@@ -47,7 +51,7 @@ internal object NexusNativeCharacterCollection {
     fun authority(c:Context,uri:Uri,grant:NexusNativeResearch.Grant,signal:CancellationSignal):Authority{
         val value=JSONObject(NexusNativeMigration.readText(c,uri,signal,2*1024*1024))
         require(value.keys().asSequence().toSet()==setOf("protocol","researchGrantPin","producer","producerRevision",
-            "taxonomyNamespace","producerKeyFile","dependencies","collection","creator")&&
+            "taxonomyNamespace","collection","creator")&&
             value.getString("protocol")=="asterion.nexus.character-collection-authority/1"&&
             value.getString("researchGrantPin")==grant.identity&&value.getString("producer")==grant.namespace&&
             value.getString("producerRevision")==grant.revision&&
@@ -70,13 +74,10 @@ internal object NexusNativeCharacterCollection {
         NexusNativeTaskOptions.checkedSessionBudget(creator.getJSONObject("perCallBudget"),grant.trust)
         for(field in listOf("maximumWorkingBytes","maximumPublishedBytes"))
             require(NexusNativeTaskOptions.positiveInteger(collection,field)<=grant.trust.maximumStoreBytes)
-        // These are already retained private files, not paths proposed by E09.
-        privateFile(c,value.getString("producerKeyFile"),32)
+        // The separately authorized reviewer must be an existing
+        // stable private native file. Producer key and cooperating file
+        // selections are recovered from the original research opening.
         privateFile(c,creator.getJSONObject("evaluator").getString("file"))
-        val dependencies=value.getJSONArray("dependencies")
-        require(dependencies.length()<=256)
-        val paths=(0 until dependencies.length()).map{privateFile(c,dependencies.getString(it)).path}
-        require(paths.distinct().size==paths.size)
         collection.optJSONObject("targetHandoff")?.let{targets->
             require(targets.length()<=4096)
             for(identity in targets.keys()){
@@ -102,25 +103,39 @@ internal object NexusNativeCharacterCollection {
         check(dir.isDirectory||dir.mkdirs()||dir.isDirectory)
         return dir
     }
-    data class Opening(val config:JSONObject,val creator:JSONObject,val dependencies:JSONArray,val signer:String){
+    /** A stable private alias is reconstructed only under the family's
+     * exclusive lock and while the exact retained descriptors remain open.
+     * The native journal records this stable locator, not a recycled fd.
+     * Native readers still verify the actual signed package/root on every
+     * opening and independently reverify all retained evidence pins. */
+    private fun removeAlias(file:File){
+        try{
+            val stat=Os.lstat(file.path)
+            require(OsConstants.S_ISLNK(stat.st_mode)){"Unexpected ordinary file at a private continuation alias"}
+            Os.unlink(file.path)
+        }catch(e:ErrnoException){if(e.errno!=OsConstants.ENOENT)throw e}
+    }
+    class Opening(val config:JSONObject,val creator:JSONObject,val dependencies:JSONArray,val signer:String,
+                  private val resources:List<Closeable>,private val aliases:List<File>):Closeable{
         fun apply(task:JSONObject,options:JSONObject){
             task.put("collection",config).put("creator",creator)
             options.put("signingKeyFile",signer).put("dependencies",dependencies)
+        }
+        override fun close(){
+            var failure:Throwable?=null
+            fun clean(action:()->Unit){try{action()}catch(e:Throwable){
+                val previous=failure
+                if(previous==null)failure=e else previous.addSuppressed(e)
+            }}
+            for(alias in aliases.asReversed())clean{removeAlias(alias)}
+            for(resource in resources.asReversed())clean{resource.close()}
+            failure?.let{throw it}
         }
     }
     fun opening(c:Context,source:NexusNativeAcquisitionJobs.ResearchOpening,authority:Authority,queue:Queue,signal:CancellationSignal):Opening{
         val grant=source.grant
         NexusNativeResearch.requireCanonicalAdmissionOpening(c,grant)
         val raw=authority.raw
-        val signer=privateFile(c,raw.getString("producerKeyFile"),32)
-        // Reuse the exact already selected E09 signer. Do not copy key bytes
-        // into a durable job or substitute a new signing identity.
-        NexusNativeMigration.pinned(c,source.packageKey,signal,32){selected->
-            require(selected.length()==32L)
-            val a=selected.readBytes();val b=signer.readBytes()
-            try{require(MessageDigest.isEqual(a,b)){"Retained E09 signer differs from the original owner selection"}}
-            finally{a.fill(0);b.fill(0)}
-        }
         val taxonomy=P.copy(grant.research.getJSONObject("taxonomy"))
         require(taxonomy.getString("namespace")==queue.taxonomy.getString("namespace"))
         taxonomy.put("revision",queue.taxonomy.getString("revision"))
@@ -128,17 +143,42 @@ internal object NexusNativeCharacterCollection {
         // Keep target ownership and the actual native journal stable for
         // successive approved subsets of the same taxonomy and E09 owner.
         val family=directory(root,P.digest(grant.namespace+":"+taxonomy.getString("namespace")))
-        val config=P.copy(raw.getJSONObject("collection"))
-            .put("taxonomy",taxonomy).put("approvedResearch",queue.envelope)
-            .put("journal",File(family,"journal.sqlite").path)
-            .put("workRoot",directory(family,"work").path)
-            .put("targetRoot",directory(family,"characters").path)
-            .put("keyRoot",directory(family,"keys").path)
-            .put("creatorSigningKeyFile",signer.path)
-        queue.renewal?.let{config.put("researchConstructionRenewal",it)}
-        val deps=raw.getJSONArray("dependencies")
-        val bindings=JSONArray()
-        for(i in 0 until deps.length())bindings.put(JSONObject().put("path",privateFile(c,deps.getString(i)).path))
-        return Opening(config,P.copy(raw.getJSONObject("creator")),bindings,signer.path)
+        val resources=ArrayList<Closeable>()
+        val aliases=ArrayList<File>()
+        try{
+            val handle=RandomAccessFile(File(family,"OPENING.lock"),"rw");resources.add(handle)
+            val lock=handle.channel.tryLock()?:throw NexusNativeExecutionGate.Busy()
+            resources.add(Closeable{lock.release()})
+            val aliasRoot=directory(directory(family,"openings"),grant.identity)
+            fun alias(name:String,descriptor:String):File{
+                signal.throwIfCanceled()
+                val target=File(aliasRoot,name)
+                removeAlias(target);Os.symlink(descriptor,target.path);aliases.add(target)
+                return target
+            }
+            val key=NexusNativeResearch.packageSigner(c,source.packageKey,signal);resources.add(key)
+            val signer=alias("producer-key.fd","/proc/self/fd/"+key.fd)
+            val pins=NexusNativeTaskOptions.DependencyPins.open(c,source.dependencies,signal);resources.add(pins)
+            val bindings=JSONArray()
+            for(i in source.dependencies.indices){
+                val dependency=alias("dependency-"+P.digest(source.dependencies[i].toString())+".fd",
+                    pins.bindings.getJSONObject(i).getString("path"))
+                bindings.put(JSONObject().put("path",dependency.path))
+            }
+            val config=P.copy(raw.getJSONObject("collection"))
+                .put("taxonomy",taxonomy).put("approvedResearch",queue.envelope)
+                .put("journal",File(family,"journal.sqlite").path)
+                .put("workRoot",directory(family,"work").path)
+                .put("targetRoot",directory(family,"characters").path)
+                .put("keyRoot",directory(family,"keys").path)
+                .put("creatorSigningKeyFile",signer.path)
+            queue.renewal?.let{config.put("researchConstructionRenewal",it)}
+            signal.throwIfCanceled()
+            return Opening(config,P.copy(raw.getJSONObject("creator")),bindings,signer.path,resources.toList(),aliases.toList())
+        }catch(e:Throwable){
+            for(alias in aliases.asReversed())try{removeAlias(alias)}catch(close:Throwable){e.addSuppressed(close)}
+            for(resource in resources.asReversed())try{resource.close()}catch(close:Throwable){e.addSuppressed(close)}
+            throw e
+        }
     }
 }

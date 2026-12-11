@@ -61,11 +61,13 @@ internal object NexusNativeCollectionContinuation {
         // host retains only a traversal cursor, never a second task state.
         if(latest.getJSONObject("counts").optLong("active")>0||latest.getJSONObject("counts").optLong("conflict")>0){
             var cursor=prior?.opt("recoveryAfter")?.takeUnless{it==JSONObject.NULL}
+            var recoveredAll=false
             for(page in 0 until 4){
                 if(!hasTime())return finish(NexusNativeContinuation.End.CONTINUE)
                 val recovery=call("recover"){q->q.put("limit",1);cursor?.let{q.put("after",it)}}
                 latest=scope.inspect(call("inspect"))
                 if(recovery.getBoolean("complete")){
+                    recoveredAll=true
                     if(!save())return finish(NexusNativeContinuation.End.PAUSED)
                     break
                 }
@@ -74,6 +76,7 @@ internal object NexusNativeCollectionContinuation {
                 cursor=next;latest.put("recoveryAfter",next)
                 if(!save())return finish(NexusNativeContinuation.End.PAUSED)
             }
+            if(!recoveredAll)return finish(NexusNativeContinuation.End.CONTINUE)
         }
         repeat(12){
             if(!hasTime())return finish(NexusNativeContinuation.End.CONTINUE)
@@ -95,8 +98,9 @@ internal object NexusNativeCollectionContinuation {
                     if(!advanced.getBoolean("advanced")){
                         // Preserve the actual blocked entry details, rather
                         // than retry indefinitely when no work is admissible.
-                        val active=latest.getJSONObject("counts").optLong("active")
-                        if(active>0)return finish(NexusNativeContinuation.End.WAITING)
+                        val remaining=latest.getJSONObject("counts")
+                        if(remaining.optLong("active")>0||remaining.optLong("pending")>0)
+                            return finish(NexusNativeContinuation.End.WAITING)
                         return finish(NexusNativeContinuation.End.CONTINUE)
                     }
                 }else{
