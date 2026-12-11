@@ -41,7 +41,9 @@ private data class LibraryHit(
 )
 private fun LibraryHit.orderValue()=NexusSearchOrder.Value(name,bytes,modified,folder,sortTie)
 private data class SearchFrontier(val id:String,val group:String,val label:String,val rows:List<LibraryHit>,val more:Boolean,
-    val busy:Boolean,val pending:Boolean,val problem:String,val page:()->Unit,val retry:()->Unit)
+    val busy:Boolean,val pending:Boolean,val problem:String,val page:()->Unit,val retry:()->Unit,
+    val orderedPage:NexusSearchOrder.Stream<LibraryHit> =
+        if(problem.isBlank()) NexusSearchOrder.Stream(rows,more) else NexusSearchOrder.Stream(emptyList(),false))
 
 private class LocalSearchPages(private val taskScope:CoroutineScope,private val stamp:()->String,
     private val load:(Int)->Pair<List<LibraryHit>,Int?>){
@@ -287,20 +289,22 @@ internal fun NexusFederatedLibraryResults(query:String,onOpen:(Uri,String,String
             texts.busy,false,texts.problem,{texts.page()},{texts.page(true)}))
         devices.forEach{d->add(SearchFrontier("device:"+d.root,"Device folders",d.label,d.rows,d.next!=null,
             d.busy,d.building,d.problem,{d.page()},{d.refresh()}))}
-        clouds.forEach{c->add(SearchFrontier("cloud:"+c.account.scope,"TeraBox",c.account.label,c.rows.map(::cloudHit),c.hasMore||c.loading,
-            c.loading,c.building,c.problem.ifBlank{if(c.catalogueChanged)"Catalogue changed · refresh results" else ""},
-            {c.more()},{c.refreshCatalogue()}))}
+        clouds.forEach{c->
+            val hits=c.rows.map(::cloudHit)
+            val snapshot=NexusSearchOrder.cloudStream(c.account.scope,c.observedScope,hits,c.hasMore,c.loading,c.catalogueChanged)
+            add(SearchFrontier("cloud:"+c.account.scope,"TeraBox",c.account.label,hits,c.hasMore||c.loading,
+                c.loading,c.building,c.problem.ifBlank{if(c.catalogueChanged)"Catalogue changed · refresh results" else ""},
+                {c.more()},{c.refreshCatalogue()},snapshot))
+        }
     }.filter{sourceFilter=="All sources"||sourceFilter==it.group}
     val ordered=if(order=="Relevance"||!sourcesReady)null else runCatching{
-        NexusSearchOrder.prefix(order,frontiers.map{f->
-            NexusSearchOrder.Stream(if(f.problem.isEmpty())f.rows else emptyList(),f.problem.isEmpty()&&f.more)
-        },requested){it.orderValue()}
+        NexusSearchOrder.prefix(order,frontiers.map{it.orderedPage},requested){it.orderValue()}
     }
     val prefix=ordered?.getOrNull()
     LaunchedEffect(query,order,metadata,sourceFilter,requested,sourcesReady,
-        frontiers.map{listOf(it.id,it.rows.size,it.more,it.busy,it.problem)}){
+        frontiers.map{listOf(it.id,it.orderedPage.rows.size,it.orderedPage.more,it.busy,it.problem)}){
         if(order!="Relevance"&&sourcesReady)prefix?.hungry?.forEach{index->
-            frontiers[index].let{if(!it.busy&&it.problem.isEmpty())it.page()}
+            frontiers[index].let{if(!it.busy&&it.orderedPage.more)it.page()}
         }
     }
     if(filterDialog)NexusFolderMetadataFilterDialog(metadata,{filterDialog=false},"Filter results"){metadata=it}
@@ -322,7 +326,8 @@ internal fun NexusFederatedLibraryResults(query:String,onOpen:(Uri,String,String
                     DropdownMenuItem(text={Text(value)},onClick={order=value;orderMenu=false})
                 }}
             }
-            Text((local.rows.size+texts.rows.size+devices.sumOf{it.rows.size}+clouds.sumOf{it.rows.size}).toString()+" matches loaded",
+            val loaded=frontiers.sumOf{if(order=="Relevance")it.rows.size else it.orderedPage.rows.size}
+            Text(loaded.toString()+" matches loaded",
                 fontSize=12.sp,color=NexusVisual.muted,modifier=Modifier.weight(1f))
             TextButton(onClick={epoch++;local.page(true);texts.page(true);devices.forEach{it.refresh()};clouds.forEach{it.refreshCatalogue()};if(clouds.size!=accounts.size)cloudRetry++}){Text("Refresh")}
         }
@@ -337,7 +342,7 @@ internal fun NexusFederatedLibraryResults(query:String,onOpen:(Uri,String,String
                         Text(label+" · "+hits.size,fontWeight=androidx.compose.ui.text.font.FontWeight.Medium)
                         if(busy||pending)Text(if(pending)"Catalogue incomplete · available results shown" else "Searching",color=NexusVisual.muted,fontSize=12.sp)
                         if(error.isNotBlank())Text(error,color=MaterialTheme.colorScheme.error,fontSize=12.sp)
-                        if(error.isNotBlank())TextButton(enabled=!busy,onClick=retry){Text("Retry source")}
+                        if(error.isNotBlank())TextButton(enabled=!busy,onClick=retry){Text("Retry "+label)}
                         if(!busy&&!pending&&error.isBlank()&&hits.isEmpty()&&!more)Text("No matches",color=NexusVisual.muted,fontSize=12.sp)
                     }
                 }
@@ -368,7 +373,8 @@ internal fun NexusFederatedLibraryResults(query:String,onOpen:(Uri,String,String
                 frontiers.filter{it.problem.isNotEmpty()}.forEach{f->item(key="failed:"+f.id){
                     Column(Modifier.padding(8.dp)){
                         Text(f.label+" · "+f.problem,color=MaterialTheme.colorScheme.error)
-                        TextButton(enabled=!f.busy,onClick=f.retry){Text("Retry source")}
+                        if(f.orderedPage.rows.isNotEmpty())Text("Showing indexed matches · cloud coverage incomplete",color=NexusVisual.muted,fontSize=12.sp)
+                        TextButton(enabled=!f.busy,onClick=f.retry){Text("Retry "+f.label)}
                     }
                 }}
                 prefix?.let{result->

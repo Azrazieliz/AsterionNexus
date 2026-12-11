@@ -117,6 +117,29 @@ data class AppUiState(
     val errorMessage: String? = null,
 )
 
+/** Apply only measured bounds of the still-selected original. A delayed
+ * database row must not replace newer labels, scores or recognition state. */
+internal fun AppUiState.withArtworkGeometry(imageId: Int, row: Map<String, Any>): AppUiState {
+    val selected = checkNotNull(selectedImage) { "No artwork selected" }
+    val uri = selected["uri"] as? String
+    check(imageId > 0 && !uri.isNullOrBlank() && row["uri"] == uri &&
+        selected["image_id"]?.toString()?.toIntOrNull() == imageId &&
+        row["image_id"]?.toString()?.toIntOrNull() == imageId) {
+        "The artwork selection changed. Reopen its metadata."
+    }
+    val previous = checkNotNull(selected["metadata"] as? Map<*, *>)
+    val measured = checkNotNull(row["metadata"] as? Map<*, *>)
+    val merged = mutableMapOf<Any?, Any?>()
+    for ((key, value) in previous) merged[key] = value
+    for (key in listOf("width", "height", "resolution", "aspect_ratio", "orientation")) {
+        measured[key]?.let { merged[key] = it }
+    }
+    val updated = selected + ("metadata" to merged)
+    return copy(selectedImage = updated, activeViewerContext = activeViewerContext.map {
+        if (it["image_id"] == selected["image_id"] && it["uri"] == uri) updated else it
+    })
+}
+
 private const val VM_TRACE_TAG = "AilmTraceVM"
 private const val FILE_OP_TIMING_TAG = "AilmFileOpTiming"
 
@@ -2342,6 +2365,10 @@ class AppViewModel : ViewModel() {
                 }
             }
         }
+    }
+
+    internal fun refreshArtworkGeometry(imageId: Int, row: Map<String, Any>) {
+        _uiState.value = _uiState.value.withArtworkGeometry(imageId, row)
     }
 
     fun setActiveViewerContext(rows: List<Map<String, Any>>) {

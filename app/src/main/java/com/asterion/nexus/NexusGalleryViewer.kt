@@ -55,7 +55,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.openlocal.office.core.FgTeraboxClient
+import com.openlocal.office.core.FgRounderOriginalPreviews
 import com.openlocal.office.core.FgTeraboxDocumentsProvider
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -416,6 +416,8 @@ private fun NexusImageSurfaceContent(item:NexusGalleryItem,modifier:Modifier,vie
     val context=LocalContext.current.applicationContext
     val lifecycle=LocalLifecycleOwner.current.lifecycle
     var reload by remember(item.key){mutableIntStateOf(0)}
+    // Keep the first authorized revision across Retry and viewport changes.
+    val originalPin=remember(item.key,item.uri){NexusViewerOriginalPin()}
     // Showing a contextual row or metadata must not reopen the remote
     // original. Decode once for the device viewport; layout and region
     // zoom operate on that same verified source.
@@ -429,7 +431,7 @@ private fun NexusImageSurfaceContent(item:NexusGalleryItem,modifier:Modifier,vie
         var active:NexusOriginalImage.Decoded?=null
         try{
             value=ImageOpen.Ready(runInterruptible(Dispatchers.IO){
-                NexusOriginalImage.decode(context,item.uri,decodeViewport).also{active=it}
+                NexusOriginalImage.decode(context,item.uri,decodeViewport,originalPin).also{active=it}
             })
             awaitDispose{}
         }catch(cancelled:CancellationException){throw cancelled}
@@ -614,7 +616,7 @@ private sealed interface ImageOpen {
 
 internal object NexusOriginalImage {
     class Decoded(val drawable:Drawable,val width:Int,val height:Int,val source:ImageDecoder.Source,
-                  private val lease:com.openlocal.office.core.FgRounderOriginalPreviews.OriginalSourceLease?=null,
+                  private val lease:FgRounderOriginalPreviews.OriginalSourceLease?=null,
                   private val authorized:()->Unit={}) : java.io.Closeable{
         private var closed=false
         @Synchronized fun <T> withSource(read:(ImageDecoder.Source)->T):T{
@@ -632,29 +634,14 @@ internal object NexusOriginalImage {
         }
     }
     private val openDecoders=java.util.concurrent.Semaphore(2,true)
-    fun decode(context:android.content.Context,uri:Uri,viewport:IntSize):Decoded{
+    fun decode(context:android.content.Context,uri:Uri,viewport:IntSize,
+               pin:NexusViewerOriginalPin=NexusViewerOriginalPin()):Decoded{
         openDecoders.acquire()
-        try{return open(context,uri,viewport)}finally{openDecoders.release()}
+        try{return open(context,uri,viewport,pin)}finally{openDecoders.release()}
     }
-    private data class CloudRevision(val account:String,val path:String,val id:Long,val bytes:Long,
-                                     val modified:Long,val md5:String)
-    private fun cloudRevision(client:FgTeraboxClient,scope:String,path:String,hint:Long):CloudRevision{
-        client.requireScope(scope)
-        val data=client.fileDetails(path)
-        val id=data.optLong("fs_id",-1)
-        val bytes=data.optLong("size",-1)
-        val modified=data.optLong("server_mtime",-1)
-        val md5=data.optString("md5").lowercase(java.util.Locale.ROOT)
-            .takeIf{it.matches(Regex("[0-9a-f]{32}"))}.orEmpty()
-        if(data.optString("path")!=path||data.optInt("isdir",0)!=0||id<=0||bytes<=0||
-            (hint>=0&&bytes!=hint)||(modified<=0&&md5.isEmpty()))
-            throw IOException("Selected original has no matching file revision")
-        client.requireScope(scope)
-        return CloudRevision(scope,path,id,bytes,modified,md5)
-    }
-    private fun open(context:android.content.Context,uri:Uri,viewport:IntSize):Decoded{
-        val source=ImageDecoder.createSource(context.contentResolver,uri)
+    private fun open(context:android.content.Context,uri:Uri,viewport:IntSize,pin:NexusViewerOriginalPin):Decoded{
         if(uri.authority!=FgTeraboxDocumentsProvider.AUTHORITY){
+            val source=ImageDecoder.createSource(context.contentResolver,uri)
             val revision=NexusDeviceRevision.read(context,uri)
             fun confirm(){
                 if(revision!=null&&NexusDeviceRevision.read(context,uri)!=revision)
@@ -671,31 +658,40 @@ internal object NexusOriginalImage {
         val scope=client.metadataScope()
         val path=FgTeraboxDocumentsProvider.cloudPath(uri)
         val hint=FgTeraboxDocumentsProvider.sizeHint(uri)
-        val selected=cloudRevision(client,scope,path,hint)
-        fun confirm(){
-            if(cloudRevision(client,scope,path,hint)!=selected)
-                throw IOException("Selected cloud original changed")
+        // Only the original tb:/ grant can legitimately omit a file length.
+        // A scoped -1 denotes a folder, never a request to bind a replacement.
+        if(hint<0L&&!android.provider.DocumentsContract.getDocumentId(uri).startsWith("tb:/"))
+            throw IOException("Selected cloud document is not a file")
+        val requested=FgTeraboxDocumentsProvider.revisionForUri(uri)
+        fun current():NexusViewerOriginalPin.Bound{
+            if(Thread.currentThread().isInterrupted)throw java.io.InterruptedIOException()
+            client.requireScope(scope)
+            val row=client.fileDetails(path)
+            client.requireScope(scope)
+            return pin.bind(scope,path,hint,requested,row)
         }
+        val selected=current()
+        val revision=selected.revision
+        fun confirm(){current()}
         fun stage():Decoded{
-            confirm()
             val digest=java.security.MessageDigest.getInstance("MD5")
-            val lease=client.openRangeStream(path,0,selected.bytes).use{input->
-                val checked=object:java.io.FilterInputStream(input){
-                    override fun read(bytes:ByteArray,offset:Int,length:Int):Int{
-                        client.requireScope(scope)
-                        if(Thread.currentThread().isInterrupted)throw java.io.InterruptedIOException()
-                        return super.read(bytes,offset,length)
-                    }
-                }
-                java.security.DigestInputStream(checked,digest).use{
-                    com.openlocal.office.core.FgRounderOriginalPreviews.stageOriginal(context,it,selected.bytes)
-                }
-            }
+            var acquired:FgRounderOriginalPreviews.OriginalSourceLease?=null
             try{
-                if(selected.md5.isNotEmpty()){
-                    val actual=digest.digest().joinToString(""){"%02x".format(it.toInt() and 255)}
-                    if(actual!=selected.md5)throw IOException("Original image checksum mismatch")
+                // The four-argument overload refreshes and validates the link
+                // for this exact revision, including on an explicit Retry.
+                val lease=client.openRangeStream(path,0L,revision.size,revision).use{input->
+                    val checked=object:java.security.DigestInputStream(input,digest){
+                        override fun read(bytes:ByteArray,offset:Int,length:Int):Int{
+                            client.requireScope(scope)
+                            if(Thread.currentThread().isInterrupted)throw java.io.InterruptedIOException()
+                            val n=super.read(bytes,offset,length)
+                            if(n==0&&length>0)throw IOException("Original image read stalled")
+                            return n
+                        }
+                    }
+                    FgRounderOriginalPreviews.stageOriginal(context,checked,revision.size).also{acquired=it}
                 }
+                selected.verifyDigest(digest.digest())
                 confirm()
                 val decoded=decode(lease.source(),viewport)
                 client.requireScope(scope)
@@ -704,12 +700,24 @@ internal object NexusOriginalImage {
                 return Decoded(decoded.drawable,decoded.width,decoded.height,decoded.source,lease){
                     client.requireScope(scope)
                 }
-            }catch(problem:Throwable){lease.close();throw problem}
+            }catch(problem:Throwable){
+                // Even a transport close failure can occur after staging.
+                try{acquired?.close()}catch(cleanup:Throwable){problem.addSuppressed(cleanup)}
+                throw problem
+            }
         }
-        val bounded=selected.bytes<=com.openlocal.office.core.FgRounderOriginalPreviews.MAX_ORIGINAL_PREVIEW_BYTES
-        if(bounded&&selected.md5.isNotEmpty())return stage()
+        val bounded=revision.size<=FgRounderOriginalPreviews.MAX_ORIGINAL_PREVIEW_BYTES
+        if(bounded&&selected.hasChecksum)return stage()
+        // The proxy reader must not use a length-only URI for the first decode
+        // or later zoom requests. Legacy grants were bound by clientForUri.
+        val pinnedUri=if(requested!=null)uri else FgTeraboxDocumentsProvider.uriForAccountVersion(
+            scope,path,revision.size,revision.objectId.toString(),revision.modified)
+        if(FgTeraboxDocumentsProvider.revisionForUri(pinnedUri)?.suffix()!=revision.suffix())
+            throw IOException("Selected original has no matching file revision")
+        val source=ImageDecoder.createSource(context.contentResolver,pinnedUri)
         val decoded=try{decode(source,viewport)}catch(failure:IOException){
             if(!bounded||Thread.currentThread().isInterrupted)throw failure
+            confirm()
             return stage()
         }
         confirm()

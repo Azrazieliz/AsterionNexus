@@ -1,0 +1,64 @@
+package com.asterion.nexus
+
+import com.openlocal.office.core.FgCloudRevision
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+import java.io.IOException
+import java.security.MessageDigest
+
+class NexusViewerOriginalPinTest {
+    private val path = "/art/view.jpg"
+    private val md5 = "900150983cd24fb0d6963f7d28e17f72"
+    private val requested = FgCloudRevision.Selection(path, 42L, 3L, 1760000000000L)
+
+    private fun details() = JSONObject().put("path", path).put("isdir", 0)
+        .put("fs_id", 42L).put("size", 3L).put("server_mtime", 1760000000L).put("md5", md5)
+
+    @Test fun selectedRevisionNeverOpensSameSizeReplacement() {
+        for (row in listOf(details().put("fs_id", 43L), details().put("server_mtime", 1760000001L),
+            details().put("path", "/art/other.jpg"), details().put("isdir", 1))) {
+            assertThrows(IOException::class.java) {
+                NexusViewerOriginalPin().bind("scope", path, 3L, requested, row)
+            }
+        }
+        val selection = NexusViewerOriginalPin().bind("scope", path, 3L, requested, details())
+        assertSame(requested, selection.revision)
+    }
+
+    @Test fun legacyUriIsUpgradedOnceAndRetryCannotRebind() {
+        val pin = NexusViewerOriginalPin()
+        val first = pin.bind("scope", path, -1L, null, details())
+        assertEquals(requested.suffix(), first.revision.suffix())
+        for (row in listOf(details().put("fs_id", 43L), details().put("server_mtime", 1760000001L),
+            details().put("size", 4L), details().put("md5", "f".repeat(32)), details().put("md5", ""))) {
+            assertThrows(IOException::class.java) { pin.bind("scope", path, -1L, null, row) }
+        }
+        assertThrows(IOException::class.java) { pin.bind("other", path, -1L, null, details()) }
+        assertSame(first, pin.bind("scope", path, -1L, null, details().put("md5", md5.uppercase())))
+    }
+
+    @Test fun legacyRequiresCompleteRevisionEvenWhenDigestExists() {
+        for (field in listOf("fs_id", "size", "server_mtime", "isdir", "path")) {
+            val row = details().apply { remove(field) }
+            assertThrows(IOException::class.java) { NexusViewerOriginalPin().bind("scope", path, -1L, null, row) }
+        }
+        assertThrows(IOException::class.java) { NexusViewerOriginalPin().bind("scope", path, 4L, null, details()) }
+        assertThrows(IOException::class.java) {
+            NexusViewerOriginalPin().bind("scope", path, -1L, null, details().put("md5", "invalid"))
+        }
+        val noDigest = NexusViewerOriginalPin().bind("scope", path, 3L, null, details().apply { remove("md5") })
+        assertEquals(requested.suffix(), noDigest.revision.suffix())
+        assertFalse(noDigest.hasChecksum)
+    }
+
+    @Test fun badBytesAreRejectedWithoutDiscardingThePin() {
+        val pin = NexusViewerOriginalPin()
+        val selected = pin.bind("scope", path, 3L, requested, details())
+        fun digest(bytes: String) = MessageDigest.getInstance("MD5").digest(bytes.toByteArray())
+        assertThrows(IOException::class.java) { selected.verifyDigest(digest("abd")) }
+        val retry = pin.bind("scope", path, 3L, requested, details())
+        assertSame(selected, retry)
+        retry.verifyDigest(digest("abc"))
+    }
+}

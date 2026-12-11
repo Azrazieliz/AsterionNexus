@@ -169,15 +169,21 @@ def check():
     assert '"Transfers"->"Downloads"' in nav and '"Activity"->"Automation"' in nav
     downloads=workspace.split("private fun NexusUnifiedTransfers(",1)[1].split("private val cloudPreviewSlots",1)[0]
     assert 'var filter by rememberSaveable{mutableStateOf("Board")}' in downloads
-    assert '"Board"->NexusDownloadBoardPolicy.isBoardRow(row.isDownloading,row.isStorageStage)' in downloads
-    assert '"Active"->row.state=="ACTIVE"' in downloads
     board=(APP/"java/com/asterion/nexus/NexusDownloadBoardPolicy.kt").read_text(encoding="utf-8")
-    assert 'downloading&&!storageStage' in board, "Board shows real acquisition transfers, not verification or storage"
+    assert 'downloading&&!storageStage' in board and 'isBoardRow(row.downloading,row.storageStage)' in board, "Only genuine downloads appear on the board"
+    assert '"ACTIVE" -> {' in board and '"Active"' in board
     assert all(x in downloads for x in ('"Downloaded"','"Failed"','"Queued"','"Back to board"'))
-    assert '"Needs action"->row.state in setOf("HELD","PAUSED")' in downloads and 'row.isStorageStage&&(row.state!="DONE"||row.perform!=null)' in downloads
-    assert 'val acquisitionTotals=totals?.filterKeys{it!="TeraBox"}?.values' in downloads and 'val sourceCounts=acquisitionTotals' in downloads, "Separate source totals from storage stages without hiding recovery"
-    assert 'if(filter=="Board"&&!latestReadOk)emptyList()' in downloads, "Stale rows must not claim to be downloading now"
-    assert 'status="Showing "+entries.size' in downloads
+    recent,history=downloads.split("    if(showCounts){",1)
+    assert 'val snapshot=ledger' in recent and 'val visible=snapshot.rows(filter)' in recent
+    assert 'NexusDownloadBoardPolicy.project(UnifiedDownloadsUi.snapshotForNexus(ctx))' in recent
+    assert 'totalsForNexus' not in recent and 'UnifiedDownloadsUi.totalsForNexus(ctx)' in history
+    assert 'counts.filterKeys{it!="TeraBox"}.values' in history, "Historical acquisitions exclude storage"
+    assert all(f'snapshot.count("{name}")' in recent for name in ("Downloaded","Failed","Queued","Needs action"))
+    assert 'if(fresh) rows(filter).size else null' in board and 'ledger=ledger.failed()' in recent
+    assert '"HELD","PAUSED" -> "Needs action"' in board and 'if(row.state!="DONE" || row.hasAction)' in board
+    assert 'groups.getValue("Needs action").add(item)' in board, "Keep storage recovery and pending cleanup"
+    assert 'if(filter=="Board"&&!fresh) emptyList()' in board, "Stale rows must not claim to be downloading now"
+    assert '"Recent records"' in recent and '"Full source counts"' in recent
     fixed_feedback,scrolling_lane=downloads.split('        LazyColumn(modifier=Modifier.weight(1f)',1)
     assert 'actionError?.let{error->' in fixed_feedback and 'actionError?.let{error->' not in scrolling_lane, (
         "Download action failures must stay visible outside a scrolled history"
@@ -250,16 +256,22 @@ def check():
     assert 'NexusImageViewerActivity' in [attr(x,"name").split(".")[-1] for x in application.findall("activity")], "Integrated viewer not registered"
     shared=(APP/"java/com/asterion/nexus/NexusGalleryViewer.kt").read_text(encoding="utf-8")
     assert 'NexusImageSurface(item' in viewer and 'event.calculateZoom()' in shared and 'PointerEventPass.Initial' in shared, "One shared original viewer required"
-    assert 'NexusOriginalImage.decode(context,item.uri,decodeViewport)' in shared
+    assert 'originalPin=remember(item.key,item.uri){NexusViewerOriginalPin()}' in shared
+    assert 'NexusOriginalImage.decode(context,item.uri,decodeViewport,originalPin)' in shared
     assert 'ImageDecoder.createSource(context.contentResolver,uri)' in shared
     progressive=(ROOT/"app/src/main/java/com/asterion/nexus/NexusMediaPreviews.kt").read_text(encoding="utf-8")
     assert "current=attempt(false)" in progressive and "current?.let(onPreview)" in progressive
     assert "originalDispatcher=Dispatchers.IO.limitedParallelism(1)" in progressive
     assert "NexusMediaPreviews.progressive" in (ROOT/"app/src/main/java/com/asterion/nexus/NexusCloudMediaPane.kt").read_text(encoding="utf-8")
     original_previews=(ROOT/"rounder/src/main/java/com/openlocal/office/core/FgRounderOriginalPreviews.java").read_text(encoding="utf-8")
-    assert 'client.openRangeStream(path,0,selected.bytes)' in shared and 'stageOriginal(context,it,selected.bytes)' in shared, "Cloud fallback must use the selected original and the common bounded source lease"
-    assert 'cloudRevision(client,scope,path,hint)!=selected' in shared and 'client.requireScope(scope)' in shared
-    assert 'java.security.DigestInputStream(checked,digest)' in shared and 'actual!=selected.md5' in shared
+    viewer_pin=(APP/"java/com/asterion/nexus/NexusViewerOriginalPin.kt").read_text(encoding="utf-8")
+    assert 'client.openRangeStream(path,0L,revision.size,revision)' in shared and 'stageOriginal(context,checked,revision.size)' in shared, "Cloud staging must use a pinned original and the common bounded source lease"
+    assert 'FgTeraboxDocumentsProvider.revisionForUri(uri)' in shared and 'pin.bind(scope,path,hint,requested,row)' in shared
+    assert 'client.requireScope(scope)' in shared and 'requested?.requireDetails(row)' in viewer_pin
+    assert 'previous.revision.requireDetails(row)' in viewer_pin and 'previous.requireSame(scope, checksum)' in viewer_pin, "Retry must retain the original account, revision and digest"
+    assert 'FgTeraboxDocumentsProvider.uriForAccountVersion(' in shared and 'ImageDecoder.createSource(context.contentResolver,pinnedUri)' in shared, "Zoom and streaming may not reopen a length-only URI"
+    assert 'java.security.DigestInputStream(input,digest)' in shared and 'selected.verifyDigest(digest.digest())' in shared
+    assert '!= md5' in viewer_pin and 'Original image checksum mismatch' in viewer_pin
     assert 'received!=expectedSize' in original_previews and 'MAX_ORIGINAL_PREVIEW_BYTES' in original_previews
     assert 'tryLock()' in original_previews and 'slot<2' in original_previews and 'OriginalSourceLease' in original_previews
     assert 'nexus-image-' not in shared, "Unbounded random original staging is forbidden"

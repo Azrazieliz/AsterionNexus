@@ -6,6 +6,18 @@ internal object NexusSearchOrder {
     data class Value(val name:String,val size:Long,val modified:Long,val folder:Boolean,val tie:String)
     data class Stream<T>(val rows:List<T>,val more:Boolean)
     data class Prefix<T>(val rows:List<T>,val hungry:Set<Int>,val more:Boolean)
+
+    /** Provider freshness and a successful account-bound index query are separate.
+     * A failed scanner must not hide committed results or exhaust their local cursor.
+     * A revoked account, failed query, or changed snapshot cannot lend any rows. */
+    fun <T> cloudStream(requestedScope:String,observedScope:String?,rows:List<T>,
+                        more:Boolean,loading:Boolean,changed:Boolean):Stream<T>{
+        if(requestedScope.isBlank()||changed)return Stream(emptyList(),false)
+        if(observedScope==null)return Stream(emptyList(),loading)
+        if(observedScope!=requestedScope)return Stream(emptyList(),false)
+        return Stream(rows,more||loading)
+    }
+
     private fun folded(s:String)=buildString(s.length){s.forEach{append(if(it in 'A'..'Z')it+32 else it)}}
     private fun binary(a:String,b:String):Int{
         val x=a.toByteArray(Charsets.UTF_8);val y=b.toByteArray(Charsets.UTF_8)

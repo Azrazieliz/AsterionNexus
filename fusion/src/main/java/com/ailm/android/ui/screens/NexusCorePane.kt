@@ -274,6 +274,11 @@ private fun AutomationMetric(label:String,value:Int){
  * original. No new taxonomy, recognizer, rating store or donor Activity. */
 @Composable
 fun NexusCoreArtworkMetadata(imageId:Int,revision:Int,onClose:()->Unit){
+    NexusCoreArtworkMetadata(imageId,revision,0,onClose)
+}
+
+@Composable
+fun NexusCoreArtworkMetadata(imageId:Int,revision:Int,geometryRevision:Int,onClose:()->Unit){
     val vm:AppViewModel=viewModel()
     // Analysis and geometry updates refresh the same image, not a new
     // viewer. Keep the existing controls mounted and avoid losing scroll
@@ -282,13 +287,21 @@ fun NexusCoreArtworkMetadata(imageId:Int,revision:Int,onClose:()->Unit){
     var refreshing by remember(imageId){mutableStateOf(true)}
     var error by remember(imageId){mutableStateOf<String?>(null)}
     var retry by remember(imageId){mutableIntStateOf(0)}
-    LaunchedEffect(imageId,revision,retry){
+    var loadedRevision by remember(imageId){mutableStateOf<Int?>(null)}
+    LaunchedEffect(imageId,revision,geometryRevision,retry){
         refreshing=true;error=null
         try{
             val row=withContext(Dispatchers.IO){StandaloneRuntime.searchByImageId(imageId)}
                 ?:throw IllegalStateException("The selected artwork is not indexed")
-            vm.setActiveViewerContext(listOf(row))
-            vm.selectImage(row)
+            if(loadedRevision==revision){
+                // Late bounds are not new analysis. Do not clear the visible
+                // rating or start a second concurrent viewer/score lookup.
+                vm.refreshArtworkGeometry(imageId,row)
+            }else{
+                vm.setActiveViewerContext(listOf(row))
+                vm.selectImage(row)
+                loadedRevision=revision
+            }
             ready=true
         }catch(cancelled:CancellationException){throw cancelled}
         catch(failure:Exception){error=failure.message?:"Artwork metadata unavailable"}

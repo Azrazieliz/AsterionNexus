@@ -49,6 +49,7 @@ class NexusArtworkMetadataActivity:ComponentActivity(){
             NexusSkin{
                 var retry by remember{mutableIntStateOf(0)}
                 var revision by remember{mutableIntStateOf(0)}
+                var geometryRevision by remember{mutableIntStateOf(0)}
                 var id by remember{mutableIntStateOf(0)}
                 var error by remember{mutableStateOf<String?>(null)}
                 var status by remember{mutableStateOf("")}
@@ -89,7 +90,7 @@ class NexusArtworkMetadataActivity:ComponentActivity(){
                             com.ailm.android.runtime.StandaloneRuntime.nexusRecordImageGeometry(
                                 registered,uri.toString(),geometry.first,geometry.second)
                         }
-                        if(recorded&&id==registered)revision++
+                        if(recorded&&id==registered)geometryRevision++
                     }catch(cancelled:CancellationException){throw cancelled}
                     catch(_:Exception){/* Keep unverified geometry unknown. */}
                 }
@@ -119,7 +120,7 @@ class NexusArtworkMetadataActivity:ComponentActivity(){
                     if(status.isNotBlank())Text(status,Modifier.padding(horizontal=12.dp,vertical=5.dp),
                         style=MaterialTheme.typography.bodySmall)
                     Box(Modifier.weight(1f).fillMaxWidth()){
-                        if(id>0)NexusCoreArtworkMetadata(id,revision){finish()}
+                        if(id>0)NexusCoreArtworkMetadata(id,revision,geometryRevision){finish()}
                         else Column(Modifier.align(Alignment.Center),horizontalAlignment=Alignment.CenterHorizontally){
                             if(error==null){
                                 CircularProgressIndicator()

@@ -1564,13 +1564,11 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
 private fun NexusUnifiedTransfers(){
     val ctx=LocalContext.current as Activity
     val scope=rememberCoroutineScope()
-    var entries by remember{mutableStateOf<List<UnifiedDownloadsUi.NexusQueueEntry>>(emptyList())}
-    var totals by remember{mutableStateOf<Map<String,UnifiedDownloadsUi.NexusQueueTotals>?>(null)}
+    var ledger by remember(ctx){mutableStateOf(NexusDownloadBoardPolicy.empty<UnifiedDownloadsUi.NexusQueueEntry>())}
     var showCounts by remember{mutableStateOf(false)}
     var issueDetails by remember{mutableStateOf<UnifiedDownloadsUi.NexusQueueEntry?>(null)}
     // The board is the default. History is opened deliberately by status.
     var filter by rememberSaveable{mutableStateOf("Board")}
-    var status by remember{mutableStateOf("Reading download records")}
     // Queue refreshes must not immediately replace the outcome of an action.
     var actionError by remember{mutableStateOf<String?>(null)}
     fun performDownloadAction(errorMessage:String,action:()->Unit){
@@ -1581,8 +1579,6 @@ private fun NexusUnifiedTransfers(){
     }
 
     var refreshing by remember{mutableStateOf(false)}
-    var loaded by remember{mutableStateOf(false)}
-    var latestReadOk by remember{mutableStateOf(false)}
     var pendingRemove by remember{mutableStateOf<UnifiedDownloadsUi.NexusQueueEntry?>(null)}
     var powered by remember{mutableStateOf(com.azrael.pixivdumpsync.AppPower.enabled(ctx))}
     val requests=remember{Channel<Unit>(Channel.CONFLATED)}
@@ -1604,65 +1600,39 @@ private fun NexusUnifiedTransfers(){
         while(true){
             refreshing=true
             try{
-                val snapshot=withContext(Dispatchers.IO){
-                    val rows=UnifiedDownloadsUi.snapshotForNexus(ctx)
-                    val counts=runCatching{UnifiedDownloadsUi.totalsForNexus(ctx)}.getOrNull()
-                    rows to counts
+                // One publication: a second ledger query must never race the
+                // cards or describe a different set of storage/recovery jobs.
+                ledger=withContext(Dispatchers.IO){
+                    NexusDownloadBoardPolicy.project(UnifiedDownloadsUi.snapshotForNexus(ctx)){row->
+                        NexusDownloadBoardPolicy.Status(
+                            key=row.key,state=row.state,downloading=row.isDownloading,
+                            storageStage=row.isStorageStage,hasAction=row.perform!=null,savedUri=row.savedUri)
+                    }
                 }
-                entries=snapshot.first
-                totals=snapshot.second
-                loaded=true;latestReadOk=true
-                status="Showing "+entries.size+" recent download records"
             }catch(cancel:CancellationException){throw cancel}
             catch(error:Exception){
-                latestReadOk=false
-                totals=null
-                status=if(loaded)"Refresh failed · showing previous records" else "Downloads unavailable"
+                ledger=ledger.failed()
             }finally{refreshing=false}
             withTimeoutOrNull(3000L){requests.receive()}
             delay(300L)
         }
     }
     LaunchedEffect(filter){if(filter=="Publication")filter="Needs action"}
-    val visible=remember(entries,filter,latestReadOk){
-        // A download must remain actionable when reception ends and
-        // TeraBox storage is pending. No second user-facing publication queue.
-        // Match completed records only by the actual saved URI, never by title.
-        val saved=entries.filter{!it.isStorageStage&&it.state=="DONE"}
-            .mapNotNull{it.savedUri}.toHashSet()
-        if(filter=="Board"&&!latestReadOk)emptyList() else entries.filter{row->
-            val duplicateReceipt=row.isStorageStage&&row.state=="DONE"&&
-                row.perform==null&&row.savedUri!=null&&row.savedUri in saved
-            !duplicateReceipt&&when(filter){
-                "Board"->NexusDownloadBoardPolicy.isBoardRow(row.isDownloading,row.isStorageStage)
-                "Active"->row.state=="ACTIVE"
-                "Downloaded"->row.state=="DONE"
-                "Failed"->row.state=="FAILED"
-                "Queued"->row.state=="QUEUED"
-                "Needs action"->row.state in setOf("HELD","PAUSED")||
-                    row.isStorageStage&&(row.state!="DONE"||row.perform!=null)
-                "All"->true
-                else->false
-            }
-        }
+    val snapshot=ledger
+    val latestReadOk=snapshot.fresh
+    val loaded=snapshot.loaded
+    val visible=snapshot.rows(filter)
+    val status=when{
+        latestReadOk->"Showing "+snapshot.rows("All").size+" recent download records"
+        !loaded&&refreshing->"Reading download records"
+        loaded->"Refresh failed · showing previous records"
+        else->"Downloads unavailable"
     }
     androidx.activity.compose.BackHandler(enabled=filter!="Board"&&issueDetails==null&&pendingRemove==null&&!showCounts){
         filter="Board"
     }
-    val active=remember(entries){entries.filter{NexusDownloadBoardPolicy.isBoardRow(it.isDownloading,it.isStorageStage)}}
-    // Source totals count original acquisition, not its storage stage.
-    // The detailed list also retains pending storage and recovery actions.
-    val acquisitionTotals=totals?.filterKeys{it!="TeraBox"}?.values
-    val activeCount=acquisitionTotals?.sumOf{it.active}
-    val expectedCount=when(filter){
-        "Board"->null
-        "Active"->activeCount
-        "Downloaded"->acquisitionTotals?.sumOf{it.saved}
-        "Failed"->acquisitionTotals?.sumOf{it.failed}
-        "Queued"->acquisitionTotals?.sumOf{it.queued}
-        "Needs action"->acquisitionTotals?.sumOf{it.held+it.paused}
-        else->null
-    }
+    val active=snapshot.rows("Board")
+    val activeCount=snapshot.count("Active")
     var transferOptions by remember{mutableStateOf(false)}
     val chromeVisible=LocalNexusChromeVisible.current
     LaunchedEffect(chromeVisible){if(!chromeVisible)transferOptions=false}
@@ -1671,7 +1641,7 @@ private fun NexusUnifiedTransfers(){
             Box{
             NexusFloatingAction("Filter","Download options"){transferOptions=true}
             DropdownMenu(expanded=transferOptions,onDismissRequest={transferOptions=false}){
-                listOf("Board","Active","Downloaded","Failed","Queued","Needs action","All").forEach{option->
+                NexusDownloadBoardPolicy.filters.forEach{option->
                     DropdownMenuItem(text={Text(option)},onClick={transferOptions=false;filter=option})
                 }
                 HorizontalDivider()
@@ -1697,7 +1667,7 @@ private fun NexusUnifiedTransfers(){
                     if(account.isBlank())actionError="Connect TeraBox in Library first."
                     else NexusPublicationFolders.showMappings(ctx,account)
                 })
-                DropdownMenuItem(text={Text("Counts")},onClick={transferOptions=false;showCounts=true;refresh()})
+                DropdownMenuItem(text={Text("Source ledger counts")},onClick={transferOptions=false;showCounts=true})
                 DropdownMenuItem(text={Text("Refresh")},enabled=!refreshing,onClick={transferOptions=false;refresh()})
                 if(status.isNotBlank())DropdownMenuItem(text={Text(status)},enabled=false,onClick={})
             }
@@ -1721,14 +1691,16 @@ private fun NexusUnifiedTransfers(){
             verticalArrangement=Arrangement.spacedBy(9.dp)){
             item(key="download-summary"){
                 Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
-                    // These exact source-ledger counters are independent of
-                    // bounded recent rows and exclude cloud publication to
-                    // avoid counting a local download and its upload twice.
-                    val sourceCounts=acquisitionTotals
+                    // Counts and drill-downs use the same actual records. A
+                    // bounded window is never presented as a lifetime total.
+                    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                        Text("Recent records",color=C_MUTED,fontSize=12.sp,modifier=Modifier.weight(1f))
+                        TextButton(onClick={showCounts=true}){Text("Full source counts")}
+                    }
                     val values=listOf(
-                        Triple("Downloaded",sourceCounts?.sumOf{it.saved},Color(0xFF91C4AC)),
-                        Triple("Failed",sourceCounts?.sumOf{it.failed},Color(0xFFE5A19A)),
-                        Triple("Queued",sourceCounts?.sumOf{it.queued},C_SILVER))
+                        Triple("Downloaded",snapshot.count("Downloaded"),Color(0xFF91C4AC)),
+                        Triple("Failed",snapshot.count("Failed"),Color(0xFFE5A19A)),
+                        Triple("Queued",snapshot.count("Queued"),C_SILVER))
                     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
                         values.forEach{(label,count,tint)->
                             Surface(onClick={filter=label},modifier=Modifier.weight(1f),
@@ -1744,7 +1716,7 @@ private fun NexusUnifiedTransfers(){
                         }
                     }
                     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-                        val needsAction=sourceCounts?.sumOf{it.held+it.paused}
+                        val needsAction=snapshot.count("Needs action")
                         TextButton(onClick={filter="Needs action"}){
                             Text("Needs action"+(needsAction?.let{" · "+it}?:""))
                         }
@@ -1757,15 +1729,11 @@ private fun NexusUnifiedTransfers(){
                             color=C_TEXT,fontSize=17.sp,fontWeight=FontWeight.Medium,modifier=Modifier.weight(1f))
                         if(filter!="Board")TextButton(onClick={filter="Board"}){Text("Back to board")}
                     }
-                    val pendingStorage=entries.count{it.isStorageStage&&it.state!="DONE"}
-                    if(filter=="Board"&&latestReadOk&&pendingStorage>0)Text(pendingStorage.toString()+" recent storage or recovery records · open Needs action",color=C_MUTED,fontSize=12.sp)
+                    val pendingStorage=snapshot.storageActions
+                    if(filter=="Board"&&latestReadOk&&pendingStorage>0)Text(pendingStorage.toString()+" storage or recovery records · open Needs action",color=C_MUTED,fontSize=12.sp)
                     val storageStages=visible.count{it.isStorageStage}
                     if(latestReadOk&&storageStages>0)Text("$storageStages storage or recovery records shown",
                         color=C_MUTED,fontSize=12.sp)
-                    if(latestReadOk&&expectedCount!=null&&expectedCount!=visible.count{!it.isStorageStage}){
-                        Text("Download ledger: "+expectedCount+" · recent download records shown: "+visible.count{!it.isStorageStage},
-                            color=C_MUTED,fontSize=12.sp)
-                    }
                     if(filter=="Board"&&latestReadOk&&active.isNotEmpty()){
                         val received=active.sumOf{it.transferred.coerceAtLeast(0L)}
                         val completeCoverage=active.all{it.expected>0&&it.transferred in 0L..it.expected}
@@ -1796,7 +1764,15 @@ private fun NexusUnifiedTransfers(){
                                 overflow=TextOverflow.Ellipsis,
                                 modifier=Modifier.weight(1f))
                             Spacer(Modifier.width(10.dp))
-                            Text(when(item.state){"ACTIVE"->if(item.isDownloading)"Downloading" else "Preparing / verifying";"DONE"->if(item.isStorageStage)"Saved to TeraBox" else "Downloaded";"HELD"->"Needs action";"PAUSED"->"Paused";"QUEUED"->"Queued";else->"Failed"},color=C_SILVER,fontSize=11.sp)
+                            val stateLabel=when(item.state){
+                                "ACTIVE"->if(item.isDownloading)"Downloading" else "Preparing / verifying"
+                                "DONE"->if(item.isStorageStage)"Saved to TeraBox" else "Downloaded"
+                                "HELD"->"Needs action"
+                                "PAUSED"->"Paused"
+                                "QUEUED"->if(item.isStorageStage)"Waiting to save" else "Queued"
+                                else->if(item.isStorageStage)"Saving failed" else "Failed"
+                            }
+                            Text(stateLabel,color=C_SILVER,fontSize=11.sp)
                         }
                         Text(item.source+" · "+item.detail,
                             color=C_MUTED,fontSize=12.sp,
@@ -1833,9 +1809,11 @@ private fun NexusUnifiedTransfers(){
                             if(item.perform!=null&&!item.actionLabel.isNullOrBlank()){
                                 UnifiedButton(item.actionLabel,latestReadOk){
                                     performDownloadAction("Could not start this download action."){
-                                        val current=entries.firstOrNull{it.key==item.key&&it.state==item.state&&it.actionLabel==item.actionLabel}
-                                            val action=current?.perform?:error("Download action changed")
-                                            action.invoke()
+                                        val current=ledger.takeIf{it.fresh}?.rows("All")?.firstOrNull{
+                                            it.key==item.key&&it.state==item.state&&it.actionLabel==item.actionLabel
+                                        }
+                                        val action=current?.perform?:error("Download action changed")
+                                        action.invoke()
                                     }
                                     refresh()
                                 }
@@ -1862,8 +1840,6 @@ private fun NexusUnifiedTransfers(){
                     else if(!latestReadOk)"Download records unavailable"
                     else if(filter=="Board"&&(activeCount?:0)>0)"Source work is running. Open Active work for preparation and verification."
                     else if(filter=="Board")"No active downloads"
-                    else if((expectedCount?:0)>0)"The source ledger contains "+expectedCount+
-                        " records in this state, but none are available in the recent detail window."
                     else "No recent "+filter.lowercase()+" records",color=C_MUTED,fontSize=13.sp,
                     modifier=Modifier.fillMaxWidth().padding(top=22.dp))
             }
@@ -1871,16 +1847,29 @@ private fun NexusUnifiedTransfers(){
     }
 
     if(showCounts){
+        // Historical counters are not drawn from the bounded card window.
+        // Query them only in this separately labelled view, never per board tick.
+        val history by produceState<Map<String,UnifiedDownloadsUi.NexusQueueTotals>?>(null,ctx){
+            value=try{
+                withContext(Dispatchers.IO){UnifiedDownloadsUi.totalsForNexus(ctx)}
+            }catch(cancel:CancellationException){throw cancel}
+            catch(error:Exception){emptyMap()}
+        }
         AlertDialog(onDismissRequest={showCounts=false},title={Text("Source ledger counts")},
             text={
                 Column(Modifier.heightIn(max=360.dp).verticalScroll(rememberScrollState()),
                     verticalArrangement=Arrangement.spacedBy(10.dp)){
-                    Text("Original download totals. Storage steps do not count as additional downloads.",fontSize=12.sp)
-                    val counts=totals
-                    if(counts==null)Text("Counts unavailable")
-                    else counts.toSortedMap().forEach{(source,count)->
-                        Text(source,fontWeight=FontWeight.Medium)
-                        Text("Saved ${count.saved} · Failed ${count.failed} · Queued ${count.queued} · Active ${count.active} · Paused ${count.paused} · Held ${count.held}",fontSize=12.sp)
+                    Text("All retained source records, not just recent cards. Storage is not an extra download.",fontSize=12.sp)
+                    val counts=history
+                    if(counts==null)Text("Reading source ledgers…")
+                    else if(counts.isEmpty())Text("Counts unavailable")
+                    else{
+                        val originals=counts.filterKeys{it!="TeraBox"}.values
+                        Text("Downloaded ${originals.sumOf{it.saved.toLong()}} · Failed ${originals.sumOf{it.failed.toLong()}} · Queued ${originals.sumOf{it.queued.toLong()}}",fontWeight=FontWeight.Medium)
+                        counts.toSortedMap().forEach{(source,count)->
+                            Text(source,fontWeight=FontWeight.Medium)
+                            Text("Saved ${count.saved} · Failed ${count.failed} · Queued ${count.queued} · Active ${count.active} · Paused ${count.paused} · Held ${count.held}",fontSize=12.sp)
+                        }
                     }
                 }
             },confirmButton={TextButton(onClick={showCounts=false}){Text("Close")}})
@@ -1899,8 +1888,8 @@ private fun NexusUnifiedTransfers(){
             confirmButton={
                 TextButton(onClick={
                     pendingRemove=null
-                    val action=entries.firstOrNull{it.key==selected.key&&it.state==selected.state}?.remove
-                    if(!latestReadOk||action==null){
+                    val action=ledger.takeIf{it.fresh}?.rows("All")?.firstOrNull{it.key==selected.key&&it.state==selected.state}?.remove
+                    if(action==null){
                         actionError="This record changed. Refresh Downloads before removing it."
                     }else performDownloadAction("Could not remove this download record.",action)
                     refresh()

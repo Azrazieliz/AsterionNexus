@@ -207,6 +207,29 @@ private fun ArtworkAspectCard(
 }
 
 @Composable
+private fun ArtworkViewerDestination(
+    state: AppUiState,
+    appViewModel: AppViewModel,
+    onNavigate: (AppDestination) -> Unit,
+    artworkMetadataOnly: Boolean,
+) {
+    ImageViewerScreen(
+        state = state,
+        imageUrl = appViewModel.selectedImageUrl(),
+        onSetTags = appViewModel::setImageTags,
+        onRateArtwork = appViewModel::rateArtwork,
+        onRateArtworkDimension = appViewModel::rateArtworkDimension,
+        onLoadTagFamilies = appViewModel::loadCanonicalTagPickerFamilies,
+        onSelectTagFamily = appViewModel::selectReviewCanonicalFamily,
+        onEditCanonicalTag = appViewModel::editImageTag,
+        onFavorite = appViewModel::setArtworkFavorite,
+        onSelectImage = appViewModel::selectImage,
+        onNavigate = onNavigate,
+        metadataOnly=artworkMetadataOnly,
+    )
+}
+
+@Composable
 fun ScreenScaffold(
     destination: AppDestination,
     onNavigate: (AppDestination) -> Unit,
@@ -215,6 +238,13 @@ fun ScreenScaffold(
     artworkSuggestionsOnly:Boolean=false,
 ) {
     val state by appViewModel.uiState.collectAsState()
+    // Nexus has already registered and selected this one original. Opening
+    // its metadata must not also bootstrap the donor dashboard, enumerate
+    // the library, poll scans or install unrelated activity launchers.
+    if (artworkMetadataOnly && destination == AppDestination.ImageViewer) {
+        ArtworkViewerDestination(state, appViewModel, onNavigate, true)
+        return
+    }
     if(artworkSuggestionsOnly){
         ArtworkPreferenceSuggestions(
             lowRatingSuggestions = state.lowRatingSuggestions,
@@ -578,19 +608,8 @@ fun ScreenScaffold(
             onNavigate = onNavigate,
         )
 
-        AppDestination.ImageViewer -> ImageViewerScreen(
-            state = state,
-            imageUrl = appViewModel.selectedImageUrl(),
-            onSetTags = appViewModel::setImageTags,
-            onRateArtwork = appViewModel::rateArtwork,
-            onRateArtworkDimension = appViewModel::rateArtworkDimension,
-            onLoadTagFamilies = appViewModel::loadCanonicalTagPickerFamilies,
-            onSelectTagFamily = appViewModel::selectReviewCanonicalFamily,
-            onEditCanonicalTag = appViewModel::editImageTag,
-            onFavorite = appViewModel::setArtworkFavorite,
-            onSelectImage = appViewModel::selectImage,
-            onNavigate = onNavigate,
-            metadataOnly=artworkMetadataOnly,
+        AppDestination.ImageViewer -> ArtworkViewerDestination(
+            state, appViewModel, onNavigate, false,
         )
 
         AppDestination.RecognitionResults -> RecognitionWorkbenchScreen(

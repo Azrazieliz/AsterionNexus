@@ -8,6 +8,34 @@ class NexusSearchOrderTest {
         NexusSearchOrder.Value(name,size,modified,folder,tie)
     private fun prefix(streams:List<NexusSearchOrder.Stream<NexusSearchOrder.Value>>,limit:Int=64)=
         NexusSearchOrder.prefix("Name A–Z",streams,limit){it}
+    @Test fun scannerWarningDoesNotRemoveAuthorizedPartialCloudRowsOrTheirCursor(){
+        val cached=(1..29).map{v("item-"+it.toString().padStart(2,'0'))}
+        val indexed=NexusSearchOrder.cloudStream("primary","primary",cached,true,false,false)
+        val merged=prefix(listOf(indexed,NexusSearchOrder.Stream(listOf(v("z")),false)))
+        assertEquals(cached,merged.rows)
+        assertEquals(setOf(0),merged.hungry)
+        assertTrue(merged.more)
+        val exhausted=NexusSearchOrder.cloudStream("primary","primary",cached,false,false,false)
+        assertEquals(cached+v("z"),prefix(listOf(exhausted,NexusSearchOrder.Stream(listOf(v("z")),false))).rows)
+    }
+    @Test fun partialCloudResultsCanNeverBroadenAcrossAccountsOrStaleRevisions(){
+        val cached=listOf(v("private"))
+        for(observed in listOf<String?>("other",null,"")){
+            val stream=NexusSearchOrder.cloudStream("primary",observed,cached,true,false,false)
+            assertTrue(stream.rows.isEmpty());assertFalse(stream.more)
+        }
+        val changed=NexusSearchOrder.cloudStream("primary","primary",cached,true,false,true)
+        assertTrue(changed.rows.isEmpty());assertFalse(changed.more)
+        val unbound=NexusSearchOrder.cloudStream("","",cached,true,false,false)
+        assertTrue(unbound.rows.isEmpty());assertFalse(unbound.more)
+    }
+    @Test fun initialCloudReadBlocksPrematureOrderButFailedReadDoesNotBlockOtherSources(){
+        val loaded=NexusSearchOrder.Stream(listOf(v("local")),false)
+        val waiting=NexusSearchOrder.cloudStream("primary",null,emptyList<NexusSearchOrder.Value>(),false,true,false)
+        assertEquals(setOf(1),prefix(listOf(loaded,waiting)).hungry)
+        val failed=NexusSearchOrder.cloudStream("primary",null,emptyList<NexusSearchOrder.Value>(),false,false,false)
+        assertEquals(listOf(v("local")),prefix(listOf(loaded,failed)).rows)
+    }
     @Test fun unseenSourcePageCannotBePlacedAfterAnotherSourcesLoadedResults(){
         val first=prefix(listOf(NexusSearchOrder.Stream(listOf(v("m")),true),NexusSearchOrder.Stream(listOf(v("z")),false)))
         assertEquals(listOf("m"),first.rows.map{it.name});assertEquals(setOf(0),first.hungry)

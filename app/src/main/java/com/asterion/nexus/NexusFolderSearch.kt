@@ -69,13 +69,18 @@ internal class ScopedFolderSearch(
     private var observedCount = -1L
     private var catalogueGeneration = 0
     private var catalogueRevision = -1L
-    private var queryFailed=false
+    private var queryFailure by mutableStateOf("")
+    private val queryFailed get()=queryFailure.isNotEmpty()
+    var observedScope by mutableStateOf<String?>(null)
+        private set
+    var accessLost by mutableStateOf(false)
+        private set
     var blockedPages by mutableLongStateOf(0L)
         private set
     var pendingPages by mutableLongStateOf(0L)
         private set
-    var problem by mutableStateOf("")
-        private set
+    private var scannerWarning by mutableStateOf("")
+    val problem get()=queryFailure.ifBlank{scannerWarning}
     var catalogueChanged by mutableStateOf(false)
         private set
     private var refreshPending = false
@@ -93,14 +98,14 @@ internal class ScopedFolderSearch(
         private set
 
     fun search(value: String) {
-        if (value != term) rows = emptyList()
+        if (value != term) { rows = emptyList(); observedScope = null }
         term = value
         next = 0
         hasMore = false
         catalogueChanged = false
         emptyPages = 0
         refreshPending = false
-        queryFailed=false
+        queryFailure=""
         unavailable = false
         request(0)
     }
@@ -123,23 +128,52 @@ internal class ScopedFolderSearch(
     }
 
     fun refreshCatalogue() {
+        if (closed || !stillAuthorized()) return
         index.ensure(true)
         search(term)
+    }
+
+    // The index verifies the binding on its worker. Recheck at publication:
+    // account removal can race a response already queued on the main looper.
+    private fun stillAuthorized():Boolean {
+        try {
+            client.requireScope(account.scope)
+            accessLost=false
+            return true
+        } catch (_:java.io.IOException) {
+            ++generation
+            accessLost=true
+            observedScope=null
+            rows=emptyList()
+            next=0
+            hasMore=false
+            loading=false
+            building=false
+            catalogueChanged=false
+            refreshPending=false
+            pendingPages=0L
+            blockedPages=0L
+            unavailable=true
+            queryFailure="Account changed or disconnected. Check this TeraBox connection."
+            return false
+        }
     }
 
     override fun onSearch(response: String) {
         val result = runCatching { JSONObject(response) }.getOrNull() ?: return
         main.post {
             if (closed || result.optInt("token") != generation || result.optString("scope") != account.scope) return@post
+            if (!stillAuthorized()) return@post
             loading = false
             // A query exception is not evidence that the background scan
             // finished. Preserve the last known catalogue state.
             if (result.has("building")) building = result.optBoolean("building")
             observedCount = result.optLong("indexed", observedCount)
-            queryFailed=!result.has("hasMore")
+            val validPage=result.has("hasMore")&&result.optJSONArray("items")!=null
+            queryFailure=if(validPage)"" else result.optString("error").ifBlank{"Index query failed. Retry this source."}
+            if(validPage)scannerWarning=result.optString("error") else observedScope=null
             if(result.has("blocked_pages"))blockedPages=result.optLong("blocked_pages")
             if(result.has("pending_pages"))pendingPages=result.optLong("pending_pages")
-            problem=result.optString("error")
             unavailable=queryFailed||(problem.isNotBlank()&&!(blockedPages>0&&problem.contains("folder page(s) awaiting retry")))
             val items = result.optJSONArray("items") ?: JSONArray()
             val incoming = buildList {
@@ -181,6 +215,7 @@ internal class ScopedFolderSearch(
                 catalogueRevision=metadataRevision
                 catalogueChanged = false
             }
+            observedScope=account.scope
             rows = if (page == 0) incoming.distinctBy { it.key } else (rows + incoming).distinctBy { it.key }
             next = page + items.length()
             hasMore = result.optBoolean("hasMore") && items.length() > 0
@@ -203,7 +238,8 @@ internal class ScopedFolderSearch(
         val status = runCatching { JSONObject(response) }.getOrNull() ?: return
         main.post {
             if (closed || status.optString("scope") != account.scope) return@post
-            problem=status.optString("error")
+            if (!stillAuthorized()) return@post
+            scannerWarning=status.optString("error")
             blockedPages=status.optLong("blocked_pages",blockedPages)
             pendingPages=status.optLong("pending_pages",pendingPages)
             val state = status.optBoolean("building")
@@ -270,15 +306,18 @@ internal fun NexusFolderSearch(
         delay(240)
         searches.forEach { it.search(query.trim()) }
     }
+    val readableScopes=searches.filterNot{it.accessLost}.map{it.account.scope}.toSet()
     val available=((if(order=="Relevance")knownMatches else emptyList())+searches.flatMap { it.rows }).distinctBy{it.key}
-        .filter{it.account.scope in scopes&&com.openlocal.office.core.FgFilenameSearch.rank(it.name,query)>=0&&filter.accepts(it.name,it.size,it.directory)}
-    val globalOrderReady=searches.size==1||searches.all{!it.hasMore&&!it.loading&&!it.building&&!it.unavailable}
+        .filter{it.account.scope in readableScopes&&com.openlocal.office.core.FgFilenameSearch.rank(it.name,query)>=0&&filter.accepts(it.name,it.size,it.directory)}
+    val globalOrderReady=searches.size==1||searches.all{
+        !it.loading&&(!it.building||it.unavailable)&&(!it.hasMore||it.observedScope==null||it.catalogueChanged)
+    }
     val results=if(order=="Relevance")available.sortedWith(compareBy<FolderMatch>{com.openlocal.office.core.FgFilenameSearch.rank(it.name,query)}
         .thenBy{it.name.lowercase(java.util.Locale.ROOT)}.thenBy{it.key})
         else if(searches.size==1)available else NexusFolderViewPolicy.ordered(available,order,globalOrderReady,
             {it.name},{it.modified},{it.size},{it.key},{it.directory})
-    LaunchedEffect(order,searches.flatMap{listOf(it.loading,it.hasMore,it.rows.size)}){
-        if(order!="Relevance"&&searches.size>1)searches.filter{it.hasMore&&!it.loading&&!it.unavailable}.forEach(ScopedFolderSearch::more)
+    LaunchedEffect(order,searches.flatMap{listOf(it.loading,it.hasMore,it.rows.size,it.observedScope,it.catalogueChanged)}){
+        if(order!="Relevance"&&searches.size>1)searches.filter{it.hasMore&&!it.loading&&it.observedScope==it.account.scope&&!it.catalogueChanged}.forEach(ScopedFolderSearch::more)
     }
     val building = searches.any { it.building }
     val indexing = searches.any { it.building && !it.unavailable }
@@ -288,7 +327,10 @@ internal fun NexusFolderSearch(
     val pending=searches.sumOf{it.pendingPages}
     fun retry(){
         if(searches.size!=accounts.size)connectionRetry++
-        else searches.forEach(ScopedFolderSearch::refreshCatalogue)
+        else {
+            val affected=searches.filter{it.problem.isNotBlank()||it.catalogueChanged||it.blockedPages>0}
+            affected.ifEmpty{searches}.forEach(ScopedFolderSearch::refreshCatalogue)
+        }
     }
     var options by remember { mutableStateOf(false) }
     Box(Modifier.fillMaxSize()){
@@ -310,12 +352,16 @@ internal fun NexusFolderSearch(
             modifier = Modifier.padding(8.dp))
         if(blocked>0)Text("$blocked folder page(s) awaiting retry · committed results remain available",
             color=NexusVisual.muted,style=MaterialTheme.typography.bodySmall,modifier=Modifier.padding(8.dp))
-        for(search in searches.filter{it.problem.isNotBlank()}){
-            Text(search.account.label+" · "+search.problem,color=NexusVisual.muted,
-                style=MaterialTheme.typography.bodySmall,modifier=Modifier.padding(horizontal=8.dp,vertical=2.dp))
+        for(search in searches.filter{it.problem.isNotBlank()||it.catalogueChanged||it.blockedPages>0}){
+            Text(search.account.label+" · "+search.problem.ifBlank{if(search.blockedPages>0)"Waiting to retry" else "Catalogue changed · refresh results"},
+                color=NexusVisual.muted,style=MaterialTheme.typography.bodySmall,
+                modifier=Modifier.padding(horizontal=8.dp,vertical=2.dp))
+            TextButton(enabled=!search.loading,onClick={search.refreshCatalogue()}){
+                Text("Retry "+search.account.label)
+            }
         }
-        if ((failed||blocked>0) && !searching) TextButton(onClick = {retry()}) {
-            Text("Retry catalogue · provider cooldown respected")
+        if (searches.size!=accounts.size && !searching) TextButton(onClick = {connectionRetry++}) {
+            Text("Retry unavailable TeraBox accounts")
         }
         if (accounts.isNotEmpty() && results.isEmpty() && !searching && !building && !failed && blocked==0L && searches.none { it.hasMore }) {
             Text("No matching files", color = NexusVisual.muted, modifier = Modifier.padding(12.dp))
