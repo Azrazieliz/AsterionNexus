@@ -1761,12 +1761,24 @@ private fun NexusUnifiedTransfers(){
             verticalArrangement=Arrangement.spacedBy(9.dp)){
             item(key="download-summary"){
                 Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
-                    // Counts and drill-downs use the same actual records. A
-                    // bounded window is never presented as a lifetime total.
-                    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-                        Text("Recent records",color=C_MUTED,fontSize=12.sp,modifier=Modifier.weight(1f))
-                        TextButton(onClick={showCounts=true}){Text("Full source counts")}
+                    Row(Modifier.fillMaxWidth().padding(top=7.dp),verticalAlignment=Alignment.CenterVertically){
+                        Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(3.dp)){
+                            Text("Downloads",style=MaterialTheme.typography.headlineSmall,
+                                fontWeight=FontWeight.SemiBold,color=C_TEXT)
+                            Text(when{
+                                !latestReadOk->status
+                                selectedJob->"Tracking your selected original"
+                                active.isNotEmpty()->"${active.size} original${if(active.size==1)"" else "s"} receiving bytes"
+                                (activeCount?:0)>0->"Preparing or verifying originals"
+                                (snapshot.count("Queued")?:0)>0->"Waiting for a download worker"
+                                else->"No originals receiving bytes"
+                            },fontSize=12.sp,color=C_MUTED)
+                        }
+                        DownloadOptions()
                     }
+                    // Every metric opens the same records it counted. The
+                    // complete source ledger is only in the options menu.
+                    Text("Recent records",color=C_MUTED,fontSize=11.sp,modifier=Modifier.padding(top=3.dp))
                     val values=listOf(
                         Triple("Downloaded",snapshot.count("Downloaded"),Color(0xFF91C4AC)),
                         Triple("Failed",snapshot.count("Failed"),Color(0xFFE5A19A)),
@@ -1774,13 +1786,14 @@ private fun NexusUnifiedTransfers(){
                     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
                         values.forEach{(label,count,tint)->
                             Surface(onClick={filter=label},modifier=Modifier.weight(1f),
-                                color=if(filter==label)C_BORDER else C_CARD,
-                                shape=RoundedCornerShape(14.dp),border=BorderStroke(1.dp,C_BORDER)){
-                                Column(Modifier.padding(horizontal=10.dp,vertical=14.dp),
+                                color=if(filter==label)tint.copy(alpha=.12f) else C_CARD,
+                                shape=RoundedCornerShape(12.dp),
+                                border=BorderStroke(1.dp,if(filter==label)tint.copy(alpha=.65f) else C_BORDER)){
+                                Column(Modifier.padding(horizontal=10.dp,vertical=10.dp),
                                     verticalArrangement=Arrangement.spacedBy(4.dp)){
                                     Text(if(latestReadOk)count?.toString()?:"—" else "—",
-                                        color=tint,fontSize=24.sp,fontWeight=FontWeight.SemiBold)
-                                    Text(label,color=C_TEXT,fontSize=12.sp)
+                                        color=tint,fontSize=23.sp,fontWeight=FontWeight.SemiBold)
+                                    Text(label,color=C_TEXT,fontSize=11.sp,softWrap=true)
                                 }
                             }
                         }
@@ -1791,11 +1804,11 @@ private fun NexusUnifiedTransfers(){
                             Text("Needs action"+(needsAction?.let{" · "+it}?:""))
                         }
                         Spacer(Modifier.weight(1f))
-                        TextButton(onClick={filter="Active"}){Text("Active work")}
-                        DownloadOptions()
+                        TextButton(onClick={filter="Active"}){Text("Active work"+(activeCount?.let{" · "+it}?:""))}
                     }
+                    HorizontalDivider(color=C_BORDER)
                     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-                        Text(if(filter=="Board")"Downloads in progress" else if(filter=="Active")"Active work" else filter,
+                        Text(if(filter=="Board")"Receiving originals" else if(filter=="Active")"Active work" else filter,
                             color=C_TEXT,fontSize=17.sp,fontWeight=FontWeight.Medium,modifier=Modifier.weight(1f))
                         if(filter!="Board")TextButton(onClick={filter="Board"}){Text("Back to board")}
                     }
@@ -1830,13 +1843,11 @@ private fun NexusUnifiedTransfers(){
                 Card(colors=CardDefaults.cardColors(containerColor=C_CARD),
                     border=BorderStroke(1.dp,C_BORDER),
                     shape=RoundedCornerShape(15.dp)){
-                    Column(Modifier.fillMaxWidth().padding(15.dp)){
+                    Column(Modifier.fillMaxWidth().padding(horizontal=13.dp,vertical=11.dp)){
                         Row(verticalAlignment=Alignment.CenterVertically){
-                            Text(item.title,color=C_TEXT,fontSize=14.sp,
-                                fontWeight=FontWeight.Medium,maxLines=2,
-                                overflow=TextOverflow.Ellipsis,
-                                modifier=Modifier.weight(1f))
-                            Spacer(Modifier.width(10.dp))
+                            Text(item.source,color=C_MUTED,fontSize=11.sp,maxLines=1,
+                                overflow=TextOverflow.Ellipsis,modifier=Modifier.weight(1f))
+                            Spacer(Modifier.width(8.dp))
                             val stateLabel=when(item.state){
                                 "ACTIVE"->if(item.isDownloading)"Downloading" else "Preparing / verifying"
                                 "DONE"->if(item.isStorageStage)"Saved to TeraBox" else "Downloaded"
@@ -1845,12 +1856,22 @@ private fun NexusUnifiedTransfers(){
                                 "QUEUED"->if(item.isStorageStage)"Waiting to save" else "Queued"
                                 else->if(item.isStorageStage)"Saving failed" else "Failed"
                             }
-                            Text(stateLabel,color=C_SILVER,fontSize=11.sp)
+                            val statusTint=when(item.state){
+                                "DONE"->Color(0xFF91C4AC)
+                                "FAILED"->Color(0xFFE5A19A)
+                                else->C_SILVER
+                            }
+                            Surface(color=statusTint.copy(alpha=.10f),shape=RoundedCornerShape(6.dp)){
+                                Text(stateLabel,color=statusTint,fontSize=11.sp,
+                                    modifier=Modifier.padding(horizontal=6.dp,vertical=3.dp))
+                            }
                         }
-                        Text(item.source+" · "+item.detail,
+                        Text(item.title,color=C_TEXT,fontSize=15.sp,fontWeight=FontWeight.Medium,
+                            maxLines=2,overflow=TextOverflow.Ellipsis,modifier=Modifier.padding(top=5.dp))
+                        if(item.detail.isNotBlank())Text(item.detail,
                             color=C_MUTED,fontSize=12.sp,
                             maxLines=3,overflow=TextOverflow.Ellipsis,
-                            modifier=Modifier.padding(top=6.dp))
+                            modifier=Modifier.padding(top=4.dp))
                         val bytePercent=if(item.expected>0&&item.transferred>=0)
                             (100.0*item.transferred/item.expected).toInt().coerceIn(0,100) else null
                         if(item.transferred>0||item.expected>0){
@@ -1859,7 +1880,7 @@ private fun NexusUnifiedTransfers(){
                                 if(item.expected>0)" / "+mib(item.expected) else " received",
                                 color=C_TEXT,fontSize=12.sp,modifier=Modifier.padding(top=7.dp))
                         }
-                        (bytePercent?:item.progress)?.let{value->
+                        (bytePercent?:item.progress)?.takeIf{item.state=="ACTIVE"}?.let{value->
                             val percent=value.coerceIn(0,100)
                             Text(if(bytePercent!=null)"$percent% of bytes" else "Stage progress · $percent%",
                                 color=C_TEXT,fontSize=12.sp,modifier=Modifier.padding(top=5.dp))
@@ -1891,12 +1912,12 @@ private fun NexusUnifiedTransfers(){
                                     refresh()
                                 }
                             }
-                            if(item.state in setOf("FAILED","HELD")||item.remove!=null){
+                            if(item.state in setOf("FAILED","HELD")||item.remove!=null||item.key.startsWith("nexus-direct:")){
                                 var options by remember{mutableStateOf(false)}
                                 Box{
                                     NexusFloatingAction("More","Download record actions"){options=true}
                                     DropdownMenu(expanded=options,onDismissRequest={options=false}){
-                                        if(item.state in setOf("FAILED","HELD"))
+                                        if(item.state in setOf("FAILED","HELD")||item.key.startsWith("nexus-direct:"))
                                             DropdownMenuItem(text={Text("Details")},onClick={options=false;issueDetails=item})
                                         if(item.remove!=null)
                                             DropdownMenuItem(text={Text(if(item.state=="DONE")"Hide" else "Remove")},enabled=latestReadOk,
