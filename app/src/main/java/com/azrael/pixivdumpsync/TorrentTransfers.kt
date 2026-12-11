@@ -119,12 +119,21 @@ object TorrentTransfers {
             c.getSharedPreferences("torrent_transfers",Context.MODE_PRIVATE)
                 .getBoolean("job_cancelled_$id",false))
 
+    internal fun cancellationStamp(c:Context,id:String):String {
+        val file=cancellationFile(c,id)
+        if(!file.exists())return "none"
+        check(file.isFile && file.length() in 1L..64L){"Cancellation must be reviewed in Transfers"}
+        return file.readText()
+    }
+
     internal fun markCancelled(c:Context,id:String):Boolean {
         if(!validJob(id))return false
         val marker=android.util.AtomicFile(cancellationFile(c,id))
         val output=marker.startWrite()
         try {
-            output.write("cancelled".toByteArray(Charsets.UTF_8))
+            // A later discard invalidates a delayed ADD even if the user
+            // had already discarded this descriptor at least once.
+            output.write(java.util.UUID.randomUUID().toString().toByteArray(Charsets.UTF_8))
             marker.finishWrite(output)
         }catch(t:Throwable){
             marker.failWrite(output)
@@ -141,12 +150,11 @@ object TorrentTransfers {
             "unverified private pieces retained for security review")
         return persisted
     }
-    internal fun clearCancellationForExplicitSelection(c:Context,id:String):Boolean {
-        if(!validJob(id))return false
-        val marker=cancellationFile(c,id)
-        if(marker.exists() && !marker.delete())return false
-        return c.getSharedPreferences("torrent_transfers",Context.MODE_PRIVATE)
-            .edit().remove("job_cancelled_$id").commit()
+    internal fun clearCancellationForExplicitSelection(c:Context,choice:TorrentSelectionReceipt):Boolean {
+        val id=choice.id
+        if(!validJob(id) || cancellationStamp(c,id)!=choice.cancellation)return false
+        if(choice.cancellation!="none" && !cancellationFile(c,id).delete())return false
+        return !cancellationFile(c,id).exists()
     }
     private fun statusFile(context:Context,id:String):File {
         require(validJob(id)){"Invalid torrent job id"}
@@ -513,11 +521,14 @@ class TorrentTransferService : Service() {
         if(inFlight.contains(id))return true
         if(!TorrentServiceLifetimePolicy.mayStartNative(
                 inFlight.size,metadataWorkers.size,exportWorkers.size,nativeCleanup.get())){
+            // Do not acknowledge a waiting slot unless durable recovery
+            // actually recorded it, even when native cleanup takes time.
+            if(!getSharedPreferences("torrent_transfers",MODE_PRIVATE)
+                .edit().putBoolean("job_deferred_$id",true).commit()){
+                update(id,"FAILED: Could not retain selected files for deferred work")
+                return false
+            }
             if(id !in deferredJobs)deferredJobs.add(id)
-            // Android may terminate the :torrent process during metadata
-            // unwinding. Preserve THIS exact previously user-selected job.
-            getSharedPreferences("torrent_transfers",MODE_PRIVATE)
-                .edit().putBoolean("job_deferred_$id",true).commit()
             update(id,"QUEUED · waiting for native metadata or current transfer to finish")
             return false
         }
@@ -616,12 +627,23 @@ class TorrentTransferService : Service() {
         }
     }
 
+    @Suppress("DEPRECATION")
+    private fun selectionReply(intent:Intent?):android.os.ResultReceiver? {
+        if(intent?.action!=ADD)return null
+        return if(Build.VERSION.SDK_INT>=33)
+            intent.getParcelableExtra(TorrentMetadataBridge.RECEIVER,android.os.ResultReceiver::class.java)
+        else intent.getParcelableExtra<android.os.ResultReceiver>(TorrentMetadataBridge.RECEIVER)
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         latestStartId=startId
         try { startForeground(NOTIFICATION, notification("Preparing torrent…")) }
         catch(t:Exception){
             android.util.Log.w("AsterionTorrent",
                 "Foreground promotion denied; preserving active native workers",t)
+            selectionReply(intent)?.send(0,android.os.Bundle().apply{
+                putString("error","Foreground transfer was not admitted. Check Android permissions.")
+            })
             // A denied fresh foreground start must not launch deferred JNI.
             // Conversely, a denied second command must not kill the first.
             if(TorrentServiceLifetimePolicy.mayStop(
@@ -691,7 +713,7 @@ class TorrentTransferService : Service() {
                 receiver?.send(0,android.os.Bundle().apply{
                     putString("error",admitted.reason)
                 })
-                intent?.getStringExtra("job")
+                if(intent?.action!=ADD)intent?.getStringExtra("job")
                     ?.takeIf{it.matches(Regex("[a-f0-9]{24}"))}
                     ?.let{update(it,"Paused · "+admitted.reason)}
                 stopIfIdle(startId)
@@ -805,27 +827,46 @@ class TorrentTransferService : Service() {
                 return START_NOT_STICKY
             }
             ADD->{
-                // An already-running job owns its immutable file selection.
-                // Repeated ADD cannot replace its manifest indices mid-write.
-                if(inFlight.contains(id))return START_NOT_STICKY
-                // Explicit user selection is the sole way to re-arm a
-                // previously cancelled infohash, never background polling.
-                if(!TorrentTransfers.clearCancellationForExplicitSelection(this,id)){
-                    update(id,"FAILED: Could not clear prior cancellation")
-                    stopIfIdle(startId)
-                    return START_NOT_STICKY
+                val reply=selectionReply(intent)
+                try{
+                    // Read the exact chooser proposal in this process. A
+                    // duplicate ADD cannot rewrite the files of an active
+                    // transfer, deferred request or concurrent export.
+                    val choice=TorrentPendingChoice.read(this,id)
+                    choice.requireAdmission(id,intent.getStringExtra("choice"),
+                        TorrentTransfers.cancellationStamp(this,id),
+                        id in inFlight || id in deferredJobs || exportWorkers.isNotEmpty() ||
+                            prefs.getBoolean("job_deferred_$id",false))
+                    check(TorrentTransfers.clearCancellationForExplicitSelection(this,choice)){
+                        "Cancellation changed; review the selection again"
+                    }
+                    check(prefs.edit()
+                        .putString("job_folder_$id",choice.folder)
+                        .putString("job_indices_$id",choice.indices)
+                        .putBoolean("job_paused_$id",false)
+                        .remove("job_cancelled_$id")
+                        .commit() &&
+                        prefs.getString("job_folder_$id",null)==choice.folder &&
+                        prefs.getString("job_indices_$id",null)==choice.indices &&
+                        !TorrentTransfers.isMarkedCancelled(this,id)){
+                        "No worker started. Could not retain this file choice."
+                    }
+                    stopRequests.remove(id)
+                    paused.remove(id)
+                    update(id,"QUEUED · ${choice.chosen.size} selected files awaiting verification")
+                    val running=startJob(id,choice.folder,choice.indices)
+                    check(running || (id in deferredJobs && prefs.getBoolean("job_deferred_$id",false))){
+                        "No worker admission confirmed. Check Transfers."
+                    }
+                    reply?.send(1,android.os.Bundle().apply{
+                        putString("job",id);putString("choice",choice.token())
+                        putBoolean("deferred",!running)
+                    })
+                }catch(e:Exception){
+                    reply?.send(0,android.os.Bundle().apply{
+                        putString("error",(e.message?:"Cannot admit this selection").take(200))
+                    })
                 }
-                stopRequests.remove(id)
-                val folder=intent.getStringExtra("folder")
-                    ?.takeIf{it in setOf("Games","Books","Videos","Assets")}
-                    ?:prefs.getString("job_folder_$id","Videos")?:"Videos"
-                val indices=intent.getStringExtra("indices")
-                    ?:prefs.getString("job_indices_$id","").orEmpty()
-                prefs.edit().putString("job_folder_$id",folder)
-                    .putString("job_indices_$id",indices).apply()
-                if(prefs.getBoolean("job_paused_$id",false))paused.add(id)
-                else paused.remove(id)
-                startJob(id,folder,indices)
                 stopIfIdle(startId)
                 return START_NOT_STICKY
             }

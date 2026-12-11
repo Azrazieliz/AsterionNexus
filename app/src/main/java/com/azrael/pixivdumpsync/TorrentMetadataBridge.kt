@@ -448,8 +448,13 @@ internal object TorrentMetadataBridge {
         }
         var ownerReviewed=false
         var submitted=false
+        var waiting=false
+        var uncertain=false
+        var closed=false
         var closeChooser:()->Unit={}
+        var freeze:(Boolean)->Unit={}
         fun startSelected(){
+            if(waiting || submitted || closed)return
             if(!selected.any{it}){
                 Toast.makeText(a,"Select at least one file",Toast.LENGTH_LONG).show()
                 return
@@ -485,60 +490,65 @@ internal object TorrentMetadataBridge {
                 return
             }
             val indices=selected.indices.filter{selected[it]}.joinToString(",")
-            // A cancelled job has an authoritative AtomicFile tombstone
-            // shared across processes. Only this explicit DOWNLOAD SELECTED
-            // action may re-arm it; setting the preferences boolean to
-            // false alone cannot clear the marker and made reselect inert.
-            if(!TorrentTransfers.clearCancellationForExplicitSelection(a,hash)){
-                AlertDialog.Builder(a).setTitle("Torrent still cancelled")
-                    .setMessage("Android could not clear the previous cancellation marker. "+
-                        "No transfer was launched; original files are unchanged.")
-                    .setPositiveButton("Close",null).show()
+            // Never overwrite an active selection or cancel marker from
+            // the UI process. Save this proposal separately even when the
+            // OS may refuse the worker launch. Only its digest crosses IPC.
+            val choice=try{
+                TorrentSelectionReceipt(hash,folder,paths.size,indices,
+                    TorrentTransfers.cancellationStamp(a,hash)).also{TorrentPendingChoice.save(a,it)}
+            }catch(e:Exception){
+                onState("No request sent: "+(e.message?:"Could not save the selection"))
+                Toast.makeText(a,"Selection not saved. Check storage and retry.",Toast.LENGTH_LONG).show()
                 return
             }
-            // Persist the EXACT selected file indices and folder BEFORE
-            // sending an Android foreground-service intent. The isolated
-            // :torrent process can be denied/killed before onStartCommand;
-            // previously no selection survived and Resume later failed.
-            val saved=a.getSharedPreferences("torrent_transfers",
-                Context.MODE_PRIVATE).edit()
-                .putString("job_indices_$hash",indices)
-                .putString("job_folder_$hash",folder)
-                .putBoolean("job_paused_$hash",false)
-                .putBoolean("job_cancelled_$hash",false)
-                .commit()
-            if(!saved){
-                AlertDialog.Builder(a).setTitle("Torrent selection not saved")
-                    .setMessage("Selected file indices could not be saved. "+
-                        "No transfer was launched; select again.")
-                    .setPositiveButton("Close",null).show()
-                return
+            val handler=Handler(Looper.getMainLooper())
+            var settled=false
+            val timeout=Runnable{
+                if(!settled){
+                    settled=true;waiting=false;uncertain=true
+                    if(!a.isDestroyed&&!a.isFinishing&&!closed){
+                        freeze(false)
+                        onState("Admission unconfirmed. Check Transfers before retrying.")
+                        Toast.makeText(a,"No worker receipt. Check Transfers before retrying.",Toast.LENGTH_LONG).show()
+                    }
+                }
             }
-            TorrentTransfers.record(a,"job_$hash",
-                "QUEUED · Selected files await native worker acknowledgement")
-            runCatching{
-                a.startForegroundService(Intent(a,TorrentTransferService::class.java).apply{
+            val receiver=object:ResultReceiver(handler){
+                override fun onReceiveResult(resultCode:Int,data:Bundle?){
+                    if(settled)return
+                    settled=true;waiting=false;handler.removeCallbacks(timeout)
+                    if(a.isFinishing||a.isDestroyed||closed)return
+                    freeze(false)
+                    if(resultCode==1 && choice.matches(data?.getString("job"),data?.getString("choice"))){
+                        submitted=true
+                        val message="${choice.chosen.size} files · "+
+                            if(data?.getBoolean("deferred")==true)"queued behind current work" else "worker accepted selection"
+                        onState("$message · transfer not yet verified")
+                        closeChooser()
+                        Toast.makeText(a,"$message. Check Transfers for verified bytes.",Toast.LENGTH_LONG).show()
+                    }else{
+                        uncertain=resultCode!=0
+                        val reason=if(uncertain)"Worker receipt did not match. Check Transfers."
+                            else data?.getString("error")?:"The selection was not admitted"
+                        onState(reason)
+                        AlertDialog.Builder(a).setTitle("Check file selection").setMessage(reason)
+                            .setPositiveButton("Close",null).show()
+                    }
+                }
+            }
+            waiting=true;uncertain=false;freeze(true)
+            onState("Waiting for the isolated worker to confirm ${choice.chosen.size} files")
+            handler.postDelayed(timeout,20_000L)
+            try{
+                checkNotNull(a.startForegroundService(Intent(a,TorrentTransferService::class.java).apply{
                     action=TorrentTransferService.ADD
                     putExtra("job",hash)
-                    putExtra("folder",folder)
-                    putExtra("indices",indices)
-                    putExtra(TorrentTransferService.OWNER_REVIEWED_RETRY,
-                        ownerReviewed)
-                })
-            }.onSuccess{
-                submitted=true
-                onState("Selected files queued · awaiting transfer")
-                closeChooser()
-                Toast.makeText(a,"Torrent request queued · check Transfers for actual bytes",
-                    Toast.LENGTH_LONG).show()
-            }.onFailure{error->
-                onState("Transfer could not start: "+(error.message?:"worker unavailable"))
-                TorrentTransfers.record(a,"job_$hash",
-                    "FAILED: Torrent worker launch denied · "+
-                    (error.message?:error.javaClass.simpleName).take(140))
-                AlertDialog.Builder(a).setTitle("Torrent worker unavailable")
-                    .setMessage(error.message?:"Could not start selected torrent transfer")
-                    .setPositiveButton("Close",null).show()
+                    putExtra("choice",choice.token())
+                    putExtra(RECEIVER,receiver)
+                    putExtra(TorrentTransferService.OWNER_REVIEWED_RETRY,ownerReviewed)
+                })){"Torrent worker unavailable"}
+            }catch(e:Exception){
+                receiver.send(0,Bundle().apply{putString("error",e.message?:"Worker launch denied")})
             }
         }
         if(a.isFinishing||a.isDestroyed)return
@@ -585,6 +595,18 @@ internal object TorrentMetadataBridge {
             }
         }
         body.addView(count,android.widget.LinearLayout.LayoutParams(-1,-2))
+        val prior=runCatching{TorrentPendingChoice.read(a,hash)}.getOrNull()
+            ?.takeIf{it.folder==folder && it.count==paths.size}
+        val restore=prior?.let{choice->
+            android.widget.Button(a).apply{
+                text="Restore last choice · ${choice.chosen.size} files"
+                setOnClickListener{
+                    files.clearChoices();selected.fill(false)
+                    choice.chosen.forEach{index->selected[index]=true;files.setItemChecked(index,true)}
+                    files.invalidateViews();refreshCount()
+                }
+            }.also{body.addView(it,android.widget.LinearLayout.LayoutParams(-1,-2))}
+        }
         // Use the available screen extent rather than a message-only dialog.
         val height=(a.resources.displayMetrics.heightPixels*.52f).toInt()
         body.addView(files,android.widget.LinearLayout.LayoutParams(-1,height))
@@ -596,12 +618,23 @@ internal object TorrentMetadataBridge {
             .setNegativeButton("Cancel",null)
             .create()
         closeChooser={chooser.dismiss()}
+        freeze={pending->
+            files.isEnabled=!pending
+            restore?.isEnabled=!pending
+            chooser.getButton(AlertDialog.BUTTON_POSITIVE)?.apply{
+                isEnabled=!pending
+                text=if(pending)"Confirming…" else "Download selected"
+            }
+            chooser.getButton(AlertDialog.BUTTON_NEGATIVE)?.text=if(pending||uncertain)"Close" else "Cancel"
+        }
         chooser.setOnShowListener{
             onState("Verified file list · ${paths.size} files")
             chooser.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener{startSelected()}
         }
         chooser.setOnDismissListener{
-            if(!submitted)onState("File selection closed · no transfer started")
+            closed=true
+            if(!submitted)onState(if(waiting||uncertain)"Selection submitted · check Transfers for admission"
+                else "File selection closed · no new transfer confirmed")
         }
         chooser.show()
 
