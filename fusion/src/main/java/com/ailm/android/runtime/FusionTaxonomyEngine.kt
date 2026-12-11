@@ -148,10 +148,10 @@ internal class FusionTaxonomyEngine(private val database: LocalDatabase) {
         return snapshot
     }
 
-    fun families(input: String = "", limit: Int = 32): List<Map<String, Any>> {
+    fun families(input: String = "", limit: Int = 32, catalog: List<Candidate> = allTags()): List<Map<String, Any>> {
         val query = normalize(input)
         val tokens = query.split(' ').filter { it.length >= 2 }
-        return allTags().groupBy(Candidate::family).map { (code, entries) ->
+        return catalog.groupBy(Candidate::family).map { (code, entries) ->
             val category = entries.map(Candidate::category).filter(String::isNotBlank)
                 .groupingBy { it }.eachCount().maxByOrNull { it.value }?.key ?: code
             val score = entries.maxOfOrNull { tag ->
@@ -171,13 +171,13 @@ internal class FusionTaxonomyEngine(private val database: LocalDatabase) {
                 "examples" to entries.take(4).map(Candidate::name), "score" to score)
         }.sortedWith(compareByDescending<Map<String, Any>> { it["score"] as Int }
             .thenByDescending { it["count"] as Int }.thenBy { it["code"].toString() })
-            .take(limit.coerceIn(1, 100))
+            .take(limit.coerceIn(1, 26 * 26))
     }
 
-    fun matches(input: String, limit: Int = 12): List<Map<String, Any>> {
+    fun matches(input: String, limit: Int = 12, catalog: List<Candidate> = allTags()): List<Map<String, Any>> {
         val query = normalize(input)
         if (query.isEmpty()) return emptyList()
-        return allTags().mapNotNull { tag ->
+        return catalog.mapNotNull { tag ->
             val descriptions = listOf(tag.name) + tag.aliases
             val score = when {
                 descriptions.any { normalize(it) == query } -> 3

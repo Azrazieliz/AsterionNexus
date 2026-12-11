@@ -177,6 +177,11 @@ object StandaloneRuntime {
     private var initialized = false
     @Volatile
     private var fusionMigrationProblem: String? = null
+    private val tagRegistryLock = Any()
+    private val tagRegistry = kotlinx.coroutines.flow.MutableStateFlow(
+        FusionTagPreparation.preparing("Opening existing categories"),
+    )
+    internal val tagPreparation: kotlinx.coroutines.flow.StateFlow<FusionTagPreparation> get() = tagRegistry
     private lateinit var storageProvider: StorageProvider
     private lateinit var teraBoxStore: TeraBoxSecureStore
     private lateinit var teraBoxClient: TeraBoxClient
@@ -336,44 +341,7 @@ object StandaloneRuntime {
                     runtimeScope.launch(Dispatchers.IO) {
                         runCatching { repository.removeLegacyScanDiscoveryReviews() }
                             .onFailure { Log.w("AsterionReview", "Review cleanup deferred", it) }
-                        runCatching {
-                            FusionMigrationBackup(appContext, database)
-                                .ensureBeforeReferenceReconcile()
-                            // EC / ET are absent in the owner's current Fusion
-                            // catalog even though the WD head has trained eye
-                            // classes. Restore original SE0031 IDs additively
-                            // after backup, before long knowledge reconciliation.
-                            // Never overwrite a manually authored Fusion row.
-                            val eyeRecovery = FusionEyeCatalogRecovery.reconcile(
-                                appContext, database,
-                            )
-                            fusionTaxonomy.invalidateCache()
-                            Log.i("AsterionFusionMigration",
-                                "SE0031 eye catalog restored=" + eyeRecovery["restored"] +
-                                    " existing=" + eyeRecovery["already_present"])
-                            // Restore each stored canonical JSON before migrating
-                            // Knowledge to Fusion. A formerly destructive schema
-                            // upgrade must not strand 10 of 15 saved sources.
-                            restoreInstalledReferenceKnowledge()
-                            seedBundledReferenceKnowledge()
-                            val migration = FusionReferenceMigration(database, knowledgeDatabase).reconcile()
-                            check(migration["ok"] == true) {
-                                "Incomplete canonical Knowledge migration: " +
-                                    "missing tags=${migration["missing_tags"]}, " +
-                                    "characters=${migration["missing_characters"]}, " +
-                                    "features=${migration["missing_features"]}"
-                            }
-                            fusionTaxonomy.ensureContentRatingLabels()
-                            fusionKnowledge.refreshCharacterAliasIndex()
-                        }.onSuccess {
-                            fusionTaxonomy.invalidateCache()
-                            fusionMigrationProblem = null
-                        }.onFailure { error ->
-                            fusionMigrationProblem = error.message
-                                ?: "Native Fusion migration needs a verified backup."
-                            Log.e("AsterionFusionMigration",
-                                "Reference reconciliation blocked; original data retained.", error)
-                        }
+                        prepareTagRegistry()
                         // Do not compete with the same SQLite connection
                         // during the one-time VACUUM snapshot and reconciliation.
                         if (fusionMigrationProblem == null) {
@@ -700,6 +668,99 @@ object StandaloneRuntime {
             .toList()
     }
 
+    // Neither retries nor imports can race the verified backup or a tag edit.
+    // This monitor is acquired on IO only; Compose observes immutable publications.
+    private fun prepareTagRegistry() = synchronized(tagRegistryLock) {
+        fusionMigrationProblem = "preparing"
+        fun progress(stage: String) { tagRegistry.value = FusionTagPreparation.preparing(stage) }
+        progress("Verifying the library backup")
+        runCatching {
+            FusionMigrationBackup(appContext, database)
+                .ensureBeforeReferenceReconcile()
+            progress("Restoring retained categories and aliases")
+            // EC / ET are absent in the owner's current Fusion
+            // catalog even though the WD head has trained eye
+            // classes. Restore original SE0031 IDs additively
+            // after backup, before long knowledge reconciliation.
+            // Never overwrite a manually authored Fusion row.
+            val eyeRecovery = FusionEyeCatalogRecovery.reconcile(
+                appContext, database,
+            )
+            fusionTaxonomy.invalidateCache()
+            Log.i("AsterionFusionMigration",
+                "SE0031 eye catalog restored=" + eyeRecovery["restored"] +
+                    " existing=" + eyeRecovery["already_present"])
+            // Restore each stored canonical JSON before migrating
+            // Knowledge to Fusion. A formerly destructive schema
+            // upgrade must not strand 10 of 15 saved sources.
+            restoreInstalledReferenceKnowledge()
+            progress("Checking the owner taxonomy against installed definitions")
+            val required = seedBundledReferenceKnowledge()
+            progress("Reconciling retained tags and character links")
+            val migration = FusionReferenceMigration(database, knowledgeDatabase).reconcile { checked ->
+                progress("Checked $checked character links")
+            }
+            check(migration["ok"] == true) {
+                "Incomplete canonical Knowledge migration: " +
+                    "missing tags=${migration["missing_tags"]}, " +
+                    "characters=${migration["missing_characters"]}, " +
+                    "features=${migration["missing_features"]}"
+            }
+            progress("Verifying the live category index")
+            fusionTaxonomy.ensureContentRatingLabels()
+            fusionKnowledge.refreshCharacterAliasIndex()
+            fusionTaxonomy.invalidateCache()
+            FusionTagPreparation.verified(required, fusionTaxonomy.allTags(refresh = true).map { it.id })
+        }.onSuccess { ready ->
+            fusionMigrationProblem = null
+            tagRegistry.value = ready
+        }.onFailure { error ->
+            val blocked = FusionTagPreparation.failed(tagRegistry.value.message, error)
+            fusionMigrationProblem = blocked.message
+            tagRegistry.value = blocked
+            Log.e("AsterionFusionMigration", "Reference reconciliation blocked; original data retained.", error)
+        }
+        Unit
+    }
+
+    internal fun retryTagPreparation() {
+        val failed = tagRegistry.value
+        if (!initialized || !failed.blocked) return
+        runtimeScope.launch(Dispatchers.IO) {
+            synchronized(tagRegistryLock) {
+                if (tagRegistry.value === failed) prepareTagRegistry()
+            }
+        }
+    }
+
+    private fun verifiedTagCatalog(): List<FusionTaxonomyEngine.Candidate> {
+        val state = tagRegistry.value
+        check(state.ready) { state.message }
+        return try {
+            fusionTaxonomy.allTags().also { rows -> state.verify(rows.map { it.id }) }
+        } catch (error: Exception) {
+            tagRegistry.value = FusionTagPreparation.failed("Reading the category index", error)
+            throw error
+        }
+    }
+
+    internal fun tagEditorSuggestions(query: String): Map<String, Any> = synchronized(tagRegistryLock) {
+        ensureInitialized()
+        val catalog = verifiedTagCatalog()
+        mapOf("families" to fusionTaxonomy.families(query, 26 * 26, catalog),
+            "matches" to fusionTaxonomy.matches(query, 10, catalog))
+    }
+
+    private fun editReadyTag(edit: () -> Map<String, Any>): Map<String, Any> {
+        val current = tagRegistry.value
+        if (!current.ready) return mapOf("ok" to false, "status" to "blocked", "message" to current.message)
+        return synchronized(tagRegistryLock) {
+            check(tagRegistry.value === current) { "Categories changed. Check the selected tag again." }
+            verifiedTagCatalog()
+            edit()
+        }
+    }
+
     /** Native tag editor reads Fusion directly, not Knowledge JSON or model prompts. */
     fun tagCategorySuggestions(query: String): Map<String, Any> {
         ensureInitialized()
@@ -711,21 +772,21 @@ object StandaloneRuntime {
 
     fun createNativeTag(name: String, family: String): Map<String, Any> {
         ensureInitialized()
-        return runCatching { fusionTaxonomy.createTag(name, family) }
+        return runCatching { editReadyTag { fusionTaxonomy.createTag(name, family) } }
             .getOrElse { mapOf("ok" to false, "status" to "invalid",
                 "message" to (it.message ?: "Unable to add the tag.")) }
     }
 
     fun renameNativeTag(tagId: String, newName: String): Map<String, Any> {
         ensureInitialized()
-        return runCatching { fusionTaxonomy.renameTag(tagId, newName) }
+        return runCatching { editReadyTag { fusionTaxonomy.renameTag(tagId, newName) } }
             .getOrElse { mapOf("ok" to false, "status" to "invalid",
                 "message" to (it.message ?: "Unable to rename the tag.")) }
     }
 
     fun addNativeTagAlias(tagId: String, alias: String): Map<String, Any> {
         ensureInitialized()
-        return runCatching { fusionTaxonomy.addAlias(tagId, alias) }
+        return runCatching { editReadyTag { fusionTaxonomy.addAlias(tagId, alias) } }
             .getOrElse { mapOf("ok" to false, "status" to "invalid",
                 "message" to (it.message ?: "Unable to add an alias.")) }
     }
@@ -1130,9 +1191,14 @@ object StandaloneRuntime {
         return importReferenceDocuments(mapOf(source to ReferenceKnowledgeParser.characterWorkbook(rows)), source)
     }
 
-    private fun importReferenceDocuments(documents: Map<String, String>, sourceName: String): List<Map<String, Any>> {
+    private fun importReferenceDocuments(documents: Map<String, String>, sourceName: String): List<Map<String, Any>> =
+        synchronized(tagRegistryLock) { importReferenceDocumentsLocked(documents, sourceName) }
+
+    private fun importReferenceDocumentsLocked(documents: Map<String, String>, sourceName: String): List<Map<String, Any>> {
         val result = ReferenceKnowledgeImporter(knowledgeDatabase).importDocuments(documents, sourceName)
         if (result["ok"] != true) return listOf(result)
+        val previous = tagRegistry.value
+        tagRegistry.value = FusionTagPreparation.preparing("Reconciling imported category definitions")
         val reconciliation = runCatching {
             documents.forEach { (filename, raw) -> persistReferenceKnowledgeArtifact(filename, raw) }
             FusionMigrationBackup(appContext, database).ensureBeforeReferenceReconcile()
@@ -1145,13 +1211,18 @@ object StandaloneRuntime {
             fusionKnowledge.refreshCharacterAliasIndex()
             resolutionStore.resetWaitingForKnowledge()
             repository.rebuildSearchIndex()
+            if (previous.ready) previous.republish(fusionTaxonomy.allTags(refresh = true).map { it.id })
+            else previous // An import receipt cannot replace a verified initial release.
         }
         if (reconciliation.isSuccess) {
-            fusionMigrationProblem = null
+            tagRegistry.value = reconciliation.getOrThrow()
+            if (previous.ready) fusionMigrationProblem = null
             return listOf(result)
         }
-        val failure = reconciliation.exceptionOrNull()
-        fusionMigrationProblem = failure?.message ?: "Knowledge reconciliation requires review"
+        val failure = checkNotNull(reconciliation.exceptionOrNull())
+        val blocked = FusionTagPreparation.failed("Reconciling imported categories", failure)
+        fusionMigrationProblem = blocked.message
+        tagRegistry.value = blocked
         Log.e("AsterionFusionMigration", "Reference Knowledge accepted but Fusion reconciliation failed", failure)
         return listOf(result, mapOf("ok" to false, "stage" to "fusion_reconciliation",
             "message" to fusionMigrationProblem.orEmpty(), "sources_preserved" to documents.size))
@@ -6467,7 +6538,7 @@ object StandaloneRuntime {
      * Raw source artifacts are preserved; Fusion reconciliation never replaces user edits.
      * This is a taxonomy release, NOT character-recognition readiness.
      */
-    private fun seedBundledReferenceKnowledge() {
+    private fun seedBundledReferenceKnowledge(): Set<String> {
         val root = "nexus_reference_knowledge/owner_taxonomy_20261128"
         val manifest = appContext.assets.open("$root/manifest.json").bufferedReader(Charsets.UTF_8).use {
             JSONObject(it.readText())
@@ -6494,8 +6565,19 @@ object StandaloneRuntime {
             val report = ReferenceKnowledgeImporter(knowledgeDatabase)
                 .importDocuments(documents, "owner-taxonomy-20261128")
             require(report["ok"] == true) { report["message"].toString() }
+        } else {
+            // Old document hashes can survive loss of individual Knowledge rows.
+            // Merge ONLY absent definitions, not replacements for retained edits.
+            val installedIds = knowledgeDatabase.readableDatabase.rawQuery(
+                "SELECT tag_id FROM knowledge_tags", null,
+            ).use { cursor -> buildSet { while (cursor.moveToNext()) add(cursor.getString(0)) } }
+            val missing = parsed.tags.filterNot { it.id in installedIds }
+            if (missing.isNotEmpty()) knowledgeDatabase.mergeReferenceKnowledge(
+                ReferenceKnowledgeBundle(emptyList(), missing), "owner-taxonomy-20261128",
+            )
         }
         for ((filename, raw) in documents) persistReferenceKnowledgeArtifact(filename, raw)
+        return parsed.tags.map { it.id }.toSet()
     }
 
     private fun restoreInstalledReferenceKnowledge(): Map<String, Any> {

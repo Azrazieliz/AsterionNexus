@@ -72,6 +72,8 @@ data class AppUiState(
     val canonicalTagPickerFamilies: List<Map<String, Any>> = emptyList(),
     val tags: List<String> = emptyList(),
     val tagEditorQuery: String = "",
+    val tagEditorGeneration: Long = 0L,
+    val tagEditorFailure: String? = null,
     val tagEditorFamilies: List<Map<String, Any>> = emptyList(),
     val tagEditorMatches: List<Map<String, Any>> = emptyList(),
     val tagEditorMessage: String? = null,
@@ -2821,21 +2823,37 @@ class AppViewModel : ViewModel() {
         }
     }
 
-    /** Progressive native tag search: no JSON input, file import or model prompt. */
+    private var tagLookup: Job? = null
+
+    /** Only an answer from the current query and registry publication may enable edits. */
     fun suggestNativeTag(input: String) {
         val query = input.take(100)
-        _uiState.value = _uiState.value.copy(tagEditorQuery = query)
-        runIoAction {
-            val result = StandaloneRuntime.tagCategorySuggestions(query)
-            @Suppress("UNCHECKED_CAST")
-            val families = result["families"] as? List<Map<String, Any>> ?: emptyList()
-            @Suppress("UNCHECKED_CAST")
-            val matches = result["matches"] as? List<Map<String, Any>> ?: emptyList()
-            withContext(Dispatchers.Main) {
-                if (_uiState.value.tagEditorQuery == query) {
+        val current = StandaloneRuntime.tagPreparation.value
+        tagLookup?.cancel()
+        _uiState.value = _uiState.value.copy(
+            tagEditorQuery = query, tagEditorGeneration = 0L, tagEditorFailure = null,
+            tagEditorFamilies = emptyList(), tagEditorMatches = emptyList(),
+            tagEditorMessage = _uiState.value.tagEditorMessage.takeIf { _uiState.value.tagEditorQuery == query },
+        )
+        if (!current.ready) return
+        tagLookup = viewModelScope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) { StandaloneRuntime.tagEditorSuggestions(query) }
+                if (StandaloneRuntime.tagPreparation.value !== current || _uiState.value.tagEditorQuery != query) return@launch
+                @Suppress("UNCHECKED_CAST")
+                val families = result["families"] as? List<Map<String, Any>> ?: emptyList()
+                @Suppress("UNCHECKED_CAST")
+                val matches = result["matches"] as? List<Map<String, Any>> ?: emptyList()
+                check(families.isNotEmpty()) { "The category index returned no definitions." }
+                _uiState.value = _uiState.value.copy(
+                    tagEditorFamilies = families, tagEditorMatches = matches,
+                    tagEditorGeneration = current.generation,
+                )
+            } catch (error: Exception) {
+                if (error is CancellationException) throw error
+                if (StandaloneRuntime.tagPreparation.value === current && _uiState.value.tagEditorQuery == query) {
                     _uiState.value = _uiState.value.copy(
-                        tagEditorFamilies = families,
-                        tagEditorMatches = matches,
+                        tagEditorFailure = error.message.orEmpty().ifBlank { "Could not read the category index." },
                     )
                 }
             }
@@ -2847,20 +2865,14 @@ class AppViewModel : ViewModel() {
             val result = StandaloneRuntime.createNativeTag(name, familyCode)
             val message = result["message"]?.toString().orEmpty()
             val success = result["ok"] == true
-            val refreshed = StandaloneRuntime.tagCategorySuggestions(name)
-            @Suppress("UNCHECKED_CAST")
-            val families = refreshed["families"] as? List<Map<String, Any>> ?: emptyList()
-            @Suppress("UNCHECKED_CAST")
-            val matches = refreshed["matches"] as? List<Map<String, Any>> ?: emptyList()
             withContext(Dispatchers.Main) {
                 _uiState.value = _uiState.value.copy(
                     tagEditorMessage = message,
-                    tagEditorFamilies = families,
-                    tagEditorMatches = matches,
                     lastActionMessage = if (success) message else _uiState.value.lastActionMessage,
                     errorMessage = if (success || result["status"] == "already_exists")
                         null else message,
                 )
+                suggestNativeTag(_uiState.value.tagEditorQuery)
             }
         }
     }
@@ -2878,22 +2890,14 @@ class AppViewModel : ViewModel() {
             val result = if (rename) StandaloneRuntime.renameNativeTag(tagId, value)
                 else StandaloneRuntime.addNativeTagAlias(tagId, value)
             val message = result["message"]?.toString().orEmpty()
-            val suggestions = StandaloneRuntime.tagCategorySuggestions(
-                _uiState.value.tagEditorQuery,
-            )
-            @Suppress("UNCHECKED_CAST")
-            val families = suggestions["families"] as? List<Map<String, Any>> ?: emptyList()
-            @Suppress("UNCHECKED_CAST")
-            val matches = suggestions["matches"] as? List<Map<String, Any>> ?: emptyList()
             withContext(Dispatchers.Main) {
                 val success = result["ok"] == true
                 _uiState.value = _uiState.value.copy(
-                    tagEditorFamilies = families,
-                    tagEditorMatches = matches,
                     tagEditorMessage = message,
                     lastActionMessage = if (success) message else _uiState.value.lastActionMessage,
                     errorMessage = if (success) null else message,
                 )
+                suggestNativeTag(_uiState.value.tagEditorQuery)
             }
         }
     }

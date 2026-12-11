@@ -6498,12 +6498,20 @@ private fun TagScreen(
     var editingTagId by rememberSaveable { mutableStateOf("") }
     var editingLabel by rememberSaveable { mutableStateOf("") }
     var editedName by rememberSaveable { mutableStateOf("") }
-    LaunchedEffect(name) {
-        delay(180)
-        onSuggest(name)
+    val preparation by StandaloneRuntime.tagPreparation.collectAsState()
+    LaunchedEffect(name, preparation) {
+        if (!preparation.ready) {
+            selectedFamily = ""
+            editingTagId = ""
+        } else {
+            if (name.isNotEmpty()) delay(180)
+            onSuggest(name)
+        }
     }
-    val families = state.tagEditorFamilies
-    val matches = state.tagEditorMatches
+    val current = preparation.ready && state.tagEditorGeneration == preparation.generation &&
+        state.tagEditorQuery == name
+    val families = if (current) state.tagEditorFamilies else emptyList()
+    val matches = if (current) state.tagEditorMatches else emptyList()
     val selected = families.firstOrNull { it["code"] == selectedFamily }
     Column(
         modifier = Modifier.fillMaxSize().padding(16.dp),
@@ -6526,40 +6534,51 @@ private fun TagScreen(
             label = { Text("New tag name") },
             placeholder = { Text("e.g. Wavy hair") },
         )
-        if (matches.isNotEmpty() && name.isNotBlank()) {
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                    Text("Existing matches", style = MaterialTheme.typography.titleSmall)
-                    matches.take(4).forEach { tag ->
-                        Text(
-                            tag["name"].toString() + " · " + tag["category"].toString() + " · Edit",
-                            style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.fillMaxWidth().clickable {
-                                editingTagId = tag["id"]?.toString().orEmpty()
-                                editingLabel = tag["name"]?.toString().orEmpty()
-                                editedName = editingLabel
-                            }.padding(vertical = 8.dp),
-                        )
-                    }
+        if (!preparation.ready) {
+            AsterionStatusNotice(preparation.message, isError = preparation.blocked)
+            if (preparation.blocked) {
+                Button(onClick = { StandaloneRuntime.retryTagPreparation() }) {
+                    Text("Retry category preparation")
                 }
+            } else {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
             }
-        }
-        Text(
-            if (name.isBlank()) "Available categories" else "Suggested categories",
-            style = MaterialTheme.typography.titleMedium,
-        )
-        if (families.isEmpty()) {
-            AsterionEmptyState(
-                title = "No categories available",
-                detail = "Your existing tags are being prepared. Your library is unchanged.",
-            )
+        } else if (state.tagEditorFailure != null && state.tagEditorQuery == name) {
+            AsterionStatusNotice(state.tagEditorFailure, isError = true)
+            Button(onClick = { onSuggest(name) }) { Text("Read categories again") }
+        } else if (!current) {
+            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
         } else {
             LazyColumn(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
                 contentPadding = PaddingValues(bottom = 8.dp),
             ) {
-                items(families) { family ->
+                item {
+                    if (matches.isNotEmpty() && name.isNotBlank()) {
+                        Card(modifier = Modifier.fillMaxWidth()) {
+                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                Text("Existing matches", style = MaterialTheme.typography.titleSmall)
+                                matches.forEach { tag ->
+                                    Text(
+                                        tag["name"].toString() + " · " + tag["category"].toString() + " · Edit",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        modifier = Modifier.fillMaxWidth().clickable {
+                                            editingTagId = tag["id"]?.toString().orEmpty()
+                                            editingLabel = tag["name"]?.toString().orEmpty()
+                                            editedName = editingLabel
+                                        }.padding(vertical = 8.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Text(
+                        if (name.isBlank()) "Available categories" else "Suggested categories",
+                        style = MaterialTheme.typography.titleMedium,
+                    )
+                }
+                items(families, key = { it["code"].toString() }) { family ->
                     val code = family["code"]?.toString().orEmpty()
                     val display = family["name"]?.toString().orEmpty().ifBlank { code }
                     val count = (family["count"] as? Number)?.toInt() ?: 0
@@ -6601,7 +6620,7 @@ private fun TagScreen(
         }
         Button(
             onClick = { onAdd(name.trim(), selectedFamily) },
-            enabled = name.trim().length >= 2 && selected != null &&
+            enabled = current && name.trim().length >= 2 && selected != null &&
                 matches.none {
                     it["family"] == selectedFamily &&
                         it["name"]?.toString()?.equals(name.trim(), ignoreCase = true) == true
@@ -6614,7 +6633,7 @@ private fun TagScreen(
             Text("Back to gallery")
         }
     }
-    if (editingTagId.isNotBlank()) {
+    if (editingTagId.isNotBlank() && matches.any { it["id"] == editingTagId }) {
         AlertDialog(
             onDismissRequest = { editingTagId = "" },
             title = { Text("Edit " + editingLabel) },
