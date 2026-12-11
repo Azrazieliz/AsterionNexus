@@ -31,6 +31,14 @@ class AsterionApplication:Application() {
             }
             runCatching{contentResolver.registerContentObserver(
                 android.net.Uri.parse("content://"+packageName+".download-events/library-index"),false,observer)}
+            // The retained native host record and WorkManager DB cannot commit
+            // together. Recover exact outstanding activations without blocking
+            // launch or restoring an owner's paused/completed jobs.
+            kotlin.concurrent.thread(name="nexus-native-continuation-recovery",isDaemon=true){
+                runCatching{com.asterion.nexus.NexusNativeAcquisitionJobs.recover(applicationContext)}
+                    .onSuccess{failures->failures.forEach{Log.w("NexusNativeJobs",it)}}
+                    .onFailure{Log.w("NexusNativeJobs","Continuation scheduling recovery deferred",it)}
+            }
             // Warm presentation metadata concurrently with the first real
             // library query, not behind a second gallery loading screen.
             kotlin.concurrent.thread(name="nexus-gallery-geometry",isDaemon=true){

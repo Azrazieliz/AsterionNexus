@@ -29,6 +29,7 @@ internal object NexusNativeAcquisitionJobs {
     private val ids=Regex("[0-9a-f]{64}")
     private const val MAX_RECORD=2*1024*1024
     private val signals=ConcurrentHashMap<String,CancellationSignal>()
+    private val activeStates=setOf("queued","running","waiting")
     fun changes(c:Context):Uri=Uri.parse("content://"+c.packageName+".download-events/native-continuation")
     private fun root(c:Context)=File(c.noBackupFilesDir,"nexus-native-continuations").also{
         check(it.isDirectory||it.mkdirs()||it.isDirectory)
@@ -103,7 +104,37 @@ internal object NexusNativeAcquisitionJobs {
             .setInputData(workDataOf("id" to j.getString("id"),"generation" to j.getLong("generation")))
             .setConstraints(Constraints.Builder().setRequiresStorageNotLow(true).setRequiresBatteryNotLow(true).build())
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL,30,TimeUnit.SECONDS).build()
-        WorkManager.getInstance(c).enqueueUniqueWork(workerName(j.getString("id"),j.getLong("generation")),ExistingWorkPolicy.KEEP,request)
+        // Every caller is on an IO or recovery thread. Await the actual
+        // WorkManager enqueue transaction; a thrown or interrupted enqueue
+        // does not erase the already durable exact host record.
+        WorkManager.getInstance(c).enqueueUniqueWork(workerName(j.getString("id"),j.getLong("generation")),
+            ExistingWorkPolicy.KEEP,request).result.get(30,TimeUnit.SECONDS)
+    }
+    internal fun recoverable(j:JSONObject):Boolean= !j.optBoolean("unreadable")&&
+        ids.matches(j.optString("id"))&&ids.matches(j.optString("family"))&&j.optLong("generation",0L)>0L&&
+        j.optString("mode") in setOf("advance","cancel")&&j.optString("state") in activeStates
+
+    /** Repair the AtomicFile-to-WorkManager transaction gap on main-process
+     * restart or explicit owner recovery. KEEP preserves any still-enqueued
+     * activation. Never change a generation, revive paused/terminal jobs, or
+     * bypass the worker's live authority and signed-journal inspection. */
+    @Synchronized fun recover(c:Context):List<String>{
+        val retained=records(c)
+        val active=retained.filter(::recoverable)
+        val failures=ArrayList<String>()
+        for(j in active){
+            val id=j.getString("id")
+            if(active.count{it.getString("family")==j.getString("family")}>1){
+                failures.add("$id: conflicting retained active continuations; pause one before recovery")
+                continue
+            }
+            try{schedule(c,j)}catch(e:InterruptedException){
+                Thread.currentThread().interrupt()
+                failures.add("$id: scheduling recovery interrupted")
+                break
+            }catch(e:Exception){failures.add("$id: "+(e.message?:"WorkManager scheduling unavailable"))}
+        }
+        return failures
     }
     @Synchronized fun enqueue(c:Context,f:File,g:NexusNativeAcquisition.Grant,grantUri:Uri,key:Uri,dependencies:List<Uri>,
                               creatorGrantUri:Uri?=null,creator:NexusNativeCreator.Selection?=null):String{
@@ -118,6 +149,7 @@ internal object NexusNativeAcquisitionJobs {
         require(records(c).none{it.getString("family")==family&&it.getString("id")!=id&&
             it.getString("state") in setOf("queued","running","waiting")}){"Pause the other continuation for this exact native job first"}
         require(previous==null||previous.optString("mode")=="advance"){"Native cancellation has already been requested; recover its actual outcome"}
+        require(previous==null||previous.optString("state") !in activeStates){"This exact native continuation is already scheduled; recover its activation instead"}
         val signal=CancellationSignal()
         val selected=NexusNativeAcquisition.parse(NexusNativeMigration.readText(c,grantUri,signal))
         require(grantPin(selected)==grantPin(g)){"The selected acquisition grant changed after authorization"}
@@ -170,13 +202,16 @@ internal object NexusNativeAcquisitionJobs {
     @Synchronized fun stop(c:Context,id:String){
         val j=read(c,id)?:return
         if(j.getString("state")=="cancelled")return
+        if(j.optString("mode")=="cancel"&&j.getString("state") in activeStates)return
+        require(records(c).none{it.getString("family")==j.getString("family")&&it.getString("id")!=id&&
+            it.getString("state") in activeStates}){"Pause the other continuation for this exact native job before requesting cancellation"}
         val old=P.copy(j)
         j.put("generation",Math.addExact(j.getLong("generation"),1L)).put("state","queued")
             .put("mode","cancel").put("updated",System.currentTimeMillis()).remove("error")
         write(c,j);cancelActivation(c,old);schedule(c,j)
     }
     internal fun active(j:JSONObject?,generation:Long):Boolean=j!=null&&j.getLong("generation")==generation&&
-        j.getString("state") in setOf("queued","running","waiting")
+        j.getString("state") in activeStates
     @Synchronized fun update(c:Context,id:String,generation:Long,state:String,receipt:JSONObject?=null,error:String?=null):Boolean{
         val j=read(c,id)
         if(!active(j,generation))return false

@@ -274,6 +274,16 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
             if(backgroundJobs.isNotEmpty()){
                 Text("Background native work",style=MaterialTheme.typography.titleMedium)
                 Text("Actual signed journals own progress. Pausing interrupts the current slice; resuming inspects it before advancing. Stopping is confirmed only by a native cancellation receipt.")
+                TextButton(enabled=!foregroundBusy,onClick={
+                    scope.launch{
+                        try{
+                            val failures=withContext(Dispatchers.IO){NexusNativeAcquisitionJobs.recover(applicationContext)}
+                            backgroundJobs=withContext(Dispatchers.IO){NexusNativeAcquisitionJobs.records(applicationContext)}
+                            error=failures.joinToString("\n")
+                        }catch(e:kotlinx.coroutines.CancellationException){throw e}
+                        catch(e:Exception){error=e.message?:"Continuation scheduling recovery unavailable"}
+                    }
+                }){Text("Recover queued work")}
                 backgroundJobs.forEach{job->
                     val id=job.getString("id");val state=job.getString("state")
                     ElevatedCard(Modifier.fillMaxWidth()){

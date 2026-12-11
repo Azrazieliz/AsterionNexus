@@ -66,6 +66,23 @@ class NexusNativeContinuationTest {
             record.put("state",state);assertFalse(NexusNativeAcquisitionJobs.active(record,3))
         }
     }
+    @Test fun recoveryOnlyRequeuesExactActiveHostActivations(){
+        val record=JSONObject().put("id","a".repeat(64)).put("family","b".repeat(64))
+            .put("generation",3L).put("mode","advance")
+        for(state in listOf("queued","running","waiting")){
+            record.put("state",state)
+            assertTrue(NexusNativeAcquisitionJobs.recoverable(record))
+            assertTrue(NexusNativeAcquisitionJobs.recoverable(JSONObject(record.toString()).put("mode","cancel")))
+        }
+        for(state in listOf("paused","blocked","boundary","cancelled","unknown")){
+            assertFalse(NexusNativeAcquisitionJobs.recoverable(JSONObject(record.toString()).put("state",state)))
+        }
+        record.put("state","queued")
+        assertFalse(NexusNativeAcquisitionJobs.recoverable(JSONObject(record.toString()).put("generation",0L)))
+        assertFalse(NexusNativeAcquisitionJobs.recoverable(JSONObject(record.toString()).put("family","invalid")))
+        assertFalse(NexusNativeAcquisitionJobs.recoverable(JSONObject(record.toString()).put("mode","publish")))
+        assertFalse(NexusNativeAcquisitionJobs.recoverable(JSONObject(record.toString()).put("unreadable",true)))
+    }
     @Test fun publicGrantChangesCannotRetargetBackgroundAuthority(){
         val admission=NexusNativeTaskOptions.Admission(JSONObject().put("trustedKeys",JSONObject().put("owner","public")),
             JSONObject().put("work",10),4096,8192,16384)
