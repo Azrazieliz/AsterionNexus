@@ -31,6 +31,7 @@ import org.json.JSONObject
 /** The owner can resume the actual E09 native journal, not a second Nexus
  * acquisition model. Preparation alone never starts learning. */
 class NexusNativeAcquisitionActivity:ComponentActivity(){
+    companion object { const val EXTRA_RESEARCH_ONLY="nexus.native.research-only" }
     private var running:CancellationSignal?=null
     override fun onCreate(savedInstanceState:Bundle?){
         super.onCreate(savedInstanceState);setContent{NexusSkin{AcquisitionPane()}}
@@ -39,6 +40,7 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
     override fun onDestroy(){running?.cancel();super.onDestroy()}
     @Composable private fun AcquisitionPane(){
         val scope=rememberCoroutineScope()
+        val researchOnly=intent.getBooleanExtra(EXTRA_RESEARCH_ONLY,false)
         var grant by remember{mutableStateOf<NexusNativeAcquisition.Grant?>(null)}
         var sourceGrantUri by remember{mutableStateOf<Uri?>(null)}
         var sourcePackageUri by remember{mutableStateOf<Uri?>(null)}
@@ -314,7 +316,7 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
             while(true){
                 try{
                     backgroundJobs=withContext(Dispatchers.IO){NexusNativeAcquisitionJobs.records(applicationContext)}
-                    if(!jobsLoaded&&backgroundJobs.isEmpty()&&grant==null)pane="configure"
+                    if(!researchOnly&&!jobsLoaded&&backgroundJobs.isEmpty()&&grant==null)pane="configure"
                     jobsLoaded=true;jobReadError=""
                 }catch(e:kotlinx.coroutines.CancellationException){throw e}
                 catch(e:Exception){jobReadError=e.message?:"Background native work unavailable"}
@@ -441,20 +443,27 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
             }
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
                 FilterChip(selected=pane=="jobs",onClick={pane="jobs"},label={Text("Jobs ("+backgroundJobs.size+")")})
-                FilterChip(selected=pane=="configure",onClick={pane="configure"},label={Text("Configure")})
+                if(!researchOnly)FilterChip(selected=pane=="configure",onClick={pane="configure"},label={Text("Configure")})
             }
-            if(pane=="jobs"){
-                Button(enabled=!foregroundBusy&&!batchBusy,onClick={resetConfiguration()}){Text("New operation")}
+            if(pane=="jobs"||researchOnly){
+                Button(enabled=!foregroundBusy&&!batchBusy,onClick={
+                    if(researchOnly)startActivity(android.content.Intent(this@NexusNativeAcquisitionActivity,NexusNativeResearchActivity::class.java))
+                    else resetConfiguration()
+                }){Text(if(researchOnly)"New investigation" else "New operation")}
                 if(!jobsLoaded&&jobReadError.isBlank())LinearProgressIndicator(Modifier.fillMaxWidth())
                 if(jobReadError.isNotBlank()){
                     Text(jobReadError,color=MaterialTheme.colorScheme.error)
                     TextButton(onClick={jobChanges.trySend(Unit)}){Text("Retry")}
                 }
                 if(jobsLoaded&&backgroundJobs.isEmpty())Text("No retained native jobs. Configure an authorized operation to begin.")
-                val filtered=backgroundJobs.filter{NexusNativeJobPresentation.matches(jobFilter,it.optString("state"),it.optBoolean("unreadable"))}
+                val visibleJobs=backgroundJobs.filter{!researchOnly||it.optString("kind")=="research"}
+                fun matches(filter:String,job:JSONObject)=NexusNativeJobPresentation.matches(filter,job.optString("state"),
+                    job.optBoolean("unreadable"),job.optString("kind")=="research"&&job.optJSONObject("receipt")?.optBoolean("reviewReady")==true)
+                val filtered=visibleJobs.filter{matches(jobFilter,it)}
+                if(researchOnly&&jobsLoaded&&visibleJobs.isEmpty())Text("No retained research investigations.")
                 Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)){
                     for(filter in NexusNativeJobPresentation.filters){
-                        val count=backgroundJobs.count{NexusNativeJobPresentation.matches(filter,it.optString("state"),it.optBoolean("unreadable"))}
+                        val count=visibleJobs.count{matches(filter,it)}
                         FilterChip(selected=jobFilter==filter,onClick={jobFilter=filter;jobLimit=12},
                             label={Text(filter+" "+count)})
                     }
@@ -502,7 +511,7 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                                         batchSelection=if(it)batchSelection+id else batchSelection-id
                                     })
                                 Column(Modifier.weight(1f)){
-                                    Text(if(job.optString("kind")=="creator")"Construction" else "Acquisition",style=MaterialTheme.typography.titleMedium)
+                                    Text(when(job.optString("kind")){"creator"->"Construction";"research"->"Research";else->"Acquisition"},style=MaterialTheme.typography.titleMedium)
                                     Text(job.optString("targetNamespace").ifBlank{job.getString("namespace")})
                                     job.optString("targetDerivative").takeIf{it.isNotBlank()}?.let{Text(it+" · exact retained target")}
                                     job.optJSONObject("evidenceSummary")?.let{evidence->
@@ -518,7 +527,9 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                                  else->state
                              })
                             job.optJSONObject("receipt")?.let{NexusNativeReceiptCard(it)}
-                            if(state=="boundary")Text("Reached the native stage boundary. No new publication or acceptance is implied.")
+                            if(state=="boundary")Text(if(job.optString("kind")=="research"&&job.optJSONObject("receipt")?.optBoolean("reviewReady")==true)
+                                "Native roster ready for owner inspection. Reopen signed state before deciding."
+                                else "Reached the native stage boundary. No new publication or acceptance is implied.")
                             job.optString("error").takeIf{it.isNotBlank()}?.let{Text(it,color=MaterialTheme.colorScheme.error)}
                             if(!job.optBoolean("unreadable")&&!batchBusy)Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
                                 if(state in setOf("queued","running","waiting"))
@@ -529,14 +540,21 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                             }
                             if(!job.optBoolean("unreadable")&&state in setOf("paused","blocked","waiting"))
                                 TextButton(enabled=!foregroundBusy&&!batchBusy,onClick={inspectAccess(id)}){Text("Repair document access")}
-                            if(!job.optBoolean("unreadable"))TextButton(enabled=!foregroundBusy&&!batchBusy,onClick={restore(job)}){Text("Open exact file controls")}
+                            if(!job.optBoolean("unreadable")){
+                                if(job.optString("kind")=="research"){
+                                    TextButton(enabled=!foregroundBusy&&!batchBusy&&state !in setOf("queued","running","waiting"),onClick={
+                                        startActivity(android.content.Intent(this@NexusNativeAcquisitionActivity,NexusNativeResearchActivity::class.java)
+                                            .putExtra(NexusNativeResearchActivity.EXTRA_JOB,id))
+                                    }){Text("Open retained native research")}
+                                }else TextButton(enabled=!foregroundBusy&&!batchBusy,onClick={restore(job)}){Text("Open exact file controls")}
+                            }
                         }
                     }
                 }
                 if(filtered.size>jobLimit)TextButton(onClick={jobLimit+=12}){Text("Show more jobs")}
                 }
             }
-            if(pane=="configure"){
+            if(pane=="configure"&&!researchOnly){
             if(backgroundActive){
                 Text("This exact native family is already active. Its signed progress is retained in Jobs.")
                 TextButton(onClick={pane="jobs"}){Text("View active work")}

@@ -6,8 +6,8 @@ internal object NexusNativeJobPresentation {
     const val HISTORY="History"
     const val ALL="All"
     val filters=listOf(CURRENT,HISTORY,ALL)
-    fun matches(filter:String,state:String,unreadable:Boolean):Boolean {
-        val historical=!unreadable&&state in setOf("boundary","cancelled","withdrawn")
+    fun matches(filter:String,state:String,unreadable:Boolean,reviewReady:Boolean=false):Boolean {
+        val historical=!unreadable&&state in setOf("boundary","cancelled","withdrawn")&&!(state=="boundary"&&reviewReady)
         return when(filter){
             CURRENT->!historical
             HISTORY->historical

@@ -11,6 +11,11 @@ class NexusNativeJobPresentationTest {
         }
         assertTrue(NexusNativeJobPresentation.matches("Current","cancelled",true))
     }
+    @Test fun actualResearchReviewBoundaryRemainsInCurrentWork(){
+        assertTrue(NexusNativeJobPresentation.matches("Current","boundary",false,true))
+        assertFalse(NexusNativeJobPresentation.matches("History","boundary",false,true))
+        assertTrue(NexusNativeJobPresentation.matches("History","cancelled",false,true))
+    }
     @Test fun onlyActualTerminalOrBoundaryRecordsEnterHistory(){
         for(state in listOf("boundary","cancelled","withdrawn")){
             assertTrue(NexusNativeJobPresentation.matches("History",state,false))

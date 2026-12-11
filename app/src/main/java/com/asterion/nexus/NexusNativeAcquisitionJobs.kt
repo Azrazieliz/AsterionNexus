@@ -373,6 +373,27 @@ internal object NexusNativeAcquisitionJobs {
         j.put("mode","advance").put("receipt",receipt).put("updated",System.currentTimeMillis()).remove("error")
         write(c,j);return true
     }
+    /** Refresh a historical host observation after the native owner pane
+     * has inspected its signed run. Do not overwrite active generations. */
+    @Synchronized fun observeResearch(c:Context,previous:JSONObject,report:JSONObject){
+        val id=previous.getString("id")
+        val j=read(c,id)?:return
+        if(j.getString("kind")!="research"||j.getLong("generation")!=previous.getLong("generation")||
+            j.getString("state") in activeStates)return
+        val scope=NexusNativeResearchContinuation.Scope(j.getString("job"),j.getString("namespace"),j.getString("revision"),
+            NexusNativeResearchContinuation.Objective.parse(j.getJSONObject("researchObjective")))
+        scope.check(report)
+        val receipt=NexusNativeResearchContinuation.summary(report)
+        if(receipt.getLong("sequence")<(j.optJSONObject("receipt")?.optLong("sequence",-1L)?:-1L))return
+        val phase=receipt.getString("phase")
+        j.put("receipt",receipt).put("updated",System.currentTimeMillis()).put("state",when{
+            phase=="cancelled"->"cancelled"
+            NexusNativeResearchContinuation.continues(report)->"paused"
+            else->"boundary"
+        }).put("mode","advance").remove("error")
+        write(c,j)
+        runCatching{NexusResearchReviewNotice.changed(c)}
+    }
     internal fun active(j:JSONObject?,generation:Long):Boolean=j!=null&&j.getLong("generation")==generation&&
         j.getString("state") in activeStates
     @Synchronized fun update(c:Context,id:String,generation:Long,state:String,receipt:JSONObject?=null,error:String?=null):Boolean{
@@ -492,7 +513,10 @@ class NexusNativeAcquisitionWorker(context:Context,parameters:WorkerParameters):
                 NexusNativeAcquisitionJobs.update(c,id,generation,"cancelled",outcome.receipt);Result.success()
             }
             NexusNativeContinuation.End.BOUNDARY->{
-                NexusNativeAcquisitionJobs.update(c,id,generation,"boundary",outcome.receipt);Result.success()
+                val saved=NexusNativeAcquisitionJobs.update(c,id,generation,"boundary",outcome.receipt)
+                if(saved&&outcome.receipt.optString("protocol")=="asterion.native-research/1")
+                    runCatching{NexusResearchReviewNotice.changed(c)}
+                Result.success()
             }
             NexusNativeContinuation.End.WAITING->{
                 NexusNativeAcquisitionJobs.update(c,id,generation,"waiting",outcome.receipt,

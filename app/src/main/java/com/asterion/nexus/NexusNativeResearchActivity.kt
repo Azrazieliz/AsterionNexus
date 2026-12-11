@@ -1,6 +1,13 @@
 package com.asterion.nexus
 
 import android.app.AlertDialog
+import android.content.Intent
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.widget.EditText
+import android.widget.RadioGroup
+import android.widget.RadioButton
+import org.json.JSONObject
 import android.net.Uri
 import android.os.Bundle
 import android.os.CancellationSignal
@@ -17,10 +24,15 @@ import java.io.File
 import java.util.concurrent.Executors
 
 /** Owner entry to the upstream native research pane, with a bounded opening
- * and distinct source authorization. No background research is started. */
+ * and distinct source authorization. Explicit Start schedules the existing
+ * durable native continuation; review remains in the genuine native pane. */
 class NexusNativeResearchActivity:ComponentActivity(){
     private val worker=Executors.newSingleThreadExecutor()
+    companion object { const val EXTRA_JOB="nexus.research.retained-job" }
     private var grant:NexusNativeResearch.Grant?=null
+    private var grantUri:Uri?=null
+    private var calibrationUri:Uri?=null
+    private var retainedJob:JSONObject?=null
     private var target:File?=null
     private var packageKey:Uri?=null
     private var hostKey:Uri?=null
@@ -31,9 +43,15 @@ class NexusNativeResearchActivity:ComponentActivity(){
     private var nativeView:PackageView?=null
     private var status:TextView?=null
     private val grantPicker=registerForActivityResult(ActivityResultContracts.OpenDocument()){uri->
-        if(uri!=null)runOwner("Read owner research opening",{
-            NexusNativeResearch.parse(NexusNativeResearch.readSelected(this,uri))
-        }){g->grant=g;target=null;packageKey=null;hostKey=null;dependencies=emptyList();calibration=null;showForm("Opening grant selected; no source access authorized yet")}
+        if(uri!=null)runOwner("Read owner research opening",{signal->
+            val g=NexusNativeResearch.parse(NexusNativeMigration.readText(this,uri,signal))
+            val baseline=NexusNativeMigration.retainedBaseline(this,"E09",g.namespace,g.revision,g.trust,signal)
+            g to baseline
+        }){(g,baseline)->
+            grant=g;grantUri=uri;target=baseline;retainedJob=null;packageKey=null;hostKey=null
+            dependencies=emptyList();calibration=null;calibrationUri=null
+            showForm(if(baseline==null)"Opening selected; adopt the exact E09 baseline" else "Exact signed E09 recovered; no source access authorized yet")
+        }
     }
     private val packagePicker=registerForActivityResult(ActivityResultContracts.OpenDocument()){uri->
         val g=grant
@@ -44,14 +62,69 @@ class NexusNativeResearchActivity:ComponentActivity(){
     private val packageKeyPicker=registerForActivityResult(ActivityResultContracts.OpenDocument()){uri->if(uri!=null){packageKey=uri;showForm("Package signing key selected")}}
     private val hostKeyPicker=registerForActivityResult(ActivityResultContracts.OpenDocument()){uri->if(uri!=null){hostKey=uri;showForm("Research host key selected")}}
     private val dependencyPicker=registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()){uris->
-        dependencies=uris.distinct();showForm("Cooperating native dependencies selected")
+        if(uris.size<=256){dependencies=uris.distinct();showForm("Cooperating native dependencies selected")}
+        else showForm("Select at most 256 exact cooperating native files.")
     }
     private val calibrationPicker=registerForActivityResult(ActivityResultContracts.OpenDocument()){uri->
-        if(uri!=null)runOwner("Read separately signed calibration rights",{
-            JSONArray(NexusNativeResearch.readSelected(this,uri))
-        }){calibration=it;showForm("Calibration rights selected; native verification still required")}
+        if(uri!=null)runOwner("Read separately signed calibration rights",{signal->
+            JSONArray(NexusNativeMigration.readText(this,uri,signal,2*1024*1024))
+        }){calibration=it;calibrationUri=uri;showForm("Calibration rights selected; native verification still required")}
     }
-    override fun onCreate(savedInstanceState:Bundle?){super.onCreate(savedInstanceState);showForm()}
+    override fun onCreate(savedInstanceState:Bundle?){
+        super.onCreate(savedInstanceState);showForm()
+        val id=savedInstanceState?.getString(EXTRA_JOB)?:intent.getStringExtra(EXTRA_JOB)
+        if(id!=null)restoreJob(id)
+    }
+    override fun onSaveInstanceState(outState:Bundle){
+        retainedJob?.optString("id")?.let{outState.putString(EXTRA_JOB,it)}
+        super.onSaveInstanceState(outState)
+    }
+    private fun showJobs(){
+        startActivity(Intent(this,NexusNativeAcquisitionActivity::class.java).putExtra(NexusNativeAcquisitionActivity.EXTRA_RESEARCH_ONLY,true))
+    }
+    private fun restoreJob(id:String){
+        runOwner("Recover exact research opening",{signal->
+            val record=checkNotNull(NexusNativeAcquisitionJobs.read(this,id)){"Retained research job unavailable"}
+            require(record.getString("kind")=="research")
+            require(record.getString("state") !in setOf("queued","running","waiting")){"Pause the background investigation before opening its native review"}
+            record to NexusNativeAcquisitionJobs.researchOpening(this,record,signal)
+        }){(record,opening)->
+            retainedJob=record;grant=opening.grant;grantUri=opening.grantUri;target=opening.file
+            packageKey=opening.packageKey;hostKey=opening.hostKey;dependencies=opening.dependencies
+            calibration=opening.calibration;calibrationUri=opening.calibrationUri
+            showForm("Exact retained opening recovered. Current signed state is verified on opening.")
+        }
+    }
+    private fun startInvestigation(){
+        val g=grant?:return;val uri=grantUri?:return;val file=target?:return
+        val pk=packageKey?:return;val hk=hostKey?:return
+        val deps=dependencies.toList();val cal=calibration?.let{JSONArray(it.toString())};val calUri=calibrationUri
+        val body=column()
+        text(body,"Operation")
+        val group=RadioGroup(this).apply{orientation=RadioGroup.VERTICAL}
+        val add=RadioButton(this).apply{id=android.view.View.generateViewId();text="Add series"}
+        val update=RadioButton(this).apply{id=android.view.View.generateViewId();text="Update Characters in existing series"}
+        group.addView(add);group.addView(update);group.check(add.id);body.addView(group)
+        val reference=EditText(this).apply{hint="Series title or exact SE identifier";isSingleLine=true}
+        val locale=EditText(this).apply{hint="Evidence language";isSingleLine=true;setText(java.util.Locale.getDefault().toLanguageTag())}
+        body.addView(reference);body.addView(locale)
+        text(body,"Use only the selected source grants and exact native dependencies. The background investigation stops at owner review. It cannot submit a roster, learn from its approval or write canonical identities.")
+        val dialog=AlertDialog.Builder(this).setTitle("Start native investigation").setView(ScrollView(this).apply{addView(body)})
+            .setNegativeButton("Cancel",null).setPositiveButton("Authorize and start",null).create()
+        dialog.setOnShowListener{
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener{
+                val objective=try{NexusNativeResearchContinuation.Objective(
+                    if(group.checkedRadioButtonId==update.id)"update-characters" else "add-series",
+                    reference.text.toString().trim(),locale.text.toString().trim())
+                }catch(e:Exception){reference.error=e.message?:"Valid target and language required";return@setOnClickListener}
+                dialog.dismiss()
+                runOwner("Retain and schedule authorized investigation",{signal->
+                    signal.throwIfCanceled()
+                    NexusNativeAcquisitionJobs.enqueueResearch(this,file,g,uri,pk,hk,deps,calUri,cal,objective)
+                }){id->showForm("Investigation retained: "+id.take(12));showJobs()}
+            }
+        };dialog.show()
+    }
     private fun showContent(root:android.view.View){
         androidx.core.view.WindowCompat.setDecorFitsSystemWindows(window,false)
         androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(root){view,insets->
@@ -76,7 +149,18 @@ class NexusNativeResearchActivity:ComponentActivity(){
         val root=column()
         text(root,"Series and character research").textSize=22f
         text(root,"Open the genuine E09 workspace. Library browsing alone does not grant research, construction, or canonical writes.")
-        button(root,"Select owner research opening"){grantPicker.launch(arrayOf("application/json","text/*","application/octet-stream"))}
+        button(root,"Retained research jobs"){showJobs()}
+        val restored=retainedJob
+        if(restored!=null){
+            text(root,"Retained investigation: "+restored.optString("targetNamespace")+"\nRun: "+restored.getString("job"))
+            restored.optJSONObject("receipt")?.let{receipt->
+                text(root,"Last observed native phase: "+receipt.optString("phase")+" · checkpoint "+receipt.optLong("sequence"))
+                if(receipt.has("candidateCount"))text(root,receipt.optInt("candidateCount").toString()+" proposed identities; review the actual originals.")
+            }
+            button(root,"New independent investigation from this opening"){
+                retainedJob=null;showForm("Choose a new target. Retained research is unchanged.")
+            }
+        }else button(root,"Select owner research opening"){grantPicker.launch(arrayOf("application/json","text/*","application/octet-stream"))}
         val g=grant
         if(g!=null){
             text(root,"E09 namespace: "+g.namespace+"\nSigned revision: "+g.revision)
@@ -87,6 +171,7 @@ class NexusNativeResearchActivity:ComponentActivity(){
             }
             text(root,"Canonical admission separately requested: "+g.research.optBoolean("canonicalAdmissionGrant")+
                 " · native verification required")
+            if(restored==null){
             button(root,"Authorize and prepare exact research sources"){
                 AlertDialog.Builder(this).setTitle("Authorize these exact original uses?")
                     .setMessage("Prepare the selected immutable research snapshots. Only the displayed source grants and their separate construction rights are admitted. No research or learning is executed.")
@@ -106,12 +191,11 @@ class NexusNativeResearchActivity:ComponentActivity(){
                     }.show()
             }
             button(root,"Adopt E09 working package"){packagePicker.launch(arrayOf("*/*"))}
-            button(root,"Select existing working package"){
-                val files=NexusNativeMigration.workingPackages(this).filter{it.name.startsWith("E09-")}
-                if(files.isEmpty()){status?.text="No E09 working package; adopt the authorized portable file first";return@button}
-                AlertDialog.Builder(this).setTitle("Existing E09 working package").setItems(files.map{it.name}.toTypedArray()){_,i->
-                    target=files[i];showForm("Selected package will be checked against the exact signed revision")
-                }.show()
+            button(root,"Recover exact signed working package"){
+                runOwner("Verify retained E09 baseline",{signal->
+                    NexusNativeMigration.retainedBaseline(this,"E09",g.namespace,g.revision,g.trust,signal)
+                        ?:error("No exact E09 baseline; adopt the authorized portable file first")
+                }){target=it;showForm("Exact signed E09 recovered")}
             }
             text(root,target?.name?:"No working E09 selected")
             button(root,if(packageKey==null)"Select package signing key" else "Change selected package signing key"){packageKeyPicker.launch(arrayOf("*/*"))}
@@ -121,14 +205,33 @@ class NexusNativeResearchActivity:ComponentActivity(){
                 button(root,"Select separately signed calibration rights ("+(calibration?.length()?:0)+")"){
                     calibrationPicker.launch(arrayOf("application/json","text/*","application/octet-stream"))
                 }
-            button(root,"Open authorized native research workspace",target!=null&&packageKey!=null&&hostKey!=null){
+            button(root,"Start background investigation",target!=null&&packageKey!=null&&hostKey!=null&&grantUri!=null){
+                startInvestigation()
+            }
+            }
+            button(root,if(restored==null)"Open authorized native research workspace" else "Open exact retained native review",
+                target!=null&&packageKey!=null&&hostKey!=null){
                 val file=checkNotNull(target);val pk=checkNotNull(packageKey);val hk=checkNotNull(hostKey)
                 val deps=dependencies.toList();val rights=calibration?.let{JSONArray(it.toString())}
                 AlertDialog.Builder(this).setTitle("Open exact E09 revision?")
                     .setMessage("This authorizes the selected native research opening. Native actions remain owner-controlled in the research pane.")
                     .setNegativeButton("Cancel",null).setPositiveButton("Open"){_,_->
                         runOwner("Open signed native research workspace",{s->
-                            NexusNativeResearch.open(this,file,g,pk,hk,deps,rights,s)
+                            if(restored!=null){
+                                val latest=checkNotNull(NexusNativeAcquisitionJobs.read(this,restored.getString("id")))
+                                require(latest.getLong("generation")==restored.getLong("generation")&&
+                                    latest.getString("state") !in setOf("queued","running","waiting")){"Research job changed; reopen its current record"}
+                            }
+                            val session=NexusNativeResearch.open(this,file,g,pk,hk,deps,rights,s)
+                            try{
+                                if(restored!=null){
+                                    val exact=researchScope(restored,g)
+                                    val report=JSONObject(session.runtime.request(exact.request("inspect").toString()))
+                                    exact.check(report)
+                                    NexusNativeAcquisitionJobs.observeResearch(this,restored,report)
+                                }
+                                s.throwIfCanceled();session
+                            }catch(problem:Throwable){session.close();throw problem}
                         }){opened->showNative(opened)}
                     }.show()
             }
@@ -161,11 +264,21 @@ class NexusNativeResearchActivity:ComponentActivity(){
             }
         }
     }
+    private fun researchScope(record:JSONObject,g:NexusNativeResearch.Grant)=NexusNativeResearchContinuation.Scope(
+        record.getString("job"),g.namespace,g.revision,NexusNativeResearchContinuation.Objective.parse(record.getJSONObject("researchObjective")))
     private fun showNative(opened:NexusNativeResearch.Session){
         session=opened
         val root=column()
         val view=PackageView(this,opened.runtime);nativeView=view
-        button(root,"Open series and character research"){view.openResearch()}
+        val job=retainedJob
+        if(job!=null){
+            text(root,"Exact retained run: "+job.getString("job"))
+            button(root,"Copy run ID and open native review"){
+                getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Research run ID",job.getString("job")))
+                view.openResearch()
+            }
+            text(root,"Paste the copied ID into Existing research run ID, then choose Reopen run. The native pane owns original inspection and selection.")
+        }else button(root,"Open series and character research"){view.openResearch()}
         button(root,"Close native workspace"){
             closeNative();showForm("Workspace closed. Native research journal retained.")
         }
@@ -175,10 +288,20 @@ class NexusNativeResearchActivity:ComponentActivity(){
     private fun closeNative(){
         val view=nativeView;nativeView=null
         val opened=session;session=null
-        if(view!=null)view.closeWithRelease{runCatching{opened?.close()}.onFailure{
-            android.util.Log.w("NexusNativeResearch","Native research resources could not all close",it)
-        }}
-        else opened?.close()
+        val job=retainedJob;val g=grant
+        if(view!=null)view.closeWithRelease{
+            try{
+                if(opened!=null&&job!=null&&g!=null){
+                    val exact=researchScope(job,g)
+                    val report=JSONObject(opened.runtime.request(exact.request("inspect").toString()))
+                    exact.check(report)
+                    NexusNativeAcquisitionJobs.observeResearch(applicationContext,job,report)
+                }
+            }catch(e:Exception){android.util.Log.w("NexusNativeResearch","Signed review observation deferred",e)}
+            finally{runCatching{opened?.close()}.onFailure{
+                android.util.Log.w("NexusNativeResearch","Native research resources could not all close",it)
+            }}
+        }else opened?.close()
     }
     override fun onStop(){operation?.cancel();session?.runtime?.cancel();super.onStop()}
     override fun onDestroy(){operation?.cancel();closeNative();worker.shutdown();super.onDestroy()}
