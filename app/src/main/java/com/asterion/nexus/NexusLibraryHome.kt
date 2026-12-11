@@ -655,9 +655,17 @@ private fun HomeCloudMediaTile(entry:FgTeraboxSearchIndex.HomeMedia,onRead:(Uri,
         } finally { loading=false }
     }}
     val image=entry.kind=="image"
-    val cardWidth=if(image)homeArtworkWidth(preview,width) else width
-    val frame=if(image)Modifier.fillMaxWidth().height(132.dp)
-        else Modifier.fillMaxWidth().aspectRatio(if(entry.kind=="video").72f else .70f)
+    val video=entry.kind=="video"
+    val cardWidth=when {
+        image->homeMediaWidth(preview,width,132f,homeMediaKey(entry))
+        video->homeMediaWidth(preview,width,112f,homeMediaKey(entry))
+        else->width
+    }
+    val frame=when {
+        image->Modifier.fillMaxWidth().height(132.dp)
+        video->Modifier.fillMaxWidth().height(112.dp)
+        else->Modifier.fillMaxWidth().aspectRatio(.70f)
+    }
     Column(Modifier.width(cardWidth).clip(RoundedCornerShape(8.dp)).clickable{onRead(uri,mime,entry.name,-1)}){
         HomeMediaFrame(preview,entry.name,entry.kind,loading,frame)
         if(entry.kind!="image")HomeMediaTitle(entry.name)
@@ -680,9 +688,16 @@ private fun HomeRegistryMediaTile(entry:NexusRegistry.Item,onRead:(Uri,String,St
     }}
     val image=entry.mime.startsWith("image/")
     val video=entry.mime.startsWith("video/")
-    val cardWidth=if(image)homeArtworkWidth(preview,width) else width
-    val frame=if(image)Modifier.fillMaxWidth().height(132.dp)
-        else Modifier.fillMaxWidth().aspectRatio(if(video).72f else .70f)
+    val cardWidth=when {
+        image->homeMediaWidth(preview,width,132f,entry.sha256)
+        video->homeMediaWidth(preview,width,112f,entry.sha256)
+        else->width
+    }
+    val frame=when {
+        image->Modifier.fillMaxWidth().height(132.dp)
+        video->Modifier.fillMaxWidth().height(112.dp)
+        else->Modifier.fillMaxWidth().aspectRatio(.70f)
+    }
     Column(Modifier.width(cardWidth).clip(RoundedCornerShape(8.dp)).clickable{
         onRead(NexusLibraryProvider.uriForItem(context,entry),entry.mime,entry.displayName,-1)
     }){
@@ -692,18 +707,18 @@ private fun HomeRegistryMediaTile(entry:NexusRegistry.Item,onRead:(Uri,String,St
     }
 }
 
-/** An artwork shelf has one height and the actual image's proportions.
+/** Image and video shelves keep a common row height and respect media proportions.
  * Once the first preview has arrived, a later sharper decode must not resize
  * the card or shift its neighbours. Extremely wide images remain fitted. */
 @Composable
-private fun homeArtworkWidth(preview:Bitmap?,fallback:androidx.compose.ui.unit.Dp):androidx.compose.ui.unit.Dp{
-    var measured by remember{mutableStateOf<Float?>(null)}
-    androidx.compose.runtime.LaunchedEffect(preview){
+private fun homeMediaWidth(preview:Bitmap?,fallback:androidx.compose.ui.unit.Dp,height:Float,revision:String):androidx.compose.ui.unit.Dp{
+    var measured by remember(revision){mutableStateOf<Float?>(null)}
+    androidx.compose.runtime.LaunchedEffect(preview,revision){
         if(measured==null&&preview!=null&&preview.width>0&&preview.height>0)
             measured=preview.width.toFloat()/preview.height
     }
     val ratio=measured?:preview?.takeIf{it.width>0&&it.height>0}?.let{it.width.toFloat()/it.height}
-    return ratio?.let{(132f*it).coerceIn(44f,300f).dp}?:fallback
+    return ratio?.let{(height*it).coerceIn(44f,300f).dp}?:fallback
 }
 
 @Composable
@@ -715,7 +730,7 @@ private fun HomeMediaTitle(name:String){
 
 /** A stable media slot is reserved before the preview resolves. Missing
  * pixels are never silently counted as a loaded image. Original viewers
- * retain their own aspect-ratio/zoom policy; only Home posters are cropped. */
+ * retain their own aspect-ratio/zoom policy; Home thumbnails fit their frames. */
 @Composable
 private fun HomeMediaFrame(preview:Bitmap?,name:String,kind:String,loading:Boolean,modifier:Modifier){
     Box(modifier.background(NexusVisual.imageBackdrop),contentAlignment=Alignment.Center){
@@ -781,12 +796,13 @@ private fun ContinuationPreview(entry:NexusRegistry.Continuation,video:Boolean,e
             }
         }finally{loading=false}
     }}
-    Column(Modifier.width(if(video)172.dp else 100.dp).clip(RoundedCornerShape(6.dp))
+    val cardWidth=if(video)homeMediaWidth(preview,172.dp,112f,entry.identity()) else 100.dp
+    Column(Modifier.width(cardWidth).clip(RoundedCornerShape(6.dp))
         .combinedClickable(enabled=enabled,onClick=onOpen,onLongClick={
             NexusFileDetails.show(activity,entry.uri(),entry.mime(),entry.name())
         })){
         HomeMediaFrame(preview,entry.name(),if(video)"video" else "book",loading,
-            Modifier.fillMaxWidth().height(132.dp))
+            Modifier.fillMaxWidth().height(if(video)112.dp else 132.dp))
         HomeMediaTitle(entry.name())
         val progress=(entry.position().toDouble()/entry.total().coerceAtLeast(1L)).coerceIn(0.0,1.0).toFloat()
         if(entry.total()>0)LinearProgressIndicator(progress={progress},modifier=Modifier.fillMaxWidth().height(2.dp),
