@@ -21,6 +21,8 @@ class NexusNativeReferenceActivity:ComponentActivity(){
     private val worker=Executors.newSingleThreadExecutor()
     private var grant:NexusNativeReference.Grant?=null
     private var material:JSONObject?=null
+    private var selectedMaterial:String?=null
+    private var retainedRows:List<NexusReferenceInbox.Row>?=null
     private var key:Uri?=null
     private var dependencies=emptyList<Uri>()
     private var operation:CancellationSignal?=null
@@ -29,7 +31,10 @@ class NexusNativeReferenceActivity:ComponentActivity(){
     private val grantPicker=registerForActivityResult(ActivityResultContracts.OpenDocument()){uri->
         if(uri!=null)work("Read independent reviewer authority",{s->
             val g=NexusNativeReference.parse(NexusNativeResearch.readSelected(this,uri))
-            g to matchingMaterial(g,s)
+            g to if(selectedMaterial==null)matchingMaterial(g,s) else {
+                val selected=NexusReferenceInbox.read(this,checkNotNull(selectedMaterial),s)
+                NexusNativeReference.matchMaterial(g,selected);selected
+            }
         }){(g,matched)->grant=g;material=matched;key=null;dependencies=emptyList();form(
             if(matched==null)"Independent grant selected; no matching local pair" else "Exact retained score-free pair bound")}
     }
@@ -37,7 +42,7 @@ class NexusNativeReferenceActivity:ComponentActivity(){
         val g=grant
         if(uri!=null&&g!=null)work("Verify score-free source pair",{
             JSONObject(NexusNativeResearch.readSelected(this,uri,16*1024*1024)).also{NexusNativeReference.matchMaterial(g,it)}
-        }){material=it;form("Exact score-free pair bound")}
+        }){material=it;selectedMaterial=null;form("Exact score-free pair bound")}
     }
     private val packagePicker=registerForActivityResult(ActivityResultContracts.OpenDocument()){uri->
         val g=grant
@@ -47,7 +52,17 @@ class NexusNativeReferenceActivity:ComponentActivity(){
     }
     private val keyPicker=registerForActivityResult(ActivityResultContracts.OpenDocument()){uri->if(uri!=null){key=uri;form("Reviewer signing key selected")}}
     private val depsPicker=registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()){uris->dependencies=uris.distinct();form("Exact native source dependencies selected")}
-    override fun onCreate(savedInstanceState:Bundle?){super.onCreate(savedInstanceState);form()}
+    override fun onCreate(savedInstanceState:Bundle?){
+        super.onCreate(savedInstanceState)
+        selectedMaterial=savedInstanceState?.getString("reference.material")?.takeIf{NexusCorpusProtocol.sha.matches(it)}
+        form();refreshInbox()
+    }
+    override fun onSaveInstanceState(outState:Bundle){
+        outState.putString("reference.material",selectedMaterial);super.onSaveInstanceState(outState)
+    }
+    private fun refreshInbox(){
+        work("Read retained reference inbox",{s->NexusReferenceInbox.rows(this,s)}){rows->retainedRows=rows;form()}
+    }
     private fun showContent(root:android.view.View){
         androidx.core.view.WindowCompat.setDecorFitsSystemWindows(window,false)
         androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(root){view,insets->
@@ -71,7 +86,32 @@ class NexusNativeReferenceActivity:ComponentActivity(){
         if(isFinishing||isDestroyed)return
         val root=column()
         text(root,"Independent portrait reference").textSize=22f
-        text(root,"Review exact original pairs and grounded regions without prediction scores. A separately signed reviewer grant and actual source dependencies are required.")
+        text(root,"Inspect original pairs and grounded regions without prediction scores. Independent reviewer authority and exact source dependencies remain required.")
+        text(root,"Retained reference inbox").textSize=18f
+        val rows=retainedRows
+        text(root,if(rows==null)"Reference inbox not yet loaded" else "${rows.size} retained pair(s); this is not a count of unresolved adjudications.")
+        if(selectedMaterial!=null)text(root,"Selected evidence: "+selectedMaterial!!.take(16))
+        button(root,"Select retained reference",rows?.isNotEmpty()==true){
+            val current=retainedRows.orEmpty()
+            val labels=current.map{it.label}.toTypedArray()
+            AlertDialog.Builder(this).setTitle("Select exact original pair").setItems(labels){_,index->
+                val selected=current[index]
+                work("Read exact retained reference",{s->
+                    NexusReferenceInbox.read(this,selected.digest,s)
+                }){value->
+                    // A previously selected independent reviewer must not
+                    // be silently reused for a different assigned source pair.
+                    val g=grant
+                    if(g!=null&&runCatching{NexusNativeReference.matchMaterial(g,value)}.isFailure){
+                        grant=null;key=null;dependencies=emptyList()
+                    }
+                    selectedMaterial=selected.digest
+                    material=if(grant==null)null else value
+                    form(if(grant==null)"Select matching independent reviewer authority" else "Exact retained pair bound")
+                }
+            }.setNegativeButton("Cancel",null).show()
+        }
+        button(root,"Refresh retained references"){refreshInbox()}
         button(root,"Select independent reviewer opening"){grantPicker.launch(arrayOf("application/json","text/*","application/octet-stream"))}
         grant?.let{g->
             text(root,"Reviewer: "+g.namespace+"\nRevision: "+g.revision+"\nAssigned pair: "+g.planId+
@@ -79,7 +119,8 @@ class NexusNativeReferenceActivity:ComponentActivity(){
             button(root,"Select score-free review material"){materialPicker.launch(arrayOf("application/json","text/*","application/octet-stream"))}
             button(root,"Choose matching retained score-free pair"){
                 work("Find exact retained score-free pair",{s->
-                    matchingMaterial(g,s)?:throw java.io.IOException("No matching score-free pair retained")
+                    if(selectedMaterial!=null)NexusReferenceInbox.read(this,checkNotNull(selectedMaterial),s).also{NexusNativeReference.matchMaterial(g,it)}
+                    else matchingMaterial(g,s)?:throw java.io.IOException("No matching score-free pair retained")
                 }){material=it;form("Retained score-free pair bound")}
             }
             text(root,if(material==null)"No score-free presentation bound" else "Exact score-free original pair bound")
@@ -107,12 +148,7 @@ class NexusNativeReferenceActivity:ComponentActivity(){
         for(file in NexusNativeReference.retainedMaterial(this)){
             s.throwIfCanceled()
             try{
-                val actual=JSONObject(file.inputStream().use{input->
-                    val out=java.io.ByteArrayOutputStream();val block=ByteArray(8192)
-                    while(true){s.throwIfCanceled();val n=input.read(block);if(n<0)break
-                        require(n>0&&n<=16*1024*1024-out.size());out.write(block,0,n)}
-                    out.toByteArray().toString(Charsets.UTF_8)
-                })
+                val actual=NexusReferenceInbox.readFile(file,s)
                 NexusNativeReference.matchMaterial(g,actual)
                 s.throwIfCanceled()
                 return actual

@@ -212,6 +212,10 @@ class NexusPremiumHomeActivity : ComponentActivity() {
         query=savedInstanceState?.getString("nexus_query") ?: navigation.getString("query","").orEmpty()
         showSearch=savedInstanceState?.getBoolean("nexus_search") ?: navigation.getBoolean("search",query.isNotBlank())
         if(intent?.action==com.ailm.android.MainActivity.ACTION_OPEN_AUTOMATION)activeSection="Activity"
+        if(intent?.action==NexusReferenceInbox.ACTION_OPEN_REVIEW){
+            recordFrame();activeSection="Review";query="";showSearch=false
+            NexusReferenceInbox.dismissNotification(this)
+        }
         window.statusBarColor=android.graphics.Color.TRANSPARENT
         window.navigationBarColor=android.graphics.Color.TRANSPARENT
         WindowCompat.setDecorFitsSystemWindows(window,false)
@@ -333,6 +337,7 @@ class NexusPremiumHomeActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         if(intent.action==com.ailm.android.MainActivity.ACTION_OPEN_AUTOMATION)activeSection="Activity"
+        if(intent.action==NexusReferenceInbox.ACTION_OPEN_REVIEW){navigate("Review");NexusReferenceInbox.dismissNotification(this)}
     }
 
     override fun onResume(){

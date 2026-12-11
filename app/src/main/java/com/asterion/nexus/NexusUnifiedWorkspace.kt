@@ -351,7 +351,7 @@ private fun NexusCombinedReview(onCoreRoute:(String)->Unit,showFilesInitially:Bo
             LaunchedEffect(Unit){
                 while(true){
                     retainedPairs=withContext(Dispatchers.IO){
-                        runCatching{NexusNativeReference.retainedMaterial(activity).size}.getOrNull()
+                        runCatching{NexusReferenceInbox.count(activity)}.getOrNull()
                     }
                     kotlinx.coroutines.delay(5000L)
                 }
@@ -364,7 +364,7 @@ private fun NexusCombinedReview(onCoreRoute:(String)->Unit,showFilesInitially:Bo
                     }){Text("Series and Character review")}
                     TextButton(modifier=Modifier.weight(1f),onClick={
                         activity.startActivity(Intent(activity,NexusNativeReferenceActivity::class.java))
-                    }){Text("Independent reference review"+(retainedPairs?.takeIf{it>0}?.let{" ($it retained)"}?:""))}
+                    }){Text("Reference inbox"+(retainedPairs?.takeIf{it>0}?.let{" ($it)"}?:""))}
                 }
             }
         }

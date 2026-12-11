@@ -238,7 +238,7 @@ internal object NexusNativeResearch {
                     cap.getString("authority")=="Authorized"){"Actual authorized signed E09 revision required"}
                 if(calibrationRights!=null){
                     require(config.optJSONObject("portraitCalibrationCapture")?.optBoolean("enabled")==true)
-                    actual.bindResearchCalibration(CalibrationSinks(dir,journal,calibrationRights))
+                    actual.bindResearchCalibration(CalibrationSinks(c.applicationContext,dir,journal,calibrationRights))
                 }
                 signal.throwIfCanceled()
                 return Session(actual,resources.asReversed().toList())
@@ -252,7 +252,7 @@ internal object NexusNativeResearch {
     /** Exact already-signed calibration rights only. The runtime verifies
      * the proof; the host never manufactures a positive review or label.
      * Prediction receipts and score-free material have separate sinks. */
-    private class CalibrationSinks(private val root:File,private val journal:File,rights:JSONArray):NexusResearch.CalibrationGrant{
+    private class CalibrationSinks(private val context:Context,private val root:File,private val journal:File,rights:JSONArray):NexusResearch.CalibrationGrant{
         private val envelopes=JSONArray(rights.toString()).also{require(it.length() in 1..4096)}
         override fun authorize(requirements:JSONObject):JSONObject?{
             require(requirements.getBoolean("requiresSeparateSourceRights")&&!requirements.getBoolean("predictionScoresSupplied")&&
@@ -293,6 +293,10 @@ internal object NexusNativeResearch {
             require(blindReview.keys().asSequence().toSet()==setOf("sourcePair","reviewMasks","predictionScoresSupplied")&&
                 !blindReview.getBoolean("predictionScoresSupplied"))
             retain("independent-review-material",blindReview)
+            // Notification failure never discards native evidence or aborts the signed journal.
+            runCatching{NexusReferenceInbox.changed(context)}.onFailure{
+                android.util.Log.w("NexusReferenceInbox","Reference retained; notification deferred",it)
+            }
         }
     }
 }
