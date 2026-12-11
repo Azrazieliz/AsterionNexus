@@ -857,7 +857,11 @@ private fun NexusHome(
     BoxWithConstraints(Modifier.fillMaxSize().background(CanvasColor).imePadding().nestedScroll(scrollObserver)
         .semantics{customActions=listOf(CustomAccessibilityAction("Open navigation"){chromeVisible=true;showMore=false;true})}){
         val stackedChrome=maxWidth<280.dp
-        Column(Modifier.fillMaxSize().then(if(cloudContent)Modifier else Modifier.systemBarsPadding())){
+        // Cloud folder cards and search share the same top safe area. The
+        // separate viewer activities stay edge-to-edge for immersive media.
+        val browserInsets=if(cloudContent)Modifier.statusBarsPadding().displayCutoutPadding()
+            else Modifier.systemBarsPadding()
+        Column(Modifier.fillMaxSize().then(browserInsets)){
             if(librarySearch&&showSearch){
                 LaunchedEffect(Unit){searchFocus.requestFocus()}
                 OutlinedTextField(value=query,onValueChange=onQuery,singleLine=true,
@@ -865,7 +869,7 @@ private fun NexusHome(
                     leadingIcon={NexusActionMark("Search",MutedColor,18)},
                     trailingIcon={IconButton(onClick={focus.clearFocus();onShowSearch(false);onQuery("")}){
                         NexusActionMark("Close",MutedColor,18,"Close search")
-                    }},modifier=Modifier.fillMaxWidth().then(if(cloudContent)Modifier.statusBarsPadding() else Modifier).padding(horizontal=8.dp,vertical=2.dp).focusRequester(searchFocus),
+                    }},modifier=Modifier.fillMaxWidth().padding(horizontal=8.dp,vertical=2.dp).focusRequester(searchFocus),
                     shape=RoundedCornerShape(15.dp))
             }
             workspaceStates.SaveableStateProvider(section+":"+cloudMedia+":"+effectiveCloudScope){
