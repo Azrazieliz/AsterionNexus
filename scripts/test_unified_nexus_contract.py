@@ -207,7 +207,14 @@ def check():
     assert 'fun select(target:String,choice:String,resume:Boolean=false)' in shell and 'onRoute("Cloud")' in shell and 'onRoute("CloudConnect")' in shell and '"CloudConnect","Review:files"->onRoute(target)' in shell, "Source workflows must remain reachable"
     assert shell.count('AnimatedVisibility(visible=!showSearch&&chromeVisible') >= 2
     assert 'nestedScroll(scrollObserver)' in shell and 'chromeVisible=false;showMore=false;showTools=false;toolGroup=""' in shell
-    assert 'override fun onPostScroll(consumed:Offset,available:Offset,source:NestedScrollSource):Offset' in shell and 'lastMovement.set(android.os.SystemClock.elapsedRealtime())' in shell and 'android.os.SystemClock.elapsedRealtime()-lastMovement.get()>=400L' in shell and 'Column(Modifier.fillMaxSize().then(if(cloudContent)Modifier else Modifier.systemBarsPadding()))' in shell, "Contextual controls must yield to scrolling and occupy safe layout slots"
+    assert 'override fun onPostScroll(consumed:Offset,available:Offset,source:NestedScrollSource):Offset' in shell and 'lastMovement.set(android.os.SystemClock.elapsedRealtime())' in shell and 'android.os.SystemClock.elapsedRealtime()-lastMovement.get()>=400L' in shell
+    assert 'safeDrawingPadding().nestedScroll(scrollObserver)' in shell and 'padding(bottom=transientBottom)' in shell
+    assert 'showSearch||!chromeVisible->0.dp' in shell and 'snapshotFlow{afterMovement}.first{it}' in shell, "No permanent idle or scrolling reservation"
+    assert 'direction*delta.x>=48.dp.toPx()' in shell and 'CustomAccessibilityAction("Open navigation")' in shell
+    assert 'val destination=NexusNavigationFrame.destination(section)' in shell and 'visible=!showSearch&&chromeVisible&&destination!="Astra"' in shell
+    assert 'padding(top=if(folderTools)64.dp else 0.dp)' in cloud_media
+    device_folders=(APP/"java/com/asterion/nexus/NexusDeviceFolders.kt").read_text(encoding="utf-8")
+    assert 'if(atRoots)DevicePath()' in device_folders and 'padding(top=if(chromeVisible)64.dp else 0.dp)' in device_folders
     assert 'val ratio=thumbnail?.let{' in shell, "Media tiles must preserve original aspect ratio"
     home=(APP/"java/com/asterion/nexus/NexusLibraryHome.kt").read_text(encoding="utf-8")
     assert 'registry.searchDevicePage("",0,48,category)' in home, "Never surface publication staging on Home"

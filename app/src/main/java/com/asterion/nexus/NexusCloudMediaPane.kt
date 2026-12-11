@@ -542,7 +542,9 @@ internal fun NexusCloudMediaPane(
     LaunchedEffect((directory.folders+directory.files).map{it.version},allPagesLoaded){
         selectedKeys=NexusFolderSelectionPolicy.retain(selectedKeys,(directory.folders+directory.files).map{it.version},allPagesLoaded)
     }
+    val requestChrome=LocalNexusRequestChrome.current
     fun toggle(item:CloudMedia){
+        requestChrome()
         selectedKeys=if(item.version in selectedKeys)selectedKeys-item.version else selectedKeys+item.version
     }
     fun open(item: CloudMedia,position:Long=-1L) {
@@ -583,8 +585,9 @@ internal fun NexusCloudMediaPane(
         if (!busy && hasMore && rows.isEmpty() && folders.isEmpty()) prefetch(0, 0, 1)
     }
 
+        val folderTools=accounts.isNotEmpty()&&LocalNexusChromeVisible.current
         Box(Modifier.fillMaxSize()){
-        Column(Modifier.fillMaxSize()){
+        Column(Modifier.fillMaxSize().padding(top=if(folderTools)64.dp else 0.dp)){
             if (!compact&&folders.isNotEmpty() && rows.isNotEmpty() && !(bookLayout&&NexusFolderPolicy.bookLocation(path))) {
                 val rail = rememberLazyListState()
                 NexusRestoreListAnchor(rail,folders.map{it.version},anchorContext,allPagesLoaded,hasMore&&!busy,::more)
@@ -611,7 +614,7 @@ internal fun NexusCloudMediaPane(
                 val last by remember{derivedStateOf{list.layoutInfo.visibleItemsInfo.lastOrNull()?.index?:-1}}
                 LaunchedEffect(last,files.size,hasMore,busy){prefetch(last,files.size,8)}
                 LazyColumn(state=list,modifier=Modifier.weight(1f).fillMaxWidth(),
-                    contentPadding=PaddingValues(start=8.dp,end=8.dp,top=6.dp,bottom=68.dp)){
+                    contentPadding=PaddingValues(start=8.dp,end=8.dp,top=6.dp,bottom=8.dp)){
                     rowItems(files,key={it.version}){item->
                         NexusCompactFileRow(item.name,item.mime,item.size,item.modified,
                             folder=item.folder,account=labels[item.scope].takeIf{selected.size>1},
@@ -663,7 +666,7 @@ internal fun NexusCloudMediaPane(
                     prefetch(last, folders.size, 4)
                 }
                 LazyVerticalGrid(state = grid, columns = GridCells.Fixed(2), modifier = Modifier.weight(1f),
-                    contentPadding = PaddingValues(start=12.dp,end=12.dp,top=12.dp,bottom=76.dp), horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    contentPadding = PaddingValues(12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(folders, key = { it.version }) { item ->
                         FolderTile(item, labels[item.scope].takeIf { selected.size > 1 }, Modifier.fillMaxWidth(),
@@ -708,7 +711,7 @@ internal fun NexusCloudMediaPane(
                 val last by remember{derivedStateOf{grid.layoutInfo.visibleItemsInfo.lastOrNull()?.index?:-1}}
                 LaunchedEffect(last,rows.size,hasMore,busy){prefetch(last,rows.size,6)}
                 LazyVerticalGrid(columns=GridCells.Fixed(2),state=grid,modifier=Modifier.weight(1f),
-                    contentPadding=PaddingValues(start=8.dp,end=8.dp,top=8.dp,bottom=72.dp),horizontalArrangement=Arrangement.spacedBy(8.dp),
+                    contentPadding=PaddingValues(8.dp),horizontalArrangement=Arrangement.spacedBy(8.dp),
                     verticalArrangement=Arrangement.spacedBy(10.dp)){
                     items(rows,key={it.version}){item->
                         val bitmap=cloudPreview(item,clients,previewDispatcher,true)
@@ -746,7 +749,7 @@ internal fun NexusCloudMediaPane(
                             item.mime.startsWith("image/")->1f
                             else->3.8f
                         }
-                    },onVisible={last=it},contentPadding=PaddingValues(bottom=64.dp),
+                    },onVisible={last=it},contentPadding=PaddingValues(bottom=4.dp),
                     anchorScope=anchorContext,entriesComplete=allPagesLoaded,
                     restoreCanPage=hasMore&&!busy,onMissingAnchor={requestMore()}){item,cellSize,onRatio->
                         val book=NexusFolderPolicy.visible("Books",item.path,item.mime,false)
@@ -790,9 +793,19 @@ internal fun NexusCloudMediaPane(
                     }
                 }
             }
+        if(viewOrder!="Folder order"&&!orderReady&&browse.available&&selected.isNotEmpty()){
+            Surface(Modifier.fillMaxWidth().padding(horizontal=8.dp),
+                color=NexusVisual.panel,shape=RoundedCornerShape(12.dp)){
+                Row(Modifier.padding(horizontal=10.dp),verticalAlignment=Alignment.CenterVertically){
+                    Text(if(failed)"Sort pending: folder read incomplete" else "Ordering folder · ${directory.cachedRows} entries read",
+                        Modifier.weight(1f),fontSize=12.sp,color=NexusVisual.text)
+                    TextButton(onClick={viewOrder="Folder order"}){Text("Cancel sort")}
+                }
+            }
         }
-        if(accounts.isNotEmpty()&&LocalNexusChromeVisible.current){
-            NexusFloatingPill(Modifier.align(Alignment.TopEnd).statusBarsPadding().displayCutoutPadding().padding(8.dp)){
+        }
+        if(folderTools){
+            NexusFloatingPill(Modifier.align(Alignment.TopEnd).padding(8.dp)){
                 if(selectedKeys.isNotEmpty()){
                     NexusFloatingAction("Close","Clear selection"){selectedKeys=emptyList()}
                     Box{
@@ -883,16 +896,7 @@ internal fun NexusCloudMediaPane(
             }
         }
 
-        if(viewOrder!="Folder order"&&!orderReady&&browse.available&&selected.isNotEmpty()){
-            Surface(Modifier.align(Alignment.BottomCenter).padding(start=12.dp,end=12.dp,bottom=72.dp),
-                color=NexusVisual.panel,shape=RoundedCornerShape(12.dp)){
-                Row(Modifier.padding(horizontal=10.dp),verticalAlignment=Alignment.CenterVertically){
-                    Text(if(failed)"Sort pending: folder read incomplete" else "Ordering folder · ${directory.cachedRows} entries read",
-                        Modifier.weight(1f),fontSize=12.sp,color=NexusVisual.text)
-                    TextButton(onClick={viewOrder="Folder order"}){Text("Cancel sort")}
-                }
-            }
-        }
+
         if(busy&&folderHasContent)LinearProgressIndicator(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(2.dp),
             color=NexusVisual.silver,trackColor=NexusVisual.panel)
 

@@ -383,7 +383,7 @@ internal fun NexusLibraryHome(
     // Actual destinations and active work precede a bounded selection of
     // media. No repeated module directory or placeholder media shelves.
     LazyColumn(modifier=modifier,
-        contentPadding=PaddingValues(start=10.dp,end=10.dp,top=8.dp,bottom=68.dp),
+        contentPadding=PaddingValues(start=10.dp,end=10.dp,top=8.dp,bottom=8.dp),
         verticalArrangement=Arrangement.spacedBy(12.dp)){
         if(status.isNotBlank())item(key="home-action-status"){
             Text(status,color=NexusVisual.muted,fontSize=12.sp)

@@ -18,6 +18,8 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.layout.*
@@ -216,9 +218,50 @@ internal fun NexusDeviceFolders(
         }.onFailure{error=it.message?:"Organization access unavailable";observationMessage=error}
         writeRequested=""
     }
+    val requestChrome=LocalNexusRequestChrome.current
+    val atRoots=tree==null||history.isEmpty()
+    @Composable fun BoxScope.DevicePath(){
+        if(chromeVisible)NexusFloatingPill(Modifier.align(Alignment.TopEnd).padding(8.dp)){
+            Box{
+                NexusFloatingAction("Folder","Device folders and path"){menu=true}
+                DropdownMenu(expanded=menu,onDismissRequest={menu=false}){
+                    DropdownMenuItem(text={Text("Connect folder")},onClick={menu=false;picker.launch(null)})
+                    if(tree!=null&&history.isNotEmpty()){
+                        DropdownMenuItem(text={Text("Parent folder")},onClick={menu=false;up()})
+                        names.forEachIndexed{index,name->
+                            DropdownMenuItem(text={Text(name)},onClick={
+                                menu=false;history=history.take(index+1);names=names.take(index+1)
+                            })
+                        }
+                        DropdownMenuItem(text={Text("Refresh folder")},onClick={menu=false;refresh++})
+                        if(NexusDeviceOrganization.hasWrite(activity,tree)){
+                            DropdownMenuItem(text={Text("Create folder")},onClick={menu=false;NexusDeviceOrganizationActions.createFolder(activity,tree,history.last()){refresh++}})
+                        }else DropdownMenuItem(text={Text("Enable organization access")},onClick={
+                            menu=false
+                            android.app.AlertDialog.Builder(activity).setTitle("Allow organization of this folder?")
+                                .setMessage("Select this same folder to authorize explicit move, rename, copy and folder creation operations. Existing files are not changed by granting access.")
+                                .setNegativeButton("Cancel",null).setPositiveButton("Choose folder"){_,_->writeRequested=tree.toString();writePicker.launch(tree)}.show()
+                        })
+                        if(NexusDeviceOrganization.hasRead(activity,tree))
+                            DropdownMenuItem(text={Text("Device organization history")},onClick={menu=false;NexusDeviceOrganizationActions.history(activity,tree){refresh++}})
+                        DropdownMenuItem(text={Text("Cross-storage copy history")},onClick={menu=false;NexusMixedStorageActions.history(activity){refresh++}})
+                        DropdownMenuItem(text={Text("Prepare device-tree previews")},onClick={menu=false;previewTree=tree})
+                        DropdownMenuItem(text={Text("Observe selected subtree incrementally")},enabled=!observationBusy,onClick={menu=false;observe(tree,history.last())})
+                        DropdownMenuItem(text={Text("Observe entire device tree")},enabled=!observationBusy,onClick={menu=false;observe(tree,null)})
+                        DropdownMenuItem(text={Text("Disconnect folder")},onClick={
+                            menu=false;registry.remove(tree)
+                            roots=registry.roots().filter{it.authority!=FgTeraboxDocumentsProvider.AUTHORITY}
+                            treeText="";history=emptyList();names=emptyList()
+                        })
+                    }
+                    roots.forEach{uri->DropdownMenuItem(text={Text(rootName(uri))},onClick={menu=false;select(uri)})}
+                }
+            }
+        }
+    }
     previewTree?.let{chosen->NexusDevicePreviewDialog(chosen){previewTree=null}}
     Box(modifier.fillMaxSize()){
-    Column(Modifier.fillMaxSize().safeDrawingPadding()){
+    Column(Modifier.fillMaxSize().safeDrawingPadding().padding(top=if(atRoots&&chromeVisible)64.dp else 0.dp)){
         if(observationBusy)LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
         if(observationMessage.isNotBlank())Text(observationMessage,color=NexusVisual.muted,fontSize=12.sp,modifier=Modifier.padding(horizontal=10.dp,vertical=4.dp))
         if(tree==null&&treeText.isNotEmpty()){
@@ -323,20 +366,30 @@ internal fun NexusDeviceFolders(
             LaunchedEffect(rows,busy,next,problem){
                 selected=NexusFolderSelectionPolicy.retain(selected,rows.map(::version),!busy&&!next&&problem.isBlank())
             }
-            fun toggle(row:DeviceChild){val k=version(row);selected=if(k in selected)selected-k else selected+k}
+            fun toggle(row:DeviceChild){requestChrome();val k=version(row);selected=if(k in selected)selected-k else selected+k}
 
             if(busy)LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
             if(problem.isNotBlank())Row(verticalAlignment=Alignment.CenterVertically){
                 Text(problem,Modifier.weight(1f).padding(10.dp),fontSize=12.sp)
                 TextButton(onClick={refresh++}){Text("Retry")}
             }
+            if(viewOrder!="Folder order"&&!orderReady){
+                Surface(Modifier.fillMaxWidth().padding(horizontal=8.dp),
+                    shape=RoundedCornerShape(12.dp),color=NexusVisual.panel){
+                    Row(Modifier.padding(horizontal=10.dp),verticalAlignment=Alignment.CenterVertically){
+                        Text(if(problem.isBlank())"Ordering folder · ${rows.size} entries read" else "Sort pending: folder read incomplete",
+                            Modifier.weight(1f),fontSize=12.sp,color=NexusVisual.text)
+                        TextButton(onClick={viewOrder="Folder order"}){Text("Cancel sort")}
+                    }
+                }
+            }
             Box(Modifier.weight(1f).fillMaxWidth()){
             key(treeText,id){
-            NexusAdaptiveGallery(shown,columns,{columns=it},Modifier.fillMaxSize(),
+            NexusAdaptiveGallery(shown,columns,{columns=it},Modifier.fillMaxSize().padding(top=if(chromeVisible)64.dp else 0.dp),
                 keyOf={it.uri.toString()+":"+it.modified+":"+it.size},
                 initialRatio={if(it.folder)1.3f else if(it.mime.startsWith("video/"))16f/9f else if(it.mime.startsWith("image/"))1f else 3.8f},
                 onVisible={last=it},
-                contentPadding=PaddingValues(bottom=68.dp),
+                contentPadding=PaddingValues(bottom=4.dp),
                 anchorScope=anchorContext,entriesComplete=!busy&&!next&&problem.isBlank(),
                 restoreCanPage=next&&!busy&&rows.isNotEmpty(),onMissingAnchor={requestPage()},
                 footer={
@@ -368,73 +421,32 @@ internal fun NexusDeviceFolders(
                     }
                 }
             }
-            if(viewOrder!="Folder order"&&!orderReady){
-                Surface(Modifier.align(Alignment.BottomCenter).padding(start=12.dp,end=12.dp,bottom=68.dp),
-                    shape=RoundedCornerShape(12.dp),color=NexusVisual.panel){
-                    Row(Modifier.padding(horizontal=10.dp),verticalAlignment=Alignment.CenterVertically){
-                        Text(if(problem.isBlank())"Ordering folder · ${rows.size} entries read" else "Sort pending: folder read incomplete",
-                            Modifier.weight(1f),fontSize=12.sp,color=NexusVisual.text)
-                        TextButton(onClick={viewOrder="Folder order"}){Text("Cancel sort")}
+
+            if(selected.isNotEmpty()&&chromeVisible)NexusFloatingPill(
+                Modifier.align(Alignment.TopStart).padding(start=8.dp,top=8.dp,end=64.dp)){
+                Row(Modifier.horizontalScroll(rememberScrollState())){
+                    NexusFloatingAction("Close","Clear selection"){selected=emptyList()}
+                    NexusFloatingAction("Review",selected.size.toString()+" selected; select all loaded items"){selected=shown.map(::version)}
+                    val chosen=rows.filter{version(it) in selected}
+                    if(chosen.size==selected.size&&NexusDeviceOrganization.hasRead(activity,tree))
+                        NexusFloatingAction("Folder","Organize selected originals"){
+                            NexusDeviceOrganizationActions.show(activity,tree,id,chosen.map{
+                                NexusDeviceOrganization.Pick(it.id,it.name,it.mime,it.size,it.modified)
+                            }){selected=emptyList();refresh++}
+                        }
+                    val item=shown.singleOrNull{selected.size==1&&version(it)==selected.first()}
+                    if(item!=null&&!item.folder)NexusFloatingAction("More","File actions"){
+                        NexusFileDetails.show(activity,item.uri,item.mime,item.name)
                     }
                 }
             }
-            if(selected.isNotEmpty()&&chromeVisible)NexusFloatingPill(Modifier.align(Alignment.TopStart).padding(8.dp)){
-                NexusFloatingAction("Close","Clear selection"){selected=emptyList()}
-                NexusFloatingAction("Review",selected.size.toString()+" selected; select all loaded items"){selected=shown.map(::version)}
-                val chosen=rows.filter{version(it) in selected}
-                if(chosen.size==selected.size&&NexusDeviceOrganization.hasRead(activity,tree))
-                    NexusFloatingAction("Folder","Organize selected originals"){
-                        NexusDeviceOrganizationActions.show(activity,tree,id,chosen.map{
-                            NexusDeviceOrganization.Pick(it.id,it.name,it.mime,it.size,it.modified)
-                        }){selected=emptyList();refresh++}
-                    }
-                val item=shown.singleOrNull{selected.size==1&&version(it)==selected.first()}
-                if(item!=null&&!item.folder)NexusFloatingAction("More","File actions"){
-                    NexusFileDetails.show(activity,item.uri,item.mime,item.name)
-                }
-            }
+            DevicePath()
 
             }
             }
         }
     }
-    if(LocalNexusChromeVisible.current)NexusFloatingPill(Modifier.align(Alignment.TopEnd).padding(8.dp)){
-        Box{
-            NexusFloatingAction("Folder","Device folders and path"){menu=true}
-            DropdownMenu(expanded=menu,onDismissRequest={menu=false}){
-                DropdownMenuItem(text={Text("Connect folder")},onClick={menu=false;picker.launch(null)})
-                if(tree!=null&&history.isNotEmpty()){
-                    DropdownMenuItem(text={Text("Parent folder")},onClick={menu=false;up()})
-                    names.forEachIndexed{index,name->
-                        DropdownMenuItem(text={Text(name)},onClick={
-                            menu=false;history=history.take(index+1);names=names.take(index+1)
-                        })
-                    }
-                    DropdownMenuItem(text={Text("Refresh folder")},onClick={menu=false;refresh++})
-                    if(NexusDeviceOrganization.hasWrite(activity,tree)){
-                        DropdownMenuItem(text={Text("Create folder")},onClick={menu=false;NexusDeviceOrganizationActions.createFolder(activity,tree,history.last()){refresh++}})
-                    }else DropdownMenuItem(text={Text("Enable organization access")},onClick={
-                        menu=false
-                        android.app.AlertDialog.Builder(activity).setTitle("Allow organization of this folder?")
-                            .setMessage("Select this same folder to authorize explicit move, rename, copy and folder creation operations. Existing files are not changed by granting access.")
-                            .setNegativeButton("Cancel",null).setPositiveButton("Choose folder"){_,_->writeRequested=tree.toString();writePicker.launch(tree)}.show()
-                    })
-                    if(NexusDeviceOrganization.hasRead(activity,tree))
-                        DropdownMenuItem(text={Text("Device organization history")},onClick={menu=false;NexusDeviceOrganizationActions.history(activity,tree){refresh++}})
-                    DropdownMenuItem(text={Text("Cross-storage copy history")},onClick={menu=false;NexusMixedStorageActions.history(activity){refresh++}})
-                    DropdownMenuItem(text={Text("Prepare device-tree previews")},onClick={menu=false;previewTree=tree})
-                    DropdownMenuItem(text={Text("Observe selected subtree incrementally")},enabled=!observationBusy,onClick={menu=false;observe(tree,history.last())})
-                    DropdownMenuItem(text={Text("Observe entire device tree")},enabled=!observationBusy,onClick={menu=false;observe(tree,null)})
-                    DropdownMenuItem(text={Text("Disconnect folder")},onClick={
-                        menu=false;registry.remove(tree)
-                        roots=registry.roots().filter{it.authority!=FgTeraboxDocumentsProvider.AUTHORITY}
-                        treeText="";history=emptyList();names=emptyList()
-                    })
-                }
-                roots.forEach{uri->DropdownMenuItem(text={Text(rootName(uri))},onClick={menu=false;select(uri)})}
-            }
-        }
-    }
+    if(atRoots)DevicePath()
     }
 }
 
