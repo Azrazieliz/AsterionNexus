@@ -722,10 +722,12 @@ private fun homeMediaWidth(preview:Bitmap?,fallback:androidx.compose.ui.unit.Dp,
 }
 
 @Composable
-private fun HomeMediaTitle(name:String){
+private fun HomeMediaTitle(name:String,continuation:Boolean=false){
+    val frame=if(continuation)Modifier.fillMaxWidth() else Modifier.fillMaxWidth().heightIn(min=42.dp)
     Text(name.substringBeforeLast('.',name).replace('_',' '),
-        Modifier.fillMaxWidth().heightIn(min=42.dp).padding(horizontal=5.dp,vertical=4.dp),
-        color=NexusVisual.text,fontSize=12.sp,maxLines=3,overflow=TextOverflow.Ellipsis)
+        frame.padding(horizontal=5.dp,vertical=4.dp),
+        color=NexusVisual.text,fontSize=12.sp,minLines=if(continuation)2 else 1,
+        maxLines=if(continuation)2 else 3,overflow=TextOverflow.Ellipsis)
 }
 
 /** A stable media slot is reserved before the preview resolves. Missing
@@ -796,14 +798,14 @@ private fun ContinuationPreview(entry:NexusRegistry.Continuation,video:Boolean,e
             }
         }finally{loading=false}
     }}
-    val cardWidth=if(video)homeMediaWidth(preview,172.dp,112f,entry.identity()) else 100.dp
+    val cardWidth=if(video)homeMediaWidth(preview,172.dp,132f,entry.identity()) else 100.dp
     Column(Modifier.width(cardWidth).clip(RoundedCornerShape(6.dp))
         .combinedClickable(enabled=enabled,onClick=onOpen,onLongClick={
             NexusFileDetails.show(activity,entry.uri(),entry.mime(),entry.name())
         })){
         HomeMediaFrame(preview,entry.name(),if(video)"video" else "book",loading,
-            Modifier.fillMaxWidth().height(if(video)112.dp else 132.dp))
-        HomeMediaTitle(entry.name())
+            Modifier.fillMaxWidth().height(132.dp))
+        HomeMediaTitle(entry.name(),continuation=true)
         val progress=(entry.position().toDouble()/entry.total().coerceAtLeast(1L)).coerceIn(0.0,1.0).toFloat()
         if(entry.total()>0)LinearProgressIndicator(progress={progress},modifier=Modifier.fillMaxWidth().height(2.dp),
             color=NexusVisual.silver,trackColor=NexusVisual.panel)
