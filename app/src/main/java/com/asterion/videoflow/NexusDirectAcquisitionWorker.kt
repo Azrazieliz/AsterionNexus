@@ -18,6 +18,7 @@ import com.asterion.nexus.NexusCloudPublication
 import com.asterion.nexus.NexusLibraryProvider
 import com.asterion.nexus.NexusRegistry
 import com.azrael.pixivdumpsync.DownloadStateSignals
+import com.azrael.pixivdumpsync.DirectRetryVault
 import java.net.URI
 import java.util.UUID
 import java.util.concurrent.TimeUnit
@@ -26,7 +27,10 @@ import java.util.concurrent.TimeUnit
 class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Worker(context,params) {
     override fun doWork():Result {
         val app=applicationContext
-        val address=inputData.getString("address") ?: return Result.failure(workDataOf("problem" to "Direct request is missing."))
+        val sealed=inputData.getString("sealedAddress") ?: return Result.failure(workDataOf("problem" to "Direct request is missing."))
+        val address=try{DirectRetryVault.reveal(sealed)}catch(e:Exception){
+            return Result.failure(workDataOf("problem" to "Direct request credentials are unavailable. Submit the selected original again."))
+        }
         val admission=NexusDirectAcquisition.admissionProblem(address)
         if(admission!=null)return Result.failure(workDataOf("problem" to admission))
         if(!com.azrael.pixivdumpsync.AppPower.enabled(app))return Result.retry()
@@ -50,7 +54,7 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
                 catch(e:Exception){
                     return Result.failure(workDataOf("routeBlocked" to true,
                         "problem" to "Download needs an active authorized VPN or valid configured proxy. Open Network route, then retry.",
-                        "retryAddress" to address))
+                        "retrySealedAddress" to sealed))
                 }
                 NexusDirectAcquisition.acquireRegistered(app,address,null,origin,{isStopped},{percent->
                     if(percent>=last+10){
@@ -75,9 +79,9 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
             Thread.currentThread().interrupt()
             Result.retry()
         }catch(e:Exception){
-            // Exact URL stays in app-private WorkManager data for explicit retry only.
-            // Exceptions/provider URLs are deliberately not echoed into UI or logs.
-            Result.failure(workDataOf("problem" to "The original could not be verified and saved.","retryAddress" to address))
+            // Reuse the app's keystore-sealed locator for explicit retry only.
+            // Exceptions/provider URLs are not echoed into UI or logs.
+            Result.failure(workDataOf("problem" to "The original could not be verified and saved.","retrySealedAddress" to sealed))
         }finally{
             DownloadStateSignals.changed(app)
         }
@@ -106,8 +110,17 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
         /** Invoke off the main thread; report the ID only once WorkManager confirms insertion. */
         internal fun submit(context:Context,address:String):UUID{
             NexusDirectAcquisition.admissionProblem(address)?.let{throw IllegalArgumentException(it)}
+            val sealed=DirectRetryVault.protect(address)
+            return enqueue(context,address,sealed)
+        }
+        internal fun retry(context:Context,sealed:String):UUID{
+            val address=DirectRetryVault.reveal(sealed)
+            NexusDirectAcquisition.admissionProblem(address)?.let{throw IllegalArgumentException(it)}
+            return enqueue(context,address,sealed)
+        }
+        private fun enqueue(context:Context,address:String,sealed:String):UUID{
             val request=OneTimeWorkRequestBuilder<NexusDirectAcquisitionWorker>()
-                .setInputData(workDataOf("address" to address))
+                .setInputData(workDataOf("sealedAddress" to sealed))
                 .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
                 .addTag(TAG).addTag(NAME+title(address)).addTag(TIME+System.currentTimeMillis())
                 .keepResultsForAtLeast(30,TimeUnit.DAYS).build()

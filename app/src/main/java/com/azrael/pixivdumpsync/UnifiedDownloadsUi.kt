@@ -1337,18 +1337,18 @@ object UnifiedDownloadsUi {
                 "ACTIVE"->if(job.progress.getBoolean("receiving",false))"Receiving the selected original" else "Preparing or verifying the selected original"
                 else->"Waiting to download the selected original"
             }
-            val retry=if(phase=="FAILED"||out.getBoolean("routeBlocked",false))out.getString("retryAddress") else null
+            val retry=if(phase=="FAILED"||out.getBoolean("routeBlocked",false))out.getString("retrySealedAddress") else null
             NexusQueueEntry("nexus-direct:"+job.id,"Direct original",
                 com.asterion.videoflow.NexusDirectAcquisitionWorker.title(job),
                 detail+" · Job "+job.id,phase,
                 if(phase=="DONE")100 else job.progress.getInt("percent",-1).takeIf{it>=0},
                 out.getLong("bytes",0),out.getLong("bytes",0),
                 if(retry!=null)"Retry as new job" else null,
-                retry?.let{address->
+                retry?.let{sealed->
                     {
                         kotlin.concurrent.thread(name="nexus-direct-retry"){
                             val note=try{
-                                val id=com.asterion.videoflow.NexusDirectAcquisitionWorker.submit(activity.applicationContext,address)
+                                val id=com.asterion.videoflow.NexusDirectAcquisitionWorker.retry(activity.applicationContext,sealed)
                                 "Accepted retry job "+id
                             }catch(e:com.asterion.videoflow.NexusDirectAcquisitionWorker.Unconfirmed){
                                 "Admission unconfirmed for job "+e.job
