@@ -21,6 +21,8 @@ internal fun NexusPartnerPane(){
     val ctx=LocalContext.current
     val scope=rememberCoroutineScope()
     var partners by remember{mutableStateOf<List<NexusPartnerBridge.Partner>>(emptyList())}
+    var previous by remember{mutableStateOf<List<NexusPartnerBridge.Partner>>(emptyList())}
+    var showPrevious by remember{mutableStateOf(false)}
     var history by remember{mutableStateOf<List<NexusPartnerBridge.Operation>>(emptyList())}
     var capabilities by remember{mutableStateOf<Map<String,List<NexusPartnerBridge.Action>>>(emptyMap())}
     var message by remember{mutableStateOf("")}
@@ -30,8 +32,8 @@ internal fun NexusPartnerPane(){
         busy=true
         runCatching{withContext(Dispatchers.IO){
             NexusPartnerBridge.expire(ctx)
-            NexusPartnerBridge.discover(ctx) to NexusPartnerBridge.history(ctx)
-        }}.onSuccess{partners=it.first;history=it.second}.onFailure{message=it.message?:"Discovery failed"}
+            Triple(NexusPartnerBridge.discover(ctx),NexusPartnerBridge.history(ctx),NexusPartnerBridge.previousApprovals(ctx))
+        }}.onSuccess{partners=it.first;history=it.second;previous=it.third}.onFailure{message=it.message?:"Discovery failed"}
         busy=false
     }}
     fun execute(block:()->Unit){scope.launch{
@@ -48,17 +50,15 @@ internal fun NexusPartnerPane(){
         if(busy)LinearProgressIndicator(Modifier.fillMaxWidth())
         if(message.isNotEmpty())Text(message,color=MaterialTheme.colorScheme.error)
         LazyColumn(verticalArrangement=Arrangement.spacedBy(8.dp)){
-            item{
-                Card(Modifier.fillMaxWidth()){
-                    Column(Modifier.padding(12.dp)){
-                        Text("Embedded Asterion",style=MaterialTheme.typography.titleMedium)
-                        Text("Runs inside Nexus. No separate specialist app is required.")
-                        TextButton(onClick={
-                            ctx.startActivity(android.content.Intent(ctx,NexusEmbeddedDataActivity::class.java))
-                        },enabled=!busy){Text("Library access and migration")}
-                        TextButton(onClick={
-                            ctx.startActivity(android.content.Intent(ctx,NexusAsterionWorkspaceActivity::class.java))
-                        },enabled=!busy){Text("Open Asterion workspace")}
+            // Integrated Files and Astra live in their native destinations,
+            // not in the list of independently installed certificate peers.
+            if(previous.isNotEmpty())item{
+                TextButton(enabled=!busy,onClick={showPrevious=!showPrevious}){
+                    Text(if(showPrevious)"Hide previous approvals" else "Manage previous approvals")
+                }
+                if(showPrevious)Column{
+                    previous.forEach{p->
+                        TextButton(enabled=!busy,onClick={approval=p}){Text("Revoke · "+p.pkg)}
                     }
                 }
             }

@@ -52,17 +52,29 @@ object NexusPartnerBridge {
         check(info.packageName==pkg&&info.exported){"Unexpected provider identity"}
         return signer(c,pkg)
     }
+    // Donor identities, not a label or Asterion-wide prefix match. Keep
+    // independent apps (notably KK and Control) on their signed contracts.
+    private val integrated=setOf("com.asterion.art","com.asterion.art.reconstruction",
+        "com.ailm.android","com.azrael.pixivdumpsync","com.openlocal.office","com.asterion.rounder")
+    internal fun externalTarget(pkg:String)=pkg !in integrated
+
+    // Do not erase an old approval or require the donor APK to remain
+    // installed in order to revoke it. This list cannot authorize a send.
+    internal fun previousApprovals(c:Context):List<Partner> = integrated.mapNotNull{pkg->
+        prefs(c).getString("allow:"+pkg,null)?.takeIf{it.isNotBlank()}?.let{Partner(pkg,"Previous approval",it,true)}
+    }
     fun discover(c:Context):List<Partner>{
         val launch=Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
         return c.packageManager.queryIntentActivities(launch,0).mapNotNull{entry->
             val pkg=entry.activityInfo.packageName
-            if(pkg==c.packageName)return@mapNotNull null
+            if(pkg==c.packageName||!externalTarget(pkg))return@mapNotNull null
             val sig=runCatching{requireProvider(c,pkg)}.getOrNull()?:return@mapNotNull null
             Partner(pkg,entry.loadLabel(c.packageManager).toString().take(100),sig,prefs(c).getString("allow:"+pkg,"")==sig)
         }.distinctBy{it.pkg}.sortedBy{it.label}.take(100)
     }
     /** Called only by foreground local confirmation UI. Not a bridge action. */
     @Synchronized fun approve(c:Context,p:Partner,allowed:Boolean){
+        require(!allowed||externalTarget(p.pkg)){"This workflow is integrated in Nexus"}
         val sig=if(allowed)requireProvider(c,p.pkg).also{check(it==p.signer){"Partner signer changed"}} else ""
         check(prefs(c).edit().putString("allow:"+p.pkg,sig).commit()){"Approval not saved"}
         if(!allowed){
@@ -317,6 +329,7 @@ object NexusPartnerBridge {
     /** Hand over one selected verified original through an explicitly
      * advertised asset contract and a signer-bound read lease. */
     fun send(c:Context,partner:Partner,selected:Action,item:NexusRegistry.Item):Operation{
+        require(externalTarget(partner.pkg)){"This workflow is integrated in Nexus"}
         approved(c,partner.pkg,partner.signer)
         val action=capabilities(c,partner).singleOrNull{
             it.name==selected.name&&it.intent==selected.intent&&
