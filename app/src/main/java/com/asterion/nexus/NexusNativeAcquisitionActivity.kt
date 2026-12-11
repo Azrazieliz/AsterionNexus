@@ -511,7 +511,7 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                                         batchSelection=if(it)batchSelection+id else batchSelection-id
                                     })
                                 Column(Modifier.weight(1f)){
-                                    Text(when(job.optString("kind")){"creator"->"Construction";"research"->"Research";else->"Acquisition"},style=MaterialTheme.typography.titleMedium)
+                                    Text(when(job.optString("kind")){"creator"->"Construction";"research"->"Research";"production"->"Production";else->"Acquisition"},style=MaterialTheme.typography.titleMedium)
                                     Text(job.optString("targetNamespace").ifBlank{job.getString("namespace")})
                                     job.optString("targetDerivative").takeIf{it.isNotBlank()}?.let{Text(it+" · exact retained target")}
                                     job.optJSONObject("evidenceSummary")?.let{evidence->
@@ -536,7 +536,7 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                                     TextButton(enabled=!foregroundBusy,onClick={changeJob{NexusNativeAcquisitionJobs.pause(applicationContext,id)}}){Text("Pause")}
                                 if(state in setOf("paused","blocked","waiting"))
                                     TextButton(enabled=!foregroundBusy,onClick={changeJob{NexusNativeAcquisitionJobs.resume(applicationContext,id)}}){Text("Resume")}
-                                if(state !in setOf("cancelled","withdrawn"))TextButton(enabled=!foregroundBusy,onClick={stopJobId=id}){Text("Stop job")}
+                                if(state !in setOf("cancelled","withdrawn")&&!(job.optString("kind")=="production"&&state=="boundary"))TextButton(enabled=!foregroundBusy,onClick={stopJobId=id}){Text("Stop job")}
                             }
                             if(!job.optBoolean("unreadable")&&state in setOf("paused","blocked","waiting"))
                                 TextButton(enabled=!foregroundBusy&&!batchBusy,onClick={inspectAccess(id)}){Text("Repair document access")}
@@ -546,6 +546,12 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                                         startActivity(android.content.Intent(this@NexusNativeAcquisitionActivity,NexusNativeResearchActivity::class.java)
                                             .putExtra(NexusNativeResearchActivity.EXTRA_JOB,id))
                                     }){Text("Open retained native research")}
+                                }else if(job.optString("kind")=="production"){
+                                    Text(job.optString("job"),style=MaterialTheme.typography.bodySmall)
+                                    TextButton(enabled=!foregroundBusy&&!batchBusy&&state !in setOf("queued","running","waiting"),onClick={
+                                        startActivity(android.content.Intent(this@NexusNativeAcquisitionActivity,NexusNativeAsterionActivity::class.java)
+                                            .putExtra(NexusNativeAsterionActivity.EXTRA_PRODUCTION_JOB,id))
+                                    }){Text("Open exact production journal")}
                                 }else TextButton(enabled=!foregroundBusy&&!batchBusy,onClick={restore(job)}){Text("Open exact file controls")}
                             }
                         }

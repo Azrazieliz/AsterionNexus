@@ -81,7 +81,7 @@ internal object NexusNativeAcquisitionJobs {
         .put("pageSize",g.pageSize).put("chunkBytes",g.chunkBytes).put("cacheBytes",g.cacheBytes)
         .put("readWork",g.readWork).put("originals",g.originals))
     private fun references(j:JSONObject):List<Uri> = buildList{
-        for(key in listOf("grantUri","keyUri","creatorGrantUri","creatorKeyUri","reviewerUri","researchHostKeyUri","researchCalibrationUri"))
+        for(key in listOf("grantUri","keyUri","creatorGrantUri","creatorKeyUri","reviewerUri","researchHostKeyUri","researchCalibrationUri","receiverUri"))
             if(j.has(key))add(Uri.parse(j.getString(key)))
         val rows=j.getJSONArray("dependencies")
         for(i in 0 until rows.length())add(Uri.parse(rows.getString(i)))
@@ -265,6 +265,64 @@ internal object NexusNativeAcquisitionJobs {
         return ResearchOpening(file,g,grantUri,Uri.parse(j.getString("keyUri")),Uri.parse(j.getString("researchHostKeyUri")),
             deps,calibrationUri,calibration,NexusNativeResearchContinuation.Objective.parse(j.getJSONObject("researchObjective")),run)
     }
+    data class ProductionOpening(val source:Uri,val grant:NexusNativeTaskOptions.Admission,
+        val namespace:String,val revision:String,val project:String?,val dependencies:List<Uri>,
+        val task:String,val spec:String,val profile:String)
+    internal fun productionFamily(namespace:String,revision:String,project:String?):String{
+        val journal=NexusNativeTaskOptions.journalRelativePath(revision,project)
+        return P.digest(P.canonical(JSONArray().put("production").put(namespace).put(journal)))
+    }
+    fun productionActive(c:Context,namespace:String,revision:String,project:String?):Boolean{
+        val family=productionFamily(namespace,revision,project)
+        return records(c).any{it.optString("family")==family&&it.optString("state") in activeStates}
+    }
+    /** The caller has drained its PackageView and inspected this actual native
+     * task. Retain the immutable task specification, not a second request. */
+    @Synchronized fun enqueueProduction(c:Context,source:Uri,trust:NexusNativeOpeningSettings.Saved,
+        namespace:String,revision:String,profile:String,project:String?,dependencies:List<Uri>,report:JSONObject):String{
+        require(trust.durable)
+        val state=NexusNativeProductionContinuation.state(report)
+        require(state.status in setOf("queued","paused","running")){"Select an unfinished native production task"}
+        val family=productionFamily(namespace,revision,project)
+        val id=P.digest(family+":"+state.id+":"+state.spec)
+        val previous=read(c,id)
+        require(!productionActive(c,namespace,revision,project)){"Pause existing background work in this native journal first"}
+        val j=JSONObject().put("id",id).put("family",family).put("kind","production")
+            .put("namespace",namespace).put("revision",revision).put("targetNamespace",namespace)
+            .put("targetDerivative",profile).put("receiverUri",source.toString())
+            .put("productionProject",project?:JSONObject.NULL).put("job",state.id).put("taskSpec",state.spec)
+            .put("grantUri",trust.uri.toString()).put("grantPin",trust.digest)
+            .put("dependencies",JSONArray(dependencies.map{it.toString()}))
+            .put("generation",Math.addExact(previous?.optLong("generation",0L)?:0L,1L))
+            .put("mode","advance").put("state","queued").put("receipt",report)
+            .put("updated",System.currentTimeMillis())
+        references(j).forEach{retain(c,it)}
+        productionOpening(c,j,CancellationSignal())
+        // An existing job cannot silently acquire another trust document or
+        // change its original cooperating selection on requeue.
+        if(previous!=null){
+            for(key in listOf("receiverUri","grantUri","grantPin","dependencies","productionProject"))
+                require(P.canonical(previous.opt(key))==P.canonical(j.opt(key))){"Retained production opening changed"}
+            require(previous.optString("mode")!="cancel"&&previous.optString("state")!="cancelled"){"Cancelled work cannot resume"}
+        }
+        write(c,j);previous?.let{cancelActivation(c,it)};schedule(c,j);return id
+    }
+    fun productionOpening(c:Context,j:JSONObject,signal:CancellationSignal):ProductionOpening{
+        require(j.optString("kind")=="production");requirePermissions(c,j)
+        val namespace=j.getString("namespace");val revision=j.getString("revision")
+        val project=if(j.isNull("productionProject"))null else j.getString("productionProject")
+        val family=productionFamily(namespace,revision,project)
+        val task=j.getString("job");val spec=j.getString("taskSpec")
+        NexusNativeProductionContinuation.requireIdentity(task,spec)
+        require(j.getString("family")==family&&j.getString("id")==P.digest(family+":"+task+":"+spec)){"Retained production identity changed"}
+        val raw=NexusNativeMigration.readText(c,Uri.parse(j.getString("grantUri")),signal,256*1024)
+        require(NexusNativeOpeningSettings.digest(raw.toByteArray(Charsets.UTF_8))==j.getString("grantPin")){"Retained public trust changed"}
+        val rows=j.getJSONArray("dependencies")
+        val deps=(0 until rows.length()).map{Uri.parse(rows.getString(it))}
+        val source=Uri.parse(j.getString("receiverUri"))
+        require(source.scheme=="content"&&deps.size<=256&&deps.distinct().size==deps.size&&deps.all{it.scheme=="content"&&it!=source})
+        return ProductionOpening(source,NexusNativeTaskOptions.parse(raw),namespace,revision,project,deps,task,spec,j.getString("targetDerivative"))
+    }
     internal fun evidenceSummary(g:NexusNativeAcquisition.Grant):JSONObject{
         fun count(bindings:JSONObject):Long=bindings.keys().asSequence().fold(0L){n,name->
             Math.addExact(n,bindings.getJSONObject(name).getLong("selectionCount"))
@@ -305,8 +363,11 @@ internal object NexusNativeAcquisitionJobs {
                 if(operation=="resume"){
                     // Verify the live public grant and retained dependencies
                     // before scheduling; the worker independently reopens it.
-                    if(row.optString("kind")=="research")researchOpening(c,row,CancellationSignal())
-                    else opening(c,row,CancellationSignal())
+                    when(row.optString("kind")){
+                        "research"->researchOpening(c,row,CancellationSignal())
+                        "production"->productionOpening(c,row,CancellationSignal())
+                        else->opening(c,row,CancellationSignal())
+                    }
                     resume(c,id)
                 }else pause(c,id)
                 results.put(id,JSONObject().put("requested",operation).put("state",read(c,id)?.optString("state")?:"unavailable"))
@@ -467,6 +528,9 @@ class NexusNativeAcquisitionWorker(context:Context,parameters:WorkerParameters):
         try{
             if(!NexusNativeAcquisitionJobs.update(c,id,generation,"running"))return Result.success()
             val job=checkNotNull(NexusNativeAcquisitionJobs.read(c,id))
+            if(job.optString("kind")=="production"){
+                return complete(c,id,generation,runProduction(c,job,id,generation,deadline,::current))
+            }
             if(job.optString("kind")=="research"){
                 val outcome=runResearch(c,job,id,generation,deadline,::current)
                 return complete(c,id,generation,outcome)
@@ -528,6 +592,26 @@ class NexusNativeAcquisitionWorker(context:Context,parameters:WorkerParameters):
                 NexusNativeAcquisitionJobs.update(c,id,generation,"queued",outcome.receipt);Result.retry()
             }
         }
+    private fun runProduction(c:Context,job:JSONObject,id:String,generation:Long,deadline:Long,current:()->Boolean):NexusNativeContinuation.Outcome{
+        val opening=NexusNativeAcquisitionJobs.productionOpening(c,job,signal)
+        return NexusNativeDocumentSession.open(c,opening.source,opening.grant,opening.revision,signal,true,
+            opening.dependencies,productionProject=opening.project).use{session->
+            require(session.inspection.getString("namespace")==opening.namespace&&
+                session.inspection.getString("profile")==opening.profile){"Retained production receiver changed"}
+            signal.setOnCancelListener(session.runtime::cancel)
+            try{
+                fun request(operation:String):JSONObject{
+                    signal.throwIfCanceled();check(current()){"Production activation superseded"}
+                    return JSONObject(session.runtime.request(JSONObject().put("method","derivativeTask")
+                        .put("operation",operation).put("task",opening.task).toString()))
+                }
+                NexusNativeProductionContinuation.run(opening.task,opening.spec,job.getString("mode")=="cancel",
+                    {SystemClock.elapsedRealtime()<deadline},::request){receipt->
+                    NexusNativeAcquisitionJobs.update(c,id,generation,"running",receipt)
+                }
+            }finally{signal.setOnCancelListener(null)}
+        }
+    }
     private fun runResearch(c:Context,job:JSONObject,id:String,generation:Long,deadline:Long,current:()->Boolean):NexusNativeContinuation.Outcome{
         val opening=NexusNativeAcquisitionJobs.researchOpening(c,job,signal)
         val mode=job.getString("mode")

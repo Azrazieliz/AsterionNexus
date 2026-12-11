@@ -6,11 +6,20 @@ import android.os.Bundle
 
 /** External file opening and the integrated Astra workspace share one native surface. */
 class NexusNativeAsterionActivity:Activity(){
+    companion object{const val EXTRA_PRODUCTION_JOB="nexus.production.job"}
     private var surface:NexusNativeSurface?=null
     override fun onCreate(state:Bundle?){
         super.onCreate(state)
-        val next=NexusNativeSurface(this,intent,{selection,request->startActivityForResult(selection,request)},{finish()})
-        surface=next;next.create(state)
+        val jobId=intent.getStringExtra(EXTRA_PRODUCTION_JOB)
+        val record=if(jobId!=null)runCatching{NexusNativeAcquisitionJobs.read(this,jobId)}.getOrNull() else null
+        if(jobId!=null&&(record==null||record.optString("kind")!="production"||
+            record.optString("state") in setOf("queued","running","waiting"))){finish();return}
+        val opening=if(record!=null)Intent(intent).setData(android.net.Uri.parse(record.getString("receiverUri"))) else intent
+        val project=record?.let{if(it.isNull("productionProject"))null else it.getString("productionProject")}
+        val retained=if(record!=null)Bundle(state?:Bundle()).apply{putString("nexus.inspectedRevision",record.getString("revision"))} else state
+        val next=NexusNativeSurface(this,opening,{selection,request->startActivityForResult(selection,request)},{finish()},
+            expectedProfile=record?.getString("targetDerivative"),productionProject=project)
+        surface=next;next.create(retained)
         if(!isFinishing)setContentView(next.content)
     }
     override fun onSaveInstanceState(outState:Bundle){surface?.saveState(outState);super.onSaveInstanceState(outState)}

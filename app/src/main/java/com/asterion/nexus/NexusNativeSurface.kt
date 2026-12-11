@@ -80,6 +80,7 @@ internal class NexusNativeSurface(
     private var privateTrust:JSONObject?=null
     private var busy=false
     private var compute=false
+    private var productionTrust:NexusNativeOpeningSettings.Saved?=null
     private val trustRequest=821
     private val mediaRequest=822
     private val dependencyRequest=823
@@ -130,7 +131,7 @@ internal class NexusNativeSurface(
             setOnLongClickListener{
                 val current=view
                 val revision=displayedRevision
-                if(!compute&&!busy&&current!=null&&revision!=null&&!pickerPending()){
+                if(!compute&&!busy&&current!=null&&revision!=null&&!pickerPending()&&dependencyIssue==null){
                     selectTrust(TrustChoice(current,revision,dependencyUris.toList()));true
                 }else false
             }
@@ -171,7 +172,17 @@ internal class NexusNativeSurface(
         productionAction=Button(this).apply{
             text="Production";isAllCaps=false;visibility=android.view.View.GONE
             contentDescription="Open actual retained native production tasks"
-            setOnClickListener{if(!busy&&!pickerPending())view?.showRetainedTasks()}
+            setOnClickListener{
+                if(!busy&&!pickerPending()&&recognitionReview==null)
+                    AlertDialog.Builder(this@NexusNativeSurface).setTitle("Native production")
+                        .setItems(arrayOf("Inspect retained tasks","Continue a task in background","Open native jobs")){_,which->
+                            if(!busy&&!pickerPending())when(which){
+                                0->view?.showRetainedTasks()
+                                1->chooseBackgroundProduction()
+                                2->activity.startActivity(Intent(activity,NexusNativeAcquisitionActivity::class.java))
+                            }
+                        }.show()
+            }
         }
         val statusRow=LinearLayout(this).apply{gravity=Gravity.CENTER_VERTICAL}
         statusRow.addView(status,LinearLayout.LayoutParams(0,-2,1f));statusRow.addView(productionAction)
@@ -252,7 +263,8 @@ internal class NexusNativeSurface(
         return drained
     }
 
-    private fun open(grant:NexusNativeTaskOptions.Admission?,expected:String?,durable:Boolean=false){
+    private fun open(grant:NexusNativeTaskOptions.Admission?,expected:String?,durable:Boolean=false,
+                     publicTrust:NexusNativeOpeningSettings.Saved?=null){
         if(busy||disposed.get()||pickerPending()||recognitionReview!=null)return
         if(privateReview!=null&&(grant!=null||durable))return
         val dependencies=if(grant!=null)dependencyUris.toList()else emptyList()
@@ -284,6 +296,9 @@ internal class NexusNativeSurface(
                     next.close();throw IOException("Select the actual native E08 Identification file for this artwork")
                 }
                 if(disposed.get()||cancellation.isCanceled){next.close();return@execute}
+                if(durable&&NexusNativeAcquisitionJobs.productionActive(applicationContext,next.inspection.getString("namespace"),next.revision,productionProject)){
+                    next.close();throw IOException("This exact native production journal has active background work. Pause it in Jobs before opening task controls.")
+                }
                 active=next
             }catch(e:Exception){failure=e}
             val session=active
@@ -296,6 +311,7 @@ internal class NexusNativeSurface(
                 displayedRevision=session?.revision
                 displayedRevision?.let{retainedState?.putString("nexus.inspectedRevision",it)}
                 compute=session?.compute==true
+                productionTrust=if(session?.durableTasks==true)publicTrust else null
                 if(restored!=null){
                     restored.fold(onSuccess={saved->
                         if(saved!=null){
@@ -542,7 +558,7 @@ internal class NexusNativeSurface(
                         if(choice.surface!==view||expected!=displayedRevision||choice.dependencies!=dependencyUris||pickerPending())return
                         if(remembered==null)runCatching{NexusNativeOpeningSettings.remember(this,source,expected,choice.dependencies,
                             NexusNativeOpeningSettings.Saved(trustUri,digest,durable),productionProject)}
-                        open(grant,expected,durable)
+                        open(grant,expected,durable,NexusNativeOpeningSettings.Saved(trustUri,digest,durable))
                     }
                     if(remembered!=null){admit(remembered.durable);return@fold}
                     AlertDialog.Builder(this).setTitle("Authorize exact native computation?")
@@ -557,6 +573,88 @@ internal class NexusNativeSurface(
                 },onFailure={
                     if(remembered!=null)NexusNativeOpeningSettings.forget(this,source,expected,choice.dependencies,productionProject)
                     status.text=it.message?:"Trust roots rejected"
+                })
+            }
+        }
+    }
+
+    /** No second production implementation: only select an existing native
+     * task after PackageView has returned every worker/descriptor lease. */
+    private fun chooseBackgroundProduction(after:Long?=null){
+        val trust=productionTrust?:run{status.text="Select durable public trust before scheduling native work.";return}
+        if(busy||!compute||pickerPending()||recognitionReview!=null||disposed.get())return
+        busy=true;action.isEnabled=false;dependencyAction.isEnabled=false
+        val drained=releaseView()
+        status.text="Reading retained native production tasks…"
+        io.execute{
+            var page:JSONObject?=null;var problem:Exception?=null
+            try{
+                drained.await()
+                val session=checkNotNull(active)
+                require(session.durableTasks)
+                val request=JSONObject().put("method","derivativeTask").put("operation","list").put("limit",32)
+                if(after!=null)request.put("after",after)
+                page=JSONObject(session.runtime.request(request.toString()))
+                require(page.getString("protocol")=="asterion.action-task-list/1")
+            }catch(e:Exception){problem=e}
+            val session=active
+            runOnUiThread{
+                if(disposed.get())return@runOnUiThread
+                busy=false;action.isEnabled=true;dependencyAction.isEnabled=!compute
+                if(session!=null){attach(session);productionAction.visibility=android.view.View.VISIBLE}
+                status.text=problem?.message?:"Retained native production"
+                val result=page?:return@runOnUiThread
+                try{
+                    val rows=result.getJSONArray("tasks")
+                    val candidates=(0 until rows.length()).map{rows.getJSONObject(it).getJSONObject("task")}
+                        .filter{it.optString("status") in setOf("queued","paused","running")}
+                    val labels=candidates.map{it.getString("id")+" · "+it.getString("status")+" · stage "+it.getLong("stage")}.toTypedArray()
+                    val builder=AlertDialog.Builder(this@NexusNativeSurface).setTitle("Continue existing native task")
+                        .setNegativeButton("Close",null)
+                    if(candidates.isEmpty())builder.setMessage("No unfinished tasks on this page.")
+                    else builder.setItems(labels){_,index->
+                        val selected=candidates[index]
+                        AlertDialog.Builder(this@NexusNativeSurface).setTitle("Continue this exact task?")
+                            .setMessage("Use its existing immutable inputs and native journal outside this workspace. Completed results remain available for native inspection. No new submission, learning or publication.")
+                            .setNegativeButton("Cancel",null).setPositiveButton("Continue"){_,_->
+                                enqueueBackgroundProduction(selected,trust)
+                            }.show()
+                    }
+                    val next=if(result.isNull("after"))null else result.getLong("after")
+                    if(next!=null&&!result.optBoolean("complete")&&(after==null||next>after))
+                        builder.setNeutralButton("More"){_,_->chooseBackgroundProduction(next)}
+                    builder.show()
+                }catch(e:Exception){status.text=e.message?:"Retained production list unavailable"}
+            }
+        }
+    }
+    private fun enqueueBackgroundProduction(selected:JSONObject,trust:NexusNativeOpeningSettings.Saved){
+        if(busy||!compute||productionTrust!=trust||pickerPending()||recognitionReview!=null||disposed.get())return
+        busy=true;action.isEnabled=false;dependencyAction.isEnabled=false
+        val drained=releaseView()
+        val dependencies=dependencyUris.toList()
+        io.execute{
+            val result=runCatching{
+                drained.await()
+                val session=checkNotNull(active)
+                val report=JSONObject(session.runtime.request(JSONObject().put("method","derivativeTask")
+                    .put("operation","state").put("task",selected.getString("id")).toString()))
+                val actual=NexusNativeProductionContinuation.state(report)
+                require(actual.spec==selected.getString("spec")&&actual.id==selected.getString("id")){"Selected production task changed"}
+                NexusNativeAcquisitionJobs.enqueueProduction(applicationContext,source,trust,session.inspection.getString("namespace"),
+                    session.revision,session.inspection.getString("profile"),productionProject,dependencies,report)
+            }
+            runOnUiThread{
+                if(disposed.get())return@runOnUiThread
+                busy=false;action.isEnabled=true;dependencyAction.isEnabled=!compute
+                val revision=displayedRevision
+                open(null,revision)
+                result.fold(onSuccess={id->
+                    activity.startActivity(Intent(activity,NexusNativeAcquisitionActivity::class.java))
+                },onFailure={failure->
+                    AlertDialog.Builder(this@NexusNativeSurface).setTitle("Production not scheduled")
+                        .setMessage(failure.message?:"The exact retained native task could not be scheduled.")
+                        .setPositiveButton("Close",null).show()
                 })
             }
         }
