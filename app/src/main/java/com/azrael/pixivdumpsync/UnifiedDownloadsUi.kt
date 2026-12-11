@@ -1327,7 +1327,13 @@ object UnifiedDownloadsUi {
                     com.openlocal.office.core.FgTeraboxClient.mime(row.filename))
             }
         }
-        val direct=com.asterion.videoflow.NexusDirectAcquisitionWorker.history(activity).map{job->
+        // Keep the explicitly opened UUID inside the existing per-state,
+        // per-source sample. An old job must not disappear behind newer
+        // completions; still read each queue exactly once.
+        val pinned=(activity as? com.asterion.nexus.NexusPremiumHomeActivity)?.focusedDirectDownload
+        val direct=NexusQueueRowLimiter.preferExact(
+            com.asterion.videoflow.NexusDirectAcquisitionWorker.history(activity),pinned
+        ){it.id.toString()}.map{job->
             val out=job.outputData
             val phase=com.asterion.videoflow.NexusDirectAcquisitionWorker.state(job.state,out.getBoolean("routeBlocked",false))
             val detail=when(phase){
@@ -1347,15 +1353,17 @@ object UnifiedDownloadsUi {
                 retry?.let{sealed->
                     {
                         kotlin.concurrent.thread(name="nexus-direct-retry"){
-                            val note=try{
+                            val (jobId,note)=try{
                                 val id=com.asterion.videoflow.NexusDirectAcquisitionWorker.retry(activity.applicationContext,sealed)
-                                "Accepted retry job "+id
+                                id.toString() to ("Accepted retry job "+id)
                             }catch(e:com.asterion.videoflow.NexusDirectAcquisitionWorker.Unconfirmed){
-                                "Admission unconfirmed for job "+e.job
-                            }catch(e:Exception){"Could not submit the retry."}
+                                e.job.toString() to ("Admission unconfirmed for job "+e.job)
+                            }catch(e:Exception){null to "Could not submit the retry."}
                             activity.runOnUiThread{
-                                if(!activity.isFinishing&&!activity.isDestroyed)
+                                if(!activity.isFinishing&&!activity.isDestroyed){
+                                    if(jobId!=null)(activity as? com.asterion.nexus.NexusPremiumHomeActivity)?.followDirectRetry(jobId)
                                     android.widget.Toast.makeText(activity,note,android.widget.Toast.LENGTH_LONG).show()
+                                }
                             }
                         }
                         Unit

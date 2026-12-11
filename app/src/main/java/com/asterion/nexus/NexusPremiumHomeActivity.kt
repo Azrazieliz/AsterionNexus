@@ -124,6 +124,7 @@ class NexusPremiumHomeActivity : ComponentActivity() {
     private fun restore(target:NexusNavigationFrame){
         val refresh=category!=target.category || query!=target.query || activeSection!=target.section
         activeSection=target.section
+        if(activeSection!="Transfers"){focusedDirectDownload=null;downloadOpenVersion=0L}
         category=target.category
         query=target.query
         // Restore the owner's single cloud library, not the obsolete local
@@ -180,9 +181,19 @@ class NexusPremiumHomeActivity : ComponentActivity() {
     }
     internal var focusedDirectDownload by mutableStateOf<String?>(null)
         private set
-    internal fun openDirectDownload(id:String){
+    internal var downloadOpenVersion by mutableStateOf(0L)
+        private set
+    private fun selectDownload(id:String?){
+        directDialog=false
         focusedDirectDownload=id
+        downloadOpenVersion++
+    }
+    internal fun openDirectDownload(id:String){
+        selectDownload(id)
         navigate("Transfers")
+    }
+    internal fun followDirectRetry(id:String){
+        if(activeSection=="Transfers")selectDownload(id)
     }
     private var previewEnabled by mutableStateOf(false)
     private val batch=80
@@ -221,9 +232,17 @@ class NexusPremiumHomeActivity : ComponentActivity() {
             navigation.getString("category","All").orEmpty().ifBlank{"All"}
         query=savedInstanceState?.getString("nexus_query") ?: navigation.getString("query","").orEmpty()
         showSearch=savedInstanceState?.getBoolean("nexus_search") ?: navigation.getBoolean("search",query.isNotBlank())
-        if(intent?.action==NexusDownloadNotice.ACTION_OPEN){
+        directDialog=savedInstanceState?.getBoolean("nexus_direct_dialog",false)?:false
+        if(savedInstanceState!=null){
+            // The launch Intent might still describe a previous job. Do
+            // not replay it over a later retry or deliberate navigation.
+            if(activeSection=="Transfers"){
+                focusedDirectDownload=savedInstanceState.getString("nexus_direct_focus")
+                downloadOpenVersion=savedInstanceState.getLong("nexus_download_open",0L)
+            }
+        }else if(intent?.action==NexusDownloadNotice.ACTION_OPEN){
             if(activeSection!="Transfers")recordFrame()
-            focusedDirectDownload=NexusDownloadNotice.selectedJob(intent)
+            selectDownload(NexusDownloadNotice.selectedJob(intent))
             activeSection="Transfers";query="";showSearch=false
         }
         if(intent?.action==com.ailm.android.MainActivity.ACTION_OPEN_AUTOMATION)activeSection="Activity"
@@ -353,7 +372,7 @@ class NexusPremiumHomeActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         if(intent.action==NexusDownloadNotice.ACTION_OPEN){
-            focusedDirectDownload=NexusDownloadNotice.selectedJob(intent)
+            selectDownload(NexusDownloadNotice.selectedJob(intent))
             navigate("Transfers")
         }
         if(intent.action==com.ailm.android.MainActivity.ACTION_OPEN_AUTOMATION)activeSection="Activity"
@@ -385,6 +404,9 @@ class NexusPremiumHomeActivity : ComponentActivity() {
 
     override fun onSaveInstanceState(outState:Bundle){
         outState.putString("nexus_section",activeSection)
+        outState.putBoolean("nexus_direct_dialog",directDialog)
+        outState.putString("nexus_direct_focus",focusedDirectDownload)
+        outState.putLong("nexus_download_open",downloadOpenVersion)
         outState.putStringArrayList("nexus_route_history",ArrayList(routeHistory.map{it.encode()}))
         outState.putBoolean("nexus_cloud",cloudMedia)
         outState.putString("nexus_account",cloudAccountScope)
@@ -1384,8 +1406,10 @@ private fun NexusAcquireDialog(onCancel:()->Unit,onDownloads:(String)->Unit){
     var receipt by rememberSaveable{mutableStateOf<String?>(null)}
     var confirmed by rememberSaveable{mutableStateOf(false)}
     var submitProblem by rememberSaveable{mutableStateOf<String?>(null)}
-    var url by rememberSaveable{mutableStateOf("")}
-    var attempted by rememberSaveable{mutableStateOf(false)}
+    // Never serialize a signed URL into the Activity state. Only the
+    // proposed UUID and its separately confirmed admission survive.
+    var url by remember{mutableStateOf("")}
+    var attempted by remember{mutableStateOf(false)}
     val selected=url.trim()
     val problem=if(attempted)NexusDirectAcquisition.admissionProblem(selected) else null
     AlertDialog(
@@ -1396,7 +1420,7 @@ private fun NexusAcquireDialog(onCancel:()->Unit,onDownloads:(String)->Unit){
                 Text("Direct HTTPS video file; complete bytes must be verified before library publication.",
                     color=MutedColor,fontSize=13.sp)
                 if(receipt!=null)Text(
-                    (if(confirmed)"Accepted job " else "Could not confirm admission for job ")+receipt+
+                    (if(submitting)"Confirming job " else if(confirmed)"Accepted job " else "Could not confirm admission for job ")+receipt+
                         ". Open Downloads to see this job and its outcome.",
                     modifier=Modifier.padding(top=10.dp)
                 ) else OutlinedTextField(
@@ -1411,21 +1435,22 @@ private fun NexusAcquireDialog(onCancel:()->Unit,onDownloads:(String)->Unit){
             }
         },
         confirmButton={
-            if(receipt!=null)TextButton(onClick={receipt?.let(onDownloads)}){Text("Open Downloads")}
+            if(receipt!=null)TextButton(enabled=!submitting,onClick={receipt?.let(onDownloads)}){Text("Open Downloads")}
             else TextButton(enabled=!submitting&&selected.isNotEmpty(),onClick={
                 attempted=true
                 if(NexusDirectAcquisition.admissionProblem(selected)==null){
-                    submitting=true
+                    val proposed=java.util.UUID.randomUUID()
+                    submitting=true;receipt=proposed.toString();confirmed=false
                     jobScope.launch{
                         try{
                             val id=withContext(Dispatchers.IO){
-                                com.asterion.videoflow.NexusDirectAcquisitionWorker.submit(app,selected)
+                                com.asterion.videoflow.NexusDirectAcquisitionWorker.submit(app,selected,proposed)
                             }
                             receipt=id.toString();confirmed=true
                         }catch(e:com.asterion.videoflow.NexusDirectAcquisitionWorker.Unconfirmed){
                             receipt=e.job.toString();confirmed=false
                         }catch(e:kotlinx.coroutines.CancellationException){throw e}
-                        catch(e:Exception){submitProblem="Could not submit the direct download."}
+                        catch(e:Exception){receipt=null;submitProblem="Could not submit the direct download."}
                         finally{submitting=false}
                     }
                 }

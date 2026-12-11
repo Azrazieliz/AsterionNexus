@@ -1200,7 +1200,7 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
     var onlineMessage by remember{mutableStateOf("")}
     var discoveryHasMore by remember{mutableStateOf(false)}
     var enrollment by remember{mutableStateOf(false)}
-    var directImport by remember{mutableStateOf(false)}
+    var directImport by rememberSaveable{mutableStateOf(false)}
     var following by rememberSaveable{mutableStateOf(false)}
     var controls by remember{mutableStateOf(false)}
     var filtersOpen by remember{mutableStateOf(false)}
@@ -1532,7 +1532,7 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
         var directConfirmed by rememberSaveable{mutableStateOf(false)}
         AlertDialog(onDismissRequest={if(!acquiring)directImport=false},title={Text("Acquire selected link")},
             text={Column{
-                if(directReceipt!=null)Text((if(directConfirmed)"Accepted job " else "Admission unconfirmed for job ")+directReceipt)
+                if(directReceipt!=null)Text((if(acquiring)"Confirming job " else if(directConfirmed)"Accepted job " else "Admission unconfirmed for job ")+directReceipt)
                 else {
                     UnifiedField(address,{if(!acquiring)address=it},"HTTPS address or magnet")
                     UnifiedField(name,{if(!acquiring)name=it},"Title (optional)")
@@ -1541,23 +1541,24 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
             }},
             confirmButton={
                 if(directReceipt!=null&&ctx is NexusPremiumHomeActivity)
-                    TextButton(onClick={directReceipt?.let(ctx::openDirectDownload);directImport=false}){Text("Open Downloads")}
+                    TextButton(enabled=!acquiring,onClick={directReceipt?.let(ctx::openDirectDownload);directImport=false}){Text("Open Downloads")}
                 else if(directReceipt==null)TextButton(enabled=!acquiring,onClick={
                     val url=address.trim()
                     val isMagnet=url.startsWith("magnet:?",true)
                     if(!isMagnet&&!SourceIndexParser.safe(url)){error="Enter a valid HTTPS address or magnet";return@TextButton}
                     val directProblem=if(isMagnet)"" else com.asterion.videoflow.NexusDirectAcquisition.admissionProblem(url)
                     if(directProblem==null){
-                        acquiring=true;error=""
+                        val proposed=java.util.UUID.randomUUID()
+                        acquiring=true;error="";directReceipt=proposed.toString();directConfirmed=false
                         scope.launch{
                             try{
                                 directReceipt=withContext(Dispatchers.IO){
-                                    com.asterion.videoflow.NexusDirectAcquisitionWorker.submit(ctx.applicationContext,url).toString()
+                                    com.asterion.videoflow.NexusDirectAcquisitionWorker.submit(ctx.applicationContext,url,proposed).toString()
                                 };directConfirmed=true
                             }catch(e:com.asterion.videoflow.NexusDirectAcquisitionWorker.Unconfirmed){
                                 directReceipt=e.job.toString();directConfirmed=false
                             }catch(e:CancellationException){throw e}
-                            catch(e:Exception){error="Could not submit the direct download."}
+                            catch(e:Exception){directReceipt=null;error="Could not submit the direct download."}
                             finally{acquiring=false}
                         }
                         return@TextButton
@@ -1651,6 +1652,8 @@ private fun NexusUnifiedTransfers(){
     val ctx=LocalContext.current as Activity
     val scope=rememberCoroutineScope()
     val focusedJob=(ctx as? NexusPremiumHomeActivity)?.focusedDirectDownload
+    val openVersion=(ctx as? NexusPremiumHomeActivity)?.downloadOpenVersion?:0L
+    var consumedOpen by rememberSaveable{mutableStateOf(0L)}
     var ledger by remember(ctx){mutableStateOf(NexusDownloadBoardPolicy.empty<UnifiedDownloadsUi.NexusQueueEntry>())}
     var showCounts by remember{mutableStateOf(false)}
     var issueDetails by remember{mutableStateOf<UnifiedDownloadsUi.NexusQueueEntry?>(null)}
@@ -1705,7 +1708,14 @@ private fun NexusUnifiedTransfers(){
         }
     }
     LaunchedEffect(filter){if(filter=="Publication")filter="Needs action"}
-    LaunchedEffect(focusedJob){if(focusedJob!=null)filter="Selected job"}
+    LaunchedEffect(focusedJob,openVersion){
+        if(consumedOpen!=openVersion){
+            consumedOpen=openVersion
+            filter=if(focusedJob!=null)"Selected job" else "Board"
+            issueDetails=null;pendingRemove=null;showCounts=false;actionError=null
+            refresh()
+        }else if(focusedJob==null&&filter=="Selected job")filter="Board"
+    }
     val snapshot=ledger
     val latestReadOk=snapshot.fresh
     val loaded=snapshot.loaded
@@ -1723,7 +1733,7 @@ private fun NexusUnifiedTransfers(){
     }
     val active=snapshot.rows("Board")
     val activeCount=snapshot.count("Active")
-    var transferOptions by remember{mutableStateOf(false)}
+    var transferOptions by remember(openVersion){mutableStateOf(false)}
     val chromeVisible=LocalNexusChromeVisible.current
     LaunchedEffect(chromeVisible){if(!chromeVisible)transferOptions=false}
     Column(Modifier.fillMaxSize().padding(horizontal=12.dp)){

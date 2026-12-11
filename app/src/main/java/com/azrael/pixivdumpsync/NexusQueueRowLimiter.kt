@@ -6,6 +6,15 @@ package com.azrael.pixivdumpsync
  * Source totals are calculated separately from the durable stores.
  */
 internal object NexusQueueRowLimiter {
+    fun <T> preferExact(rows:List<T>,id:String?,key:(T)->String):List<T>{
+        if(id==null)return rows
+        val index=rows.indexOfFirst{key(it)==id}
+        if(index<=0)return rows
+        return buildList(rows.size){
+            add(rows[index]);addAll(rows.subList(0,index));addAll(rows.subList(index+1,rows.size))
+        }
+    }
+
     fun isPublication(key:String):Boolean = key.startsWith("nexus-publication:") ||
         key.startsWith("nexus-staging:") || key.startsWith("open-platform:")
 

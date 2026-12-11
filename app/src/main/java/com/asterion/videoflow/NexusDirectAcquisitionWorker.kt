@@ -111,18 +111,18 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
             else->"QUEUED"
         }
         /** Invoke off the main thread; report the ID only once WorkManager confirms insertion. */
-        internal fun submit(context:Context,address:String):UUID{
+        internal fun submit(context:Context,address:String,job:UUID=UUID.randomUUID()):UUID{
             NexusDirectAcquisition.admissionProblem(address)?.let{throw IllegalArgumentException(it)}
             val sealed=DirectRetryVault.protect(address)
-            return enqueue(context,address,sealed)
+            return enqueue(context,address,sealed,job)
         }
         internal fun retry(context:Context,sealed:String):UUID{
             val address=DirectRetryVault.reveal(sealed)
             NexusDirectAcquisition.admissionProblem(address)?.let{throw IllegalArgumentException(it)}
             return enqueue(context,address,sealed)
         }
-        private fun enqueue(context:Context,address:String,sealed:String):UUID{
-            val request=OneTimeWorkRequestBuilder<NexusDirectAcquisitionWorker>()
+        private fun enqueue(context:Context,address:String,sealed:String,job:UUID=UUID.randomUUID()):UUID{
+            val request=OneTimeWorkRequestBuilder<NexusDirectAcquisitionWorker>().setId(job)
                 .setInputData(workDataOf("sealedAddress" to sealed))
                 .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
                 .addTag(TAG).addTag(NAME+title(address)).addTag(TIME+System.currentTimeMillis())
