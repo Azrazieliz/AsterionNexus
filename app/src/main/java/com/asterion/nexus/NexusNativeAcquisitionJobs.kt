@@ -307,6 +307,25 @@ internal object NexusNativeAcquisitionJobs {
     }
     fun detach(id:String,generation:Long,signal:CancellationSignal){signals.remove(workerName(id,generation),signal)}
 
+    internal fun reusableOpening(j:JSONObject,pin:String):Boolean=
+        !j.optBoolean("unreadable")&&j.optString("kind")=="acquisition"&&
+            j.optString("grantPin")==pin&&j.optString("mode")!="cancel"&&
+            j.optString("state") !in setOf("cancelled","withdrawn")
+    /** Reuse exactly the same explicitly selected owner configuration, not
+     * an inferred signer, another target's evidence or newly granted rights.
+     * A native start still requires explicit confirmation and live authority. */
+    fun retainedOpening(c:Context,g:NexusNativeAcquisition.Grant,signal:CancellationSignal):Opening?{
+        val pin=grantPin(g)
+        val opened=ArrayList<Opening>()
+        for(row in records(c).filter{reusableOpening(it,pin)}){
+            signal.throwIfCanceled()
+            try{opened.add(opening(c,row,signal,requireLive=false))}
+            catch(e:android.os.OperationCanceledException){throw e}
+            catch(e:Exception){signal.throwIfCanceled()}
+        }
+        // Do not guess between different retained signing/dependency choices.
+        return opened.distinctBy{Triple(it.file.canonicalPath,it.key.toString(),it.dependencies.map{uri->uri.toString()})}.singleOrNull()
+    }
     data class Opening(val file:File,val grant:NexusNativeAcquisition.Grant,val key:Uri,val dependencies:List<Uri>,
                        val creator:NexusNativeCreator.Selection?)
     fun opening(c:Context,j:JSONObject,signal:CancellationSignal,requireLive:Boolean=true):Opening{

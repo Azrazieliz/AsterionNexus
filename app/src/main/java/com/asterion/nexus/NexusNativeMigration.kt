@@ -110,13 +110,27 @@ internal object NexusNativeMigration {
         }
     }
 
+    internal fun exactWorkingName(profile:String,revision:String):String{
+        require(profile in setOf("K07","E09")&&digest.matches(revision))
+        return profile+"-"+revision+".asterion"
+    }
+    /** Existing private files can be selected automatically only after the
+     * actual native signature, profile, namespace and revision are verified. */
+    internal fun retainedBaseline(c:Context,profile:String,namespace:String,revision:String,
+                                 trust:NexusNativeTaskOptions.Admission,signal:CancellationSignal):File?{
+        val target=File(root(c),exactWorkingName(profile,revision))
+        if(!target.exists())return null
+        inspectBaseline(c,target,profile,namespace,revision,trust,signal)
+        return target
+    }
+
     internal fun importWorkingPackage(c:Context,uri:Uri,profile:String,namespace:String,baseline:String,
                                       trust:NexusNativeTaskOptions.Admission,signal:CancellationSignal):File{
         require(profile in setOf("K07","E09")&&digest.matches(baseline))
         require(uri.scheme=="content")
         val dir=root(c)
         check(dir.isDirectory||dir.mkdirs()||dir.isDirectory)
-        val dest=File(dir,profile+"-"+baseline+".asterion")
+        val dest=File(dir,exactWorkingName(profile,baseline))
         // Recover an interrupted publication only when the retained file
         // is still the exact independently authorized baseline. A working
         // file with a later signed head must be selected through its own

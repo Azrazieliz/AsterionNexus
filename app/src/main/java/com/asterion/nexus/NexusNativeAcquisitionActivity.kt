@@ -129,7 +129,20 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                 // Retained grant/receipt inspection must not require a live
                 // Library scope or a newly admitted acquisition population.
                 val g=withContext(Dispatchers.IO){NexusNativeAcquisition.parse(NexusNativeMigration.readText(applicationContext,uri,signal))}
-                grant=g;sourceGrantUri=uri;local=null;key=null;dependencies=emptyList();sourcePackageUri=null
+                val restored=withContext(Dispatchers.IO){
+                    NexusNativeAcquisitionJobs.retainedOpening(applicationContext,g,signal)
+                }
+                val matching=withContext(Dispatchers.IO){
+                    try{NexusNativeMigration.retainedBaseline(applicationContext,"E09",g.namespace,g.revision,g.trust,signal)}
+                    catch(e:android.os.OperationCanceledException){throw e}
+                    catch(e:Exception){signal.throwIfCanceled();null}
+                }
+                grant=g;sourceGrantUri=uri;local=matching
+                // Repeated use of the same exact owner configuration does
+                // not require repicking public files and key references.
+                key=restored?.takeIf{matching!=null&&it.file==matching}?.key
+                dependencies=if(key!=null)restored?.dependencies.orEmpty() else emptyList()
+                sourcePackageUri=null
                 retained=null;creatorHistory=null;exportReceipt=null;creatorExportReceipt=null
                 targetGrant=null;targetGrantUri=null;targetKey=null
                 creatorGrant=null;creatorGrantUri=null;creatorKey=null;reviewerFile=null;baselineUri=null;creatorReceipt=null
@@ -284,7 +297,7 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                     else "Cancel only the selected native job. No canonical authority or Library originals will be changed.")},
                 confirmButton={TextButton(onClick={confirming=null;when(operation){
                     "authorize"->authorized=true
-                    "start-acquisition-background"->execute("start",continuous=true)
+                    "start-acquisition-background"->{authorized=true;execute("start",continuous=true)}
                      "start-creator-background"->executeCreator("start",continuous=true)
                      "continue-acquisition"->execute("advance",continuous=true)
                     "continue-creator"->executeCreator("advance",continuous=true)
@@ -382,10 +395,12 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                     }
                 }
             }
-            Text("Ordinary Library reading is independent. Select the owner grant for the already prepared native evidence and exact E09 revision.")
+            Text("Configure native work once, then start or resume the retained operation. Ordinary Library reading remains independent.")
             Button(enabled=!busy,onClick={planPicker.launch(arrayOf("application/json","text/plain"))}){Text("Select exact owner acquisition grant")}
             grant?.let{g->
-                Text("Selected native acquisition",style=MaterialTheme.typography.titleMedium)
+                Text("Operation: acquisition",style=MaterialTheme.typography.titleMedium)
+                Text("Target: "+g.request.optString("namespace","Not specified")+" · "+g.request.optString("derivative","Not specified"))
+                Text("Evidence",style=MaterialTheme.typography.titleMedium)
                 NexusNativeReceiptDetails(JSONObject().put("job",g.job).put("namespace",g.namespace).put("revision",g.revision),"Grant identity")
                 for(name in g.bindings.keys()){
                     val b=g.bindings.getJSONObject(name)
@@ -400,7 +415,8 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                 }
             }
             Text("Native working package",style=MaterialTheme.typography.titleMedium)
-            files.forEach{f->Row{
+            val expectedName=grant?.let{NexusNativeMigration.exactWorkingName("E09",it.revision)}
+            files.filter{it.name==expectedName}.forEach{f->Row{
                 RadioButton(selected=local==f,enabled=!busy,onClick={local=f;sourcePackageUri=null;authorized=false;receipt=null;creatorReceipt=null;retained=null;creatorHistory=null})
                 Text(f.name,Modifier.padding(top=14.dp))
             }}
@@ -408,7 +424,10 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
             TextButton(enabled=!busy&&grant!=null,onClick={packagePicker.launch(arrayOf("*/*"))}){Text("Adopt verified portable E09 as working package")}
             Button(enabled=!busy,onClick={keyPicker.launch(arrayOf("*/*"))}){Text(if(key==null)"Select owner signing key" else "Change selected signing key")}
             TextButton(enabled=!busy,onClick={depsPicker.launch(arrayOf("*/*"))}){Text("Cooperating native files ("+dependencies.size+")")}
-            Button(enabled=!busy&&!authorized&&grant!=null&&local!=null&&key!=null,onClick={confirming="authorize"}){Text("Authorize exact native acquisition")}
+            if(grant!=null&&local!=null&&key!=null)Text("Exact producer and selected evidence are ready for native verification. Start authorizes only this request.")
+            val readyToStart=grant?.evaluationBindings?.length()?.let{it>0}==true&&local!=null&&key!=null&&sourceGrantUri!=null
+            if(!authorized)Button(enabled=!busy&&readyToStart,onClick={confirming="start-acquisition-background"}){Text("Start acquisition")}
+            TextButton(enabled=!busy&&!authorized&&grant!=null&&local!=null&&key!=null,onClick={confirming="authorize"}){Text("Open advanced controls")}
             if(authorized){
                 Button(enabled=!busy,onClick={execute("inspect")}){Text("Inspect retained native job")}
                 TextButton(enabled=!busy,onClick={execute("start")}){Text("Start or reopen one native step")}

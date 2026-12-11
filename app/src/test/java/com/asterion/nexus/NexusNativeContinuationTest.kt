@@ -119,6 +119,19 @@ class NexusNativeContinuationTest {
         assertTrue(NexusNativeAcquisitionJobs.batchEligible(cancelling,"pause"))
         assertFalse(NexusNativeAcquisitionJobs.batchEligible(terminal,"pause"))
     }
+    @Test fun retainedOpeningOnlyReusesIdenticalOwnerConfiguration(){
+        val pin="a".repeat(64)
+        val j=JSONObject().put("kind","acquisition").put("grantPin",pin).put("mode","advance").put("state","paused")
+        assertTrue(NexusNativeAcquisitionJobs.reusableOpening(j,pin))
+        assertFalse(NexusNativeAcquisitionJobs.reusableOpening(j,"b".repeat(64)))
+        assertFalse(NexusNativeAcquisitionJobs.reusableOpening(JSONObject(j.toString()).put("kind","creator"),pin))
+        assertFalse(NexusNativeAcquisitionJobs.reusableOpening(JSONObject(j.toString()).put("mode","cancel"),pin))
+        assertFalse(NexusNativeAcquisitionJobs.reusableOpening(JSONObject(j.toString()).put("state","withdrawn"),pin))
+        assertFalse(NexusNativeAcquisitionJobs.reusableOpening(JSONObject(j.toString()).put("unreadable",true),pin))
+        assertEquals("E09-"+pin+".asterion",NexusNativeMigration.exactWorkingName("E09",pin))
+        assertTrue(runCatching{NexusNativeMigration.exactWorkingName("E09","latest")}.isFailure)
+        assertTrue(runCatching{NexusNativeMigration.exactWorkingName("K01",pin)}.isFailure)
+    }
     @Test fun publicGrantChangesCannotRetargetBackgroundAuthority(){
         val admission=NexusNativeTaskOptions.Admission(JSONObject().put("trustedKeys",JSONObject().put("owner","public")),
             JSONObject().put("work",10),4096,8192,16384)
