@@ -28,7 +28,12 @@ import java.util.concurrent.Executors
  * durable native continuation; review remains in the genuine native pane. */
 class NexusNativeResearchActivity:ComponentActivity(){
     private val worker=Executors.newSingleThreadExecutor()
-    companion object { const val EXTRA_JOB="nexus.research.retained-job" }
+    companion object {
+        const val EXTRA_JOB="nexus.research.retained-job"
+        private const val EXTRA_SETUP="nexus.research.retained-setup"
+    }
+    private var setupId:String?=null
+    private var advancedSetup=false
     private var grant:NexusNativeResearch.Grant?=null
     private var grantUri:Uri?=null
     private var calibrationUri:Uri?=null
@@ -48,7 +53,7 @@ class NexusNativeResearchActivity:ComponentActivity(){
             val baseline=NexusNativeMigration.retainedBaseline(this,"E09",g.namespace,g.revision,g.trust,signal)
             g to baseline
         }){(g,baseline)->
-            grant=g;grantUri=uri;target=baseline;retainedJob=null;packageKey=null;hostKey=null
+            grant=g;grantUri=uri;target=baseline;retainedJob=null;setupId=null;advancedSetup=true;packageKey=null;hostKey=null
             dependencies=emptyList();calibration=null;calibrationUri=null
             showForm(if(baseline==null)"Opening selected; adopt the exact E09 baseline" else "Exact signed E09 recovered; no source access authorized yet")
         }
@@ -56,27 +61,31 @@ class NexusNativeResearchActivity:ComponentActivity(){
     private val packagePicker=registerForActivityResult(ActivityResultContracts.OpenDocument()){uri->
         val g=grant
         if(uri!=null&&g!=null)runOwner("Verify and adopt selected E09",{s->NexusNativeResearch.importWorking(this,uri,g,s)}){
-            target=it;showForm("Exact signed E09 adopted as a local working package")
+            target=it;setupId=null;showForm("Exact signed E09 adopted as a local working package")
         }
     }
-    private val packageKeyPicker=registerForActivityResult(ActivityResultContracts.OpenDocument()){uri->if(uri!=null){packageKey=uri;showForm("Package signing key selected")}}
-    private val hostKeyPicker=registerForActivityResult(ActivityResultContracts.OpenDocument()){uri->if(uri!=null){hostKey=uri;showForm("Research host key selected")}}
+    private val packageKeyPicker=registerForActivityResult(ActivityResultContracts.OpenDocument()){uri->if(uri!=null){packageKey=uri;setupId=null;showForm("Package signing key selected")}}
+    private val hostKeyPicker=registerForActivityResult(ActivityResultContracts.OpenDocument()){uri->if(uri!=null){hostKey=uri;setupId=null;showForm("Research host key selected")}}
     private val dependencyPicker=registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()){uris->
-        if(uris.size<=256){dependencies=uris.distinct();showForm("Cooperating native dependencies selected")}
+        if(uris.size<=256){dependencies=uris.distinct();setupId=null;showForm("Cooperating native dependencies selected")}
         else showForm("Select at most 256 exact cooperating native files.")
     }
     private val calibrationPicker=registerForActivityResult(ActivityResultContracts.OpenDocument()){uri->
         if(uri!=null)runOwner("Read separately signed calibration rights",{signal->
             JSONArray(NexusNativeMigration.readText(this,uri,signal,2*1024*1024))
-        }){calibration=it;calibrationUri=uri;showForm("Calibration rights selected; native verification still required")}
+        }){calibration=it;calibrationUri=uri;setupId=null;showForm("Calibration rights selected; native verification still required")}
     }
     override fun onCreate(savedInstanceState:Bundle?){
         super.onCreate(savedInstanceState);showForm()
         val id=savedInstanceState?.getString(EXTRA_JOB)?:intent.getStringExtra(EXTRA_JOB)
+        val setup=savedInstanceState?.getString(EXTRA_SETUP)
         if(id!=null)restoreJob(id)
+        else if(setup!=null)restoreSetup(setup)
+        else chooseSetup(automatic=true)
     }
     override fun onSaveInstanceState(outState:Bundle){
         retainedJob?.optString("id")?.let{outState.putString(EXTRA_JOB,it)}
+        setupId?.let{outState.putString(EXTRA_SETUP,it)}
         super.onSaveInstanceState(outState)
     }
     private fun showJobs(){
@@ -95,6 +104,43 @@ class NexusNativeResearchActivity:ComponentActivity(){
             showForm("Exact retained opening recovered. Current signed state is verified on opening.")
         }
     }
+    private fun applySetup(opening:NexusNativeAcquisitionJobs.ResearchOpening){
+        grant=opening.grant;grantUri=opening.grantUri;target=opening.file
+        packageKey=opening.packageKey;hostKey=opening.hostKey;dependencies=opening.dependencies
+        calibration=opening.calibration;calibrationUri=opening.calibrationUri
+    }
+    private fun restoreSetup(id:String){
+        runOwner("Recover previously authorized research setup",{signal->
+            val row=checkNotNull(NexusNativeAcquisitionJobs.read(this,id)){"Retained research setup unavailable"}
+            NexusNativeAcquisitionJobs.researchOpening(this,row,signal)
+        }){opening->
+            applySetup(opening);setupId=id;retainedJob=null;advancedSetup=false
+            intent.removeExtra(EXTRA_JOB)
+            showForm("Retained setup recovered. Start verifies current source authority; no authorization has been added.")
+        }
+    }
+    private fun chooseSetup(automatic:Boolean=false){
+        runOwner("Find retained research setups",{signal->
+            val rows=NexusNativeResearchSetups.distinct(NexusNativeAcquisitionJobs.records(this))
+            // Do not probe all large native files or access their key contents.
+            // Reopen only the chosen exact authorization.
+            signal.throwIfCanceled();rows
+        }){rows->
+            if(rows.isEmpty()){
+                showForm(if(automatic)"" else "No retained research setup. Configure the original authority once.")
+            }else if(rows.size==1){
+                restoreSetup(rows.single().getString("id"))
+            }else{
+                showForm("Choose a previously authorized setup.")
+                if(!automatic){
+                    val labels=rows.map{it.optString("targetNamespace")+" · E09 "+it.optString("revision").take(12)+" · "+it.getString("id").take(12)}.toTypedArray()
+                    AlertDialog.Builder(this).setTitle("Choose retained research setup")
+                        .setItems(labels){_,index->restoreSetup(rows[index].getString("id"))}
+                        .setNegativeButton("Cancel",null).show()
+                }
+            }
+        }
+    }
     private fun startInvestigation(){
         val g=grant?:return;val uri=grantUri?:return;val file=target?:return
         val pk=packageKey?:return;val hk=hostKey?:return
@@ -108,7 +154,8 @@ class NexusNativeResearchActivity:ComponentActivity(){
         val reference=EditText(this).apply{hint="Series title or exact SE identifier";isSingleLine=true}
         val locale=EditText(this).apply{hint="Evidence language";isSingleLine=true;setText(java.util.Locale.getDefault().toLanguageTag())}
         body.addView(reference);body.addView(locale)
-        text(body,"Use only the selected source grants and exact native dependencies. The background investigation stops at owner review. It cannot submit a roster, learn from its approval or write canonical identities.")
+        text(body,"Evidence: "+g.sources.size+" retained source grants; "+deps.size+" cooperating native files")
+        text(body,"Use only these exact authorized sources. Investigation stops at owner review; no canonical write or construction is inferred.")
         val dialog=AlertDialog.Builder(this).setTitle("Start native investigation").setView(ScrollView(this).apply{addView(body)})
             .setNegativeButton("Cancel",null).setPositiveButton("Authorize and start",null).create()
         dialog.setOnShowListener{
@@ -121,7 +168,7 @@ class NexusNativeResearchActivity:ComponentActivity(){
                 runOwner("Retain and schedule authorized investigation",{signal->
                     signal.throwIfCanceled()
                     NexusNativeAcquisitionJobs.enqueueResearch(this,file,g,uri,pk,hk,deps,calUri,cal,objective)
-                }){id->showForm("Investigation retained: "+id.take(12));showJobs()}
+                }){id->setupId=id;showForm("Investigation retained: "+id.take(12));showJobs()}
             }
         };dialog.show()
     }
@@ -158,11 +205,24 @@ class NexusNativeResearchActivity:ComponentActivity(){
                 if(receipt.has("candidateCount"))text(root,receipt.optInt("candidateCount").toString()+" proposed identities; review the actual originals.")
             }
             button(root,"New independent investigation from this opening"){
-                retainedJob=null;intent.removeExtra(EXTRA_JOB);showForm("Choose a new target. Retained research is unchanged.")
+                setupId=restored.getString("id");retainedJob=null;advancedSetup=false;intent.removeExtra(EXTRA_JOB);showForm("Choose a new target. Retained research is unchanged.")
             }
-        }else button(root,"Select owner research opening"){grantPicker.launch(arrayOf("application/json","text/*","application/octet-stream"))}
+        }else{
+            button(root,"Use retained setup"){chooseSetup()}
+            if(grant==null||advancedSetup)
+                button(root,"Configure owner research authority"){grantPicker.launch(arrayOf("application/json","text/*","application/octet-stream"))}
+        }
         val g=grant
         if(g!=null){
+            val ready=target!=null&&packageKey!=null&&hostKey!=null&&grantUri!=null
+            if(restored==null){
+                text(root,"Evidence: "+g.sources.size+" authorized source grants")
+                button(root,"Start",ready){startInvestigation()}
+                button(root,if(advancedSetup)"Hide setup details" else "Setup details"){
+                    advancedSetup=!advancedSetup;showForm()
+                }
+            }
+            if(restored!=null||advancedSetup||!ready){
             text(root,"E09 namespace: "+g.namespace+"\nSigned revision: "+g.revision)
             text(root,"Sources: "+g.sources.size+" · construction authorized: "+g.sources.count{it.constructionReceipt!=null})
             for(source in g.sources){
@@ -215,8 +275,6 @@ class NexusNativeResearchActivity:ComponentActivity(){
                 button(root,"Select separately signed calibration rights ("+(calibration?.length()?:0)+")"){
                     calibrationPicker.launch(arrayOf("application/json","text/*","application/octet-stream"))
                 }
-            button(root,"Start background investigation",target!=null&&packageKey!=null&&hostKey!=null&&grantUri!=null){
-                startInvestigation()
             }
             }
             button(root,if(restored==null)"Open authorized native research workspace" else "Open exact retained native review",
