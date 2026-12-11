@@ -15,8 +15,15 @@ import org.json.JSONObject
 @Composable internal fun NexusNativeReceiptCard(value:JSONObject){
     val actual=value.optJSONObject("lastNative")?.optJSONObject("receipt")
         ?:value.optJSONObject("receipt")?:value
-    val phase=actual.optString("phase",actual.optString("status"))
+    val task=actual.optJSONObject("task")
+    val phase=actual.optString("phase",actual.optString("status",task?.optString("status").orEmpty()))
     if(phase.isNotBlank())Text(NexusNativeReviewPresentation.label(phase),style=MaterialTheme.typography.titleMedium)
+    if(actual.optString("protocol")=="asterion.action-task/1"&&task!=null){
+        Text("Native stage "+task.optLong("stage")+" · "+actual.optJSONObject("checkpoint")?.optString("phase").orEmpty())
+        Text("Native completion does not establish independent acceptance or publication.")
+    }
+    if(actual.optBoolean("constructionQueueRetained"))
+        Text("Native signed construction queue retained; Character construction and independent admission remain separate.")
     if(actual.optString("protocol")=="asterion.nexus-acquisition-index-frontier/1"){
         Text("Preparing native source index — acquisition has not advanced")
         val rows=actual.getJSONArray("indexes")

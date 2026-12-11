@@ -44,7 +44,7 @@ internal object NexusNativeResearchContinuation {
                     if(objective.mode=="update-characters")q.put("series",objective.reference)
                 }
                 "inspect"->require(prior==null)
-                "advance","cancel"->{
+                "advance","cancel","admit"->{
                     check(checkNotNull(prior))
                     q.put("expectedSequence",prior.getLong("sequence")).put("proposalDigest",prior.opt("proposalDigest")?:JSONObject.NULL)
                 }
@@ -57,6 +57,23 @@ internal object NexusNativeResearchContinuation {
         value.optBoolean("canonicalWrite")==false&&value.optBoolean("externalCanonicalWrite")==false&&value.isNull("submission")
     fun reviewReady(value:JSONObject):Boolean=value.optString("phase")=="review"&&
         value.optJSONObject("proposal")!=null&&!value.optBoolean("recoveryRequiresReplan")
+    fun submissionPin(value:JSONObject):String?{
+        val submission=value.optJSONObject("submission")?:return null
+        val body=submission.getJSONObject("body")
+        require(body.getString("protocol")=="asterion.research-owner-submission/1"&&body.getBoolean("ownerAuthorized")&&
+            body.getString("run")==value.getString("run")&&body.getString("producer")==value.getString("producer")&&
+            body.getString("revision")==value.getString("producerRevision")&&submission.optJSONObject("proof")!=null){
+            "Retained owner submission does not bind this native investigation"
+        }
+        // This is a host identity pin only. The actual native operation must
+        // independently verify the signed submission and current authority.
+        return NexusCorpusProtocol.digest(submission)
+    }
+    fun reviewedAction(value:JSONObject):String?=when(value.optString("phase")){
+        "submitted"->"learn"
+        "approved","admitting"->"admit"
+        else->null
+    }?.takeIf{value.optString("submissionPin").matches(Regex("[0-9a-f]{64}"))}
     fun summary(value:JSONObject):JSONObject{
         val result=JSONObject().put("protocol",value.getString("protocol")).put("run",value.getString("run"))
             .put("producer",value.getString("producer")).put("producerRevision",value.getString("producerRevision"))
@@ -67,6 +84,9 @@ internal object NexusNativeResearchContinuation {
             .put("externalCanonicalWrite",value.getBoolean("externalCanonicalWrite"))
             .put("authoritativeLiveState",false)
         value.optJSONObject("proposal")?.optJSONArray("candidates")?.let{result.put("candidateCount",it.length())}
+        submissionPin(value)?.let{result.put("submissionPin",it)}
+        val admission=value.optJSONObject("admission")
+        result.put("constructionQueueRetained",admission?.optJSONObject("constructionQueue")!=null)
         return result
     }
     fun startOrInspect(scope:Scope,attempted:Boolean,invoke:(JSONObject)->JSONObject):JSONObject{
@@ -103,4 +123,42 @@ internal object NexusNativeResearchContinuation {
         }
         return finish(if(continues(latest))NexusNativeContinuation.End.CONTINUE else NexusNativeContinuation.End.BOUNDARY)
     }
+    /** This path is distinct from investigation. An explicit owner action
+     * names the frozen signed submission and, separately, any K07 write.
+     * The runtime verifies both and owns all learning and admission. */
+    fun runReviewed(scope:Scope,action:String,pin:String,hasTime:()->Boolean,invoke:(JSONObject)->JSONObject,
+                    persist:(JSONObject)->Boolean):NexusNativeContinuation.Outcome{
+        require(action in setOf("learn","admit")&&pin.matches(Regex("[0-9a-f]{64}")))
+        var latest=invoke(scope.request("inspect")).also(scope::check)
+        fun checkPin(value:JSONObject){require(submissionPin(value)==pin){"The frozen owner submission changed"}}
+        checkPin(latest)
+        fun finish(end:NexusNativeContinuation.End)=NexusNativeContinuation.Outcome(end,summary(latest))
+        if(!persist(summary(latest)))return finish(NexusNativeContinuation.End.PAUSED)
+        if(action=="learn"){
+            if(latest.getString("phase")=="approved")return finish(NexusNativeContinuation.End.BOUNDARY)
+            require(latest.getString("phase")=="submitted"&&!latest.getBoolean("canonicalWrite")&&!latest.getBoolean("externalCanonicalWrite"))
+            if(!hasTime())return finish(NexusNativeContinuation.End.CONTINUE)
+            val next=invoke(scope.request("advance",latest)).also(scope::check)
+            checkPin(next)
+            require(next.getLong("sequence")>=latest.getLong("sequence")&&next.getString("phase")=="approved"&&
+                !next.getBoolean("canonicalWrite")&&!next.getBoolean("externalCanonicalWrite")){"Native owner-submission learning did not establish the approved boundary"}
+            latest=next
+            return finish(if(persist(summary(latest)))NexusNativeContinuation.End.BOUNDARY else NexusNativeContinuation.End.PAUSED)
+        }
+        require(latest.getString("phase") in setOf("approved","admitting","admitted")){"Learn the exact submitted roster before separately admitting identities"}
+        repeat(16){
+            if(latest.getString("phase")=="admitted")return finish(NexusNativeContinuation.End.BOUNDARY)
+            if(!hasTime())return finish(NexusNativeContinuation.End.CONTINUE)
+            val next=invoke(scope.request("admit",latest)).also(scope::check)
+            checkPin(next)
+            val previous=latest.getLong("sequence")
+            require(next.getLong("sequence")>=previous&&next.getString("phase") in setOf("admitting","admitted")){"Native K07 admission did not establish a valid continuation"}
+            latest=next
+            if(!persist(summary(latest)))return finish(NexusNativeContinuation.End.PAUSED)
+            if(latest.getString("phase")=="admitted")return finish(NexusNativeContinuation.End.BOUNDARY)
+            if(latest.getLong("sequence")==previous)return finish(NexusNativeContinuation.End.WAITING)
+        }
+        return finish(NexusNativeContinuation.End.CONTINUE)
+    }
+
 }

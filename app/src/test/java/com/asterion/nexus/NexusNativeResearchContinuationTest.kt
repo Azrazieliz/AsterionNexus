@@ -77,4 +77,34 @@ class NexusNativeResearchContinuationTest {
         assertEquals(NexusNativeContinuation.End.CANCELLED,result.end)
         assertTrue(runCatching{NexusNativeResearchContinuation.run(scope,true,{true},{report("approved",1)}){true}}.isFailure)
     }
+    private fun submitted(phase:String,sequence:Long)=report(phase,sequence).put("submission",JSONObject()
+        .put("body",JSONObject().put("protocol","asterion.research-owner-submission/1").put("ownerAuthorized",true)
+            .put("run",scope.run).put("producer",scope.namespace).put("revision",scope.revision))
+        .put("proof",JSONObject().put("signature","native proof fixture")))
+    @Test fun explicitReviewedLearningStopsBeforeCanonicalAdmission(){
+        val first=submitted("submitted",2);val pin=checkNotNull(NexusNativeResearchContinuation.submissionPin(first))
+        val calls=mutableListOf<String>()
+        val result=NexusNativeResearchContinuation.runReviewed(scope,"learn",pin,{true},{q->
+            val op=q.getString("operation");calls.add(op)
+            if(op=="inspect")first else submitted("approved",3)
+        }){true}
+        assertEquals(listOf("inspect","advance"),calls)
+        assertEquals(NexusNativeContinuation.End.BOUNDARY,result.end)
+        assertEquals("admit",NexusNativeResearchContinuation.reviewedAction(result.receipt))
+        assertFalse(result.receipt.getBoolean("canonicalWrite"))
+    }
+    @Test fun separatelyAuthorizedAdmissionUsesOnlyFrozenSignedRoster(){
+        val first=submitted("approved",3);val pin=checkNotNull(NexusNativeResearchContinuation.submissionPin(first))
+        val calls=mutableListOf<String>()
+        val result=NexusNativeResearchContinuation.runReviewed(scope,"admit",pin,{true},{q->
+            val op=q.getString("operation");calls.add(op)
+            when(calls.size){1->first;2->submitted("admitting",4).put("canonicalWrite",true)
+                else->submitted("admitted",5).put("canonicalWrite",true).put("admission",JSONObject().put("constructionQueue",JSONObject()))}
+        }){true}
+        assertEquals(listOf("inspect","admit","admit"),calls)
+        assertTrue(result.receipt.getBoolean("constructionQueueRetained"))
+        assertTrue(result.receipt.getBoolean("canonicalWrite"))
+        assertTrue(runCatching{NexusNativeResearchContinuation.runReviewed(scope,"admit","d".repeat(64),{true},{first}){true}}.isFailure)
+    }
+
 }

@@ -224,6 +224,7 @@ internal object NexusNativeAcquisitionJobs {
             .put("workingName",file.name).put("namespace",g.namespace).put("revision",g.revision).put("job",run)
             .put("targetNamespace",objective.reference).put("targetDerivative","Series and Character research")
             .put("researchObjective",objective.json()).put("grantUri",grantUri.toString()).put("grantPin",g.identity)
+            .put("canonicalAdmissionGranted",g.research.optBoolean("canonicalAdmissionGrant"))
             .put("keyUri",packageKey.toString()).put("researchHostKeyUri",hostKey.toString())
             .put("dependencies",JSONArray(dependencies.map{it.toString()}))
             .put("generation",1L).put("mode","start").put("startAttempted",false)
@@ -264,6 +265,23 @@ internal object NexusNativeAcquisitionJobs {
         require(file.name==NexusNativeMigration.exactWorkingName("E09",g.revision))
         return ResearchOpening(file,g,grantUri,Uri.parse(j.getString("keyUri")),Uri.parse(j.getString("researchHostKeyUri")),
             deps,calibrationUri,calibration,NexusNativeResearchContinuation.Objective.parse(j.getJSONObject("researchObjective")),run)
+    }
+    @Synchronized fun continueReviewedResearch(c:Context,id:String,action:String){
+        val row=read(c,id)?:error("Retained investigation unavailable")
+        require(row.optString("kind")=="research"&&row.optString("state")=="boundary")
+        val receipt=row.getJSONObject("receipt")
+        require(NexusNativeResearchContinuation.reviewedAction(receipt)==action){"Inspect the current signed research boundary first"}
+        val opening=researchOpening(c,row,CancellationSignal())
+        require(opening.grant.research.optBoolean("ownerSubmissionGrant")){"Owner submission authority required"}
+        if(action=="admit")NexusNativeResearch.requireCanonicalAdmissionOpening(c,opening.grant)
+        require(records(c).none{it.optString("family")==row.getString("family")&&it.optString("state") in activeStates}){
+            "Pause the active investigation for this exact opening first"
+        }
+        val old=P.copy(row)
+        row.put("researchReviewedAction",action).put("researchSubmissionPin",receipt.getString("submissionPin"))
+            .put("mode","advance").put("state","queued").put("generation",Math.addExact(row.getLong("generation"),1L))
+            .put("updated",System.currentTimeMillis()).remove("error")
+        write(c,row);cancelActivation(c,old);schedule(c,row)
     }
     data class ProductionOpening(val source:Uri,val grant:NexusNativeTaskOptions.Admission,
         val namespace:String,val revision:String,val project:String?,val dependencies:List<Uri>,
@@ -406,6 +424,8 @@ internal object NexusNativeAcquisitionJobs {
     @Synchronized fun stop(c:Context,id:String){
         val j=read(c,id)?:return
         if(j.getString("state") in setOf("cancelled","withdrawn"))return
+        require(j.optString("kind")!="research"||(!j.has("researchReviewedAction")&&
+            j.optJSONObject("receipt")?.has("submissionPin")!=true)){"Pause reviewed research instead; its signed owner submission cannot be silently cancelled"}
         if(j.optString("mode")=="cancel"&&j.getString("state") in activeStates)return
         require(records(c).none{it.getString("family")==j.getString("family")&&it.getString("id")!=id&&
             it.getString("state") in activeStates}){"Pause the other continuation for this exact native job before requesting cancellation"}
@@ -607,7 +627,7 @@ class NexusNativeAcquisitionWorker(context:Context,parameters:WorkerParameters):
                 }
                 NexusNativeProductionContinuation.run(opening.task,opening.spec,job.getString("mode")=="cancel",
                     {SystemClock.elapsedRealtime()<deadline},::request){receipt->
-                    NexusNativeAcquisitionJobs.update(c,id,generation,"running",receipt)
+                    NexusNativeAcquisitionJobs.update(c,id,generation,"running",receipt.put("authoritativeLiveState",false))
                 }
             }finally{signal.setOnCancelListener(null)}
         }
@@ -628,6 +648,7 @@ class NexusNativeAcquisitionWorker(context:Context,parameters:WorkerParameters):
                 fun request(q:JSONObject):JSONObject{
                     signal.throwIfCanceled();check(current()){"Research activation superseded"}
                     NexusResearchWebAuthority.requireLive(c,opening.grant)
+                    if(q.getString("operation")=="admit")NexusNativeResearch.requireCanonicalAdmissionOpening(c,opening.grant)
                     return JSONObject(session.runtime.request(q.toString())).also{scope.check(it)}
                 }
                 if(mode=="start"){
@@ -637,9 +658,12 @@ class NexusNativeAcquisitionWorker(context:Context,parameters:WorkerParameters):
                     if(!NexusNativeAcquisitionJobs.confirmStart(c,id,generation,NexusNativeResearchContinuation.summary(started)))
                         return@use NexusNativeContinuation.Outcome(NexusNativeContinuation.End.PAUSED,JSONObject())
                 }
-                NexusNativeResearchContinuation.run(scope,mode=="cancel",{SystemClock.elapsedRealtime()<deadline},::request){receipt->
-                    NexusNativeAcquisitionJobs.update(c,id,generation,"running",receipt)
-                }
+                val persist:(JSONObject)->Boolean={receipt->NexusNativeAcquisitionJobs.update(c,id,generation,"running",receipt)}
+                if(job.has("researchReviewedAction")){
+                    require(mode=="advance"&&opening.grant.research.optBoolean("ownerSubmissionGrant"))
+                    NexusNativeResearchContinuation.runReviewed(scope,job.getString("researchReviewedAction"),job.getString("researchSubmissionPin"),
+                        {SystemClock.elapsedRealtime()<deadline},::request,persist)
+                }else NexusNativeResearchContinuation.run(scope,mode=="cancel",{SystemClock.elapsedRealtime()<deadline},::request,persist)
             }finally{signal.setOnCancelListener(null)}
         }
     }

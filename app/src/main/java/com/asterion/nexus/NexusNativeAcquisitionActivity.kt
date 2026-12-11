@@ -69,6 +69,7 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
         var jobFilter by rememberSaveable{mutableStateOf(NexusNativeJobPresentation.CURRENT)}
         var jobLimit by rememberSaveable{mutableIntStateOf(12)}
         var stopJobId by remember{mutableStateOf<String?>(null)}
+        var reviewedResearch by remember{mutableStateOf<Pair<String,String>?>(null)}
         var accessRepair by remember{mutableStateOf<NexusNativeAcquisitionJobs.AccessRepair?>(null)}
         var pendingRepairId by rememberSaveable{mutableStateOf<String?>(null)}
         var pendingRepairGeneration by rememberSaveable{mutableLongStateOf(-1L)}
@@ -387,6 +388,15 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                     }
                 },confirmButton={TextButton(onClick={accessRepair=null}){Text("Close")}})
         }
+        reviewedResearch?.let{(id,operation)->
+            AlertDialog(onDismissRequest={reviewedResearch=null},title={Text(if(operation=="learn")"Learn the signed owner submission?" else "Admit the reviewed identities through K07?")},
+                text={Text(if(operation=="learn")
+                    "Continue the exact frozen owner-reviewed roster. The native runtime verifies its signed submission and learns only that selection. No canonical write or Character construction is authorized."
+                    else "Continue the actual signed roster's native K07 admission. This requires the existing separate canonical admission grant and actual K07 owner signer. Canonical identities may be allocated; no new roster decision or construction authority is inferred.")},
+                confirmButton={TextButton(enabled=!batchBusy&&!foregroundBusy,onClick={
+                    reviewedResearch=null;changeJob{NexusNativeAcquisitionJobs.continueReviewedResearch(applicationContext,id,operation)}
+                }){Text("Continue")}},dismissButton={TextButton(onClick={reviewedResearch=null}){Text("Cancel")}})
+        }
         stopJobId?.let{id->
             AlertDialog(onDismissRequest={stopJobId=null},title={Text("Stop this native job?")},
                 text={Text("Stop further scheduling for this exact job and request native cancellation. Committed work remains retained; a cancellation receipt is required before reporting success.")},
@@ -458,7 +468,9 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                 if(jobsLoaded&&backgroundJobs.isEmpty())Text("No retained native jobs. Configure an authorized operation to begin.")
                 val visibleJobs=backgroundJobs.filter{!researchOnly||it.optString("kind")=="research"}
                 fun matches(filter:String,job:JSONObject)=NexusNativeJobPresentation.matches(filter,job.optString("state"),
-                    job.optBoolean("unreadable"),job.optString("kind")=="research"&&job.optJSONObject("receipt")?.optBoolean("reviewReady")==true)
+                    job.optBoolean("unreadable"),job.optString("kind")=="research"&&job.optJSONObject("receipt")?.let{
+                        it.optBoolean("reviewReady")||NexusNativeResearchContinuation.reviewedAction(it)!=null
+                    }==true)
                 val filtered=visibleJobs.filter{matches(jobFilter,it)}
                 if(researchOnly&&jobsLoaded&&visibleJobs.isEmpty())Text("No retained research investigations.")
                 Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)){
@@ -536,12 +548,21 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                                     TextButton(enabled=!foregroundBusy,onClick={changeJob{NexusNativeAcquisitionJobs.pause(applicationContext,id)}}){Text("Pause")}
                                 if(state in setOf("paused","blocked","waiting"))
                                     TextButton(enabled=!foregroundBusy,onClick={changeJob{NexusNativeAcquisitionJobs.resume(applicationContext,id)}}){Text("Resume")}
-                                if(state !in setOf("cancelled","withdrawn")&&!(job.optString("kind")=="production"&&state=="boundary"))TextButton(enabled=!foregroundBusy,onClick={stopJobId=id}){Text("Stop job")}
+                                if(state !in setOf("cancelled","withdrawn")&&!(job.optString("kind")=="production"&&state=="boundary")&&
+                                    !(job.optString("kind")=="research"&&(job.has("researchReviewedAction")||job.optJSONObject("receipt")?.has("submissionPin")==true)))TextButton(enabled=!foregroundBusy,onClick={stopJobId=id}){Text("Stop job")}
                             }
                             if(!job.optBoolean("unreadable")&&state in setOf("paused","blocked","waiting"))
                                 TextButton(enabled=!foregroundBusy&&!batchBusy,onClick={inspectAccess(id)}){Text("Repair document access")}
                             if(!job.optBoolean("unreadable")){
                                 if(job.optString("kind")=="research"){
+                                    val next=job.optJSONObject("receipt")?.let(NexusNativeResearchContinuation::reviewedAction)
+                                    if(state=="boundary"&&next!=null){
+                                        TextButton(enabled=!foregroundBusy&&!batchBusy&&(next!="admit"||job.optBoolean("canonicalAdmissionGranted")),onClick={
+                                            reviewedResearch=id to next
+                                        }){Text(if(next=="learn")"Continue signed submission" else "Continue authorized K07 admission")}
+                                        if(next=="admit"&&!job.optBoolean("canonicalAdmissionGranted"))
+                                            Text("Separate canonical admission authority required.")
+                                    }
                                     TextButton(enabled=!foregroundBusy&&!batchBusy&&state !in setOf("queued","running","waiting"),onClick={
                                         startActivity(android.content.Intent(this@NexusNativeAcquisitionActivity,NexusNativeResearchActivity::class.java)
                                             .putExtra(NexusNativeResearchActivity.EXTRA_JOB,id))
