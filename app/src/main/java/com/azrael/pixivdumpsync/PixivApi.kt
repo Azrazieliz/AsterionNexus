@@ -186,7 +186,9 @@ class PixivApi @JvmOverloads constructor(private val context: Context,expectedAc
             }
         }
         val total=body.optInt("total",-1)
-        require(page.size<=limit&&page.map{it.userId}.distinct().size==page.size){"Invalid Following page identities"}
+        // Preserve raw page length. The guarded importer distinguishes
+        // repeated rows from genuinely new artists on overlapping pages.
+        require(page.size<=limit){"Invalid Following page length"}
         requireCurrentSession()
         return FollowPage(page,total)
     }
@@ -208,6 +210,7 @@ class PixivApi @JvmOverloads constructor(private val context: Context,expectedAc
                 requireCurrentSession()
                 val response=followingPage(ownId,rest,offset)
                 val page=response.profiles
+                require(page.map{it.userId}.distinct().size==page.size){"Repeated Following identities"}
                 val total=response.total
                 if(page.isNotEmpty()&&!pages.add(page.map{it.userId}))
                     throw IOException("Pixiv repeated a Following page")

@@ -69,6 +69,29 @@ internal object PixivPublicationSimulation {
                 pixiv.setPublicationSetting("automatic:777","1")
                 pixiv.setPublicationSetting("feed:777","1")
                 pixiv.addArtist("888","Fixture creator")
+                fun follows(total:Int,vararg ids:String)=PixivApi.FollowPage(
+                    ids.map{PixivApi.UserProfile(it,"Creator "+it,null)},total)
+                val initial=pixiv.beginFollowImport("777")
+                val firstPage=pixiv.commitFollowingObservation(initial,follows(6,"888","101")){}
+                check(pixiv.beginFollowImport("777")==firstPage)
+                val secondPage=pixiv.commitFollowingObservation(firstPage,follows(6,"101","102")){}
+                check(secondPage.offset==4&&secondPage.observed==3&&pixiv.artist("102")?.selected==false)
+                check(pixiv.artist("101")?.liveEnabled==false&&pixiv.artist("888")?.selected==true)
+                check(runCatching{pixiv.commitFollowingObservation(firstPage,follows(6,"105")){}}.isFailure)
+                pixiv.removeArtist("101")
+                val privatePage=pixiv.commitFollowingObservation(secondPage,follows(6,"103","104")){}
+                check(privatePage.visibility=="hide"&&privatePage.publicChanged)
+                val changed=pixiv.commitFollowingObservation(privatePage,follows(1,"106")){}
+                check(changed.state=="changed"&&pixiv.artist("106")?.liveEnabled==false)
+                val fresh=pixiv.beginFollowImport("777")
+                check(fresh.id!=changed.id)
+                val hidden=pixiv.commitFollowingObservation(fresh,follows(3,"888","101","102")){}
+                check(pixiv.artist("101")==null)
+                val complete=pixiv.commitFollowingObservation(hidden,follows(1,"106")){}
+                check(complete.state=="complete"&&complete.observed==4)
+                check(pixiv.latestFollowImport("777")==complete)
+                val moved=pixiv.commitFollowingObservation(pixiv.beginFollowImport("777"),follows(1,"102")){}
+                check(pixiv.commitFollowingObservation(moved,follows(1,"102")){}.state=="changed")
                 val grant=PixivSourceGrant("888",PixivSourceOrigin.SELECTED_LIVE,"777",true)
                 val pendingUri=Uri.parse(uri.replace("a".repeat(64),"b".repeat(64)))
                 val pendingName="99887767_p0.jpg"
@@ -89,6 +112,8 @@ internal object PixivPublicationSimulation {
                 check(!pixiv.publicationAllowed(pendingUri.toString(),scope,pendingName))
                 AppDb(context,"999").use{second->
                     check(second.artist("888")==null){"First account's subscription leaked"}
+                    check(second.latestFollowImport("999")==null)
+                    check(runCatching{pixiv.latestFollowImport("777")}.isFailure)
                     check(!second.isWorkBookmarked("99887766")){"First account's bookmark leaked"}
                     second.addArtist("888","Second account",activate=false)
                     check(second.artist("888")?.liveEnabled==false)

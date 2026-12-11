@@ -13,18 +13,41 @@ internal object PixivFollowImport{
         .digest(page.profiles.joinToString("\n"){it.userId}.toByteArray(Charsets.UTF_8))
         .joinToString(""){String.format(java.util.Locale.ROOT,"%02x",it.toInt() and 255)}
 
+    data class PageStep(val next:Int,val total:Int,val terminal:Boolean,val changed:Boolean)
+
+    /** The provider cursor counts rows, not unique accounts. Continue past
+     * partial overlap; never use raw count as membership proof. */
+    fun step(offset:Int,declared:Int,reported:Int,received:Int,newIds:Int,unique:Int):PageStep{
+        require(offset>=0&&received>=0&&newIds in 0..received&&unique>=newIds)
+        val next=Math.addExact(offset,received)
+        val total=if(declared>=0)declared else reported
+        val drift=declared>=0&&reported>=0&&declared!=reported
+        val terminal=drift||received==0||newIds==0||total>=0&&next>=total
+        val changed=terminal&&(drift||unique!=next||total>=0&&total!=unique)
+        return PageStep(next,total,terminal,changed)
+    }
+
+    fun progress(run:AppDb.FollowRun):String{
+        val stage=if(run.visibility=="show")"Public" else "Private"
+        val count=if(run.total>=0)" / "+run.total else ""
+        return stage+" offset "+run.offset+count+" · "+run.observed+" unique seen · "+run.added+" new this pass"
+    }
+
     fun run(api:PixivApi,db:AppDb,guard:()->Unit,progress:(AppDb.FollowRun)->Unit):AppDb.FollowRun{
         guard()
         val owner=api.currentUserId()
-        guard()
-        var run=db.beginFollowImport(owner)
-        progress(run)
-        try{
+        repeat(2){attempt->
+            guard()
+            var run=db.beginFollowImport(owner)
+            progress(run)
             if(run.lastOffset>=0){
                 val boundary=api.followingPage(owner,run.visibility,run.lastOffset)
                 guard()
-                if(digest(boundary)!=run.lastDigest||run.total>=0&&boundary.total>=0&&run.total!=boundary.total)
-                    throw PixivFollowingChanged("Following boundary changed; retry to enumerate the changed list")
+                if(digest(boundary)!=run.lastDigest||run.total>=0&&boundary.total>=0&&run.total!=boundary.total){
+                    db.markFollowingChanged(run)
+                    run=run.copy(state="changed")
+                    progress(run)
+                }
             }
             while(run.state=="active"){
                 guard()
@@ -33,10 +56,12 @@ internal object PixivFollowImport{
                 progress(run)
                 if(run.state=="active")Thread.sleep(120L)
             }
-            return run
-        }catch(e:PixivFollowingChanged){
-            db.markFollowingChanged(run)
-            throw e
+            if(run.state!="changed"||attempt==1)return run
+            // Restart once, only for observed drift. Network errors and a
+            // requested stop keep the active receipt at the committed offset.
+            guard()
+            Thread.sleep(250L)
         }
+        throw PixivFollowingChanged("Following changed during verification")
     }
 }

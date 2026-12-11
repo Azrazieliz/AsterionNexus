@@ -22,7 +22,8 @@ internal object PixivUnifiedFeatures {
     private val ui=NocturneDesign
     private val importing=AtomicBoolean(false)
     private val stopImport=AtomicBoolean(false)
-    @Volatile private var importStatus=""
+    private data class ImportNotice(val owner:String,val message:String,val resumable:Boolean=false)
+    @Volatile private var importStatus:ImportNotice?=null
     private val feedLoading=AtomicBoolean(false)
     @Volatile private var feedAccount=""
     @Volatile private var feedAttempted=false
@@ -155,20 +156,48 @@ internal object PixivUnifiedFeatures {
     /** Keep import accessible independently of the collapsed sync settings.
      * Attached views observe real committed counts, not a blocking toast. */
     fun importControl(a:Activity,p:LinearLayout,refresh:()->Unit){
-        val state=ui.text(a,importStatus,12f,ui.secondary)
+        val owner=SessionStore.verifiedAccount(a)?:return
+        val state=ui.text(a,"",12f,ui.secondary).apply{visibility=View.GONE}
+        var recovered:ImportNotice?=null
         val button=ui.action(a,"Import followed artists",false){
-            if(importing.get())stopImport.set(true)
-            else importFollows(a,refresh)
+            if(SessionStore.verifiedAccount(a)!=owner)refresh()
+            else if(importing.get()){
+                if(importStatus?.owner==owner)stopImport.set(true)
+            }else importFollows(a,owner,refresh)
         }
         p.addView(button,ui.lp(a,5))
         p.addView(state,ui.lp(a,3))
+        AsterionAccountPanels.readWhileAttached(state,{
+            AppDb(a.applicationContext,owner).use{it.latestFollowImport(owner)}
+        }){result->
+            if(SessionStore.verifiedAccount(a)==owner){
+                recovered=result.getOrNull()?.let{run->
+                    val prefix=when(run.state){
+                        "active"->"Interrupted · "
+                        "changed"->"Following list changed · "
+                        "unconfirmed"->"Count unavailable · "
+                        else->""
+                    }
+                    ImportNotice(owner,prefix+PixivFollowImport.progress(run),run.state=="active")
+                }
+            }
+        }
         val tick=object:Runnable{
             override fun run(){
                 if(!state.isAttachedToWindow||a.isFinishing||a.isDestroyed)return
+                if(SessionStore.verifiedAccount(a)!=owner){state.visibility=View.GONE;button.isEnabled=false;return}
+                val live=importStatus?.takeIf{it.owner==owner}
                 val active=importing.get()
-                button.text=if(active)"Stop import" else "Import followed artists"
-                state.text=importStatus
-                state.visibility=if(importStatus.isBlank())View.GONE else View.VISIBLE
+                val report=live?:recovered
+                button.isEnabled=!active||live!=null
+                button.text=when{
+                    active&&live!=null->if(stopImport.get())"Stopping import…" else "Stop import"
+                    active->"Finishing previous import…"
+                    report?.resumable==true->"Resume followed artists"
+                    else->"Import followed artists"
+                }
+                state.text=report?.message.orEmpty()
+                state.visibility=if(report==null)View.GONE else View.VISIBLE
                 state.postDelayed(this,450L)
             }
         }
@@ -199,44 +228,49 @@ internal object PixivUnifiedFeatures {
             }.show()
     }
 
-    private fun importFollows(a:Activity,refresh:()->Unit){
-        if(!SessionStore.isLoggedIn(a)){notice(a,"Connect Pixiv first");return}
+    private fun importFollows(a:Activity,owner:String,refresh:()->Unit){
+        if(SessionStore.verifiedAccount(a)!=owner){notice(a,"Reconnect this Pixiv account first");return}
         if(importing.get())return
         AlertDialog.Builder(a).setTitle("Import followed Pixiv artists?")
             .setMessage("Import or resume your actual followed accounts. Existing records, settings and artwork are retained. New follows are saved without enabling downloads.")
             .setNegativeButton("Cancel",null)
             .setPositiveButton("Import"){_,_->
+                if(SessionStore.verifiedAccount(a)!=owner){refresh();return@setPositiveButton}
                 if(!importing.compareAndSet(false,true))return@setPositiveButton
                 stopImport.set(false)
-                importStatus="Reading your Pixiv Following list"
+                importStatus=ImportNotice(owner,"Reading your Pixiv Following list")
                 val app=a.applicationContext
                 kotlin.concurrent.thread(name="asterion-pixiv-follow-import"){
-                    var committed=0
+                    var latest:AppDb.FollowRun?=null
+                    var rechecking=false
                     val result=runCatching{
-                        val cookie=SessionStore.cookie(app)
-                        val api=PixivApi(app)
-                        AppDb(app).use{db->
+                        val cookie=checkNotNull(SessionStore.verifiedCookie(app)){"Pixiv account disconnected"}
+                        val api=PixivApi(app,owner)
+                        AppDb(app,owner).use{db->
                             PixivFollowImport.run(api,db,{
-                                check(SessionStore.cookie(app)==cookie){"Pixiv account changed"}
+                                check(SessionStore.verifiedCookie(app)==cookie){"Pixiv account changed"}
                                 if(stopImport.get())throw java.io.InterruptedIOException("Follow import stopped")
                             }){run->
-                                committed=run.observed
-                                importStatus="Saved ${run.observed} followed artists · ${run.added} new · "+
-                                    (if(run.visibility=="show")"public " else "private ")+run.offset+
-                                    (if(run.total>=0)" / ${run.total}" else "")
+                                if(latest!=null&&latest?.id!=run.id)rechecking=true
+                                latest=run
+                                val prefix=if(rechecking)"Rechecking changed list · " else ""
+                                importStatus=ImportNotice(owner,prefix+PixivFollowImport.progress(run))
                             }
                         }
                     }
-                    importStatus=when{
-                        result.isSuccess&&result.getOrThrow().state=="complete"->"Imported ${committed} followed artists"
-                        result.isSuccess->"Retained ${committed} followed artists · provider count unavailable"
-                        stopImport.get()->"Import stopped · ${committed} accounts retained; resume to continue"
-                        else->"Import incomplete · ${committed} retained · "+(result.exceptionOrNull()?.message?:"request failed")
-                    }
+                    val receipt=latest?.let{PixivFollowImport.progress(it)}
+                    val message=when{
+                        result.getOrNull()?.state=="complete"->"Import complete"
+                        result.getOrNull()?.state=="changed"->"List still changing · observations retained; retry when stable"
+                        result.isSuccess->"Observed list retained · count unavailable"
+                        stopImport.get()->"Import stopped"
+                        else->"Import incomplete · "+(result.exceptionOrNull()?.message?:"request failed")
+                    }+(receipt?.let{" · "+it}?:"")
+                    importStatus=ImportNotice(owner,message,latest?.state=="active")
                     importing.set(false)
                     a.runOnUiThread{
-                        if(a.isFinishing||a.isDestroyed)return@runOnUiThread
-                        notice(a,importStatus)
+                        if(a.isFinishing||a.isDestroyed||SessionStore.verifiedAccount(a)!=owner)return@runOnUiThread
+                        notice(a,message)
                         refresh()
                     }
                 }

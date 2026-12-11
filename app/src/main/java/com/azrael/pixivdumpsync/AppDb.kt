@@ -183,7 +183,8 @@ class AppDb @JvmOverloads constructor(context: Context, private val pinnedAccoun
 
     internal data class FollowRun(val id:String,val owner:String,val state:String,
         val visibility:String,val offset:Int,val total:Int,val lastOffset:Int,
-        val lastDigest:String,val publicVerified:Boolean,val added:Int,val observed:Int)
+        val lastDigest:String,val publicVerified:Boolean,val added:Int,val observed:Int,
+        val publicChanged:Boolean=false)
 
     private fun followRun(db:SQLiteDatabase,id:String):FollowRun=
         db.rawQuery("""SELECT run_id,owner,state,visibility,next_offset,declared_total,
@@ -193,7 +194,7 @@ class AppDb @JvmOverloads constructor(context: Context, private val pinnedAccoun
             check(c.moveToFirst()){"Following import receipt missing"}
             FollowRun(c.getString(0),c.getString(1),c.getString(2),c.getString(3),
                 c.getInt(4),c.getInt(5),c.getInt(6),c.getString(7),
-                c.getInt(8)==1,c.getInt(9),c.getInt(10))
+                c.getInt(8)==1,c.getInt(9),c.getInt(10),c.getInt(8)<0)
         }
 
     internal fun beginFollowImport(owner:String):FollowRun{
@@ -214,9 +215,21 @@ class AppDb @JvmOverloads constructor(context: Context, private val pinnedAccoun
         }finally{db.endTransaction()}
     }
 
+    internal fun latestFollowImport(owner:String):FollowRun?{
+        requireCurrentOwner(owner)
+        val db=readableDatabase
+        val id=db.rawQuery("SELECT run_id FROM pixiv_follow_runs WHERE owner=? ORDER BY updated DESC,rowid DESC LIMIT 1",
+            arrayOf(owner)).use{if(it.moveToFirst())it.getString(0) else null}?:return null
+        return followRun(db,id).also{requireCurrentOwner(owner)}
+    }
+
     internal fun markFollowingChanged(run:FollowRun){
-        writableDatabase.execSQL("UPDATE pixiv_follow_runs SET state='changed',updated=? WHERE run_id=? AND state='active'",
-            arrayOf(System.currentTimeMillis(),run.id))
+        requireCurrentOwner(run.owner)
+        val count=writableDatabase.update("pixiv_follow_runs",ContentValues().apply{
+            put("state","changed");put("updated",System.currentTimeMillis())
+        },"run_id=? AND owner=? AND state='active' AND visibility=? AND next_offset=? AND last_digest=?",
+            arrayOf(run.id,run.owner,run.visibility,run.offset.toString(),run.lastDigest))
+        check(count==1){"Following checkpoint advanced during verification"}
     }
 
     /** Metadata observations are not authorization for new downloads. Existing
@@ -245,33 +258,43 @@ class AppDb @JvmOverloads constructor(context: Context, private val pinnedAccoun
             guard()
             requireCurrentOwner(run.owner)
             check(followRun(db,run.id)==run&&run.state=="active"){"Following import checkpoint changed"}
-            val total=if(run.total>=0)run.total else page.total
-            if(run.total>=0&&page.total>=0&&run.total!=page.total)
-                throw PixivFollowingChanged("Following count changed; retry to enumerate the new list")
-            val next=Math.addExact(run.offset,page.profiles.size)
-            if(total>=0&&(next>total||(page.profiles.isEmpty()&&next<total)))
-                throw PixivFollowingChanged("Following count and page extent disagree")
             var added=run.added
-            for(artist in page.profiles){
+            var newIds=0
+            for(artist in page.profiles.distinctBy{it.userId}){
+                require(artist.userId.matches(Regex("[0-9]+"))){"Invalid followed account"}
                 guard()
                 val seen=db.rawQuery("SELECT 1 FROM pixiv_follow_seen WHERE run_id=? AND visibility=? AND user_id=?",
                     arrayOf(run.id,run.visibility,artist.userId)).use{it.moveToFirst()}
-                if(seen)throw PixivFollowingChanged("Following identities shifted or repeated; retry the changed list")
+                if(seen)continue
+                newIds++
                 db.execSQL("INSERT INTO pixiv_follow_seen VALUES(?,?,?)",arrayOf(run.id,run.visibility,artist.userId))
                 if(mergeObservedFollow(db,run.owner,artist))added=Math.addExact(added,1)
             }
-            val terminal=page.profiles.isEmpty()||(total>=0&&next==total)
-            if(terminal&&total>=0){
-                val count=android.database.DatabaseUtils.longForQuery(db,
-                    "SELECT COUNT(*) FROM pixiv_follow_seen WHERE run_id=? AND visibility=?",arrayOf(run.id,run.visibility))
-                if(count!=total.toLong())throw PixivFollowingChanged("Following identity count does not match the provider")
-            }
-            if(terminal&&run.visibility=="show"){
+            val unique=android.database.DatabaseUtils.longForQuery(db,
+                "SELECT COUNT(*) FROM pixiv_follow_seen WHERE run_id=? AND visibility=?",
+                arrayOf(run.id,run.visibility)).toInt()
+            val step=PixivFollowImport.step(run.offset,run.total,page.total,page.profiles.size,newIds,unique)
+            val next=step.next
+            val total=step.total
+            if(step.terminal&&run.visibility=="show"){
+                // Preserve public drift separately from unknown count and
+                // continue with private follows rather than dropping them.
+                val evidence=if(step.changed)-1 else if(total>=0)1 else 0
                 db.execSQL("""UPDATE pixiv_follow_runs SET visibility='hide',next_offset=0,
                     declared_total=-1,last_offset=-1,last_digest='',public_verified=?,added=?,updated=? WHERE run_id=?""",
-                    arrayOf(if(total>=0)1 else 0,added,System.currentTimeMillis(),run.id))
+                    arrayOf(evidence,added,System.currentTimeMillis(),run.id))
             }else{
-                val state=if(!terminal)"active" else if(total>=0&&run.publicVerified)"complete" else "unconfirmed"
+                val moved=step.terminal&&run.visibility=="hide"&&db.rawQuery(
+                    """SELECT 1 FROM pixiv_follow_seen p JOIN pixiv_follow_seen h
+                        ON p.run_id=h.run_id AND p.user_id=h.user_id
+                        WHERE p.run_id=? AND p.visibility='show' AND h.visibility='hide' LIMIT 1""",
+                    arrayOf(run.id)).use{it.moveToFirst()}
+                val state=when{
+                    !step.terminal->"active"
+                    step.changed||run.publicChanged||moved->"changed"
+                    total>=0&&run.publicVerified->"complete"
+                    else->"unconfirmed"
+                }
                 db.execSQL("""UPDATE pixiv_follow_runs SET state=?,next_offset=?,declared_total=?,
                     last_offset=?,last_digest=?,added=?,updated=? WHERE run_id=?""",
                     arrayOf(state,next,total,run.offset,PixivFollowImport.digest(page),added,System.currentTimeMillis(),run.id))
