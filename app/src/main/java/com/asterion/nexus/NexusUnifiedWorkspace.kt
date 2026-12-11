@@ -1407,15 +1407,35 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
         }
         }
         if(!suggestions&&chromeVisible){
+            // Distinguish an unavailable source from an empty local search.
+            // These are retained catalogue states; this screen does not probe
+            // providers, disclose request URLs or assert original availability.
             val scoped=providers.filter{sourceFilter==null||SiteControls.key(it.url)==SiteControls.key(sourceFilter.orEmpty())}
-            Text(when{
-                catalogQuery.trim().take(180)!=appliedQuery->"Updating search…"
-                busy->"Reading catalogue · ${rows.size} matches"
-                else->"${scoped.size} registered sources · ${rows.size} indexed matches · ${catalogueScanned} examined"
-            },color=C_MUTED,fontSize=12.sp,modifier=Modifier.padding(horizontal=12.dp,vertical=4.dp))
-            if(scoped.any{!it.historyComplete||it.error!=null})Text(
-                "Source indexing is incomplete; results cover the currently indexed catalogue.",
-                color=C_MUTED,fontSize=11.sp,modifier=Modifier.padding(horizontal=12.dp))
+                .groupBy{SiteControls.key(it.url)}.values
+            val needsAttention=scoped.count{group->group.any{!it.error.isNullOrBlank()}}
+            val notYetCovered=scoped.count{group->group.none{!it.error.isNullOrBlank()}&&group.any{!it.historyComplete}}
+            Row(Modifier.fillMaxWidth().padding(start=12.dp,end=8.dp,top=3.dp,bottom=3.dp),
+                verticalAlignment=Alignment.CenterVertically){
+                Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(3.dp)){
+                    Text(when{
+                        catalogQuery.trim().take(180)!=appliedQuery->"Updating search…"
+                        loadFailed&&rows.isEmpty()->"Saved catalogue unavailable"
+                        busy->"Reading saved catalogue"
+                        else->"${rows.size} indexed matches"
+                    },color=C_TEXT,fontSize=14.sp,fontWeight=FontWeight.Medium)
+                    Text(buildList{
+                        if(scoped.isNotEmpty())add("${scoped.size} registered source${if(scoped.size==1)"" else "s"}")
+                        if(needsAttention>0)add("$needsAttention need attention")
+                        if(notYetCovered>0)add("$notYetCovered not fully indexed")
+                        if(isEmpty())add(if(busy)"Checking locally saved records" else "Saved catalogue · no live provider check")
+                    }.joinToString(" · "),color=C_MUTED,fontSize=11.sp)
+                }
+                if(needsAttention>0||notYetCovered>0||sourceFilter!=null)TextButton(onClick={
+                    providerOptions=false;chosenProvider=null
+                    com.azrael.pixivdumpsync.SourceIndexPanel.showStatus(ctx,
+                        if(area=="ALL")modules.map{it.first} else listOf(area),"Source status")
+                }){Text("Sources")}
+            }
         }
         if(message.isNotBlank()&&!busy&&!acquiring)Text(message,color=C_MUTED,fontSize=12.sp,
             modifier=Modifier.padding(horizontal=12.dp,vertical=4.dp))
