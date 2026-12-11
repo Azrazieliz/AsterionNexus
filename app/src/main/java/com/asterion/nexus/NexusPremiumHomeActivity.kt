@@ -1323,7 +1323,10 @@ private fun formatSize(bytes:Long):String=when{
 
 @Composable
 private fun NexusAcquireDialog(onCancel:()->Unit,onConfirm:(String)->Unit){
-    var url by remember{mutableStateOf("")}
+    var url by rememberSaveable{mutableStateOf("")}
+    var attempted by rememberSaveable{mutableStateOf(false)}
+    val selected=url.trim()
+    val problem=if(attempted)NexusDirectAcquisition.admissionProblem(selected) else null
     AlertDialog(
         onDismissRequest=onCancel,
         title={Text("Acquire selected original")},
@@ -1333,16 +1336,21 @@ private fun NexusAcquireDialog(onCancel:()->Unit,onConfirm:(String)->Unit){
                     color=MutedColor,fontSize=13.sp)
                 OutlinedTextField(
                     value=url,onValueChange={url=it},
-                    singleLine=true,label={Text("Original URL")},
+                    singleLine=true,label={Text("Direct original URL")},isError=problem!=null,
                     modifier=Modifier.fillMaxWidth().padding(top=14.dp),
                     shape=RoundedCornerShape(12.dp)
                 )
+                if(problem!=null)Text(problem,color=MaterialTheme.colorScheme.error,
+                    modifier=Modifier.padding(top=6.dp),fontSize=12.sp)
             }
         },
         confirmButton={
             TextButton(
-                enabled=url.startsWith("https://",true)&&url.length<4096,
-                onClick={onConfirm(url.trim())}
+                enabled=selected.isNotEmpty(),
+                onClick={
+                    attempted=true
+                    if(NexusDirectAcquisition.admissionProblem(selected)==null)onConfirm(selected)
+                }
             ){Text("Acquire")}
         },
         dismissButton={TextButton(onClick=onCancel){Text("Cancel")}}

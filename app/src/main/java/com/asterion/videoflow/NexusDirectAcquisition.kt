@@ -12,15 +12,21 @@ object NexusDirectAcquisition {
     fun acquire(context: Context, url: String): NexusRegistry.Item =
         acquire(context,url,null)
 
+    internal fun admissionProblem(url: String): String? {
+        if (url.length >= 4096) return "The original URL is too long."
+        val uri = try { URI(url) } catch (_: java.net.URISyntaxException) { null }
+        if (uri == null || !uri.scheme.equals("https", true) || uri.host == null || uri.userInfo != null) {
+            return "Enter a direct HTTPS video URL without embedded credentials."
+        }
+        if (!NativeMediaDownloader.isDirectMediaUrl(url)) {
+            return "This is not a supported direct video link. For a webpage, open its provider in Downloading and select the original there."
+        }
+        return null
+    }
+
     @JvmStatic
     fun acquire(context: Context, url: String, referer: String?): NexusRegistry.Item {
-        val uri = URI(url)
-        require(uri.scheme.equals("https", true) && uri.host != null && uri.userInfo == null) {
-            "A selected HTTPS media original is required"
-        }
-        require(NativeMediaDownloader.isDirectMediaUrl(url)) {
-            "This selected URL is not a direct supported video original"
-        }
+        admissionProblem(url)?.let { throw IllegalArgumentException(it) }
         val privateStage = File(context.cacheDir, "nexus-acq-" + UUID.randomUUID().toString())
         check(privateStage.mkdirs()) { "Private transfer staging unavailable" }
         val registry = NexusRegistry(context)
