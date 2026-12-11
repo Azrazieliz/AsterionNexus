@@ -51,6 +51,33 @@ class NexusCloudReadbackTest {
         assertEquals(digest("SHA-256"), read(ByteArrayInputStream(source)))
     }
 
+    @Test fun oneFreshWholeBodyAfterCorruptOrTruncatedRange() {
+        for (wrong in listOf(source.copyOf(2),source.copyOf().also{it[0]=0})) {
+            val events=mutableListOf<String>()
+            val proof=NexusCloudReadback.retryFresh(true,{false},{events+="confirm"}){complete->
+                events+=if(complete)"whole" else "ranged"
+                read(ByteArrayInputStream(if(complete)source else wrong))
+            }
+            assertEquals(digest("SHA-256"),proof)
+            assertEquals(listOf("ranged","confirm","whole"),events)
+        }
+    }
+
+    @Test fun noRetryAcrossSinkSelectionOrCancellationAndNoThirdRead() {
+        for (mode in listOf("sink","replaced","cancelled","badAgain")) {
+            var calls=0
+            assertThrows(IOException::class.java){
+                NexusCloudReadback.retryFresh(mode!="sink",{mode=="cancelled"&&calls>0},{
+                    if(mode=="replaced")throw IOException("Selection changed")
+                }){
+                    calls++
+                    throw NexusCloudReadback.ChecksumMismatch()
+                }
+            }
+            assertEquals(if(mode=="badAgain")2 else 1,calls)
+        }
+    }
+
     @Test fun cancellationDuringEofIsNotAnIntegrityErrorOrAReceipt() {
         var cancelled = false
         val input = object : ByteArrayInputStream(source) {

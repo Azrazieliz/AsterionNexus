@@ -15,6 +15,22 @@ internal object NexusCloudReadback {
     class ChecksumMismatch : IOException("Original checksum mismatch. Retry verification.")
     class Stopped : InterruptedIOException("Verification stopped")
 
+    /** Discard the failed stage and repeat at most once using an independent
+     * full response. Never append to an editor sink, retry an authorization
+     * failure, or switch the selection during recovery. */
+    fun <T> retryFresh(allowed:Boolean,stop:()->Boolean,confirm:()->Unit,
+                       attempt:(complete:Boolean)->T):T{
+        fun active(){if(stop()||Thread.currentThread().isInterrupted)throw Stopped()}
+        active()
+        try{return attempt(false)}catch(first:IOException){
+            if(!allowed||(first !is Incomplete&&first !is ChecksumMismatch))throw first
+            active()
+            confirm()
+            active()
+            return attempt(true)
+        }
+    }
+
     fun read(
         input: InputStream,
         extent: Long,

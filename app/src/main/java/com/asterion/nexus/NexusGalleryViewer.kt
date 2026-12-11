@@ -333,13 +333,24 @@ internal fun Modifier.nexusMetadataGesture(horizontalBrowsing:Boolean,enabled:Bo
 
 @Composable
 internal fun NexusViewerMetadata(activity:Activity,item:NexusGalleryItem,modifier:Modifier,horizontalBrowsing:Boolean,onClose:()->Unit){
-    val description by key(item.key,item.uri){produceState<String?>(null,item.uri,item.mime){
-        value=try{runInterruptible(Dispatchers.IO){NexusFileDetails.describe(activity,item.uri,item.mime)}}
+    var retry by remember(item.key,item.uri){mutableIntStateOf(0)}
+    val lifecycle=LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(lifecycle,item.uri){
+        var left=false
+        val observer=LifecycleEventObserver{_,event->
+            if(event==Lifecycle.Event.ON_PAUSE)left=true
+            if(left&&event==Lifecycle.Event.ON_RESUME){left=false;retry++}
+        }
+        lifecycle.addObserver(observer)
+        onDispose{lifecycle.removeObserver(observer)}
+    }
+    val description by key(item.key,item.uri,retry){produceState<String?>(null){
+        value=try{com.ailm.android.runtime.NexusMetadataRead.read{NexusFileDetails.describe(activity,item.uri,item.mime)}}
         catch(cancelled:CancellationException){throw cancelled}
-        catch(_:Exception){ "Metadata unavailable" }
+        catch(_:Exception){"Metadata unavailable"}
     }}
-    val rating by key(item.key,item.uri){produceState<String?>(null,item.uri,item.mime){
-        value=try{runInterruptible(Dispatchers.IO){NexusFileDetails.ratingSummary(activity,item.uri,item.mime)}}
+    val rating by key(item.key,item.uri,retry,NexusFileDetails.ratingRevision.intValue){produceState<String?>(null){
+        value=try{com.ailm.android.runtime.NexusMetadataRead.read{NexusFileDetails.ratingSummary(activity,item.uri,item.mime)}}
         catch(cancelled:CancellationException){throw cancelled}
         catch(_:Exception){"Personal rating unavailable"}
     }}
@@ -353,6 +364,8 @@ internal fun NexusViewerMetadata(activity:Activity,item:NexusGalleryItem,modifie
             }
             Text(description?:"Reading source metadata…",color=NexusVisual.muted,fontSize=13.sp)
             Text(rating?:"Reading personal rating…",color=NexusVisual.text,fontSize=13.sp)
+            if(description=="Metadata unavailable"||rating=="Personal rating unavailable")
+                TextButton(onClick={retry++}){Text("Retry metadata")}
             TextButton(onClick={NexusFileDetails.show(activity,item.uri,item.mime,item.title)}){Text("File actions and rating")}
         }
     }
@@ -673,13 +686,13 @@ internal object NexusOriginalImage {
         val selected=current()
         val revision=selected.revision
         fun confirm(){current()}
-        fun stage():Decoded{
+        fun stage(complete:Boolean=false):Decoded{
             val digest=java.security.MessageDigest.getInstance("MD5")
             var acquired:FgRounderOriginalPreviews.OriginalSourceLease?=null
             try{
-                // The four-argument overload refreshes and validates the link
-                // for this exact revision, including on an explicit Retry.
-                val lease=client.openRangeStream(path,0L,revision.size,revision).use{input->
+                val original=if(complete)client.openCompleteVerificationStream(path,revision)
+                    else client.openRangeStream(path,0L,revision.size,revision)
+                val lease=original.use{input->
                     val checked=object:java.security.DigestInputStream(input,digest){
                         override fun read(bytes:ByteArray,offset:Int,length:Int):Int{
                             client.requireScope(scope)
@@ -707,7 +720,8 @@ internal object NexusOriginalImage {
             }
         }
         val bounded=revision.size<=FgRounderOriginalPreviews.MAX_ORIGINAL_PREVIEW_BYTES
-        if(bounded&&selected.hasChecksum)return stage()
+        if(bounded&&selected.hasChecksum)return NexusCloudReadback.retryFresh(
+            allowed=true,stop={Thread.currentThread().isInterrupted},confirm=::confirm,attempt=::stage)
         // The proxy reader must not use a length-only URI for the first decode
         // or later zoom requests. Legacy grants were bound by clientForUri.
         val pinnedUri=if(requested!=null)uri else FgTeraboxDocumentsProvider.uriForAccountVersion(

@@ -499,6 +499,40 @@ class NexusArtworkCatalogStore(private val database: LocalDatabase) {
                 row.getInt(4)==1 && row.getInt(5)==0)
         }
 
+    data class StoredSelection(val imageId:Int,val uri:String,val manual:Int)
+
+    /** Gallery revisions and intake's stable document ID can refer to the
+     * same object. Only the live, fully identified and authorized binding
+     * resolves that alias. Never use a filename, a path or a SHA alone. */
+    fun storedSelection(selectedUri:String,catalogueUri:String,account:String,path:String,
+                        objectId:Long,bytes:Long,checksum:String):StoredSelection? {
+        if(objectId<=0L||bytes<=0L||!checksum.matches(Regex("[0-9a-f]{32}")))return null
+        if(scopedPath(selectedUri)!=(account to path)||scopedPath(catalogueUri)!=(account to path))return null
+        return database.readableDatabase.rawQuery(
+            """SELECT i.image_id,i.uri,p.rating,p.metadata_json,
+                    EXISTS(SELECT 1 FROM images other WHERE other.image_id<>i.image_id
+                        AND other.uri IN (?,?))
+                FROM nexus_artwork_catalog_bindings b
+                JOIN images i ON i.image_id=b.image_id
+                JOIN nexus_artwork_catalog_accounts a ON a.account=b.account
+                LEFT JOIN fusion_image_profiles p ON p.image_id=i.image_id
+                WHERE b.account=? AND b.path=? AND b.remote_id=? AND lower(b.checksum)=?
+                AND b.authorized=1 AND b.conflicted=0 AND a.authorized=1
+                AND i.size_bytes=? AND i.active=1 AND i.uri IN (?,?)
+                AND $ELIGIBLE_SCOPE
+                LIMIT 1""".trimIndent(),
+            arrayOf(selectedUri,catalogueUri,account,path,objectId.toString(),checksum,
+                bytes.toString(),selectedUri,catalogueUri)
+        ).use { row ->
+            if(!row.moveToFirst())return@use null
+            check(row.getInt(4)==0){"Multiple Core identities require review"}
+            val explicit=if(row.isNull(3))false else org.json.JSONObject(row.getString(3).ifBlank{"{}"})
+                .optBoolean("precision_overall_set",false)
+            val score=if(explicit&&!row.isNull(2))row.getInt(2).also{check(it in 0..100)} else -1
+            StoredSelection(row.getInt(0),row.getString(1),score)
+        }
+    }
+
     /** A local preference can be attached without reading the whole original
      * only when a live provider receipt exactly matches this authorized
      * canonical binding. Empty/legacy identity fields are never proof. */
@@ -514,7 +548,7 @@ class NexusArtworkCatalogStore(private val database: LocalDatabase) {
                 AND b.account=? AND b.path=? AND b.remote_id=?
                 AND lower(b.checksum)=? AND b.authorized=1 AND b.conflicted=0
                 AND a.authorized=1
-                AND NOT EXISTS(SELECT 1 FROM nexus_artwork_catalog_exclusions e WHERE e.image_id=i.image_id)
+                AND $ELIGIBLE_SCOPE
                 LIMIT 1""".trimIndent(),
             arrayOf(imageId.toString(),uri,bytes.toString(),account,path,objectId.toString(),checksum)
         ).use { it.moveToFirst() }

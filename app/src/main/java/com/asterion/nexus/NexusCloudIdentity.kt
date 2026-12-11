@@ -16,22 +16,54 @@ object NexusCloudIdentity{
         if(requireChecksum)check(remote.md5.matches(Regex("[0-9a-f]{32}"))){"Cloud checksum unavailable"}
         return remote
     }
+    /** Accept either the versioned Gallery URI or the canonical intake URI
+     * for the same just-inspected, provider-scoped original. */
+    internal fun boundArtwork(context:Context,uri:Uri,remote:NexusCloudOperations.Remote):
+            com.ailm.android.runtime.NexusArtworkCatalogStore.StoredSelection?{
+        val file=FgTeraboxDocumentsProvider.scopedFile(uri)
+        check(file.scope==remote.account&&file.path==remote.path&&file.size==remote.bytes)
+        val revision=FgTeraboxDocumentsProvider.revisionForUri(uri)
+        check(revision==null||revision.objectId==remote.fsId){"Selected cloud file changed"}
+        if(remote.md5.isEmpty())return null
+        val client=FgTeraboxClient.forScope(context,remote.account)
+        client.requireScope(remote.account)
+        val canonical=FgTeraboxDocumentsProvider.uriForAccount(remote.account,remote.path,remote.bytes)
+        val result=com.ailm.android.runtime.StandaloneRuntime.nexusStoredCloudArtwork(
+            context,uri.toString(),canonical.toString(),remote.account,remote.path,remote.fsId,remote.bytes,remote.md5)
+        client.requireScope(remote.account)
+        return result
+    }
     internal fun openForAnalysis(context:Context,imageId:Int,uri:Uri):java.io.InputStream{
         // Resolve legacy SAF documents with the same pinned primary scope as
         // Rounder. A disconnected account must fail before any original read.
         val client=FgTeraboxDocumentsProvider.clientForUri(context,uri)
         val scope=client.metadataScope()
         val path=FgTeraboxDocumentsProvider.cloudPath(uri)
-        val revision=FgTeraboxDocumentsProvider.revisionForUri(uri)
-        val remote=if(revision==null)NexusCloudOperations.inspect(context,scope,path)
-            else NexusCloudOperations.inspectSelected(context,uri)
+        val requested=FgTeraboxDocumentsProvider.revisionForUri(uri)
         val hinted=FgTeraboxDocumentsProvider.sizeHint(uri)
-        check(hinted<0||hinted==remote.bytes){"Original size changed"}
+        if(hinted<0L&&!android.provider.DocumentsContract.getDocumentId(uri).startsWith("tb:/"))
+            throw IOException("Selected cloud document is not a file")
+        val pin=NexusViewerOriginalPin()
+        fun current():NexusViewerOriginalPin.Bound{
+            if(Thread.currentThread().isInterrupted)throw InterruptedIOException("Analysis interrupted")
+            client.requireScope(scope)
+            val row=client.fileDetails(path)
+            client.requireScope(scope)
+            return pin.bind(scope,path,hinted,requested,row)
+        }
+        val bound=current()
+        val revision=bound.revision
+        val remote=NexusCloudOperations.Remote(scope,revision.objectId,path,revision.size,bound.md5)
         check(remote.bytes in 1..256L*1024*1024){"Original is empty or exceeds analysis staging limit"}
         val store=com.ailm.android.runtime.StandaloneRuntime.nexusArtworkCatalogStore()
-        check(store.matchesOriginal(imageId,scope,path,remote.fsId,remote.md5)){"Catalogue original changed"}
+        fun checkBinding(){
+            check(!store.hasSourceConflict(imageId)&&store.matchesOriginal(imageId,scope,path,remote.fsId,remote.md5)){
+                "Catalogue original changed"
+            }
+        }
+        checkBinding()
         val digest=MessageDigest.getInstance("MD5")
-        return object:java.io.FilterInputStream(client.openRangeStream(path,0,remote.bytes,revision)){
+        return object:java.io.FilterInputStream(client.openVerificationStream(path,remote.bytes,revision)){
             private var received=0L
             private var verified=false
             private val single=ByteArray(1)
@@ -40,6 +72,7 @@ object NexusCloudIdentity{
                 if(Thread.currentThread().isInterrupted)throw InterruptedIOException("Analysis interrupted")
                 client.requireScope(scope)
                 val n=super.read(bytes,offset,length)
+                if(n==0&&length>0)throw IOException("Original analysis read stalled")
                 if(n>0){
                     received+=n
                     if(received>remote.bytes)throw IOException("Original size changed")
@@ -47,7 +80,8 @@ object NexusCloudIdentity{
                 }else if(n<0&&!verified){
                     if(received!=remote.bytes||(remote.md5.isNotEmpty()&&hex(digest.digest())!=remote.md5))
                         throw IOException("Original integrity mismatch")
-                    check(remote==NexusCloudOperations.inspect(context,scope,path)){"Original changed during analysis"}
+                    current()
+                    checkBinding()
                     verified=true
                 }
                 return n
@@ -76,7 +110,8 @@ object NexusCloudIdentity{
     /** Reuse one live selection receipt. Do not repeat filemetas solely
      * to discover a previously verified SHA. A local-content comparison
      * still performs its existing independent final revision check. */
-    internal fun knownForSelected(context:Context,uri:Uri,remote:NexusCloudOperations.Remote):String?{
+    internal fun knownForSelected(context:Context,uri:Uri,remote:NexusCloudOperations.Remote,
+                                 allowLocalRead:Boolean=true):String?{
         val file=FgTeraboxDocumentsProvider.scopedFile(uri)
         check(file.scope==remote.account&&file.path==remote.path&&file.size==remote.bytes)
         val revision=FgTeraboxDocumentsProvider.revisionForUri(uri)
@@ -91,7 +126,7 @@ object NexusCloudIdentity{
         val item=registry.find(binding.sha256)?:return null
         val evicted=registry.evictedLocation(item)
         if(evicted!=null&&evicted.account==remote.account&&evicted.fsId==remote.fsId&&evicted.md5==remote.md5)return item.sha256
-        if(!registry.localPresent(item))return null
+        if(!allowLocalRead||!registry.localPresent(item))return null
         // A publication receipt alone is not always a full remote digest.
         // Confirm the exact local SHA and remote MD5 before reusing a binding.
         val md5=MessageDigest.getInstance("MD5");val sha=MessageDigest.getInstance("SHA-256")
@@ -121,10 +156,22 @@ object NexusCloudIdentity{
     internal fun verifySelectedTo(context:Context,uri:Uri,title:String,mime:String,
         expected:NexusCloudOperations.Remote?,destination:java.io.OutputStream?,
         stop:()->Boolean,progress:(Long,Long)->Unit):NexusRegistry.Item{
-        val remote=selected(context,uri)
+        val file=FgTeraboxDocumentsProvider.scopedFile(uri)
+        val client=FgTeraboxClient.forScope(context,file.scope)
+        val requested=FgTeraboxDocumentsProvider.revisionForUri(uri)
+        val pin=NexusViewerOriginalPin()
+        fun current():NexusViewerOriginalPin.Bound{
+            if(stop()||Thread.currentThread().isInterrupted)throw NexusCloudReadback.Stopped()
+            client.requireScope(file.scope)
+            val row=client.fileDetails(file.path)
+            client.requireScope(file.scope)
+            return pin.bind(file.scope,file.path,file.size,requested,row)
+        }
+        val selected=current()
+        val revision=selected.revision
+        check(selected.hasChecksum){"Cloud checksum unavailable"}
+        val remote=NexusCloudOperations.Remote(file.scope,revision.objectId,file.path,revision.size,selected.md5)
         check(expected==null||expected==remote){"Selected cloud file changed; reopen its details"}
-        val client=FgTeraboxClient.forScope(context,remote.account)
-        client.requireScope(remote.account)
         val key="nexus-cloud-identity:"+remote.account+":"+remote.fsId
         val registry=NexusRegistry(context)
         registry.job(key,"QUEUED",0,null)
@@ -132,26 +179,26 @@ object NexusCloudIdentity{
         try{
             registry.job(key,"RECEIVING",0,null)
             if(stop()||Thread.currentThread().isInterrupted)throw NexusCloudReadback.Stopped()
-            val revision=FgTeraboxDocumentsProvider.revisionForUri(uri)
-            // Explicit rating saves must not keep retrying a cached link for a
-            // previous same-size object when the scoped URI has no revision.
-            val stream=if(expected!=null&&destination==null)
-                client.openVerificationStream(remote.path,remote.bytes,revision)
-            else client.openRangeStream(remote.path,0,remote.bytes,revision)
-            val fingerprint=stream.use{input->
-                var last=0L
-                NexusCloudReadback.read(input,remote.bytes,remote.md5,destination,stop){received->
-                    count=received
-                    if(count-last>=4L*1024*1024){
-                        client.requireScope(remote.account)
-                        progress(count,remote.bytes)
-                        last=count
+            val fingerprint=NexusCloudReadback.retryFresh(
+                allowed=destination==null&&remote.bytes<=com.openlocal.office.core.FgRounderOriginalPreviews.MAX_ORIGINAL_PREVIEW_BYTES,
+                stop=stop,confirm={current()}){complete->
+                if(complete){count=0L;progress(0L,remote.bytes)}
+                val stream=if(complete)client.openCompleteVerificationStream(remote.path,revision)
+                    else client.openVerificationStream(remote.path,remote.bytes,revision)
+                stream.use{input->
+                    var last=0L
+                    NexusCloudReadback.read(input,remote.bytes,remote.md5,destination,stop){received->
+                        count=received
+                        if(count-last>=4L*1024*1024){
+                            client.requireScope(remote.account)
+                            progress(count,remote.bytes)
+                            last=count
+                        }
                     }
                 }
             }
             if(stop()||Thread.currentThread().isInterrupted)throw NexusCloudReadback.Stopped()
-            val current=selected(context,uri)
-            check(current==remote){"Remote identity changed during verification"}
+            current()
             if(stop()||Thread.currentThread().isInterrupted)throw NexusCloudReadback.Stopped()
             client.requireScope(remote.account)
             registry.job(key,"BYTES_COMPLETE",count,null)

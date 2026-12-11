@@ -32,12 +32,21 @@ internal object NexusArtworkAnalysis {
         val context = activity.applicationContext
         val resolver = context.contentResolver
         val cloud = uri.authority == FgTeraboxDocumentsProvider.AUTHORITY
+        fun ensureActive(){
+            if(Thread.currentThread().isInterrupted||activity.isFinishing||activity.isDestroyed)
+                throw java.io.InterruptedIOException("Artwork registration cancelled")
+        }
+        ensureActive()
+        val remote=if(cloud)NexusCloudIdentity.selected(context,uri,requireChecksum=false) else null
+        val stored=remote?.let{NexusCloudIdentity.boundArtwork(context,uri,it)}
+        val coreUri=stored?.uri?:uri.toString()
         val (folder, length) = if (cloud) {
             val file = FgTeraboxDocumentsProvider.scopedFile(uri)
             val client = FgTeraboxClient.forScope(context, file.scope)
             client.requireScope(file.scope)
             if (mime == "image/png" && KoikatsuCards.isCharacterCard(file.size) { offset, count ->
-                    client.readRange(file.path, offset, count)
+                    ensureActive()
+                    client.readRange(file.path, offset, count,file.size,FgTeraboxDocumentsProvider.revisionForUri(uri))
                 }) throw IllegalArgumentException("Koikatsu character card. Find its specialist actions in Assets/Files.")
             require(NexusFolderPolicy.visible("Gallery", file.path, mime, false)) { "This file belongs in Assets/Files." }
             val parent = file.path.substringBeforeLast('/').ifEmpty { "/" }
@@ -51,18 +60,23 @@ internal object NexusArtworkAnalysis {
             "" to size
         }
         require(length > 0) { "The original file size is unavailable." }
+        ensureActive()
         StandaloneRuntime.initialize(context)
-        val remote=if(cloud)NexusCloudIdentity.selected(context,uri,requireChecksum=false) else null
+        ensureActive()
         val sha=when{
-            remote!=null->NexusCloudIdentity.knownForSelected(context,uri,remote)
+            remote!=null->NexusCloudIdentity.knownForSelected(context,uri,remote,allowLocalRead=false)
             uri.authority==activity.packageName+".library"->NexusRegistry(context).find(uri.lastPathSegment)?.sha256
             else->null
         }
         // A byte-identical original in another cloud account can share content
         // evidence, but it is not the selected source. Keep its Core identity
         // and Review location pinned to this account's exact original URI.
-        val id=StandaloneRuntime.nexusArtworkId(uri.toString(),if(cloud)null else sha)
+        ensureActive()
+        val id=stored?.imageId?:StandaloneRuntime.nexusArtworkId(uri.toString(),if(cloud)null else sha)
             ?:StandaloneRuntime.nexusRegisterSelectedArtwork(uri.toString(),folder,name,mime,length)
+        ensureActive()
+        if(remote!=null)check(StandaloneRuntime.nexusArtworkCatalogStore().matchesOriginal(
+            id,remote.account,remote.path,remote.fsId,remote.md5)){"Original changed during registration"}
         // Adopt a previously saved verified file rating only if Core does not
         // already contain a manual rating. Conflicting scores remain intact.
         if(sha!=null){
@@ -71,17 +85,18 @@ internal object NexusArtworkAnalysis {
             if(saved>=0){
                 val native=StandaloneRuntime.manualArtworkRating(id)
                 if(native<0){
-                    val adopted=when{
-                        remote==null->StandaloneRuntime.setArtworkRating(id,saved)
-                        StandaloneRuntime.nexusArtworkCatalogStore().matchesVerifiedBoundOriginal(id,uri.toString(),
-                            remote.account,remote.path,remote.fsId,remote.bytes,remote.md5)->
-                            StandaloneRuntime.setNexusBoundArtworkRating(id,saved,uri.toString(),remote.account,
-                                remote.path,remote.fsId,remote.bytes,remote.md5)
-                        else->StandaloneRuntime.setNexusFingerprintArtworkRating(id,saved,uri.toString(),sha)
+                    ensureActive()
+                    val adopted=StandaloneRuntime.adoptNexusRatingIfUnset(id,saved){
+                        when{
+                            remote==null->true
+                            StandaloneRuntime.nexusArtworkCatalogStore().matchesVerifiedBoundOriginal(id,coreUri,
+                                remote.account,remote.path,remote.fsId,remote.bytes,remote.md5)->true
+                            else->StandaloneRuntime.nexusArtworkFingerprintMatches(id,coreUri,sha)
+                        }
                     }
                     // If the original is not yet provably associated with Core,
                     // retain the content rating until the catalogue reconciles it.
-                    if(adopted)registry.setFileRating(sha,-1)
+                    if(adopted&&StandaloneRuntime.manualArtworkRating(id)==saved)registry.clearFileRatingIf(sha,saved)
                 }
             }
         }

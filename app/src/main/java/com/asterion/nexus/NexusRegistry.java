@@ -1673,6 +1673,15 @@ public final class NexusRegistry {
             return c.moveToFirst()?c.getInt(0):-1;
         }finally{helper.close();}
     }
+    public boolean clearFileRatingIf(String sha,int expected){
+        requireRatingIdentity(sha);
+        if(expected<0||expected>100)return false;
+        Database helper=new Database(app);
+        try{
+            return helper.getWritableDatabase().delete("file_ratings","sha256=? AND score=?",
+                new String[]{sha,Integer.toString(expected)})==1;
+        }finally{helper.close();}
+    }
     public void setFileRating(String sha,int score){
         requireRatingIdentity(sha);
         if(score < -1 || score > 100)throw new IllegalArgumentException("Invalid manual rating");

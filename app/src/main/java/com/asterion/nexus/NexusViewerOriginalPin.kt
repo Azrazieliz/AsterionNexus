@@ -11,13 +11,13 @@ internal class NexusViewerOriginalPin {
     class Bound(
         val account: String,
         val revision: FgCloudRevision.Selection,
-        private val md5: String
+        val md5: String
     ) {
         val hasChecksum get() = md5.isNotEmpty()
 
         fun verifyDigest(digest: ByteArray) {
             if (hasChecksum && digest.joinToString("") { "%02x".format(it.toInt() and 255) } != md5)
-                throw IOException("Original image checksum mismatch")
+                throw NexusCloudReadback.ChecksumMismatch()
         }
 
         fun requireSame(scope: String, checksum: String) {

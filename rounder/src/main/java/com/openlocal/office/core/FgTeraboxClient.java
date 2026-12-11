@@ -1224,6 +1224,14 @@ public final class FgTeraboxClient {
         return originalStream(path,0L,expectedLength,revision,true);
     }
 
+    /** A distinct transport for a bounded integrity retry. No Range header,
+     * fresh signed link, no cached response; requires an exact HTTP 200. */
+    public InputStream openCompleteVerificationStream(String path,FgCloudRevision.Selection revision)throws Exception{
+        if(revision==null||revision.size<=0L||!revision.path.equals(path))
+            throw new IllegalArgumentException("Missing original revision");
+        return originalStream(path,-1L,revision.size,revision,true);
+    }
+
     private InputStream originalStream(String path,long offset,long expectedLength,FgCloudRevision.Selection revision)throws Exception{
         return originalStream(path,offset,expectedLength,revision,false);
     }
@@ -1242,6 +1250,10 @@ public final class FgTeraboxClient {
                     throw new IOException("Insecure TeraBox media redirect");
                 FgProviderRateGate.admit(app);
                 HttpURLConnection c=(HttpURLConnection)url.openConnection();
+                if(freshLink||revision!=null){
+                    c.setUseCaches(false);
+                    c.setRequestProperty("Cache-Control","no-cache, no-transform");
+                }
                 c.setInstanceFollowRedirects(false);
                 c.setConnectTimeout(9000);
                 c.setReadTimeout(35000);

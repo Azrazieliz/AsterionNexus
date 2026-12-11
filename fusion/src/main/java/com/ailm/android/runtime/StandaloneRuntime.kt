@@ -193,6 +193,12 @@ object StandaloneRuntime {
     fun nexusSmartCollections(context: Context): FusionSmartCollections =
         FusionSmartCollections(libraryDatabase(context))
 
+    /** Metadata-only lookup: do not initialize recognition or materialize the original. */
+    fun nexusStoredCloudArtwork(context:Context,selectedUri:String,catalogueUri:String,account:String,
+        path:String,objectId:Long,bytes:Long,checksum:String):NexusArtworkCatalogStore.StoredSelection? =
+        NexusArtworkCatalogStore(libraryDatabase(context)).storedSelection(
+            selectedUri,catalogueUri,account,path,objectId,bytes,checksum)
+
     private lateinit var repository: LocalRepository
     private lateinit var knowledgeDatabase: KnowledgeDatabase
     private lateinit var fusionKnowledge: FusionKnowledgeReader
@@ -5142,6 +5148,19 @@ object StandaloneRuntime {
     fun setNexusFingerprintArtworkRating(imageId:Int,score:Int,uri:String,sha256:String):Boolean =
         setArtworkRatingChecked(imageId,score) { nexusArtworkFingerprintMatches(imageId,uri,sha256) }
 
+    /** Automatic migration may populate an empty preference, never override a
+     * concurrently saved or explicitly cleared Core rating. */
+    fun adoptNexusRatingIfUnset(imageId:Int,score:Int,sourceCheck:()->Boolean):Boolean =
+        setArtworkRatingChecked(imageId,score) {
+            val json=database.readableDatabase.rawQuery(
+                "SELECT metadata_json FROM fusion_image_profiles WHERE image_id=?",
+                arrayOf(imageId.toString())).use{row->
+                if(!row.moveToFirst())null else JSONObject(row.getString(0).orEmpty().ifBlank{"{}"})
+            }
+            json!=null&&!json.optBoolean("precision_overall_set",false)&&
+                !json.has("precision_overall_updated_at_ms")&&sourceCheck()
+        }
+
     private fun setArtworkRatingChecked(imageId: Int, score: Int, sourceCheck:(()->Boolean)?): Boolean {
         ensureInitialized()
         if (imageId <= 0 || !ArtworkPrecisionRatingPolicy.validManual(score) ||
@@ -5162,6 +5181,10 @@ object StandaloneRuntime {
             db.beginTransaction()
             val ok = try {
                 if(sourceCheck!=null&&!sourceCheck())return@synchronized false
+                // A recognition/profile refresh can commit between the initial
+                // snapshot and this transaction. Don't erase its metadata.
+                if(!db.rawQuery("SELECT 1 FROM fusion_image_profiles WHERE image_id=? AND COALESCE(metadata_json,'')=?",
+                    arrayOf(imageId.toString(),previous)).use{it.moveToFirst()})return@synchronized false
                 val a = db.update("images", ContentValues().apply {
                     put("rating", score.coerceAtLeast(0))
                 }, "image_id=?", arrayOf(imageId.toString())) == 1

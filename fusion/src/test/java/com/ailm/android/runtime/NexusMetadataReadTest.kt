@@ -1,0 +1,42 @@
+package com.ailm.android.runtime
+
+import java.io.IOException
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.launch
+import org.junit.Assert.*
+import org.junit.Test
+
+class NexusMetadataReadTest {
+    @Test(timeout=4000) fun uncooperativeReadDoesNotBlockRetry()=runBlocking {
+        val release=CountDownLatch(1)
+        try{
+            val error=runCatching{
+                NexusMetadataRead.read(100L){
+                    while(release.count>0)try{release.await()}catch(_:InterruptedException){}
+                    12
+                }
+            }.exceptionOrNull()
+            assertTrue(error is IOException)
+            assertEquals(63,NexusMetadataRead.read(1000L){63})
+            assertNull(NexusMetadataRead.read<String?>{null})
+        }finally{release.countDown()}
+    }
+
+    @Test(timeout=4000) fun cancelledLookupInterruptsWorker()=runBlocking {
+        val started=CountDownLatch(1)
+        val stopped=CountDownLatch(1)
+        val job=launch {
+            NexusMetadataRead.read {
+                started.countDown()
+                try{CountDownLatch(1).await()}finally{stopped.countDown()}
+            }
+        }
+        kotlinx.coroutines.yield()
+        assertTrue(started.await(1,TimeUnit.SECONDS))
+        job.cancel()
+        job.join()
+        assertTrue(stopped.await(1,TimeUnit.SECONDS))
+    }
+}

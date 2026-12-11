@@ -291,7 +291,7 @@ fun NexusCoreArtworkMetadata(imageId:Int,revision:Int,geometryRevision:Int,onClo
     LaunchedEffect(imageId,revision,geometryRevision,retry){
         refreshing=true;error=null
         try{
-            val row=withContext(Dispatchers.IO){StandaloneRuntime.searchByImageId(imageId)}
+            val row=com.ailm.android.runtime.NexusMetadataRead.read{StandaloneRuntime.searchByImageId(imageId)}
                 ?:throw IllegalStateException("The selected artwork is not indexed")
             if(loadedRevision==revision){
                 // Late bounds are not new analysis. Do not clear the visible

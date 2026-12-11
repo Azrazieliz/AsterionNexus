@@ -25,7 +25,7 @@ import com.ailm.android.ui.screens.NexusCoreArtworkMetadata
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runInterruptible
+import com.ailm.android.runtime.NexusMetadataRead
 import kotlinx.coroutines.withContext
 
 /** Contextual metadata of the exact selected artwork. The Gallery stays in its
@@ -68,10 +68,20 @@ class NexusArtworkMetadataActivity:ComponentActivity(){
                         startActivity(open)
                     }
                 }
+                var summary by remember(uri){mutableStateOf<String?>(null)}
+                LaunchedEffect(retry,NexusFileDetails.ratingRevision.intValue){
+                    summary=null
+                    try{
+                        summary=NexusMetadataRead.read(7_000L){
+                            NexusFileDetails.ratingSummary(this@NexusArtworkMetadataActivity,uri,mime)
+                        }
+                    }catch(cancelled:CancellationException){throw cancelled}
+                    catch(_:Exception){summary="Personal rating unavailable"}
+                }
                 LaunchedEffect(retry){
                     id=0;error=null
                     try{
-                        id=runInterruptible(Dispatchers.IO){
+                        id=NexusMetadataRead.read(12_000L){
                             NexusArtworkAnalysis.register(this@NexusArtworkMetadataActivity,uri,mime,title)
                         }
                     }catch(cancelled:CancellationException){throw cancelled}
@@ -83,12 +93,19 @@ class NexusArtworkMetadataActivity:ComponentActivity(){
                     val registered=id
                     if(registered<=0)return@LaunchedEffect
                     try{
-                        val recorded=runInterruptible(Dispatchers.IO){
+                        val recorded=NexusMetadataRead.read{
                             val host=this@NexusArtworkMetadataActivity
                             val geometry=NexusFileDetails.readImageGeometry(host,uri)
-                                ?:return@runInterruptible false
+                                ?:return@read false
+                            val source=if(uri.authority==com.openlocal.office.core.FgTeraboxDocumentsProvider.AUTHORITY){
+                                val live=NexusCloudIdentity.selected(host,uri,requireChecksum=false)
+                                val stored=NexusCloudIdentity.boundArtwork(host,uri,live)
+                                if(stored!=null&&stored.imageId!=registered)return@read false
+                                stored?.uri?:uri.toString()
+                            }else uri.toString()
+                            if(Thread.currentThread().isInterrupted||host.isFinishing||host.isDestroyed)return@read false
                             com.ailm.android.runtime.StandaloneRuntime.nexusRecordImageGeometry(
-                                registered,uri.toString(),geometry.first,geometry.second)
+                                registered,source,geometry.first,geometry.second)
                         }
                         if(recorded&&id==registered)geometryRevision++
                     }catch(cancelled:CancellationException){throw cancelled}
@@ -122,6 +139,8 @@ class NexusArtworkMetadataActivity:ComponentActivity(){
                     Box(Modifier.weight(1f).fillMaxWidth()){
                         if(id>0)NexusCoreArtworkMetadata(id,revision,geometryRevision){finish()}
                         else Column(Modifier.align(Alignment.Center),horizontalAlignment=Alignment.CenterHorizontally){
+                            Text(mime,style=MaterialTheme.typography.bodySmall)
+                            Text(summary?:"Reading personal rating…",style=MaterialTheme.typography.bodySmall)
                             if(error==null){
                                 CircularProgressIndicator()
                                 Text("Opening artwork metadata",Modifier.padding(12.dp),
