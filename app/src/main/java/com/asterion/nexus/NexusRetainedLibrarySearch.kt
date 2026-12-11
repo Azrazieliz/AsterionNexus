@@ -37,6 +37,9 @@ import kotlinx.coroutines.runInterruptible
     var sourceMenu by remember{mutableStateOf(false)}
     var orderMenu by remember{mutableStateOf(false)}
     var labels by remember{mutableStateOf(emptyMap<String,String>())}
+    var cloudScopes by remember{mutableStateOf(emptyMap<String,String>())}
+    var filterPanel by rememberSaveable{mutableStateOf(false)}
+    var showSources by rememberSaveable{mutableStateOf(false)}
     var observing by remember{mutableStateOf<kotlinx.coroutines.Job?>(null)}
     var observation by remember{mutableStateOf("")}
     var changed by remember{mutableStateOf(false)}
@@ -68,10 +71,14 @@ import kotlinx.coroutines.runInterruptible
                                 .substringAfterLast('/').substringAfterLast(':')}.getOrNull().orEmpty().ifBlank{"Device folder"}
                         }
                     }
-                    Triple(p,NexusRetainedLibraryQuery.page(c,p,if(more)cursor else null),names)
+                    val clouds=p.sources.mapNotNull{item->
+                        connected[item.collection]?.takeIf{item.kind=="terabox"&&it.kind==item.kind&&
+                            it.connectionEpoch==item.connectionEpoch}?.let{item.collection to it.account}
+                    }.toMap()
+                    Triple(p,NexusRetainedLibraryQuery.page(c,p,if(more)cursor else null),names to clouds)
                 }
                 pin=result.first;availableSources=result.first.sources;cursor=result.second.next
-                labels=result.third
+                labels=result.third.first;cloudScopes=result.third.second
                 if(!more)changed=false
                 if(result.first.incomplete.isEmpty())observation=""
                 rows=if(more)rows+result.second.rows else result.second.rows
@@ -147,31 +154,43 @@ import kotlinx.coroutines.runInterruptible
         }
     }
     Column(modifier.padding(horizontal=8.dp)){
-        Text("Saved Library metadata",style=MaterialTheme.typography.titleMedium)
-        Text("Literal filename, type and size. Not live browsing or semantic search.",style=MaterialTheme.typography.bodySmall)
-        OutlinedTextField(name,{name=it;invalidate()},enabled=!busy,singleLine=true,label={Text("Filename contains")},modifier=Modifier.fillMaxWidth())
-        Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
-            Box{
-                OutlinedButton(enabled=!busy,onClick={orderMenu=true}){Text(order)}
+        val activeFilters=listOf(mime,source,minimum,maximum).count{it.isNotBlank()}
+        val focus=androidx.compose.ui.platform.LocalFocusManager.current
+        fun submit(){focus.clearFocus();filterPanel=false;search()}
+        Text("Saved Library",color=NexusVisual.text,style=MaterialTheme.typography.titleMedium)
+        Text("Literal metadata only. Not live browsing or semantic search.",color=NexusVisual.muted,
+            style=MaterialTheme.typography.bodySmall)
+        OutlinedTextField(name,{name=it;invalidate()},enabled=!busy,singleLine=true,
+            placeholder={Text("Filename contains")},modifier=Modifier.fillMaxWidth(),
+            keyboardOptions=androidx.compose.foundation.text.KeyboardOptions(imeAction=androidx.compose.ui.text.input.ImeAction.Search),
+            keyboardActions=androidx.compose.foundation.text.KeyboardActions(onSearch={submit()}),
+            trailingIcon={IconButton(enabled=!busy,onClick={submit()}){NexusActionMark("Search",NexusVisual.silver,20,"Search saved metadata")}})
+        Row(Modifier.fillMaxWidth(),verticalAlignment=androidx.compose.ui.Alignment.CenterVertically){
+            Box(Modifier.weight(1f)){
+                TextButton(enabled=!busy,onClick={orderMenu=true}){Text(order,maxLines=1)}
                 DropdownMenu(orderMenu,{orderMenu=false}){
                     NexusRetainedLibraryQuery.orders.forEach{value->
                         DropdownMenuItem(text={Text(value)},onClick={order=value;orderMenu=false;invalidate();search()})
                     }
                 }
             }
-            TextButton(enabled=!busy,onClick={
-                name="";mime="";source="";minimum="";maximum="";order="Observation order";invalidate();search()
-            }){Text("Clear filters")}
+            if(activeFilters>0||name.isNotEmpty()||order!="Observation order")TextButton(enabled=!busy,onClick={
+                name="";mime="";source="";minimum="";maximum="";order="Observation order";invalidate();submit()
+            }){Text("Clear")}
+            TextButton(enabled=!busy,onClick={filterPanel=!filterPanel}){
+                Text(if(filterPanel)"Hide filters" else if(activeFilters==0)"Filters" else "Filters · "+activeFilters)
+            }
         }
-        Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
-            Box{
+        if(filterPanel){
+        Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+            Box(Modifier.weight(1f)){
                 OutlinedButton(enabled=!busy,onClick={mimeMenu=true}){Text(mime.ifBlank{"All media"})}
                 DropdownMenu(mimeMenu,{mimeMenu=false}){
                     for(value in listOf("","image/","video/","audio/","text/","application/","model/"))
                         DropdownMenuItem(text={Text(value.ifBlank{"All media"})},onClick={mime=value;mimeMenu=false;invalidate()})
                 }
             }
-            Box{
+            Box(Modifier.weight(1f)){
                 val choices=availableSources
                 OutlinedButton(enabled=!busy,onClick={sourceMenu=true}){Text(if(source.isEmpty())"All sources"
                     else choices.firstOrNull{it.collection==source}?.let(::label)?:"Choose source",maxLines=1)}
@@ -182,16 +201,32 @@ import kotlinx.coroutines.runInterruptible
                     }
                 }
             }
-            Button(enabled=!busy,onClick={search()}){Text("Search")}
+            TextButton(enabled=!busy,onClick={submit()}){Text("Apply")}
         }
         Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
             OutlinedTextField(minimum,{minimum=it;invalidate()},enabled=!busy,singleLine=true,label={Text("Min bytes")},modifier=Modifier.weight(1f))
             OutlinedTextField(maximum,{maximum=it;invalidate()},enabled=!busy,singleLine=true,label={Text("Max bytes")},modifier=Modifier.weight(1f))
         }
+        }
         pin?.let{p->
             val selected=p.selected
-            Text((selected.size-p.incomplete.size).toString()+" / "+selected.size+" sources ready · "+
-                selected.sumOf{it.count}+" saved locations",style=MaterialTheme.typography.bodySmall)
+            val detail=(selected.size-p.incomplete.size).toString()+" / "+selected.size+" sources ready · "+
+                selected.sumOf{it.count}+" saved locations"
+            val gap=p.incomplete.singleOrNull()
+            val summary=if(gap==null||showSources)detail else label(gap)+" · "+when(gap.state){
+                "FAILED"->"metadata check failed"
+                "PENDING","SCANNING"->"saving metadata"
+                else->"no saved metadata"
+            }
+            NexusSearchReadout(rows.size,summary,p.incomplete.isNotEmpty(),p.pending,showSources,{showSources=!showSources}){
+                if(!showSources&&rows.isNotEmpty()&&gap!=null){
+                    if(gap.state=="PENDING"||gap.state=="SCANNING"){
+                        TextButton(enabled=!busy,onClick={search()}){Text("Check")}
+                    }else TextButton(enabled=!busy,onClick={observe(gap)}){
+                        Text(if(gap.state=="FAILED")"Retry" else "Save metadata")
+                    }
+                }
+            }
             if(selected.any{it.capture.contains("device-targeted-subtree")})
                 Text("Only the selected subtree was updated. Other locations retain their earlier metadata.",style=MaterialTheme.typography.bodySmall)
         }
@@ -201,7 +236,11 @@ import kotlinx.coroutines.runInterruptible
         if(busy)LinearProgressIndicator(Modifier.fillMaxWidth())
         if(error.isNotBlank())Text(error,color=MaterialTheme.colorScheme.error)
         LazyColumn(Modifier.weight(1f).fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(4.dp)){
-            items(pin?.incomplete.orEmpty(),key={"coverage:"+it.collection}){item->
+            if(showSources)items(pin?.selected.orEmpty().filter{it.state=="READY"},key={"ready:"+it.collection}){item->
+                Text(label(item)+" · "+item.count+" saved locations",style=MaterialTheme.typography.bodySmall,
+                    color=NexusVisual.muted,modifier=Modifier.padding(horizontal=8.dp,vertical=4.dp))
+            }
+            if(rows.isEmpty()||showSources)items(pin?.incomplete.orEmpty(),key={"coverage:"+it.collection}){item->
                 Row(Modifier.fillMaxWidth(),verticalAlignment=androidx.compose.ui.Alignment.CenterVertically){
                     val state=when(item.state){
                         "PENDING","SCANNING"->"Saving metadata"
@@ -223,8 +262,17 @@ import kotlinx.coroutines.runInterruptible
                     "device-tree"->e.modified
                     else->0L
                 }
-                NexusCompactFileRow(e.name.ifBlank{e.path},e.mime,e.bytes,modified,
-                    account=label(row.source),
+                val title=e.name.ifBlank{e.path.substringAfterLast('/')}
+                val book=NexusFolderPolicy.visible("Books",e.path,e.mime,false)
+                val kind=NexusFederationPolicy.contentKind(false,e.mime,book)
+                // Saved search never starts an original read just to fill a
+                // thumbnail. Show only an already cached exact revision.
+                val account=cloudScopes[row.source.collection]
+                val warm=remember(account,row.source.inventory,e.ordinal){
+                    if(account==null||row.source.kind!="terabox"||e.fsId<=0||kind !in setOf("Image","Video","Book"))null
+                    else NexusMediaPreviews.cachedCloud(c,account,e.path,e.bytes,modified,e.fsId.toString(),book)
+                }
+                NexusSearchOriginal(title,kind,label(row.source),e.path,e.mime,e.bytes,modified,warm,false,
                     onOpen={
                         val p=pin
                         if(!busy&&p!=null){

@@ -6,11 +6,6 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.DocumentsContract
 import android.graphics.Bitmap
-import androidx.compose.foundation.Image
-import androidx.compose.foundation.clickable
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -219,8 +214,7 @@ private class DeviceSearchPages(private val context:Context,val root:Uri,
 /** Pixels are decorations only. Selecting the row always reopens its original
  * through the source-specific revision/scope checks, never a preview URI. */
 @Composable
-private fun LibraryResultRow(hit:LibraryHit,choose:()->Unit){
-    var details by remember(hit.key){mutableStateOf(false)}
+private fun LibraryResultRow(hit:LibraryHit,tile:Boolean=false,choose:()->Unit){
     val bitmap=when{
         hit.folder->null
         hit.cloud!=null->searchPreview(hit.cloud)
@@ -235,36 +229,7 @@ private fun LibraryResultRow(hit:LibraryHit,choose:()->Unit){
         }
         else->null
     }
-    val kind=hit.kind()
-    Row(Modifier.fillMaxWidth().clickable(onClick=choose).padding(horizontal=8.dp,vertical=6.dp),
-        verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)){
-        val area=when(kind){
-            "Book"->Modifier.size(54.dp,76.dp)
-            "Video"->Modifier.size(96.dp,58.dp)
-            else->Modifier.size(62.dp)
-        }
-        Box(area,contentAlignment=Alignment.Center){
-            if(bitmap!=null)Image(bitmap.asImageBitmap(),null,Modifier.fillMaxSize(),contentScale=ContentScale.Fit)
-            else Column(horizontalAlignment=Alignment.CenterHorizontally){
-                NexusMediaGlyph(if(hit.folder)"folder" else "file",NexusVisual.muted,Modifier.size(22.dp))
-                Text(kind,color=NexusVisual.muted,style=MaterialTheme.typography.labelSmall)
-            }
-        }
-        Column(Modifier.weight(1f)){
-            Text(hit.name,maxLines=2,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.titleSmall)
-            if(hit.detail.isNotBlank())Text(hit.detail,maxLines=2,overflow=TextOverflow.Ellipsis,
-                style=MaterialTheme.typography.bodySmall,color=NexusVisual.muted)
-            if(details){
-                if(hit.location.isNotBlank())Text(hit.location,style=MaterialTheme.typography.bodySmall)
-                if(!hit.folder)Text(listOfNotNull(hit.mime.takeIf{it.isNotBlank()},
-                    hit.bytes.takeIf{it>=0}?.let{it.toString()+" bytes"}).joinToString(" · "),
-                    style=MaterialTheme.typography.bodySmall)
-            }
-        }
-        if(!hit.folder||hit.location.isNotBlank())TextButton(onClick={details=!details}){
-            Text(if(details)"Less" else "Info")
-        }
-    }
+    NexusSearchOriginal(hit.name,hit.kind(),hit.detail,hit.location,hit.mime,hit.bytes,hit.modified,bitmap,tile,choose)
 }
 
 @Composable
@@ -417,10 +382,12 @@ internal fun NexusFederatedLibraryResults(query:String,onOpen:(Uri,String,String
         }
     }
     if(filterDialog)NexusFolderMetadataFilterDialog(metadata,{filterDialog=false},"Filter results"){metadata=it}
+    val width=androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp
+    val loaded=if(order=="Relevance")frontiers.sumOf{it.rows.size} else prefix?.rows?.size?:0
     Column(Modifier.fillMaxSize()){
-        if(LocalNexusChromeVisible.current)Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically){
-            Box{
-                TextButton(modifier=Modifier.widthIn(max=232.dp),onClick={menu=true}){
+        if(LocalNexusChromeVisible.current)Row(Modifier.fillMaxWidth().padding(horizontal=6.dp),verticalAlignment=Alignment.CenterVertically){
+            Box(Modifier.weight(1f)){
+                TextButton(onClick={menu=true}){
                     val sourceLabel=if(selectedScope==null)sourceFilter else selectedAccounts.firstOrNull()?.label?:"Disconnected account"
                     Text(sourceLabel+(if(order!="Relevance")" · "+order else "")+(if(metadata.active)" · Filtered" else ""),
                         maxLines=1,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
@@ -431,17 +398,18 @@ internal fun NexusFederatedLibraryResults(query:String,onOpen:(Uri,String,String
                         onClick={sourceFilter="TeraBox";selectedScope=account.scope;menu=false})}
                     HorizontalDivider()
                     DropdownMenuItem(text={Text("Sort · "+order)},onClick={menu=false;orderMenu=true})
-                    DropdownMenuItem(text={Text(if(metadata.active)"Filters active" else "Filter results")},onClick={menu=false;filterDialog=true})
                     if(metadata.active)DropdownMenuItem(text={Text("Clear filters")},onClick={menu=false;metadata=NexusFolderMetadataFilter()})
                 }
                 DropdownMenu(orderMenu,{orderMenu=false}){orders.forEach{value->
                     DropdownMenuItem(text={Text(value)},onClick={order=value;orderMenu=false})
                 }}
             }
-            val loaded=frontiers.sumOf{if(order=="Relevance")it.rows.size else it.orderedPage.rows.size}
-            Text(loaded.toString()+" matches loaded",
-                fontSize=12.sp,color=NexusVisual.muted,modifier=Modifier.weight(1f))
-            TextButton(onClick={epoch++;local.page(true);texts.page(true);devices.forEach{it.refresh()};clouds.forEach{it.refreshCatalogue()};if(clouds.size!=selectedAccounts.size)cloudRetry++}){Text("Refresh")}
+            NexusFloatingAction("Filter",if(metadata.active)"Edit active search filters" else "Filter results"){filterDialog=true}
+            NexusFloatingAction("Refresh","Refresh displayed sources"){
+                epoch++
+                frontiers.filterNot{it.busy}.forEach{it.retry()}
+                if((sourceFilter=="TeraBox"||sourceFilter=="All sources")&&clouds.size!=selectedAccounts.size)cloudRetry++
+            }
         }
         if(sourceError.isNotBlank()||openError.isNotBlank())Text(listOf(sourceError,openError).filter{it.isNotBlank()}.joinToString(" · "),color=MaterialTheme.colorScheme.error,modifier=Modifier.padding(8.dp))
         if(opening)LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
@@ -451,15 +419,22 @@ internal fun NexusFederatedLibraryResults(query:String,onOpen:(Uri,String,String
             val blocked=unavailable||sourceError.isNotBlank()||frontiers.any{it.problem.isNotBlank()}
             val searching=!sourcesReady||frontiers.any{it.busy}
             val incomplete=frontiers.any{it.pending}
+            val failedSources=frontiers.filter{it.problem.isNotBlank()}
+            val affected=failedSources.singleOrNull()
+            val signIn=clouds.firstOrNull{it.needsSession&&"cloud:"+it.account.scope==affected?.id}
             val summary=when{
-                blocked->"Coverage incomplete · source details and retry"
-                searching->"Searching · source details"
+                signIn!=null->signIn.account.label+" · verify access"
+                affected!=null->affected.label+" · coverage incomplete"
+                blocked->"Some sources are unavailable"
+                searching->"Checking connected sources"
                 incomplete->"Indexing · available matches shown"
                 else->"Source details"
             }
             if(frontiers.isNotEmpty())item(key="coverage"){
-                TextButton(onClick={showEvidence=!showEvidence}){
-                    Text(if(showEvidence)"Hide source details" else summary)
+                NexusSearchReadout(loaded,summary,blocked,searching||incomplete&&!blocked,showEvidence,
+                    {showEvidence=!showEvidence}){
+                    if(!showEvidence&&signIn!=null)TextButton(onClick={reconnect=signIn}){Text("Sign in")}
+                    else if(!showEvidence&&affected!=null)TextButton(enabled=!affected.busy,onClick=affected.retry){Text("Retry")}
                 }
             }
             // Keep zero-result sources and separate scanner evidence available
@@ -485,9 +460,26 @@ internal fun NexusFederatedLibraryResults(query:String,onOpen:(Uri,String,String
                 // open closure survive grouping; no shared source cursor.
                 val groups=frontiers.flatMap{f->f.rows.map{f.id to it}}.groupBy{(_,hit)->hit.kind()}
                 groups.forEach{(kind,matches)->
-                    item(key="kind:"+kind){Text(kind+" · "+matches.size,style=MaterialTheme.typography.titleSmall,
-                        modifier=Modifier.padding(horizontal=8.dp,vertical=4.dp))}
-                    items(matches,key={it.first+":"+it.second.key}){(_,hit)->LibraryResultRow(hit){choose(hit)}}
+                    val visual=kind in setOf("Image","Video","Book")
+                    val targetWidth=when(kind){"Video"->244;"Book"->150;else->166}
+                    val columns=if(visual)(width/targetWidth).coerceIn(1,5) else 1
+                    val heading=when(kind){"Audio"->"Audio";else->kind+"s"}
+                    item(key="kind:"+kind){
+                        Row(Modifier.fillMaxWidth().padding(horizontal=6.dp,vertical=8.dp),
+                            verticalAlignment=Alignment.CenterVertically){
+                            Text(heading,color=NexusVisual.text,fontSize=18.sp,fontWeight=androidx.compose.ui.text.font.FontWeight.SemiBold)
+                            Spacer(Modifier.width(9.dp))
+                            Text(matches.size.toString(),color=NexusVisual.muted,fontSize=13.sp)
+                        }
+                    }
+                    items(matches.chunked(columns),key={line->line.first().first+":"+line.first().second.key}){line->
+                        Row(Modifier.fillMaxWidth().padding(bottom=6.dp),horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                            line.forEach{(id,hit)->key(id,hit.key){
+                                Box(Modifier.weight(1f)){LibraryResultRow(hit,tile=visual){choose(hit)}}
+                            }}
+                            repeat(columns-line.size){Spacer(Modifier.weight(1f))}
+                        }
+                    }
                 }
                 if(groups.isEmpty()&&frontiers.isNotEmpty())item{
                     Text(NexusFederationPolicy.emptyMessage(!searching,blocked,incomplete,frontiers.any{it.more}),

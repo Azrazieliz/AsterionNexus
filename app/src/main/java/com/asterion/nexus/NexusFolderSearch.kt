@@ -3,13 +3,13 @@ package com.asterion.nexus
 import android.content.Context
 import android.graphics.Bitmap
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.background
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import kotlinx.coroutines.Dispatchers
@@ -17,7 +17,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.launch
 import com.openlocal.office.core.FgCloudRevision
-import com.openlocal.office.core.ReaderCovers
 import android.os.Handler
 import android.os.Looper
 import androidx.compose.foundation.clickable
@@ -27,7 +26,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.openlocal.office.core.FgTeraboxClient
 import com.openlocal.office.core.FgTeraboxDocumentsProvider
@@ -403,6 +401,7 @@ internal fun NexusFolderSearch(
         }
     }
     var options by remember { mutableStateOf(false) }
+    var showCoverage by remember(scopes,query){mutableStateOf(false)}
     Box(Modifier.fillMaxSize()){
     Column(Modifier.fillMaxSize().padding(horizontal = 4.dp)) {
         if(opening)LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
@@ -410,38 +409,43 @@ internal fun NexusFolderSearch(
             Text(selectionError,Modifier.weight(1f),style=MaterialTheme.typography.bodySmall)
             TextButton(onClick={selectionError="";failedSelection?.refreshCatalogue();failedSelection=null}){Text("Refresh")}
         }
-        if(order!="Relevance"&&!globalOrderReady)Text("Ordering across selected sources…",modifier=Modifier.padding(8.dp),color=NexusVisual.muted)
-        if (indexing || searching) {
-            LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
-            Text(if(indexing)"Searching available files · cloud catalogue still indexing"+
-                    if(pending>0)" · $pending folder pages pending" else ""
-                else "Searching library",color=NexusVisual.muted,
-                style=MaterialTheme.typography.bodySmall,modifier=Modifier.padding(8.dp))
+        val affected=searches.filter{it.problem.isNotBlank()||it.catalogueChanged||it.blockedPages>0}
+        val single=affected.singleOrNull()
+        val incomplete=failed||blocked>0||affected.isNotEmpty()
+        val detail=when{
+            selectedAccounts.isEmpty()->"No connected account in this scope"
+            single?.needsSession==true->single.account.label+" · verify access"
+            incomplete->if(blocked>0)"Partial catalogue · $blocked pages blocked" else "Some accounts are unavailable"
+            order!="Relevance"&&!globalOrderReady->"Ordering available matches"
+            indexing->if(pending>0)"Indexing · $pending folder pages pending" else "Indexing available folders"
+            searching->"Searching connected accounts"
+            selectedAccounts.size==1->selectedAccounts.first().label
+            else->selectedAccounts.size.toString()+" connected accounts"
         }
-        if(selectedAccounts.isEmpty())Text("No connected account in this search scope",
-            color=NexusVisual.muted,modifier=Modifier.padding(12.dp))
-        if (failed) Text(
-            if (results.isEmpty()) "Search coverage incomplete · some accounts are unavailable"
-            else "Showing available results · some accounts are unavailable",
-            color = NexusVisual.muted, style = MaterialTheme.typography.bodySmall,
-            modifier = Modifier.padding(8.dp))
-        if(blocked>0)Text("$blocked folder page(s) awaiting retry · committed results remain available",
-            color=NexusVisual.muted,style=MaterialTheme.typography.bodySmall,modifier=Modifier.padding(8.dp))
-        for(search in searches.filter{it.problem.isNotBlank()||it.catalogueChanged||it.blockedPages>0}){
-            Text(search.account.label+" · "+search.problem.ifBlank{if(search.blockedPages>0)"Waiting to retry" else "Catalogue changed · refresh results"},
-                color=NexusVisual.muted,style=MaterialTheme.typography.bodySmall,
-                modifier=Modifier.padding(horizontal=8.dp,vertical=2.dp))
-            Text(search.coverage.caption(),color=NexusVisual.muted,style=MaterialTheme.typography.bodySmall,
-                modifier=Modifier.padding(horizontal=8.dp))
-            Row{
-                TextButton(enabled=!search.loading,onClick={search.refreshCatalogue()}){Text("Retry "+search.account.label)}
-                if(search.needsSession)TextButton(onClick={reconnect=search}){Text("Sign in")}
+        NexusSearchReadout(results.size,detail,incomplete,searching||indexing,showCoverage,{showCoverage=!showCoverage}){
+            if(!showCoverage&&single?.needsSession==true)TextButton(onClick={reconnect=single}){Text("Sign in")}
+            else if(!showCoverage&&incomplete)TextButton(enabled=!searching,onClick={retry()}){Text("Retry")}
+        }
+        if(showCoverage)Column(Modifier.fillMaxWidth().heightIn(max=180.dp).verticalScroll(rememberScrollState())){
+            searches.forEach{search->
+                Row(Modifier.fillMaxWidth().padding(horizontal=8.dp,vertical=4.dp),verticalAlignment=Alignment.CenterVertically){
+                    Column(Modifier.weight(1f)){
+                        Text(search.account.label,style=MaterialTheme.typography.titleSmall)
+                        Text(search.coverage.caption(),color=NexusVisual.muted,style=MaterialTheme.typography.bodySmall)
+                        if(search in affected)Text(search.problem.ifBlank{"Catalogue changed; refresh results"},
+                            color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall)
+                    }
+                    TextButton(enabled=!search.loading,onClick={search.refreshCatalogue()}){
+                        Text(if(search in affected)"Retry" else "Refresh")
+                    }
+                    if(search.needsSession)TextButton(onClick={reconnect=search}){Text("Sign in")}
+                }
+            }
+            if(searches.size!=selectedAccounts.size&&!searching)TextButton(onClick={connectionRetry++}){
+                Text("Retry unavailable accounts")
             }
         }
-        if (searches.size!=selectedAccounts.size && !searching) TextButton(onClick = {connectionRetry++}) {
-            Text("Retry unavailable TeraBox accounts")
-        }
-        if (selectedAccounts.isNotEmpty() && results.isEmpty() && !searching && !building && !failed && blocked==0L && searches.none { it.hasMore }) {
+        if(selectedAccounts.isNotEmpty()&&results.isEmpty()&&!searching&&!building&&!incomplete&&searches.none{it.hasMore}){
             Text("No matching files", color = NexusVisual.muted, modifier = Modifier.padding(12.dp))
         }
         val more:@Composable ()->Unit={
@@ -487,40 +491,14 @@ internal fun NexusFolderSearch(
                 }
             }
         }else{
-            LazyVerticalGrid(columns=GridCells.Fixed(2),modifier=Modifier.weight(1f),
-                contentPadding=PaddingValues(5.dp),horizontalArrangement=Arrangement.spacedBy(5.dp),
-                verticalArrangement=Arrangement.spacedBy(5.dp)){
+            LazyVerticalGrid(columns=GridCells.Adaptive(150.dp),modifier=Modifier.weight(1f),
+                contentPadding=PaddingValues(start=5.dp,end=5.dp,bottom=14.dp),horizontalArrangement=Arrangement.spacedBy(8.dp),
+                verticalArrangement=Arrangement.spacedBy(8.dp)){
                 items(results,key={it.version}){match->
                     val preview=searchPreview(match)
-                    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
-                        .background(NexusVisual.panel).clickable{open(match)}){
-                        // Reserve the same cover/video geometry before and
-                        // after asynchronous arrival. Do not resize a row
-                        // merely because a cover has become available.
-                        val fixedRatio=when {
-                            match.book -> .70f
-                            !match.directory&&match.mime.startsWith("video/") -> 16f/9f
-                            else -> null
-                        }
-                        val hasPreviewArea=fixedRatio!=null||preview!=null
-                        if(hasPreviewArea)Box(Modifier.fillMaxWidth().aspectRatio(
-                            fixedRatio ?: (preview!!.width.toFloat()/preview.height.coerceAtLeast(1)).coerceIn(.35f,3.8f)),
-                            contentAlignment=Alignment.Center){
-                            if(preview!=null)Image(preview.asImageBitmap(),match.name,Modifier.fillMaxSize(),contentScale=ContentScale.Fit)
-                            else Text(if(match.book)"Cover not ready" else "Preview not ready",
-                                color=NexusVisual.muted,style=MaterialTheme.typography.bodySmall,
-                                modifier=Modifier.padding(8.dp))
-                        }
-                        Row(Modifier.fillMaxWidth().padding(10.dp),verticalAlignment=Alignment.CenterVertically){
-                            if(!hasPreviewArea)NexusMediaGlyph(if(match.directory)"folder" else "file",
-                                NexusVisual.muted,Modifier.size(24.dp))
-                            Column(Modifier.weight(1f).padding(start=if(!hasPreviewArea)8.dp else 0.dp)){
-                                Text(match.name,color=NexusVisual.text,maxLines=2,overflow=TextOverflow.Ellipsis)
-                                Text(match.account.label,color=NexusVisual.muted,style=MaterialTheme.typography.labelSmall,
-                                    maxLines=1,overflow=TextOverflow.Ellipsis)
-                            }
-                        }
-                    }
+                    val kind=NexusFederationPolicy.contentKind(match.directory,match.mime,match.book)
+                    NexusSearchOriginal(match.name,kind,match.account.label,match.parent,match.mime,match.size,
+                        com.openlocal.office.core.FgCloudRevision.canonicalMillis(match.modified),preview,true){open(match)}
                 }
                 item(span={GridItemSpan(maxLineSpan)}){Column{more()}}
             }
