@@ -325,6 +325,7 @@ internal class NexusNativeSurface(
                 dependencyAction.isEnabled=!compute
                 action.text=if(compute)"Disable computation" else if(session==null)"Retry" else "Enable computation"
                 status.text=failure?.message?:when{
+                    privateReview?.kind=="first"->"Private first edition · inspection only · benchmark not implied"
                     privateReview?.kind=="candidate"->"Private signed candidate · independent acceptance pending"
                     privateReview?.kind=="published"->"Independently reviewed published revision · inspection only"
                     session?.durableTasks==true->"Trusted local tasks · inherited Library read"

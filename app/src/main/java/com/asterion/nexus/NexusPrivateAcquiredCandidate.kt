@@ -166,7 +166,7 @@ internal object NexusPrivateAcquiredCandidate {
                 // substitutes for the missing materialization budget receipt.
                 require(stage.canonicalFile==stage&&stage.isFile)
                 val options=JSONObject(grant.trust.toString())
-                val inspection=NativePackage(stage,options.toString()).use{candidate->
+                val inspection=NativePackage.openEmbedded(stage,options.toString(),NexusNativeHost.workspaceLibrary(c)).use{candidate->
                     val capabilities=JSONObject(candidate.request("{\"method\":\"capabilities\"}"))
                     require(capabilities.getString("authority")=="Authorized"&&capabilities.getString("namespace")==grant.namespace&&
                         capabilities.getString("profile")==grant.profile&&!capabilities.getBoolean("edit"))

@@ -80,7 +80,12 @@ def verify_apk(path, sources, sdk=SDK_OUTPUT):
             or (name.startswith("lib/") and name.rsplit("/", 1)[-1] in runtime.RUNTIME | runtime.QNN))}
         runtime.require(set(expected_runtime) <= set(names) and runtime_members <= set(expected_runtime),
                         "APK runtime, ABI or V81 asset set differs from the admitted AAR")
-        required = set(sources) | native | set(expected_runtime)
+        # The host constructor is separate from the immutable Files AAR.
+        # Every admitted Files ABI must also carry its narrow JNI adapter.
+        first_files = {entry.rsplit("/", 1)[0] + "/libnexus_first_files.so"
+                       for entry in expected_runtime if entry.endswith("/libasterion_store.so")}
+        runtime.require(first_files and first_files <= set(names), "Missing Nexus first-file construction adapter")
+        required = set(sources) | native | set(expected_runtime) | first_files
         assert required <= set(names), sorted(required - set(names))
         if profile == "phone":
             assert not any(n.startswith("lib/") and n.endswith(".so") and

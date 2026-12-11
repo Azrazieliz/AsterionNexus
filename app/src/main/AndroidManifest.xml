@@ -193,6 +193,7 @@
         <activity android:name="com.asterion.nexus.NexusVideoEditActivity" android:exported="false" />
         <activity android:name="com.asterion.nexus.NexusGltfActivity" android:exported="false" android:configChanges="orientation|screenSize" />
         <activity android:name="com.asterion.nexus.NexusAsterionPackageActivity" android:exported="false" />
+        <activity android:name="com.asterion.nexus.NexusInitialBaselinesActivity" android:exported="false" />
         <activity android:name="com.asterion.nexus.NexusNativeAsterionActivity" android:exported="false" android:theme="@style/NexusDocumentTheme" />
         <activity android:name="com.asterion.nexus.NexusAsterionWorkspaceActivity" android:exported="false" android:theme="@style/NexusDocumentTheme" />
         <activity android:name="com.asterion.nexus.NexusMeshActivity" android:exported="false" android:configChanges="orientation|screenSize" />
@@ -232,6 +233,7 @@
             android:exported="false" android:grantUriPermissions="true"/>
         <activity android:name="com.asterion.nexus.NexusEmbeddedDataActivity" android:exported="false"/>
         <activity android:name="com.asterion.nexus.NexusNativeMigrationActivity" android:exported="false"/>
+        <activity android:name="com.asterion.nexus.NexusFirstFilesActivity" android:exported="false"/>
         <activity android:name="com.asterion.nexus.NexusNativeAcquisitionActivity" android:exported="false"/>
         <activity android:name="com.asterion.nexus.NexusNativeResearchActivity" android:exported="false" android:theme="@style/NexusDocumentTheme"/>
         <activity android:name="com.asterion.nexus.NexusNativeReferenceActivity" android:exported="false" android:theme="@style/NexusDocumentTheme"/>

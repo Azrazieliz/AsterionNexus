@@ -43,6 +43,13 @@ internal class NexusNativeDocumentSession private constructor(
                 else if(grant==null)JSONObject().put("inspectUntrusted",true)
                 else JSONObject(grant.trust.toString()).put("compute",true)
             if(expectedRevision!=null)options.put("revision",expectedRevision)
+            if(inspectionTrust!=null){
+                val b=NexusPrivateReviewSource.parse(context,uri)
+                if(b.kind=="first"){
+                    require(expectedRevision==b.revision)
+                    options.put("preservedBaselineSha256",b.sha)
+                }
+            }
             signal.throwIfCanceled()
             NexusNativeHost.initialize(context)
             if(grant!=null)NexusNativeHost.configureTrustedCompute(context,options,grant)

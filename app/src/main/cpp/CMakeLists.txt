@@ -2,6 +2,13 @@ cmake_minimum_required(VERSION 3.22)
 project(asterioncwd C)
 add_library(asterioncwd SHARED asterion_cwd.c)
 
+# Host-only adapter to the admitted same-APK Files ABI, not an AAR replacement.
+add_library(nexus_first_files SHARED nexus_first_files.c)
+target_include_directories(nexus_first_files PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../../../vendor/asterion-format/native/include")
+target_link_libraries(nexus_first_files PRIVATE dl)
+target_link_options(nexus_first_files PRIVATE "-Wl,-z,max-page-size=16384")
+
 # Prepared from an exact upstream revision by scripts/prepare_nexus_translation.py.
 # Normal source-only debug builds remain possible; translation reports engine unavailable.
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/sentencepiece/CMakeLists.txt")

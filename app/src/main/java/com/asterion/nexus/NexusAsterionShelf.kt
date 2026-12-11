@@ -42,14 +42,30 @@ internal class NexusAsterionShelf(
 
     init{
         orientation=VERTICAL
-        val tools=LinearLayout(host)
-        tools.addView(UI.action(host,"Open",true,pick),LinearLayout.LayoutParams(0,-2,1f))
-        tools.addView(View(host),LinearLayout.LayoutParams(UI.px(host,8),1))
-        tools.addView(UI.action(host,"New document",false,create),LinearLayout.LayoutParams(0,-2,1.5f))
-        addView(tools)
-        addView(UI.space(host,8))
-        addView(UI.action(host,"Working documents · indexed editor",false,working))
-        addView(UI.space(host,16))
+        val more=UI.chip(host,"More"){}
+        more.setOnClickListener{anchor->
+            android.widget.PopupMenu(host,anchor).apply{
+                fun entry(name:String,action:()->Unit){
+                    menu.add(name).setOnMenuItemClickListener{action();true}
+                }
+                entry("New indexed document",create)
+                entry("Working documents · indexed editor",working)
+                entry("File Creator and recovery"){host.startActivity(Intent(host,NexusNativeAcquisitionActivity::class.java))}
+                entry("Research and evidence"){host.startActivity(Intent(host,NexusNativeResearchActivity::class.java))}
+                entry("Reference review"){host.startActivity(Intent(host,NexusNativeReferenceActivity::class.java))}
+                entry("Embedded Library sources"){host.startActivity(Intent(host,NexusEmbeddedDataActivity::class.java))}
+                entry("K07 migration and status"){host.startActivity(Intent(host,NexusNativeMigrationActivity::class.java))}
+                entry("Refresh"){refresh()}
+            }.show()
+        }
+        addView(UI.row(host).apply{
+            addView(UI.action(host,"Open",true,pick),LinearLayout.LayoutParams(0,-2,1f))
+            addView(UI.action(host,"First editions"){
+                host.startActivity(Intent(host,NexusFirstFilesActivity::class.java))
+            },LinearLayout.LayoutParams(0,-2,1.65f).apply{marginStart=UI.px(host,6);marginEnd=UI.px(host,6)})
+            addView(more)
+        })
+        addView(UI.space(host,12))
         addView(HorizontalScrollView(host).apply{isHorizontalScrollBarEnabled=false;addView(tabs)})
         addView(commands)
         search.apply{
@@ -79,24 +95,11 @@ internal class NexusAsterionShelf(
         }
         tab("Library",false)
         tab("Operations",true)
-        tabs.addView(UI.chip(host,"Refresh"){refresh()})
         commands.removeAllViews()
-        commands.addView(UI.space(host,12))
-        search.hint=if(operations)"Find retained work" else "Find registered files"
-        if(!operations){
-            commands.addView(UI.text(host,"Registered on this device · originals open read-only. Use Open to select another source.",14f,UI.secondary))
-        }else{
-            fun tool(name:String,destination:Class<*>){
-                commands.addView(UI.action(host,name){host.startActivity(Intent(host,destination))})
-                commands.addView(UI.space(host,4))
-            }
-            tool("File Creator, acquisition and recovery",NexusNativeAcquisitionActivity::class.java)
-            tool("Research and evidence",NexusNativeResearchActivity::class.java)
-            tool("Independent reference review",NexusNativeReferenceActivity::class.java)
-            tool("Embedded data and migration source",NexusEmbeddedDataActivity::class.java)
-            tool("K07 migration and signed status",NexusNativeMigrationActivity::class.java)
-            commands.addView(UI.eyebrow(host,"Retained operations"))
-        }
+        commands.addView(UI.space(host,8))
+        search.hint=if(operations)"Find by role, target, job or status" else "Find registered files"
+        commands.addView(UI.text(host,if(operations)"Private jobs · select a target to reopen its receipt"
+            else "Registered originals · read-only",13f,UI.secondary))
     }
     fun close(){scope.cancel()}
     fun refresh()=load(false)
@@ -134,9 +137,14 @@ internal class NexusAsterionShelf(
                     rows.addView(UI.space(host,8))
                     rows.addView(UI.card(host,14).apply{
                         background=UI.touch(host)
-                        addView(UI.text(host,row.title,16f,UI.white,true))
-                        addView(UI.text(host,row.source,14f,UI.secondary))
-                        addView(UI.text(host,row.identity,13f,UI.subdued))
+                        addView(UI.eyebrow(host,row.source))
+                        addView(UI.space(host,4))
+                        addView(UI.text(host,row.title,16f,UI.white,true).apply{
+                            maxLines=2;ellipsize=android.text.TextUtils.TruncateAt.END
+                        })
+                        addView(UI.text(host,row.identity,13f,UI.secondary))
+                        contentDescription=row.title+". "+row.source+". "+row.identity+
+                            if(jobs)". Open retained operation" else ". Open original read-only"
                         isFocusable=true
                         setOnClickListener{row.select()}
                     })
@@ -166,16 +174,17 @@ internal class NexusAsterionShelf(
     }
 
     private fun journals(term:String,start:Int):List<Row> =
-        NexusNativeAcquisitionJobs.records(host.applicationContext).asSequence().map{record->
+        NexusNativeAcquisitionJobs.records(host.applicationContext).asSequence().mapNotNull{record->
             val id=record.getString("id")
-            val title=record.optString("targetNamespace").ifBlank{record.optString("namespace","Unavailable")}
+            val target=record.optString("targetNamespace").ifBlank{record.optString("namespace","Unavailable")}
+            val role=record.optString("targetDerivative").ifBlank{"Native file"}
             val state=record.optString("kind","Native operation")+" · "+record.optString("state","Unknown")
-            Triple(id,title,state)
-        }.filter{(id,title,state)->term.isBlank()||title.contains(term,true)||state.contains(term,true)||id.contains(term,true)}
-            .drop(start).take(pageSize+1).map{(id,title,state)->
-                Row(title,state,"Operation "+id.take(12)){
-                    host.startActivity(Intent(host,NexusNativeAcquisitionActivity::class.java)
-                        .putExtra(NexusNativeAcquisitionActivity.EXTRA_FOCUS_JOB,id))
-                }
-            }.toList()
+            val revision=record.optString("revision")
+            if(term.isNotBlank()&&listOf(target,role,state,id,revision).none{it.contains(term,true)})return@mapNotNull null
+            val source=if(revision.isNotBlank())"Source "+revision.take(12)+" · " else ""
+            Row(role+" · "+target,state,source+"job "+id.take(12)){
+                host.startActivity(Intent(host,NexusNativeAcquisitionActivity::class.java)
+                    .putExtra(NexusNativeAcquisitionActivity.EXTRA_FOCUS_JOB,id))
+            }
+        }.drop(start).take(pageSize+1).toList()
 }

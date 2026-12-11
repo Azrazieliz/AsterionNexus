@@ -1,0 +1,99 @@
+# Private first editions in Nexus
+
+Open **Asterion files → First editions**. This is distinct from creating an
+indexed document, applying a working edit or using an existing E09 Creator.
+The first-edition host never needs an already-open .asterion. The only native
+write it calls is the same APK's ABI 1 `ast_stage_candidate`, with a new
+private destination and **no** expected parent. It does not publish, replace
+the Library original, edit canonical K07, run a curriculum or grant a benchmark.
+
+## Inputs and authority
+
+* Prepare the real original WorkItem, explicit private OwnedNeutralMaterializer,
+  pinned FileEvidenceResolver, original evidence, public trust and finite host
+  budget through the admitted Files operator environment. Use the exact
+  vendor/asterion-format revision. Work through K01–K07, then E01–E09, with
+  separate owner namespaces. Knowledge uses its actual domain provider.
+  Executables require an independently acquired exact registry model and
+  actual primary operations. No pre-existing Creator or classified Library is
+  presumed. If a model, evidence or authority is absent, stop: a manifest or
+  empty body is not an edition.
+* Use `scripts/nexus_first_file_plan.py:prepare` in that trusted environment,
+  not from an incoming file. It invokes the pinned Files authoring and
+  materializer **stage** functions, not the final writer. Supply independently
+  permitted absolute regular source files, a new private output directory,
+  a positive binary-pack ceiling and the authorized operator's detached
+  SHA-256/ECDSA P-256 signing function. This key authenticates transport only.
+  The returned signature is DER, expressed in lowercase hex. Its public key
+  must reach the receiver under independent owner control. The helper emits
+  UTF-8 `lowering.json` and contiguous `originals.bin`, not a package, key,
+  validation attestation or authorization. Keep them private. Failed staging
+  or an interrupted transport must not replace an earlier directory.
+* An independent owner grants **one exact plan** in a separate UTF-8 JSON
+  document. Required fields: `schema` = `nexus.first-file-grant/1`,
+  `construct` and `writePrivate` = true, `phaseGrants` = exactly
+  `private_fixture_construction`, `product_execution`, `independent_evaluation`
+  as a JSON string array. Supply `profile`, UUIDv4 `namespace`,
+  `authorityEpoch`, `planSha256` over the original raw lowering bytes,
+  `signatureDerHex`, and the **independently pinned** `operatorSpkiHex` for
+  the P-256 operator key. Set positive, finite `maximumSourceBytes` and
+  `maximumCandidateBytes`. The `opening` object has `trustedKeys` with
+  just that namespace and its one public Ed25519 package signer in an array,
+  optional `revokedKeys` and `minimumEpochs`, `maximumStoreBytes` at least
+  one MiB and at least the candidate ceiling, and `resources` with integral
+  `work`, `memory_bytes`, `read_bytes`, `output_bytes`, `wall_nanos` and
+  `cpu_nanos` ceilings. The construction ABI consumes work, memory, read
+  and output limits; wall/CPU values are native task policy, not measured
+  construction time. No path, approval from package metadata, validation
+  receipt or runtime-supplied trust option is accepted.
+* For every role after K01, provide `previous` (the exact portable row
+  visible in the preceding first-edition receipt) and `maximumPriorBytes`
+  (the owner ceiling for the preceding roster's combined physical extent).
+  The host follows signed predecessor links back to K01 and checks distinct
+  owners. It reopens the immediate predecessor, and all fifteen before E09.
+* Before preparing first E09, export the exact K06 bytes and portable row.
+  In the independently authorized checker environment use the same helper's
+  `measure_before_creator` with the independently sealed D23 allocation,
+  K06 work item, exact motion and held-out-original session, real instruments
+  and separate checker signing function. It calls Files’
+  `d23_ordered_bootstrap.measure_seed_before_e09`; the two exact observables
+  and both worked equations must pass. Pass its unmodified `signed` string as
+  `pre_creator` to the E09 plan helper. In the independent E09 grant set
+  `preCreator` to the returned `signed` and `signatureDerHex`, plus independently
+  obtained `checkerSpkiHex` and `frozen` (the sealed profile, gate, fixtures,
+  identity, requestDigest, truthDigest, workedEquations and instruments fields;
+  do not ship raw protected truth). The checker cannot be the lowering signer.
+  A post-creation test cannot be relabelled: the pre-Creator witness digest is
+  part of the signed E09 lowering and first logical revision. It is not the
+  final D23 proof or evidence of successor acceptance.
+* Choose the owner grant, signed lowering and matching binary pack; independently
+  select the 32-byte Ed25519 signing capability with a read-only regular-file
+  descriptor. Never embed a signing seed in the plan, grant, receipt or logs.
+  Review the profile, owner, key pins, sizes and plan pin before authorizing
+  one private construction. Inputs retain their own provider permissions.
+  The control document is bounded to 6 MiB, the complete native request to
+  8 MiB, the response to 2 MiB and the pack to 100,000 contiguous signed
+  spans under its separately granted byte ceiling. Payloads are not copied
+  into the Android JSON request. The native reader rechecks each supplied
+  span's SHA-256 and domain-separated digest against the signed lowering.
+
+## Preservation and delivery
+
+Nexus checks real owned dispatch and learned parameter references before
+signing. The upstream writer checks derivative structure and materialized
+closure. An independent preserved read-only opening binds the full file hash,
+namespace, profile, exact signed first logical revision, physical trailer,
+manifest, semantic tables and closure. Only then can its private receipt be
+opened. A crash after the native commit but before the host receipt can be
+recovered with the same authority and plan, without forging a native budget
+observation or rewriting the file. Cancellation after entering the standalone
+ABI takes effect at its next safe boundary. A corrupt or conflicting receipt
+never licenses overwriting the package.
+
+Inspect signed contents, or choose a **new empty document** for a verified
+portable copy. Resume only the exact previously journaled destination.
+**Baselines & benchmark** is an independent workflow: its manifest digest,
+public trust and workload authority must come from the appropriate receiver.
+First-edition receipts and generated sidecars cannot self-authorize evaluation.
+Source availability does not establish package creation, execution, quality,
+training, device qualification or acceptance.

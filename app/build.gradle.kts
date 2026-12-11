@@ -71,7 +71,7 @@ android {
     defaultConfig {
         applicationId = "com.asterion.nexus"
         if (nativeRuntimeProfile == "phone") ndk { abiFilters += "arm64-v8a" }
-        if (!sourceVerification) externalNativeBuild { cmake { targets += listOf("asterioncwd", "nexus_sentencepiece").filter { it == "asterioncwd" || file("src/main/cpp/third_party/sentencepiece/CMakeLists.txt").isFile } } }
+        if (!sourceVerification) externalNativeBuild { cmake { targets += listOf("asterioncwd", "nexus_first_files", "nexus_sentencepiece").filter { it != "nexus_sentencepiece" || file("src/main/cpp/third_party/sentencepiece/CMakeLists.txt").isFile } } }
         minSdk = 30
         targetSdk = 35
         versionCode = 10007

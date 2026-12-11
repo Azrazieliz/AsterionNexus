@@ -1,0 +1,257 @@
+package com.asterion.nexus
+
+import android.content.Intent
+import android.net.Uri
+import android.os.Bundle
+import android.os.CancellationSignal
+import android.text.format.Formatter
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+
+/** A private shelf of signed physical editions. No incoming Intent, saved
+ * instance state or selected package can restore a write or evaluation grant. */
+class NexusFirstFilesActivity:ComponentActivity(){
+    private var running:CancellationSignal?=null
+    override fun onCreate(savedInstanceState:Bundle?){
+        super.onCreate(savedInstanceState)
+        setContent{NexusSkin{Editions()}}
+    }
+    override fun onStop(){running?.cancel();super.onStop()}
+    override fun onDestroy(){running?.cancel();super.onDestroy()}
+
+    @Composable private fun Editions(){
+        val scope=rememberCoroutineScope()
+        var entries by remember{mutableStateOf<List<JSONObject>>(emptyList())}
+        var selected by remember{mutableStateOf<String?>(null)}
+        var editing by remember{mutableStateOf(false)}
+        var busy by remember{mutableStateOf(false)}
+        var message by remember{mutableStateOf("")}
+        var grant by remember{mutableStateOf<Uri?>(null)}
+        var lowering by remember{mutableStateOf<Uri?>(null)}
+        var plan by remember{mutableStateOf<NexusFirstPlan.Plan?>(null)}
+        var recovery by remember{mutableStateOf(false)}
+        var chunks by remember{mutableStateOf<Uri?>(null)}
+        var signer by remember{mutableStateOf<Uri?>(null)}
+        var confirm by remember{mutableStateOf(false)}
+        var destination by remember{mutableStateOf<JSONObject?>(null)}
+        val inputs=remember{mutableSetOf<Uri>()}
+        fun closePlan(){
+            editing=false;grant=null;lowering=null;plan=null;chunks=null;signer=null;confirm=false;recovery=false
+        }
+        fun refresh()=scope.launch{
+            try{entries=withContext(Dispatchers.IO){NexusFirstFiles.entries(applicationContext)}}
+            catch(e:Exception){message=e.message?:"Private first editions unavailable"}
+        }
+        LaunchedEffect(Unit){refresh()}
+        fun work(action:suspend(CancellationSignal)->Unit){
+            if(busy)return
+            busy=true;message=""
+            val signal=CancellationSignal();running=signal
+            scope.launch{
+                try{action(signal)}
+                catch(e:CancellationException){throw e}
+                catch(e:Exception){message=e.message?:"First-file operation stopped. Reopen retained work before retrying."}
+                finally{if(running===signal)running=null;busy=false;refresh()}
+            }
+        }
+        fun reviewPlan(){
+            plan=null;chunks=null;signer=null;recovery=false;message=""
+            val g=grant?:return
+            val l=lowering?:return
+            work{s->
+                val result=withContext(Dispatchers.IO){
+                    val next=NexusFirstFiles.readPlan(applicationContext,g,l,s)
+                    next to NexusFirstFiles.recovering(applicationContext,next)
+                }
+                plan=result.first;recovery=result.second
+            }
+        }
+        val pickGrant=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){u->
+            if(u!=null&&!busy&&editing){inputs.add(u);grant=u;reviewPlan()}
+        }
+        val pickPlan=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){u->
+            if(u!=null&&!busy&&editing){inputs.add(u);lowering=u;reviewPlan()}
+        }
+        val pickChunks=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){u->
+            if(u!=null&&!busy&&editing){inputs.add(u);chunks=u}
+        }
+        val pickKey=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){u->
+            if(u!=null&&!busy&&editing){inputs.add(u);signer=u}
+        }
+        fun export(uri:Uri?,resume:Boolean){
+            val row=destination?:return
+            destination=null
+            if(uri==null||busy||selected!=row.getString("key"))return
+            val protected=inputs.toList()
+            work{s->
+                val b=NexusFirstFiles.binding(row)
+                withContext(Dispatchers.IO){
+                    val file=NexusPrivateReviewSource.file(applicationContext,b)
+                    NexusVerifiedNativeExport.copy(applicationContext,file,b.bytes,b.sha,uri,protected,s,
+                        "private-first:"+b.key+":"+b.revision,resume)
+                }
+                message="Export reopened • "+b.bytes+" bytes • SHA-256 matches"
+            }
+        }
+        val save=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")){export(it,false)}
+        val resume=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){export(it,true)}
+        fun back(){
+            if(busy)running?.cancel()
+            else if(editing){closePlan();message=""}
+            else if(selected!=null){selected=null;message=""}
+            else finish()
+        }
+        BackHandler{back()}
+        val current=entries.firstOrNull{it.optString("key")==selected&&!it.optBoolean("incomplete")}
+        val any=arrayOf("*/*")
+        Surface(Modifier.fillMaxSize()){
+            LazyColumn(Modifier.fillMaxSize().safeDrawingPadding().imePadding(),
+                contentPadding=PaddingValues(18.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
+                item{
+                    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
+                        TextButton(onClick={back()}){Text(if(busy)"Stop at boundary" else if(editing||selected!=null)"First editions" else "Files")}
+                        if(!editing)TextButton(enabled=!busy,onClick={
+                            startActivity(Intent(this@NexusFirstFilesActivity,NexusInitialBaselinesActivity::class.java))
+                        }){Text("Baselines & benchmark")}
+                    }
+                    Text(when{editing->"Prepare an edition";current!=null->current.getString("profile")+" · first edition"
+                        else->"First editions"},style=MaterialTheme.typography.headlineSmall)
+                    if(busy)LinearProgressIndicator(Modifier.fillMaxWidth())
+                    if(message.isNotBlank())Text(message,style=MaterialTheme.typography.bodyMedium)
+                }
+                if(editing){
+                    item{
+                        Text("Select the owner’s grant separately from the signed operative plan. Neither is an Asterion file.")
+                        OutlinedButton(enabled=!busy,onClick={pickGrant.launch(any)}){Text(if(grant==null)"Choose owner grant" else "Replace owner grant")}
+                        OutlinedButton(enabled=!busy,onClick={pickPlan.launch(any)}){Text(if(lowering==null)"Choose signed plan" else "Replace signed plan")}
+                    }
+                    val ready=plan
+                    if(ready!=null){
+                        item{
+                            Card(Modifier.fillMaxWidth()){
+                                Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
+                                    Text(ready.profile+" · "+ready.operations+" owned operations",style=MaterialTheme.typography.titleMedium)
+                                    Text("Signer namespace · "+ready.namespace)
+                                    Text("Input "+ready.sourceBytes+" bytes · private limit "+ready.maximum+" bytes")
+                                    Pin("Operator public key pin",ready.operator)
+                                    Pin("Signed plan",ready.planSha)
+                                    ready.previous?.let{prior->
+                                        Pin("Previous · "+prior.getString("profile"),prior.getString("revision"))
+                                        Text("Prior roster ceiling · "+ready.priorLimit+" bytes")
+                                    }
+                                    ready.proof?.let{proof->Pin("Independent D23 trial · K06",
+                                        proof.getJSONObject("seedObservation").getString("observedSeedDigest"))}
+                                    Pin("Package signing public key",ready.admission.trust.getJSONObject("trustedKeys").getJSONArray(ready.namespace).getString(0))
+                                    Text("Authority epoch "+ready.epoch+" · "+ready.admission.resources.getLong("memory_bytes")+" bytes of native memory")
+                                }
+                            }
+                        }
+                        item{
+                            if(recovery)Text("A private commit survives. Reopen the exact signed bytes without writing a replacement.")
+                            else{
+                                OutlinedButton(enabled=!busy,onClick={pickChunks.launch(any)}){Text(if(chunks==null)"Choose original chunk pack" else "Replace chunk pack")}
+                                OutlinedButton(enabled=!busy,onClick={pickKey.launch(any)}){Text(if(signer==null)"Choose signing capability" else "Replace signing capability")}
+                            }
+                            Button(enabled=!busy&&(recovery||chunks!=null&&signer!=null),onClick={confirm=true}){
+                                Text(if(recovery)"Review recovery" else "Review private creation")
+                            }
+                        }
+                    }
+                }else if(current!=null){
+                    item{
+                        Text("Private · unpublished · quality not evaluated")
+                        Text(current.getString("namespace"))
+                        Text(current.getLong("bytes").toString()+" bytes · "+current.getInt("operations")+" operations")
+                        Button(enabled=!busy,onClick={
+                            NexusPrivateReviewSource.launch(this@NexusFirstFilesActivity,NexusFirstFiles.binding(current),current.getJSONObject("trust"))
+                        }){Text("Inspect signed contents")}
+                        OutlinedButton(enabled=!busy,onClick={
+                            destination=current
+                            save.launch(current.getString("profile")+"-"+current.getString("revision").take(16)+".asterion")
+                        }){Text("Export verified copy")}
+                        TextButton(enabled=!busy,onClick={destination=current;resume.launch(any)}){Text("Resume interrupted export")}
+                    }
+                    item{
+                        val binding=current.getJSONObject("binding")
+                        Card(Modifier.fillMaxWidth()){
+                            Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
+                                Text("First physical and logical revision",style=MaterialTheme.typography.titleSmall)
+                                Pin("Revision",current.getString("revision"))
+                                Pin("File SHA-256",current.getString("sha256"))
+                                Pin("Signed manifest",current.getString("manifestChunk"))
+                                Pin("Roster row for the next owner grant",NexusFirstOrder.portable(current).toString())
+                                current.optJSONObject("seedObservation")?.let{proof->Pin("Independent pre-Creator observation",proof.toString(2))}
+                                Pin("Closure",current.getString("closureDigest"))
+                                Pin("Signed operator plan",binding.getString("planSha256"))
+                                Pin("Authority",binding.getString("publicTrustSha256"))
+                                if(current.optBoolean("nativeReceiptObserved")&&!current.isNull("budget"))
+                                    Pin("Construction budget receipt",current.getJSONObject("budget").toString(2))
+                                else Text("Recovered from signed bytes · original construction meter unavailable")
+                            }
+                        }
+                    }
+                }else{
+                    item{
+                        Text("Private originals, before further learning. A benchmark needs its own independent inputs and authorization.")
+                        Button(enabled=!busy,onClick={selected=null;editing=true;message=""}){Text("Create from signed plan")}
+                    }
+                    items(entries,key={it.getString("key")}){row->
+                        val incomplete=row.optBoolean("incomplete")
+                        Card(Modifier.fillMaxWidth().clickable(enabled=!busy){
+                            message=""
+                            if(incomplete){selected=null;editing=true}else selected=row.getString("key")
+                        }){
+                            Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(4.dp)){
+                                if(incomplete){
+                                    Text("Receipt unavailable · "+row.getString("key").take(12))
+                                    Text("Reselect the exact grant and plan to recover. The file is untouched.")
+                                }else{
+                                    val profile=row.getString("profile")
+                                    Text(profile+" · "+(if(profile.startsWith("K"))"Knowledge" else "Executable"),style=MaterialTheme.typography.titleMedium)
+                                    Text(row.getString("namespace"))
+                                    Text(Formatter.formatFileSize(this@NexusFirstFilesActivity,row.getLong("bytes"))+
+                                        " · revision "+row.getString("revision").take(16)+" · private")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if(confirm)AlertDialog(onDismissRequest={confirm=false},title={Text(if(recovery)"Recover this exact edition?" else "Create one signed private file?")},
+            text={Text("Authorize only this plan’s private construction and independent structural reopening. "+
+                "No publication, canonical write, acquisition, training or benchmark is included.")},
+            dismissButton={TextButton(onClick={confirm=false}){Text("Cancel")}},
+            confirmButton={Button(onClick={
+                confirm=false
+                val next=checkNotNull(plan);val g=checkNotNull(grant);val l=checkNotNull(lowering)
+                val source=chunks;val capability=signer
+                work{s->
+                    val row=withContext(Dispatchers.IO){NexusFirstFiles.create(applicationContext,next,g,l,source,capability,s)}
+                    closePlan();selected=row.getString("key")
+                }
+            }){Text(if(recovery)"Recover" else "Create privately")}})
+    }
+    @Composable private fun Pin(label:String,value:String){
+        Text(label,style=MaterialTheme.typography.labelMedium)
+        SelectionContainer{Text(value,style=MaterialTheme.typography.bodySmall,fontFamily=FontFamily.Monospace)}
+    }
+}

@@ -36,12 +36,14 @@ internal object NexusPrivateReviewSource {
             uri.getQueryParameter("profile")?:error("Missing profile"),p[2],p[3],p[4].toLong()).also(::validate)
     }
     fun validate(b:Binding){
-        require(b.kind in setOf("candidate","published")&&P.sha.matches(b.key)&&P.sha.matches(b.sha)&&P.sha.matches(b.revision)&&
-            b.namespace.isNotBlank()&&b.namespace.length<=256&&b.profile.matches(Regex("[KE][0-9]{2}"))&&b.profile!="K07"&&b.bytes>0)
+        require(b.kind in setOf("candidate","published","first")&&P.sha.matches(b.key)&&P.sha.matches(b.sha)&&P.sha.matches(b.revision)&&
+            b.namespace.isNotBlank()&&b.namespace.length<=256&&b.profile.matches(Regex("[KE][0-9]{2}"))&&(b.kind=="first"||b.profile!="K07")&&b.bytes>0)
+        if(b.kind=="first")require(b.profile in NexusFirstPlan.profiles&&b.key==P.digest(b.namespace))
         if(b.kind=="published")require(b.key==P.digest(b.namespace))
     }
     fun file(c:Context,b:Binding):File{
         validate(b)
+        if(b.kind=="first")return checkNotNull(NexusFirstFiles.baseline(c,b.profile,b.namespace,b.revision,b.sha,b.bytes))
         val directory=if(b.kind=="candidate")File(c.noBackupFilesDir,"nexus-e09-private-candidates")
             else File(c.noBackupFilesDir,"nexus-native-creator/targets")
         val dir=directory.absoluteFile
@@ -55,7 +57,7 @@ internal object NexusPrivateReviewSource {
         require(publicTrust.toString().toByteArray(Charsets.UTF_8).size<=256*1024)
         val intent=Intent(c,NexusNativeAsterionActivity::class.java).setData(uri(c,b))
             .putExtra("reviewPublicTrust",publicTrust.toString())
-            .putExtra("title",if(b.kind=="candidate")"Candidate · "+b.profile else "Published file · "+b.profile)
+            .putExtra("title",when(b.kind){"first"->"First edition · "; "candidate"->"Candidate · "; else->"Published file · "}+b.profile)
         if(c !is android.app.Activity)intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         c.startActivity(intent)
     }
