@@ -147,7 +147,8 @@ internal object NexusNativeCharacterCollection {
         val aliases=ArrayList<File>()
         try{
             val handle=RandomAccessFile(File(family,"OPENING.lock"),"rw");resources.add(handle)
-            val lock=handle.channel.tryLock()?:throw NexusNativeExecutionGate.Busy()
+            val lock=try{handle.channel.tryLock()}catch(_:java.nio.channels.OverlappingFileLockException){null}
+                ?:throw NexusNativeExecutionGate.Busy()
             resources.add(Closeable{lock.release()})
             val aliasRoot=directory(directory(family,"openings"),grant.identity)
             fun alias(name:String,descriptor:String):File{

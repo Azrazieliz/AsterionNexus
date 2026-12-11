@@ -65,6 +65,9 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
         var foregroundBusy by remember{mutableStateOf(false)}
         var backgroundJobs by remember{mutableStateOf<List<JSONObject>>(emptyList())}
         var pane by rememberSaveable{mutableStateOf("jobs")}
+        var retainedSetupId by rememberSaveable{mutableStateOf<String?>(null)}
+        var showSetup by rememberSaveable{mutableStateOf(false)}
+        var chooseSetup by remember{mutableStateOf(false)}
         var jobsLoaded by remember{mutableStateOf(false)}
         var jobFilter by rememberSaveable{mutableStateOf(NexusNativeJobPresentation.CURRENT)}
         var jobLimit by rememberSaveable{mutableIntStateOf(12)}
@@ -107,7 +110,7 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
             targetGrant=null;targetGrantUri=null;targetKey=null
             creatorGrant=null;creatorGrantUri=null;creatorKey=null;reviewerFile=null;baselineUri=null
             receipt=null;retained=null;creatorReceipt=null;creatorHistory=null;exportReceipt=null;creatorExportReceipt=null
-            confirming=null;authorized=false;error="";pane="configure"
+            confirming=null;authorized=false;error="";retainedSetupId=null;showSetup=true;pane="configure"
         }
         fun changeJob(action:()->Unit){
             if(batchBusy||foregroundBusy)return
@@ -158,9 +161,9 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                 }
             }}
         }
-        fun restore(job:JSONObject){run(allowDuringBackground=true){signal->
+        fun restore(id:String){run(allowDuringBackground=true){signal->
             val (fresh,opening)=withContext(Dispatchers.IO){
-                val record=checkNotNull(NexusNativeAcquisitionJobs.read(applicationContext,job.getString("id"))){"Retained job unavailable"}
+                val record=checkNotNull(NexusNativeAcquisitionJobs.read(applicationContext,id)){"Retained job unavailable"}
                 record to NexusNativeAcquisitionJobs.opening(applicationContext,record,signal,requireLive=false)
             }
             grant=opening.grant;sourceGrantUri=Uri.parse(fresh.getString("grantUri"));sourcePackageUri=null
@@ -169,7 +172,7 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
             creatorGrantUri=fresh.optString("creatorGrantUri").takeIf{it.isNotBlank()}?.let(Uri::parse)
             targetGrant=null;targetGrantUri=null;targetKey=null;baselineUri=null
             creatorReceipt=null;receipt=null;retained=null;creatorHistory=null;exportReceipt=null;creatorExportReceipt=null
-            authorized=false;pane="configure"
+            authorized=false;retainedSetupId=id;showSetup=false;pane="configure"
         }}
         fun inspectAccess(id:String){run(allowDuringBackground=true){_->
             accessMessage=""
@@ -209,7 +212,7 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                     catch(e:android.os.OperationCanceledException){throw e}
                     catch(e:Exception){signal.throwIfCanceled();null}
                 }
-                grant=g;sourceGrantUri=uri;local=matching
+                retainedSetupId=null;showSetup=true;grant=g;sourceGrantUri=uri;local=matching
                 // Repeated use of the same exact owner configuration does
                 // not require repicking public files and key references.
                 key=restored?.takeIf{matching!=null&&it.file==matching}?.key
@@ -225,16 +228,16 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
             val g=grant
             if(uri!=null&&g!=null)run{signal->
                 local=withContext(Dispatchers.IO){NexusNativeAcquisition.importWorking(applicationContext,uri,g,signal)}
-                sourcePackageUri=uri
+                retainedSetupId=null;sourcePackageUri=uri
                 files=withContext(Dispatchers.IO){NexusNativeMigration.workingPackages(applicationContext)}
                 authorized=false;receipt=null;creatorReceipt=null;retained=null;creatorHistory=null
             }
         }
         val keyPicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
-            if(uri!=null){key=uri;authorized=false;receipt=null}
+            if(uri!=null){retainedSetupId=null;key=uri;authorized=false;receipt=null}
         }
         val depsPicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()){uris->
-            if(uris.size<=256){dependencies=uris.distinct();authorized=false;receipt=null;creatorReceipt=null;retained=null;creatorHistory=null}
+            if(uris.size<=256){retainedSetupId=null;dependencies=uris.distinct();authorized=false;receipt=null;creatorReceipt=null;retained=null;creatorHistory=null}
             else error="Select at most 256 exact cooperating native files per session."
         }
         val targetGrantPicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
@@ -243,30 +246,30 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                 targetGrant=withContext(Dispatchers.IO){
                     NexusPrivateAcquiredCandidate.parse(NexusNativeMigration.readText(applicationContext,uri,signal),g)
                 }
-                targetGrantUri=uri;targetKey=null
+                retainedSetupId=null;targetGrantUri=uri;targetKey=null
             }
         }
-        val targetKeyPicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->if(uri!=null)targetKey=uri}
+        val targetKeyPicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->if(uri!=null){retainedSetupId=null;targetKey=uri}}
         val creatorGrantPicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
             val g=grant
             if(uri!=null&&g!=null)run{signal->
                 creatorGrant=withContext(Dispatchers.IO){
                     NexusNativeCreator.parse(NexusNativeMigration.readText(applicationContext,uri,signal),g)
                 }
-                creatorGrantUri=uri;creatorKey=null;reviewerFile=null;baselineUri=null;creatorReceipt=null
+                retainedSetupId=null;creatorGrantUri=uri;creatorKey=null;reviewerFile=null;baselineUri=null;creatorReceipt=null
             }
         }
         val creatorKeyPicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
-            if(uri!=null){creatorKey=uri;creatorReceipt=null}
+            if(uri!=null){retainedSetupId=null;creatorKey=uri;creatorReceipt=null}
         }
         val reviewerPicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
-            if(uri!=null){reviewerFile=uri;creatorReceipt=null}
+            if(uri!=null){retainedSetupId=null;reviewerFile=uri;creatorReceipt=null}
         }
         val baselinePicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
             val g=grant;val target=creatorGrant
             if(uri!=null&&g!=null&&target!=null)run{signal->
                 withContext(Dispatchers.IO){NexusNativeCreator.adoptBaseline(applicationContext,g,target,uri,signal)}
-                baselineUri=uri
+                retainedSetupId=null;baselineUri=uri
             }
         }
         fun exportReview(uri:Uri?,resume:Boolean){
@@ -294,7 +297,10 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
         val reviewResumePicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->exportReview(uri,true)}
         val creatorExportPicker=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")){uri->exportCreator(uri,false)}
         val creatorResumePicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->exportCreator(uri,true)}
-        LaunchedEffect(Unit){refresh()}
+        LaunchedEffect(Unit){
+            val id=retainedSetupId
+            if(!researchOnly&&pane=="configure"&&id!=null)restore(id) else refresh()
+        }
         DisposableEffect(jobChanges,ownerLifecycle){
             val observer=object:ContentObserver(Handler(Looper.getMainLooper())){
                 override fun onChange(selfChange:Boolean){jobChanges.trySend(Unit)}
@@ -345,6 +351,22 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                 }
             }catch(e:kotlinx.coroutines.CancellationException){throw e}
             catch(e:Exception){error=e.message?:"Retained Creator receipt unavailable"}
+        }
+        if(chooseSetup){
+            val setups=NexusNativeAcquisitionSetups.distinct(backgroundJobs)
+            AlertDialog(onDismissRequest={chooseSetup=false},title={Text("Retained operations")},
+                text={Column(Modifier.heightIn(max=320.dp).verticalScroll(rememberScrollState())){
+                    if(setups.isEmpty())Text("No reusable acquisition or Creator authorization is retained.")
+                    for(row in setups){
+                        TextButton(onClick={chooseSetup=false;restore(row.getString("id"))}){
+                            Column{
+                                Text((if(row.optString("kind")=="creator")"Construct / refine" else "Acquire / learn")+" · "+row.optString("targetDerivative"))
+                                Text(row.optString("targetNamespace")+" · "+row.optString("job"),style=MaterialTheme.typography.bodySmall)
+                                Text("Exact configuration "+row.optString("id").take(12),style=MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    }
+                }},confirmButton={TextButton(onClick={chooseSetup=false}){Text("Close")}})
         }
         batchConfirm?.let{operation->
             val selected=batchSelection.toList()
@@ -432,7 +454,7 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                 confirmButton={TextButton(onClick={confirming=null;when(operation){
                     "authorize"->authorized=true
                     "start-acquisition-background"->{authorized=true;execute("start",continuous=true)}
-                     "start-creator-background"->executeCreator("start",continuous=true)
+                     "start-creator-background"->{authorized=true;executeCreator("start",continuous=true)}
                      "continue-acquisition"->execute("advance",continuous=true)
                     "continue-creator"->executeCreator("advance",continuous=true)
                     "materialize"->execute("candidate",true)
@@ -605,7 +627,7 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                                         startActivity(android.content.Intent(this@NexusNativeAcquisitionActivity,NexusNativeAsterionActivity::class.java)
                                             .putExtra(NexusNativeAsterionActivity.EXTRA_PRODUCTION_JOB,id))
                                     }){Text("Open exact production journal")}
-                                }else TextButton(enabled=!foregroundBusy&&!batchBusy,onClick={restore(job)}){Text("Open exact file controls")}
+                                }else TextButton(enabled=!foregroundBusy&&!batchBusy,onClick={restore(id)}){Text("Open exact file controls")}
                             }
                         }
                     }
@@ -620,10 +642,13 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                 TextButton(enabled=!foregroundBusy&&!batchBusy,onClick={resetConfiguration()}){Text("Configure a different operation")}
             }
             Text("Configure native work once, then start or resume the retained operation. Ordinary Library reading remains independent.")
-            Button(enabled=!busy,onClick={planPicker.launch(arrayOf("application/json","text/plain"))}){Text("Select exact owner acquisition grant")}
+            Button(enabled=!foregroundBusy&&!batchBusy&&NexusNativeAcquisitionSetups.distinct(backgroundJobs).isNotEmpty(),onClick={chooseSetup=true}){Text("Choose retained operation")}
+            if(grant==null||showSetup){
+                Button(enabled=!busy,onClick={planPicker.launch(arrayOf("application/json","text/plain"))}){Text("Select exact owner acquisition grant")}
+            }else TextButton(enabled=!busy,onClick={showSetup=true;refresh()}){Text("Change advanced configuration")}
             grant?.let{g->
-                Text("Operation: acquisition",style=MaterialTheme.typography.titleMedium)
-                Text("Target: "+g.request.optString("namespace","Not specified")+" · "+g.request.optString("derivative","Not specified"))
+                Text(if(creatorGrant!=null)"Operation: construct / refine" else "Operation: acquisition",style=MaterialTheme.typography.titleMedium)
+                Text("Target: "+(creatorGrant?.namespace?:g.request.optString("namespace","Not specified"))+" · "+(creatorGrant?.profile?:g.request.optString("derivative","Not specified")))
                 Text("Evidence",style=MaterialTheme.typography.titleMedium)
                 NexusNativeReceiptDetails(JSONObject().put("job",g.job).put("namespace",g.namespace).put("revision",g.revision),"Grant identity")
                 for(name in g.bindings.keys()){
@@ -638,19 +663,28 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                     Text(role+": "+total+" admitted source locations; independent partition audit required")
                 }
             }
+            if(showSetup||grant==null||local==null||key==null){
             Text("Native working package",style=MaterialTheme.typography.titleMedium)
             val expectedName=grant?.let{NexusNativeMigration.exactWorkingName("E09",it.revision)}
             files.filter{it.name==expectedName}.forEach{f->Row{
-                RadioButton(selected=local==f,enabled=!busy,onClick={local=f;sourcePackageUri=null;authorized=false;receipt=null;creatorReceipt=null;retained=null;creatorHistory=null})
+                RadioButton(selected=local==f,enabled=!busy,onClick={retainedSetupId=null;local=f;sourcePackageUri=null;authorized=false;receipt=null;creatorReceipt=null;retained=null;creatorHistory=null})
                 Text(f.name,Modifier.padding(top=14.dp))
             }}
             TextButton(enabled=!busy,onClick={refresh()}){Text("Refresh working packages")}
             TextButton(enabled=!busy&&grant!=null,onClick={packagePicker.launch(arrayOf("*/*"))}){Text("Adopt verified portable E09 as working package")}
             Button(enabled=!busy,onClick={keyPicker.launch(arrayOf("*/*"))}){Text(if(key==null)"Select owner signing key" else "Change selected signing key")}
             TextButton(enabled=!busy,onClick={depsPicker.launch(arrayOf("*/*"))}){Text("Cooperating native files ("+dependencies.size+")")}
+            if(grant!=null&&local!=null&&key!=null)TextButton(onClick={showSetup=false}){Text("Hide advanced configuration")}
+            }
             if(grant!=null&&local!=null&&key!=null)Text("Exact producer and selected evidence are ready for native verification. Start authorizes only this request.")
             val readyToStart=grant?.evaluationBindings?.length()?.let{it>0}==true&&local!=null&&key!=null&&sourceGrantUri!=null
-            if(!authorized)Button(enabled=!busy&&readyToStart,onClick={confirming="start-acquisition-background"}){Text("Start acquisition")}
+            if(!authorized){
+                if(creatorGrant!=null&&creatorKey!=null&&reviewerFile!=null&&creatorGrantUri!=null){
+                    Button(enabled=!busy&&readyToStart&&retained?.optBoolean("exactNativeStartConfirmed")==true,onClick={confirming="start-creator-background"}){Text("Start Creator")}
+                    if(retained?.optBoolean("exactNativeStartConfirmed")!=true)Text("Complete or reopen the exact acquisition first.")
+                    TextButton(enabled=!busy&&readyToStart,onClick={confirming="start-acquisition-background"}){Text("Start acquisition prerequisite")}
+                }else Button(enabled=!busy&&readyToStart,onClick={confirming="start-acquisition-background"}){Text("Start acquisition")}
+            }
             TextButton(enabled=!busy&&!authorized&&grant!=null&&local!=null&&key!=null,onClick={confirming="authorize"}){Text("Open advanced controls")}
             if(authorized){
                 Button(enabled=!busy,onClick={execute("inspect")}){Text("Inspect retained native job")}
