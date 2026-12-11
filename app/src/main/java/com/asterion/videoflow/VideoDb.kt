@@ -117,6 +117,33 @@ class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", n
     fun enableWatch(id: Long, enabled: Boolean) {
         writableDatabase.update("watches", ContentValues().apply { put("enabled", if(enabled) 1 else 0) }, "id=?", arrayOf("$id"))
     }
+    /** Bounded, stable page for the monitored-source panel only. Workers
+     * continue to use their complete listWatches contract. */
+    internal fun watchPage(afterId:Long,limit:Int=25):List<Watch>{
+        require(afterId>=0L&&limit in 1..101)
+        return readableDatabase.rawQuery(
+            "SELECT id,address,label,enabled,last_check,error,cursor,backfill_complete FROM watches "+
+                "WHERE id>? ORDER BY id LIMIT ?",arrayOf(afterId.toString(),limit.toString())).use{cursor->
+            buildList{
+                while(cursor.moveToNext())add(Watch(cursor.getLong(0),cursor.getString(1),cursor.getString(2),
+                    cursor.getInt(3)==1,cursor.getLong(4),cursor.getString(5),cursor.getString(6),cursor.getInt(7)==1))
+            }
+        }
+    }
+    /** SQLite can reuse a deleted integer key. A stale source menu must not
+     * modify a newly inserted watch or reverse somebody else's edit. */
+    internal fun changeWatch(expected:Watch,change:VideoDb.(Long)->Unit):Boolean{
+        val db=writableDatabase
+        db.beginTransactionNonExclusive()
+        try{
+            val same=db.rawQuery("SELECT 1 FROM watches WHERE id=? AND address=? AND enabled=?",
+                arrayOf(expected.id.toString(),expected.address,if(expected.enabled)"1" else "0")).use{it.moveToFirst()}
+            if(!same)return false
+            change(expected.id)
+            db.setTransactionSuccessful()
+            return true
+        }finally{db.endTransaction()}
+    }
     fun listWatches(): List<Watch> {
         val out = ArrayList<Watch>()
         readableDatabase.rawQuery("SELECT id,address,label,enabled,last_check,error,cursor,backfill_complete FROM watches ORDER BY id", null).use { c ->

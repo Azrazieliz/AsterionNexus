@@ -82,52 +82,146 @@ internal object UnifiedVideoFlowFeatures {
             setOnCheckedChangeListener{_,on->Scheduling.configure(a,on)}
         }
         card.addView(auto,ui.lp(a,8))
-        val address=edit(a,"https://website.com/videos/")
-        card.addView(address,ui.lp(a,8))
-        pair(a,card,"ADD MONITORED PAGE","SCAN ENABLED PAGES",
-            {
-                val url=address.text.toString().trim()
-                if(!WebDiscovery.isUrl(url))notice(a,"Valid site URL required")
-                else {
-                    val added=VideoDb(a).use{it.addWatch(url,Uri.parse(url).host?:url)}
-                    if(added){address.text.clear();refresh()}
-                    else notice(a,"Page already tracked or invalid")
+        val host=LinearLayout(a).apply{orientation=LinearLayout.VERTICAL}
+        var busy=false
+        val app=a.applicationContext
+        fun editSource(work:(VideoDb)->Boolean,done:(Boolean)->Unit){
+            if(busy){notice(a,"Source list is updating");return}
+            busy=true
+            thread(name="nexus-video-source-edit"){
+                val result=runCatching{VideoDb(app).use{work(it)}}
+                a.runOnUiThread{
+                    busy=false
+                    if(!host.isAttachedToWindow||a.isFinishing||a.isDestroyed)return@runOnUiThread
+                    result.onSuccess(done).onFailure{notice(a,"Source could not be updated · try again")}
                 }
-            },{
-                if(!AppPower.enabled(a))notice(a,"Resume the app before scanning")
-                else if(!VideoEngine.launch(a,true))
-                    notice(a,"Unable to schedule video source scan")
-            })
-        p.addView(card,ui.lp(a,11))
-        for(watch in VideoDb(a).use{it.listWatches()}.take(250)){
-            val row=ui.card(a,9)
-            row.addView(ui.text(a,watch.label,14f,ui.white,true))
-            row.addView(ui.text(a,watch.address,11f,ui.secondary),ui.lp(a,3))
-            if(!watch.error.isNullOrBlank())
-                row.addView(ui.text(a,"Last scan error: "+watch.error.take(170),
-                    11f,ui.danger),ui.lp(a,5))
-            pair(a,row,if(watch.enabled)"PAUSE SOURCE" else "ENABLE SOURCE","REMOVE PAGE",
-                {
-                    VideoDb(a).use{it.enableWatch(watch.id,!watch.enabled)}
-                    refresh()
-                },{
-                    AlertDialog.Builder(a).setTitle("Remove monitored video page?")
-                        .setMessage("Saved original files and other subscriptions stay intact.")
-                        .setNegativeButton("Cancel",null)
-                        .setPositiveButton("Remove"){_,_->
-                            VideoDb(a).use{it.removeWatch(watch.id)}
-                            refresh()
-                        }.show()
-                })
-            if(watch.address.startsWith("https://watchporn.to/models/"))
-                action(a,row,"BACKFILL ALL THIS PERFORMER'S VIDEOS"){
-                    VideoDb(a).use{it.resetWatchBackfill(watch.id)}
-                    if(AppPower.enabled(a))VideoEngine.launch(a,true)
-                }
-            p.addView(row,ui.lp(a,9))
+            }
         }
+        pair(a,card,"Add page","Check enabled",{
+            val address=edit(a,"Monitored page URL").apply{setSingleLine(true)}
+            val dialog=AlertDialog.Builder(a).setTitle("Monitor a video page")
+                .setMessage("Monitor a listing or channel. For a single video, use the video link action.")
+                .setView(address).setNegativeButton("Cancel",null).setPositiveButton("Add",null).create()
+            dialog.setOnShowListener{
+                dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener{
+                    val url=address.text.toString().trim()
+                    if(!WebDiscovery.isUrl(url)){address.error="Enter a valid website URL";return@setOnClickListener}
+                    editSource({it.addWatch(url,Uri.parse(url).host?:url)}){added->
+                        if(added){dialog.dismiss();notice(a,"Monitored page added");refresh()}
+                        else address.error="Page already tracked or invalid"
+                    }
+                }
+            }
+            dialog.show()
+        },{
+            if(!AppPower.enabled(a))notice(a,"Resume the app before scanning")
+            else if(!VideoEngine.launch(a,true))notice(a,"Unable to schedule video source scan")
+            else notice(a,"Source check requested")
+        })
+        p.addView(card,ui.lp(a,8))
+        p.addView(host,ui.lp(a,4))
+        fun showPage(after:Long,previous:List<Long>):Unit{
+            if(busy)return
+            busy=true
+            val loading=ui.text(a,"Reading monitored sources…",12f,ui.secondary)
+            host.addView(loading,ui.lp(a,4))
+            AsterionAccountPanels.readWhileAttached(loading,{
+                VideoDb(app).use{it.watchPage(after)}
+            }){result->
+                busy=false
+                if(a.isFinishing||a.isDestroyed)return@readWhileAttached
+                val batch=result.getOrElse{
+                    loading.text="Monitored sources unavailable · Retry"
+                    loading.setOnClickListener{host.removeView(loading);showPage(after,previous)}
+                    return@readWhileAttached
+                }
+                host.removeAllViews()
+                val rows=batch.take(24)
+                if(rows.isEmpty())host.addView(ui.text(a,
+                    if(previous.isEmpty())"No monitored pages" else "No more monitored pages",13f,ui.secondary))
+                for(watch in rows){
+                    val row=ui.row(a).apply{minimumHeight=ui.px(a,48)}
+                    val info=LinearLayout(a).apply{orientation=LinearLayout.VERTICAL}
+                    val uri=Uri.parse(watch.address)
+                    val label=watch.label.takeUnless{it.isBlank()||it.contains("://")}?:uri.host?:"Video source"
+                    val title=label+" · #"+watch.id
+                    info.addView(ui.text(a,title,14f,ui.white,true).apply{
+                        maxLines=2;ellipsize=android.text.TextUtils.TruncateAt.END
+                    })
+                    val activity=if(watch.enabled)"Enabled" else "Paused"
+                    val last=if(watch.lastCheck<=0L)"Not checked" else
+                        android.text.format.DateUtils.getRelativeTimeSpanString(watch.lastCheck).toString()
+                    val issue=!watch.error.isNullOrBlank()
+                    info.addView(ui.text(a,activity+" · "+last+(if(issue)" · Check failed" else ""),
+                        12f,if(issue)ui.danger else ui.secondary))
+                    row.addView(info,LinearLayout.LayoutParams(0,-2,1f))
+                    val more=ui.action(a,"⋯",false){}
+                    more.contentDescription="Source actions for "+title
+                    row.addView(more,LinearLayout.LayoutParams(ui.px(a,48),-2))
+                    fun details(){
+                        AlertDialog.Builder(a).setTitle(title)
+                            .setMessage(watch.address+(if(issue)"\n\nLast check: "+watch.error else ""))
+                            .setPositiveButton("Close",null).show()
+                    }
+                    fun change(backfill:Boolean=false,edit:VideoDb.(Long)->Unit){
+                        editSource({it.changeWatch(watch,edit)}){changed->
+                            if(!changed)notice(a,"Source changed · list refreshed")
+                            else if(backfill){
+                                if(!watch.enabled||!AppPower.enabled(a))notice(a,"Backfill reset · resume checks to continue")
+                                else if(!VideoEngine.launch(a,true))notice(a,"Backfill reset · check not started")
+                                else notice(a,"Backfill requested")
+                            }
+                            showPage(after,previous)
+                        }
+                    }
+                    info.setOnClickListener{details()}
+                    more.setOnClickListener{
+                        val menu=android.widget.PopupMenu(a,more)
+                        menu.menu.add("Page details").setOnMenuItemClickListener{details();true}
+                        menu.menu.add(if(watch.enabled)"Pause source" else "Enable source").setOnMenuItemClickListener{
+                            change{enableWatch(it,!watch.enabled)};true
+                        }
+                        if(watch.address.startsWith("https://watchporn.to/models/"))
+                            menu.menu.add("Backfill all videos").setOnMenuItemClickListener{
+                                change(backfill=true){resetWatchBackfill(it)};true
+                            }
+                        menu.menu.add("Remove page").setOnMenuItemClickListener{
+                            AlertDialog.Builder(a).setTitle("Remove "+title+"?")
+                                .setMessage("Saved original files and other subscriptions stay intact.")
+                                .setNegativeButton("Cancel",null).setPositiveButton("Remove"){_,_->
+                                    change{removeWatch(it)}
+                                }.show()
+                            true
+                        }
+                        menu.show()
+                    }
+                    host.addView(row,ui.lp(a,3))
+                }
+                if(previous.isNotEmpty()||batch.size>rows.size){
+                    val nav=ui.row(a)
+                    if(previous.isNotEmpty())nav.addView(ui.action(a,"Previous",false){
+                        showPage(previous.last(),previous.dropLast(1))
+                    },LinearLayout.LayoutParams(0,-2,1f))
+                    if(batch.size>rows.size)nav.addView(ui.action(a,"Next sources",false){
+                        showPage(rows.last().id,previous+after)
+                    },LinearLayout.LayoutParams(0,-2,1f))
+                    host.addView(nav,ui.lp(a,4))
+                }
+            }
+        }
+        showPage(0L,emptyList())
     }
-    fun settings(a:Activity,p:LinearLayout) {
+    fun settings(a:Activity,p:LinearLayout){
+        val details=LinearLayout(a).apply{orientation=LinearLayout.VERTICAL;visibility=View.GONE}
+        val toggle=ui.action(a,"Video settings & diagnostics",false){}
+        toggle.setOnClickListener{
+            if(details.childCount==0)settingsBody(a,details)
+            details.visibility=if(details.visibility==View.VISIBLE)View.GONE else View.VISIBLE
+            toggle.text=if(details.visibility==View.VISIBLE)"Close video settings" else "Video settings & diagnostics"
+        }
+        p.addView(toggle,ui.lp(a,8));p.addView(details,ui.lp(a,0))
+    }
+    private fun settingsBody(a:Activity,p:LinearLayout) {
         val options=a.getSharedPreferences("video_options",0)
         val prefs=ui.card(a,13)
         prefs.addView(ui.text(a,"Video download settings",18f,ui.white,true))
@@ -205,7 +299,7 @@ internal object UnifiedVideoFlowFeatures {
         val auth=ui.card(a,11)
         auth.addView(ui.text(a,"Authenticated video sessions",17f,ui.white,true))
         auth.addView(ui.text(a,
-            "Import your own Netscape-format cookies.txt. The file stays private to Downloader; diagnostics never export it.",
+            "Import your own Netscape-format cookies.txt. The file stays private to Nexus; diagnostics never export it.",
             11f,ui.secondary),ui.lp(a,6))
         action(a,auth,"IMPORT AUTHORIZED COOKIE FILE"){
             @Suppress("DEPRECATION")

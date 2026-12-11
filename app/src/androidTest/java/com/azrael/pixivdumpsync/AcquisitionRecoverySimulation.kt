@@ -49,8 +49,35 @@ internal object AcquisitionRecoverySimulation {
         try{
             batteryAndIncidentHold(context)
             xAttemptRecovery(context)
+            monitoredSources(context)
             status("ACQUISITION_RECOVERY_POLICY_OK invalid battery readings held, durable reboot acknowledgement, X attempt/pause/cancel/source interleavings verified without native torrent execution")
         }finally{context.dispose()}
+    }
+    private fun monitoredSources(context:IsolatedContext){
+        com.asterion.videoflow.VideoDb(context).use{db->
+            val sql=db.writableDatabase
+            sql.beginTransaction()
+            try{
+                repeat(261){index->sql.execSQL("INSERT INTO watches(address,label) VALUES(?,?)",
+                    arrayOf("https://source.invalid/"+index,"Source "+index))}
+                sql.setTransactionSuccessful()
+            }finally{sql.endTransaction()}
+            var after=0L
+            val seen=linkedSetOf<Long>()
+            do{
+                val page=db.watchPage(after)
+                val rows=page.take(24)
+                rows.forEach{check(seen.add(it.id))}
+                if(page.size<=24)break
+                after=rows.last().id
+            }while(true)
+            check(seen.size==261)
+            val original=db.watchPage(0L,1).single()
+            check(!db.changeWatch(original.copy(address="https://source.invalid/replaced")){removeWatch(it)})
+            check(db.changeWatch(original){enableWatch(it,false)})
+            check(!db.changeWatch(original){removeWatch(it)})
+            check(!db.watchPage(0L,1).single().enabled)
+        }
     }
     private fun batteryAndIncidentHold(context:IsolatedContext){
         fun battery(level:Int,scale:Int?=100)=Intent(Intent.ACTION_BATTERY_CHANGED).apply{
