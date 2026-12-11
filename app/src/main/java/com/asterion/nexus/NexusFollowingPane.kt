@@ -28,11 +28,30 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+/** Rebind the visible directory and creator tiles on an actual preference
+ * transition, including changes while a panel remains attached. */
+@Composable
+internal fun nexusCreatorPreviewsEnabled():Boolean {
+    val app=LocalContext.current.applicationContext
+    val settings=remember(app){app.getSharedPreferences("asterion_display",0)}
+    var enabled by remember(app){mutableStateOf(NocturneDesign.showPreviews(app))}
+    DisposableEffect(settings){
+        val listener=android.content.SharedPreferences.OnSharedPreferenceChangeListener{_,key->
+            if(key==null||key=="previews")enabled=NocturneDesign.showPreviews(app)
+        }
+        settings.registerOnSharedPreferenceChangeListener(listener)
+        enabled=NocturneDesign.showPreviews(app)
+        onDispose{settings.unregisterOnSharedPreferenceChangeListener(listener)}
+    }
+    return enabled
+}
+
 /** Directory of the actual retained following stores. Source-specific account,
  * subscription and backfill commands appear only when requested. */
 @Composable
 internal fun NexusFollowingPane(area:String,onManageSpecialist:((String)->Unit)?=null,onBack:()->Unit){
     val a=LocalContext.current as Activity
+    val previewsEnabled=nexusCreatorPreviewsEnabled()
     val scope=rememberCoroutineScope()
     val providers=linkedMapOf("ARTWORK" to "Pixiv","X" to "X","COMICS" to "Comic series",
         "COSPLAY" to "Gallery accounts","PERFORMERS" to "Models","KOIKATSU" to "Character assets")
@@ -242,15 +261,19 @@ internal fun NexusFollowingPane(area:String,onManageSpecialist:((String)->Unit)?
                         if(row.live!=null)Text(if(row.live)"Following · automatic sync" else "Following · sync paused",
                             color=NexusVisual.muted,style=MaterialTheme.typography.bodySmall)
                     }
-                    row.artist?.let{artist->
-                        key(artist.pixivAccount,artist.userId,artist.previewJson){
-                            AndroidView(factory={context->LinearLayout(context).apply{
-                                orientation=LinearLayout.VERTICAL
-                                PixivUnifiedFeatures.artworkStrip(a,this,artist)
-                            }},modifier=Modifier.fillMaxWidth())
+                    if(!previewsEnabled && (row.artist!=null||row.xSource!=null)){
+                        Text("Previews hidden",color=NexusVisual.muted,style=MaterialTheme.typography.bodySmall)
+                    }else{
+                        row.artist?.let{artist->
+                            key(artist.pixivAccount,artist.userId,artist.previewJson){
+                                AndroidView(factory={context->LinearLayout(context).apply{
+                                    orientation=LinearLayout.VERTICAL
+                                    PixivUnifiedFeatures.artworkStrip(a,this,artist)
+                                }},modifier=Modifier.fillMaxWidth())
+                            }
                         }
+                        row.xSource?.let{NexusXFollowingArtwork(a,it)}
                     }
-                    row.xSource?.let{NexusXFollowingArtwork(a,it)}
                 }
                 HorizontalDivider(color=NexusVisual.border.copy(alpha=.45f))
             }
@@ -397,15 +420,21 @@ private fun NexusXFollowingArtwork(a:Activity,source:XSourceRecord){
         androidx.compose.foundation.lazy.LazyRow(horizontalArrangement=Arrangement.spacedBy(6.dp),
             contentPadding=PaddingValues(vertical=6.dp)){
             items(observed.photos,key={it}){url->
-                AndroidView(factory={context->android.widget.ImageView(context).apply{
-                    scaleType=android.widget.ImageView.ScaleType.FIT_CENTER
-                    contentDescription="Artwork from @"+source.handle
-                    RemoteImageLoader.load(a,this,url,"https://x.com/"+source.handle)
-                    setOnClickListener{
-                        runCatching{a.startActivity(Intent(Intent.ACTION_VIEW,android.net.Uri.parse(
-                            source.userId?.let{"https://x.com/i/user/"+it}?:source.url)))}
-                    }
-                }},modifier=Modifier.width(104.dp).height(126.dp))
+                var state by remember(url){mutableStateOf(RemotePreviewState.LOADING)}
+                Box(Modifier.width(104.dp).height(126.dp),contentAlignment=Alignment.Center){
+                    AndroidView(factory={context->android.widget.ImageView(context).apply{
+                        scaleType=android.widget.ImageView.ScaleType.FIT_CENTER
+                        contentDescription="Artwork from @"+source.handle
+                        RemoteImageLoader.load(a,this,url,"https://x.com/"+source.handle){state=it}
+                        setOnClickListener{
+                            runCatching{a.startActivity(Intent(Intent.ACTION_VIEW,android.net.Uri.parse(
+                                source.userId?.let{"https://x.com/i/user/"+it}?:source.url)))}
+                        }
+                    }},modifier=Modifier.fillMaxSize())
+                    if(state!=RemotePreviewState.READY)Text(
+                        if(state==RemotePreviewState.UNAVAILABLE)"Preview unavailable" else "Loading preview",
+                        color=NexusVisual.muted,style=MaterialTheme.typography.bodySmall)
+                }
             }
         }
     }

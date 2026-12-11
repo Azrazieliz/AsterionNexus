@@ -280,6 +280,10 @@ internal object PixivUnifiedFeatures {
     /** The artist page must show artworks before any download/backfill is
      * started. Only visible cards with missing previews initiate a request. */
     fun artworkStrip(a:Activity,p:LinearLayout,artist:ArtistRecord){
+        if(!ui.showPreviews(a)){
+            p.addView(ui.text(a,"Previews hidden",12f,ui.secondary),ui.lp(a,4))
+            return
+        }
         val strip=LinearLayout(a).apply{orientation=LinearLayout.HORIZONTAL}
         val scroller=android.widget.HorizontalScrollView(a).apply{
             isHorizontalScrollBarEnabled=false
@@ -294,6 +298,7 @@ internal object PixivUnifiedFeatures {
         p.addView(state,ui.lp(a,2))
         fun display(items:List<PixivApi.ArtworkPreview>){
             strip.removeAllViews()
+            if(!ui.showPreviews(a)){status("Previews hidden");return}
             for(art in items.filter{!it.thumbnailUrl.isNullOrBlank()}.take(5)){
                 val image=ImageView(a).apply{
                     scaleType=ImageView.ScaleType.FIT_CENTER
@@ -305,7 +310,12 @@ internal object PixivUnifiedFeatures {
                 strip.addView(image,LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT,ui.px(a,96)).apply{
                     rightMargin=ui.px(a,4)
                 })
-                RemoteImageLoader.load(a,image,art.thumbnailUrl,"https://www.pixiv.net/artworks/"+art.id)
+                RemoteImageLoader.load(a,image,art.thumbnailUrl,"https://www.pixiv.net/artworks/"+art.id){outcome->
+                    if(outcome==RemotePreviewState.UNAVAILABLE&&image.isAttachedToWindow&&ui.showPreviews(a)){
+                        image.visibility=View.GONE
+                        status("Artwork preview unavailable")
+                    }else if(outcome==RemotePreviewState.READY)image.visibility=View.VISIBLE
+                }
             }
             scroller.visibility=if(strip.childCount>0)View.VISIBLE else View.GONE
         }
@@ -320,7 +330,8 @@ internal object PixivUnifiedFeatures {
         var attempted=false
         var generation=0
         fun requestIfVisible(){
-            if(attempted||!p.isAttachedToWindow||a.isDestroyed||a.isFinishing)return
+            if(attempted||!p.isAttachedToWindow||a.isDestroyed||a.isFinishing||
+                !ui.showPreviews(a))return
             if(!p.getGlobalVisibleRect(android.graphics.Rect()))return
             attempted=true
             val token=++generation
@@ -332,18 +343,19 @@ internal object PixivUnifiedFeatures {
                     val retained=AppDb(app,artist.pixivAccount).use{db->ArtworkPreviewCodec.decode(db.artist(artist.userId)?.previewJson)}
                         .filter{it.userId==artist.userId}
                     if(!ArtworkPreviewCodec.needsThumbnailRecovery(retained))return@runCatching retained to false
+                    check(ui.showPreviews(app)){"Previews hidden"}
                     val cookie=SessionStore.cookie(app)
                     val found=PixivApi(app,artist.pixivAccount).userArtworkSnapshot(artist.userId,5,true)
                     check(SessionStore.cookie(app)==cookie){"Pixiv account changed"}
                     val actual=found.previews.filter{it.userId==artist.userId&&!it.thumbnailUrl.isNullOrBlank()}
-                    if(actual.isNotEmpty())AppDb(app,artist.pixivAccount).use{
+                    if(actual.isNotEmpty()&&ui.showPreviews(app))AppDb(app,artist.pixivAccount).use{
                         it.updateArtistPresentation(artist.userId,previewJson=ArtworkPreviewCodec.encode(actual))
                     }
                     actual to found.ids.isEmpty()
                 }
                 p.post{
                     if(token!=generation||!p.isAttachedToWindow||a.isDestroyed||
-                        SessionStore.verifiedAccount(app)!=artist.pixivAccount)return@post
+                        SessionStore.verifiedAccount(app)!=artist.pixivAccount||!ui.showPreviews(app))return@post
                     result.onSuccess{(items,empty)->
                         if(items.isNotEmpty())display(items)
                         status(when{
@@ -384,7 +396,10 @@ internal object PixivUnifiedFeatures {
         body.addView(image,LinearLayout.LayoutParams(-1,(a.resources.displayMetrics.heightPixels*.55f).toInt()))
         val state=ui.text(a,"Loading artwork",12f,ui.secondary)
         body.addView(state,ui.lp(a,5))
-        RemoteImageLoader.load(a,image,preview.thumbnailUrl,
+        if(!ui.showPreviews(a)){
+            image.visibility=View.GONE
+            state.text="Previews hidden"
+        }else RemoteImageLoader.load(a,image,preview.thumbnailUrl,
             "https://www.pixiv.net/artworks/"+preview.id,requestedPx=a.resources.displayMetrics.widthPixels,
             onState={status->
                 state.text=when(status){
@@ -489,6 +504,8 @@ internal object PixivUnifiedFeatures {
             refreshFeed(a,refresh)
         },LinearLayout.LayoutParams(-1,-2))
         p.addView(opts,ui.lp(a,6))
+        val allowPosters=ui.showPreviews(a)
+        if(!allowPosters)p.addView(ui.text(a,"Previews hidden",12f,ui.secondary),ui.lp(a,5))
         val account=SessionStore.verifiedAccount(a).orEmpty()
         if(feedAccount!=account){
             feedAccount=account;feedPreview=emptyList();feedAttempted=false;feedProblem=""
@@ -502,9 +519,11 @@ internal object PixivUnifiedFeatures {
                 feedProblem.isNotBlank()->feedProblem
                 else->"No followed artwork loaded"
             },12f,ui.secondary),ui.lp(a,5))
-            if(SessionStore.isLoggedIn(a)&&!feedAttempted&&!feedLoading.get()){
-                feedAttempted=true
-                p.post{if(p.isAttachedToWindow)refreshFeed(a,refresh)}
+            if(allowPosters&&SessionStore.isLoggedIn(a)&&!feedAttempted&&!feedLoading.get()){
+                p.post{if(p.isAttachedToWindow&&ui.showPreviews(a)&&!feedAttempted){
+                    feedAttempted=true
+                    refreshFeed(a,refresh)
+                }}
             }
             return
         }
@@ -514,14 +533,22 @@ internal object PixivUnifiedFeatures {
         val savedLabels=linkedMapOf<String,TextView>()
         for(preview in shown){
             val card=ui.card(a,8)
-            val image=ImageView(a).apply{
-                scaleType=ImageView.ScaleType.FIT_CENTER
-                contentDescription=preview.title.ifBlank{"Artwork "+preview.id}
-                setOnClickListener{showArtwork(a,preview,account)}
+            if(allowPosters){
+                val image=ImageView(a).apply{
+                    scaleType=ImageView.ScaleType.FIT_CENTER
+                    contentDescription=preview.title.ifBlank{"Artwork "+preview.id}
+                    setOnClickListener{showArtwork(a,preview,account)}
+                }
+                val status=ui.text(a,"Loading preview",12f,ui.secondary)
+                card.addView(image,LinearLayout.LayoutParams(-1,ui.px(a,220)))
+                card.addView(status,ui.lp(a,3))
+                RemoteImageLoader.load(a,image,preview.thumbnailUrl,
+                    "https://www.pixiv.net/artworks/"+preview.id,requestedPx=ui.px(a,220)){state->
+                    image.visibility=if(state==RemotePreviewState.READY)View.VISIBLE else View.GONE
+                    status.visibility=if(state==RemotePreviewState.READY)View.GONE else View.VISIBLE
+                    status.text=if(state==RemotePreviewState.UNAVAILABLE)"Preview unavailable" else "Loading preview"
+                }
             }
-            card.addView(image,LinearLayout.LayoutParams(-1,ui.px(a,220)))
-            RemoteImageLoader.load(a,image,preview.thumbnailUrl,
-                "https://www.pixiv.net/artworks/"+preview.id,requestedPx=ui.px(a,220))
             card.addView(ui.text(a,preview.title.ifBlank{"Artwork "+preview.id},13f,ui.white,true),ui.lp(a,4))
             val savedLabel=ui.text(a,"Checking saved copy",11f,ui.secondary)
             savedLabels[preview.id]=savedLabel

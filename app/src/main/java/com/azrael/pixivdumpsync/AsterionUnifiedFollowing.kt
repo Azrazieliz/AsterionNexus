@@ -103,7 +103,8 @@ object AsterionUnifiedFollowing {
     }
     fun x(a:Activity,p:LinearLayout,refresh:()->Unit){
         val sources=XPhotoQueue(a).use{it.allSources()}
-        val photos=XPhotoQueue(a).use{it.recent(700)}
+        val showArtwork=ui.showPreviews(a)
+        val photos=if(showArtwork)XPhotoQueue(a).use{it.recent(700)} else emptyList()
         put(a,p,ui.text(a,"X · Following",22f,ui.white,true),8)
         put(a,p,ui.text(a,sources.size.toString()+" followed accounts",12f,ui.secondary),2)
         // Each creator owns her previews inside her card, like Kuroha.
@@ -141,11 +142,13 @@ object AsterionUnifiedFollowing {
                 if(!source.error.isNullOrBlank())source.error.take(65)
                 else if(source.cursor.isNullOrBlank())"Backfill ready"
                 else "History cursor saved")
-            val cover=profile?.avatar?:found.firstOrNull()?.photo
+            // A post is not an account portrait, even when properly attributed.
+            val cover=profile?.avatar?.takeIf{showArtwork}
             val avatar=cardTitle(a,c,profile?.name?:("@"+source.handle),
                 subtitle,cover,true,source.url)
+            if(!showArtwork)avatar.visibility=View.GONE
             val previewHolder=LinearLayout(a).apply{orientation=LinearLayout.VERTICAL}
-            fun drawPreviews(latest:List<String>){
+            fun drawPreviews(latest:List<String>,failed:Boolean){
                 previewHolder.removeAllViews()
                 val photosOnDisk=found.map{it.photo}
                 val pictures=(photosOnDisk+latest).distinct().take(5)
@@ -155,17 +158,25 @@ object AsterionUnifiedFollowing {
                             .putExtra(XMediaCaptureActivity.EXTRA_HANDLE,source.handle))
                     }
                 }) else previewHolder.addView(ui.text(a,
-                    "No media cached for this creator yet · use CHECK NEW to populate",
+                    if(failed)"Artwork previews unavailable" else "No cached artwork yet",
                     12f,ui.secondary),ui.lp(a,8))
             }
-            drawPreviews(profile?.photos.orEmpty())
             c.addView(previewHolder)
-            // Every currently displayed account gets a cached/TTL-limited
-            // profile lookup. The former first-15 cap left later accounts blank.
-            XCreatorProfiles.load(a,source.handle,source.userId){info->
-                if(info.avatar!=null)RemoteImageLoader.load(a,avatar,info.avatar,
-                    "https://x.com/"+source.handle)
-                drawPreviews(info.photos)
+            if(!showArtwork){
+                put(a,previewHolder,ui.text(a,"Previews hidden",12f,ui.secondary),6)
+                action(a,previewHolder,"Open X media"){
+                    a.startActivity(Intent(a,XMediaCaptureActivity::class.java)
+                        .putExtra(XMediaCaptureActivity.EXTRA_HANDLE,source.handle))
+                }
+            }else{
+                drawPreviews(profile?.photos.orEmpty(),profile?.error!=null)
+                XCreatorProfiles.load(a,source.handle,source.userId){info->
+                    if(ui.showPreviews(a)){
+                        if(info.avatar!=null)RemoteImageLoader.load(a,avatar,info.avatar,
+                            "https://x.com/"+source.handle)
+                        drawPreviews(info.photos,info.error!=null)
+                    }
+                }
             }
             if(!source.error.isNullOrBlank())
                 put(a,c,ui.text(a,source.error.take(160),12f,ui.danger),5)

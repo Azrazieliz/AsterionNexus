@@ -156,6 +156,10 @@ data class NexusUnifiedEntry(
         modifier=Modifier.heightIn(min=50.dp),shape=RoundedCornerShape(13.dp),
         border=BorderStroke(1.dp,C_BORDER)){Text(text)}
 }
+@Composable private fun NexusUnifiedEntry.creatorCardHidden():Boolean =
+    com.azrael.pixivdumpsync.CreatorCardPrivacy.applies(area,source,web,origin,preview,source) &&
+        !nexusCreatorPreviewsEnabled()
+
 @Composable private fun UnifiedEntryCard(entry:NexusUnifiedEntry,action:()->Unit){
     Card(modifier=Modifier.fillMaxWidth().clickable(onClick=action),
         colors=CardDefaults.cardColors(containerColor=C_CARD),
@@ -975,7 +979,12 @@ internal fun NexusSearchTile(entry:NexusUnifiedEntry,onDismissRecommendation:(()
         onClick=action,onLongClick={menu=true},onLongClickLabel="Content options"),
         color=C_CARD,shape=RoundedCornerShape(5.dp)){
         Column{
-            if(video||!entry.preview.isNullOrBlank()){
+            if((video||!entry.preview.isNullOrBlank())&&entry.creatorCardHidden()){
+                Column(Modifier.padding(8.dp)){
+                    Text(entry.title,color=C_TEXT,fontSize=13.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
+                    Text("Previews hidden",color=C_MUTED,fontSize=11.sp)
+                }
+            }else if(video||!entry.preview.isNullOrBlank()){
                 val ratio=if(video)16f/9f else if(cover).72f else 1f
                 BoxWithConstraints(Modifier.fillMaxWidth().aspectRatio(ratio)
                     .background(NexusVisual.imageBackdrop),contentAlignment=Alignment.Center){

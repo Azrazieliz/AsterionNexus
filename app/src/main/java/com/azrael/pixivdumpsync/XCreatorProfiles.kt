@@ -18,7 +18,7 @@ object XCreatorProfiles {
     private val executor=PreviewLoadExecutor.create(2).apply{
         rejectedExecutionHandler=java.util.concurrent.ThreadPoolExecutor.AbortPolicy()
     }
-    private val inflight=PreviewSubscribers<Profile>()
+    private val inflight=PreviewSubscribers<Profile?>()
     private fun key(handle:String)=handle.trim().removePrefix("@").lowercase()
     private fun cacheKey(handle:String,identity:String?)=identity?.let{"id:"+it}?:"handle:"+key(handle)
     fun cached(c:Context,handle:String,identity:String?=null):Profile?=runCatching{
@@ -72,6 +72,7 @@ object XCreatorProfiles {
     }
     fun load(a:Activity,handle:String,onReady:(Profile)->Unit)=load(a,handle,null,onReady)
     fun load(a:Activity,handle:String,identity:String?,onReady:(Profile)->Unit){
+        if(!NocturneDesign.showPreviews(a))return
         val normalized=key(handle)
         if(!normalized.matches(Regex("[a-z0-9_]{1,15}"))||
             (identity!=null&&!XFollowIdentityStore.validId(identity)))return
@@ -80,18 +81,33 @@ object XCreatorProfiles {
         current?.let(onReady)
         val age=System.currentTimeMillis()-(current?.fetched?:0L)
         if(current!=null && age<(if(current.error==null)DAY else 2*60*60_000L))return
-        if(!inflight.subscribe(cache,a,onReady))return
         val app=a.applicationContext
+        if(!inflight.subscribe(cache,a){value->
+            if(value!=null&&NocturneDesign.showPreviews(app))onReady(value)
+        })return
         try{executor.execute{
+            // A hidden preference is not a failed source. Do not overwrite
+            // retained, owner-bound metadata or create a failure cooldown.
+            fun visibleFetch(url:String):JSONObject{
+                if(!NocturneDesign.showPreviews(app))throw java.util.concurrent.CancellationException()
+                return fetch(url)
+            }
             val saved=runCatching{
                 val route=identity?.let{"id:"+it}?:URLEncoder.encode(normalized,"UTF-8")
-                val root=fetch("https://api.fxtwitter.com/2/profile/"+route)
+                val root=visibleFetch("https://api.fxtwitter.com/2/profile/"+route)
                 val user=parseProfile(root,JSONObject(),normalized,expectedId=identity)
                 val endpoint="https://api.fxtwitter.com/2/profile/id:"+checkNotNull(user.userId)
-                val media=runCatching{fetch(endpoint+"/media?count=30")}
-                    .recoverCatching{fetch(endpoint+"/statuses?count=30")}.getOrThrow()
+                val media=runCatching{visibleFetch(endpoint+"/media?count=30")}
+                    .recoverCatching{
+                        if(it is java.util.concurrent.CancellationException)throw it
+                        visibleFetch(endpoint+"/statuses?count=30")
+                    }.getOrThrow()
                 parseProfile(root,media,normalized,expectedId=user.userId)
             }.getOrElse{e->
+                if(e is java.util.concurrent.CancellationException || !NocturneDesign.showPreviews(app)){
+                    inflight.complete(cache,null)
+                    return@execute
+                }
                 val previous=identity?.let{cached(app,normalized,it)}
                 // Never display another account's mutable-handle cache after
                 // a lookup failure. Only an independently bound identity can
@@ -99,6 +115,10 @@ object XCreatorProfiles {
                 Profile(previous?.name?:("@"+normalized),previous?.avatar,
                     previous?.photos.orEmpty(),System.currentTimeMillis(),
                     (e.message?:"Metadata unavailable").take(120),previous?.userId,previous?.handle)
+            }
+            if(!NocturneDesign.showPreviews(app)){
+                inflight.complete(cache,null)
+                return@execute
             }
             val json=JSONObject().apply{
                 put("name",saved.name);put("avatar",saved.avatar?:"")

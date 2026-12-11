@@ -13,6 +13,20 @@ import com.asterion.videoflow.VideoDb
 import com.asterion.videoflow.VideoEngine
 import java.net.URI
 
+/** Keep the display setting separate from import, sync, and original
+ * retrieval. A non-social card must not be classified by a URL substring. */
+internal object CreatorCardPrivacy {
+    private val origins=setOf("pixiv.net","pximg.net","x.com","twitter.com","twimg.com","fxtwitter.com")
+    fun applies(area:String,source:String,vararg links:String?):Boolean {
+        if(area.equals("X",true)||area.equals("PIXIV",true)||
+            source.equals("X",true)||source.equals("Pixiv",true))return true
+        return links.any{link->
+            val host=link?.let{runCatching{URI(it).host?.lowercase(java.util.Locale.ROOT)}.getOrNull()}
+            host!=null && origins.any{host==it||host.endsWith("."+it)}
+        }
+    }
+}
+
 /** Visual creator-following previews shared by X and Kyora, matching Pixiv's archive hierarchy. */
 object CreatorPreviews {
     private val ui=NocturneDesign
@@ -109,6 +123,10 @@ object CreatorPreviews {
         else view.setImageDrawable(null)
     }
     fun x(a:Activity,p:LinearLayout){
+        if(!ui.showPreviews(a)){
+            p.addView(ui.text(a,"Previews hidden",12f,ui.secondary),ui.lp(a,6))
+            return
+        }
         val previews=XPhotoQueue(a).use{db->
             val followed=db.allSources().filter{it.enabled}.map{it.url}.toSet()
             val lists=a.getSharedPreferences("asterion_x_lists",0)

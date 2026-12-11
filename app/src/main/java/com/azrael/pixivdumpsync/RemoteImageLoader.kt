@@ -125,10 +125,16 @@ object RemoteImageLoader {
         val imageKey=(adaptiveProvider?.let{"adaptive:"+it+":"}
             ?:if(preserveOriginal)"original-card:" else "preview:")+targetPx+":"+referer+":"+url
         val app=context.applicationContext
+        // load() has a historical Pixiv root default even for unrelated
+        // callers. Do not classify an unrelated URL by that default alone.
+        val social=!preserveOriginal&&CreatorCardPrivacy.applies("","",url,
+            referer.takeUnless{it=="https://www.pixiv.net/"})
+        fun permitted()=!social||NocturneDesign.showPreviews(app)
         val initialPlaceholder=if(imageView.tag==null)imageView.drawable?.constantState else null
         ViewPreviewRequests.bind(imageView,imageKey,executor,onState,
             placeholder={target->target.setImageDrawable(initialPlaceholder?.newDrawable(target.resources))},
-            load={current->
+            load=load@{current->
+            if(!permitted())return@load null
             val access=runCatching{AcquisitionPreviewCache.access(app,url,referer)}.getOrNull()
             val bitmap=if(access==null)null else runCatching{
                 val identity=AcquisitionPreviewCache.identity(
@@ -143,6 +149,7 @@ object RemoteImageLoader {
                         // context; never attach ambiguous bytes to a login.
                         val legacy=if(adaptiveProvider==null && access.isPublic && old.isFile)
                             decodeSampled(old,1440) else null
+                        check(permitted()){"Previews hidden"}
                         val pixels=legacy?:if(adaptiveProvider==null)fetchPreview(app,url,referer,preserveOriginal)
                             else fetchAdaptivePreview(app,url,adaptiveProvider,referer){
                                 current()
@@ -160,11 +167,13 @@ object RemoteImageLoader {
                     display
                 }
             }.getOrNull()?.takeIf{
-                current()&&AcquisitionPreviewCache.stillCurrent(app,url,referer,access)
+                current()&&permitted()&&AcquisitionPreviewCache.stillCurrent(app,url,referer,access)
             }
             bitmap
 
-            },render={target,bitmap->target.setImageBitmap(bitmap)})
+            },render={target,bitmap->
+                if(permitted())target.setImageBitmap(bitmap) else target.setImageDrawable(null)
+            })
     }
 
     private fun fetchAdaptivePreview(app:Context,url:String,provider:String,referer:String,

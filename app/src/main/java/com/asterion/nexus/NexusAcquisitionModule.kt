@@ -88,6 +88,17 @@ internal enum class AcquisitionModule(val title:String, val symbol:Int) {
 internal fun NexusAcquisitionModule(module: AcquisitionModule) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var panel by remember(module) { mutableStateOf<AcquisitionPanelView?>(null) }
+    if(module==AcquisitionModule.Pixiv||module==AcquisitionModule.Social){
+        val visible=nexusCreatorPreviewsEnabled()
+        var previous by remember(module){mutableStateOf(visible)}
+        DisposableEffect(module,visible){
+            if(previous!=visible){
+                previous=visible
+                panel?.refresh()
+            }
+            onDispose{}
+        }
+    }
     DisposableEffect(lifecycle, module) {
         var paused = false
         val listener = LifecycleEventObserver { _, event ->

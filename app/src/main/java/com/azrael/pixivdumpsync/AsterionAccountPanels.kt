@@ -302,14 +302,18 @@ object AsterionAccountPanels {
         for(artist in artists){
             val c=ui.card(a,7).also{add(a,artistList,it,6)}
             val head=ui.row(a).apply{minimumHeight=ui.px(a,48)}
-            val avatar=ImageView(a).apply{
-                scaleType=ImageView.ScaleType.CENTER_CROP
-                setBackgroundColor(ui.raised)
-                contentDescription=null
+            if(ui.showPreviews(a) && !artist.avatarUrl.isNullOrBlank()){
+                val avatar=ImageView(a).apply{
+                    scaleType=ImageView.ScaleType.CENTER_CROP
+                    contentDescription=null
+                    visibility=View.GONE
+                }
+                head.addView(avatar,LinearLayout.LayoutParams(ui.px(a,40),ui.px(a,40)))
+                RemoteImageLoader.load(a,avatar,artist.avatarUrl,
+                    "https://www.pixiv.net/users/${artist.userId}"){state->
+                    avatar.visibility=if(state==RemotePreviewState.READY)View.VISIBLE else View.GONE
+                }
             }
-            head.addView(avatar,LinearLayout.LayoutParams(ui.px(a,40),ui.px(a,40)))
-            RemoteImageLoader.load(a,avatar,artist.avatarUrl,
-                "https://www.pixiv.net/users/${artist.userId}")
             val profile=LinearLayout(a).apply{
                 orientation=LinearLayout.VERTICAL
                 setPadding(ui.px(a,11),0,0,0)
@@ -582,7 +586,7 @@ object AsterionAccountPanels {
     fun x(a:Activity,p:LinearLayout,refresh:()->Unit){
         val accounts=XPhotoQueue(a).use{it.allSources()}
         val count=XPhotoQueue(a).use{it.counts()}
-        val recentX=XPhotoQueue(a).use{it.recent(1000)}
+        val recentX=if(ui.showPreviews(a))XPhotoQueue(a).use{it.recent(1000)} else emptyList()
         title(a,p,"X · Artists & Photo Archive",
             "Follow X accounts, save all posted images and keep checking for new photos.")
         CreatorPreviews.x(a,p)
@@ -686,7 +690,7 @@ object AsterionAccountPanels {
                     path.substringBefore('/').equals(source.handle,true)
                 }.getOrDefault(false)
             }.take(6)
-            if(photos.isNotEmpty()){
+            if(photos.isNotEmpty() && ui.showPreviews(a)){
                 add(a,c,ui.text(a,"LATEST PHOTOS · "+photos.size+" PREVIEWS",
                     12f,ui.secondary,true),6)
                 val thumbnails=LinearLayout(a).apply{orientation=LinearLayout.HORIZONTAL}
