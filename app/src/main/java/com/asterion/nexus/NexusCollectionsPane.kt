@@ -2,6 +2,8 @@ package com.asterion.nexus
 
 import android.app.Activity
 import android.app.AlertDialog as NativeAlertDialog
+import android.database.sqlite.SQLiteDatabaseLockedException
+import android.database.sqlite.SQLiteException
 import android.graphics.Bitmap
 import android.net.Uri
 import androidx.compose.foundation.Image
@@ -30,12 +32,22 @@ import androidx.compose.ui.unit.dp
 import androidx.activity.compose.BackHandler
 import com.ailm.android.runtime.FusionSmartCollections
 import com.ailm.android.runtime.FusionCollectionOrder
-import com.ailm.android.runtime.LocalDatabase
 import com.ailm.android.runtime.StandaloneRuntime
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.concurrent.Executors
+
+private suspend fun <T> collectionQuery(read: () -> T): T =
+    retryCollectionRead({ it is SQLiteDatabaseLockedException }) {
+        runInterruptible(Dispatchers.IO) { read() }
+    }
+
+private fun collectionReadMessage(error: Exception): String = when (error) {
+    is SQLiteDatabaseLockedException -> "Collections are busy. Try again shortly."
+    is SQLiteException -> "Could not read collections. Please try again."
+    else -> "Collections could not be loaded. Please refresh."
+}
 
 private data class CollectionMedia(val key:String,val uri:Uri,val title:String,val mime:String,
                                    val sha:String?=null,val imageId:Int?=null,
@@ -93,6 +105,7 @@ internal fun NexusCollectionsPane(onOpen:(Uri,String,String,Int)->Unit,onCoreRou
     var create by remember{mutableStateOf(false)}
     var folders by remember{mutableStateOf(false)}
     var status by remember{mutableStateOf("")}
+    var retryRead by remember{mutableStateOf(false)}
     var busy by remember{mutableStateOf(false)}
     var moreDefs by remember{mutableStateOf(false)}
     var entries by remember{mutableStateOf<List<CollectionMedia>>(emptyList())}
@@ -114,18 +127,19 @@ internal fun NexusCollectionsPane(onOpen:(Uri,String,String,Int)->Unit,onCoreRou
         metadata=runCatching{NexusFolderMetadataFilter(saved.optString("name"),
             if(saved.isNull("minimum"))null else saved.getLong("minimum"),if(saved.isNull("maximum"))null else saved.getLong("maximum"))}.getOrDefault(NexusFolderMetadataFilter())
         selected=c;entries=emptyList();coreRows=emptyList();localRows=emptyList();coreAfter=0;localAfter=0
-        continuationAfter="";coreStamp="";localStamp="";status=""
+        continuationAfter="";coreStamp="";localStamp="";status="";retryRead=false
     }
     fun refresh(reset:Boolean=true){
         if(busy)return
-        busy=true
+        busy=true;retryRead=false
         scope.launch{
             try{
                 val offset=if(reset)0 else saved.size
-                val rows=withContext(Dispatchers.IO){LocalDatabase(ctx).use{FusionSmartCollections(it).list(60,offset)}}
+                val rows=collectionQuery{StandaloneRuntime.nexusSmartCollections(ctx).list(60,offset)}
                 saved=if(reset)rows else saved+rows
                 moreDefs=rows.size==60;status=""
-            }catch(e:Exception){status="Collections unavailable: "+e.javaClass.simpleName}
+            }catch(cancelled:CancellationException){throw cancelled}
+            catch(e:Exception){status=collectionReadMessage(e);retryRead=true}
             finally{busy=false}
         }
     }
@@ -141,17 +155,16 @@ internal fun NexusCollectionsPane(onOpen:(Uri,String,String,Int)->Unit,onCoreRou
         val previousCore=if(reset)emptyList()else coreRows
         val previousLocal=if(reset)emptyList()else localRows
         val expectedCore=coreStamp;val expectedLocal=localStamp
-        busy=true
+        busy=true;retryRead=false
         scope.launch{
             try{
-                val result=runInterruptible(Dispatchers.IO){
+                val result=collectionQuery{
                     val all=mutableListOf<CollectionMedia>()
                     var observedCore="none";var observedLocal="none"
                     var freshCore=emptyList<CollectionMedia>();var freshLocal=emptyList<CollectionMedia>()
                     var nextCore:Int?=null;var nextLocal:Long?=null;var nextContinuation=""
                     if(c.kind=="manual"||c.rule?.coreRule==true){
-                        LocalDatabase(ctx).use{db->
-                            val store=FusionSmartCollections(db)
+                        StandaloneRuntime.nexusSmartCollections(ctx).let{store->
                             observedCore=store.viewStamp()
                             check(reset||observedCore==expectedCore){"Collection changed · refresh the view"}
                             val page=if(ca==null)null else if(c.id=="virtual-rated")store.previewRule(c.rule!!,ca,60,view)else store.page(c.id,ca,60,view)
@@ -182,7 +195,7 @@ internal fun NexusCollectionsPane(onOpen:(Uri,String,String,Int)->Unit,onCoreRou
                         }
                         check(observedLocal==registry.collectionViewStamp()){"Collection changed during query · refresh the view"}
                     }
-                    if(observedCore!="none")check(observedCore==LocalDatabase(ctx).use{FusionSmartCollections(it).viewStamp()}){"Collection changed · refresh the view"}
+                    if(observedCore!="none")check(observedCore==StandaloneRuntime.nexusSmartCollections(ctx).viewStamp()){"Collection changed · refresh the view"}
                     if(observedLocal!="none")check(observedLocal==NexusRegistry(ctx).collectionViewStamp()){"Collection changed · refresh the view"}
                     val accumulatedCore=previousCore+freshCore;val accumulatedLocal=previousLocal+freshLocal
                     val visible=if(capturedOrder=="Collection order"||continued)(if(reset)emptyList()else entries)+all else
@@ -200,7 +213,13 @@ internal fun NexusCollectionsPane(onOpen:(Uri,String,String,Int)->Unit,onCoreRou
                         .put("minimum",metadata.minimum?:org.json.JSONObject.NULL).put("maximum",metadata.maximum?:org.json.JSONObject.NULL).toString()).apply()
                 }
             }catch(cancelled:CancellationException){throw cancelled}
-            catch(e:Exception){if(selected?.id==c.id)status=e.message?:"Collection unavailable"}
+            catch(e:Exception){
+                if(selected?.id==c.id&&order==capturedOrder&&metadata==capturedMetadata){
+                    status=if(e is IllegalStateException&&e.message?.startsWith("Collection ")==true)
+                        "Collection changed. Refresh to see the latest items." else collectionReadMessage(e)
+                    retryRead=true
+                }
+            }
             finally{busy=false}
         }
     }
@@ -222,7 +241,10 @@ internal fun NexusCollectionsPane(onOpen:(Uri,String,String,Int)->Unit,onCoreRou
     Box(Modifier.fillMaxSize()){
     Column(Modifier.fillMaxSize()){
         if(busy)LinearProgressIndicator(Modifier.fillMaxWidth())
-        if(status.isNotEmpty())Text(status,color=MaterialTheme.colorScheme.error,modifier=Modifier.padding(8.dp))
+        if(status.isNotEmpty()){
+            Text(status,color=MaterialTheme.colorScheme.error,modifier=Modifier.padding(8.dp))
+            if(retryRead)TextButton(enabled=!busy,onClick={if(chosen==null)refresh() else load(true)}){Text("Refresh collections")}
+        }
         if(chosen==null){
             LazyVerticalGrid(columns=GridCells.Fixed(2),contentPadding=PaddingValues(6.dp),
                 horizontalArrangement=Arrangement.spacedBy(8.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
@@ -328,8 +350,7 @@ internal fun NexusCollectionsPane(onOpen:(Uri,String,String,Int)->Unit,onCoreRou
                                         try{
                                             val rebased=withContext(Dispatchers.IO){
                                                 var coreStable=false;var nextCore=""
-                                                LocalDatabase(ctx).use{db->
-                                                    val store=FusionSmartCollections(db)
+                                                StandaloneRuntime.nexusSmartCollections(ctx).let{store->
                                                     val before=store.viewStamp()
                                                     val uris=listOfNotNull(current.uri.toString(),current.uri.path?.takeIf{current.uri.scheme=="file"}).distinct()
                                                     imageIds.addAll(store.memberIdsForUris(chosen.id,uris))
@@ -339,7 +360,7 @@ internal fun NexusCollectionsPane(onOpen:(Uri,String,String,Int)->Unit,onCoreRou
                                                 val registry=NexusRegistry(ctx);val before=registry.collectionViewStamp()
                                                 val removed=shas.sumOf{registry.removeCollectionMemberCount(chosen.id,it)}
                                                 val nextLocal=registry.collectionViewStamp()
-                                                val coreCurrent=LocalDatabase(ctx).use{FusionSmartCollections(it).viewStamp()}
+                                                val coreCurrent=StandaloneRuntime.nexusSmartCollections(ctx).viewStamp()
                                                 Triple(nextCore,nextLocal,coreStable&&nextCore==coreCurrent&&NexusCollectionEdit.canRebase(expectedLocal,before,nextLocal,removed))
                                             }
                                             if(selected?.id==chosen.id){
@@ -398,21 +419,27 @@ internal fun NexusCollectionsPane(onOpen:(Uri,String,String,Int)->Unit,onCoreRou
 private fun CollectionRow(c:FusionSmartCollections.Collection,enabled:Boolean,onOpen:()->Unit){
     val ctx=LocalContext.current
     val preview by produceState<Bitmap?>(null,c.id,c.rule){
-        value=withContext(Dispatchers.IO){
-            runCatching{
+        value=try{
+            val media=collectionQuery{
                 val r=if(c.kind=="manual")"manual" to c.id else registryKind(c.rule)
                 val registry=NexusRegistry(ctx)
                 val continuation=if(c.rule?.kind in setOf("continue_reading","continue_watching"))
                     registry.recentContinuation(c.rule?.kind=="continue_watching",1).firstOrNull() else null
                 val local=if(continuation!=null)null else r?.let{registry.collectionPage(it.first,it.second,0,1).firstOrNull()}
-                val media=if(continuation!=null)continuationMedia(continuation)else if(local!=null)localMedia(ctx,local)else LocalDatabase(ctx).use{db->
-                    val store=FusionSmartCollections(db)
-                    val page=if(c.id=="virtual-rated")store.previewRule(c.rule!!,0,1) else store.page(c.id,0,1)
-                    page.entries.firstOrNull()?.let(::coreMedia)
+                when{
+                    continuation!=null->continuationMedia(continuation)
+                    local!=null->localMedia(ctx,local)
+                    c.kind!="manual"&&c.rule?.coreRule!=true->null // Registry-only rules have no Fusion row.
+                    else->{
+                        val store=StandaloneRuntime.nexusSmartCollections(ctx)
+                        val page=if(c.id=="virtual-rated")store.previewRule(c.rule!!,0,1) else store.page(c.id,0,1)
+                        page.entries.firstOrNull()?.let(::coreMedia)
+                    }
                 }
-                media?.let{collectionCover(ctx,it)}
-            }.getOrNull()
-        }
+            }
+            media?.let{withContext(Dispatchers.IO){collectionCover(ctx,it)}}
+        }catch(cancelled:CancellationException){throw cancelled}
+        catch(_:Exception){null}
     }
     Surface(shape=androidx.compose.foundation.shape.RoundedCornerShape(14.dp),color=MaterialTheme.colorScheme.surfaceVariant){
         Column(Modifier.fillMaxWidth().clickable(enabled=enabled,onClick=onOpen)){
@@ -447,8 +474,9 @@ private fun CreateCollectionDialog(onClose:()->Unit,onCreated:()->Unit){
         opts=emptyList()
         if(canonical){
             kotlinx.coroutines.delay(200)
-            runCatching{withContext(Dispatchers.IO){LocalDatabase(ctx).use{FusionSmartCollections(it).options(type,query)}}}
-                .onSuccess{opts=it}.onFailure{status="Canonical choices unavailable"}
+            try{opts=collectionQuery{StandaloneRuntime.nexusSmartCollections(ctx).options(type,query)}}
+            catch(cancelled:CancellationException){throw cancelled}
+            catch(_:Exception){status="Canonical choices unavailable"}
         }
     }
     AlertDialog(onDismissRequest={if(!busy)onClose()},title={Text("New collection")},text={
@@ -482,8 +510,12 @@ private fun CreateCollectionDialog(onClose:()->Unit,onCreated:()->Unit){
             else->FusionSmartCollections.Rule(type,"")
         }
         busy=true;scope.launch{
-            runCatching{withContext(Dispatchers.IO){LocalDatabase(ctx).use{FusionSmartCollections(it).create(name,rule)}}}
-                .onSuccess{onCreated()}.onFailure{status=it.message?:"Collection not saved"}
+            runCatching{withContext(Dispatchers.IO){StandaloneRuntime.nexusSmartCollections(ctx).create(name,rule)}}
+                .onSuccess{onCreated()}.onFailure{
+                    if(it is CancellationException)throw it
+                    status=if(it is SQLiteException)"Collection save interrupted. Refresh to check before trying again."
+                        else it.message?:"Collection not saved"
+                }
             busy=false
         }
     }){Text("Create")}},dismissButton={TextButton(enabled=!busy,onClick=onClose){Text("Cancel")}})
@@ -501,18 +533,18 @@ object NexusCollectionActions{
                     StandaloneRuntime.initialize(ctx);StandaloneRuntime.nexusArtworkId(if(remote)"" else uri.toString(),sha)
                 }else null
                 check(core!=null||sha!=null){"Verified item required; verify cloud identity in file details first"}
-                val collections=LocalDatabase(ctx).use{FusionSmartCollections(it).list(200).filter{c->c.kind=="manual"}}
+                val collections=StandaloneRuntime.nexusSmartCollections(ctx).list(200).filter{c->c.kind=="manual"}
                 Triple(core,sha,collections)
             }
             activity.runOnUiThread{
                 if(activity.isDestroyed||activity.isFinishing)return@runOnUiThread
-                result.onFailure{NativeAlertDialog.Builder(activity).setMessage(it.message?:"Collection unavailable").setPositiveButton("Close",null).show()}
+                result.onFailure{NativeAlertDialog.Builder(activity).setMessage(if(it is SQLiteException)collectionReadMessage(it) else it.message?:"Collection unavailable").setPositiveButton("Close",null).show()}
                 result.onSuccess{(core,sha,rows)->
                     if(rows.isEmpty())NativeAlertDialog.Builder(activity).setMessage("Create a manual collection in Library / Collections first.").setPositiveButton("Close",null).show()
                     else NativeAlertDialog.Builder(activity).setTitle("Add to collection").setItems(rows.map{it.name}.toTypedArray()){_,index->
                         worker.execute{
                             val added=runCatching{
-                                if(core!=null)LocalDatabase(activity.applicationContext).use{FusionSmartCollections(it).add(rows[index].id,core)}
+                                if(core!=null)StandaloneRuntime.nexusSmartCollections(activity.applicationContext).add(rows[index].id,core)
                                 else NexusRegistry(activity).addCollectionMember(rows[index].id,sha!!)
                             }
                             activity.runOnUiThread{

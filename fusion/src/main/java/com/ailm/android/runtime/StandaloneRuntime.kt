@@ -181,6 +181,18 @@ object StandaloneRuntime {
     private lateinit var teraBoxStore: TeraBoxSecureStore
     private lateinit var teraBoxClient: TeraBoxClient
     private lateinit var database: LocalDatabase
+    private val libraryDatabaseLock = Any()
+
+    // Collections may open before the rest of the runtime. Reuse its application
+    // helper in either order. Never initialize models or start maintenance here.
+    private fun libraryDatabase(context: Context): LocalDatabase = synchronized(libraryDatabaseLock) {
+        if (!::database.isInitialized) database = LocalDatabase(context.applicationContext)
+        database
+    }
+
+    fun nexusSmartCollections(context: Context): FusionSmartCollections =
+        FusionSmartCollections(libraryDatabase(context))
+
     private lateinit var repository: LocalRepository
     private lateinit var knowledgeDatabase: KnowledgeDatabase
     private lateinit var fusionKnowledge: FusionKnowledgeReader
@@ -281,7 +293,7 @@ object StandaloneRuntime {
                         saf = SafStorageProvider(context.applicationContext),
                         teraBox = TeraBoxStorageProvider(teraBoxClient),
                     )
-                    database = LocalDatabase(context.applicationContext)
+                    libraryDatabase(context)
                     repository = LocalRepository(database)
                     knowledgeDatabase = KnowledgeDatabase(context.applicationContext)
                     fusionTaxonomy = FusionTaxonomyEngine(database)
