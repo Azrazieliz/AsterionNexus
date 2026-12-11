@@ -180,6 +180,10 @@ class NexusPremiumHomeActivity : ComponentActivity() {
     }
     internal var focusedDirectDownload by mutableStateOf<String?>(null)
         private set
+    internal fun openDirectDownload(id:String){
+        focusedDirectDownload=id
+        navigate("Transfers")
+    }
     private var previewEnabled by mutableStateOf(false)
     private val batch=80
     private val navigation by lazy { getSharedPreferences("nexus_library_navigation",MODE_PRIVATE) }
@@ -306,7 +310,7 @@ class NexusPremiumHomeActivity : ComponentActivity() {
                 }
                 if(directDialog)NexusAcquireDialog(
                     onCancel={directDialog=false},
-                    onDownloads={id->directDialog=false;focusedDirectDownload=id;navigate("Transfers")}
+                    onDownloads={id->directDialog=false;openDirectDownload(id)}
                 )
             }
         }

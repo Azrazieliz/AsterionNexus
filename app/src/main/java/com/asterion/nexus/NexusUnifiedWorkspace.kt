@@ -348,12 +348,22 @@ private fun NexusCombinedReview(onCoreRoute:(String)->Unit,showFilesInitially:Bo
             // These are actual native workspaces, not duplicate prediction or
             // canonical editors. Opening them never grants research or writes.
             var retainedPairs by remember{mutableStateOf<Int?>(null)}
-            LaunchedEffect(Unit){
+            var researchReady by remember{mutableStateOf<Int?>(null)}
+            var retainedUnavailable by remember{mutableStateOf(false)}
+            LaunchedEffect(activity){
                 while(true){
-                    retainedPairs=withContext(Dispatchers.IO){
-                        runCatching{NexusReferenceInbox.count(activity)}.getOrNull()
+                    val reading=withTimeoutOrNull(4000L){
+                        runInterruptible(Dispatchers.IO){
+                            runCatching{
+                                NexusReferenceInbox.count(activity) to
+                                    NexusNativeAcquisitionJobs.records(activity).count(NexusResearchReviewNotice::ready)
+                            }.getOrNull()
+                        }
                     }
-                    kotlinx.coroutines.delay(5000L)
+                    retainedUnavailable=reading==null
+                    retainedPairs=reading?.first
+                    researchReady=reading?.second
+                    delay(5000L)
                 }
             }
             if(LocalNexusChromeVisible.current){
@@ -361,11 +371,15 @@ private fun NexusCombinedReview(onCoreRoute:(String)->Unit,showFilesInitially:Bo
                     horizontalArrangement=Arrangement.spacedBy(4.dp)){
                     TextButton(modifier=Modifier.weight(1f),onClick={
                         activity.startActivity(Intent(activity,NexusNativeResearchActivity::class.java))
-                    }){Text("Series and Character review")}
+                    }){Text("Series and Character review"+(researchReady?.let{" ($it)"}?:""))}
                     TextButton(modifier=Modifier.weight(1f),onClick={
                         activity.startActivity(Intent(activity,NexusNativeReferenceActivity::class.java))
-                    }){Text("Reference inbox"+(retainedPairs?.takeIf{it>0}?.let{" ($it)"}?:""))}
+                    }){Text("Reference inbox"+(retainedPairs?.let{" ($it)"}?:""))}
                 }
+                if(retainedUnavailable)Text("Retained review counts are unavailable. Open the relevant workspace to retry its own read.",
+                    color=C_MUTED,fontSize=12.sp,modifier=Modifier.padding(horizontal=12.dp))
+                else if(researchReady==null)Text("Reading retained review queues…",
+                    color=C_MUTED,fontSize=12.sp,modifier=Modifier.padding(horizontal=12.dp))
             }
         }
         if(files)Text("Organization exceptions",modifier=Modifier.padding(horizontal=14.dp,vertical=10.dp),
@@ -1232,7 +1246,7 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
         val cursor=catalogueNext
         val previousSources=providers
         try{
-            val batch=runInterruptible(Dispatchers.IO){
+            val batch=withTimeoutOrNull(8000L){runInterruptible(Dispatchers.IO){
                 if(suggestions){
                     val page=AsterionContentSuggestions.discoveryPage(ctx,area,catalogPage)
                     FeedBatch(page.picks.map{
@@ -1245,6 +1259,10 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
                     FeedBatch(page.entries.map{it.nexusEntry()},if(first)SourceIndex.status(ctx,area) else previousSources,
                         page.next!=null,page.next,page.scanned)
                 }
+            }}?:run{
+                message=if(suggestions)"Retained recommendations took too long to read" else "Saved catalogue took too long to read"
+                loadFailed=true
+                return@LaunchedEffect
             }
             val before=if(first)0 else rows.size
             val combined=if(first||suggestions&&!discovery)batch.entries else rows+batch.entries
@@ -1458,9 +1476,14 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
                     }
                 }
             }
+            if(rows.isEmpty()&&busy)item(span=StaggeredGridItemSpan.FullLine){
+                Text(if(suggestions)"Reading retained recommendations…" else "Reading the saved catalogue…",
+                    color=C_MUTED,modifier=Modifier.padding(16.dp))
+            }
             if(rows.isEmpty()&&!busy)item(span=StaggeredGridItemSpan.FullLine){
                 Column(Modifier.fillMaxWidth().padding(16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
                     Text(when{
+                        suggestions&&loadFailed->"Recommendations unavailable"
                         suggestions->if(discoveryHasMore)"No new recommendations on this page" else "No additional relevant suggestions"
                         providers.isEmpty()->"No registered sources in this scope"
                         loadFailed->"Catalogue read failed"
@@ -1478,9 +1501,12 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
                     }
                 }
             }
-            if(suggestions&&discovery&&discoveryHasMore)item(span=StaggeredGridItemSpan.FullLine){
-                TextButton(enabled=!busy,onClick={emptyPageCount=0;catalogPage++},modifier=Modifier.fillMaxWidth()){
-                    Text(if(busy)"Loading more" else "More recommendations")
+            if(suggestions&&(loadFailed||discovery&&discoveryHasMore))item(span=StaggeredGridItemSpan.FullLine){
+                TextButton(enabled=!busy,onClick={
+                    emptyPageCount=0
+                    if(loadFailed)retryLoad++ else catalogPage++
+                },modifier=Modifier.fillMaxWidth()){
+                    Text(if(busy)"Loading more" else if(loadFailed)"Retry retained recommendations" else "More recommendations")
                 }
             }else if(!suggestions&&(loadFailed||discoveryHasMore))item(span=StaggeredGridItemSpan.FullLine){
                 TextButton(enabled=!busy&&catalogQuery.trim().take(180)==appliedQuery,onClick={
@@ -1497,27 +1523,59 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
         var address by remember{mutableStateOf("")}
         var name by remember{mutableStateOf("")}
         var error by remember{mutableStateOf("")}
-        AlertDialog(onDismissRequest={directImport=false},title={Text("Acquire selected link")},
+        var directReceipt by rememberSaveable{mutableStateOf<String?>(null)}
+        var directConfirmed by rememberSaveable{mutableStateOf(false)}
+        AlertDialog(onDismissRequest={if(!acquiring)directImport=false},title={Text("Acquire selected link")},
             text={Column{
-                UnifiedField(address,{address=it},"HTTPS address or magnet")
-                UnifiedField(name,{name=it},"Title (optional)")
+                if(directReceipt!=null)Text((if(directConfirmed)"Accepted job " else "Admission unconfirmed for job ")+directReceipt)
+                else {
+                    UnifiedField(address,{if(!acquiring)address=it},"HTTPS address or magnet")
+                    UnifiedField(name,{if(!acquiring)name=it},"Title (optional)")
+                }
                 if(error.isNotBlank())Text(error,color=C_MUTED)
             }},
-            confirmButton={TextButton(enabled=!acquiring,onClick={
-                val url=address.trim()
-                val isMagnet=url.startsWith("magnet:?",true)
-                if(!isMagnet&&!SourceIndexParser.safe(url)){error="Enter a valid HTTPS address or magnet";return@TextButton}
-                val kind=if(isMagnet)"torrent" else SourceIndexParser.kind(url,area)
-                val label=name.trim().ifBlank{if(isMagnet)"Selected torrent" else Uri.parse(url).lastPathSegment.orEmpty().ifBlank{"Selected original"}}
-                val entry=NexusUnifiedEntry(label,"Selected address","Direct",web=url,area=area,kind=kind,origin=url)
-                directImport=false;acquiring=true;message="Resolving selected original"
-                scope.launch{
-                    try{message=withContext(Dispatchers.IO){acquireNexusEntry(ctx,entry)};onLibraryRefresh()}
-                    catch(e:Exception){message="Original unavailable: "+e.message.orEmpty().take(150)}
-                    finally{acquiring=false}
-                }
-            }){Text("Acquire")}},
-            dismissButton={TextButton(onClick={directImport=false}){Text("Cancel")}})
+            confirmButton={
+                if(directReceipt!=null&&ctx is NexusPremiumHomeActivity)
+                    TextButton(onClick={directReceipt?.let(ctx::openDirectDownload);directImport=false}){Text("Open Downloads")}
+                else if(directReceipt==null)TextButton(enabled=!acquiring,onClick={
+                    val url=address.trim()
+                    val isMagnet=url.startsWith("magnet:?",true)
+                    if(!isMagnet&&!SourceIndexParser.safe(url)){error="Enter a valid HTTPS address or magnet";return@TextButton}
+                    val directProblem=if(isMagnet)"" else com.asterion.videoflow.NexusDirectAcquisition.admissionProblem(url)
+                    if(directProblem==null){
+                        acquiring=true;error=""
+                        scope.launch{
+                            try{
+                                directReceipt=withContext(Dispatchers.IO){
+                                    com.asterion.videoflow.NexusDirectAcquisitionWorker.submit(ctx.applicationContext,url).toString()
+                                };directConfirmed=true
+                            }catch(e:com.asterion.videoflow.NexusDirectAcquisitionWorker.Unconfirmed){
+                                directReceipt=e.job.toString();directConfirmed=false
+                            }catch(e:CancellationException){throw e}
+                            catch(e:Exception){error="Could not submit the direct download."}
+                            finally{acquiring=false}
+                        }
+                        return@TextButton
+                    }
+                    val kind=if(isMagnet)"torrent" else SourceIndexParser.kind(url,area)
+                    val selectedArea=if(area=="ALL"&&kind=="video")"VIDEOS" else area
+                    if(!isMagnet&&(kind=="video"||area in setOf("VIDEOS","ADULT","HENTAI"))&&
+                        !SelectedVideoRouter.isSelectedVideo(selectedArea,url,kind)){
+                        error="That webpage is not a direct original or a supported provider selection. Open its registered provider to select the original."
+                        return@TextButton
+                    }
+                    val label=name.trim().ifBlank{if(isMagnet)"Selected torrent" else Uri.parse(url).lastPathSegment.orEmpty().ifBlank{"Selected original"}}
+                    val entry=NexusUnifiedEntry(label,"Selected address","Direct",web=url,area=selectedArea,kind=kind,origin=url)
+                    directImport=false;acquiring=true;message="Resolving selected original"
+                    scope.launch{
+                        try{message=withContext(Dispatchers.IO){acquireNexusEntry(ctx,entry)};onLibraryRefresh()}
+                        catch(e:CancellationException){throw e}
+                        catch(e:Exception){message="Original unavailable: "+e.message.orEmpty().take(150)}
+                        finally{acquiring=false}
+                    }
+                }){Text(if(acquiring)"Submitting…" else "Acquire")}
+            },
+            dismissButton={TextButton(enabled=!acquiring,onClick={directImport=false}){Text(if(directReceipt==null)"Cancel" else "Close")}})
     }
     assignProvider?.let{provider->
         AlertDialog(onDismissRequest={assignProvider=null},title={Text("Choose module for "+provider.name)},
