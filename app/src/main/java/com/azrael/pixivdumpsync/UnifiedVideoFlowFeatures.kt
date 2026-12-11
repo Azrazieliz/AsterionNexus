@@ -74,7 +74,7 @@ internal object UnifiedVideoFlowFeatures {
     }
     fun sources(a:Activity,p:LinearLayout,refresh:()->Unit) {
         val card=ui.card(a,12)
-        card.addView(ui.text(a,"Original VideoFlow · Monitored sources",
+        card.addView(ui.text(a,"Monitored video sources",
             17f,ui.white,true))
         val auto=Switch(a).apply{
             text="Automatic source checks";textSize=14f;setTextColor(ui.white)
@@ -130,7 +130,7 @@ internal object UnifiedVideoFlowFeatures {
     fun settings(a:Activity,p:LinearLayout) {
         val options=a.getSharedPreferences("video_options",0)
         val prefs=ui.card(a,13)
-        prefs.addView(ui.text(a,"VideoFlow · Download settings",18f,ui.white,true))
+        prefs.addView(ui.text(a,"Video download settings",18f,ui.white,true))
         val maxNew=edit(a,"Maximum new videos per source",
             options.getInt("max_new",3).toString()).apply{
                 inputType=android.text.InputType.TYPE_CLASS_NUMBER}
@@ -216,7 +216,7 @@ internal object UnifiedVideoFlowFeatures {
         p.addView(auth,ui.lp(a,9))
 
         val cloud=ui.card(a,11)
-        cloud.addView(ui.text(a,"VideoFlow cloud handoff",17f,ui.white,true))
+        cloud.addView(ui.text(a,"Video cloud handoff",17f,ui.white,true))
         val toggle=Switch(a).apply{
             text="Request Round Sync after completed videos"
             setTextColor(ui.white);isChecked=options.getBoolean("cloud_after",false)
@@ -244,12 +244,12 @@ internal object UnifiedVideoFlowFeatures {
                         ui.px(a,14),ui.px(a,14),ui.px(a,14))
                 })
             }
-            AlertDialog.Builder(a).setTitle("VideoFlow diagnostics")
+            AlertDialog.Builder(a).setTitle("Video download diagnostics")
                 .setView(viewer).setPositiveButton("COPY REPORT"){_,_->
                     val clipboard=a.getSystemService(Context.CLIPBOARD_SERVICE)
                         as ClipboardManager
                     clipboard.setPrimaryClip(
-                        ClipData.newPlainText("VideoFlow diagnostic report",text))
+                        ClipData.newPlainText("Video download diagnostic report",text))
                     notice(a,"Report copied")
                 }.setNegativeButton("Close",null).show()
         }

@@ -40,15 +40,16 @@ internal enum class AcquisitionModule(val title:String, val symbol:Int) {
     Books("Books",com.azrael.pixivdumpsync.R.drawable.ic_source_toonily),
     Torrents("Torrents & Games",com.azrael.pixivdumpsync.R.drawable.ic_source_video),
     Assets("3D Assets",com.azrael.pixivdumpsync.R.drawable.ic_nexus_asset_cube),
-    Video("Videos",com.azrael.pixivdumpsync.R.drawable.ic_videoflow),
-    Artwork("Artwork",com.azrael.pixivdumpsync.R.drawable.ic_source_pixiv),
-    Audio("Audio",com.azrael.pixivdumpsync.R.drawable.ic_source_video),
+    Video("Video links & sites",com.azrael.pixivdumpsync.R.drawable.ic_nexus_video_links),
+    Artwork("Art websites",com.azrael.pixivdumpsync.R.drawable.ic_nexus_art_sites),
+    Audio("Audio websites",com.azrael.pixivdumpsync.R.drawable.ic_nexus_audio_sites),
     Sources("Monitored sources",com.azrael.pixivdumpsync.R.drawable.ic_source_site);
 
     val summary:String get()=when(this){
         AdultVideo,AnimatedVideo,Video->"Video sources and transfers"
         Models->"Models and saved profiles"
-        Pixiv,Social,Artwork->"Artwork and account synchronisation"
+        Pixiv,Social->"Artwork and account synchronisation"
+        Artwork->"Independent art website catalogues"
         Audio->"Audio originals and sources"
         Cosplay->"Gallery sources and following"
         Books->"Reading sources and acquisitions"
@@ -72,8 +73,13 @@ internal enum class AcquisitionModule(val title:String, val symbol:Int) {
             "BOOKS","COMICS"->Books;"GAMES"->Torrents;"ASSETS"->Assets
             else->null
         }
+        // Account workflows (especially Pixiv) are always distinct from
+        // owner-added websites. Show each additional route exactly once.
+        private val additional get()=listOf(Video,Artwork,Audio)
         fun visible(adaptiveAreas:Set<String>):List<AcquisitionModule> =
-            primary+listOf(Video,Artwork,Audio)
+            primary+additional.filter{module->module.indexedArea?.let{it in adaptiveAreas}==true}
+        fun setup(adaptiveAreas:Set<String>):List<AcquisitionModule> =
+            additional.filterNot{it in visible(adaptiveAreas)}
     }
 }
 
@@ -141,12 +147,12 @@ private class AcquisitionPanelView(private val activity: Activity, private val m
     fun refresh(): Unit = activity.runOnUiThread {
         if(!alive()||refreshPosted)return@runOnUiThread
         refreshPosted=true
+        if(body.childCount==0)body.addView(NocturneDesign.text(activity,"Opening "+module.title+"…",14f,NocturneDesign.secondary))
         post{
             refreshPosted=false
             if(!alive())return@post
             val position=scrollY
             if(module==AcquisitionModule.Pixiv){
-                if(body.childCount==0)body.addView(NocturneDesign.text(activity,"Opening Pixiv artists",14f,NocturneDesign.secondary))
                 val request=pixivLoad?:LatestSuggestionWork().also{pixivLoad=it}
                 request.submit({AsterionAccountPanels.readPixivSnapshot(activity.applicationContext)}){token,result->
                     post{
@@ -194,6 +200,7 @@ private class AcquisitionPanelView(private val activity: Activity, private val m
             .filter{AcquisitionModule.forAdaptiveArea(it)==module}
         if(adaptiveAreas.isNotEmpty())
             com.azrael.pixivdumpsync.SourceIndexPanel.renderAdaptive(activity,body,adaptiveAreas)
+        check(body.childCount>0){"No available panel for "+module.name}
         post { if(alive())scrollTo(0,position) }
         }catch(failure:Exception){renderFailure(failure)}
     }

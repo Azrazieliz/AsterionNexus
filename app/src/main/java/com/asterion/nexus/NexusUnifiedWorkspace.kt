@@ -1106,6 +1106,7 @@ internal suspend fun acquireNexusEntry(activity:Activity,item:NexusUnifiedEntry)
 private fun NexusDonorModules(onRoute: (String) -> Unit){
     val context=LocalContext.current
     var adaptiveAreas by remember{mutableStateOf(emptySet<String>())}
+    var catalogueUnavailable by remember{mutableStateOf(false)}
     val changes=remember{Channel<Unit>(Channel.CONFLATED)}
     DisposableEffect(context){
         val observer=object:ContentObserver(Handler(Looper.getMainLooper())){
@@ -1119,13 +1120,35 @@ private fun NexusDonorModules(onRoute: (String) -> Unit){
     }
     LaunchedEffect(context){
         for(event in changes){
-            adaptiveAreas=withContext(Dispatchers.IO){
-                SourceIndex.adaptiveAreas(context)
-            }
+            try{
+                adaptiveAreas=withContext(Dispatchers.IO){SourceIndex.adaptiveAreas(context)}
+                catalogueUnavailable=false
+            }catch(cancelled:kotlinx.coroutines.CancellationException){throw cancelled}
+            catch(_:Exception){catalogueUnavailable=true} // Keep previously observed routes.
         }
     }
     LazyVerticalGrid(columns=GridCells.Fixed(2),contentPadding=PaddingValues(start=14.dp,end=14.dp,top=8.dp,bottom=12.dp),
         horizontalArrangement=Arrangement.spacedBy(12.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
+        if(catalogueUnavailable)item(key="source-retry",span={GridItemSpan(maxLineSpan)}){
+            TextButton(onClick={changes.trySend(Unit)}){Text("Website list unavailable · Retry")}
+        }
+        val setup=AcquisitionModule.setup(adaptiveAreas)
+        if(setup.isNotEmpty())item(key="source-setup",span={GridItemSpan(maxLineSpan)}){
+            var open by remember{mutableStateOf(false)}
+            Box(Modifier.wrapContentSize(Alignment.CenterStart)){
+                TextButton(onClick={open=true}){
+                    Text(if(AcquisitionModule.Video in setup)"Video links & website setup" else "Add websites")
+                }
+                DropdownMenu(expanded=open,onDismissRequest={open=false}){
+                    setup.forEach{module->
+                        DropdownMenuItem(text={Text(module.title)},leadingIcon={
+                            Icon(painterResource(module.symbol),contentDescription=null,
+                                modifier=Modifier.size(22.dp),tint=C_SILVER)
+                        },onClick={open=false;onRoute(module.route)})
+                    }
+                }
+            }
+        }
         items(AcquisitionModule.visible(adaptiveAreas),key={it.name}){ module ->
             Surface(modifier=Modifier.fillMaxWidth().heightIn(min=104.dp)
                 .clip(RoundedCornerShape(18.dp)).clickable { onRoute(module.route) },
