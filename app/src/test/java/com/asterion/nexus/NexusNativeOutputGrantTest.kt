@@ -28,4 +28,9 @@ class NexusNativeOutputGrantTest {
         val differentProvider=NexusNativeOutputGrant.Identity("content://other/document/1","other","1")
         assertTrue(NexusNativeOutputGrant.admitted(3,required,differentProvider,listOf(source)))
     }
+    @org.junit.Test fun existingBytesAreNeverAnEmptyNativeExportDestination(){
+        org.junit.Assert.assertTrue(NexusNativeOutputGrant.empty(-1))
+        for(firstByte in 0..255)org.junit.Assert.assertFalse(NexusNativeOutputGrant.empty(firstByte))
+    }
+
 }

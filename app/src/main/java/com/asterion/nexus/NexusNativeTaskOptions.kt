@@ -155,16 +155,22 @@ internal object NexusNativeTaskOptions {
         require(j.keys().asSequence().toSet()==fields){"Supply all six upstream task resource fields"}
         return JSONObject().also{result->fields.sorted().forEach{key->result.put(key,positiveInteger(j,key))}}
     }
-    fun durable(context:Context,revision:String,admission:Admission):JSONObject{
+    /** Project context changes the location of the existing native journal,
+     * not the scheduler or authority. Keep the historical independent path
+     * byte-for-byte unchanged; no legacy task is relabeled or moved. */
+    internal fun journalRelativePath(revision:String,project:String?=null):String{
         require(revision.matches(Regex("[0-9a-f]{64}"))){"Exact inspected native revision required"}
-        val root=File(context.noBackupFilesDir,"asterion-native-tasks").canonicalFile
-        check(root.isDirectory||root.mkdirs()||root.isDirectory){"Native task journal directory unavailable"}
-        val directory=File(root,revision).canonicalFile
-        check(directory.parentFile==root&&(directory.isDirectory||directory.mkdirs()||directory.isDirectory)){
-            "Native task journal directory unavailable"
-        }
-        val journal=File(directory,"journal.sqlite").canonicalFile
-        check(journal.parentFile==directory){"Invalid private journal path"}
+        if(project==null)return "asterion-native-tasks/$revision/journal.sqlite"
+        require(UUID.fromString(project).toString()==project){"Exact retained production project required"}
+        return "asterion-native-project-tasks/$project/$revision/journal.sqlite"
+    }
+    fun durable(context:Context,revision:String,admission:Admission,project:String?=null):JSONObject{
+        val base=context.noBackupFilesDir.canonicalFile
+        val path=File(base,journalRelativePath(revision,project))
+        val journal=path.canonicalFile
+        val directory=checkNotNull(journal.parentFile)
+        require(journal==path.absoluteFile&&directory.path.startsWith(base.path+File.separator)){"Invalid private journal path"}
+        check(directory.isDirectory||directory.mkdirs()||directory.isDirectory){"Native task journal directory unavailable"}
         val resources=validateResources(admission.resources)
         // Retaining the same path allows exact native task recovery after
         // reopening the same signed revision. Never delete retained work to

@@ -33,7 +33,8 @@ internal class NexusNativeSurface(
     private val embedded:Boolean=false,
     private val expectedProfile:String?=null,
     private val inspected:(org.json.JSONObject)->Unit={},
-    private val onInteraction:()->Unit={}
+    private val onInteraction:()->Unit={},
+    private val productionProject:String?=null
 ):android.content.ContextWrapper(activity),java.io.Closeable{
     lateinit var content:android.view.View
         private set
@@ -62,6 +63,8 @@ internal class NexusNativeSurface(
     private lateinit var action:Button
     private lateinit var dependencyAction:Button
     private lateinit var recognitionAction:Button
+    private lateinit var productionAction:Button
+    private var dependencyIssue:String?=null
     private var recognitionReview:NexusNativeRecognitionReviewDialog?=null
     private var dependencyUris:List<Uri> = emptyList()
     // Keep originals selected during this Activity protected across exact
@@ -117,8 +120,9 @@ internal class NexusNativeSurface(
                 else if(displayedRevision!=null){
                     val surface=view?:return@setOnClickListener
                     if(pickerPending())return@setOnClickListener
+                    if(dependencyIssue!=null){status.text=dependencyIssue;return@setOnClickListener}
                     val choice=TrustChoice(surface,checkNotNull(displayedRevision),dependencyUris.toList())
-                    val saved=NexusNativeOpeningSettings.read(this@NexusNativeSurface,source,choice.revision,choice.dependencies)
+                    val saved=NexusNativeOpeningSettings.read(this@NexusNativeSurface,source,choice.revision,choice.dependencies,productionProject)
                     if(saved!=null)loadTrust(choice,saved.uri,saved)
                     else selectTrust(choice)
                 }else open(null,retainedRevision())
@@ -141,12 +145,18 @@ internal class NexusNativeSurface(
                     try{startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT)
                         .setType("*/*").addCategory(Intent.CATEGORY_OPENABLE)
                         .putExtra(Intent.EXTRA_ALLOW_MULTIPLE,true)
-                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION),dependencyRequest)}
+                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION),dependencyRequest)}
                     catch(e:Exception){dependencyChoice=null;status.text=e.message?:"Dependency document picker unavailable"}
                 }
             }
             setOnLongClickListener{
-                if(!busy&&!compute&&!pickerPending()){dependencyUris=emptyList();text="Files";true}else false
+                if(!busy&&!compute&&!pickerPending()&&displayedRevision!=null){
+                    AlertDialog.Builder(this@NexusNativeSurface).setTitle("Clear cooperating files?")
+                        .setMessage("Remove only this workspace's retained file selection. Original files and native tasks remain untouched.")
+                        .setNegativeButton("Cancel",null).setPositiveButton("Clear"){_,_->
+                            if(!busy&&!compute&&!pickerPending())retainDependencies(emptyList())
+                        }.show();true
+                }else false
             }
         }
         header.addView(back);header.addView(title,LinearLayout.LayoutParams(0,-2,1f));header.addView(dependencyAction);header.addView(action)
@@ -158,7 +168,14 @@ internal class NexusNativeSurface(
         panel=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL}
         recognitionAction=Button(this).apply{text="Review retained recognition";isAllCaps=false;visibility=android.view.View.GONE}
         root.addView(header,LinearLayout.LayoutParams(-1,-2))
-        root.addView(status,LinearLayout.LayoutParams(-1,-2))
+        productionAction=Button(this).apply{
+            text="Production";isAllCaps=false;visibility=android.view.View.GONE
+            contentDescription="Open actual retained native production tasks"
+            setOnClickListener{if(!busy&&!pickerPending())view?.showRetainedTasks()}
+        }
+        val statusRow=LinearLayout(this).apply{gravity=Gravity.CENTER_VERTICAL}
+        statusRow.addView(status,LinearLayout.LayoutParams(0,-2,1f));statusRow.addView(productionAction)
+        root.addView(statusRow,LinearLayout.LayoutParams(-1,-2))
         root.addView(recognitionAction,LinearLayout.LayoutParams(-1,-2))
         root.addView(panel,LinearLayout.LayoutParams(-1,0,1f))
         if(!embedded)WindowCompat.setDecorFitsSystemWindows(window,false)
@@ -221,6 +238,7 @@ internal class NexusNativeSurface(
     private fun releaseView():CountDownLatch{
         recognitionReview?.dismiss();recognitionReview=null
         if(::recognitionAction.isInitialized)recognitionAction.visibility=android.view.View.GONE
+        if(::productionAction.isInitialized)productionAction.visibility=android.view.View.GONE
         inputChoice=null;outputChoice=null;trustChoice=null;dependencyChoice=null
         artworkPins.forEach(NexusNativeArtworkProvider::revoke);artworkPins.clear()
         // PackageView owns a second serialized native worker. Cancelling
@@ -253,7 +271,7 @@ internal class NexusNativeSurface(
                 val previous=active;active=null
                 previous?.close()
                 cancellation.throwIfCanceled()
-                val next=NexusNativeDocumentSession.open(applicationContext,source,grant,expected,cancellation,durable,dependencies,privateTrust)
+                val next=NexusNativeDocumentSession.open(applicationContext,source,grant,expected,cancellation,durable,dependencies,privateTrust,productionProject)
                 val binding=privateReview
                 if(binding!=null&&(next.inspection.optString("namespace")!=binding.namespace||
                     next.inspection.optString("profile")!=binding.profile||next.revision!=binding.revision)){
@@ -269,12 +287,25 @@ internal class NexusNativeSurface(
                 active=next
             }catch(e:Exception){failure=e}
             val session=active
+            val restored=if(grant==null&&session!=null&&privateReview==null)
+                runCatching{NexusNativeOpeningSettings.dependencies(applicationContext,source,session.revision,productionProject)}
+                else null
             runOnUiThread{
                 if(disposed.get())return@runOnUiThread
                 signal=null;busy=false;action.isEnabled=true
                 displayedRevision=session?.revision
                 displayedRevision?.let{retainedState?.putString("nexus.inspectedRevision",it)}
                 compute=session?.compute==true
+                if(restored!=null){
+                    restored.fold(onSuccess={saved->
+                        if(saved!=null){
+                            dependencyUris=saved.uris
+                            dependencyIssue=if(saved.available)null else "A cooperating file's retained access was revoked. Reselect the exact files before computation."
+                            sessionInputs.addAll(saved.uris)
+                        }
+                    },onFailure={dependencyIssue="Retained cooperating file selection unavailable. Reselect the exact files."})
+                    dependencyAction.text=if(dependencyUris.isEmpty())"Files" else "Files ("+dependencyUris.size+")"
+                }
                 dependencyAction.isEnabled=!compute
                 action.text=if(compute)"Disable computation" else if(session==null)"Retry" else "Enable computation"
                 status.text=failure?.message?:when{
@@ -284,6 +315,8 @@ internal class NexusNativeSurface(
                     compute->"Trusted computation · inherited Library read"
                     else->"Inspection · computation disabled"
                 }
+                dependencyIssue?.let{issue->if(!compute&&session!=null)status.append(" · "+issue)}
+                productionAction.visibility=if(session?.durableTasks==true)android.view.View.VISIBLE else android.view.View.GONE
                 if(session!=null){
                     runCatching{inspected(session.inspection)}.onFailure{status.text="Workspace state could not be retained: "+it.javaClass.simpleName}
                     if(selectedArtwork!=null)status.append(" · selected artwork available in native image input")
@@ -410,9 +443,20 @@ internal class NexusNativeSurface(
                 status.text="Export rejected: select a new readable and writable document, not an original or dependency."
                 return
             }
-            // Never provide a path or write authorization to an original.
-            // The upstream export must verify its actual destination bytes.
-            choice.selection.selected(uri)
+            // ACTION_CREATE_DOCUMENT may still return an existing document.
+            // Never dispatch native's truncating writer to nonempty bytes.
+            busy=true;action.isEnabled=false;dependencyAction.isEnabled=false
+            val cancellation=CancellationSignal();signal=cancellation
+            io.execute{
+                val admitted=runCatching{NexusNativeOutputGrant.requireEmpty(applicationContext,uri,cancellation)}
+                runOnUiThread{
+                    if(signal===cancellation)signal=null
+                    busy=false;action.isEnabled=true;dependencyAction.isEnabled=!compute
+                    if(disposed.get()||choice.surface!==view||cancellation.isCanceled)return@runOnUiThread
+                    admitted.fold(onSuccess={choice.selection.selected(uri)},
+                        onFailure={status.text=it.message?:"Export destination could not be verified as empty"})
+                }
+            }
             return
         }
         if(requestCode==dependencyRequest){
@@ -425,9 +469,7 @@ internal class NexusNativeSurface(
                 identities.indices.any{i->(0 until i).any{j->NexusNativeOutputGrant.overlaps(identities[i],identities[j])}}){
                 status.text="Select distinct cooperating documents, not the receiver or an unresolved alias";return
             }
-            dependencyUris=selected
-            sessionInputs.addAll(selected)
-            dependencyAction.text="Files ("+selected.size+")"
+            retainDependencies(selected)
             return
         }
         if(requestCode==mediaRequest){
@@ -448,6 +490,25 @@ internal class NexusNativeSurface(
             status.text="Trust document no longer grants read access";return
         }
         loadTrust(choice,trustUri,null)
+    }
+
+    private fun retainDependencies(selected:List<Uri>){
+        val revision=displayedRevision?:return
+        if(busy||compute||disposed.get())return
+        busy=true;action.isEnabled=false;dependencyAction.isEnabled=false
+        io.execute{
+            val saved=runCatching{NexusNativeOpeningSettings.rememberDependencies(applicationContext,source,revision,productionProject,selected)}
+            runOnUiThread{
+                if(disposed.get())return@runOnUiThread
+                busy=false;action.isEnabled=true;dependencyAction.isEnabled=!compute
+                if(displayedRevision!=revision||compute)return@runOnUiThread
+                saved.fold(onSuccess={
+                    dependencyUris=selected;dependencyIssue=null;sessionInputs.addAll(selected)
+                    dependencyAction.text=if(selected.isEmpty())"Files" else "Files ("+selected.size+")"
+                    status.text="Exact cooperating files retained. Native authority will be verified on opening."
+                },onFailure={status.text=it.message?:"Cooperating file access could not be retained"})
+            }
+        }
     }
 
     private fun loadTrust(choice:TrustChoice,trustUri:Uri,remembered:NexusNativeOpeningSettings.Saved?){
@@ -480,20 +541,21 @@ internal class NexusNativeSurface(
                     fun admit(durable:Boolean){
                         if(choice.surface!==view||expected!=displayedRevision||choice.dependencies!=dependencyUris||pickerPending())return
                         if(remembered==null)runCatching{NexusNativeOpeningSettings.remember(this,source,expected,choice.dependencies,
-                            NexusNativeOpeningSettings.Saved(trustUri,digest,durable))}
+                            NexusNativeOpeningSettings.Saved(trustUri,digest,durable),productionProject)}
                         open(grant,expected,durable)
                     }
                     if(remembered!=null){admit(remembered.durable);return@fold}
                     AlertDialog.Builder(this).setTitle("Authorize exact native computation?")
                         .setMessage("Verify the selected public trust roots. Native computation uses the exact inspected revision and "+dependencyUris.size+
                             " selected cooperating file(s). Local tasks additionally retain a bounded native journal. "+
+                            (if(productionProject!=null)"Tasks belong to the selected production project. Existing independent tasks remain in Independent work. " else "")+
                             (if(grant.accelerationQualifications!=null)"The selected independent acceleration evidence is subject to native signature and scope verification. " else "")+
                             "Neither option grants canonical writes, construction signing authority or learning.")
                         .setNegativeButton("Cancel",null)
                         .setNeutralButton("Compute only"){_,_->admit(false)}
                         .setPositiveButton("Local tasks"){_,_->admit(true)}.show()
                 },onFailure={
-                    if(remembered!=null)NexusNativeOpeningSettings.forget(this,source,expected,choice.dependencies)
+                    if(remembered!=null)NexusNativeOpeningSettings.forget(this,source,expected,choice.dependencies,productionProject)
                     status.text=it.message?:"Trust roots rejected"
                 })
             }

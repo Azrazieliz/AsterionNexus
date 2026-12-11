@@ -35,7 +35,7 @@ internal class NexusNativeDocumentSession private constructor(
         private const val STAGING_LIMIT=64L*1024*1024
         fun open(context:Context,uri:Uri,grant:NexusNativeTaskOptions.Admission?,expectedRevision:String?,
                  signal:CancellationSignal,durable:Boolean=false,dependencies:List<Uri> = emptyList(),
-                 inspectionTrust:JSONObject?=null):NexusNativeDocumentSession{
+                 inspectionTrust:JSONObject?=null,productionProject:String?=null):NexusNativeDocumentSession{
             require(inspectionTrust==null||grant==null&&!durable&&dependencies.isEmpty()&&
                 uri.authority==context.packageName+".native-review"&&expectedRevision!=null){"Private review is inspection-only"}
             require(!durable||grant!=null&&expectedRevision!=null){"Inspect and explicitly authorize the exact task receiver first"}
@@ -57,7 +57,7 @@ internal class NexusNativeDocumentSession private constructor(
                     options.put("dependencies",pins.bindings)
                 }
                 if(durable)options.put("taskRuntime",NexusNativeTaskOptions.durable(context,
-                    checkNotNull(expectedRevision),checkNotNull(grant)))
+                    checkNotNull(expectedRevision),checkNotNull(grant),productionProject))
                 val opened=DocumentPackage.openEmbedded(context.applicationContext,uri,options.toString(),
                     client,STAGING_LIMIT,signal)
                 document=opened

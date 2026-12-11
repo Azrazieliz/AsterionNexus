@@ -35,6 +35,24 @@ class NexusAstraRevisionTest {
         assertFalse(NexusAstraRecents.matchesProjectQuery("Art narrator",*fields))
         assertFalse(NexusAstraRecents.matchesProjectQuery("bbbbbbbb",*fields))
     }
+    @Test fun nativeProductionJournalKeepsIndependentHistoryAndSeparatesProjects(){
+        val revision="a".repeat(64)
+        val a="12345678-1234-1234-1234-123456789abc"
+        val b="12345678-1234-1234-1234-123456789abd"
+        assertEquals("asterion-native-tasks/$revision/journal.sqlite",NexusNativeTaskOptions.journalRelativePath(revision))
+        assertEquals("asterion-native-project-tasks/$a/$revision/journal.sqlite",NexusNativeTaskOptions.journalRelativePath(revision,a))
+        assertNotEquals(NexusNativeTaskOptions.journalRelativePath(revision,a),NexusNativeTaskOptions.journalRelativePath(revision,b))
+        assertTrue(runCatching{NexusNativeTaskOptions.journalRelativePath(revision,"../other")}.isFailure)
+        assertTrue(runCatching{NexusNativeTaskOptions.journalRelativePath("latest",a)}.isFailure)
+    }
+    @Test fun exactPublicOpeningSettingsDoNotLeakAcrossProjectContexts(){
+        val source="content://provider/document/receiver";val revision="a".repeat(64)
+        val deps=listOf("content://provider/document/knowledge")
+        val key=NexusNativeOpeningSettings.openingKey(source,revision,deps)
+        assertEquals(key,NexusNativeOpeningSettings.openingKey(source,revision,deps))
+        assertNotEquals(key,NexusNativeOpeningSettings.openingKey(source,revision,deps,"project"))
+        assertNotEquals(key,NexusNativeOpeningSettings.openingKey(source,revision,emptyList()))
+    }
     @Test fun onlyExactNativeRevisionIdentifiersAreRetained(){
         assertTrue(NexusAstraRecents.validRevision("a".repeat(64)))
         assertFalse(NexusAstraRecents.validRevision(null))

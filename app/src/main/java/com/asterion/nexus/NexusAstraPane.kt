@@ -203,7 +203,7 @@ internal object NexusAstraProfiles {
             val openedUri=selectedUri
             val openedVersion=selectionVersion
             key(workspace,openedUri,openedVersion){
-                NexusEmbeddedNativeWorkspace(Uri.parse(openedUri),mode.profile,selectedRevision,
+                NexusEmbeddedNativeWorkspace(Uri.parse(openedUri),mode.profile,selectedRevision,projectId.takeIf{it.isNotBlank()},
                     Modifier.weight(1f).fillMaxWidth(),inspected={inspection->
                         if(selectedUri==openedUri&&selectionVersion==openedVersion){
                             NexusAstraRecents.record(activity,Uri.parse(openedUri),specialist,mode.id,projectId,inspection)
@@ -229,7 +229,7 @@ internal object NexusAstraProfiles {
     }
 }
 
-@Composable private fun NexusEmbeddedNativeWorkspace(uri:Uri,profile:String,expectedRevision:String?,modifier:Modifier,inspected:(org.json.JSONObject)->Unit,onClose:()->Unit){
+@Composable private fun NexusEmbeddedNativeWorkspace(uri:Uri,profile:String,expectedRevision:String?,project:String?,modifier:Modifier,inspected:(org.json.JSONObject)->Unit,onClose:()->Unit){
     val activity=LocalContext.current as Activity
     var controller by remember{mutableStateOf<NexusNativeSurface?>(null)}
     var pendingRequest by remember{mutableIntStateOf(-1)}
@@ -243,9 +243,9 @@ internal object NexusAstraProfiles {
         val request=pendingRequest;pendingRequest=-1
         if(request>=0)controller?.onActivityResult(request,result.resultCode,result.data)
     }
-    val surface=remember(uri,profile){NexusNativeSurface(activity,Intent().setData(uri),{selection,request->
+    val surface=remember(uri,profile,project){NexusNativeSurface(activity,Intent().setData(uri),{selection,request->
         pendingRequest=request;picker.launch(selection)
-    },{close()},embedded=true,expectedProfile=profile,inspected={onInspection(it)},onInteraction={interaction()})}
+    },{close()},embedded=true,expectedProfile=profile,inspected={onInspection(it)},onInteraction={interaction()},productionProject=project)}
     DisposableEffect(surface){
         controller=surface
         onDispose{surface.saveState(retainedState);surface.close();if(controller===surface)controller=null}
