@@ -130,11 +130,13 @@ class SearchResultsDb(context:Context):
         "SELECT COUNT(DISTINCT url_key) FROM results WHERE query_key=?",
         arrayOf(searchQueryKey(query))).use{c->if(c.moveToFirst())c.getInt(0) else 0}
 
+    private fun Cursor.evidenceRow()=SavedSearchHit(
+        getString(0),getString(1),getString(2),getString(3),
+        getInt(4),getInt(5)==1,getLong(6),getString(7))
+
     private fun readRows(c:Cursor):List<SavedSearchHit>{
         val records=ArrayList<SavedSearchHit>()
-        while(c.moveToNext())records.add(SavedSearchHit(
-            c.getString(0),c.getString(1),c.getString(2),c.getString(3),
-            c.getInt(4),c.getInt(5)==1,c.getLong(6),c.getString(7)))
+        while(c.moveToNext())records.add(c.evidenceRow())
         return records
     }
 
@@ -173,6 +175,44 @@ class SearchResultsDb(context:Context):
             ORDER BY e.score DESC,e.checked_at DESC,e.url_key LIMIT ? OFFSET ?""",
             arrayOf(searchQueryKey(query),"Verified profile: "+profile,
                 limit.coerceIn(1,1000).toString(),offset.coerceAtLeast(0).toString())).use(::readRows)
+
+    internal data class CreatorPage(val hits:List<SavedSearchHit>,val more:Boolean)
+
+    /** Filter before counting the visible offset. Never render an empty
+     * intermediate page because navigation/foreign records ranked first.
+     * Keep at most one window plus lookahead; no corpus-sized list. */
+    internal fun creatorPage(watch:NameWatch,attributed:Boolean,page:Int,size:Int=12):CreatorPage {
+        val key=searchQueryKey(watch.name)
+        val limit=size.coerceIn(1,24)
+        val skip=page.coerceAtLeast(0).toLong()*limit
+        val cursor=if(attributed)readableDatabase.rawQuery("""
+            SELECT e.query,e.title,e.url,e.source,e.score,
+                EXISTS(SELECT 1 FROM results r WHERE r.query_key=e.query_key AND r.url_key=e.url_key AND r.queued=1),
+                e.checked_at,e.thumbnail FROM profile_evidence e WHERE e.query_key=? AND e.source=?
+                ORDER BY e.score DESC,e.checked_at DESC,e.url_key""",
+            arrayOf(key,"Verified profile: "+watch.source))
+        else readableDatabase.rawQuery("""WITH ranked AS (
+            SELECT query,title,url,source,score,checked_at,thumbnail,url_key,
+                MAX(queued) OVER(PARTITION BY url_key) AS any_queued,
+                ROW_NUMBER() OVER(PARTITION BY url_key ORDER BY score DESC,checked_at DESC,query) AS position
+            FROM results r WHERE query_key=? AND source NOT GLOB 'Verified profile: *'
+              AND NOT EXISTS(SELECT 1 FROM profile_evidence e WHERE e.query_key=r.query_key AND e.url_key=r.url_key))
+            SELECT query,title,url,source,score,any_queued,checked_at,thumbnail
+            FROM ranked WHERE position=1 ORDER BY score DESC,checked_at DESC,url_key""",arrayOf(key))
+        return cursor.use{c->
+            val hits=ArrayList<SavedSearchHit>(limit)
+            var eligible=0L
+            while(c.moveToNext()){
+                if(Thread.currentThread().isInterrupted)throw InterruptedException()
+                val hit=c.evidenceRow()
+                if(!PerformerFollowPolicy.visibleEvidence(watch,hit,attributed))continue
+                if(eligible++<skip)continue
+                if(hits.size==limit)return@use CreatorPage(hits,true)
+                hits.add(hit)
+            }
+            CreatorPage(hits,false)
+        }
+    }
 
     fun list(limit:Int=100):List<SavedSearchHit> = representatives(null,limit,0,true)
 }

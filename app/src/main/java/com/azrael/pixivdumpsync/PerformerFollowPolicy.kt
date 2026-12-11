@@ -32,7 +32,31 @@ internal object PerformerFollowPolicy {
      * Title-only search candidates still require the exact ordered name.
      */
     fun visibleVideoTitle(name:String,title:String,profileAttested:Boolean):Boolean =
-        profileAttested || SearchExactness.mediaMatches(name,title)
+        profileAttested || SearchExactness.matchesPhrase(name,title)
+
+    /** Shared eligibility for live capture and the retained review pane.
+     * A publisher article is identity context only, never a video source. */
+    fun eligibleVideo(title:String,url:String):Boolean =
+        !IndexedMediaQuality.navigationTitle(title) &&
+            !ProviderRetirement.isRetired(url) &&
+            com.asterion.videoflow.VideoSiteProfiles.isVideoPage(url) &&
+            !com.asterion.videoflow.FullLengthVideoPolicy.isExplicitPreview(title,url)
+
+    fun visibleEvidence(watch:NameWatch,hit:SavedSearchHit,attributed:Boolean):Boolean {
+        if(!permittedName(watch.name) || searchQueryKey(hit.query)!=searchQueryKey(watch.name) ||
+            !eligibleVideo(hit.title,hit.url))return false
+        return if(attributed){
+            hit.source=="Verified profile: "+watch.source &&
+                PerformerIdentity.isProfileUrl(watch.name,watch.source) &&
+                com.asterion.videoflow.VideoSiteProfiles.sameProvider(watch.source,hit.url)
+        }else{
+            !hit.source.startsWith("Verified profile: ") &&
+                (canTrackUnverified(watch.name) ||
+                    PerformerIdentity.isProfileUrl(watch.name,watch.source) ||
+                    PublicCreatorEvidence.isPublisherPage(watch.source)) &&
+                visibleVideoTitle(watch.name,hit.title,false)
+        }
+    }
 
     fun permittedName(raw:String):Boolean {
         val name=Normalizer.normalize(raw.trim(),Normalizer.Form.NFKC)

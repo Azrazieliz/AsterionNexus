@@ -64,6 +64,31 @@ internal object SearchEvidenceSimulation {
                 check(db.add("Élodie"))
                 check(!db.add("élodie"))
                 check(db.list().size==2)
+                val name="Jane Example"
+                val source="https://www.pornhub.com/model/jane-example"
+                check(db.add(name))
+                val blank=db.list().first{it.name==name}
+                val id=db.addVerified(name,source)
+                val assigned=checkNotNull(db.row(id))
+                check(id==blank.id && !db.current(blank,true) && !db.change(blank,null))
+                check(!db.report(blank,"stale check") && db.current(assigned,true))
+                check(db.change(assigned,false) && !db.current(assigned,true))
+                check(!db.report(assigned,"stale check") && !db.change(assigned,null))
+                check(db.page(999,2).rows.size==1)
+                SearchResultsDb(context).use{results->
+                    val address="https://www.pornhub.com/view_video.php?viewkey=ph"
+                    val ignored=(1..30).map{RankedHit("Jane with another Example",address+it,"Name match",score=500)}
+                    val valid=(31..33).map{RankedHit("Jane Example recording "+it,address+it,"Name match",score=200-it)}
+                    results.save(name,ignored+valid+listOf(
+                        RankedHit("Separate original",address+34,"Verified profile: "+source,score=350),
+                        RankedHit("Jane Example other source",address+35,
+                            "Verified profile: https://watchporn.to/models/jane-example/",score=350)))
+                    val one=results.creatorPage(assigned,false,0,2)
+                    val two=results.creatorPage(assigned,false,1,2)
+                    check(one.more && !two.more && (one.hits+two.hits).map{it.url}==valid.map{it.url})
+                    check(results.creatorPage(assigned,true,0,2).hits.single().url==address+34)
+                    check(results.creatorPage(blank,true,0,2).hits.isEmpty())
+                }
             }
             AppDb(context).use{db->
                 for(i in 1..45)db.addArtist((1000+i).toString(),"Fixture artist "+i.toString().padStart(3,'0'))

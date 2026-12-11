@@ -44,7 +44,7 @@ internal object PerformerIdentity {
 
     fun isProfileUrl(name:String,address:String):Boolean {
         val uri=runCatching{URI(address)}.getOrNull()?:return false
-        if(uri.scheme!="https" || uri.userInfo!=null ||
+        if(uri.scheme!="https" || uri.userInfo!=null || uri.port !in setOf(-1,443) ||
             host(address) !in acceptedHosts)return false
         val wanted=slug(name)
         if(wanted.isBlank())return false
@@ -76,25 +76,38 @@ internal object PerformerIdentity {
         return wanted==match.groupValues[1].lowercase()
     }
 
+    /** Opaque IDs and same-name profiles are not interchangeable. Ignore
+     * only provider aliases and trailing slashes, never a different path. */
+    internal fun samePersonPage(name:String,expected:String,actual:String):Boolean =
+        isProfileUrl(name,expected) && isProfileUrl(name,actual) &&
+            host(expected)==host(actual) &&
+            URI(expected).rawPath.trimEnd('/')==URI(actual).rawPath.trimEnd('/')
+
     fun matchesEvidence(name:String,address:String,document:Document):Boolean {
         if(!isProfileUrl(name,address))return false
-        val prominent=document.select(
-            "h1,.model-name,.pornstar-name,.performer-name,[itemprop=name]").eachText()
-            .map{slug(it)}
-        val canonical=document.selectFirst("link[rel=canonical]")
-            ?.absUrl("href").orEmpty()
-        if(canonical.isNotBlank() && !isProfileUrl(name,canonical))return false
-        val heading=prominent.any{it==slug(name) ||
-            (host(address)=="cums.net" &&
-                it==slug(name+" Porn and Nude Videos"))}
-        val typedPerson=document.select("script[type=application/ld+json]")
-            .any{node->
-                val data=node.data().ifBlank{node.html()}
-                data.contains(Regex("\"@type\"\\s*:\\s*\"Person\"",RegexOption.IGNORE_CASE)) &&
-                    data.contains(Regex("\"name\"\\s*:\\s*\""+
-                        Regex.escape(name.trim())+"\"",RegexOption.IGNORE_CASE))
-            }
-        return heading || typedPerson
+        val observed=document.location()
+        if(observed.isNotBlank() && !samePersonPage(name,address,observed))return false
+        if(document.select("link[rel=canonical]").any{
+            !samePersonPage(name,address,it.absUrl("href"))
+        })return false
+        val unrelated="aside,nav,footer,.related,.recommended,.suggested,.sidebar,"+
+            ".recommendations,.trending,.advertisement,[hidden],[aria-hidden=true]"
+        val headings=document.select("h1,.model-name,.pornstar-name,.performer-name")
+            .asSequence().filter{it.closest(unrelated)==null}.map{slug(it.text())}
+            .filter{it.isNotBlank()}.toList()
+        fun matches(value:String)=value==slug(name) ||
+            (host(address)=="cums.net" && value==slug(name+" Porn and Nude Videos"))
+        if(headings.isNotEmpty())return headings.all(::matches)
+        // A Person and a matching name on unrelated JSON-LD nodes (or a
+        // recommended card's itemprop) cannot substitute for the page owner.
+        return document.select("script[type=application/ld+json]").any{node->
+            runCatching{
+                val person=org.json.JSONObject(node.data().ifBlank{node.html()})
+                person.optString("@type").equals("Person",true) &&
+                    matches(slug(person.optString("name"))) &&
+                    samePersonPage(name,address,person.optString("url"))
+            }.getOrDefault(false)
+        }
     }
 
     /**
@@ -103,6 +116,7 @@ internal object PerformerIdentity {
      */
     private fun discoverCumsProfileUrls(name:String,context:Context?):List<String>{
         val directory="https://cums.net/model/"
+        if(ProviderRetirement.isRetired(directory))return emptyList()
         val html=runCatching {
             val response=Jsoup.connect(directory)
                 .userAgent("Mozilla/5.0 (Linux; Android 17; Mobile)")
@@ -181,17 +195,16 @@ internal object PerformerIdentity {
         val needle=name.trim()
         val handle=slug(needle)
         if(handle.length<2 || needle.length<2)return null
-        // This independently published reference was verified from the
-        // publisher itself, not inferred from a title-match video index.
-        // Treat it as public CREATOR identity only (never video attribution).
-        PublicCreatorEvidence.verifiedReference(needle)?.let{return Proof(
-            needle,it,"Shueisha · public creator",videoProfile=false)}
-        val urls=listOf(
+        // A known publisher page is one candidate, not a shortcut that
+        // prevents discovery of an actual first-party video profile.
+        val urls=(listOf(
             "https://www.pornhub.com/model/$handle",
             "https://www.pornhub.com/pornstar/$handle",
             "https://watchporn.to/models/$handle/",
             "https://fullporner.com/pornstar/$handle"
-) + discoverCumsProfileUrls(needle,context) + searchProfileCandidates(needle)
+        ) + listOfNotNull(PublicCreatorEvidence.verifiedReference(needle)) +
+            discoverCumsProfileUrls(needle,context) + searchProfileCandidates(needle))
+            .distinct().filterNot(ProviderRetirement::isRetired)
         val pool=Executors.newFixedThreadPool(4)
         val completion=ExecutorCompletionService<Proof?>(pool)
         try{
@@ -218,14 +231,17 @@ internal object PerformerIdentity {
                 }
             }
             val deadline=System.nanoTime()+12_000_000_000L
+            var publisher:Proof?=null
             repeat(urls.size){
                 val remaining=deadline-System.nanoTime()
-                if(remaining<=0L)return null
+                if(remaining<=0L)return publisher
                 val result=completion.poll(remaining,TimeUnit.NANOSECONDS)
-                    ?:return null
-                result.get()?.let{return it}
+                    ?:return publisher
+                val proof=result.get()?:return@repeat
+                if(proof.videoProfile)return proof
+                if(publisher==null)publisher=proof
             }
-            return null
+            return publisher
         }finally{
             pool.shutdownNow()
         }

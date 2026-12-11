@@ -1,0 +1,477 @@
+package com.azrael.pixivdumpsync
+
+import android.app.Activity
+import android.app.AlertDialog
+import android.content.Intent
+import android.net.Uri
+import android.text.TextUtils
+import android.text.format.DateUtils
+import android.view.Gravity
+import android.view.View
+import android.widget.ImageButton
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.PopupMenu
+import android.widget.TextView
+import android.widget.Toast
+import com.asterion.videoflow.VideoDb
+import com.asterion.videoflow.VideoEngine
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
+
+/** Use actual available width, including split-screen, not the display size. */
+internal object CreatorPresentation {
+    data class Geometry(val columns:Int,val posterDp:Int,val stack:Boolean)
+    fun measure(widthDp:Int,fontScale:Float,large:Boolean):Geometry {
+        val size=fontScale.coerceAtLeast(1f)
+        val minimum=(if(large)330 else 285)+(110*(size-1f)).toInt()
+        val columns=(widthDp/minimum).coerceIn(1,3)
+        val cell=(widthDp-6*(columns-1))/columns
+        val stacked=cell<240 || size>1.4f
+        val poster=if(stacked)(cell-16).coerceIn(1,280)
+            else if(large)118 else 90
+        return Geometry(columns,poster,stacked)
+    }
+
+    fun source(watch:NameWatch):String {
+        val host=SiteControls.key(watch.source)
+        return when{
+            ProviderRetirement.isRetired(watch.source)->"Inactive source"
+            PerformerIdentity.isProfileUrl(watch.name,watch.source)->"Profile · "+host
+            PublicCreatorEvidence.isPublisherPage(watch.source)->"Publisher · "+host
+            else->"Tracked name · Review only"
+        }
+    }
+}
+
+/** The Models specialist is a directory first. No search poster appears as
+ * a person's portrait. Results, poster reads and exact actions belong only
+ * to the currently opened record; opening the directory fetches no media. */
+internal class CreatorFollowingPanel(private val a:Activity,private val retry:()->Unit){
+    private val ui=NocturneDesign
+    private val app=a.applicationContext
+    private val root=column()
+    private val entry=column()
+    private val feed=column()
+    private val subtitle=label("",13f)
+    private val operation=column()
+    private val selectedAction=column()
+    private var expandedId:Long?=null
+    private val perPage=12
+    private var index=0
+    private var expanded:LinearLayout?=null
+    private var closeExpanded:(()->Unit)?=null
+    private val dense=ui.compact(a)
+    private val previews=ui.showPreviews(a)
+    private val large=ui.largeCovers(a)
+
+    private fun column()=LinearLayout(a).apply{orientation=LinearLayout.VERTICAL}
+    private fun px(dp:Int)=ui.px(a,dp)
+    private fun label(value:String,sp:Float=13f,heavy:Boolean=false)=
+        ui.text(a,value,sp,if(heavy)ui.white else ui.secondary,heavy)
+    private fun stretch()=LinearLayout.LayoutParams(0,-2,1f)
+    private fun toast(value:String)=Toast.makeText(a,value,Toast.LENGTH_SHORT).show()
+    private fun alive(view:View)=view.isAttachedToWindow&&!a.isFinishing&&!a.isDestroyed
+    private fun note(target:LinearLayout,value:String){
+        target.removeAllViews()
+        target.addView(label(value).apply{accessibilityLiveRegion=View.ACCESSIBILITY_LIVE_REGION_POLITE},ui.lp(a,6))
+    }
+    private fun button(value:String,primary:Boolean=false,go:()->Unit)=
+        ui.action(a,value,primary,go).apply{
+            setPadding(px(12),px(8),px(12),px(8))
+            minHeight=px(48)
+        }
+    private fun <T> read(slot:LinearLayout,message:String,work:()->T,done:(T)->Unit){
+        note(slot,message)
+        val owner=slot.getChildAt(0)
+        AsterionAccountPanels.readWhileAttached(owner,work){result->
+            if(alive(owner)){
+                slot.removeAllViews()
+                result.onSuccess(done).onFailure{
+                    note(slot,"Could not finish. Check the source and try again.")
+                }
+            }
+        }
+    }
+    private fun show(owner:View,builder:AlertDialog.Builder){
+        if(!alive(owner))return
+        val dialog=builder.create()
+        val subscription=object:View.OnAttachStateChangeListener{
+            override fun onViewAttachedToWindow(v:View)=Unit
+            override fun onViewDetachedFromWindow(v:View){dialog.dismiss()}
+        }
+        owner.addOnAttachStateChangeListener(subscription)
+        dialog.setOnDismissListener{owner.removeOnAttachStateChangeListener(subscription)}
+        dialog.show()
+    }
+
+    fun attach(parent:LinearLayout){
+        val title=ui.row(a)
+        title.addView(column().apply{
+            addView(label("Names and profiles",21f,true).apply{isAccessibilityHeading=true})
+            addView(subtitle,ui.lp(a,2))
+        },stretch())
+        title.addView(button("Add",true){if(entry.childCount==0)form() else entry.removeAllViews()}.apply{
+            contentDescription="Add a name or profile"
+        })
+        root.addView(title,ui.lp(a,12))
+        root.addView(entry)
+        root.addView(operation)
+        root.addView(selectedAction)
+        root.addView(feed)
+        parent.addView(root,ui.lp(a))
+        directory(0)
+    }
+
+    private fun directory(target:Int,focus:Long?=null){
+        closeExpanded?.invoke()
+        feed.removeAllViews()
+        val loading=label("Opening profiles…")
+        feed.addView(loading,ui.lp(a,10))
+        AsterionAccountPanels.readWhileAttached(loading,{NameWatchDb(app).use{it.page(target,perPage)}}){result->
+            if(!alive(loading))return@readWhileAttached
+            feed.removeAllViews()
+            val page=result.getOrNull()
+            if(page==null){
+                feed.addView(button("Retry opening profiles",go=retry),ui.lp(a,8))
+                return@readWhileAttached
+            }
+            index=page.index
+            subtitle.text=if(page.total==0)"No saved names yet"
+                else page.active.toString()+" active · "+(page.total-page.active)+" paused"
+            if(page.total==0 && entry.childCount==0)form()
+            for(watch in page.rows)card(watch,watch.id==focus)
+            if(page.total>perPage)pager(feed,index,(index+1)*perPage<page.total){directory(it)}
+        }
+    }
+
+    private fun form(){
+        val box=ui.card(a,12)
+        val field=CreatorNames.input(a,"Artist or model name","PERFORMERS")
+        field.minHeight=px(48)
+        val submit=button("Find profile",true){
+            val name=field.text.toString().trim()
+            if(!PerformerFollowPolicy.permittedName(name))field.error="Enter a distinctive name"
+            else verify(name,null,field)
+        }
+        field.imeOptions=android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH
+        field.setOnEditorActionListener{_,action,_->
+            if(action==android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH)submit.performClick() else false
+        }
+        box.addView(field,ui.lp(a))
+        box.addView(submit,ui.lp(a,8))
+        entry.addView(box,ui.lp(a,10))
+    }
+
+    private fun verify(name:String,original:NameWatch?,field:TextView?=null){
+        read(operation,"Checking profiles…",{
+            PerformerIdentity.lookup(name,app)
+        }){proof->
+            if(field!=null && (!alive(field)||field.text.toString().trim()!=name))return@read
+            val dialog=AlertDialog.Builder(a).setTitle(name).setNegativeButton("Cancel",null)
+            if(proof!=null){
+                dialog.setMessage(if(proof.videoProfile)
+                    "Profile verified at "+proof.provider+". Only its own listed videos can sync automatically."
+                    else "Publisher identity verified at "+proof.provider+". Title matches need your review.")
+                    .setPositiveButton(if(proof.videoProfile)"Follow profile" else "Track for review"){_,_->
+                        save(name,proof,original)
+                    }
+            }else{
+                dialog.setMessage("No supported profile confirmed. Title matches do not verify identity.")
+                if(original==null && PerformerFollowPolicy.canTrackUnverified(name))
+                    dialog.setPositiveButton("Track name"){_,_->save(name,null,null)}
+            }
+            show(root,dialog)
+        }
+    }
+
+    private fun save(name:String,proof:PerformerIdentity.Proof?,original:NameWatch?){
+        read(operation,"Saving…",{
+            NameWatchDb(app).use{db->
+                if(original!=null)check(db.current(original))
+                val id=if(proof!=null)db.addVerified(proof.displayName,proof.profileUrl)
+                else{
+                    check(PerformerFollowPolicy.canTrackUnverified(name))
+                    db.add(name)
+                    val match=db.list().first{it.source.isBlank()&&searchQueryKey(it.name)==searchQueryKey(name)}
+                    if(!match.enabled)check(db.change(match,true))
+                    match.id
+                }
+                val current=checkNotNull(db.row(id))
+                CreatorNames.remember(app,name,"PERFORMERS",true)
+                val destination=db.list().indexOfFirst{it.id==id}.coerceAtLeast(0)/perPage
+                destination to current
+            }
+        }){(destination,watch)->
+            entry.removeAllViews()
+            directory(destination)
+            if(AppPower.enabled(app))checkSource(watch,operation)
+            else note(operation,"Saved. Resume downloads to check this source.")
+        }
+    }
+
+    private fun checkSource(watch:NameWatch,slot:LinearLayout){
+        if(!watch.enabled){toast("Resume this watch first.");return}
+        if(!AppPower.enabled(app)){toast("Resume downloads before checking.");return}
+        read(slot,"Checking "+watch.name+"…",{
+            val request=NameCrawler.startCreator(app,watch.id,watch)
+            if(request==null)"Source is paused or has changed."
+            else try{
+                request.get(75,TimeUnit.SECONDS)
+                val current=NameWatchDb(app).use{it.row(watch.id)}
+                when{
+                    current==null || !current.enabled || current.source!=watch.source ||
+                        current.lastCheck<=watch.lastCheck->"No new check recorded."
+                    current.lastError!=null->"Check incomplete. Saved results are available."
+                    else->"Source checked."
+                }
+            }catch(_:TimeoutException){"Still checking. Reopen results shortly."}
+        }){message->
+            toast(message)
+            directory(index,expandedId)
+        }
+    }
+
+    private fun card(watch:NameWatch,focus:Boolean) {
+        val box=ui.card(a,if(dense)10 else 15)
+        val headline=ui.row(a)
+        val actions=column()
+        val detail=column()
+        val profile=PerformerIdentity.isProfileUrl(watch.name,watch.source) &&
+            !ProviderRetirement.isRetired(watch.source)
+        val retired=ProviderRetirement.isRetired(watch.source)
+        val source=CreatorPresentation.source(watch)
+        val name=column().apply{
+            minimumHeight=px(48)
+            gravity=Gravity.CENTER_VERTICAL
+            isFocusable=true
+            background=ui.touch(a,ui.surface,12,ui.surface)
+            setPadding(px(4),px(2),px(4),px(2))
+            addView(label(watch.name,if(dense)17f else 19f,true))
+            addView(label(source,12.5f),ui.lp(a,3))
+        }
+        val status=when{
+            !watch.enabled->"Paused"
+            retired->"Source retired"
+            !watch.lastError.isNullOrBlank() && !watch.lastError.startsWith("Name-only matches") &&
+                !watch.lastError.startsWith("Profile verified;") &&
+                !watch.lastError.startsWith("No matching originals")->"Check incomplete"
+            watch.lastCheck>0->"Checked "+DateUtils.getRelativeTimeSpanString(
+                watch.lastCheck,System.currentTimeMillis(),DateUtils.MINUTE_IN_MILLIS)
+            else->"Not checked yet"
+        }
+        val meta=label(status,12f)
+        val open=button(if(profile)"Videos" else "Review"){
+            name.performClick()
+        }
+        fun close(){
+            detail.removeAllViews()
+            open.text=if(profile)"Videos" else "Review"
+            open.contentDescription="Open results for "+watch.name
+            name.contentDescription=watch.name+", "+source+", "+status+". Open results"
+            if(expanded===detail){expanded=null;expandedId=null;closeExpanded=null}
+        }
+        fun expand(){
+            closeExpanded?.invoke()
+            expanded=detail
+            expandedId=watch.id
+            closeExpanded=::close
+            open.text="Hide"
+            open.contentDescription="Hide results for "+watch.name
+            name.contentDescription=watch.name+", "+source+", "+status+". Hide results"
+            results(watch,detail,profile,0)
+        }
+        name.setOnClickListener{if(expanded===detail)close() else expand()}
+        close()
+        headline.addView(name,stretch())
+        headline.addView(ImageButton(a).apply{
+            contentDescription="Actions for "+watch.name
+            background=ui.touch(a,ui.surface,24,ui.surface)
+            setImageResource(R.drawable.ic_nexus_creator_options)
+            setOnClickListener{anchor->
+                val popup=PopupMenu(a,anchor,Gravity.END)
+                fun item(title:String,onClick:()->Unit){
+                    popup.menu.add(title).setOnMenuItemClickListener{onClick();true}
+                }
+                if(watch.enabled&&!retired)item(if(profile)"Check profile" else "Check title matches"){
+                    checkSource(watch,actions)
+                }
+                if(!retired || watch.enabled)item(if(watch.enabled)"Pause" else "Resume"){
+                    change(watch,!watch.enabled,actions)
+                }
+                if(profile || PublicCreatorEvidence.isPublisherPage(watch.source))
+                    item(if(profile)"Open profile" else "Open publisher reference"){visit(watch.source)}
+                item("Find a verified profile"){verify(watch.name,watch)}
+                item("Remove…"){
+                    show(box,AlertDialog.Builder(a).setTitle("Remove "+watch.name+"?")
+                        .setMessage("This stops tracking without deleting saved videos.")
+                        .setNegativeButton("Cancel",null)
+                        .setPositiveButton("Remove"){_,_->change(watch,null,actions)})
+                }
+                popup.show()
+            }
+        },LinearLayout.LayoutParams(px(48),px(48)))
+        val footer=ui.row(a)
+        footer.addView(meta,stretch())
+        footer.addView(open)
+        box.addView(headline,ui.lp(a))
+        box.addView(footer,ui.lp(a,4))
+        box.addView(actions)
+        box.addView(detail)
+        feed.addView(box,ui.lp(a,if(dense)8 else 12))
+        if(focus)expand()
+    }
+
+    private fun change(watch:NameWatch,value:Boolean?,slot:LinearLayout){
+        read(slot,"Updating…",{
+            if(value==true)check(PerformerFollowPolicy.permittedName(watch.name) &&
+                !ProviderRetirement.isRetired(watch.source))
+            NameWatchDb(app).use{it.change(watch,value)}
+        }){changed->
+            if(!changed)toast("Source changed. Review its current state.")
+            directory(index)
+        }
+    }
+
+    private fun visit(url:String){
+        if(ProviderRetirement.isRetired(url)||!SearchRanking.validUrl(url))return
+        runCatching{a.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(url)))}
+            .onFailure{toast("Could not open this source.")}
+    }
+
+    private fun pager(parent:LinearLayout,page:Int,more:Boolean,go:(Int)->Unit){
+        if(page==0&&!more)return
+        val strip=ui.row(a)
+        if(page>0)strip.addView(button("Back"){go(page-1)}.apply{
+            contentDescription="Previous page"
+        })
+        strip.addView(label("Page "+(page+1),13f,true).apply{gravity=Gravity.CENTER},stretch())
+        if(more)strip.addView(button("Next"){go(page+1)}.apply{
+            contentDescription="Next page"
+        })
+        parent.addView(strip,ui.lp(a,8))
+    }
+
+    private fun results(watch:NameWatch,detail:LinearLayout,attributed:Boolean,page:Int){
+        detail.removeAllViews()
+        val profile=PerformerIdentity.isProfileUrl(watch.name,watch.source) &&
+            !ProviderRetirement.isRetired(watch.source)
+        if(profile){
+            val tabs=ui.weighted(a,
+                ui.chip(a,"Profile videos",attributed){results(watch,detail,true,0)},
+                ui.chip(a,"Title matches",!attributed){results(watch,detail,false,0)})
+            detail.addView(tabs,ui.lp(a,8))
+        }
+        if(!attributed)detail.addView(label("Title matches only. Review each before downloading.",12.5f),ui.lp(a,8))
+        val body=column()
+        detail.addView(body)
+        read(body,"Reading saved results…",{
+            check(NameWatchDb(app).use{it.current(watch)})
+            SearchResultsDb(app).use{it.creatorPage(watch,attributed,page,perPage)}
+        }){window->
+            if(window.hits.isEmpty()){
+                note(body,when{
+                    page>0->"Results changed. Return to the previous page."
+                    attributed->"No videos attributed to this profile yet."
+                    else->"No exact title matches yet."
+                })
+            }else{
+                val grid=column()
+                body.addView(grid,ui.lp(a,6))
+                var layout:CreatorPresentation.Geometry?=null
+                grid.addOnLayoutChangeListener{_,left,_,right,_,_,_,_,_->
+                    if(right<=left)return@addOnLayoutChangeListener
+                    val width=((right-left)/a.resources.displayMetrics.density).toInt()
+                    val next=CreatorPresentation.measure(width,a.resources.configuration.fontScale,large)
+                    if(next!=layout){
+                        layout=next
+                        grid.post{
+                            if(alive(grid)&&layout==next)renderGrid(grid,next,watch,window.hits,attributed)
+                        }
+                    }
+                }
+                // Give the empty grid a first layout before measuring its content.
+                grid.minimumHeight=1
+            }
+            pager(body,page,window.more){results(watch,detail,attributed,it)}
+        }
+    }
+
+    private fun renderGrid(grid:LinearLayout,geometry:CreatorPresentation.Geometry,watch:NameWatch,
+                           hits:List<SavedSearchHit>,attributed:Boolean){
+        grid.removeAllViews()
+        for(group in hits.chunked(geometry.columns)){
+            val line=ui.row(a).apply{gravity=Gravity.TOP}
+            for((position,hit) in group.withIndex()){
+                val item=LinearLayout(a).apply{
+                    orientation=if(geometry.stack)LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
+                    gravity=Gravity.CENTER_VERTICAL
+                    background=ui.touch(a,ui.raised,12,ui.raised)
+                    minimumHeight=px(56)
+                    setPadding(px(8),px(8),px(8),px(8))
+                    isFocusable=true
+                    setOnClickListener{select(it,watch,hit,attributed)}
+                }
+                if(previews){
+                    val poster=ImageView(a).apply{
+                        visibility=View.GONE
+                        importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                    }
+                    val width=px(geometry.posterDp)
+                    item.addView(poster,LinearLayout.LayoutParams(width,width*9/16).apply{
+                        if(geometry.stack)bottomMargin=px(7) else marginEnd=px(9)
+                    })
+                    VideoSearchPreviews.display(a,poster,hit.thumbnail,hit.url,width){state->
+                        poster.visibility=if(state==RemotePreviewState.READY)View.VISIBLE else View.GONE
+                    }
+                }
+                val host=SiteControls.key(hit.url)
+                val context=when{
+                    hit.queued->"Previously queued"
+                    attributed->"From profile"
+                    else->"Review"
+                }
+                val text=column()
+                text.addView(label(hit.title,14f,true).apply{
+                    maxLines=3;ellipsize=TextUtils.TruncateAt.END
+                })
+                text.addView(label(host+" · "+context,12f),ui.lp(a,4))
+                item.contentDescription=hit.title+", "+host+", "+context+". Show details"
+                item.addView(text,if(geometry.stack)ui.lp(a) else stretch())
+                line.addView(item,stretch().apply{if(position>0)marginStart=px(6)})
+            }
+            repeat(geometry.columns-group.size){line.addView(View(a),stretch())}
+            grid.addView(line,ui.lp(a,6))
+        }
+    }
+
+    private fun select(owner:View,watch:NameWatch,hit:SavedSearchHit,attributed:Boolean){
+        val evidence=if(attributed)"Listed on "+watch.name+"'s checked profile."
+            else "Only the title matches "+watch.name+". Identity is unverified."
+        val message=hit.title+"\n\n"+SiteControls.key(hit.url)+"\n"+evidence
+        show(owner,AlertDialog.Builder(a)
+            .setTitle(if(attributed)"Profile video" else "Review match")
+            .setMessage(message)
+            .setNegativeButton("Cancel",null)
+            .setNeutralButton("View source"){_,_->visit(hit.url)}
+            .setPositiveButton("Queue selected"){_,_->
+                read(selectedAction,"Checking selection…",{
+                    check(NameWatchDb(app).use{it.current(watch)})
+                    check(PerformerFollowPolicy.visibleEvidence(watch,hit,attributed))
+                    VideoDb(app).use{videos->
+                        when{
+                            videos.addVideo(hit.url,hit.title,origin="user")->{
+                                SearchResultsDb(app).use{it.markQueued(watch.name,hit.url)}
+                                if(AppPower.enabled(app)){
+                                    runCatching{VideoEngine.launch(app,false)}
+                                        .fold({"Selected video queued."},{"Queued. Check Transfers to resume."})
+                                }else "Queued. Downloads are paused."
+                            }
+                            videos.hasVideo(hit.url)->"Already in Transfers."
+                            else->"Could not queue this video."
+                        }
+                    }
+                }){message->toast(message)}
+            })
+    }
+}

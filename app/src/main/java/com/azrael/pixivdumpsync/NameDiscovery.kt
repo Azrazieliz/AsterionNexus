@@ -1,6 +1,5 @@
 package com.azrael.pixivdumpsync
 
-import com.asterion.videoflow.FullLengthVideoPolicy
 import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
@@ -87,6 +86,50 @@ class NameWatchDb(context:Context):SQLiteOpenHelper(context,"asterion_name_watch
                 c.getString(2),c.getInt(3)==1,c.getLong(4),c.getString(5)))}
         return out
     }
+    private fun key(watch:NameWatch)=arrayOf(watch.id.toString(),watch.name,watch.source)
+
+    internal fun row(id:Long):NameWatch?=readableDatabase.rawQuery(
+        "SELECT id,name,source,enabled,last_check,last_error FROM name_watches WHERE id=?",
+        arrayOf(id.toString())).use{c->if(c.moveToFirst())NameWatch(c.getLong(0),
+            c.getString(1),c.getString(2),c.getInt(3)==1,c.getLong(4),c.getString(5))else null}
+
+    internal fun current(watch:NameWatch,active:Boolean=false):Boolean =
+        readableDatabase.rawQuery("SELECT 1 FROM name_watches WHERE id=? AND name=? AND source=?"+
+            (if(active)" AND enabled=1" else ""),key(watch)).use{it.moveToFirst()}
+
+    internal fun change(watch:NameWatch,enabled:Boolean?):Boolean {
+        val where="id=? AND name=? AND source=? AND enabled=?"
+        val args=key(watch)+(if(watch.enabled)"1" else "0")
+        return if(enabled==null)writableDatabase.delete("name_watches",where,args)==1
+        else writableDatabase.update("name_watches",ContentValues().apply{put("enabled",if(enabled)1 else 0)},
+            where,args)==1
+    }
+
+    internal fun report(watch:NameWatch,problem:String?):Boolean {
+        val values=ContentValues().apply{
+            put("last_check",System.currentTimeMillis())
+            if(problem==null)putNull("last_error") else put("last_error",problem.take(300))
+        }
+        return writableDatabase.update("name_watches",values,
+            "id=? AND name=? AND source=? AND enabled=1",key(watch))==1
+    }
+
+    internal data class Page(val rows:List<NameWatch>,val total:Int,val active:Int,val index:Int)
+    internal fun page(index:Int,size:Int=12):Page {
+        val limit=size.coerceIn(1,40)
+        val (total,active)=readableDatabase.rawQuery(
+            "SELECT COUNT(*),COALESCE(SUM(enabled),0) FROM name_watches",null)
+            .use{it.moveToFirst();it.getInt(0) to it.getInt(1)}
+        val actual=index.coerceIn(0,(total-1).coerceAtLeast(0)/limit)
+        val rows=ArrayList<NameWatch>()
+        readableDatabase.rawQuery("""SELECT id,name,source,enabled,last_check,last_error
+            FROM name_watches ORDER BY name COLLATE NOCASE,id LIMIT ? OFFSET ?""",
+            arrayOf(limit.toString(),(actual*limit).toString())).use{c->
+            while(c.moveToNext())rows.add(NameWatch(c.getLong(0),c.getString(1),
+                c.getString(2),c.getInt(3)==1,c.getLong(4),c.getString(5)))}
+        return Page(rows,total,active,actual)
+    }
+
     fun setEnabled(id:Long,value:Boolean){
         writableDatabase.execSQL("UPDATE name_watches SET enabled=? WHERE id=?",
             arrayOf(if(value)1 else 0,id))
@@ -116,21 +159,28 @@ object NameCrawler {
         return result.hits.asSequence()
             .filter{SearchExactness.matchesPhrase(name,it.title) &&
                 SearchRanking.isDiscoverablePage(it.url) &&
-                !ProviderRetirement.isRetired(it.url)}
+                PerformerFollowPolicy.eligibleVideo(it.title,it.url)}
             .distinctBy{SearchRanking.canonicalKey(it.url)}
             .map{it.copy(source="Name match · "+it.source)}
             .toList()
     }
     fun scanCreator(context:Context,id:Long,
-                    onStatus:(String)->Unit={}):Boolean{
-        val watch=NameWatchDb(context).use{it.list().firstOrNull{
-            candidate->candidate.id==id && candidate.enabled
-        }}?:return false
-        if(!PerformerFollowPolicy.permittedName(watch.name)){
-            NameWatchDb(context).use{it.setResult(id,
-                "Ambiguous or invalid performer name; enter a distinctive creator identity.")}
-            onStatus("Ambiguous creator name: "+watch.name)
-            return false
+                    onStatus:(String)->Unit={}):Boolean =
+        startCreator(context,id,null,onStatus)!=null
+
+    /** An explicit refresh joins the real per-source work; submission
+     * alone is never reported as a completed source check. */
+    internal fun startCreator(context:Context,id:Long,expected:NameWatch?=null,
+                    onStatus:(String)->Unit={}):java.util.concurrent.Future<*>? {
+        val watch=NameWatchDb(context).use{it.row(id)}?:return null
+        if(!watch.enabled || !AppPower.enabled(context) ||
+            (expected!=null && (expected.id!=id || expected.name!=watch.name ||
+                expected.source!=watch.source)))return null
+        if(!PerformerFollowPolicy.permittedName(watch.name) ||
+            ProviderRetirement.isRetired(watch.source)){
+            NameWatchDb(context).use{it.report(watch,"Check the saved name or source.")}
+            onStatus("Creator source unavailable")
+            return null
         }
         if(!PerformerIdentity.isProfileUrl(watch.name,watch.source)){
             // Do not silently upgrade gibberish or generic one-word searches
@@ -138,27 +188,25 @@ object NameCrawler {
             // their first-party profile identity is actually verified.
             if(!PerformerFollowPolicy.canTrackUnverified(watch.name) &&
                 !PublicCreatorEvidence.isPublisherPage(watch.source)){
-                NameWatchDb(context).use{it.setResult(id,
+                NameWatchDb(context).use{it.report(watch,
                     "No verified performer profile. Name-only tracking requires a distinctive multi-word name.")}
                 onStatus("Unverified name: "+watch.name)
-                return false
+                return null
             }
             // Explicitly user-selected names are valid watch queries, not proof
             // that any particular provider page belongs to that performer.
             // Search only real indexed first-party video pages. No automated
             // download is permitted without a verified performer profile.
-            BackfillAgents.submit(context,"performer:"+id){
+            return BackfillAgents.submit(context,"performer:"+id+":name"){
                 NameWatchDb(context).use{watches->
+                    if(!watches.current(watch,true))return@submit
                     try{
                         val indexed=SourceIndex.items(context,"ADULT",5000)
                             .asSequence()
                             .filter { it.kind=="video" &&
                                 SearchExactness.matchesPhrase(watch.name,it.title) &&
-                                com.asterion.videoflow.VideoSiteProfiles
-                                    .isVideoPage(it.url) &&
-                                !ProviderRetirement.isRetired(it.url) &&
-                                SourceIndexParser.sameSite(it.source,it.url) &&
-                                !FullLengthVideoPolicy.isExplicitPreview(it.title,it.url) }
+                                PerformerFollowPolicy.eligibleVideo(it.title,it.url) &&
+                                SourceIndexParser.sameSite(it.source,it.url) }
                             .map{RankedHit(it.title,it.url,
                                 "Name match · "+it.source,score=110,
                                 thumbnail=it.preview)}.toList()
@@ -167,25 +215,20 @@ object NameCrawler {
                         val live=runCatching{liveCandidates(context,watch.name)}
                         val matches=(live.getOrDefault(emptyList())+indexed)
                             .distinctBy{SearchRanking.canonicalKey(it.url)}
+                        if(!AppPower.enabled(context) || !watches.current(watch,true))return@submit
                         SearchResultsDb(context).use{it.save(watch.name,matches)}
-                        val diagnostic=when{
-                            live.isFailure->"Live provider search failed: "+
-                                (live.exceptionOrNull()?.message?:"unavailable")
-                            matches.isEmpty()->"No matching originals found across live providers or cache"
-                            else->"Name-only matches require manual review; no automatic downloads"
-                        }
-                        watches.setResult(id,diagnostic)
-                        onStatus(watch.name+": "+matches.size+
-                            " live and indexed matches for manual review")
+                        watches.report(watch,if(live.isFailure)
+                            "Provider search unavailable. Saved matches remain available." else null)
+                        onStatus(watch.name+": "+matches.size+" matches for manual review")
                     }catch(t:Exception){
-                        watches.setResult(id,t.message?:"Name search unavailable")
+                        watches.report(watch,"Could not refresh title matches.")
                     }
                 }
             }
-            return true
         }
-        BackfillAgents.submit(context,"performer:"+id){
+        return BackfillAgents.submit(context,"performer:"+id+":profile"){
             NameWatchDb(context).use{watches->
+                if(!watches.current(watch,true))return@submit
                 try{
                     // A URL shaped like /model/name is not proof that the
                     // page still belongs to this person. Revalidate the live
@@ -202,7 +245,7 @@ object NameCrawler {
                     // previously erased those real links from the search.
                     val media=PerformerMediaAttribution.attributableMedia(
                         watch.name,watch.source,personDocument)
-                    val hits=media.map{source->
+                    val hits=media.filter{PerformerFollowPolicy.eligibleVideo(it.title,it.url)}.map{source->
                         RankedHit(source.title,source.url,
                             "Verified profile: "+watch.source,score=350,
                             thumbnail=source.thumbnail)
@@ -211,16 +254,15 @@ object NameCrawler {
                     // visible first page of a profile. Search all supported
                     // live provider catalogs for additional candidates, but
                     // queue only profile-attributable originals automatically.
-                    val live=runCatching{liveCandidates(context,watch.name)}
-                        .getOrDefault(emptyList())
+                    if(!AppPower.enabled(context) || !watches.current(watch,true))return@submit
+                    // A slow catalog or offline name search must not delay
+                    // verified profile media. Never iterate candidates here.
                     SearchResultsDb(context).use{results->
-                        results.save(watch.name,
-                            (hits+live).distinctBy{
-                                SearchRanking.canonicalKey(it.url)
-                            })
+                        results.save(watch.name,hits)
                         VideoDb(context).use{videos->
                             for(hit in hits){
-                                if(watch.enabled &&
+                                if(!AppPower.enabled(context) || !watches.current(watch,true))return@submit
+                                if(SiteControls.sync(context,watch.source,default=true) &&
                                     !results.wasQueued(watch.name,hit.url) &&
                                     videos.addVideo(hit.url,hit.title,0L,"performer")){
                                     results.markQueued(watch.name,hit.url)
@@ -228,19 +270,21 @@ object NameCrawler {
                             }
                         }
                     }
-                    watches.setResult(id,if(hits.isEmpty())
-                        "Profile verified; no directly attributable originals yet; live catalog candidates require review"
-                        else null)
+                    if(!AppPower.enabled(context) || !watches.current(watch,true))return@submit
+                    val live=runCatching{liveCandidates(context,watch.name)}
+                    if(!AppPower.enabled(context) || !watches.current(watch,true))return@submit
+                    SearchResultsDb(context).use{it.save(watch.name,live.getOrDefault(emptyList()))}
+                    watches.report(watch,if(live.isFailure)
+                        "Profile checked. Title search unavailable." else null)
                     onStatus("Verified profile "+watch.name+": "+hits.size+" attributable videos")
                 }catch(t:Exception){
-                    watches.setResult(id,t.message?:"Profile could not be checked")
+                    watches.report(watch,"Could not check this profile. Saved evidence is unchanged.")
                     onStatus("Performer lookup failed: "+watch.name)
                 }
             }
             if(AppPower.enabled(context))
                 com.asterion.videoflow.VideoEngine.launch(context,false)
         }
-        return true
     }
     fun publicArchive(name:String):List<Pair<String,String>> {
         val q=URLEncoder.encode("mediatype:movies AND title:(\"$name\")","UTF-8")

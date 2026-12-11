@@ -6,6 +6,28 @@ import org.junit.Test
 
 /** A name or a video-title hit alone is never existence evidence. */
 class PerformerIdentityTest {
+    @Test fun aCanonicalFromAnotherPersonOrProviderCannotAttestOwnership(){
+        val address="https://en.xchina.co/model/id-5ff0cb8a616f1.html"
+        val other="https://en.xchina.co/model/id-5ff0cb8a616f2.html"
+        val alias="https://xchina.co/model/id-5ff0cb8a616f1.html"
+        assertTrue(PerformerIdentity.samePersonPage("Jane Example",address,alias))
+        assertFalse(PerformerIdentity.samePersonPage("Jane Example",address,other))
+        for(target in listOf(other,"https://watchporn.to/models/jane-example/")){
+            val doc=Jsoup.parse("<link rel=canonical href='"+target+"'><h1>Jane Example</h1>",address)
+            assertFalse(PerformerIdentity.matchesEvidence("Jane Example",address,doc))
+        }
+    }
+
+    @Test fun aRecommendationOrMixedStructuredNamesDoNotVerifyThePage(){
+        val page="https://www.pornhub.com/model/jane-example"
+        val doc=Jsoup.parse("""<h1>Different Person</h1>
+            <aside><span itemprop="name">Jane Example</span></aside>
+            <script type="application/ld+json">[{"@type":"Person","name":"Elsewhere"},
+                {"@type":"Book","name":"Jane Example"}]</script>""",page)
+        assertFalse(PerformerIdentity.matchesEvidence("Jane Example",page,doc))
+        doc.select("h1").remove()
+        assertFalse(PerformerIdentity.matchesEvidence("Jane Example",page,doc))
+    }
     @Test fun officialProfileWithMatchingVisibleNameCanBeVerified(){
         val url="https://www.pornhub.com/model/jane-example"
         val doc=Jsoup.parse("""<html><head>
