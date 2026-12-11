@@ -285,19 +285,25 @@ internal object PixivUnifiedFeatures {
             isHorizontalScrollBarEnabled=false
             addView(strip)
         }
-        val state=ui.text(a,"",12f,ui.secondary)
-        p.addView(scroller,ui.lp(a,7))
-        p.addView(state,ui.lp(a,3))
+        val state=ui.text(a,"",12f,ui.secondary).apply{visibility=View.GONE}
+        fun status(message:String){
+            state.text=message
+            state.visibility=if(message.isEmpty())View.GONE else View.VISIBLE
+        }
+        p.addView(scroller,ui.lp(a,4))
+        p.addView(state,ui.lp(a,2))
         fun display(items:List<PixivApi.ArtworkPreview>){
             strip.removeAllViews()
             for(art in items.filter{!it.thumbnailUrl.isNullOrBlank()}.take(5)){
                 val image=ImageView(a).apply{
                     scaleType=ImageView.ScaleType.FIT_CENTER
+                    adjustViewBounds=true
+                    minimumWidth=ui.px(a,48);maxWidth=ui.px(a,184)
                     contentDescription=art.title.ifBlank{"Artwork "+art.id}
                     setOnClickListener{showArtwork(a,art,artist.pixivAccount)}
                 }
-                strip.addView(image,LinearLayout.LayoutParams(ui.px(a,104),ui.px(a,126)).apply{
-                    rightMargin=ui.px(a,6)
+                strip.addView(image,LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT,ui.px(a,96)).apply{
+                    rightMargin=ui.px(a,4)
                 })
                 RemoteImageLoader.load(a,image,art.thumbnailUrl,"https://www.pixiv.net/artworks/"+art.id)
             }
@@ -307,7 +313,7 @@ internal object PixivUnifiedFeatures {
         display(cached)
         if(!ArtworkPreviewCodec.needsThumbnailRecovery(cached))return
         if(!SessionStore.isLoggedIn(a)){
-            if(strip.childCount==0)state.text="Connect Pixiv to view artist artwork"
+            if(strip.childCount==0)status("Connect Pixiv to view artist artwork")
             return
         }
         var task:java.util.concurrent.Future<*>?=null
@@ -319,7 +325,7 @@ internal object PixivUnifiedFeatures {
             attempted=true
             val token=++generation
             val app=a.applicationContext
-            state.text="Loading artist artwork"
+            status("Loading artist artwork")
             task=artistPreviews.submit{
                 val result=runCatching{
                     check(SessionStore.verifiedAccount(app)==artist.pixivAccount){"Pixiv account changed"}
@@ -340,12 +346,12 @@ internal object PixivUnifiedFeatures {
                         SessionStore.verifiedAccount(app)!=artist.pixivAccount)return@post
                     result.onSuccess{(items,empty)->
                         if(items.isNotEmpty())display(items)
-                        state.text=when{
+                        status(when{
                             items.isNotEmpty()->""
                             empty->"No accessible artworks"
                             else->"Artwork previews unavailable · tap to retry"
-                        }
-                    }.onFailure{state.text="Artwork previews unavailable · tap to retry"}
+                        })
+                    }.onFailure{status("Artwork previews unavailable · tap to retry")}
                 }
             }
         }
@@ -424,8 +430,7 @@ internal object PixivUnifiedFeatures {
                 }.onFailure{summary.text="Archive counts unavailable · "+artist.archiveStatus}
             }
         }
-        val row=ui.row(a)
-        row.addView(ui.action(a,"View artwork",false){
+        fun viewArtwork(){
             val progress=android.app.ProgressDialog(a).apply{
                 setMessage("Reading artist artwork")
                 setCancelable(true)
@@ -454,8 +459,8 @@ internal object PixivUnifiedFeatures {
                 }
             }
             progress.setOnCancelListener{job.cancel(true)}
-        },LinearLayout.LayoutParams(0,-2,1f))
-        row.addView(ui.action(a,"Remove",false){
+        }
+        fun removeArtist(){
             AlertDialog.Builder(a).setTitle("Remove followed Pixiv artist?")
                 .setMessage("Only the artist subscription is removed. Existing images, bookmarks and download history are retained.")
                 .setNegativeButton("Cancel",null)
@@ -464,8 +469,17 @@ internal object PixivUnifiedFeatures {
                         AppDb(ctx,artist.pixivAccount).use{it.removeArtist(artist.userId)}
                     }
                 }.show()
-        },LinearLayout.LayoutParams(0,-2,1f).apply{leftMargin=ui.px(a,6)})
-        p.addView(row,ui.lp(a,6))
+        }
+        val more=ui.action(a,"⋯",false){}
+        more.contentDescription="More actions for artist "+artist.userId
+        more.setOnClickListener{
+            if(SessionStore.verifiedAccount(a)!=artist.pixivAccount){refresh();return@setOnClickListener}
+            val menu=android.widget.PopupMenu(a,more)
+            menu.menu.add("View artwork").setOnMenuItemClickListener{viewArtwork();true}
+            menu.menu.add("Remove artist").setOnMenuItemClickListener{removeArtist();true}
+            menu.show()
+        }
+        controls.addView(more,LinearLayout.LayoutParams(ui.px(a,48),-2).apply{leftMargin=ui.px(a,4)})
     }
 
     fun feed(a:Activity,p:LinearLayout,refresh:()->Unit){

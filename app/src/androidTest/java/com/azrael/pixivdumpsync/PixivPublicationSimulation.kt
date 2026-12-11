@@ -107,6 +107,11 @@ internal object PixivPublicationSimulation {
                 check(!forbiddenSubmission){"Disabled source crossed final publication gate"}
                 pixiv.setArtistLiveEnabled("888",true)
                 check(pixiv.publicationAllowed(pendingUri.toString(),scope,pendingName)){"Temporary source restriction stranded a valid grant"}
+                val panel=AsterionAccountPanels.PixivPanelState()
+                panel.bind("777");panel.artistExpanded="888";panel.feedExpanded=true
+                panel.bind("777");check(panel.artistExpanded=="888"&&panel.feedExpanded)
+                panel.bind("999");check(panel.artistExpanded==null&&!panel.feedExpanded)
+                check(AsterionAccountPanels.artistPageKey("777")!=AsterionAccountPanels.artistPageKey("999"))
                 SessionStore.setFollowingFeedCursor(context,"first-account-cursor","777")
                 SessionStore.saveCookie(context,"PHPSESSID=999_fixture",verified=true)
                 check(!pixiv.publicationAllowed(pendingUri.toString(),scope,pendingName))

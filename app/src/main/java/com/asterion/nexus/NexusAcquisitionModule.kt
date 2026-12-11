@@ -135,6 +135,7 @@ private class AcquisitionPanelView(private val activity: Activity, private val m
 
     private var pixivLoad:LatestSuggestionWork?=null
     private val pixivState=AsterionAccountPanels.PixivPanelState()
+    private var displayedArtistPage:Pair<String?,Int>?=null
     private var refreshPosted=false
     private fun alive()=isAttachedToWindow&&!activity.isFinishing&&!activity.isDestroyed
 
@@ -201,7 +202,10 @@ private class AcquisitionPanelView(private val activity: Activity, private val m
         if(adaptiveAreas.isNotEmpty())
             com.azrael.pixivdumpsync.SourceIndexPanel.renderAdaptive(activity,body,adaptiveAreas)
         check(body.childCount>0){"No available panel for "+module.name}
-        post { if(alive())scrollTo(0,position) }
+        val page=snapshot?.let{it.owner to it.page.page}
+        val target=if(page!=null&&page!=displayedArtistPage)0 else position
+        displayedArtistPage=page
+        post { if(alive()&&displayedArtistPage==page)scrollTo(0,target) }
         }catch(failure:Exception){renderFailure(failure)}
     }
 }

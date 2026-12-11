@@ -92,11 +92,19 @@ object AsterionAccountPanels {
             .onFailure{say(a,"Pixiv sync error: "+it.message)}
     }
     data class PixivSnapshot(val page:AppDb.ArtistPage,val connected:Boolean,val summary:String,val owner:String?=null)
-    class PixivPanelState(var accountExpanded:Boolean=false,var artistExpanded:String?=null,var feedExpanded:Boolean=false)
+    class PixivPanelState(var accountExpanded:Boolean=false,var artistExpanded:String?=null,var feedExpanded:Boolean=false){
+        private var boundOwner:String?=null
+        fun bind(owner:String?){
+            if(owner!=boundOwner){
+                accountExpanded=false;artistExpanded=null;feedExpanded=false;boundOwner=owner
+            }
+        }
+    }
+    internal fun artistPageKey(owner:String?)="artists_page:"+owner.orEmpty()
 
     fun readPixivSnapshot(c:android.content.Context):PixivSnapshot{
-        val page=c.getSharedPreferences("asterion_pixiv_unified",0).getInt("artists_page",0)
         val owner=SessionStore.verifiedAccount(c)
+        val page=c.getSharedPreferences("asterion_pixiv_unified",0).getInt(artistPageKey(owner),0)
         val result=PixivSnapshot(AppDb(c,owner).use{it.readArtistPage(page)},owner!=null,SessionStore.lastSyncSummary(c),owner)
         check(SessionStore.verifiedAccount(c)==owner){"Pixiv account changed during refresh"}
         return result
@@ -175,6 +183,11 @@ object AsterionAccountPanels {
         val artists=snapshot.page.rows
         val connected=snapshot.connected
         val owner=snapshot.owner
+        if(SessionStore.verifiedAccount(a)!=owner){
+            action(a,p,"Account changed · Refresh artists"){refresh()}
+            return
+        }
+        panelState.bind(owner)
         fun currentOwner():String{
             check(owner!=null&&SessionStore.verifiedAccount(a)==owner){"Pixiv account changed; refresh the panel"}
             return owner
@@ -265,37 +278,51 @@ object AsterionAccountPanels {
         val page=snapshot.page
         val pages=((page.total-1).coerceAtLeast(0)/page.size)+1
         if(pages>1){
-            add(a,artistList,ui.text(a,"Artists ${page.page*page.size+1}–${page.page*page.size+artists.size} of ${page.total}",12f,ui.secondary),3)
             val nav=ui.row(a)
-            if(page.page>0)nav.addView(ui.action(a,"Previous",false){
-                panelState.artistExpanded=null
-                pixivUi.edit().putInt("artists_page",page.page-1).apply();refresh()
-            },LinearLayout.LayoutParams(0,-2,1f))
-            if(page.page+1<pages)nav.addView(ui.action(a,"Next",false){
-                panelState.artistExpanded=null
-                pixivUi.edit().putInt("artists_page",page.page+1).apply();refresh()
-            },LinearLayout.LayoutParams(0,-2,1f))
-            add(a,artistList,nav,5)
+            fun pageControl(label:String,direction:Int){
+                val button=ui.action(a,label,false){
+                    if(owner!=null&&SessionStore.verifiedAccount(a)==owner){
+                        panelState.artistExpanded=null
+                        pixivUi.edit().putInt(artistPageKey(owner),page.page+direction).apply()
+                    }
+                    refresh()
+                }
+                button.contentDescription=if(direction>0)"Next artists" else "Previous artists"
+                nav.addView(button,LinearLayout.LayoutParams(ui.px(a,48),-2))
+            }
+            if(page.page>0)pageControl("‹",-1)
+            val range=(page.page*page.size+1).toString()+"–"+(page.page*page.size+artists.size)+" of "+page.total
+            nav.addView(ui.text(a,range,12f,ui.secondary).apply{gravity=Gravity.CENTER},
+                LinearLayout.LayoutParams(0,-2,1f))
+            if(page.page+1<pages)pageControl("›",1)
+            add(a,artistList,nav,3)
         }
         var expandedActions:LinearLayout?=null
+        var expandedLabel:android.widget.TextView?=null
         for(artist in artists){
-            val c=card(a,artistList)
-            val head=ui.row(a)
+            val c=ui.card(a,7).also{add(a,artistList,it,6)}
+            val head=ui.row(a).apply{minimumHeight=ui.px(a,48)}
             val avatar=ImageView(a).apply{
                 scaleType=ImageView.ScaleType.CENTER_CROP
                 setBackgroundColor(ui.raised)
-                setImageResource(R.drawable.ic_kuroha)
+                contentDescription=null
             }
-            head.addView(avatar,LinearLayout.LayoutParams(ui.px(a,52),ui.px(a,52)))
+            head.addView(avatar,LinearLayout.LayoutParams(ui.px(a,40),ui.px(a,40)))
             RemoteImageLoader.load(a,avatar,artist.avatarUrl,
                 "https://www.pixiv.net/users/${artist.userId}")
             val profile=LinearLayout(a).apply{
                 orientation=LinearLayout.VERTICAL
                 setPadding(ui.px(a,11),0,0,0)
             }
-            profile.addView(ui.text(a,artist.label?.takeIf{it.isNotBlank()}
-                ?: "Artist ${artist.userId}",16f,ui.white,true))
+            profile.addView(ui.text(a,artist.label?.takeIf{it.isNotBlank()}?:"Artist",15f,ui.white,true).apply{
+                maxLines=2;ellipsize=android.text.TextUtils.TruncateAt.END
+            })
+            val flags=if(artist.selected)"Selected" else "Not selected"
+            val live=if(artist.liveEnabled)"Auto on" else "Auto off"
+            profile.addView(ui.text(a,"#"+artist.userId+" · "+flags+" · "+live,11f,ui.secondary))
             head.addView(profile,LinearLayout.LayoutParams(0,-2,1f))
+            val disclosure=ui.text(a,"Actions",12f,ui.white,true)
+            head.addView(disclosure)
             c.addView(head)
             PixivUnifiedFeatures.artworkStrip(a,c,artist)
             if(!artist.lastError.isNullOrBlank())
@@ -304,27 +331,38 @@ object AsterionAccountPanels {
             var artistActionsPrepared=false
             fun prepareArtistOptions(){
                 if(!artistActionsPrepared){
-                    switch(a,artistActions,"Include in sync",artist.selected){
-                        val selected=it
+                    val toggles=ui.row(a)
+                    fun toggle(label:String,description:String,initial:Boolean,update:(Boolean)->Unit){
+                        val control=Switch(a).apply{
+                            text=label;textSize=13f;setTextColor(ui.white);minimumHeight=ui.px(a,48)
+                            contentDescription=description;isChecked=initial
+                            setOnCheckedChangeListener{_,value->update(value)}
+                        }
+                        toggles.addView(control,LinearLayout.LayoutParams(0,-2,1f))
+                    }
+                    toggle("Selected","Include in sync",artist.selected){selected->
                         pixivWrite(a,p,refresh){ctx->AppDb(ctx,currentOwner().also{check(it==artist.pixivAccount)}).use{db->db.setArtistSelected(artist.userId,selected)}}
                     }
-                    switch(a,artistActions,"Sync new works automatically",artist.liveEnabled){
-                        val enabled=it
+                    toggle("Auto","Sync new works automatically",artist.liveEnabled){enabled->
                         pixivWrite(a,p,refresh){ctx->AppDb(ctx,currentOwner().also{check(it==artist.pixivAccount)}).use{db->db.setArtistLiveEnabled(artist.userId,enabled)}}
                     }
+                    add(a,artistActions,toggles,2)
                     PixivUnifiedFeatures.artistExtras(a,artistActions,artist,refresh)
                     artistActionsPrepared=true
                 }
             }
-            head.contentDescription="Artist options for "+(artist.label?.takeIf{it.isNotBlank()}?:artist.userId)
+            head.contentDescription="Artist options for "+(artist.label.orEmpty())+" #"+artist.userId+", "+flags+", "+live
             head.isFocusable=true
             head.setOnClickListener{
                 if(artistActions.visibility==View.VISIBLE){
                     artistActions.visibility=View.GONE
+                    disclosure.text="Actions";expandedLabel=null
                     if(panelState.artistExpanded==artist.userId)panelState.artistExpanded=null
                     if(expandedActions===artistActions)expandedActions=null
                 }else{
                     expandedActions?.visibility=View.GONE
+                    expandedLabel?.text="Actions"
+                    disclosure.text="Close";expandedLabel=disclosure
                     expandedActions=artistActions
                     panelState.artistExpanded=artist.userId
                     prepareArtistOptions()
@@ -333,6 +371,7 @@ object AsterionAccountPanels {
             }
             add(a,c,artistActions,0)
             if(panelState.artistExpanded==artist.userId){
+                disclosure.text="Close";expandedLabel=disclosure
                 expandedActions=artistActions
                 prepareArtistOptions();artistActions.visibility=View.VISIBLE
             }
