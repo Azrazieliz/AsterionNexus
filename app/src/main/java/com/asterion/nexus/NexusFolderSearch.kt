@@ -494,7 +494,7 @@ internal fun NexusFolderSearch(
             LazyVerticalGrid(columns=GridCells.Adaptive(150.dp),modifier=Modifier.weight(1f),
                 contentPadding=PaddingValues(start=5.dp,end=5.dp,bottom=14.dp),horizontalArrangement=Arrangement.spacedBy(8.dp),
                 verticalArrangement=Arrangement.spacedBy(8.dp)){
-                items(results,key={it.version}){match->
+                items(results,key={it.version},span={match->GridItemSpan(if(NexusFederationPolicy.contentKind(match.directory,match.mime,match.book) in setOf("Image","Video","Book"))1 else maxLineSpan)}){match->
                     val preview=searchPreview(match)
                     val kind=NexusFederationPolicy.contentKind(match.directory,match.mime,match.book)
                     NexusSearchOriginal(match.name,kind,match.account.label,match.parent,match.mime,match.size,
