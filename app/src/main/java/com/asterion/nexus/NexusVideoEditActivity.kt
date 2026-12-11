@@ -40,6 +40,9 @@ class NexusVideoEditActivity:ComponentActivity(){
     private val worker=Executors.newSingleThreadExecutor()
     private val cancel=AtomicBoolean(false)
     private lateinit var timeline:LinearLayout
+    private lateinit var filmstrip:androidx.compose.ui.platform.ComposeView
+    private val sequence=androidx.compose.runtime.mutableStateOf(NexusReviewSequence(emptyList(),0,false))
+    private var focused=0
     private lateinit var status:TextView
     private lateinit var titleField:EditText
     private lateinit var exportButton:Button
@@ -70,7 +73,7 @@ class NexusVideoEditActivity:ComponentActivity(){
         val draft=org.json.JSONObject().put("clips",clips).put("title",titleField.text.toString())
             .put("resolution",resolution.selectedItemPosition).put("bitrate",bitrate.selectedItemPosition)
             .put("codec",codec.selectedItemPosition).put("mute",mute.isChecked).put("repeat_review",reviewLog)
-            .put("track_selection_confirmed",acceptTrackSelection.isChecked)
+            .put("track_selection_confirmed",acceptTrackSelection.isChecked).put("focused_clip",focused)
         val editor=getSharedPreferences("nexus-video-drafts",MODE_PRIVATE).edit().putString(draftKey,draft.toString())
         return if(synchronous)editor.commit() else{editor.apply();true}
     }
@@ -96,6 +99,7 @@ class NexusVideoEditActivity:ComponentActivity(){
             mute.isChecked=d.optBoolean("mute")
             acceptTrackSelection.isChecked=d.optBoolean("track_selection_confirmed")
             reviewLog=d.optJSONArray("repeat_review")?:org.json.JSONArray()
+            focused=NexusCutLayout.focus(d.optInt("focused_clip",0),0,restored.size)
             restored
         }.getOrElse{
             draftProblem="Retained timeline could not be restored. Reset explicitly to start another draft."
@@ -147,27 +151,65 @@ class NexusVideoEditActivity:ComponentActivity(){
         layout.addView(heading(if(intent.getBooleanExtra("automatic",false))"Episode Assembly review" else "Video timeline"))
         titleField=EditText(this).apply{hint="Output title";setSingleLine(true);setText(intent.getStringExtra("title").orEmpty().ifBlank{"Edited video"});setTextColor(-1)}
         layout.addView(titleField)
-        layout.addView(Button(this).apply{text="Reset timeline draft";setOnClickListener{if(ready&&!running){android.app.AlertDialog.Builder(this@NexusVideoEditActivity).setMessage("Reset edits to the initial timeline?").setPositiveButton("Reset"){_,_->rows.clear();rows.addAll(initialRows.map{it.copy()});reviewLog=org.json.JSONArray();draftProblem=null;acceptTrackSelection.isChecked=false;renderRows();saveDraft(true);status.text="Initial timeline restored"}.setNegativeButton("Cancel",null).show()}}})
+        val reset=Button(this).apply{text="Reset timeline draft";setOnClickListener{if(ready&&!running){android.app.AlertDialog.Builder(this@NexusVideoEditActivity).setMessage("Reset edits to the initial timeline?").setPositiveButton("Reset"){_,_->focused=0;rows.clear();rows.addAll(initialRows.map{it.copy()});reviewLog=org.json.JSONArray();draftProblem=null;acceptTrackSelection.isChecked=false;renderRows();saveDraft(true);status.text="Initial timeline restored"}.setNegativeButton("Cancel",null).show()}}}
+        filmstrip=androidx.compose.ui.platform.ComposeView(this).apply{
+            visibility=android.view.View.GONE
+            setContent{
+                NexusSkin{
+                    val current=sequence.value
+                    NexusClipReview(current){index->
+                        if(!running && ready && sequence.value===current && index in rows.indices){
+                            sync()
+                            if(index==focused)preview(rows[index])
+                            else{focused=index;renderRows();saveDraft()}
+                        }
+                    }
+                }
+            }
+        }
+        layout.addView(filmstrip,LinearLayout.LayoutParams(-1,-2))
         timeline=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL}
         layout.addView(timeline)
-        layout.addView(heading("Resolution · preserve aspect with padding"))
-        resolution=choices(listOf("1280 × 720","1920 × 1080","1080 × 1920","3840 × 2160","854 × 480"));layout.addView(resolution)
-        layout.addView(heading("Video bitrate"))
-        bitrate=choices(listOf("4 Mbps","8 Mbps","16 Mbps","30 Mbps"));layout.addView(bitrate)
-        codec=choices(listOf("H.264 / AAC MP4","HEVC / AAC MP4"));layout.addView(codec)
-        mute=CheckBox(this).apply{text="Remove audio";setTextColor(-1)};layout.addView(mute)
+        val controlsPanel=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;visibility=android.view.View.GONE}
+        val format=Button(this).apply{isAllCaps=false}
+        layout.addView(format)
+        layout.addView(controlsPanel)
+        controlsPanel.addView(heading("Resolution · preserve aspect with padding"))
+        resolution=choices(listOf("1280 × 720","1920 × 1080","1080 × 1920","3840 × 2160","854 × 480"));controlsPanel.addView(resolution)
+        controlsPanel.addView(heading("Video bitrate"))
+        bitrate=choices(listOf("4 Mbps","8 Mbps","16 Mbps","30 Mbps"));controlsPanel.addView(bitrate)
+        codec=choices(listOf("H.264 / AAC MP4","HEVC / AAC MP4"));controlsPanel.addView(codec)
+        mute=CheckBox(this).apply{text="Remove audio";setTextColor(-1)};controlsPanel.addView(mute)
+        fun refreshFormat(){
+            val prefix=if(controlsPanel.visibility==android.view.View.VISIBLE)"Hide settings" else "Output settings"
+            format.text="$prefix · ${resolution.selectedItem} · ${bitrate.selectedItem} · ${codec.selectedItem}"+
+                if(mute.isChecked)" · Muted" else ""
+        }
+        format.setOnClickListener{
+            controlsPanel.visibility=if(controlsPanel.visibility==android.view.View.VISIBLE)
+                android.view.View.GONE else android.view.View.VISIBLE
+            refreshFormat()
+        }
+        val profileListener=object:AdapterView.OnItemSelectedListener{
+            override fun onNothingSelected(parent:AdapterView<*>?){}
+            override fun onItemSelected(parent:AdapterView<*>?,view:android.view.View?,position:Int,id:Long){refreshFormat()}
+        }
+        for(control in listOf(resolution,bitrate,codec))control.onItemSelectedListener=profileListener
+        mute.setOnCheckedChangeListener{_,_->refreshFormat()}
+        refreshFormat()
         acceptTrackSelection=CheckBox(this).apply{
             text="Export the chosen audio track only; alternate audio, subtitles and other tracks remain in the originals."
             setTextColor(-1)
         }
+        acceptTrackSelection.visibility=android.view.View.GONE
         layout.addView(acceptTrackSelection)
-        layout.addView(heading("Choose the audio track for each clip. Original files stay unchanged."))
         status=heading("Verifying sources…")
         exportButton=Button(this).apply{text="Export MP4";isEnabled=false;setOnClickListener{startExport()}}
         highlightButton=Button(this).apply{text="Suggest motion montage";isEnabled=false;setOnClickListener{suggestHighlights()}}
         if(!intent.getBooleanExtra("automatic",false))layout.addView(highlightButton)
         repeatsButton=Button(this).apply{text="Review similar episode-edge scenes";isEnabled=false;setOnClickListener{reviewRepeats()}}
         if(intent.getBooleanExtra("automatic",false))layout.addView(repeatsButton)
+        layout.addView(reset)
         cancelButton=Button(this).apply{text="Cancel processing";isEnabled=false;setOnClickListener{
             cancel.set(true);isEnabled=false
             if(reviewingScenes)status.text="Cancelling scene review; originals unchanged"
@@ -238,30 +280,76 @@ class NexusVideoEditActivity:ComponentActivity(){
                 if(cancel.get())return@runOnUiThread
                 result.onSuccess{items->
                     initialRows=items.map{it.copy()}
-                    rows.addAll(restoreDraft(items));renderRows()
+                    rows.addAll(restoreDraft(items));renderRows();refreshFormat()
                     status.text=draftProblem?:if(intent.getBooleanExtra("automatic",false))"Verified repeated segments only; uncertain footage retained" else "Trim and reorder clips"
                     exportButton.isEnabled=true;ready=true;highlightButton.isEnabled=true;repeatsButton.isEnabled=items.map{it.source.item.sha256}.distinct().size in 2..100
                 }.onFailure{status.text="Cannot edit: "+it.message}
             }
         }
     }
-    private val fields=mutableListOf<Pair<EditText,EditText>>()
-    private fun sync(){rows.zip(fields).forEach{(row,pair)->row.start=pair.first.text.toString();row.end=pair.second.text.toString()}}
+    private data class Editor(val row:Row,val start:EditText,val end:EditText)
+    private var editor:Editor?=null
+    private fun sync(){
+        val edit=editor?:return
+        if(rows.getOrNull(focused)!==edit.row)return
+        edit.row.start=edit.start.text.toString();edit.row.end=edit.end.text.toString()
+    }
+    private fun updateSequence(){
+        sequence.value=NexusReviewSequence(rows.map{row->NexusReviewClip(row.source,
+            NexusCutLayout.Span(row.start.toLongOrNull(),row.end.toLongOrNull(),row.source.duration))},focused,running)
+    }
     private fun renderRows(){
-        fields.clear();timeline.removeAllViews()
-        rows.forEachIndexed{i,row->
+        editor=null;timeline.removeAllViews()
+        focused=NexusCutLayout.focus(focused,0,rows.size)
+        updateSequence()
+        filmstrip.visibility=if(rows.isEmpty())android.view.View.GONE else android.view.View.VISIBLE
+        acceptTrackSelection.visibility=if(rows.any{it.source.otherTracks>0||it.source.audioTracks.size>1})
+            android.view.View.VISIBLE else android.view.View.GONE
+        // A single focused form edits the exact row, not the first equal
+        // occurrence of a duplicated source. Every cut remains in the EDL.
+        rows.getOrNull(focused)?.let{row->
+            val i=focused
             val entry=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL}
             entry.addView(TextView(this).apply{text="${i+1}. ${row.source.item.displayName} · ${row.source.duration} ms";setTextColor(-1)})
             val times=LinearLayout(this)
-            fun time(h:String,v:String)=EditText(this).apply{hint=h;setText(v);inputType=InputType.TYPE_CLASS_NUMBER;setTextColor(-1);isEnabled=!running}
+            fun time(h:String,v:String):EditText{
+                val holder=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL}
+                holder.addView(TextView(this).apply{text=h;setTextColor(-1)})
+                val field=EditText(this).apply{
+                    setText(v);inputType=InputType.TYPE_CLASS_NUMBER;setTextColor(-1)
+                    setSingleLine(true);isEnabled=!running;contentDescription=h
+                }
+                holder.addView(field)
+                times.addView(holder,LinearLayout.LayoutParams(0,-2,1f))
+                return field
+            }
             val a=time("Start ms",row.start);val b=time("End ms",row.end)
-            fields.add(a to b);times.addView(a,LinearLayout.LayoutParams(0,-2,1f));times.addView(b,LinearLayout.LayoutParams(0,-2,1f));entry.addView(times)
+            editor=Editor(row,a,b)
+            val watcher=object:android.text.TextWatcher{
+                override fun beforeTextChanged(s:CharSequence?,start:Int,count:Int,after:Int){}
+                override fun onTextChanged(s:CharSequence?,start:Int,before:Int,count:Int){}
+                override fun afterTextChanged(s:android.text.Editable?){
+                    if(editor?.start===a){sync();updateSequence()}
+                }
+            }
+            a.addTextChangedListener(watcher);b.addTextChangedListener(watcher)
+            entry.addView(times)
             val controls=LinearLayout(this)
-            fun action(label:String,enabled:Boolean,fn:()->Unit){controls.addView(Button(this).apply{text=label;isEnabled=enabled&&!running;setOnClickListener{sync();fn();renderRows();saveDraft()}},LinearLayout.LayoutParams(0,-2,1f))}
-            action("↑",i>0){rows.add(i-1,rows.removeAt(i))}
-            action("↓",i<rows.lastIndex){rows.add(i+1,rows.removeAt(i))}
-            action("Duplicate",rows.size<300){rows.add(i+1,row.copy())}
-            action("Remove",rows.size>1){rows.removeAt(i)}
+            fun action(label:String,enabled:Boolean,move:Int,fn:()->Unit){
+                controls.addView(Button(this).apply{
+                    text=label;isEnabled=enabled&&!running;isAllCaps=false
+                    contentDescription=when(label){"←"->"Move earlier";"→"->"Move later";else->label}
+                    setOnClickListener{
+                        if(!running&&rows.getOrNull(i)===row){
+                            sync();fn();focused=NexusCutLayout.focus(i,move,rows.size);renderRows();saveDraft()
+                        }
+                    }
+                },LinearLayout.LayoutParams(0,-2,1f))
+            }
+            action("←",i>0,-1){rows.add(i-1,rows.removeAt(i))}
+            action("→",i<rows.lastIndex,1){rows.add(i+1,rows.removeAt(i))}
+            action("Duplicate",rows.size<300,1){rows.add(i+1,row.copy())}
+            action("Remove",rows.size>1,0){rows.removeAt(i)}
             entry.addView(controls)
             if(row.source.audioTracks.isNotEmpty()){
                 val choices=listOf(-1)+row.source.audioTracks.map{it.index}
@@ -275,7 +363,7 @@ class NexusVideoEditActivity:ComponentActivity(){
                         override fun onNothingSelected(parent:AdapterView<*>?){}
                         override fun onItemSelected(parent:AdapterView<*>?,view:android.view.View?,position:Int,id:Long){
                             val chosen=choices[position]
-                            if(row.audioTrack!=chosen){row.audioTrack=chosen;saveDraft()}
+                            if(editor?.row===row&&!running&&row.audioTrack!=chosen){row.audioTrack=chosen;saveDraft()}
                         }
                     }
                 })
