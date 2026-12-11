@@ -38,6 +38,9 @@ class AsterionApplication:Application() {
                 runCatching{com.asterion.nexus.NexusNativeAcquisitionJobs.recover(applicationContext)}
                     .onSuccess{failures->failures.forEach{Log.w("NexusNativeJobs",it)}}
                     .onFailure{Log.w("NexusNativeJobs","Continuation scheduling recovery deferred",it)}
+                runCatching{com.asterion.nexus.NexusNativePreparation.recover(applicationContext)}
+                    .onSuccess{failures->failures.forEach{Log.w("NexusNativeJobs",it)}}
+                    .onFailure{Log.w("NexusNativeJobs","Evidence preparation recovery deferred",it)}
             }
             // Warm presentation metadata concurrently with the first real
             // library query, not behind a second gallery loading screen.

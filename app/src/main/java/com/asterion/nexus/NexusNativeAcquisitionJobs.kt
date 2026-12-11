@@ -112,7 +112,7 @@ internal object NexusNativeAcquisitionJobs {
     }
     internal fun recoverable(j:JSONObject):Boolean= !j.optBoolean("unreadable")&&
         ids.matches(j.optString("id"))&&ids.matches(j.optString("family"))&&j.optLong("generation",0L)>0L&&
-        j.optString("mode") in setOf("advance","cancel")&&j.optString("state") in activeStates
+        j.optString("mode") in setOf("start","advance","cancel")&&j.optString("state") in activeStates
 
     /** Repair the AtomicFile-to-WorkManager transaction gap on main-process
      * restart or explicit owner recovery. KEEP preserves any still-enqueued
@@ -137,7 +137,7 @@ internal object NexusNativeAcquisitionJobs {
         return failures
     }
     @Synchronized fun enqueue(c:Context,f:File,g:NexusNativeAcquisition.Grant,grantUri:Uri,key:Uri,dependencies:List<Uri>,
-                              creatorGrantUri:Uri?=null,creator:NexusNativeCreator.Selection?=null):String{
+                              creatorGrantUri:Uri?=null,creator:NexusNativeCreator.Selection?=null,startInBackground:Boolean=false):String{
         require((creatorGrantUri==null)==(creator==null))
         require(dependencies.size<=256&&dependencies.distinct().size==dependencies.size)
         NexusNativeAcquisition.requireLiveGrant(g)
@@ -148,19 +148,23 @@ internal object NexusNativeAcquisitionJobs {
         val previous=read(c,id)
         require(records(c).none{it.getString("family")==family&&it.getString("id")!=id&&
             it.getString("state") in setOf("queued","running","waiting")}){"Pause the other continuation for this exact native job first"}
-        require(previous==null||previous.optString("mode")=="advance"){"Native cancellation has already been requested; recover its actual outcome"}
+        require(previous==null||previous.optString("mode")=="advance"||previous.optString("state")=="withdrawn"){
+            "Recover the exact retained start or cancellation instead of replacing its request"
+        }
         require(previous==null||previous.optString("state") !in activeStates){"This exact native continuation is already scheduled; recover its activation instead"}
         val signal=CancellationSignal()
         val selected=NexusNativeAcquisition.parse(NexusNativeMigration.readText(c,grantUri,signal))
         require(grantPin(selected)==grantPin(g)){"The selected acquisition grant changed after authorization"}
         val retained=NexusAcquisitionReceipts.retained(c,f,g,dependencies)
-        require(retained?.optBoolean("exactNativeStartConfirmed")==true){"Start the exact signed native job before scheduling continuation"}
+        val exactStart=retained?.optBoolean("exactNativeStartConfirmed")==true
+        require((startInBackground&&creator==null)||exactStart){"Start the exact signed native acquisition before scheduling continuation"}
+        val mode=if(startInBackground&&(creator!=null||!exactStart))"start" else "advance"
         val j=JSONObject().put("id",id).put("family",family).put("kind",kind)
             .put("workingName",f.name).put("namespace",g.namespace).put("revision",g.revision).put("job",g.job)
             .put("grantUri",grantUri.toString()).put("grantPin",grantPin(g)).put("keyUri",key.toString())
             .put("dependencies",JSONArray(dependencies.map{it.toString()}))
             .put("generation",Math.addExact(previous?.optLong("generation",0L)?:0L,1L))
-            .put("mode","advance").put("state","queued").put("updated",System.currentTimeMillis())
+            .put("mode",mode).put("startAttempted",false).put("state","queued").put("updated",System.currentTimeMillis())
         workingFile(c,j)
         if(creator!=null){
             val parsed=NexusNativeCreator.parse(NexusNativeMigration.readText(c,checkNotNull(creatorGrantUri),signal),g)
@@ -169,7 +173,10 @@ internal object NexusNativeAcquisitionJobs {
                 .put("creatorKeyUri",creator.targetKey.toString()).put("reviewerUri",creator.reviewerFile.toString())
         }
         references(j).forEach{retain(c,it)}
-        previous?.optJSONObject("receipt")?.let{j.put("receipt",it)}
+        if(mode!="start"&&previous?.optString("grantPin")==j.optString("grantPin")&&
+            previous?.optString("creatorGrantPin")==j.optString("creatorGrantPin")){
+            previous?.optJSONObject("receipt")?.let{j.put("receipt",it)}
+        }
         write(c,j)
         previous?.let{cancelActivation(c,it)}
         schedule(c,j);return id
@@ -201,14 +208,34 @@ internal object NexusNativeAcquisitionJobs {
      * therefore block cancellation without being described as a success. */
     @Synchronized fun stop(c:Context,id:String){
         val j=read(c,id)?:return
-        if(j.getString("state")=="cancelled")return
+        if(j.getString("state") in setOf("cancelled","withdrawn"))return
         if(j.optString("mode")=="cancel"&&j.getString("state") in activeStates)return
         require(records(c).none{it.getString("family")==j.getString("family")&&it.getString("id")!=id&&
             it.getString("state") in activeStates}){"Pause the other continuation for this exact native job before requesting cancellation"}
         val old=P.copy(j)
+        if(canWithdrawStart(j)){
+            j.put("generation",Math.addExact(j.getLong("generation"),1L)).put("state","withdrawn")
+                .put("updated",System.currentTimeMillis()).remove("error")
+            write(c,j);cancelActivation(c,old);return
+        }
         j.put("generation",Math.addExact(j.getLong("generation"),1L)).put("state","queued")
             .put("mode","cancel").put("updated",System.currentTimeMillis()).remove("error")
         write(c,j);cancelActivation(c,old);schedule(c,j)
+    }
+    // Withdrawal means this host start request was never dispatched, not
+    // that any previously existing native journal has been cancelled.
+    internal fun canWithdrawStart(j:JSONObject):Boolean=j.optString("mode")=="start"&&
+        j.has("startAttempted")&&!j.optBoolean("startAttempted",true)
+    @Synchronized fun beginStart(c:Context,id:String,generation:Long):Boolean{
+        val j=read(c,id)?:return false
+        if(!active(j,generation)||j.optString("mode")!="start")return false
+        j.put("startAttempted",true).put("updated",System.currentTimeMillis());write(c,j);return true
+    }
+    @Synchronized fun confirmStart(c:Context,id:String,generation:Long,receipt:JSONObject):Boolean{
+        val j=read(c,id)?:return false
+        if(!active(j,generation)||j.optString("mode")!="start"||!j.optBoolean("startAttempted"))return false
+        j.put("mode","advance").put("receipt",receipt).put("updated",System.currentTimeMillis()).remove("error")
+        write(c,j);return true
     }
     internal fun active(j:JSONObject?,generation:Long):Boolean=j!=null&&j.getLong("generation")==generation&&
         j.getString("state") in activeStates
@@ -270,6 +297,14 @@ class NexusNativeAcquisitionWorker(context:Context,parameters:WorkerParameters):
                     opening.dependencies,operation,signal)
                 else NexusNativeAcquisition.creatorOperation(c,opening.file,opening.grant,opening.key,
                     opening.dependencies,creator,operation,signal)
+            }
+            // Persist dispatch intent before the first native call. An uncertain
+            // start is retried only for the same pinned request; the native
+            // start operation is idempotent and verifies its binding.
+            if(job.getString("mode")=="start"){
+                if(!NexusNativeAcquisitionJobs.beginStart(c,id,generation))return Result.success()
+                val started=invoke("start")
+                if(!NexusNativeAcquisitionJobs.confirmStart(c,id,generation,started))return Result.success()
             }
             val outcome=NexusNativeContinuation.run(opening.creator!=null,job.getString("mode")=="cancel",
                 {SystemClock.elapsedRealtime()<deadline},::invoke){receipt->

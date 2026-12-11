@@ -72,7 +72,23 @@ internal object NexusNativePreparation {
             .setInputData(workDataOf("id" to id,"generation" to generation))
             .setConstraints(Constraints.Builder().setRequiresStorageNotLow(true).build())
             .setBackoffCriteria(BackoffPolicy.LINEAR,10,TimeUnit.SECONDS).build()
-        WorkManager.getInstance(c).enqueueUniqueWork(name(id,generation),ExistingWorkPolicy.KEEP,request)
+        WorkManager.getInstance(c).enqueueUniqueWork(name(id,generation),ExistingWorkPolicy.KEEP,request).result.get(30,TimeUnit.SECONDS)
+    }
+    internal fun recoverable(j:JSONObject):Boolean=j.optString("id").isNotBlank()&&
+        j.optString("collection").isNotBlank()&&j.optString("inventoryKey").isNotBlank()&&
+        j.optString("snapshotRequestId").isNotBlank()&&j.optLong("generation",0L)>0L&&
+        j.optString("state") in setOf("queued","running")
+    /** Repair scheduling interruption without creating new inventory keys or
+     * resuming a deliberately paused or blocked evidence selection. */
+    @Synchronized fun recover(c:Context):List<String>{
+        val errors=ArrayList<String>()
+        for(j in records(c).filter(::recoverable)){
+            val id=j.getString("id")
+            try{resume(c,id)}catch(e:InterruptedException){
+                Thread.currentThread().interrupt();errors.add("$id: scheduling recovery interrupted");break
+            }catch(e:Exception){errors.add("$id: "+(e.message?:"Preparation scheduling unavailable"))}
+        }
+        return errors
     }
     @Synchronized fun start(c:Context,collection:String,mimes:List<String>):String{
         val owner=NexusPartnerBridge.embeddedOwner(c)

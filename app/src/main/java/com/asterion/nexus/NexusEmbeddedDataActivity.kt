@@ -281,7 +281,7 @@ class NexusEmbeddedDataActivity:ComponentActivity(){
                                     error="Scheduled "+count+" exact transient original retries"
                                     nativeJobs=withContext(Dispatchers.IO){NexusNativePreparation.records(applicationContext)}
                                 }}){Text("Retry failed originals")}
-                            if(state in setOf("paused","blocked","queued"))TextButton(onClick={work{
+                            if(state in setOf("paused","blocked","queued","running"))TextButton(onClick={work{
                                 withContext(Dispatchers.IO){NexusNativePreparation.resume(applicationContext,job.getString("id"))}
                                 nativeJobs=withContext(Dispatchers.IO){NexusNativePreparation.records(applicationContext)}
                             }}){Text("Resume exact preparation")}

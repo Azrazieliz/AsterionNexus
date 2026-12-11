@@ -73,8 +73,9 @@ class NexusNativeContinuationTest {
             record.put("state",state)
             assertTrue(NexusNativeAcquisitionJobs.recoverable(record))
             assertTrue(NexusNativeAcquisitionJobs.recoverable(JSONObject(record.toString()).put("mode","cancel")))
+            assertTrue(NexusNativeAcquisitionJobs.recoverable(JSONObject(record.toString()).put("mode","start")))
         }
-        for(state in listOf("paused","blocked","boundary","cancelled","unknown")){
+        for(state in listOf("paused","blocked","boundary","cancelled","withdrawn","unknown")){
             assertFalse(NexusNativeAcquisitionJobs.recoverable(JSONObject(record.toString()).put("state",state)))
         }
         record.put("state","queued")
@@ -82,6 +83,24 @@ class NexusNativeContinuationTest {
         assertFalse(NexusNativeAcquisitionJobs.recoverable(JSONObject(record.toString()).put("family","invalid")))
         assertFalse(NexusNativeAcquisitionJobs.recoverable(JSONObject(record.toString()).put("mode","publish")))
         assertFalse(NexusNativeAcquisitionJobs.recoverable(JSONObject(record.toString()).put("unreadable",true)))
+    }
+    @Test fun onlyUndispatchedStartCanBeWithdrawnWithoutNativeCancellation(){
+        val start=JSONObject().put("mode","start").put("startAttempted",false)
+        assertTrue(NexusNativeAcquisitionJobs.canWithdrawStart(start))
+        assertFalse(NexusNativeAcquisitionJobs.canWithdrawStart(JSONObject(start.toString()).put("startAttempted",true)))
+        assertFalse(NexusNativeAcquisitionJobs.canWithdrawStart(JSONObject().put("mode","start")))
+        assertFalse(NexusNativeAcquisitionJobs.canWithdrawStart(JSONObject(start.toString()).put("mode","advance")))
+    }
+    @Test fun preparationRecoveryRetainsOnlyActiveExactSelections(){
+        val j=JSONObject().put("id","job").put("collection","source").put("inventoryKey","inventory")
+            .put("snapshotRequestId","snapshot").put("generation",1L)
+        for(state in listOf("queued","running")){
+            j.put("state",state);assertTrue(NexusNativePreparation.recoverable(j))
+        }
+        for(state in listOf("paused","blocked","prepared","cancelled")){
+            j.put("state",state);assertFalse(NexusNativePreparation.recoverable(j))
+        }
+        j.put("state","queued");j.remove("snapshotRequestId");assertFalse(NexusNativePreparation.recoverable(j))
     }
     @Test fun publicGrantChangesCannotRetargetBackgroundAuthority(){
         val admission=NexusNativeTaskOptions.Admission(JSONObject().put("trustedKeys",JSONObject().put("owner","public")),
