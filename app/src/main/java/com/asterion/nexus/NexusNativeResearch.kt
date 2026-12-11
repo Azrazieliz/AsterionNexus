@@ -54,7 +54,7 @@ internal object NexusNativeResearch {
         val r=j.getJSONObject("research")
         exactFields(r,bounds.keys+setOf("executionAuthorized","researchGrant","hostIssuer","networkScope",
             "linguisticProvider","taxonomy","nexusOriginalCapture","maximumStateBytes","maximumJournalBytes"),setOf("ownerSubmissionGrant",
-            "canonicalAdmissionGrant","portraitProvider","portraitTaxonomy","portraitCharacters","portraitCalibrationCapture"))
+            "canonicalAdmissionGrant","portraitProvider","portraitTaxonomy","portraitCharacters","portraitCalibrationCapture","webOriginalCapture"))
         require(r.get("executionAuthorized")==true&&r.get("researchGrant")==true)
         val issuer=label(r,"hostIssuer",256);label(r,"networkScope")
         for((name,maximum) in bounds)positive(r,name,maximum)
@@ -72,6 +72,7 @@ internal object NexusNativeResearch {
         positive(capture,"maximumReadWork")
         require(positive(capture,"chunkBytes",1L shl 20)>=4096)
         positive(capture,"maximumTextWindowScalars",65536)
+        if(r.has("webOriginalCapture"))NexusResearchWebAuthority.validate(r.getJSONObject("webOriginalCapture"),r.getLong("maximumOriginalBytes"))
         r.optJSONObject("portraitCalibrationCapture")?.let{q->
             exactFields(q,setOf("enabled","consumerNamespace","maximumFileBytes","maximumRecords","maximumReadWork"))
             require(q.get("enabled")==true);label(q,"consumerNamespace",256)
@@ -157,10 +158,19 @@ internal object NexusNativeResearch {
     }
     fun prepare(c:Context,g:Grant,signal:CancellationSignal):JSONArray{
         NexusNativeHost.initialize(c)
-        for(source in g.sources){signal.throwIfCanceled();NexusResearchSourceAuthority.authorize(c,source)}
         return NexusCorpusClient.embedded(c).use{client->metadata(c,g).use{store->
+            signal.throwIfCanceled();NexusResearchWebAuthority.authorize(c,g)
+            for(source in g.sources){signal.throwIfCanceled();NexusResearchSourceAuthority.authorize(c,source)}
             snapshots(c,g,client,store,signal,true)
         }}
+    }
+    fun revoke(c:Context,g:Grant,signal:CancellationSignal){
+        // The metadata ownership lock also excludes a foreground native
+        // opening. No still-live web transport may outlast this revocation.
+        metadata(c,g).use{
+            signal.throwIfCanceled();NexusResearchWebAuthority.revoke(c,g)
+            for(source in g.sources){NexusResearchSourceAuthority.revoke(c,source.id)}
+        }
     }
     fun importWorking(c:Context,uri:Uri,g:Grant,signal:CancellationSignal)=
         NexusNativeMigration.importWorkingPackage(c,uri,"E09",g.namespace,g.revision,g.trust,signal)
@@ -214,11 +224,17 @@ internal object NexusNativeResearch {
             val deps=NexusNativeTaskOptions.DependencyPins.open(c,dependencies,signal);resources.add(deps)
             val client=NexusCorpusClient.embedded(c);resources.add(client)
             val store=metadata(c,g);resources.add(store)
+            NexusResearchWebAuthority.requireLive(c,g)
             val selected=snapshots(c,g,client,store,signal,false)
             val dir=root(c,g)
             val journal=File(dir,"journal").canonicalFile
             check(journal.parentFile==dir&&(journal.isDirectory||journal.mkdirs()||journal.isDirectory))
             val config=P.copy(g.research).put("journal",journal.path)
+            config.optJSONObject("webOriginalCapture")?.let{web->
+                // Native WebResearch verifies each actual HTTPS byte stream;
+                // the host supplies only its private temporary staging path.
+                web.put("cacheDirectory",NexusResearchWebAuthority.privateCache(dir).path)
+            }
             val owner=NexusPartnerBridge.embeddedOwner(c)
             config.getJSONObject("nexusOriginalCapture").put("providerPackage",owner.pkg)
                 .put("providerSigner",owner.signer).put("snapshots",selected)

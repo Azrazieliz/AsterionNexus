@@ -32,6 +32,8 @@ internal object NexusNativeResearchContinuation {
                 if(objective.mode=="add-series")actual.getString("reference")==objective.reference
                 else actual.getString("seriesScope")==objective.reference){"Native research objective changed"}
             require(report.getString("phase") in setOf("investigating","awaiting-host","review","submitted","approved","admitting","admitted","complete","cancelled"))
+            for(field in listOf("researchComplete","canonicalWrite","externalCanonicalWrite"))require(report.get(field) is Boolean)
+            require(report.has("submission"))
         }
         fun request(operation:String,prior:JSONObject?=null):JSONObject{
             val q=JSONObject().put("method","nativeResearch").put("operation",operation)

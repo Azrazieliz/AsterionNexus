@@ -442,7 +442,7 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                 TextButton(onClick={finish()}){Text("Done")}
             }
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                FilterChip(selected=pane=="jobs",onClick={pane="jobs"},label={Text("Jobs ("+backgroundJobs.size+")")})
+                FilterChip(selected=pane=="jobs",onClick={pane="jobs"},label={Text("Jobs ("+backgroundJobs.count{!researchOnly||it.optString("kind")=="research"}+")")})
                 if(!researchOnly)FilterChip(selected=pane=="configure",onClick={pane="configure"},label={Text("Configure")})
             }
             if(pane=="jobs"||researchOnly){

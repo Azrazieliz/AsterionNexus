@@ -101,7 +101,7 @@ class NexusNativeResearchActivity:ComponentActivity(){
         val deps=dependencies.toList();val cal=calibration?.let{JSONArray(it.toString())};val calUri=calibrationUri
         val body=column()
         text(body,"Operation")
-        val group=RadioGroup(this).apply{orientation=RadioGroup.VERTICAL}
+        val group=RadioGroup(this).apply{orientation=LinearLayout.VERTICAL}
         val add=RadioButton(this).apply{id=android.view.View.generateViewId();text="Add series"}
         val update=RadioButton(this).apply{id=android.view.View.generateViewId();text="Update Characters in existing series"}
         group.addView(add);group.addView(update);group.check(add.id);body.addView(group)
@@ -158,7 +158,7 @@ class NexusNativeResearchActivity:ComponentActivity(){
                 if(receipt.has("candidateCount"))text(root,receipt.optInt("candidateCount").toString()+" proposed identities; review the actual originals.")
             }
             button(root,"New independent investigation from this opening"){
-                retainedJob=null;showForm("Choose a new target. Retained research is unchanged.")
+                retainedJob=null;intent.removeExtra(EXTRA_JOB);showForm("Choose a new target. Retained research is unchanged.")
             }
         }else button(root,"Select owner research opening"){grantPicker.launch(arrayOf("application/json","text/*","application/octet-stream"))}
         val g=grant
@@ -168,6 +168,16 @@ class NexusNativeResearchActivity:ComponentActivity(){
             for(source in g.sources){
                 text(root,"Collection "+source.query.getString("collectionId")+"\n"+source.purposes.toString()+
                     "\nExpires "+java.text.DateFormat.getDateTimeInstance().format(java.util.Date(source.expires)))
+            }
+            g.research.optJSONObject("webOriginalCapture")?.getJSONArray("providers")?.let{providers->
+                text(root,"Authorized HTTPS evidence sources: "+providers.length())
+                for(i in 0 until providers.length()){
+                    val provider=providers.getJSONObject(i)
+                    text(root,provider.getString("id")+" · "+provider.getString("api")+"\n"+
+                        "Research rights: "+provider.getString("researchRightsReference")+"\n"+
+                        "Construction separately authorized: "+provider.optBoolean("constructionAuthorized")+"\n"+
+                        "Expires "+java.text.DateFormat.getDateTimeInstance().format(java.util.Date(provider.getLong("expiresAtEpochMs"))))
+                }
             }
             text(root,"Canonical admission separately requested: "+g.research.optBoolean("canonicalAdmissionGrant")+
                 " · native verification required")
@@ -185,8 +195,8 @@ class NexusNativeResearchActivity:ComponentActivity(){
                 AlertDialog.Builder(this).setTitle("Revoke selected original-use authority?")
                     .setMessage("Retained research history is not deleted. Further use of these exact grants will be denied.")
                     .setNegativeButton("Cancel",null).setPositiveButton("Revoke"){_,_->
-                        runOwner("Revoke selected research grants",{
-                            g.sources.forEach{NexusResearchSourceAuthority.revoke(this,it.id)}
+                        runOwner("Revoke selected research grants",{signal->
+                            NexusNativeResearch.revoke(this,g,signal)
                         }){showForm("Research authorization revoked")}
                     }.show()
             }
@@ -274,7 +284,7 @@ class NexusNativeResearchActivity:ComponentActivity(){
         if(job!=null){
             text(root,"Exact retained run: "+job.getString("job"))
             button(root,"Copy run ID and open native review"){
-                getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Research run ID",job.getString("job")))
+                checkNotNull(getSystemService(ClipboardManager::class.java)).setPrimaryClip(ClipData.newPlainText("Research run ID",job.getString("job")))
                 view.openResearch()
             }
             text(root,"Paste the copied ID into Existing research run ID, then choose Reopen run. The native pane owns original inspection and selection.")
@@ -296,6 +306,12 @@ class NexusNativeResearchActivity:ComponentActivity(){
                     val report=JSONObject(opened.runtime.request(exact.request("inspect").toString()))
                     exact.check(report)
                     NexusNativeAcquisitionJobs.observeResearch(applicationContext,job,report)
+                    val fresh=NexusNativeAcquisitionJobs.read(applicationContext,job.getString("id"))
+                    runOnUiThread{
+                        if(!isFinishing&&!isDestroyed&&operation==null&&nativeView==null&&retainedJob?.optString("id")==job.getString("id")){
+                            retainedJob=fresh;showForm("Current signed research observation retained.")
+                        }
+                    }
                 }
             }catch(e:Exception){android.util.Log.w("NexusNativeResearch","Signed review observation deferred",e)}
             finally{runCatching{opened?.close()}.onFailure{

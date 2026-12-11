@@ -375,24 +375,26 @@ internal object NexusNativeAcquisitionJobs {
     }
     /** Refresh a historical host observation after the native owner pane
      * has inspected its signed run. Do not overwrite active generations. */
-    @Synchronized fun observeResearch(c:Context,previous:JSONObject,report:JSONObject){
+    fun observeResearch(c:Context,previous:JSONObject,report:JSONObject){
+        if(saveResearchObservation(c,previous,report))runCatching{NexusResearchReviewNotice.changed(c)}
+    }
+    @Synchronized private fun saveResearchObservation(c:Context,previous:JSONObject,report:JSONObject):Boolean{
         val id=previous.getString("id")
-        val j=read(c,id)?:return
+        val j=read(c,id)?:return false
         if(j.getString("kind")!="research"||j.getLong("generation")!=previous.getLong("generation")||
-            j.getString("state") in activeStates)return
+            j.getString("state") in activeStates)return false
         val scope=NexusNativeResearchContinuation.Scope(j.getString("job"),j.getString("namespace"),j.getString("revision"),
             NexusNativeResearchContinuation.Objective.parse(j.getJSONObject("researchObjective")))
         scope.check(report)
         val receipt=NexusNativeResearchContinuation.summary(report)
-        if(receipt.getLong("sequence")<(j.optJSONObject("receipt")?.optLong("sequence",-1L)?:-1L))return
+        if(receipt.getLong("sequence")<(j.optJSONObject("receipt")?.optLong("sequence",-1L)?:-1L))return false
         val phase=receipt.getString("phase")
         j.put("receipt",receipt).put("updated",System.currentTimeMillis()).put("state",when{
             phase=="cancelled"->"cancelled"
             NexusNativeResearchContinuation.continues(report)->"paused"
             else->"boundary"
         }).put("mode","advance").remove("error")
-        write(c,j)
-        runCatching{NexusResearchReviewNotice.changed(c)}
+        write(c,j);return true
     }
     internal fun active(j:JSONObject?,generation:Long):Boolean=j!=null&&j.getLong("generation")==generation&&
         j.getString("state") in activeStates
@@ -541,6 +543,7 @@ class NexusNativeAcquisitionWorker(context:Context,parameters:WorkerParameters):
                 val scope=NexusNativeResearchContinuation.Scope(opening.run,opening.grant.namespace,opening.grant.revision,opening.objective)
                 fun request(q:JSONObject):JSONObject{
                     signal.throwIfCanceled();check(current()){"Research activation superseded"}
+                    NexusResearchWebAuthority.requireLive(c,opening.grant)
                     return JSONObject(session.runtime.request(q.toString())).also{scope.check(it)}
                 }
                 if(mode=="start"){

@@ -40,6 +40,8 @@ class AsterionApplication:Application() {
                     .onFailure{Log.w("NexusNativeJobs","Continuation scheduling recovery deferred",it)}
                 runCatching{com.asterion.nexus.NexusReferenceInbox.changed(applicationContext)}
                     .onFailure{Log.w("NexusReferenceInbox","Reference notification recovery deferred",it)}
+                runCatching{com.asterion.nexus.NexusResearchReviewNotice.changed(applicationContext)}
+                    .onFailure{Log.w("NexusNativeResearch","Research review notification recovery deferred",it)}
                 runCatching{com.asterion.nexus.NexusNativePreparation.recover(applicationContext)}
                     .onSuccess{failures->failures.forEach{Log.w("NexusNativeJobs",it)}}
                     .onFailure{Log.w("NexusNativeJobs","Evidence preparation recovery deferred",it)}
