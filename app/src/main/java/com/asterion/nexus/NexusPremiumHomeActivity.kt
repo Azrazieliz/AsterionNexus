@@ -949,7 +949,11 @@ private fun NexusHome(
                     maxWidth>=920.dp->4
                     else->3
                 }
-                var columns by rememberSaveable{mutableIntStateOf(defaultColumns)}
+                val densityPrefs=remember(activity){activity.getSharedPreferences("nexus_registered_gallery",Context.MODE_PRIVATE)}
+                val densityKey="columns:"+category
+                var columns by rememberSaveable(densityKey){
+                    mutableIntStateOf(densityPrefs.getInt(densityKey,defaultColumns).coerceIn(2,5))
+                }
                 // The old location-only selection is deliberately not restored
                 // as it cannot authorize a different version at that location.
                 var selected by rememberSaveable(key="registered-version-selection-v2"){mutableStateOf(emptyList<String>())}
@@ -1043,7 +1047,10 @@ private fun NexusHome(
                                 Text("More files")
                             }}
                         }
-                    }else NexusAdaptiveGallery(visible,columns,{columns=it},Modifier.fillMaxSize(),
+                    }else NexusAdaptiveGallery(visible,columns,{value->
+                        columns=value.coerceIn(2,5)
+                        densityPrefs.edit().putInt(densityKey,columns).apply()
+                    },Modifier.fillMaxSize(),
                         keyOf={it.locationId.toString()+":"+it.sha256},
                         initialRatio={item->if(item.mime.startsWith("video/"))16f/9f else if(item.mime.startsWith("image/"))1f else 3.8f},
                         onVisible={lastVisible=it},anchorScope=anchorScope,entriesComplete=indexComplete,

@@ -1373,7 +1373,14 @@ private fun LibraryBrowserScreen(
     val pageSize = 200
     val total = state.totalResults
     val images = state.searchResults
-    var galleryColumns by rememberSaveable { mutableStateOf(2) }
+    val galleryContext=LocalContext.current
+    val libraryGalleryPrefs=remember(galleryContext){
+        galleryContext.getSharedPreferences(PREFS_NAME,Context.MODE_PRIVATE)
+    }
+    var galleryColumns by rememberSaveable {
+        mutableStateOf(libraryGalleryPrefs.getInt("library_gallery_grid_columns",
+            libraryGalleryPrefs.getInt("gallery_grid_columns",2)).coerceIn(2,5))
+    }
     val gridState = rememberLazyStaggeredGridState()
     LaunchedEffect(query, tagsQuery, sort, organizationStatus) {
         page = 1
@@ -1522,6 +1529,7 @@ private fun LibraryBrowserScreen(
                             text = { Text("Grid density: $galleryColumns columns") },
                             onClick = {
                                 galleryColumns = if (galleryColumns >= 5) 2 else galleryColumns + 1
+                                libraryGalleryPrefs.edit().putInt("library_gallery_grid_columns",galleryColumns).apply()
                                 moreExpanded = false
                             },
                         )
