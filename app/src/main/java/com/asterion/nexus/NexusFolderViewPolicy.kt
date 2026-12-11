@@ -33,28 +33,17 @@ internal object NexusFolderViewPolicy {
         val keys=existing.toHashSet()
         if(incoming.any{!keys.add(it)})throw java.io.IOException("Folder changed during paging; refresh the folder")
     }
+    /** Provider windows contain unfiltered physical children. A partial
+     * window, failed page or order-specific SQLite keyset cannot be retargeted. */
+    fun reusableProviderWindow(scopes:List<String>,next:Map<String,Int>,indexed:Set<String>,failed:Boolean):Boolean=
+        !failed&&indexed.isEmpty()&&scopes.isNotEmpty()&&next.keys==scopes.toSet()&&scopes.all{next[it]==0}
+
     fun <T> ordered(rows:List<T>,order:String,complete:Boolean,name:(T)->String,modified:(T)->Long,
                     size:(T)->Long,key:(T)->String,folder:(T)->Boolean):List<T>{
         if(!complete||order==orders.first())return rows
-        return rows.sortedWith(Comparator{a,b->
-            val dirs=folder(b).compareTo(folder(a))
-            if(dirs!=0)dirs else {
-                val n=name(a).lowercase(Locale.ROOT).compareTo(name(b).lowercase(Locale.ROOT))
-                fun metric(x:Long,y:Long,descending:Boolean,known:(Long)->Boolean):Int{
-                    val validA=known(x);val validB=known(y)
-                    return if(validA!=validB)validB.compareTo(validA)
-                    else if(!validA)0 else if(descending)y.compareTo(x)else x.compareTo(y)
-                }
-                val primary=when(order){
-                    "Name Z–A"->-n
-                    "Newest first"->metric(modified(a),modified(b),true){it>0}
-                    "Oldest first"->metric(modified(a),modified(b),false){it>0}
-                    "Largest first"->if(folder(a))n else metric(size(a),size(b),true){it>=0}
-                    "Smallest first"->if(folder(a))n else metric(size(a),size(b),false){it>=0}
-                    else->n
-                }
-                if(primary!=0)primary else if(n!=0)n else key(a).compareTo(key(b))
-            }
-        })
+        // Match the retained SQLite keyset's ASCII NOCASE and bytewise
+        // stable tie-breaks, including names outside the ASCII range.
+        return rows.map{it to NexusSearchOrder.Value(name(it),size(it),modified(it),folder(it),key(it))}
+            .sortedWith{a,b->NexusSearchOrder.compare(order,a.second,b.second)}.map{it.first}
     }
 }

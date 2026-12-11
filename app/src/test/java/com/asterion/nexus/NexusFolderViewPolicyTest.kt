@@ -24,6 +24,22 @@ class NexusFolderViewPolicyTest {
             }catch(expected:java.io.IOException){}
         }
     }
+    @Test fun onlyAnExhaustedProviderWindowCanBeResortedInMemory(){
+        val scopes=listOf("one","two")
+        val complete=mapOf("one" to 0,"two" to 0)
+        fun reusable(next:Map<String,Int>,indexed:Set<String> = emptySet(),failed:Boolean=false)=
+            NexusFolderViewPolicy.reusableProviderWindow(scopes,next,indexed,failed)
+        assertTrue(reusable(complete))
+        assertFalse(reusable(complete+("two" to 2)))
+        assertFalse(reusable(complete-"two"))
+        assertFalse(reusable(complete,setOf("one")))
+        assertFalse(reusable(complete,failed=true))
+    }
+    @Test fun nameDirectionMatchesRetainedNoCaseAndNeverReversesFolders(){
+        val rows=listOf(Row("b",1,0),Row("A",2,0),Row("z",-1,0,true),Row("É",3,0))
+        assertEquals(listOf("z","A","b","É"),order(rows,"Name A–Z",true).map{it.name})
+        assertEquals(listOf("z","É","b","A"),order(rows,"Name Z–A",true).map{it.name})
+    }
     @Test fun orderingWaitsForCompleteDirectFolderAndKeepsUnknownValuesLast(){
         val rows=listOf(Row("B",5,0),Row("folder",-1,3,true),Row("A",0,10),Row("C",-1,1))
         assertEquals(rows,order(rows,"Largest first",false))

@@ -86,7 +86,7 @@ private data class CloudMedia(
     fun playbackItem() = NexusCloudPlaybackCursor.playbackItem(scope,path,name,size,modified,objectId)
 }
 
-private class CloudDirectory {
+private class CloudDirectory(val physicalKey:String) {
     private val pages = linkedMapOf<Pair<String, Int>, List<CloudMedia>>()
     private val present = hashSetOf<String>()
     private val providerBoundaries = mutableMapOf<Pair<String,Int>,String>()
@@ -265,8 +265,17 @@ internal fun NexusCloudMediaPane(
     }
     val defaultView=viewOrder=="Folder order"&&!metadataFilter.active
     // Keep existing default-view anchors valid across an in-place update.
-    val directoryKey = org.json.JSONArray((if(browse.available)listOf(path)+selectedIds else listOf("unavailable",path,activeAccount))+
-        if(defaultView)emptyList<String>()else listOf(viewOrder,filterName,filterMinimum,filterMaximum)).toString()
+    val physicalKey=org.json.JSONArray(if(browse.available)listOf(path)+selectedIds else listOf("unavailable",path,activeAccount)).toString()
+    val directoryKey=if(defaultView)physicalKey else org.json.JSONArray(
+        (if(browse.available)listOf(path)+selectedIds else listOf("unavailable",path,activeAccount))+
+            listOf(viewOrder,filterName,filterMinimum,filterMaximum)).toString()
+    // Keep separate scroll anchors for each sort/filter. Presentation and
+    // verified preview identities belong to the folder, not to its ordering.
+    var coverView by rememberSaveable(physicalKey){mutableStateOf<Boolean?>(null)}
+    var videoFeed by rememberSaveable(physicalKey){mutableStateOf(false)}
+    var retainedLayout by remember(physicalKey){mutableStateOf<NexusFolderPolicy.PhysicalLayout?>(null)}
+    var sampleEpoch by remember(physicalKey){mutableIntStateOf(0)}
+    val samples=remember(physicalKey,sampleEpoch){LruCache<String,CloudMedia>(256)}
     fun retainedPage(index:com.openlocal.office.core.FgTeraboxSearchIndex,after:String,generation:Int)=
         index.retainedDirectoryView(path,after,FgTeraboxClient.pageSize(),generation,viewOrder,
             metadataFilter.name,metadataFilter.minimum,metadataFilter.maximum)
@@ -276,7 +285,13 @@ internal fun NexusCloudMediaPane(
     }
     var savedFolders by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
     val directory = remember(recentDirectories,directoryKey) {
-        recentDirectories.getOrPut(directoryKey) { CloudDirectory() }.also {
+        val reusable=recentDirectories.entries.lastOrNull{(_,candidate)->
+            candidate.physicalKey==physicalKey&&!candidate.busy&&
+                NexusFolderViewPolicy.reusableProviderWindow(selectedIds,candidate.next,candidate.indexed.keys,
+                    candidate.errors.isNotEmpty()||candidate.refreshErrors.isNotEmpty())
+        }?.key
+        val selectedKey=if(directoryKey in recentDirectories)directoryKey else reusable?:directoryKey
+        recentDirectories.getOrPut(selectedKey) { CloudDirectory(physicalKey) }.also {
             // Retain a small, bounded working set of real metadata pages so
             // parent navigation does not discard the user's browsing anchor.
             while(recentDirectories.size>1 && (recentDirectories.size>6 ||
@@ -470,8 +485,6 @@ internal fun NexusCloudMediaPane(
         filterName=value.name;filterMinimum=value.minimum?.toString().orEmpty();filterMaximum=value.maximum?.toString().orEmpty()
     }
     folderStates.SaveableStateProvider(directoryKey) {
-    var coverView by rememberSaveable { mutableStateOf<Boolean?>(null) }
-    var videoFeed by rememberSaveable { mutableStateOf(false) }
     val viewFilter="All"
     val indexedOrder=selectedIds.size==1&&selectedIds.all{it in directory.indexed}
     val orderReady=indexedOrder||selectedIds.isNotEmpty()&&selectedIds.all{directory.next[it]==0}&&
@@ -479,17 +492,23 @@ internal fun NexusCloudMediaPane(
     val anchorContext=org.json.JSONArray(if(defaultView)listOf(query,"All")else listOf(query,viewOrder,filterName,filterMinimum,filterMaximum)).toString()
     fun ordered(items:List<CloudMedia>)=if(indexedOrder)items else NexusFolderViewPolicy.ordered(items,viewOrder,orderReady,
         {it.name},{it.modified},{it.size},{it.version},{it.folder})
-    val folders=ordered(directory.folders.filter { (query.isBlank() || it.name.contains(query,true))&&metadataFilter.accepts(it.name,it.size,true) })
-    val rows=ordered(directory.files.filter {
-        (query.isBlank()||it.name.contains(query,true))&&
-            metadataFilter.accepts(it.name,it.size,false)
-    })
+    // Reorder only after metadata, visibility or user order changes. Scrolling
+    // and completed thumbnail decodes must not re-sort the whole window.
+    val folders by remember(directory,query,metadataFilter,viewOrder,indexedOrder,orderReady){
+        derivedStateOf{ordered(directory.folders.filter{
+            (query.isBlank()||it.name.contains(query,true))&&metadataFilter.accepts(it.name,it.size,true)
+        })}
+    }
+    val rows by remember(directory,query,metadataFilter,viewOrder,indexedOrder,orderReady){
+        derivedStateOf{ordered(directory.files.filter{
+            (query.isBlank()||it.name.contains(query,true))&&metadataFilter.accepts(it.name,it.size,false)
+        })}
+    }
     // Query changes affect visibility, never the physical folder's type.
     // Wait for a real page before adopting its presentation; an initially
     // mixed folder cannot turn into a homogeneous deck on a later subset.
     val observedLayout=NexusFolderPolicy.physicalLayout(path,directory.files.map{it.path to it.mime},directory.folders.size)
     val observedFiles=directory.files.size
-    var retainedLayout by remember(directory){mutableStateOf<NexusFolderPolicy.PhysicalLayout?>(null)}
     val physicalLayout=NexusFolderPolicy.stableLayout(retainedLayout,observedLayout,observedFiles>0)
     SideEffect{
         if(observedFiles>0||directory.next.isNotEmpty())retainedLayout=physicalLayout
@@ -509,6 +528,10 @@ internal fun NexusCloudMediaPane(
         // Acquire the directory's busy state synchronously before another
         // viewport or sort callback can schedule the same offset.
         if(!directory.busy) paging=scope.launch(start=kotlinx.coroutines.CoroutineStart.UNDISPATCHED){
+            if(refresh){
+                sampleEpoch++
+                recentDirectories.entries.removeAll{it.value!==directory&&it.value.physicalKey==physicalKey}
+            }
             loadPages(refresh=refresh)
         }
     }
@@ -601,7 +624,8 @@ internal fun NexusCloudMediaPane(
                         // A mixed directory keeps its media viewport. Do not
                         // launch a nested cover scan for every folder in the rail.
                         FolderTile(item, labels[item.scope].takeIf { selected.size > 1 }, Modifier.width(154.dp),
-                            null,selected=item.version in selectedKeys,onSelect={toggle(item)}) {
+                            folderPreview(item,clients,listingDispatcher,previewDispatcher,samples,onlyWarm=true),
+                            selected=item.version in selectedKeys,onSelect={toggle(item)}) {
                             if(selectedKeys.isNotEmpty())toggle(item) else navigate(item.path,item.scope)
                         }
                     }
@@ -639,7 +663,7 @@ internal fun NexusCloudMediaPane(
                     HorizontalPager(state=pager,contentPadding=PaddingValues(horizontal=gutter),pageSpacing=6.dp,
                         modifier=Modifier.fillMaxSize(),key={bookShelf[it].version}){index->
                         val item=bookShelf[index]
-                        val preview=if(item.folder)folderPreview(item,clients,listingDispatcher,previewDispatcher,allowNetwork=true)
+                        val preview=if(item.folder)folderPreview(item,clients,listingDispatcher,previewDispatcher,samples,allowNetwork=true)
                             else cloudPreview(item,clients,previewDispatcher,book=true)
                         Box(Modifier.fillMaxSize().graphicsLayer{
                             val offset=((pager.currentPage-index)+pager.currentPageOffsetFraction).coerceIn(-1f,1f)
@@ -670,7 +694,7 @@ internal fun NexusCloudMediaPane(
                     verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(folders, key = { it.version }) { item ->
                         FolderTile(item, labels[item.scope].takeIf { selected.size > 1 }, Modifier.fillMaxWidth(),
-                            folderPreview(item,clients,listingDispatcher,previewDispatcher),
+                            folderPreview(item,clients,listingDispatcher,previewDispatcher,samples),
                             selected=item.version in selectedKeys,onSelect={toggle(item)}) {
                             if(selectedKeys.isNotEmpty())toggle(item) else navigate(item.path,item.scope)
                         }
@@ -911,10 +935,24 @@ private fun folderPreview(
     clients:ConcurrentHashMap<String,FgTeraboxClient>,
     listingDispatcher:kotlinx.coroutines.CoroutineDispatcher,
     previewDispatcher:kotlinx.coroutines.CoroutineDispatcher,
-    allowNetwork:Boolean=false
+    samples:LruCache<String,CloudMedia>,
+    allowNetwork:Boolean=false,
+    onlyWarm:Boolean=false
 ):Bitmap?{
     val context=LocalContext.current.applicationContext
-    val sample by produceState<CloudMedia?>(null,folder.version,allowNetwork){
+    val cacheable=folder.modified>0&&folder.objectId.isNotBlank()&&folder.objectId!="0"
+    val warm=remember(folder.version,samples){
+        if(!cacheable)null else samples.get(folder.version)?.takeIf{entry->
+            entry.scope==folder.scope&&entry.path.startsWith(folder.path+"/")&&
+                runCatching{FgTeraboxClient.forScope(context,folder.scope).requireScope(folder.scope)}.isSuccess
+        }
+    }
+    if(onlyWarm)return warm?.let{entry->
+        NexusMediaPreviews.cachedCloud(context,entry.scope,entry.path,entry.size,entry.modified,
+            entry.objectId,NexusFolderPolicy.visible("Books",entry.path,entry.mime,false))
+    }
+    val sample by key(folder.version,samples,allowNetwork){produceState<CloudMedia?>(warm,folder.version,samples,allowNetwork){
+        if(warm!=null)return@produceState
         value=try{
             runInterruptible(listingDispatcher){
                 val client=clients.computeIfAbsent(folder.scope){FgTeraboxClient.forScope(context,folder.scope)}
@@ -932,10 +970,20 @@ private fun folderPreview(
                     if(!visited.add(parent))continue
                     reads++
                     client.requireScope(folder.scope)
-                    val first=client.cachedDirectoryPage(parent,1,true)
-                        ?: if(allowNetwork)(client.cachedDirectoryPage(parent,1,true)
-                        ?:client.refreshDirectoryPage(parent,1)) else continue
-                    val children=buildList<CloudMedia>{
+                    val cached=client.cachedDirectoryPage(parent,1,true)
+                    // A retained directory can have usable cover metadata even
+                    // when the separate compressed page cache was evicted.
+                    val retained=if(cached!=null)null else try{
+                        com.openlocal.office.core.FgTeraboxSearchIndex(context,client,folder.scope,null).use{index->
+                            index.retainedDirectoryPage(parent,"",64,0)?.rows?.mapNotNull{row->
+                                if(!NexusFolderPolicy.directChild(parent,row.path))null else
+                                    CloudMedia(folder.scope,row.name,row.path,parent,row.size,row.modified,row.page,row.kind=="folder",row.objectId)
+                            }
+                        }
+                    }catch(cancelled:java.io.InterruptedIOException){throw cancelled}
+                    catch(_:Exception){null}
+                    val children=(retained?:buildList<CloudMedia>{
+                        val first=cached?:if(allowNetwork)client.refreshDirectoryPage(parent,1) else return@buildList
                         for(index in 0 until first.length()){
                             val entry=first.optJSONObject(index)?:continue
                             val child=entry.optString("path")
@@ -947,7 +995,7 @@ private fun folderPreview(
                             add(CloudMedia(folder.scope,name,child,parent,size,com.openlocal.office.core.FgCloudRevision.fromProviderSeconds(entry.optLong("server_mtime")),
                                 1,isFolder,entry.optString("fs_id")))
                         }
-                    }.sortedWith{left,right->
+                    }).sortedWith{left,right->
                         com.openlocal.office.core.BookArchive.compareNatural(left.name,right.name)
                     }
                     val representative=if(isBookFolder){
@@ -958,7 +1006,13 @@ private fun folderPreview(
                             NexusFolderPolicy.visible("Books",child.path,child.mime,false)||
                             child.mime.startsWith("video/"))
                     }
-                    if(representative!=null)return@runInterruptible representative
+                    if(representative!=null){
+                        client.requireScope(folder.scope)
+                        if(cacheable&&representative.modified>0&&representative.size>=0&&
+                            representative.objectId.isNotBlank()&&representative.objectId!="0")
+                            samples.put(folder.version,representative)
+                        return@runInterruptible representative
+                    }
                     if(isBookFolder&&depth<3)children.filter{it.folder}.take(8).forEach{
                         queue.addLast(it.path to depth+1)
                     }
@@ -967,7 +1021,7 @@ private fun folderPreview(
             }
         }catch(cancelled:CancellationException){throw cancelled}
         catch(_:Exception){null}
-    }
+    }}
     val entry=sample ?: return null
     return cloudPreview(entry,clients,previewDispatcher,NexusFolderPolicy.visible("Books",entry.path,entry.mime,false))
 }
