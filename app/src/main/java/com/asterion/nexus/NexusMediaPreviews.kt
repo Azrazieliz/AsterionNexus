@@ -129,6 +129,14 @@ internal object NexusMediaPreviews {
     suspend fun progressive(context:Context,uri:Uri,version:String=uri.toString(),size:Long=-1,
                             modified:Long=0,parent:String?=null,page:Int=-1,objectId:String="",
                             warm:Bitmap?=null,allowOriginal:Boolean=true,onPreview:(Bitmap)->Unit){
+        observePreview(context,uri,version,size,modified,parent,page,objectId,warm,allowOriginal,{},onPreview)
+    }
+
+    /** Same bounded workers and cache for retries and first display. Never
+     * clear a good frame because a later quality upgrade was unavailable. */
+    suspend fun observePreview(context:Context,uri:Uri,version:String,size:Long,modified:Long,
+                               parent:String?,page:Int,objectId:String,warm:Bitmap?,allowOriginal:Boolean,
+                               onFailure:()->Unit,onPreview:(Bitmap)->Unit){
         var current=warm
         suspend fun attempt(original:Boolean):Bitmap?{
             return try{
@@ -144,12 +152,15 @@ internal object NexusMediaPreviews {
                     delay(wait+250L)
                     try{runInterruptible(if(original)originalDispatcher else quickDispatcher){
                         load(context,uri,version,size,modified,parent,page,objectId,allowOriginal=original)
-                    }}catch(cancelled:CancellationException){throw cancelled}catch(_:Exception){null}
-                    catch(_:OutOfMemoryError){null}
-                }else null
+                    }}catch(cancelled:CancellationException){throw cancelled}
+                    catch(_:FgRounderOriginalPreviews.NoPoster){null}
+                    catch(_:Exception){onFailure();null}
+                    catch(_:OutOfMemoryError){onFailure();null}
+                }else{onFailure();null}
             }
-            catch(_:Exception){null}
-            catch(_:OutOfMemoryError){null}
+            catch(_:FgRounderOriginalPreviews.NoPoster){null}
+            catch(_:Exception){onFailure();null}
+            catch(_:OutOfMemoryError){onFailure();null}
         }
         if(current==null){
             current=attempt(false)

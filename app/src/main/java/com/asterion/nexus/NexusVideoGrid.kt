@@ -111,10 +111,49 @@ internal fun <T> NexusTwoColumnVideoGrid(entries:List<T>,modifier:Modifier=Modif
         item(key="video-grid-footer",span={GridItemSpan(maxLineSpan)}){footer()}
     }
 }
+internal enum class NexusPosterPhase { PREPARING, READY, UNAVAILABLE, FAILED }
+internal data class NexusPosterControls(val phase:NexusPosterPhase,val retry:()->Unit)
+internal object NexusVideoHandoff {
+    fun position(active:Boolean,ready:Boolean,failed:Boolean,actual:Long?):Long?=
+        actual?.takeIf{active&&ready&&!failed&&it>=0L}
+    fun phase(hasPoster:Boolean,finished:Boolean,failed:Boolean)=when{
+        hasPoster->NexusPosterPhase.READY
+        !finished->NexusPosterPhase.PREPARING
+        failed->NexusPosterPhase.FAILED
+        else->NexusPosterPhase.UNAVAILABLE
+    }
+}
+
+private data class NexusPosterResult(val image:Bitmap?,val finished:Boolean=false,val failed:Boolean=false)
+
+/** One visible, exact revision owns its retry. A retry must neither re-list
+ * the folder nor discard unrelated warm frames or restart their players. */
+@Composable
+internal fun NexusCloudVideoTile(title:String,uri:Uri,version:String,size:Long,modified:Long,
+                                 parent:String,page:Int,objectId:String,selected:Boolean,
+                                 onOpen:()->Unit,onLong:()->Unit,autoplay:Boolean=false,
+                                 onOpenAt:((Long)->Unit)?=null){
+    val context=LocalContext.current.applicationContext
+    var attempt by remember(uri,version){mutableIntStateOf(0)}
+    key(uri,version,attempt){
+        val warm=remember{NexusMediaPreviews.cachedSelection(context,uri)}
+        val result by produceState(NexusPosterResult(warm),uri,version,attempt){
+            var failed=false
+            NexusMediaPreviews.observePreview(context,uri,version,size,modified,parent,page,objectId,
+                warm,true,{failed=true}){value=NexusPosterResult(it)}
+            value=value.copy(finished=true,failed=failed)
+        }
+        val phase=NexusVideoHandoff.phase(result.image!=null,result.finished,result.failed)
+        NexusVideoTile(title,result.image,selected,onOpen,onLong,uri,autoplay,onOpenAt,
+            NexusPosterControls(phase){attempt++})
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun NexusVideoTile(title:String,preview:Bitmap?,selected:Boolean,onOpen:()->Unit,onLong:()->Unit,
-                            uri:Uri?=null,autoplay:Boolean=false,onOpenAt:((Long)->Unit)?=null){
+                            uri:Uri?=null,autoplay:Boolean=false,onOpenAt:((Long)->Unit)?=null,
+                            poster:NexusPosterControls?=null){
     val active=autoplay&&!selected&&uri!=null
     var player by remember(uri,active){mutableStateOf<FgMediaPreview?>(null)}
     var ready by remember(uri,active){mutableStateOf(false)}
@@ -122,14 +161,26 @@ internal fun NexusVideoTile(title:String,preview:Bitmap?,selected:Boolean,onOpen
     var ratio by remember(uri,active){mutableFloatStateOf(16f/9f)}
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
         .combinedClickable(onClick={
-            val position=runCatching{player?.positionMs()?:0L}.getOrDefault(0L)
+            val position=NexusVideoHandoff.position(active,ready,failed,runCatching{player?.positionMs()}.getOrNull())
             runCatching{player?.pause()}
-            if(ready&&onOpenAt!=null)onOpenAt(position)else onOpen()
+            if(position!=null&&onOpenAt!=null)onOpenAt(position)else onOpen()
         },onLongClick=onLong).semantics{contentDescription="Open "+title}){
         BoxWithConstraints(Modifier.fillMaxWidth().aspectRatio(16f/9f).background(NexusVisual.imageBackdrop),contentAlignment=Alignment.Center){
             if(preview!=null)Image(preview.asImageBitmap(),title,Modifier.fillMaxSize(),contentScale=ContentScale.Fit)
-            else if(!ready)Text(if(active&&!failed)"Opening preview" else "Preview unavailable",color=NexusVisual.muted,style=MaterialTheme.typography.labelSmall)
-            if(active&&!failed&&uri!=null){
+            else if(!ready||failed){
+                val waiting=poster?.phase==NexusPosterPhase.PREPARING||(poster==null&&active&&!failed)
+                val label=when{
+                    waiting->"Preparing preview"
+                    failed||poster?.phase==NexusPosterPhase.FAILED->"Preview failed"
+                    else->"No preview"
+                }
+                if(!waiting&&poster!=null&&!selected)
+                    androidx.compose.material3.TextButton(onClick=poster.retry){
+                        Text("$label · Retry",style=MaterialTheme.typography.labelSmall)
+                    }
+                else Text(label,color=NexusVisual.muted,style=MaterialTheme.typography.labelSmall)
+            }
+            if(active&&!failed&&uri!=null)key(uri){
                 AndroidView(factory={context->
                     try{
                         val engine=FgMediaPreview(context,uri,{ready=true},{failed=true},{value->

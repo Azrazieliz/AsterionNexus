@@ -731,9 +731,9 @@ internal fun NexusCloudMediaPane(
                     anchorScope=anchorContext,entriesComplete=allPagesLoaded,restoreCanPage=hasMore&&!busy,onMissingAnchor=::more,
                     footer={if(busy)LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
                         Spacer(Modifier.height(64.dp))}){item,active->
-                    NexusVideoTile(item.name,cloudPreview(item,clients,previewDispatcher,false),
-                        item.version in selectedKeys,{open(item)},{toggle(item)},uri=item.uri,
-                        autoplay=active,onOpenAt={position->open(item,position)})
+                    NexusCloudVideoTile(item.name,item.uri,item.version,item.size,item.modified,
+                        item.parent,item.listingPage,item.objectId,item.version in selectedKeys,
+                        {open(item)},{toggle(item)},autoplay=active,onOpenAt={position->open(item,position)})
                 }
             } else if (!(videoShelf&&videoFeed)) {
                 var last by remember{mutableIntStateOf(-1)}

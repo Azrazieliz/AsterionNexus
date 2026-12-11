@@ -29,6 +29,10 @@ import java.util.concurrent.atomic.AtomicInteger;
  * as image/gif streams so Android WebView can display their animation.
  */
 public final class FgRounderOriginalPreviews {
+    /** No acceptable frame is distinct from transport failure. */
+    public static final class NoPoster extends IOException {
+        NoPoster(){super("No usable media preview");}
+    }
     private static final int MAX_ENCODED_BYTES=16*1024*1024;
     public static final long MAX_ORIGINAL_PREVIEW_BYTES=64L*1024*1024;
     private static final long CACHE_LIFETIME_MS=24L*60*60*1000;
@@ -213,6 +217,7 @@ public final class FgRounderOriginalPreviews {
         boolean versioned=modified>0&&size>=0;
         String upgradeIdentity=previewIdentity(scope,path,objectId,size,modified,true);
         long retryAt=0L;
+        Exception previewFailure=null;
         try{
             for(int attempt=0;quick==null&&attempt<2;attempt++){
                 try(InputStream thumbnail=cloud.openVersionedThumbnail(path,parent,page,revision)){
@@ -229,9 +234,10 @@ public final class FgRounderOriginalPreviews {
                 catch(android.graphics.ImageDecoder.DecodeException invalid){
                     cloud.requireScope(scope);
                     cloud.invalidateVersionedThumbnail(path,revision);
-                    if(attempt==1)FgDerivedPreviewCache.recordPreviewFailure(invalid);
+                    if(attempt==1){previewFailure=invalid;FgDerivedPreviewCache.recordPreviewFailure(invalid);}
                 }catch(Exception unavailable){
                     cloud.requireScope(scope);
+                    previewFailure=unavailable;
                     FgDerivedPreviewCache.recordPreviewFailure(unavailable);
                     break;
                 }
@@ -255,10 +261,16 @@ public final class FgRounderOriginalPreviews {
                         throw throttle;
                     }
                 }
-                catch(Exception unavailable){cloud.requireScope(scope);FgDerivedPreviewCache.recordPreviewFailure(unavailable);}
+                catch(Exception unavailable){
+                    cloud.requireScope(scope);previewFailure=unavailable;
+                    FgDerivedPreviewCache.recordPreviewFailure(unavailable);
+                }
                 if(versioned)recordUpgrade(upgradeIdentity,retryAt);
             }
-            if(quick==null)throw new IOException("Original and provider preview unavailable");
+            if(quick==null){
+                if(previewFailure!=null)throw new IOException("Media preview failed",previewFailure);
+                throw new NoPoster();
+            }
             Bitmap result=quick;quick=null;
             // Small server previews are temporary degraded results, not HD.
             return new FgDerivedPreviewCache.Produced(result,!allowOriginal&&modified>0&&size>=0);
@@ -338,7 +350,7 @@ public final class FgRounderOriginalPreviews {
                     ()->produce(path,size,modified,objectId,parent,page,sourceAllowed,quick),!sourceAllowed,valid);
             }
         }
-        if(result==null)throw new IOException("No usable preview");
+        if(result==null)throw new NoPoster();
         cloud.requireScope(scope);return result;
     }
     public InputStream openPreview(String path,long size,long modified,String parent,int page,boolean allowOriginal)throws Exception{
