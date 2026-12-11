@@ -231,7 +231,8 @@ internal object NexusNativeResearch {
         // current revision; the host does not assert successful admission.
     }
     fun open(c:Context,file:File,g:Grant,packageKey:Uri,hostKey:Uri,dependencies:List<Uri>,
-             calibrationRights:JSONArray?,signal:CancellationSignal):Session{
+             calibrationRights:JSONArray?,signal:CancellationSignal,
+             collection:NexusNativeCharacterCollection.Opening?=null):Session{
         val target=file.canonicalFile
         require(target.name==NexusNativeMigration.exactWorkingName("E09",g.revision)&&target.isFile&&target.parentFile==File(c.filesDir,"asterion-documents").canonicalFile)
         require(dependencies.size<=256&&dependencies.distinct().size==dependencies.size)
@@ -241,7 +242,7 @@ internal object NexusNativeResearch {
         var runtime:NativePackage?=null
         try{
             val signer=packageSigner(c,packageKey,signal);resources.add(signer)
-            val deps=NexusNativeTaskOptions.DependencyPins.open(c,dependencies,signal);resources.add(deps)
+            val deps=if(collection==null)NexusNativeTaskOptions.DependencyPins.open(c,dependencies,signal).also{resources.add(it)} else null
             val client=NexusCorpusClient.embedded(c);resources.add(client)
             val store=metadata(c,g);resources.add(store)
             NexusResearchWebAuthority.requireLive(c,g)
@@ -262,7 +263,11 @@ internal object NexusNativeResearch {
                 .put("taskGrant",false).put("executionAuthorized",false).put("research",config)
             val options=P.copy(g.trust.trust).put("compute",true).put("edit",true).put("revision",g.revision)
                 .put("signingKeyFile","/proc/self/fd/"+signer.fd).put("taskRuntime",task)
-            if(dependencies.isNotEmpty())options.put("dependencies",deps.bindings)
+            if(collection!=null){
+                // This policy is supplied by the separately retained owner
+                // opening, not an incoming native package or research result.
+                collection.apply(task,options)
+            }else if(dependencies.isNotEmpty())options.put("dependencies",checkNotNull(deps).bindings)
             NexusNativeHost.configureTrustedCompute(c,options,g.trust)
             signal.throwIfCanceled()
             val actual=NexusResearch.open(target,options,client,store,g.hostPublicKey,host,g.pageSize,g.receiptBytes)

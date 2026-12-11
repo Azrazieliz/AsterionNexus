@@ -87,6 +87,9 @@ internal object NexusNativeResearchContinuation {
         submissionPin(value)?.let{result.put("submissionPin",it)}
         val admission=value.optJSONObject("admission")
         result.put("constructionQueueRetained",admission?.optJSONObject("constructionQueue")!=null)
+        admission?.optJSONObject("constructionQueue")?.let{queue->
+            result.put("constructionQueuePin",NexusCorpusProtocol.digest(queue))
+        }
         return result
     }
     fun startOrInspect(scope:Scope,attempted:Boolean,invoke:(JSONObject)->JSONObject):JSONObject{

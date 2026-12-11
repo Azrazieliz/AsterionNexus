@@ -81,7 +81,7 @@ internal object NexusNativeAcquisitionJobs {
         .put("pageSize",g.pageSize).put("chunkBytes",g.chunkBytes).put("cacheBytes",g.cacheBytes)
         .put("readWork",g.readWork).put("originals",g.originals))
     private fun references(j:JSONObject):List<Uri> = buildList{
-        for(key in listOf("grantUri","keyUri","creatorGrantUri","creatorKeyUri","reviewerUri","researchHostKeyUri","researchCalibrationUri","receiverUri"))
+        for(key in listOf("grantUri","keyUri","creatorGrantUri","creatorKeyUri","reviewerUri","researchHostKeyUri","researchCalibrationUri","receiverUri","collectionAuthorityUri"))
             if(j.has(key))add(Uri.parse(j.getString(key)))
         val rows=j.getJSONArray("dependencies")
         for(i in 0 until rows.length())add(Uri.parse(rows.getString(i)))
@@ -282,6 +282,55 @@ internal object NexusNativeAcquisitionJobs {
             .put("mode","advance").put("state","queued").put("generation",Math.addExact(row.getLong("generation"),1L))
             .put("updated",System.currentTimeMillis()).remove("error")
         write(c,row);cancelActivation(c,old);schedule(c,row)
+    }
+    /** Separate owner-authorized construction policy is retained once and
+     * reused for exact compatible research openings. No roster or signer is
+     * manufactured by a host job. */
+    @Synchronized fun enqueueCharacterCollection(c:Context,parentId:String,authorityUri:Uri):String{
+        val parent=checkNotNull(read(c,parentId)){"Retained research unavailable"}
+        require(parent.optString("kind")=="research"&&parent.optString("state")=="boundary")
+        val receipt=parent.getJSONObject("receipt")
+        require(receipt.optString("phase")=="admitted"&&receipt.optBoolean("constructionQueueRetained"))
+        val source=researchOpening(c,parent,CancellationSignal())
+        val policy=NexusNativeCharacterCollection.authority(c,authorityUri,source.grant,CancellationSignal())
+        val family=parent.getString("family")
+        require(records(c).none{it.optString("family")==family&&it.optString("state") in activeStates}){
+            "Pause the active native work for this opening first"
+        }
+        // One deterministic child per admitted investigation; changed grants
+        // cannot silently create duplicate construction or replace its work.
+        val run="collection-"+P.digest(parentId).take(48)
+        val id=P.digest(family+":"+run)
+        val prior=read(c,id)
+        if(prior!=null){
+            require(prior.getString("collectionAuthorityPin")==policy.pin&&prior.getString("collectionAuthorityUri")==authorityUri.toString()){
+                "The retained construction policy changed; preserve its original authority"
+            }
+            return id
+        }
+        val row=P.copy(parent).put("id",id).put("kind","collection").put("job",run)
+            .put("parentResearchId",parentId).put("targetDerivative","Approved Character construction")
+            .put("collectionAuthorityUri",authorityUri.toString()).put("collectionAuthorityPin",policy.pin)
+            .put("constructionQueuePin",receipt.optString("constructionQueuePin"))
+            .put("generation",1L).put("mode","start").put("startAttempted",false)
+            .put("state","queued").put("updated",System.currentTimeMillis())
+        for(key in listOf("receipt","error","researchReviewedAction","researchSubmissionPin"))row.remove(key)
+        references(row).forEach{retain(c,it)}
+        write(c,row);schedule(c,row);return id
+    }
+    fun collectionAuthorities(c:Context,parentId:String):List<Uri>{
+        val parent=checkNotNull(read(c,parentId))
+        return records(c).filter{it.optString("kind")=="collection"&&it.optString("grantPin")==parent.optString("grantPin")}
+            .map{Uri.parse(it.getString("collectionAuthorityUri"))}.distinct()
+    }
+    @Synchronized fun bindConstructionQueue(c:Context,id:String,generation:Long,pin:String):Boolean{
+        val row=read(c,id)?:return false
+        if(!active(row,generation))return false
+        require(row.getString("kind")=="collection"&&P.sha.matches(pin))
+        require(row.optString("constructionQueuePin").isBlank()||row.getString("constructionQueuePin")==pin){
+            "The retained construction queue changed"
+        }
+        row.put("constructionQueuePin",pin);write(c,row);return true
     }
     data class ProductionOpening(val source:Uri,val grant:NexusNativeTaskOptions.Admission,
         val namespace:String,val revision:String,val project:String?,val dependencies:List<Uri>,
@@ -551,6 +600,9 @@ class NexusNativeAcquisitionWorker(context:Context,parameters:WorkerParameters):
             if(job.optString("kind")=="production"){
                 return complete(c,id,generation,runProduction(c,job,id,generation,deadline,::current))
             }
+            if(job.optString("kind")=="collection"){
+                return complete(c,id,generation,runCollection(c,job,id,generation,deadline,::current))
+            }
             if(job.optString("kind")=="research"){
                 val outcome=runResearch(c,job,id,generation,deadline,::current)
                 return complete(c,id,generation,outcome)
@@ -628,6 +680,54 @@ class NexusNativeAcquisitionWorker(context:Context,parameters:WorkerParameters):
                 NexusNativeProductionContinuation.run(opening.task,opening.spec,job.getString("mode")=="cancel",
                     {SystemClock.elapsedRealtime()<deadline},::request){receipt->
                     NexusNativeAcquisitionJobs.update(c,id,generation,"running",receipt.put("authoritativeLiveState",false))
+                }
+            }finally{signal.setOnCancelListener(null)}
+        }
+    }
+    private fun runCollection(c:Context,job:JSONObject,id:String,generation:Long,deadline:Long,current:()->Boolean):NexusNativeContinuation.Outcome{
+        val parentId=job.getString("parentResearchId")
+        val parent=checkNotNull(NexusNativeAcquisitionJobs.read(c,parentId))
+        val source=NexusNativeAcquisitionJobs.researchOpening(c,parent,signal)
+        val g=source.grant
+        val run=job.getString("job")
+        require(run=="collection-"+NexusCorpusProtocol.digest(parentId).take(48)&&
+            id==NexusCorpusProtocol.digest(parent.getString("family")+":"+run)&&
+            job.getString("grantPin")==g.identity)
+        val uri=Uri.parse(job.getString("collectionAuthorityUri"))
+        require(NexusRetainedRead.has(c,uri)){"Restore the exact retained Character construction authority"}
+        val policy=NexusNativeCharacterCollection.authority(c,uri,g,signal)
+        require(policy.pin==job.getString("collectionAuthorityPin")){"Character construction authority changed"}
+        val researchScope=NexusNativeResearchContinuation.Scope(source.run,g.namespace,g.revision,source.objective)
+        val queue=NexusNativeResearch.open(c,source.file,g,source.packageKey,source.hostKey,source.dependencies,source.calibration,signal).use{session->
+            signal.setOnCancelListener(session.runtime::cancel)
+            try{
+                signal.throwIfCanceled();check(current())
+                val report=JSONObject(session.runtime.request(researchScope.request("inspect").toString()))
+                NexusNativeCharacterCollection.queue(researchScope,report,job.optString("constructionQueuePin").takeIf{it.isNotBlank()})
+            }finally{signal.setOnCancelListener(null)}
+        }
+        if(!NexusNativeAcquisitionJobs.bindConstructionQueue(c,id,generation,queue.pin))
+            return NexusNativeContinuation.Outcome(NexusNativeContinuation.End.PAUSED,JSONObject())
+        val opening=NexusNativeCharacterCollection.opening(c,source,policy,queue,signal)
+        val scope=NexusNativeCollectionContinuation.Scope(run,g.namespace,g.revision,queue.taxonomy,queue.count)
+        return NexusNativeResearch.open(c,source.file,g,source.packageKey,source.hostKey,source.dependencies,source.calibration,signal,opening).use{session->
+            signal.setOnCancelListener(session.runtime::cancel)
+            try{
+                fun request(q:JSONObject):JSONObject{
+                    signal.throwIfCanceled();check(current()){"Character construction activation superseded"}
+                    NexusResearchWebAuthority.requireLive(c,g)
+                    return JSONObject(session.runtime.request(q.toString())).also(scope::check)
+                }
+                if(job.getString("mode")=="start"){
+                    if(!NexusNativeAcquisitionJobs.beginStart(c,id,generation))
+                        return@use NexusNativeContinuation.Outcome(NexusNativeContinuation.End.PAUSED,JSONObject())
+                    val started=scope.inspect(request(scope.request("start")))
+                    if(!NexusNativeAcquisitionJobs.confirmStart(c,id,generation,started))
+                        return@use NexusNativeContinuation.Outcome(NexusNativeContinuation.End.PAUSED,JSONObject())
+                }
+                NexusNativeCollectionContinuation.run(scope,job.getString("mode")=="cancel",
+                    {SystemClock.elapsedRealtime()<deadline},::request){receipt->
+                    NexusNativeAcquisitionJobs.update(c,id,generation,"running",receipt)
                 }
             }finally{signal.setOnCancelListener(null)}
         }

@@ -452,7 +452,7 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                 TextButton(onClick={finish()}){Text("Done")}
             }
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                FilterChip(selected=pane=="jobs",onClick={pane="jobs"},label={Text("Jobs ("+backgroundJobs.count{!researchOnly||it.optString("kind")=="research"}+")")})
+                FilterChip(selected=pane=="jobs",onClick={pane="jobs"},label={Text("Jobs ("+backgroundJobs.count{!researchOnly||it.optString("kind") in setOf("research","collection")}+")")})
                 if(!researchOnly)FilterChip(selected=pane=="configure",onClick={pane="configure"},label={Text("Configure")})
             }
             if(pane=="jobs"||researchOnly){
@@ -466,10 +466,11 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                     TextButton(onClick={jobChanges.trySend(Unit)}){Text("Retry")}
                 }
                 if(jobsLoaded&&backgroundJobs.isEmpty())Text("No retained native jobs. Configure an authorized operation to begin.")
-                val visibleJobs=backgroundJobs.filter{!researchOnly||it.optString("kind")=="research"}
+                val visibleJobs=backgroundJobs.filter{!researchOnly||it.optString("kind") in setOf("research","collection")}
                 fun matches(filter:String,job:JSONObject)=NexusNativeJobPresentation.matches(filter,job.optString("state"),
                     job.optBoolean("unreadable"),job.optString("kind")=="research"&&job.optJSONObject("receipt")?.let{
-                        it.optBoolean("reviewReady")||NexusNativeResearchContinuation.reviewedAction(it)!=null
+                        it.optBoolean("reviewReady")||NexusNativeResearchContinuation.reviewedAction(it)!=null||
+                            it.optBoolean("constructionQueueRetained")&&it.optString("phase")=="admitted"
                     }==true)
                 val filtered=visibleJobs.filter{matches(jobFilter,it)}
                 if(researchOnly&&jobsLoaded&&visibleJobs.isEmpty())Text("No retained research investigations.")
@@ -523,7 +524,7 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                                         batchSelection=if(it)batchSelection+id else batchSelection-id
                                     })
                                 Column(Modifier.weight(1f)){
-                                    Text(when(job.optString("kind")){"creator"->"Construction";"research"->"Research";"production"->"Production";else->"Acquisition"},style=MaterialTheme.typography.titleMedium)
+                                    Text(when(job.optString("kind")){"creator"->"Construction";"research"->"Research";"collection"->"Character construction";"production"->"Production";else->"Acquisition"},style=MaterialTheme.typography.titleMedium)
                                     Text(job.optString("targetNamespace").ifBlank{job.getString("namespace")})
                                     job.optString("targetDerivative").takeIf{it.isNotBlank()}?.let{Text(it+" · exact retained target")}
                                     job.optJSONObject("evidenceSummary")?.let{evidence->
@@ -567,6 +568,18 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                                         startActivity(android.content.Intent(this@NexusNativeAcquisitionActivity,NexusNativeResearchActivity::class.java)
                                             .putExtra(NexusNativeResearchActivity.EXTRA_JOB,id))
                                     }){Text("Open retained native research")}
+                                }else if(job.optString("kind")=="collection"){
+                                    job.optJSONObject("receipt")?.let{result->
+                                        Text("Native roster entries: "+result.optLong("entries"))
+                                        val counts=result.optJSONObject("counts")
+                                        if(counts!=null)Text(counts.keys().asSequence().map{it+": "+counts.optLong(it)}.joinToString(" · "))
+                                        Text(if(result.optBoolean("approvedSubsetComplete"))"Approved subset independently verified"
+                                            else "Approved subset not yet independently verified")
+                                    }
+                                    TextButton(enabled=!foregroundBusy&&!batchBusy,onClick={
+                                        startActivity(android.content.Intent(this@NexusNativeAcquisitionActivity,NexusNativeResearchActivity::class.java)
+                                            .putExtra(NexusNativeResearchActivity.EXTRA_JOB,job.getString("parentResearchId")))
+                                    }){Text("Inspect original research")}
                                 }else if(job.optString("kind")=="production"){
                                     Text(job.optString("job"),style=MaterialTheme.typography.bodySmall)
                                     TextButton(enabled=!foregroundBusy&&!batchBusy&&state !in setOf("queued","running","waiting"),onClick={
