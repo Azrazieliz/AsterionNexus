@@ -38,7 +38,10 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
             val manager=app.getSystemService(NotificationManager::class.java)
             manager.createNotificationChannel(NotificationChannel(CHANNEL,"Direct downloads",NotificationManager.IMPORTANCE_LOW))
             val notification=Notification.Builder(app,CHANNEL).setSmallIcon(android.R.drawable.stat_sys_download)
-                .setContentTitle("Downloading original").setContentText(title(address)).setOngoing(true).build()
+                .setContentTitle("Nexus · Direct download").setContentText(title(address))
+                .setVisibility(Notification.VISIBILITY_PRIVATE)
+                .setContentIntent(com.asterion.nexus.NexusDownloadNotice.open(app,id))
+                .setOngoing(true).build()
             setForegroundAsync(ForegroundInfo(0x40000000 or (id.hashCode() and 0x3fffffff),
                 notification,ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)).get(15,TimeUnit.SECONDS)
             val registry=NexusRegistry(app)

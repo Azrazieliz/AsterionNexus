@@ -157,12 +157,10 @@ object VideoEngine {
     }
     fun notification(context: Context, message: String): Notification {
         makeChannel(context)
-        val open=PendingIntent.getActivity(context, 0, Intent(context,com.azrael.pixivdumpsync.AsterionHomeActivity::class.java)
-                .putExtra("asterion_page","Queue"),
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        return Notification.Builder(context,CHANNEL).setContentTitle("Asterion · VideoFlow")
+        val open=com.asterion.nexus.NexusDownloadNotice.open(context)
+        return Notification.Builder(context,CHANNEL).setContentTitle("Nexus · Downloads")
             .setContentText(message).setSmallIcon(android.R.drawable.stat_sys_download)
-            .setOngoing(true).setContentIntent(open)
+            .setVisibility(Notification.VISIBILITY_PRIVATE).setOngoing(true).setContentIntent(open)
             .addAction(Notification.Action.Builder(null,"STOP ALL BACKFILL",
                 com.azrael.pixivdumpsync.EmergencyBackfillStopReceiver.action(context)).build())
             .build()

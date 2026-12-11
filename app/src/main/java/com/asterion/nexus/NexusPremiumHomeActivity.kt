@@ -221,6 +221,11 @@ class NexusPremiumHomeActivity : ComponentActivity() {
             navigation.getString("category","All").orEmpty().ifBlank{"All"}
         query=savedInstanceState?.getString("nexus_query") ?: navigation.getString("query","").orEmpty()
         showSearch=savedInstanceState?.getBoolean("nexus_search") ?: navigation.getBoolean("search",query.isNotBlank())
+        if(intent?.action==NexusDownloadNotice.ACTION_OPEN){
+            if(activeSection!="Transfers")recordFrame()
+            focusedDirectDownload=NexusDownloadNotice.selectedJob(intent)
+            activeSection="Transfers";query="";showSearch=false
+        }
         if(intent?.action==com.ailm.android.MainActivity.ACTION_OPEN_AUTOMATION)activeSection="Activity"
         if(intent?.action==NexusResearchReviewNotice.ACTION_OPEN_REVIEW){
             recordFrame();activeSection="Review";query="";showSearch=false
@@ -347,6 +352,10 @@ class NexusPremiumHomeActivity : ComponentActivity() {
     override fun onNewIntent(intent:Intent){
         super.onNewIntent(intent)
         setIntent(intent)
+        if(intent.action==NexusDownloadNotice.ACTION_OPEN){
+            focusedDirectDownload=NexusDownloadNotice.selectedJob(intent)
+            navigate("Transfers")
+        }
         if(intent.action==com.ailm.android.MainActivity.ACTION_OPEN_AUTOMATION)activeSection="Activity"
         if(intent.action==NexusReferenceInbox.ACTION_OPEN_REVIEW){navigate("Review");NexusReferenceInbox.dismissNotification(this)}
         if(intent.action==NexusResearchReviewNotice.ACTION_OPEN_REVIEW){navigate("Review");NexusResearchReviewNotice.dismiss(this)}
