@@ -67,6 +67,7 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
             val signal=CancellationSignal();running=signal
             scope.launch{
                 try{action(signal)}
+                catch(e:kotlinx.coroutines.CancellationException){throw e}
                 catch(e:Exception){error=e.message?:"Native acquisition interrupted"}
                 finally{if(running===signal)running=null;foregroundBusy=false}
             }
@@ -110,7 +111,7 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
             }}
         }
         fun restore(job:JSONObject){run{signal->
-            val opening=withContext(Dispatchers.IO){NexusNativeAcquisitionJobs.opening(applicationContext,job,signal)}
+            val opening=withContext(Dispatchers.IO){NexusNativeAcquisitionJobs.opening(applicationContext,job,signal,requireLive=false)}
             grant=opening.grant;sourceGrantUri=Uri.parse(job.getString("grantUri"));sourcePackageUri=null
             local=opening.file;key=opening.key;dependencies=opening.dependencies
             creatorGrant=opening.creator?.grant;creatorKey=opening.creator?.targetKey;reviewerFile=opening.creator?.reviewerFile
@@ -213,10 +214,10 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                 kotlinx.coroutines.delay(1500L)
             }
         }
-        LaunchedEffect(grant,local,dependencies,busy){
+        LaunchedEffect(grant,local,dependencies,foregroundBusy,backgroundActive){
             retained=null
             val g=grant;val f=local
-            if(!busy&&g!=null&&f!=null){
+            if(!foregroundBusy&&g!=null&&f!=null){
                 try{retained=withContext(Dispatchers.IO){
                     NexusAcquisitionReceipts.retained(applicationContext,f,g,dependencies)
                 }}catch(e:kotlinx.coroutines.CancellationException){throw e}

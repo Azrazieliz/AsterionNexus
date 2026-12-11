@@ -27,9 +27,11 @@ class NexusNativeReferenceActivity:ComponentActivity(){
     private var session:NexusNativeResearch.Session?=null
     private var view:PackageView?=null
     private val grantPicker=registerForActivityResult(ActivityResultContracts.OpenDocument()){uri->
-        if(uri!=null)work("Read independent reviewer authority",{
-            NexusNativeReference.parse(NexusNativeResearch.readSelected(this,uri))
-        }){grant=it;material=null;key=null;dependencies=emptyList();form("Independent grant selected")}
+        if(uri!=null)work("Read independent reviewer authority",{s->
+            val g=NexusNativeReference.parse(NexusNativeResearch.readSelected(this,uri))
+            g to matchingMaterial(g,s)
+        }){(g,matched)->grant=g;material=matched;key=null;dependencies=emptyList();form(
+            if(matched==null)"Independent grant selected; no matching local pair" else "Exact retained score-free pair bound")}
     }
     private val materialPicker=registerForActivityResult(ActivityResultContracts.OpenDocument()){uri->
         val g=grant
@@ -77,15 +79,7 @@ class NexusNativeReferenceActivity:ComponentActivity(){
             button(root,"Select score-free review material"){materialPicker.launch(arrayOf("application/json","text/*","application/octet-stream"))}
             button(root,"Choose matching retained score-free pair"){
                 work("Find exact retained score-free pair",{s->
-                    NexusNativeReference.retainedMaterial(this).firstNotNullOfOrNull{file->
-                        s.throwIfCanceled()
-                        runCatching{JSONObject(file.inputStream().use{input->
-                            val out=java.io.ByteArrayOutputStream();val block=ByteArray(8192)
-                            while(true){s.throwIfCanceled();val n=input.read(block);if(n<0)break
-                                require(n<=16*1024*1024-out.size());out.write(block,0,n)}
-                            out.toByteArray().toString(Charsets.UTF_8)
-                        }).also{NexusNativeReference.matchMaterial(g,it)}}.getOrNull()
-                    }?:throw java.io.IOException("No matching score-free pair retained")
+                    matchingMaterial(g,s)?:throw java.io.IOException("No matching score-free pair retained")
                 }){material=it;form("Retained score-free pair bound")}
             }
             text(root,if(material==null)"No score-free presentation bound" else "Exact score-free original pair bound")
@@ -108,6 +102,24 @@ class NexusNativeReferenceActivity:ComponentActivity(){
         text(root,message)
         button(root,"Done"){finish()}
         showContent(ScrollView(this).apply{addView(root)})
+    }
+    private fun matchingMaterial(g:NexusNativeReference.Grant,s:CancellationSignal):JSONObject?{
+        for(file in NexusNativeReference.retainedMaterial(this)){
+            s.throwIfCanceled()
+            try{
+                val actual=JSONObject(file.inputStream().use{input->
+                    val out=java.io.ByteArrayOutputStream();val block=ByteArray(8192)
+                    while(true){s.throwIfCanceled();val n=input.read(block);if(n<0)break
+                        require(n>0&&n<=16*1024*1024-out.size());out.write(block,0,n)}
+                    out.toByteArray().toString(Charsets.UTF_8)
+                })
+                NexusNativeReference.matchMaterial(g,actual)
+                s.throwIfCanceled()
+                return actual
+            }catch(e:android.os.OperationCanceledException){throw e}
+            catch(e:Exception){s.throwIfCanceled() /* unrelated or unavailable retained material */}
+        }
+        return null
     }
     private fun <T> work(label:String,action:(CancellationSignal)->T,done:(T)->Unit){
         if(operation!=null)return

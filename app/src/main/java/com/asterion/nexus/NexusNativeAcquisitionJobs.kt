@@ -255,11 +255,11 @@ internal object NexusNativeAcquisitionJobs {
 
     data class Opening(val file:File,val grant:NexusNativeAcquisition.Grant,val key:Uri,val dependencies:List<Uri>,
                        val creator:NexusNativeCreator.Selection?)
-    fun opening(c:Context,j:JSONObject,signal:CancellationSignal):Opening{
+    fun opening(c:Context,j:JSONObject,signal:CancellationSignal,requireLive:Boolean=true):Opening{
         requirePermissions(c,j)
         val g=NexusNativeAcquisition.parse(NexusNativeMigration.readText(c,Uri.parse(j.getString("grantUri")),signal))
         require(grantPin(g)==j.getString("grantPin")){"The retained public acquisition grant changed; no new authority was inferred"}
-        NexusNativeAcquisition.requireLiveGrant(g)
+        if(requireLive)NexusNativeAcquisition.requireLiveGrant(g)
         val rows=j.getJSONArray("dependencies")
         val dependencies=(0 until rows.length()).map{Uri.parse(rows.getString(it))}
         val creator=if(j.getString("kind")!="creator")null else{

@@ -344,6 +344,30 @@ private fun NexusCombinedReview(onCoreRoute:(String)->Unit,showFilesInitially:Bo
         finally{busy=false}
     }
     Column(Modifier.fillMaxSize()){
+        if(!files){
+            // These are actual native workspaces, not duplicate prediction or
+            // canonical editors. Opening them never grants research or writes.
+            var retainedPairs by remember{mutableStateOf<Int?>(null)}
+            LaunchedEffect(Unit){
+                while(true){
+                    retainedPairs=withContext(Dispatchers.IO){
+                        runCatching{NexusNativeReference.retainedMaterial(activity).size}.getOrNull()
+                    }
+                    kotlinx.coroutines.delay(5000L)
+                }
+            }
+            if(LocalNexusChromeVisible.current){
+                Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),
+                    horizontalArrangement=Arrangement.spacedBy(4.dp)){
+                    TextButton(modifier=Modifier.weight(1f),onClick={
+                        activity.startActivity(Intent(activity,NexusNativeResearchActivity::class.java))
+                    }){Text("Series and Character review")}
+                    TextButton(modifier=Modifier.weight(1f),onClick={
+                        activity.startActivity(Intent(activity,NexusNativeReferenceActivity::class.java))
+                    }){Text("Independent reference review"+(retainedPairs?.takeIf{it>0}?.let{" ($it retained)"}?:""))}
+                }
+            }
+        }
         if(files)Text("Organization exceptions",modifier=Modifier.padding(horizontal=14.dp,vertical=10.dp),
             color=C_TEXT,fontWeight=FontWeight.SemiBold,fontSize=18.sp)
         Box(Modifier.weight(1f).fillMaxWidth()){
