@@ -14,6 +14,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -30,6 +31,11 @@ import org.json.JSONObject
  * instance state or selected package can restore a write or evaluation grant. */
 class NexusFirstFilesActivity:ComponentActivity(){
     private var running:CancellationSignal?=null
+    // Same role names and order as the pinned Files derivatives schema.
+    private val roles=listOf("Character","Methodology","Theme","Art Style","Artist","Motion","Identification Taxonomy",
+        "Anime Image Generation","Realistic Image Generation","3D Generation","Animation","Sound","Voice","Writing",
+        "Identification","File Creator")
+    private fun label(profile:String)=profile+" · "+roles[NexusFirstPlan.profiles.indexOf(profile)]
     override fun onCreate(savedInstanceState:Bundle?){
         super.onCreate(savedInstanceState)
         setContent{NexusSkin{Editions()}}
@@ -122,8 +128,10 @@ class NexusFirstFilesActivity:ComponentActivity(){
         BackHandler{back()}
         val current=entries.firstOrNull{it.optString("key")==selected&&!it.optBoolean("incomplete")}
         val any=arrayOf("*/*")
+        val position=rememberLazyListState()
+        LaunchedEffect(editing,selected){position.scrollToItem(0)}
         Surface(Modifier.fillMaxSize()){
-            LazyColumn(Modifier.fillMaxSize().safeDrawingPadding().imePadding(),
+            LazyColumn(Modifier.fillMaxSize().safeDrawingPadding().imePadding(),state=position,
                 contentPadding=PaddingValues(18.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
                 item{
                     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
@@ -132,7 +140,7 @@ class NexusFirstFilesActivity:ComponentActivity(){
                             startActivity(Intent(this@NexusFirstFilesActivity,NexusInitialBaselinesActivity::class.java))
                         }){Text("Baselines & benchmark")}
                     }
-                    Text(when{editing->"Prepare an edition";current!=null->current.getString("profile")+" · first edition"
+                    Text(when{editing->"Prepare an edition";current!=null->label(current.getString("profile"))
                         else->"First editions"},style=MaterialTheme.typography.headlineSmall)
                     if(busy)LinearProgressIndicator(Modifier.fillMaxWidth())
                     if(message.isNotBlank())Text(message,style=MaterialTheme.typography.bodyMedium)
@@ -148,7 +156,12 @@ class NexusFirstFilesActivity:ComponentActivity(){
                         item{
                             Card(Modifier.fillMaxWidth()){
                                 Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
-                                    Text(ready.profile+" · "+ready.operations+" owned operations",style=MaterialTheme.typography.titleMedium)
+                                    Text(label(ready.profile),style=MaterialTheme.typography.titleMedium)
+                                    Text("Edition "+(NexusFirstPlan.profiles.indexOf(ready.profile)+1)+" of 16 · "+ready.operations+" declared operations")
+                                    val actions=ready.payload.getJSONObject("records").getJSONObject("objects")
+                                        .getJSONObject(ready.objectId).getJSONObject("payload").getJSONObject("operations")
+                                    Text(actions.keys().asSequence().take(3).joinToString(" · "){it.take(80)},
+                                        style=MaterialTheme.typography.bodySmall,maxLines=3)
                                     Text("Signer namespace · "+ready.namespace)
                                     Text("Input "+ready.sourceBytes+" bytes · private limit "+ready.maximum+" bytes")
                                     Pin("Operator public key pin",ready.operator)
@@ -225,7 +238,8 @@ class NexusFirstFilesActivity:ComponentActivity(){
                                     Text("Reselect the exact grant and plan to recover. The file is untouched.")
                                 }else{
                                     val profile=row.getString("profile")
-                                    Text(profile+" · "+(if(profile.startsWith("K"))"Knowledge" else "Executable"),style=MaterialTheme.typography.titleMedium)
+                                    Text(label(profile),style=MaterialTheme.typography.titleMedium)
+                                    Text(row.getInt("operations").toString()+" operations · unpublished",style=MaterialTheme.typography.bodySmall)
                                     Text(row.getString("namespace"))
                                     Text(Formatter.formatFileSize(this@NexusFirstFilesActivity,row.getLong("bytes"))+
                                         " · revision "+row.getString("revision").take(16)+" · private")
