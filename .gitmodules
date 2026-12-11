@@ -1,3 +1,7 @@
 [submodule "asterion-format"]
 	path = vendor/asterion-format
 	url = https://github.com/Azrazieliz/.asterion.git
+[submodule "vendor/astra"]
+	path = vendor/astra
+	url = https://github.com/Azrazieliz/AsterionArt.git
+	branch = work/astra-unified-20261201

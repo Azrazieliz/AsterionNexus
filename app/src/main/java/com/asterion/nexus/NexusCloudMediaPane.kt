@@ -90,7 +90,7 @@ private class CloudDirectory {
     private val pages = linkedMapOf<Pair<String, Int>, List<CloudMedia>>()
     private val present = hashSetOf<String>()
     private val providerBoundaries = mutableMapOf<Pair<String,Int>,String>()
-    fun playbackCursor(item:CloudMedia,path:String,query:String):NexusCloudPlaybackCursor?{
+    fun playbackCursor(item:CloudMedia,path:String,query:String,order:String,filter:NexusFolderMetadataFilter):NexusCloudPlaybackCursor?{
         val page=errors[item.scope]?:next[item.scope]?:return null
         if(page<=0)return null
         val keyset=indexed[item.scope]
@@ -98,7 +98,8 @@ private class CloudDirectory {
         if(keyset==null&&(page<2||boundary.isNullOrBlank()))return null
         if(keyset!=null&&keyset.after.isNullOrBlank())return null
         return NexusCloudPlaybackCursor(item.scope,path,query,item.mime.substringBefore('/'),
-            page,keyset?.generation?:0,keyset?.after.orEmpty(),boundary.orEmpty())
+            page,keyset?.generation?:0,keyset?.after.orEmpty(),boundary.orEmpty(),
+            if(keyset==null)"" else order,filter.name,filter.minimum,filter.maximum)
     }
     val folders = mutableStateListOf<CloudMedia>()
     val files = mutableStateListOf<CloudMedia>()
@@ -250,7 +251,25 @@ internal fun NexusCloudMediaPane(
     val labels = selected.associate { it.scope to it.label }
     // A disconnected account retains its own state key; it cannot inherit
     // an unrelated account's root or selection state.
-    val directoryKey = org.json.JSONArray(if(browse.available)listOf(path)+selectedIds else listOf("unavailable",path,activeAccount)).toString()
+    val viewKey=org.json.JSONArray(listOf(activeAccount,path)).toString()
+    var viewOrder by rememberSaveable(viewKey){mutableStateOf(preferences.getString("order:$viewKey","Folder order")
+        ?.takeIf{it in NexusFolderViewPolicy.orders}?:"Folder order")}
+    var filterName by rememberSaveable(viewKey){mutableStateOf(preferences.getString("name:$viewKey","").orEmpty())}
+    var filterMinimum by rememberSaveable(viewKey){mutableStateOf(preferences.getString("minimum:$viewKey","").orEmpty())}
+    var filterMaximum by rememberSaveable(viewKey){mutableStateOf(preferences.getString("maximum:$viewKey","").orEmpty())}
+    val metadataFilter=NexusFolderMetadataFilter(filterName,filterMinimum.toLongOrNull(),filterMaximum.toLongOrNull())
+    var filterDialog by remember{mutableStateOf(false)}
+    LaunchedEffect(viewKey,viewOrder,filterName,filterMinimum,filterMaximum){
+        preferences.edit().putString("order:$viewKey",viewOrder).putString("name:$viewKey",filterName)
+            .putString("minimum:$viewKey",filterMinimum).putString("maximum:$viewKey",filterMaximum).apply()
+    }
+    val defaultView=viewOrder=="Folder order"&&!metadataFilter.active
+    // Keep existing default-view anchors valid across an in-place update.
+    val directoryKey = org.json.JSONArray((if(browse.available)listOf(path)+selectedIds else listOf("unavailable",path,activeAccount))+
+        if(defaultView)emptyList<String>()else listOf(viewOrder,filterName,filterMinimum,filterMaximum)).toString()
+    fun retainedPage(index:com.openlocal.office.core.FgTeraboxSearchIndex,after:String,generation:Int)=
+        index.retainedDirectoryView(path,after,FgTeraboxClient.pageSize(),generation,viewOrder,
+            metadataFilter.name,metadataFilter.minimum,metadataFilter.maximum)
     val folderStates = rememberSaveableStateHolder()
     val recentDirectories = remember(context, accountIds) {
         LinkedHashMap<String,CloudDirectory>(8,.75f,true)
@@ -357,7 +376,7 @@ internal fun NexusCloudMediaPane(
                                         // following page must use that exact generation.
                                         var generation=0
                                         repeat(loaded){
-                                            val result=index.retainedDirectoryPage(path,after,FgTeraboxClient.pageSize(),generation)
+                                            val result=retainedPage(index,after,generation)
                                                 ?:throw java.io.IOException("Retained directory unavailable")
                                             pages+=result
                                             generation=result.generation
@@ -409,7 +428,7 @@ internal fun NexusCloudMediaPane(
                                     val after=if(page==1)"" else savedCursor?.after
                                         ?:throw java.io.IOException("Missing retained directory cursor")
                                     com.openlocal.office.core.FgTeraboxSearchIndex(context,client,id,null).use{index->
-                                        index.retainedDirectoryPage(path,after,FgTeraboxClient.pageSize(),savedCursor?.generation?:0)
+                                        retainedPage(index,after,savedCursor?.generation?:0)
                                     }
                                 } else null
                             if(retained!=null){
@@ -447,20 +466,23 @@ internal fun NexusCloudMediaPane(
 
     LaunchedEffect(directory) { loadPages(initial = true) }
 
+    if(filterDialog)NexusFolderMetadataFilterDialog(metadataFilter,{filterDialog=false}){value->
+        filterName=value.name;filterMinimum=value.minimum?.toString().orEmpty();filterMaximum=value.maximum?.toString().orEmpty()
+    }
     folderStates.SaveableStateProvider(directoryKey) {
     var coverView by rememberSaveable { mutableStateOf<Boolean?>(null) }
     var videoFeed by rememberSaveable { mutableStateOf(false) }
-    var viewFilter by rememberSaveable{mutableStateOf("All")}
-    var viewOrder by rememberSaveable{mutableStateOf("Folder order")}
-    val orderReady=selectedIds.isNotEmpty()&&selectedIds.all{directory.next[it]==0}&&
+    val viewFilter="All"
+    val indexedOrder=selectedIds.size==1&&selectedIds.all{it in directory.indexed}
+    val orderReady=indexedOrder||selectedIds.isNotEmpty()&&selectedIds.all{directory.next[it]==0}&&
         directory.errors.isEmpty()&&directory.refreshErrors.isEmpty()
-    val anchorContext=org.json.JSONArray(listOf(query,viewFilter)).toString()
-    fun ordered(items:List<CloudMedia>)=NexusFolderViewPolicy.ordered(items,viewOrder,orderReady,
+    val anchorContext=org.json.JSONArray(if(defaultView)listOf(query,"All")else listOf(query,viewOrder,filterName,filterMinimum,filterMaximum)).toString()
+    fun ordered(items:List<CloudMedia>)=if(indexedOrder)items else NexusFolderViewPolicy.ordered(items,viewOrder,orderReady,
         {it.name},{it.modified},{it.size},{it.version},{it.folder})
-    val folders=ordered(directory.folders.filter { query.isBlank() || it.name.contains(query,true) })
+    val folders=ordered(directory.folders.filter { (query.isBlank() || it.name.contains(query,true))&&metadataFilter.accepts(it.name,it.size,true) })
     val rows=ordered(directory.files.filter {
         (query.isBlank()||it.name.contains(query,true))&&
-            NexusFolderViewPolicy.accepts(viewFilter,it.path,it.mime,false)
+            metadataFilter.accepts(it.name,it.size,false)
     })
     // Query changes affect visibility, never the physical folder's type.
     // Wait for a real page before adopting its presentation; an initially
@@ -495,7 +517,7 @@ internal fun NexusCloudMediaPane(
     // an arbitrary loaded prefix as a complete sorted folder.
     LaunchedEffect(viewOrder,viewFilter,query,rows.size,hasMore,busy,failed,directory.next.toMap()){
         if(!busy&&!failed&&hasMore&&
-            (viewOrder!="Folder order"||rows.isEmpty()&&(viewFilter!="All"||query.isNotBlank())))more()
+            (!indexedOrder&&viewOrder!="Folder order"||rows.isEmpty()&&(metadataFilter.active||query.isNotBlank())))more()
     }
     fun prefetch(current: Int, count: Int, margin: Int) {
         if (hasMore && !busy && current >= 0 && current >= count - margin && lastAutoPageFrom != directory.next.toMap()) {
@@ -531,7 +553,7 @@ internal fun NexusCloudMediaPane(
         }else if(item.mime.startsWith("video/")||item.mime.startsWith("audio/")){
             val queue=rows.filter{it.scope==item.scope&&it.mime.substringBefore('/')==item.mime.substringBefore('/')}
             NexusFileOpen.openPlaybackQueue(activity,queue.map{it.playbackItem()},queue.indexOf(item),position,
-                directory.playbackCursor(item,path,query))
+                directory.playbackCursor(item,path,query,viewOrder,metadataFilter))
         }else onOpen(item.uri,item.mime,item.name,-1)
     }
     fun details(item: CloudMedia) { NexusFileDetails.show(activity, item.uri, item.mime, item.name) }
@@ -673,8 +695,9 @@ internal fun NexusCloudMediaPane(
                             TextButton(onClick=onManageSources){Text("Reconnect TeraBox")}
                         }
                         else -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text(if (query.isBlank()) "No files in this folder" else "No matches in this folder",
+                            Text(if (query.isBlank()&&!metadataFilter.active) "No files in this folder" else "No matches in this folder",
                                 color = NexusVisual.muted)
+                            if(metadataFilter.active)TextButton(onClick={filterName="";filterMinimum="";filterMaximum=""}){Text("Clear filter")}
                             if (hasMore) TextButton(onClick = ::more) { Text("Find more files in this folder") }
                         }
                     }
@@ -834,12 +857,11 @@ internal fun NexusCloudMediaPane(
                         var mediaMenu by remember{mutableStateOf(false)}
                         NexusFloatingAction("Filter","Folder presentation"){mediaMenu=true}
                         DropdownMenu(expanded=mediaMenu,onDismissRequest={mediaMenu=false}){
-                            Text("File type",Modifier.padding(horizontal=12.dp,vertical=6.dp),color=NexusVisual.muted,fontSize=11.sp)
-                            NexusFolderViewPolicy.filters.forEach{filter->
-                                DropdownMenuItem(text={Text(if(filter=="All")"All files" else filter)},
-                                    trailingIcon=if(filter==viewFilter){{NexusActionMark("Review",NexusVisual.silver,18)}}else null,
-                                    onClick={viewFilter=filter;mediaMenu=false})
-                            }
+                            DropdownMenuItem(text={Text(if(metadataFilter.active)"Edit active filter" else "Filter folder")},
+                                onClick={mediaMenu=false;filterDialog=true})
+                            if(metadataFilter.active)DropdownMenuItem(text={Text("Clear filter")},onClick={
+                                mediaMenu=false;filterName="";filterMinimum="";filterMaximum=""
+                            })
                             HorizontalDivider()
                             Text("Sort folder",Modifier.padding(horizontal=12.dp,vertical=6.dp),color=NexusVisual.muted,fontSize=11.sp)
                             NexusFolderViewPolicy.orders.forEach{order->

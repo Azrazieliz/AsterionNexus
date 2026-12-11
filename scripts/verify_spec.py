@@ -40,7 +40,7 @@ def check_document_set() -> None:
 def check_approved_decisions() -> None:
     d = load("spec/owner-decisions.v1.json")
     require(d["status"] == "OWNER_APPROVED_SPECIFICATION_ONLY", "Decision status")
-    require(d["product"]["merge_components"] == ["Core", "Downloader", "Rounder"], "Three way merge")
+    require(d["product"]["merge_components"] == ["Core", "Downloader", "Rounder", "Astra"], "Approved unified component scope")
     require(d["product"]["repo"] == "Azrazieliz/AsterionNexus", "Repository mismatch")
     require(d["product"]["public_source_only"], "Public source only")
     require(d["product"]["co_installable_new_app"], "New co-installable app")
@@ -49,7 +49,7 @@ def check_approved_decisions() -> None:
     require(ui["no_slogans_anywhere"] and ui["highest_achievable_premium_quality"], "Premium/no slogans")
     require(ui["visual"] == "new_distinctive_premium_asterion", "Distinctive UI")
     require(ui["donor_ui_reuse_as_final"] is False, "No imported legacy final UI")
-    require(ui["primary_navigation"] == ["Library", "Organising", "Downloading"], "Exactly three main destinations")
+    require(ui["primary_navigation"] == ["Library", "Organising", "Downloading", "Astra"], "Exactly four contextual main destinations")
     require(ui["palette"] == "charcoal_and_silver" and ui["content_first"], "Owner visual direction")
     require(ui["category_tiles"] == "only_replace_applicable_folder_or_element_lists", "Tile layout scope")
     require(ui["rating_placement"] == "opened_file_metadata_only_not_review_or_module", "Rating metadata placement")

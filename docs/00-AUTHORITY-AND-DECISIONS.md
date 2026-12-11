@@ -7,7 +7,7 @@
 
 ## Supersession
 
-1. Nexus is a **three-way merger** of Asterion Core, AsterionDownloader and AsterionRounder, with additional capabilities. It is **not** only Downloader + Rounder; the 2026-11-08 two-way document is historical input, not controlling merger scope.
+1. Nexus preserves the **three-way merger** of Asterion Core, AsterionDownloader and AsterionRounder and directly integrates Astra (Art, Sound, Writer and Foundry) under the 11 December owner consolidation. It is **not** only Downloader + Rounder; the 2026-11-08 two-way document is historical input, not controlling merger scope.
 2. The new repository `Azrazieliz/AsterionNexus` owns the final product; older language mandating Downloader as permanent host is superseded. Downloader remains the likely **initial Android source donor**, not the product repository.
 3. Source code may be public, but personal media, session credentials, tokens, keystores, account details, unlicensed binaries, commercial game/mod content, private samples and internal diagnostics containing secrets **must not** enter Git.
 4. Install Nexus as a **new co-installable application**; migrate verified data non-destructively. Existing apps remain intact and installed until full Nexus phone acceptance. Do not replace legacy package names or reuse a signing key without a demonstrated need and explicit safety review.
@@ -16,7 +16,7 @@
 
 ## Approved navigation and product experience
 
-- Interface language **English**. Charcoal/silver, image-first large previews, exactly three permanent destinations: Library, Organising, Downloading. Category/module tiles replace appropriate folder/element lists only. Rating is opened-file metadata, not a Review or Ratings module. One canonical action/module registry; no duplicate controls or directory trees. See 16.
+- Interface language **English**. Charcoal/silver, image-first large previews, exactly four contextual destinations: Library, Organising, Downloading and Astra (11 December owner consolidation). Category/module tiles replace appropriate folder/element lists only. Rating is opened-file metadata, not a Review or Ratings module. One canonical action/module registry; no duplicate controls or directory trees. See 16.
 - Launch into an **adaptive intelligent library**; one cohesive contextual workspace, not three products, a welcome dashboard, promotional home or developer console.
 - Adaptive gallery, folder and document layouts; each reader and media player has **specialized gestures/controls**.
 - **New distinctive premium Asterion visual system**; advanced actions **always accessible/visible as useful controls**, without clutter or meaningless debug widgets. The user rejected the UIs of all three donor applications. Design an entirely coherent production experience while retaining functional engines.

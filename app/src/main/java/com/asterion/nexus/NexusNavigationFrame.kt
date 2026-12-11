@@ -10,6 +10,18 @@ internal data class NexusNavigationFrame(
     fun encode():String=JSONObject().put("section",section).put("category",category)
         .put("query",query).put("cloud",cloud).put("account",account).put("search",search).toString()
     companion object{
+        fun resumeDestination(requested:NexusNavigationFrame,saved:NexusNavigationFrame?):NexusNavigationFrame=
+            saved?.takeIf{destination(it.section)==destination(requested.section)}?:requested
+
+        fun destination(section:String):String=when{
+            section.startsWith("Astra:")->"Astra"
+            section in setOf("Activity","Organize","Intelligence","Taxonomy","Review","Review:files","Asterion Bridges")->"Organising"
+            section in setOf("Modules","Search","Suggestions","Transfers","Creators","Indexed sources")||
+                section.startsWith("Indexed sources:")||section.startsWith("Acquire:")->"Downloading"
+            section.startsWith("Core:")->if(section.substringAfter(":") in setOf("LibraryBrowser","FolderBrowser","Search","AdvancedSearch","SemanticSearch","CharacterPage","SeriesPage","ImageViewer","Collections"))"Library" else "Organising"
+            else->"Library"
+        }
+
         /** Aggregate scope remains aggregate; an explicit account must follow the selected real folder. */
         fun folderAccount(current:String,target:String):String=if(current.isEmpty())current else target
 

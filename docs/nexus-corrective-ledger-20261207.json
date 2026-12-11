@@ -3,7 +3,7 @@
   "recorded_date": "2026-12-09",
   "branch": "work/nexus-production-correction-20261206",
   "starting_checkpoint": "7b8e30bccc38824171794af904583e063e34c8f7",
-  "code_candidate": "8085fb7d62514df5fb612b4a8a4ce6a0f0103128",
+  "code_candidate": "8ef45cc80e61c03fcccfc14d90e298379494e7e1",
   "release_ready": false,
   "completion": false,
   "owner_accepted": false,
@@ -3128,6 +3128,86 @@
         "app/src/test/java/com/asterion/nexus/NexusInstalledFieldComparisonTest.kt"
       ],
       "limits": "Compares explicitly corresponding series/character/tag fields, feature pairs/weights and sheet IDs/character/SHA; retains exact source rows and flags unknown columns/chunked fields, missing tables and ambiguous multiplicity instead of resolving them. No inferred semantic equivalence, complete relationship or archive-field mapping, native installed evidence admission, canonical merge, authority transfer or qualification. Full declared source/table coverage and chunk type enforced in new captures. No test execution."
+    },
+    {
+      "id": "C171",
+      "scope": "Whole retained cloud-folder SQL ordering, revision-bound keyset continuation, contextual metadata filters and persistent cloud/device view choices",
+      "status": "implemented/unverified",
+      "files": [
+        "rounder/src/main/java/com/openlocal/office/core/FgDirectoryOrder.java",
+        "rounder/src/main/java/com/openlocal/office/core/FgTeraboxSearchIndex.java",
+        "app/src/main/java/com/asterion/nexus/NexusCloudMediaPane.kt",
+        "app/src/main/java/com/asterion/nexus/NexusCloudPlaybackCursor.kt",
+        "app/src/main/java/com/asterion/nexus/NexusDeviceFolders.kt",
+        "app/src/main/java/com/asterion/nexus/NexusFolderMetadataFilter.kt"
+      ],
+      "tests": [
+        "scripts/test_nexus_directory_order.py"
+      ],
+      "limits": "Two executed Java/SQLite regressions cover all seven orders over 517 shuffled rows each, repeated values, unknown metadata and zero size. Android compilation, existing-data migration and device behavior remain unqualified. Device providers without a retained catalogue still require complete direct-child enumeration for global sort. Canonical/tag/rating and cross-source search filters remain separate open requirements. No Files implementation or runtime pin change.",
+      "android_compilation": "passed",
+      "physical_device_accepted": false,
+      "commit": "c7cf5e364945ff35d879e286a7c6f6730609209b"
+    },
+    {
+      "id": "C172",
+      "scope": "Fourth contextual Astra destination with embedded shared native surface, retained direct destination context, optional donor-identity projects, real inspected-file continuation and owner Home shortcuts",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/asterion/nexus/NexusAstraPane.kt",
+        "app/src/main/java/com/asterion/nexus/NexusAstraRecents.kt",
+        "app/src/main/java/com/asterion/nexus/NexusNativeSurface.kt",
+        "app/src/main/java/com/asterion/nexus/NexusNativeAsterionActivity.kt",
+        "app/src/main/java/com/asterion/nexus/NexusPremiumHomeActivity.kt",
+        "app/src/main/java/com/asterion/nexus/NexusNavigationFrame.kt",
+        "app/src/main/java/com/asterion/nexus/NexusLibraryHome.kt",
+        "astra/creation/build.gradle.kts",
+        "astra/writer-core/build.gradle.kts",
+        "settings.gradle.kts"
+      ],
+      "tests": [
+        "app/src/test/java/com/asterion/nexus/NexusNavigationFrameTest.kt",
+        "scripts/test_unified_nexus_contract.py",
+        "scripts/test_nexus_native_runtime_integration.py",
+        "astra/writer-core/src/test/kotlin/com/asterion/writing/RetainedJournalTest.kt"
+      ],
+      "limits": "Actual pinned Astra workflow/geometry/audio and compatible Writer persistence sources are reused. Donor Android apps, native runtimes, conventional Writer model manager, prompt assembly and generator services are excluded. Existing PackageView is the single derivative renderer; actual final production, full methodology workflow bridging, initial operative files, background native production and phone usability remain open. No source or owner quality acceptance inferred from a functional route.",
+      "android_compilation": "passed",
+      "physical_device_accepted": false,
+      "commit": "8ef45cc80e61c03fcccfc14d90e298379494e7e1"
+    },
+    {
+      "id": "C173",
+      "scope": "Remember owner-selected public compute configuration for one exact source revision and dependency set; reread retained URI and reject changed configuration",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/asterion/nexus/NexusNativeOpeningSettings.kt",
+        "app/src/main/java/com/asterion/nexus/NexusNativeSurface.kt"
+      ],
+      "tests": [
+        "scripts/test_nexus_native_runtime_integration.py"
+      ],
+      "limits": "Only explicitly selected public trust configuration and its digest are retained; actual native signature, resource and authority checks remain mandatory. No private signing keys, training/canonical rights or automatic computation on open. Full simple acquisition/creation/training/benchmarking workflow, configured signer management, restart and permission-revocation behavior remain unqualified.",
+      "android_compilation": "passed",
+      "physical_device_accepted": false,
+      "commit": "8ef45cc80e61c03fcccfc14d90e298379494e7e1"
+    },
+    {
+      "id": "C174",
+      "scope": "Persistent whole-index cloud Library search sorting and literal observed-metadata filtering before pagination, with unknown sizes preserved and catalogue revision checks",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/asterion/nexus/NexusFolderSearch.kt",
+        "rounder/src/main/java/com/openlocal/office/core/FgTeraboxSearchIndex.java",
+        "scripts/test_nexus_directory_order.py"
+      ],
+      "tests": [
+        "scripts/test_nexus_directory_order.py"
+      ],
+      "limits": "Executed Java/SQLite order and additive migration tests exercise all seven orders, ties, unknown versus zero, transactions, moves, deletion and unaffected accounts. One indexed account orders without full UI enumeration; aggregate account order waits for complete relevant result prefixes. Device folders without a retained index still enumerate direct children for global sort. Canonical/tag/rating and combined device/text/retained-source search sorting are separate remaining obligations; Android and physical qualification remain open.",
+      "android_compilation": "passed",
+      "physical_device_accepted": false,
+      "commit": "8ef45cc80e61c03fcccfc14d90e298379494e7e1"
     }
   ],
   "requirements": [
@@ -3947,7 +4027,8 @@
         "C27",
         "C29",
         "C30",
-        "C62"
+        "C62",
+        "C172"
       ],
       "physical_device_accepted": false,
       "closed": false,
@@ -4837,7 +4918,8 @@
         "C27",
         "C29",
         "C30",
-        "C62"
+        "C62",
+        "C172"
       ],
       "physical_device_accepted": false,
       "closed": false,
@@ -5686,7 +5768,8 @@
         "C27",
         "C29",
         "C30",
-        "C62"
+        "C62",
+        "C172"
       ],
       "physical_device_accepted": false,
       "closed": false,
@@ -7980,7 +8063,9 @@
         "C18",
         "C27",
         "C29",
-        "C30"
+        "C30",
+        "C171",
+        "C174"
       ],
       "physical_device_accepted": false,
       "closed": false,
@@ -8391,7 +8476,8 @@
         "C18",
         "C27",
         "C29",
-        "C30"
+        "C30",
+        "C172"
       ],
       "physical_device_accepted": false,
       "closed": false,
@@ -9442,7 +9528,9 @@
       "required_evidence": [],
       "baseline_remaining": "Source imported or adapted; donor-wide runtime/phone parity is not established by this register.",
       "current_status": "open",
-      "current_change_ids": [],
+      "current_change_ids": [
+        "C173"
+      ],
       "physical_device_accepted": false,
       "closed": false
     },
@@ -10419,7 +10507,8 @@
       "current_change_ids": [
         "C4",
         "C9",
-        "C17"
+        "C17",
+        "C172"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -10438,7 +10527,9 @@
         "C11",
         "C12",
         "C16",
-        "C62"
+        "C62",
+        "C172",
+        "C174"
       ],
       "physical_device_accepted": false,
       "closed": false,
@@ -10522,7 +10613,8 @@
       "current_change_ids": [
         "C2",
         "C9",
-        "C62"
+        "C62",
+        "C172"
       ],
       "physical_device_accepted": false,
       "closed": false,
@@ -10617,7 +10709,8 @@
       "current_status": "open",
       "current_change_ids": [
         "C2",
-        "C62"
+        "C62",
+        "C172"
       ],
       "physical_device_accepted": false,
       "closed": false,
@@ -10637,7 +10730,8 @@
         "C9",
         "C11",
         "C12",
-        "C62"
+        "C62",
+        "C172"
       ],
       "physical_device_accepted": false,
       "closed": false,
@@ -10863,7 +10957,8 @@
       "authority": "Asterion_Nexus_Complete_Corrective_Roadmap.md section 2 and latest owner message",
       "current_status": "implemented/unverified",
       "current_change_ids": [
-        "C4"
+        "C4",
+        "C174"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -11343,12 +11438,15 @@
       "baseline_status": "PARTIALLY_IMPLEMENTED",
       "required_evidence": "Compare adaptive physical layouts, gesture responsiveness and legibility across all contexts.",
       "current_status": "open",
-      "current_change_ids": [],
+      "current_change_ids": [
+        "C172"
+      ],
       "physical_device_accepted": false,
       "closed": false,
       "current_functional_system_ids": [
         "SYS-UI-NAV-LIBRARY-DOWNLOADS-20261209"
-      ]
+      ],
+      "latest_owner_requirement": "December 11: exactly four direct N-A contextual destinations, adding Astra to Library, Organising and Downloading; the earlier three-destination count is superseded, while one launcher and immersion remain binding."
     },
     {
       "namespace": "recovery_workflow",
@@ -16157,5 +16255,124 @@
       "owner_local_failure_receipt": "https://github.com/Azrazieliz/Asterion-Control-Bridge/blob/main/results/nexus-016-1edd-gradle-failure-detail-20261210-01.json",
       "verification": "Corrected exact-source Android native and release build pending"
     }
+  },
+  "definitive_implementation_20261211": {
+    "reference": "Asterion_Nexus_Consolidated_Completion_Review.docx (read entire document)",
+    "nexusBaseline": "4a27ddf648c04c3806c01b876255333c95ae85fa",
+    "wp09FinalSourceComplete": false,
+    "runtimePinAdvanced": false,
+    "sourceChanges": [
+      "C171",
+      "C172",
+      "C173",
+      "C174"
+    ],
+    "operationallyQualified": false,
+    "apkBuilt": false,
+    "transferred": false,
+    "installed": false,
+    "ownerAccepted": false,
+    "astraSource": "27bf07f996cb5c5031080c47415a1351d7e838f0",
+    "controlObservations": {
+      "pc": "results/nexus-definitive-20261211-42380-health-01.json",
+      "dependencyResolution": "results/nexus-definitive-20261211-42380-gradle-dependencies-03.json",
+      "phone": "results/nexus-definitive-20261211-42380-phone-status-04.json",
+      "device": "SM-S948B",
+      "reachable": true,
+      "captureActive": false
+    },
+    "publishing": "Local commits only: automatic approval review rejected pushing source to origin without explicit approval; remote production branch remains at the original 4a27 checkpoint.",
+    "functionalQualification": "Open. These source corrections do not complete the entire Nexus/Astra product or any upstream Files competency.",
+    "wp09ObservedSourceAnchor": "7aa26dc133d5d81bd0b0f091fbffee28e5fad205",
+    "wp09PinMayAdvance": false,
+    "localValidation": {
+      "androidSourceCompilation": "passed, including the final changed sources recompiled for JVM regressions; genuine pinned upstream Java API, Kotlin and Java; no native binary build or APK",
+      "corpusOfflineTests": {
+        "tests": 123,
+        "passed": 122,
+        "skipped": 1
+      },
+      "directoryJavaSqliteTests": {
+        "tests": 3,
+        "passed": 3
+      },
+      "nativeHostContractTests": {
+        "tests": 3,
+        "passed": 3
+      },
+      "catalogueDeltaTests": {
+        "tests": 2,
+        "passed": 2
+      },
+      "releaseAdmissionFixtureTests": {
+        "tests": 6,
+        "passed": 6
+      },
+      "uiContract": "passed",
+      "specification": "passed",
+      "fullJvmRegression": {
+        "status": "passed",
+        "modules": {
+          "rounder": {
+            "tests": 3,
+            "failures": 0,
+            "errors": 0,
+            "skipped": 0,
+            "passed": 3
+          },
+          "fusion": {
+            "tests": 507,
+            "failures": 0,
+            "errors": 0,
+            "skipped": 112,
+            "passed": 395
+          },
+          "app": {
+            "tests": 1609,
+            "failures": 0,
+            "errors": 0,
+            "skipped": 13,
+            "passed": 1596
+          },
+          "creation": {
+            "tests": 23,
+            "failures": 0,
+            "errors": 0,
+            "skipped": 0,
+            "passed": 23
+          },
+          "sound-core": {
+            "tests": 3,
+            "failures": 0,
+            "errors": 0,
+            "skipped": 0,
+            "passed": 3
+          },
+          "writer-core": {
+            "tests": 2,
+            "failures": 0,
+            "errors": 0,
+            "skipped": 0,
+            "passed": 2
+          },
+          "foundry-core": {
+            "tests": 22,
+            "failures": 0,
+            "errors": 0,
+            "skipped": 0,
+            "passed": 22
+          }
+        },
+        "passed": 2044,
+        "skipped": 125,
+        "androidDeviceInstrumentationRuns": 0,
+        "sourceCommit": "8ef45cc80e61c03fcccfc14d90e298379494e7e1"
+      },
+      "physicalQualification": "not performed",
+      "frozenProviders": "source candidate verification passed; two existing transport changes still require strict physical acceptance; release gate unchanged",
+      "writerReuse": "Compiled adapter JAR inspected: no SingleModelHost, DraftEngine, NarrativeController or ModelContracts classes.",
+      "qualificationBoundary": "These are actual source/JVM/offline checks. No native product inference, acquisition, learning, phone UI, migration cutover, signed APK, transfer or installation was qualified."
+    },
+    "testedSourceCommit": "8ef45cc80e61c03fcccfc14d90e298379494e7e1"
   }
 }

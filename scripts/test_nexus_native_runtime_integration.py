@@ -8,7 +8,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 class NativeRuntimeIntegration(unittest.TestCase):
     def test_retained_export_is_bound_to_explicit_current_document(self):
-        source = (ROOT / "app/src/main/java/com/asterion/nexus/NexusNativeAsterionActivity.kt").read_text()
+        source = (ROOT / "app/src/main/java/com/asterion/nexus/NexusNativeSurface.kt").read_text()
         self.assertIn("surface.setOutputPicker", source)
         self.assertIn("Intent.ACTION_CREATE_DOCUMENT", source)
         self.assertIn("choice.surface!==view", source)
@@ -17,10 +17,10 @@ class NativeRuntimeIntegration(unittest.TestCase):
         self.assertIn("NexusNativeOutputGrant.admitted", source)
         self.assertIn("Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION", source)
         self.assertIn("choice.selection.selected(uri)", source)
-        self.assertIn("inputSelection=null;outputChoice=null", source)
+        self.assertIn("inputChoice=null;outputChoice=null", source)
 
     def test_native_view_worker_drains_before_session_release(self):
-        source = (ROOT / "app/src/main/java/com/asterion/nexus/NexusNativeAsterionActivity.kt").read_text()
+        source = (ROOT / "app/src/main/java/com/asterion/nexus/NexusNativeSurface.kt").read_text()
         self.assertIn("old.closeWithRelease{drained.countDown()}", source)
         self.assertIn("drained.await()\n                val previous=active;active=null", source)
         self.assertIn("try{drained.await();active?.close()}", source)

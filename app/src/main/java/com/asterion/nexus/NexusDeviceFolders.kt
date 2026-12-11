@@ -110,6 +110,7 @@ internal fun NexusDeviceFolders(
 ){
     val activity=LocalContext.current as Activity
     val registry=remember(activity){NexusSourceRegistry(activity)}
+    val viewPrefs=remember(activity){activity.getSharedPreferences("nexus_device_folder_views",Context.MODE_PRIVATE)}
     var roots by remember{mutableStateOf(registry.roots().filter{it.authority!=FgTeraboxDocumentsProvider.AUTHORITY})}
     val lifecycle=androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
     DisposableEffect(lifecycle,registry){
@@ -265,8 +266,21 @@ internal fun NexusDeviceFolders(
                 if(!busy&&next&&rows.isNotEmpty()&&loadedOffset==offset)offset+=96
             }
             var columns by rememberSaveable{mutableIntStateOf(3)}
-            var viewFilter by rememberSaveable{mutableStateOf("All")}
-            var viewOrder by rememberSaveable{mutableStateOf("Folder order")}
+            var filterName by rememberSaveable{mutableStateOf(viewPrefs.getString("name:$folderKey","").orEmpty())}
+            var filterMinimum by rememberSaveable{mutableStateOf(viewPrefs.getString("minimum:$folderKey","").orEmpty())}
+            var filterMaximum by rememberSaveable{mutableStateOf(viewPrefs.getString("maximum:$folderKey","").orEmpty())}
+            val metadataFilter=NexusFolderMetadataFilter(filterName,filterMinimum.toLongOrNull(),filterMaximum.toLongOrNull())
+            val viewFilter=org.json.JSONArray(listOf(filterName,filterMinimum,filterMaximum)).toString()
+            var filterDialog by remember{mutableStateOf(false)}
+            var viewOrder by rememberSaveable{mutableStateOf(viewPrefs.getString("order:$folderKey","Folder order")
+                ?.takeIf{it in NexusFolderViewPolicy.orders}?:"Folder order")}
+            LaunchedEffect(viewOrder,viewFilter){
+                viewPrefs.edit().putString("order:$folderKey",viewOrder).putString("name:$folderKey",filterName)
+                    .putString("minimum:$folderKey",filterMinimum).putString("maximum:$folderKey",filterMaximum).apply()
+            }
+            if(filterDialog)NexusFolderMetadataFilterDialog(metadataFilter,{filterDialog=false}){value->
+                filterName=value.name;filterMinimum=value.minimum?.toString().orEmpty();filterMaximum=value.maximum?.toString().orEmpty()
+            }
             var viewMenu by remember{mutableStateOf(false)}
             var selected by rememberSaveable{mutableStateOf(emptyList<String>())}
             var selectionQuery by rememberSaveable{mutableStateOf(query)}
@@ -298,10 +312,10 @@ internal fun NexusDeviceFolders(
             val orderReady=!next&&problem.isBlank()
             val filtered=rows.filter{row->
                 (query.isBlank()||row.name.contains(query.trim(),ignoreCase=true))&&
-                    NexusFolderViewPolicy.accepts(viewFilter,names.joinToString("/")+"/"+row.name,row.mime,row.folder)
+                    metadataFilter.accepts(row.name,row.size,row.folder)
             }
             val shown=NexusFolderViewPolicy.ordered(filtered,viewOrder,orderReady,{it.name},{it.modified},{it.size},{it.uri.toString()},{it.folder})
-            val anchorContext=org.json.JSONArray(listOf(query,viewFilter)).toString()
+            val anchorContext=org.json.JSONArray(listOf(query,if(metadataFilter.active)viewFilter else "All")).toString()
             LaunchedEffect(last,shown.size,busy,next,viewOrder,offset,loadedOffset){
                 if(!busy&&next&&rows.isNotEmpty()&&(viewOrder!="Folder order"||shown.isEmpty()||last>=shown.lastIndex-3))requestPage()
             }
@@ -340,12 +354,11 @@ internal fun NexusDeviceFolders(
                 Box{
                     NexusFloatingAction("Filter","Folder filter and order"){viewMenu=true}
                     DropdownMenu(expanded=viewMenu,onDismissRequest={viewMenu=false}){
-                        Text("File type",Modifier.padding(horizontal=12.dp,vertical=6.dp),fontSize=11.sp,color=NexusVisual.muted)
-                        NexusFolderViewPolicy.filters.forEach{filter->
-                            DropdownMenuItem(text={Text(if(filter=="All")"All files" else filter)},
-                                trailingIcon=if(filter==viewFilter){{NexusActionMark("Review",NexusVisual.silver,18)}}else null,
-                                onClick={viewFilter=filter;viewMenu=false})
-                        }
+                        DropdownMenuItem(text={Text(if(metadataFilter.active)"Edit active filter" else "Filter folder")},
+                            onClick={viewMenu=false;filterDialog=true})
+                        if(metadataFilter.active)DropdownMenuItem(text={Text("Clear filter")},onClick={
+                            viewMenu=false;filterName="";filterMinimum="";filterMaximum=""
+                        })
                         HorizontalDivider()
                         Text("Sort folder",Modifier.padding(horizontal=12.dp,vertical=6.dp),fontSize=11.sp,color=NexusVisual.muted)
                         NexusFolderViewPolicy.orders.forEach{order->

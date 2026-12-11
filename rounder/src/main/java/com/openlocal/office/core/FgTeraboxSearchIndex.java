@@ -55,7 +55,7 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         this(context,cloud,null,listener);
     }
     public FgTeraboxSearchIndex(Context context,FgTeraboxClient cloud,String scope,Listener listener) {
-        super(context.getApplicationContext(),"rounder-terabox-search-v1.db",null,14);
+        super(context.getApplicationContext(),"rounder-terabox-search-v1.db",null,15);
         this.cloud=cloud;
         this.context=context.getApplicationContext();
         this.boundScope=scope;
@@ -82,6 +82,24 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         createReconciliationTables(db);
         createPreviewDeltaIndex(db);
         createCorpusDeltaIndexes(db);
+        createDirectoryViews(db);
+    }
+    private static void createDirectoryViews(SQLiteDatabase db){
+        db.execSQL("CREATE TABLE directory_revisions(scope TEXT NOT NULL,generation INTEGER NOT NULL,parent TEXT NOT NULL,revision INTEGER NOT NULL,PRIMARY KEY(scope,generation,parent))");
+        db.execSQL("INSERT INTO directory_revisions SELECT scope,generation,parent,1 FROM objects GROUP BY scope,generation,parent");
+        for(String event:new String[]{"INSERT","DELETE"}){
+            String row=event.equals("INSERT")?"NEW":"OLD";
+            db.execSQL("CREATE TRIGGER directory_view_"+event.toLowerCase(java.util.Locale.ROOT)+" AFTER "+event+" ON objects BEGIN "+
+                "INSERT OR IGNORE INTO directory_revisions VALUES("+row+".scope,"+row+".generation,"+row+".parent,0); "+
+                "UPDATE directory_revisions SET revision=revision+1 WHERE scope="+row+".scope AND generation="+row+".generation AND parent="+row+".parent; END");
+        }
+        db.execSQL("CREATE TRIGGER directory_view_update AFTER UPDATE OF scope,generation,path,name,folder,kind,size,modified,parent,fs_id ON objects BEGIN "+
+            "INSERT OR IGNORE INTO directory_revisions VALUES(OLD.scope,OLD.generation,OLD.parent,0); "+
+            "INSERT OR IGNORE INTO directory_revisions VALUES(NEW.scope,NEW.generation,NEW.parent,0); "+
+            "UPDATE directory_revisions SET revision=revision+1 WHERE (scope=OLD.scope AND generation=OLD.generation AND parent=OLD.parent) OR (scope=NEW.scope AND generation=NEW.generation AND parent=NEW.parent); END");
+        db.execSQL("CREATE INDEX objects_directory_name ON objects(scope,generation,parent,folder DESC,name COLLATE NOCASE,path)");
+        db.execSQL("CREATE INDEX objects_directory_size ON objects(scope,generation,parent,folder DESC,size,path)");
+        db.execSQL("CREATE INDEX objects_directory_date ON objects(scope,generation,parent,folder DESC,modified,path)");
     }
     private static void createCorpusDeltaIndexes(SQLiteDatabase db){
         db.execSQL("CREATE INDEX IF NOT EXISTS objects_corpus_delta ON objects(scope,generation,intake_revision,path) WHERE folder=0");
@@ -180,6 +198,7 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         if(oldVersion<12)createReconciliationTables(db);
         if(oldVersion<13)createPreviewDeltaIndex(db);
         if(oldVersion<14)createCorpusDeltaIndexes(db);
+        if(oldVersion<15)createDirectoryViews(db);
     }
     private static final class State {
         int active,building;
@@ -952,6 +971,13 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         pendingQuery=null;
     }
     public synchronized void search(String text,String category,int offset,int request) {
+        search(text,category,offset,request,"Relevance","",null,null);
+    }
+    public synchronized void search(String text,String category,int offset,int request,String order,String filename,Long minimum,Long maximum) {
+        if(!"Relevance".equals(order))FgDirectoryOrder.orderBy(order);
+        if(filename==null||filename.length()>256||filename.indexOf('\0')>=0||
+            minimum!=null&&minimum<0||maximum!=null&&maximum<0||minimum!=null&&maximum!=null&&minimum>maximum)
+            throw new IllegalArgumentException("Invalid search filter");
         if(closed)return;
         cancelPendingQuery();
         final CancellationSignal cancellation=new CancellationSignal();
@@ -1013,10 +1039,16 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
                     }else if(category!=null&&!category.isEmpty()&&!category.equals("all")){
                         sql+=" AND o.kind=?";params.add(category);
                     }
-                    sql+=" ORDER BY CASE WHEN o.needle=? THEN 0 WHEN o.needle LIKE ? ESCAPE '\\' THEN 1 WHEN o.needle LIKE ? ESCAPE '\\' THEN 2 ELSE 3 END,o.needle,o.path LIMIT ? OFFSET ?";
-                    params.add(needle);
-                    params.add(FgFilenameSearch.escapeLike(needle)+"%");
-                    params.add("%"+FgFilenameSearch.escapeLike(needle)+"%");
+                    if(!filename.isEmpty()){sql+=" AND instr(lower(o.name),lower(?))>0";params.add(filename);}
+                    if(minimum!=null){sql+=" AND (o.folder=1 OR o.size>=?)";params.add(Long.toString(minimum));}
+                    if(maximum!=null){sql+=" AND (o.folder=1 OR o.size>=0 AND o.size<=?)";params.add(Long.toString(maximum));}
+                    if("Relevance".equals(order)){
+                        sql+=" ORDER BY CASE WHEN o.needle=? THEN 0 WHEN o.needle LIKE ? ESCAPE '\\' THEN 1 WHEN o.needle LIKE ? ESCAPE '\\' THEN 2 ELSE 3 END,o.needle,o.path";
+                        params.add(needle);
+                        params.add(FgFilenameSearch.escapeLike(needle)+"%");
+                        params.add("%"+FgFilenameSearch.escapeLike(needle)+"%");
+                    }else sql+=" ORDER BY "+FgDirectoryOrder.orderBy(order).replaceAll("\\b(folder|name|path|size|modified)\\b","o.$1");
+                    sql+=" LIMIT ? OFFSET ?";
                     params.add(Integer.toString(LIMIT+1));
                     params.add(Integer.toString(Math.max(0,offset)));
                     try(Cursor cursor=getReadableDatabase().rawQuery(sql,params.toArray(new String[0]),cancellation)){
@@ -1029,7 +1061,7 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
                                 .put("id",path).put("path",path)
                                 .put("name",name).put("title",name)
                                 .put("folder",cursor.getInt(3)!=0)
-                                .put("size",cursor.getLong(4))
+                                .put("size",cursor.isNull(4)?-1:cursor.getLong(4))
                                 .put("modified",cursor.getLong(5))
                                 .put("fs_id",Long.toString(cursor.getLong(10)))
                                 .put("searchPath",cursor.getString(6)).put("listingPage",cursor.getInt(7))
@@ -1384,7 +1416,7 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         public final int page;
         HomeMedia(String scope,Cursor row){
             this(scope,row.getString(0),row.getString(1),row.getString(2),
-                row.getLong(3),row.getLong(4),Long.toString(row.getLong(5)),row.getString(6),row.getInt(7));
+                row.isNull(3)?-1:row.getLong(3),row.isNull(4)?0:row.getLong(4),Long.toString(row.getLong(5)),row.getString(6),row.getInt(7));
         }
         HomeMedia(String scope,String path,String name,String kind,long size,long modified,String objectId,String parent,int page){
             this.scope=scope;this.path=path;this.name=name;this.kind=kind;this.size=size;
@@ -1497,6 +1529,72 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
             throw new java.io.IOException("Directory catalogue generation changed");
         return new RetainedDirectoryPage(rows,more?rows.get(rows.size()-1).path:null,gen);
     }
+    /** Whole-folder SQL order/filter over retained rows. A cursor binds the
+     * query, catalogue, generation and this directory's mutation sequence.
+     * Changes elsewhere in a large Library do not invalidate this view. */
+    public RetainedDirectoryPage retainedDirectoryView(String directory,String after,int limit,
+            int expectedGeneration,String order,String name,Long minimum,Long maximum)throws java.io.IOException{
+        FgDirectoryOrder.orderBy(order); // validate before opening the database
+        if(name==null || name.length()>256 || name.indexOf('\0')>=0 ||
+            minimum!=null&&minimum<0 || maximum!=null&&maximum<0 ||
+            minimum!=null&&maximum!=null&&minimum>maximum)
+            throw new IllegalArgumentException("Invalid folder filter");
+        RetainedDirectoryPage baseline=retainedDirectoryPage(directory,"",1,expectedGeneration);
+        if(baseline==null)return null;
+        String scope=connectedScope();cloud.requireScope(scope);
+        String binding=new JSONArray().put(corpusCatalogueIdentity()).put(scope).put(directory)
+            .put(baseline.generation).put(order).put(name).put(minimum).put(maximum).toString();
+        SQLiteDatabase db=getReadableDatabase();
+        db.beginTransactionNonExclusive();
+        try{
+            State state=state(db,scope);
+            if((state.active>0?state.active:state.building)!=baseline.generation)
+                throw new java.io.IOException("Folder catalogue changed; refresh the folder");
+            long revision=0;
+            try(Cursor c=db.rawQuery("SELECT revision FROM directory_revisions WHERE scope=? AND generation=? AND parent=?",
+                    new String[]{scope,Integer.toString(baseline.generation),directory})){
+                if(c.moveToFirst())revision=c.getLong(0);
+            }
+            ArrayList<String> args=new ArrayList<>(java.util.Arrays.asList(scope,Integer.toString(baseline.generation),directory));
+            String where="scope=? AND generation=? AND parent=?";
+            if(!name.isEmpty()){where+=" AND instr(lower(name),lower(?))>0";args.add(name);}
+            if(minimum!=null){where+=" AND (folder=1 OR size>=?)";args.add(Long.toString(minimum));}
+            if(maximum!=null){where+=" AND (folder=1 OR size>=0 AND size<=?)";args.add(Long.toString(maximum));}
+            if(after!=null&&!after.isEmpty()){
+                try{
+                    if(after.length()>16384)throw new IllegalArgumentException();
+                    JSONObject cursor=new JSONObject(after);
+                    if(!cursor.getString("binding").equals(binding)||cursor.getLong("revision")!=revision)
+                        throw new java.io.IOException("Folder or filter changed; refresh the folder");
+                    String path=cursor.getString("path");
+                    try(Cursor last=db.rawQuery("SELECT name,folder,size,modified FROM objects WHERE scope=? AND generation=? AND parent=? AND path=?",
+                            new String[]{scope,Integer.toString(baseline.generation),directory,path})){
+                        if(!last.moveToFirst())throw new java.io.IOException("Folder cursor is no longer available");
+                        FgDirectoryOrder.Predicate keyset=FgDirectoryOrder.after(order,path,last.getString(0),last.getInt(1)==1,
+                            last.isNull(2)?-1:last.getLong(2),last.isNull(3)?0:last.getLong(3));
+                        where+=" AND "+keyset.sql;args.addAll(keyset.args);
+                    }
+                }catch(org.json.JSONException|IllegalArgumentException e){throw new java.io.IOException("Invalid folder continuation",e);}
+            }
+            args.add(Integer.toString(limit+1));
+            ArrayList<HomeMedia> rows=new ArrayList<>(limit);boolean more=false;
+            try(Cursor c=db.rawQuery("SELECT path,name,kind,size,modified,fs_id,parent,listing_page FROM objects WHERE "+where+
+                    " ORDER BY "+FgDirectoryOrder.orderBy(order)+" LIMIT ?",args.toArray(new String[0]))){
+                while(c.moveToNext()){
+                    if(Thread.currentThread().isInterrupted())throw new java.io.InterruptedIOException("Folder query cancelled");
+                    if(rows.size()==limit){more=true;break;}
+                    rows.add(new HomeMedia(scope,c));
+                }
+            }
+            String next=null;
+            if(more)try{next=new JSONObject().put("binding",binding).put("revision",revision)
+                .put("path",rows.get(rows.size()-1).path).toString();}
+                catch(org.json.JSONException e){throw new java.io.IOException(e);}
+            cloud.requireScope(scope);db.setTransactionSuccessful();
+            return new RetainedDirectoryPage(rows,next,baseline.generation);
+        }finally{db.endTransaction();}
+    }
+
     /** Queue exactly this already indexed folder, retaining its last
      * known baseline and any partially reconciled provider page cursor.
      * The ordinary recursive scanner can consume the same durable task. */

@@ -1,5 +1,7 @@
 # Nexus approved experience, organisation and acquisition — 2026-11-27
 
+11 December 2026 supersession: the definitive Nexus implementation directive and full consolidated completion review control affected older choices below. The application has exactly four direct N-A contextual destinations: Library, Organising, Downloading and Astra. Home is an owner-customizable application context using real locations, continuation, active work and recommendations. Astra directly hosts Art, Sound, Writer and Foundry around the one Files runtime; no independent specialist app/model services. December 7/8 sorting, perpendicular metadata and continuous operation corrections remain binding. Source implementation, device qualification and owner acceptance remain separate.
+
 **Authority:** owner-confirmed design decisions, including the final correction that ratings belong to opened file metadata and module tiles replace lists only. This is a normative product contract, not implementation/device acceptance. It supersedes conflicting UI examples and proposed naming conventions from 2026-11-26. All non-conflicting approved functionality remains mandatory.
 
 ## 1. One application, three logical destinations

@@ -132,8 +132,24 @@ class NexusPremiumHomeActivity : ComponentActivity() {
     }
     private fun navigate(route:String){
         if(route==activeSection)return
+        val previous=frame()
+        val from=NexusNavigationFrame.destination(previous.section)
+        val to=NexusNavigationFrame.destination(route)
+        val settings=getSharedPreferences("nexus_destination_context",Context.MODE_PRIVATE)
+        settings.edit().putString(from,previous.encode()).apply()
+        val retained=if(from!=to)NexusNavigationFrame.decode(settings.getString(to,"").orEmpty())else null
+        val target=retained?.takeIf{it.section==route||route=="Library"&&it.section in setOf("Library","CoreGallery","Library:DeviceFolders","Library:RetainedSearch")}
+            ?:previous.copy(section=route,query="",search=false)
         recordFrame()
-        restore(frame().copy(section=route,query="",search=false))
+        restore(target)
+    }
+    private fun switchDestination(fallback:String){
+        val current=frame()
+        val settings=getSharedPreferences("nexus_destination_context",Context.MODE_PRIVATE)
+        settings.edit().putString(NexusNavigationFrame.destination(current.section),current.encode()).apply()
+        val requested=current.copy(section=fallback,query="",search=false)
+        val saved=NexusNavigationFrame.decode(settings.getString(NexusNavigationFrame.destination(fallback),"").orEmpty())
+        recordFrame();restore(NexusNavigationFrame.resumeDestination(requested,saved))
     }
     private fun changeStorage(cloud:Boolean,account:String){
         val target=frame().copy(section="Library",cloud=true,account=account,query="",search=false)
@@ -255,7 +271,7 @@ class NexusPremiumHomeActivity : ComponentActivity() {
                             NexusFileOpen.open(this,uri,item.mime,item.displayName)
                         }.onFailure{error="Cannot open file: "+it.javaClass.simpleName}
                     },
-                    onRoute=::navigate,
+                    onRoute=::navigate,onSwitchDestination=::switchDestination,
                     onReturn=::returnToPrevious,
                     previewEnabled=previewEnabled,
                     onOpenAt={item,position->
@@ -514,7 +530,7 @@ private fun NexusHome(
     cloudMedia:Boolean,cloudAccountScope:String,onStorage:(Boolean,String)->Unit,
     showSearch:Boolean,onShowSearch:(Boolean)->Unit,
     onMore:()->Unit,onImport:()->Unit,onOpenFile:()->Unit,onAcquire:()->Unit,
-    onOpen:(NexusRegistry.Item)->Unit,onRoute:(String)->Unit,onReturn:()->Boolean,
+    onOpen:(NexusRegistry.Item)->Unit,onRoute:(String)->Unit,onSwitchDestination:(String)->Unit,onReturn:()->Boolean,
     previewEnabled:Boolean,onOpenAt:(NexusRegistry.Item,Long)->Unit,
     onLibraryRefresh:()->Unit,
     onWorkspaceOpen:(Uri,String,String,Int)->Unit
@@ -523,7 +539,8 @@ private fun NexusHome(
     val contexts=mapOf(
         "Library" to listOf("Home","Folders"),
         "Organising" to listOf("Activity","Taxonomy","Review","Asterion Bridges"),
-        "Downloading" to listOf("Modules","Suggestions","Search","Transfers")
+        "Downloading" to listOf("Modules","Suggestions","Search","Transfers"),
+        "Astra" to listOf("Art","Sound","Writer","Foundry")
     )
     val navigationPrefs=remember(activity){activity.getSharedPreferences("nexus_library_navigation",Context.MODE_PRIVATE)}
     var libraryContext by rememberSaveable { mutableStateOf(
@@ -535,7 +552,11 @@ private fun NexusHome(
     var downloadingContext by rememberSaveable { mutableStateOf(
         if(section in contexts.getValue("Downloading")) section else
             navigationPrefs.getString("downloading_context","Modules").orEmpty().takeIf{it in contexts.getValue("Downloading")} ?: "Modules") }
+    var astraContext by rememberSaveable { mutableStateOf(
+        section.takeIf{it.startsWith("Astra:")}?.substringAfter(":")
+            ?: navigationPrefs.getString("astra_context","Art").orEmpty().takeIf{it in contexts.getValue("Astra")} ?: "Art") }
     LaunchedEffect(section){
+        if(section.startsWith("Astra:"))astraContext=section.substringAfter(":")
         when(section){
             "Home" -> libraryContext="Home"
             "Library","CoreGallery","Library:DeviceFolders","Library:RetainedSearch" -> libraryContext="Folders"
@@ -545,10 +566,10 @@ private fun NexusHome(
             "Creators" -> downloadingContext="Modules" // Legacy route only; following belongs to its module.
         }
     }
-    LaunchedEffect(libraryContext,organisingContext,downloadingContext){
+    LaunchedEffect(libraryContext,organisingContext,downloadingContext,astraContext){
         navigationPrefs.edit().putString("library_context",libraryContext)
             .putString("organising_context",organisingContext)
-            .putString("downloading_context",downloadingContext).apply()
+            .putString("downloading_context",downloadingContext).putString("astra_context",astraContext).apply()
     }
     val workspaceStates=rememberSaveableStateHolder()
     var showMore by rememberSaveable { mutableStateOf(false) }
@@ -610,6 +631,7 @@ private fun NexusHome(
     val librarySearch=cloudContent||section=="Library:DeviceFolders"
     val episodeContext=section=="EpisodeAssembly"
     val destination=when{
+        section.startsWith("Astra:")->"Astra"
         acquisitionModule != null || section.startsWith("Indexed sources:") -> "Downloading"
         coreContext->if(coreInLibrary)"Library" else "Organising"
         else->when(section){
@@ -621,6 +643,7 @@ private fun NexusHome(
     val context=when(destination){
         "Organising"->organisingContext
         "Downloading"->downloadingContext
+        "Astra"->astraContext
         else->libraryContext
     }
     var specialistOrigin by rememberSaveable{mutableStateOf("")}
@@ -633,19 +656,21 @@ private fun NexusHome(
             onRoute(route)
         }
     }
-    fun select(target:String,choice:String){
+    fun select(target:String,choice:String,resume:Boolean=false){
         specialistOrigin=""
         focus.clearFocus() // Activity snapshots old query/filter/account before switching.
+        fun route(value:String){if(resume)onSwitchDestination(value)else onRoute(value)}
         when(target){
             "Library"->{
                 libraryContext=choice
-                onRoute(if(choice=="Home")"Home" else "Library")
+                route(if(choice=="Home")"Home" else "Library")
             }
             "Organising"->{
                 if(choice in contexts.getValue("Organising"))organisingContext=choice
-                onRoute(choice)
+                route(choice)
             }
-            "Downloading"->{downloadingContext=choice;onRoute(choice)}
+            "Downloading"->{downloadingContext=choice;route(choice)}
+            "Astra"->{astraContext=choice;route("Astra:"+choice)}
         }
     }
     // Close contextual navigation first. Back must not become a chrome toggle.
@@ -782,7 +807,7 @@ private fun NexusHome(
     }
     @Composable fun DestinationNavigation(){
         NexusFloatingPill{
-            listOf("Library" to "Folder","Organising" to "Organise","Downloading" to "Download").forEach{(target,mark)->
+            listOf("Library" to "Folder","Organising" to "Organise","Downloading" to "Download","Astra" to "Astra").forEach{(target,mark)->
                 Box{
                     IconButton(onClick={
                         showTools=false;toolGroup=""
@@ -792,8 +817,9 @@ private fun NexusHome(
                             select(target,when(target){
                                 "Library"->libraryContext
                                 "Organising"->organisingContext
+                                "Astra"->astraContext
                                 else->downloadingContext
-                            })
+                            },resume=true)
                         }
                     },modifier=Modifier.size(48.dp)){
                         NexusActionMark(mark,if(target==destination)NexusVisual.silver else NexusVisual.muted,23,target)
@@ -811,7 +837,13 @@ private fun NexusHome(
             }
         }
     }
-    CompositionLocalProvider(LocalNexusChromeVisible provides (!showSearch&&chromeVisible)){
+    CompositionLocalProvider(LocalNexusChromeVisible provides (!showSearch&&chromeVisible),
+        LocalNexusContentInteraction provides {
+            if(!searchOpen){
+                lastMovement.set(android.os.SystemClock.elapsedRealtime())
+                chromeVisible=false;showMore=false;showTools=false;toolGroup=""
+            }
+        }){
     BoxWithConstraints(Modifier.fillMaxSize().background(CanvasColor).imePadding().nestedScroll(scrollObserver)
         .semantics{customActions=listOf(CustomAccessibilityAction("Open navigation"){chromeVisible=true;showMore=false;true})}){
         val stackedChrome=maxWidth<280.dp
@@ -844,6 +876,8 @@ private fun NexusHome(
                         onStorage(true,NexusNavigationFrame.folderAccount(effectiveCloudScope,target.scope))
                     },onLibraryRefresh=onLibraryRefresh,
                     customization=customizeHome,onCloseCustomization={customizeHome=false})
+            }else if(destination=="Astra"){
+                NexusAstraPane(astraContext,Modifier.weight(1f).fillMaxWidth())
             }else if(cloudContent){
                 Box(Modifier.weight(1f).fillMaxWidth()){
                     NexusCloudMediaPane(category,query,previewEnabled,effectiveCloudScope,onWorkspaceOpen,
@@ -1019,6 +1053,7 @@ private fun NexusHome(
 }
 
 internal val LocalNexusChromeVisible=staticCompositionLocalOf{true}
+internal val LocalNexusContentInteraction=staticCompositionLocalOf<()->Unit>{{}}
 
 @Composable
 internal fun NexusFloatingPill(modifier:Modifier=Modifier,content:@Composable RowScope.()->Unit){
@@ -1047,6 +1082,7 @@ internal fun NexusActionMark(name:String,tint:Color,diameter:Int,description:Str
         when(name){
             "Organise"->{line(4f,5f,20f,5f);line(4f,12f,20f,12f);line(4f,19f,20f,19f);line(8f,3f,8f,7f);line(16f,10f,16f,14f);line(11f,17f,11f,21f)}
             "Refresh"->{line(5f,10f,7f,5f);line(7f,5f,15f,3f);line(15f,3f,21f,9f);line(21f,9f,17f,9f);line(21f,9f,21f,5f);line(19f,14f,17f,19f);line(17f,19f,9f,21f);line(9f,21f,3f,15f);line(3f,15f,7f,15f)}
+            "Astra"->{line(12f,2f,15f,9f);line(15f,9f,22f,12f);line(22f,12f,15f,15f);line(15f,15f,12f,22f);line(12f,22f,9f,15f);line(9f,15f,2f,12f);line(2f,12f,9f,9f);line(9f,9f,12f,2f)}
             "Download"->{line(12f,3f,12f,16f);line(6f,10f,12f,16f);line(12f,16f,18f,10f);line(4f,17f,4f,21f);line(4f,21f,20f,21f);line(20f,21f,20f,17f)}
             "Menu"->{for(y in listOf(6f,12f,18f))line(4f,y,20f,y)}
             "Filter"->{line(4f,5f,20f,5f);line(7f,12f,17f,12f);line(10f,19f,14f,19f)}

@@ -15,20 +15,30 @@ import java.security.MessageDigest
  * Retained catalogue keysets and provider page numbers are never interchanged. */
 data class NexusCloudPlaybackCursor(
     val scope:String,val folder:String,val query:String,val kind:String,
-    val page:Int,val generation:Int,val after:String,val boundary:String
+    val page:Int,val generation:Int,val after:String,val boundary:String,
+    val directoryOrder:String="",val filterName:String="",val minimum:Long?=null,val maximum:Long?=null
 ){
     init{
         require(scope.isNotBlank()&&folder.startsWith("/")&&folder.length<=4096&&
             folder.none{it=='\\'||it.isISOControl()}&&folder.split('/').none{it=="."||it==".."})
         require(kind=="video"||kind=="audio")
         require(page in 2..100000&&generation>=0)
-        if(generation>0)require(NexusFolderPolicy.directChild(folder,after)&&boundary.isEmpty())
-        else require(after.isEmpty()&&boundary.matches(Regex("[a-f0-9]{64}")))
+        if(generation>0){
+            require(boundary.isEmpty())
+            if(directoryOrder.isEmpty())require(NexusFolderPolicy.directChild(folder,after))
+            else{
+                require(directoryOrder in NexusFolderViewPolicy.orders&&after.length<=16384)
+                require(NexusFolderPolicy.directChild(folder,JSONObject(after).getString("path")))
+            }
+        }
+        else require(directoryOrder.isEmpty()&&after.isEmpty()&&boundary.matches(Regex("[a-f0-9]{64}")))
+        NexusFolderMetadataFilter(filterName,minimum,maximum)
     }
     data class Page(val items:List<NexusFileOpen.PlaybackItem>,val next:NexusCloudPlaybackCursor?)
     fun encode():String=JSONObject().put("scope",scope).put("folder",folder).put("query",query)
         .put("kind",kind).put("page",page).put("generation",generation).put("after",after)
-        .put("boundary",boundary).toString()
+        .put("boundary",boundary).put("directoryOrder",directoryOrder).put("filterName",filterName)
+        .put("minimum",minimum?:JSONObject.NULL).put("maximum",maximum?:JSONObject.NULL).toString()
     private fun nextPage(more:Boolean,after:String,boundary:String):NexusCloudPlaybackCursor?{
         if(!more)return null
         if(page==100000)throw IOException("Folder enumeration exceeded the provider page range")
@@ -40,7 +50,8 @@ data class NexusCloudPlaybackCursor(
         client.requireScope(scope)
         val result=if(generation>0){
             FgTeraboxSearchIndex(context,client,scope,null).use{index->
-                val retained=index.retainedDirectoryPage(folder,after,FgTeraboxClient.pageSize(),generation)
+                val retained=(if(directoryOrder.isEmpty())index.retainedDirectoryPage(folder,after,FgTeraboxClient.pageSize(),generation)
+                    else index.retainedDirectoryView(folder,after,FgTeraboxClient.pageSize(),generation,directoryOrder,filterName,minimum,maximum))
                     ?:throw IOException("Retained directory no longer available")
                 val rows=retained.rows.mapNotNull{row->
                     require(row.scope==scope&&NexusFolderPolicy.directChild(folder,row.path)){"Directory source changed"}
@@ -48,7 +59,7 @@ data class NexusCloudPlaybackCursor(
                     else matching(row.path,row.name,row.size,row.modified,row.objectId)
                 }
                 val next=retained.nextAfter
-                if(next!=null&&next<=after)throw IOException("Retained folder cursor did not advance")
+                if(next!=null&&(if(directoryOrder.isEmpty())next<=after else next==after))throw IOException("Retained folder cursor did not advance")
                 Page(rows,nextPage(next!=null,next.orEmpty(),""))
             }
         }else{
@@ -78,7 +89,8 @@ data class NexusCloudPlaybackCursor(
         return result
     }
     private fun matching(path:String,name:String,size:Long,modified:Long,objectId:String):NexusFileOpen.PlaybackItem?{
-        if(!FgTeraboxClient.mime(name).startsWith("$kind/")||!name.contains(query,ignoreCase=true))return null
+        if(!FgTeraboxClient.mime(name).startsWith("$kind/")||!name.contains(query,ignoreCase=true)||
+            !NexusFolderMetadataFilter(filterName,minimum,maximum).accepts(name,size,false))return null
         return playbackItem(scope,path,name,size,modified,objectId)
     }
     companion object{
@@ -90,7 +102,10 @@ data class NexusCloudPlaybackCursor(
         @JvmStatic fun decode(encoded:String):NexusCloudPlaybackCursor{
             val row=JSONObject(encoded)
             return NexusCloudPlaybackCursor(row.getString("scope"),row.getString("folder"),row.getString("query"),
-                row.getString("kind"),row.getInt("page"),row.getInt("generation"),row.getString("after"),row.getString("boundary"))
+                row.getString("kind"),row.getInt("page"),row.getInt("generation"),row.getString("after"),row.getString("boundary"),
+                row.optString("directoryOrder"),row.optString("filterName"),
+                if(row.has("minimum")&&!row.isNull("minimum"))row.getLong("minimum")else null,
+                if(row.has("maximum")&&!row.isNull("maximum"))row.getLong("maximum")else null)
         }
         @JvmStatic fun playbackItem(scope:String,path:String,name:String,size:Long,modified:Long,objectId:String):NexusFileOpen.PlaybackItem{
             val uri=FgTeraboxDocumentsProvider.uriForAccountVersion(scope,path,size,objectId,modified)

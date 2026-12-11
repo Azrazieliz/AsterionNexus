@@ -5,6 +5,7 @@ import android.content.Context
 import android.net.Uri
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -95,6 +96,11 @@ internal fun NexusLibraryHome(
     var continuation by remember { mutableStateOf(prefs.getBoolean("continuation", true)) }
     var showRecent by remember { mutableStateOf(prefs.getBoolean("recent_media", true)) }
     var showRecommendations by remember { mutableStateOf(prefs.getBoolean("recommendations", true)) }
+    var showCreative by remember { mutableStateOf(prefs.getBoolean("creative_continuation",true)) }
+    val shortcutChoices=linkedMapOf("Folders" to "Folders","Review" to "Review","Activity" to "Automation",
+        "Transfers" to "Downloads","EpisodeAssembly" to "Episode assembly","Astra:Art" to "Art", "Astra:Sound" to "Sound",
+        "Astra:Writer" to "Writer","Astra:Foundry" to "Foundry")
+    var shortcuts by remember{mutableStateOf(prefs.getStringSet("shortcuts",emptySet()).orEmpty().toSet())}
     var suggestionEpoch by remember{mutableIntStateOf(0)}
     var acquiring by remember{mutableStateOf(false)}
     var status by remember { mutableStateOf("") }
@@ -112,6 +118,9 @@ internal fun NexusLibraryHome(
             val connected=FgTeraboxClient.accounts(activity).map{it.scope}.toSet()
             NexusFolderVisits.recent(activity,connected)
         }}catch(cancelled:CancellationException){throw cancelled}catch(_:Exception){emptyList()}
+    }
+    val creative by produceState(emptyList<NexusAstraRecents.Entry>(),refresh,resumeEpoch,showCreative){
+        value=if(showCreative)withContext(Dispatchers.IO){NexusAstraRecents.read(activity)}else emptyList()
     }
     val recommendations by produceState(emptyList<AsterionContentSuggestions.Pick>(),refresh,resumeEpoch,showRecommendations,suggestionEpoch){
         value=if(!showRecommendations)emptyList() else try{
@@ -305,7 +314,7 @@ internal fun NexusLibraryHome(
     if(customization)androidx.compose.material3.AlertDialog(
         onDismissRequest=onCloseCustomization,
         title={Text("Home content")},
-        text={Column{
+        text={Column(Modifier.heightIn(max=480.dp).verticalScroll(androidx.compose.foundation.rememberScrollState())){
             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
                 Text("Continue reading and watching",Modifier.weight(1f))
                 androidx.compose.material3.Switch(checked=continuation,onCheckedChange={
@@ -317,6 +326,22 @@ internal fun NexusLibraryHome(
                 androidx.compose.material3.Switch(checked=showRecent,onCheckedChange={
                     showRecent=it;prefs.edit().putBoolean("recent_media",it).apply()
                 })
+            }
+            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                Text("Continue creating",Modifier.weight(1f))
+                androidx.compose.material3.Switch(checked=showCreative,onCheckedChange={
+                    showCreative=it;prefs.edit().putBoolean("creative_continuation",it).apply()
+                })
+            }
+            Text("Shortcuts",style=MaterialTheme.typography.labelLarge)
+            shortcutChoices.forEach{(route,label)->
+                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                    Text(label,Modifier.weight(1f))
+                    Checkbox(checked=route in shortcuts,onCheckedChange={checked->
+                        shortcuts=if(checked)shortcuts+route else shortcuts-route
+                        prefs.edit().putStringSet("shortcuts",shortcuts).apply()
+                    })
+                }
             }
             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
                 Text("Recommendations",Modifier.weight(1f))
@@ -332,6 +357,31 @@ internal fun NexusLibraryHome(
         verticalArrangement=Arrangement.spacedBy(12.dp)){
         if(status.isNotBlank())item(key="home-action-status"){
             Text(status,color=NexusVisual.muted,fontSize=12.sp)
+        }
+        if(shortcuts.isNotEmpty())item(key="owner-shortcuts"){
+            LazyRow(horizontalArrangement=Arrangement.spacedBy(4.dp)){
+                items(shortcutChoices.keys.filter{it in shortcuts},key={it}){route->
+                    TextButton(onClick={onRoute(route)}){Text(shortcutChoices.getValue(route))}
+                }
+            }
+        }
+        if(creative.isNotEmpty())item(key="creative-continuation"){
+            Column{
+                HomeShelfHeader("Continue creating",null,{})
+                LazyRow(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                    items(creative,key={it.uri.toString()+":"+it.mode+":"+it.project}){entry->
+                        Surface(Modifier.width(180.dp).clickable{
+                            runCatching{NexusAstraRecents.activate(activity,entry);onRoute("Astra:"+entry.specialist)}
+                                .onFailure{status=it.message?:"Workspace could not be restored"}
+                        },color=NexusVisual.panel,shape=RoundedCornerShape(10.dp)){
+                            Column(Modifier.padding(10.dp)){
+                                Text(entry.namespace,fontSize=13.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
+                                Text(entry.specialist,fontSize=11.sp,color=NexusVisual.muted)
+                            }
+                        }
+                    }
+                }
+            }
         }
         if(reading.isNotEmpty()||watching.isNotEmpty()){
             item(key="continuing"){

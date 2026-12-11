@@ -4,6 +4,15 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class NexusNavigationFrameTest {
+    @org.junit.Test fun directDestinationSwitchRestoresTheWholeInnerContext(){
+        val requested=NexusNavigationFrame("Modules","All","",true,"",false)
+        val saved=NexusNavigationFrame("Acquire:Pixiv","Images","artist",true,"owner",true)
+        assertEquals(saved,NexusNavigationFrame.resumeDestination(requested,saved))
+        val library=NexusNavigationFrame("Library:RetainedSearch","Books","Tea",true,"owner",true)
+        assertEquals(library,NexusNavigationFrame.resumeDestination(library.copy(section="Library",query=""),library))
+        assertEquals(requested,NexusNavigationFrame.resumeDestination(requested,library))
+        assertEquals("Astra",NexusNavigationFrame.destination("Astra:Writer"))
+    }
     @Test fun coldRelaunchRetainsAccountsFiltersAndSearchInOrder() {
         val frames = listOf(
             NexusNavigationFrame("Library", "Books", "", true, "account-one", false),

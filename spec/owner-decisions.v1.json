@@ -1,14 +1,15 @@
 {
   "version": "asterion.nexus.owner-decisions.v1",
-  "decided_at": "2026-11-27",
+  "decided_at": "2026-12-11",
   "status": "OWNER_APPROVED_SPECIFICATION_ONLY",
-  "source_of_authority": "Owner-confirmed three-way merger and decisions through 2026-11-27; docs/16-APPROVED-EXPERIENCE-AND-ORGANISATION.md controls later refinements; no implementation acceptance implied.",
+  "source_of_authority": "Owner-confirmed three-way merger and decisions through 2026-11-27; docs/16-APPROVED-EXPERIENCE-AND-ORGANISATION.md controls later refinements; no implementation acceptance implied. December 7/8 contextual Home/navigation corrections and December 11 definitive Nexus+Astra integration supersede affected older values; source and phone qualification remain separate.",
   "product": {
     "repo": "Azrazieliz/AsterionNexus",
     "merge_components": [
       "Core",
       "Downloader",
-      "Rounder"
+      "Rounder",
+      "Astra"
     ],
     "purpose": "One integrated native Android intelligent media, acquisition, cloud library and Fusion platform with additional capabilities.",
     "public_source_only": true,
@@ -18,11 +19,11 @@
     "outside_immediate_scope": [
       "Adaptive Study"
     ],
-    "separate_future_creative_app_merge": true
+    "separate_future_creative_app_merge": false
   },
   "ui": {
-    "home": "adaptive_intelligent_library",
-    "navigation": "single_adaptive_contextual_workspace",
+    "home": "H-D/E/F_customizable_actual_locations_continuation_work_and_recommendations",
+    "navigation": "N-A_contextual_immersive_four_direct_destinations",
     "content_layouts": [
       "gallery",
       "folders",
@@ -42,7 +43,8 @@
     "primary_navigation": [
       "Library",
       "Organising",
-      "Downloading"
+      "Downloading",
+      "Astra"
     ],
     "submenus": {
       "Library": [
@@ -63,6 +65,12 @@
         "Search",
         "Suggestions",
         "Transfers"
+      ],
+      "Astra": [
+        "Art",
+        "Sound",
+        "Writer",
+        "Foundry"
       ]
     },
     "category_tiles": "only_replace_applicable_folder_or_element_lists",

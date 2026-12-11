@@ -50,7 +50,8 @@ val sourceVerification = providers.gradleProperty("nexusSourceVerification").orN
 if (sourceVerification) {
     val allowed = setOf(":app:compileDebugKotlin", ":app:compileDebugJavaWithJavac",
         ":app:testDebugUnitTest", ":fusion:testDebugUnitTest", ":rounder:compileDebugJavaWithJavac", ":rounder:testDebugUnitTest",
-        ":app:verifyFrozenVideoProviders", ":app:verifyFrozenVideoProviderSourceCandidate")
+        ":app:verifyFrozenVideoProviders", ":app:verifyFrozenVideoProviderSourceCandidate",
+        ":creation:test", ":sound-core:test", ":writer-core:test", ":foundry-core:test")
     require(gradle.startParameter.taskNames.isNotEmpty() &&
         gradle.startParameter.taskNames.all { it in allowed }) {
         "Source verification can only compile debug sources and run local JVM regressions; no APK packaging"
@@ -62,7 +63,7 @@ android {
     namespace = "com.azrael.pixivdumpsync"
     compileSdk = 36
     ndkVersion = "26.3.11579264"
-    externalNativeBuild { cmake { path = file("src/main/cpp/CMakeLists.txt") } }
+    if (!sourceVerification) externalNativeBuild { cmake { path = file("src/main/cpp/CMakeLists.txt") } }
     // Android Gradle Plugin instruments only debug by default.
     // Run transfer simulation against the isolated PhoneTest target instead.
     testBuildType = "phonepilot"
@@ -70,7 +71,7 @@ android {
     defaultConfig {
         applicationId = "com.asterion.nexus"
         if (nativeRuntimeProfile == "phone") ndk { abiFilters += "arm64-v8a" }
-        externalNativeBuild { cmake { targets += listOf("asterioncwd", "nexus_sentencepiece").filter { it == "asterioncwd" || file("src/main/cpp/third_party/sentencepiece/CMakeLists.txt").isFile } } }
+        if (!sourceVerification) externalNativeBuild { cmake { targets += listOf("asterioncwd", "nexus_sentencepiece").filter { it == "asterioncwd" || file("src/main/cpp/third_party/sentencepiece/CMakeLists.txt").isFile } } }
         minSdk = 30
         targetSdk = 35
         versionCode = 10007
@@ -295,6 +296,11 @@ dependencies {
     implementation(project(":fusion"))
     implementation("com.microsoft.onnxruntime:onnxruntime-android:1.28.0")
     implementation(project(":rounder"))
+    implementation(project(":creation"))
+    implementation(project(":sound-core"))
+    implementation(project(":writer-core"))
+    implementation(project(":foundry-core"))
+    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.8.1")
     implementation("org.jsoup:jsoup:1.18.1")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("androidx.work:work-runtime-ktx:2.10.0")

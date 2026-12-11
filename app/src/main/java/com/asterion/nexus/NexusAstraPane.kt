@@ -1,0 +1,158 @@
+package com.asterion.nexus
+
+import android.app.Activity
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Bundle
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import com.asterion.art.creation.DurableWorkspace
+import com.asterion.art.creation.ProductionProject
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+
+internal object NexusAstraProfiles {
+    data class Mode(val id:String,val title:String,val profile:String)
+    fun modes(specialist:String)=when(specialist){
+        "Sound"->listOf(Mode("music","Music and sound effects","E05"),Mode("voice","Voice","E06"))
+        "Writer"->listOf(Mode("writing","Writing","E07"))
+        "Foundry"->listOf(Mode("geometry","3D construction","E03"),Mode("animation","Animation","E04"))
+        else->listOf(Mode("anime","Artwork","E01"),Mode("realistic","Realistic artwork","E02"),
+            Mode("originals","Originals and methodologies","K02"),Mode("temporal","Animated artwork and animation","E04"))
+    }
+}
+
+/** Application workflow context around the existing native derivative UI.
+ * No specialist Activity, second renderer, copied native Laboratory or model
+ * service is launched. Projects retain donor identities and are optional. */
+@Composable internal fun NexusAstraPane(specialist:String,modifier:Modifier=Modifier){
+    val activity=LocalContext.current as Activity
+    val prefs=remember(activity){activity.getSharedPreferences("nexus_astra_workspaces",Context.MODE_PRIVATE)}
+    val scope=rememberCoroutineScope()
+    val modes=remember(specialist){NexusAstraProfiles.modes(specialist)}
+    var modeId by rememberSaveable(specialist){mutableStateOf(prefs.getString("mode:$specialist",modes.first().id).orEmpty())}
+    val mode=modes.firstOrNull{it.id==modeId}?:modes.first()
+    var projectId by rememberSaveable{mutableStateOf(prefs.getString("project","").orEmpty())}
+    var selectedUri by rememberSaveable(specialist,mode.id,projectId){
+        mutableStateOf(prefs.getString("file:$specialist:${mode.id}:$projectId","").orEmpty())
+    }
+    LaunchedEffect(specialist){
+        if(prefs.getString("restoreSpecialist",null)==specialist){
+            val restored=prefs.getString("restoreMode",null)
+            if(modes.any{it.id==restored}){
+                modeId=checkNotNull(restored);projectId=prefs.getString("restoreProject","").orEmpty()
+                selectedUri=prefs.getString("restoreFile","").orEmpty()
+            }
+            prefs.edit().remove("restoreSpecialist").remove("restoreMode").remove("restoreProject").remove("restoreFile").apply()
+        }
+    }
+    var chooseMode by remember{mutableStateOf(false)}
+    var chooseProject by remember{mutableStateOf(false)}
+    var creatingProject by remember{mutableStateOf(false)}
+    var projectName by rememberSaveable{mutableStateOf("")}
+    var projects by remember{mutableStateOf<List<ProductionProject>>(emptyList())}
+    var failure by remember{mutableStateOf("")}
+    var loading by remember{mutableStateOf(false)}
+    val journal=remember(activity){DurableWorkspace(File(activity.filesDir,"art-reconstruction-v1"))}
+    LaunchedEffect(journal){
+        try{projects=withContext(Dispatchers.IO){journal.projects()}}
+        catch(e:Exception){failure=e.message?:"Projects could not be opened"}
+    }
+    LaunchedEffect(mode.id,projectId){prefs.edit().putString("mode:$specialist",mode.id).putString("project",projectId).apply()}
+    val select=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
+        if(uri!=null){
+            // A persisted Android read grant is neither trust nor compute authority.
+            runCatching{activity.contentResolver.takePersistableUriPermission(uri,Intent.FLAG_GRANT_READ_URI_PERMISSION)}
+            selectedUri=uri.toString()
+            prefs.edit().putString("file:$specialist:${mode.id}:$projectId",selectedUri).apply()
+        }
+    }
+    if(creatingProject)AlertDialog(onDismissRequest={creatingProject=false},title={Text("New project")},
+        text={OutlinedTextField(projectName,{projectName=it},singleLine=true,label={Text("Name")})},
+        confirmButton={TextButton(enabled=projectName.isNotBlank()&&!loading,onClick={
+            loading=true;failure=""
+            scope.launch{
+                try{
+                    val created=withContext(Dispatchers.IO){journal.createProject(projectName)}
+                    projects=withContext(Dispatchers.IO){journal.projects()};projectId=created.id
+                    projectName="";creatingProject=false
+                }catch(e:Exception){failure=e.message?:"Project could not be saved"}
+                finally{loading=false}
+            }
+        }){Text("Create")}},dismissButton={TextButton(onClick={creatingProject=false}){Text("Cancel")}})
+    Column(modifier){
+        if(LocalNexusChromeVisible.current||selectedUri.isEmpty())Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),
+            horizontalArrangement=Arrangement.spacedBy(4.dp)){
+            Box{
+                TextButton(onClick={chooseMode=true}){Text(mode.title)}
+                DropdownMenu(chooseMode,{chooseMode=false}){
+                    modes.forEach{item->DropdownMenuItem(text={Text(item.title)},onClick={modeId=item.id;chooseMode=false})}
+                }
+            }
+            Box(Modifier.weight(1f)){
+                TextButton(onClick={chooseProject=true}){Text(projects.firstOrNull{it.id==projectId}?.name?:"Independent work")}
+                DropdownMenu(chooseProject,{chooseProject=false}){
+                    DropdownMenuItem(text={Text("Independent work")},onClick={projectId="";chooseProject=false})
+                    projects.forEach{project->DropdownMenuItem(text={Text(project.name)},onClick={projectId=project.id;chooseProject=false})}
+                    DropdownMenuItem(text={Text("New project")},onClick={chooseProject=false;creatingProject=true})
+                }
+            }
+            if(selectedUri.isNotEmpty())TextButton(onClick={select.launch(arrayOf("*/*"))}){Text("Change file")}
+        }
+        if(failure.isNotEmpty())Text(failure,color=MaterialTheme.colorScheme.error,modifier=Modifier.padding(8.dp))
+        if(loading)LinearProgressIndicator(Modifier.fillMaxWidth())
+        if(selectedUri.isNotEmpty()){
+            key(selectedUri,mode.profile,projectId){
+                NexusEmbeddedNativeWorkspace(Uri.parse(selectedUri),mode.profile,Modifier.weight(1f).fillMaxWidth(),
+                    inspected={inspection->NexusAstraRecents.record(activity,Uri.parse(selectedUri),specialist,mode.id,projectId,inspection)}){
+                    prefs.edit().remove("file:$specialist:${mode.id}:$projectId").apply();selectedUri=""
+                }
+            }
+        }else{
+            LazyColumn(Modifier.weight(1f).fillMaxWidth(),contentPadding=PaddingValues(16.dp)){
+                item{TextButton(onClick={select.launch(arrayOf("*/*"))}){Text("Open ${mode.title.lowercase()} file")}}
+                // Only real saved project entries are displayed; no sample output cards.
+                items(projects,key={it.id}){project->
+                    TextButton(onClick={projectId=project.id}){Text(project.name)}
+                }
+            }
+        }
+    }
+}
+
+@Composable private fun NexusEmbeddedNativeWorkspace(uri:Uri,profile:String,modifier:Modifier,inspected:(org.json.JSONObject)->Unit,onClose:()->Unit){
+    val activity=LocalContext.current as Activity
+    var controller by remember{mutableStateOf<NexusNativeSurface?>(null)}
+    var pendingRequest by remember{mutableIntStateOf(-1)}
+    val retainedState=rememberSaveable(uri.toString(),profile){Bundle()}
+    val close by rememberUpdatedState(onClose)
+    val onInspection by rememberUpdatedState(inspected)
+    val interaction by rememberUpdatedState(LocalNexusContentInteraction.current)
+    val picker=rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()){result->
+        val request=pendingRequest;pendingRequest=-1
+        if(request>=0)controller?.onActivityResult(request,result.resultCode,result.data)
+    }
+    val surface=remember(uri,profile){NexusNativeSurface(activity,Intent().setData(uri),{selection,request->
+        pendingRequest=request;picker.launch(selection)
+    },{close()},embedded=true,expectedProfile=profile,inspected={onInspection(it)},onInteraction={interaction()})}
+    DisposableEffect(surface){
+        controller=surface
+        onDispose{surface.saveState(retainedState);surface.close();if(controller===surface)controller=null}
+    }
+    AndroidView(factory={surface.create(retainedState);surface.content},modifier=modifier)
+    BackHandler{close()}
+}

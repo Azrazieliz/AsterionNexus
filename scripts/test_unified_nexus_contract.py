@@ -37,7 +37,7 @@ def check():
     # historical comment or a presentation-only glyph list.
     nav=shell.split("@Composable fun DestinationNavigation(){",1)[1].split("CompositionLocalProvider(LocalNexusChromeVisible",1)[0]
     destinations=re.search(r'listOf\(([^\n]+)\)\.forEach\{\(target,mark\)->',nav)
-    assert destinations and re.findall(r'"([^"]+)"\s+to\s+"[^"]+"',destinations.group(1))==["Library","Organising","Downloading"], "Exactly three persistent destinations"
+    assert destinations and re.findall(r'"([^"]+)"\s+to\s+"[^"]+"',destinations.group(1))==["Library","Organising","Downloading","Astra"], "Exactly four contextual destinations"
     assert 'select(target,when(target)' in nav and 'contexts.getValue(target).forEach{choice->' in nav
     assert 'if(target==destination)DropdownMenu(expanded=showMore' in nav
     assert 'AnimatedVisibility(visible=!showSearch&&chromeVisible' in shell
@@ -198,7 +198,7 @@ def check():
     legacy_following=(APP/"java/com/azrael/pixivdumpsync/AsterionUnifiedFollowing.kt").read_text(encoding="utf-8")
     assert 'if(creatorsOnly && followed.isEmpty()){' in legacy_following and '"No followed gallery creators.' in legacy_following
 
-    assert 'fun select(target:String,choice:String)' in shell and 'onRoute("Cloud")' in shell and 'onRoute("CloudConnect")' in shell and '"CloudConnect","Review:files"->onRoute(target)' in shell, "Source workflows must remain reachable"
+    assert 'fun select(target:String,choice:String,resume:Boolean=false)' in shell and 'onRoute("Cloud")' in shell and 'onRoute("CloudConnect")' in shell and '"CloudConnect","Review:files"->onRoute(target)' in shell, "Source workflows must remain reachable"
     assert shell.count('AnimatedVisibility(visible=!showSearch&&chromeVisible') >= 2
     assert 'nestedScroll(scrollObserver)' in shell and 'chromeVisible=false;showMore=false;showTools=false;toolGroup=""' in shell
     assert 'override fun onPostScroll(consumed:Offset,available:Offset,source:NestedScrollSource):Offset' in shell and 'lastMovement.set(android.os.SystemClock.elapsedRealtime())' in shell and 'android.os.SystemClock.elapsedRealtime()-lastMovement.get()>=400L' in shell and 'Column(Modifier.fillMaxSize().then(if(cloudContent)Modifier else Modifier.systemBarsPadding()))' in shell, "Contextual controls must yield to scrolling and occupy safe layout slots"

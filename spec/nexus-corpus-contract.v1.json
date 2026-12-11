@@ -5,13 +5,13 @@
   "reviewedConsumer": {
     "repository": "Azrazieliz/.asterion",
     "branch": "implementation/checkpoint19-wp09-integration",
-    "latestInspected": "2171227a35fd74c774a5a8d12d132bf07e273ab5",
+    "latestInspected": "ebb84bf9d9830455f5f4ec3054606c775cc53f84",
     "firstContractInspected": "f5a66222c04f5e8526db542a8b15c7dee50e6efb",
     "readOnly": false,
-    "nexusPinnedRuntime": "2171227a35fd74c774a5a8d12d132bf07e273ab5",
+    "nexusPinnedRuntime": "ebb84bf9d9830455f5f4ec3054606c775cc53f84",
     "architectureReconciliationIssue": "https://github.com/Azrazieliz/.asterion/issues/2",
-    "previousNexusPinnedRuntime": "c6e8039afd49a9e3439f342246f7afcf507c666d",
-    "runtimeStatus": "integrated source candidate only; provisional WP09 pin including native retained Library candidate query and source-generation revocation corrections; final WP04 integration, full native build, qualification, mutable URI-backed sessions and canonical authority gates remain open"
+    "previousNexusPinnedRuntime": "2171227a35fd74c774a5a8d12d132bf07e273ab5",
+    "runtimeStatus": "integrated source candidate only; exact existing pre-WP04 WP09 pin, including the native link corrections already adopted at the production baseline. Final WP09 closure, host contract reconciliation, runtime execution and device qualification remain open."
   },
   "authority": {
     "endpoint": "content://${applicationId}.corpus",

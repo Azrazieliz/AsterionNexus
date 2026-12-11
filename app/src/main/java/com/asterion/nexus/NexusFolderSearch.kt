@@ -55,7 +55,9 @@ internal data class FolderMatch(
 internal class ScopedFolderSearch(
     context: Context,
     val account: FgTeraboxClient.Account,
-    private val category: String
+    private val category: String,
+    private val order:String="Relevance",
+    private val filter:NexusFolderMetadataFilter=NexusFolderMetadataFilter()
 ) : FgTeraboxSearchIndex.Listener, AutoCloseable {
     private val main = Handler(Looper.getMainLooper())
     private var closed = false
@@ -112,7 +114,7 @@ internal class ScopedFolderSearch(
             "Audio"->"nexus_audio"
             else->"all"
         }
-        index.search(term, indexedKind, offset, ++generation)
+        index.search(term, indexedKind, offset, ++generation,order,filter.name,filter.minimum,filter.maximum)
     }
 
     fun more() {
@@ -167,7 +169,7 @@ internal class ScopedFolderSearch(
             val metadataRevision=result.optLong("intake_revision",-1L)
             val mutableVisible=result.optInt("active_generation")==0||!building
             if (page > 0 && (catalogueGeneration != revision||
-                    (mutableVisible&&metadataRevision>=0&&catalogueRevision>=0&&metadataRevision!=catalogueRevision))) {
+                    (metadataRevision>=0&&catalogueRevision>=0&&metadataRevision!=catalogueRevision))) {
                 catalogueChanged = false
                 next = 0
                 emptyPages = 0
@@ -245,10 +247,22 @@ internal fun NexusFolderSearch(
 ) {
     val context = LocalContext.current
     val scopes = accounts.map { it.scope }
+    val viewPrefs=remember(context){context.getSharedPreferences("nexus_library_search_views",Context.MODE_PRIVATE)}
+    var order by androidx.compose.runtime.saveable.rememberSaveable{mutableStateOf(viewPrefs.getString("order","Relevance")?.takeIf{it=="Relevance"||it in NexusFolderViewPolicy.orders.drop(1)}?:"Relevance")}
+    var filterName by androidx.compose.runtime.saveable.rememberSaveable{mutableStateOf(viewPrefs.getString("name","").orEmpty())}
+    var filterMinimum by androidx.compose.runtime.saveable.rememberSaveable{mutableStateOf(viewPrefs.getString("minimum","").orEmpty())}
+    var filterMaximum by androidx.compose.runtime.saveable.rememberSaveable{mutableStateOf(viewPrefs.getString("maximum","").orEmpty())}
+    val filter=NexusFolderMetadataFilter(filterName,filterMinimum.toLongOrNull(),filterMaximum.toLongOrNull())
+    var filterDialog by remember{mutableStateOf(false)}
+    if(filterDialog)NexusFolderMetadataFilterDialog(filter,{filterDialog=false}){value->
+        filterName=value.name;filterMinimum=value.minimum?.toString().orEmpty();filterMaximum=value.maximum?.toString().orEmpty()
+    }
+    LaunchedEffect(order,filter){viewPrefs.edit().putString("order",order).putString("name",filterName)
+        .putString("minimum",filterMinimum).putString("maximum",filterMaximum).apply()}
     var connectionRetry by remember(context,scopes,category){mutableIntStateOf(0)}
-    val searches = remember(context, scopes, category,connectionRetry) {
+    val searches = remember(context, scopes, category,connectionRetry,order,filter) {
         accounts.mapNotNull { account ->
-            runCatching { ScopedFolderSearch(context, account, category) }.getOrNull()
+            runCatching { ScopedFolderSearch(context, account, category,order,filter) }.getOrNull()
         }
     }
     DisposableEffect(searches) { onDispose { searches.forEach(ScopedFolderSearch::close) } }
@@ -256,10 +270,16 @@ internal fun NexusFolderSearch(
         delay(240)
         searches.forEach { it.search(query.trim()) }
     }
-    val results = (knownMatches+searches.flatMap { it.rows }).distinctBy{it.key}
-        .filter{it.account.scope in scopes&&com.openlocal.office.core.FgFilenameSearch.rank(it.name,query)>=0}
-        .sortedWith(compareBy<FolderMatch>{com.openlocal.office.core.FgFilenameSearch.rank(it.name,query)}
-            .thenBy{it.name.lowercase(java.util.Locale.ROOT)}.thenBy{it.key})
+    val available=((if(order=="Relevance")knownMatches else emptyList())+searches.flatMap { it.rows }).distinctBy{it.key}
+        .filter{it.account.scope in scopes&&com.openlocal.office.core.FgFilenameSearch.rank(it.name,query)>=0&&filter.accepts(it.name,it.size,it.directory)}
+    val globalOrderReady=searches.size==1||searches.all{!it.hasMore&&!it.loading&&!it.building&&!it.unavailable}
+    val results=if(order=="Relevance")available.sortedWith(compareBy<FolderMatch>{com.openlocal.office.core.FgFilenameSearch.rank(it.name,query)}
+        .thenBy{it.name.lowercase(java.util.Locale.ROOT)}.thenBy{it.key})
+        else if(searches.size==1)available else NexusFolderViewPolicy.ordered(available,order,globalOrderReady,
+            {it.name},{it.modified},{it.size},{it.key},{it.directory})
+    LaunchedEffect(order,searches.flatMap{listOf(it.loading,it.hasMore,it.rows.size)}){
+        if(order!="Relevance"&&searches.size>1)searches.filter{it.hasMore&&!it.loading&&!it.unavailable}.forEach(ScopedFolderSearch::more)
+    }
     val building = searches.any { it.building }
     val indexing = searches.any { it.building && !it.unavailable }
     val searching = searches.any { it.loading }
@@ -273,6 +293,7 @@ internal fun NexusFolderSearch(
     var options by remember { mutableStateOf(false) }
     Box(Modifier.fillMaxSize()){
     Column(Modifier.fillMaxSize().padding(horizontal = 4.dp)) {
+        if(order!="Relevance"&&!globalOrderReady)Text("Ordering across selected sources…",modifier=Modifier.padding(8.dp),color=NexusVisual.muted)
         if (indexing || searching) {
             LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
             Text(if(indexing)"Searching available files · cloud catalogue still indexing"+
@@ -372,8 +393,15 @@ internal fun NexusFolderSearch(
     NexusFloatingPill(Modifier.align(Alignment.BottomStart).padding(6.dp)){
         NexusFloatingAction("Folder","Return to current folder",onBackToFolder)
         Box{
-            NexusFloatingAction("More","Catalogue search options"){options=true}
+            NexusFloatingAction("More","Sort and filter search"){options=true}
             androidx.compose.material3.DropdownMenu(expanded=options,onDismissRequest={options=false}){
+                androidx.compose.material3.DropdownMenuItem(text={Text(if(filter.active)"Edit active filter" else "Filter results")},onClick={options=false;filterDialog=true})
+                if(filter.active)androidx.compose.material3.DropdownMenuItem(text={Text("Clear filter")},onClick={options=false;filterName="";filterMinimum="";filterMaximum=""})
+                (listOf("Relevance")+NexusFolderViewPolicy.orders.drop(1)).forEach{choice->
+                    androidx.compose.material3.DropdownMenuItem(text={Text(choice)},
+                        trailingIcon=if(order==choice){{NexusActionMark("Review",NexusVisual.silver,18)}}else null,
+                        onClick={order=choice;options=false})
+                }
                 if(searches.any{it.catalogueChanged})androidx.compose.material3.DropdownMenuItem(
                     text={Text("Update results")},onClick={options=false;searches.forEach{it.search(query.trim())}})
                 androidx.compose.material3.DropdownMenuItem(text={Text(if(failed||blocked>0)"Retry" else "Refresh catalogue")},
