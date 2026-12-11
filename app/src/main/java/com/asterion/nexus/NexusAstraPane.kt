@@ -47,15 +47,19 @@ internal object NexusAstraProfiles {
     var modeId by rememberSaveable(specialist){mutableStateOf(prefs.getString("mode:$specialist",modes.first().id).orEmpty())}
     val mode=modes.firstOrNull{it.id==modeId}?:modes.first()
     var projectId by rememberSaveable{mutableStateOf(prefs.getString("project","").orEmpty())}
-    var selectedUri by rememberSaveable(specialist,mode.id,projectId){
-        mutableStateOf(prefs.getString("file:$specialist:${mode.id}:$projectId","").orEmpty())
-    }
+    val workspace=NexusAstraRecents.workspaceKey(specialist,mode.id,projectId)
+    // Preferences own workspace selection; saved composition state cannot
+    // restore a different project's file over an explicitly chosen recent.
+    var selectedUri by remember(workspace){mutableStateOf(prefs.getString("file:$workspace","").orEmpty())}
+    var selectedRevision by remember(workspace){mutableStateOf(prefs.getString("revision:$workspace",null))}
+    var selectionVersion by remember(workspace){mutableIntStateOf(0)}
+    var pendingWorkspace by rememberSaveable{mutableStateOf<String?>(null)}
     LaunchedEffect(specialist){
         if(prefs.getString("restoreSpecialist",null)==specialist){
             val restored=prefs.getString("restoreMode",null)
             if(modes.any{it.id==restored}){
                 modeId=checkNotNull(restored);projectId=prefs.getString("restoreProject","").orEmpty()
-                selectedUri=prefs.getString("restoreFile","").orEmpty()
+                // activate() already wrote the exact file and revision to the restored context.
             }
             prefs.edit().remove("restoreSpecialist").remove("restoreMode").remove("restoreProject").remove("restoreFile").apply()
         }
@@ -74,20 +78,35 @@ internal object NexusAstraProfiles {
     }
     LaunchedEffect(mode.id,projectId){prefs.edit().putString("mode:$specialist",mode.id).putString("project",projectId).apply()}
     val select=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
-        if(uri!=null){
-            // A persisted Android read grant is neither trust nor compute authority.
-            runCatching{activity.contentResolver.takePersistableUriPermission(uri,Intent.FLAG_GRANT_READ_URI_PERMISSION)}
-            selectedUri=uri.toString()
-            prefs.edit().putString("file:$specialist:${mode.id}:$projectId",selectedUri).apply()
+        val requested=pendingWorkspace;pendingWorkspace=null
+        if(uri!=null&&requested!=null){
+            // Retain genuine read access. Never claim a resumable workspace
+            // if the selected provider cannot retain the document grant.
+            runCatching{NexusRetainedRead.retain(activity,uri)}.onSuccess{
+                prefs.edit().putString("file:$requested",uri.toString()).remove("revision:$requested").apply()
+                // A late picker result belongs to its launch context, not
+                // whichever mode or project happens to be displayed now.
+                if(requested==workspace){
+                    selectedUri=uri.toString();selectedRevision=null;selectionVersion++
+                }
+                failure=""
+            }.onFailure{failure=it.message?:"Read access could not be retained"}
         }
+    }
+    fun chooseFile(){
+        if(pendingWorkspace!=null)return
+        pendingWorkspace=workspace
+        try{select.launch(arrayOf("*/*"))}
+        catch(e:Exception){pendingWorkspace=null;failure=e.message?:"Document selection unavailable"}
     }
     if(creatingProject)AlertDialog(onDismissRequest={creatingProject=false},title={Text("New project")},
         text={OutlinedTextField(projectName,{projectName=it},singleLine=true,label={Text("Name")})},
         confirmButton={TextButton(enabled=projectName.isNotBlank()&&!loading,onClick={
             loading=true;failure=""
+            val name=projectName
             scope.launch{
                 try{
-                    val created=withContext(Dispatchers.IO){journal.createProject(projectName)}
+                    val created=withContext(Dispatchers.IO){journal.createProject(name)}
                     projects=withContext(Dispatchers.IO){journal.projects()};projectId=created.id
                     projectName="";creatingProject=false
                 }catch(e:Exception){failure=e.message?:"Project could not be saved"}
@@ -104,27 +123,37 @@ internal object NexusAstraProfiles {
                 }
             }
             Box(Modifier.weight(1f)){
-                TextButton(onClick={chooseProject=true}){Text(projects.firstOrNull{it.id==projectId}?.name?:"Independent work")}
+                TextButton(onClick={chooseProject=true}){Text(if(projectId.isEmpty())"Independent work" else projects.firstOrNull{it.id==projectId}?.name?:"Retained project")}
                 DropdownMenu(chooseProject,{chooseProject=false}){
                     DropdownMenuItem(text={Text("Independent work")},onClick={projectId="";chooseProject=false})
                     projects.forEach{project->DropdownMenuItem(text={Text(project.name)},onClick={projectId=project.id;chooseProject=false})}
                     DropdownMenuItem(text={Text("New project")},onClick={chooseProject=false;creatingProject=true})
                 }
             }
-            if(selectedUri.isNotEmpty())TextButton(onClick={select.launch(arrayOf("*/*"))}){Text("Change file")}
+            if(selectedUri.isNotEmpty())TextButton(onClick={chooseFile()}){Text("Change file")}
         }
         if(failure.isNotEmpty())Text(failure,color=MaterialTheme.colorScheme.error,modifier=Modifier.padding(8.dp))
         if(loading)LinearProgressIndicator(Modifier.fillMaxWidth())
         if(selectedUri.isNotEmpty()){
-            key(selectedUri,mode.profile,projectId){
-                NexusEmbeddedNativeWorkspace(Uri.parse(selectedUri),mode.profile,Modifier.weight(1f).fillMaxWidth(),
-                    inspected={inspection->NexusAstraRecents.record(activity,Uri.parse(selectedUri),specialist,mode.id,projectId,inspection)}){
-                    prefs.edit().remove("file:$specialist:${mode.id}:$projectId").apply();selectedUri=""
+            val openedUri=selectedUri
+            val openedVersion=selectionVersion
+            key(workspace,openedUri,openedVersion){
+                NexusEmbeddedNativeWorkspace(Uri.parse(openedUri),mode.profile,selectedRevision,
+                    Modifier.weight(1f).fillMaxWidth(),inspected={inspection->
+                        if(selectedUri==openedUri&&selectionVersion==openedVersion){
+                            NexusAstraRecents.record(activity,Uri.parse(openedUri),specialist,mode.id,projectId,inspection)
+                            selectedRevision=inspection.getString("revision")
+                        }
+                    }){
+                    if(selectedUri==openedUri&&selectionVersion==openedVersion){
+                        prefs.edit().remove("file:$workspace").remove("revision:$workspace").apply()
+                        selectedUri="";selectedRevision=null
+                    }
                 }
             }
         }else{
             LazyColumn(Modifier.weight(1f).fillMaxWidth(),contentPadding=PaddingValues(16.dp)){
-                item{TextButton(onClick={select.launch(arrayOf("*/*"))}){Text("Open ${mode.title.lowercase()} file")}}
+                item{TextButton(onClick={chooseFile()}){Text("Open ${mode.title.lowercase()} file")}}
                 // Only real saved project entries are displayed; no sample output cards.
                 items(projects,key={it.id}){project->
                     TextButton(onClick={projectId=project.id}){Text(project.name)}
@@ -134,11 +163,13 @@ internal object NexusAstraProfiles {
     }
 }
 
-@Composable private fun NexusEmbeddedNativeWorkspace(uri:Uri,profile:String,modifier:Modifier,inspected:(org.json.JSONObject)->Unit,onClose:()->Unit){
+@Composable private fun NexusEmbeddedNativeWorkspace(uri:Uri,profile:String,expectedRevision:String?,modifier:Modifier,inspected:(org.json.JSONObject)->Unit,onClose:()->Unit){
     val activity=LocalContext.current as Activity
     var controller by remember{mutableStateOf<NexusNativeSurface?>(null)}
     var pendingRequest by remember{mutableIntStateOf(-1)}
-    val retainedState=rememberSaveable(uri.toString(),profile){Bundle()}
+    val retainedState=rememberSaveable(uri.toString(),profile){Bundle().apply{
+        expectedRevision?.let{putString("nexus.inspectedRevision",it)}
+    }}
     val close by rememberUpdatedState(onClose)
     val onInspection by rememberUpdatedState(inspected)
     val interaction by rememberUpdatedState(LocalNexusContentInteraction.current)

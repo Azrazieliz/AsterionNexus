@@ -83,7 +83,7 @@ internal class NexusNativeSurface(
     private val outputRequest=824
 
     fun create(state:Bundle?){
-        retainedState=state
+        retainedState=state?:Bundle()
         content=TextView(activity).apply{text="Opening Asterion…"}
         val selected=intent?.data
         if(selected==null||selected.scheme!="content"){finish();return}
@@ -121,7 +121,7 @@ internal class NexusNativeSurface(
                     val saved=NexusNativeOpeningSettings.read(this@NexusNativeSurface,source,choice.revision,choice.dependencies)
                     if(saved!=null)loadTrust(choice,saved.uri,saved)
                     else selectTrust(choice)
-                }else open(null,null)
+                }else open(null,retainedRevision())
             }
             setOnLongClickListener{
                 val current=view
@@ -172,10 +172,11 @@ internal class NexusNativeSurface(
         // A recreated Activity recovers the exact previously displayed
         // revision, not whatever newer revision happens to be available.
         // Never restore trust, signing, task or compute grants from a Bundle.
-        val retainedRevision=state?.getString("nexus.inspectedRevision")
-            ?.takeIf{it.matches(Regex("[0-9a-f]{64}"))}
-        open(null,privateReview?.revision?:retainedRevision)
+        open(null,retainedRevision())
     }
+    // A retry after a transient opening error must not silently open a
+    // newer provider revision. A fresh explicit selection owns a new pin.
+    private fun retainedRevision():String?=privateReview?.revision?:retainedState?.getString("nexus.inspectedRevision")
 
     fun saveState(outState:Bundle){
         displayedRevision?.let{outState.putString("nexus.inspectedRevision",it)}

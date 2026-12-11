@@ -399,7 +399,7 @@ internal fun NexusLibraryHome(
             Column{
                 HomeShelfHeader("Continue creating",null,{})
                 LazyRow(horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                    items(creative,key={it.uri.toString()+":"+it.mode+":"+it.project}){entry->
+                    items(creative,key={it.uri.toString()+":"+it.specialist+":"+it.mode+":"+it.project}){entry->
                         Surface(Modifier.width(180.dp).clickable{
                             runCatching{NexusAstraRecents.activate(activity,entry);onRoute("Astra:"+entry.specialist)}
                                 .onFailure{status=it.message?:"Workspace could not be restored"}
