@@ -1,0 +1,33 @@
+package com.asterion.videoflow
+
+import androidx.work.WorkInfo
+import org.junit.Assert.*
+import org.junit.Test
+import java.util.UUID
+
+class NexusDirectAcquisitionWorkerContractTest {
+    @Test fun unsupportedWebpageIsRejectedBeforeAdmission() {
+        assertNull(NexusDirectAcquisition.admissionProblem("https://media.example.invalid/selected.mp4?ticket=opaque"))
+        assertNotNull(NexusDirectAcquisition.admissionProblem("https://media.example.invalid/watch/123"))
+        assertNotNull(NexusDirectAcquisition.admissionProblem("https://secret@media.example.invalid/selected.mp4"))
+        assertNotNull(NexusDirectAcquisition.admissionProblem("http://media.example.invalid/selected.mp4"))
+    }
+
+    @Test fun exactJobIdentityDoesNotConflateSameUrlOrChangeOnRecovery() {
+        val url="https://media.example.invalid/selected.mp4?ticket=opaque"
+        val id=UUID.randomUUID()
+        assertEquals(NexusDirectAcquisitionWorker.origin(id,url),NexusDirectAcquisitionWorker.origin(id,url))
+        assertNotEquals(NexusDirectAcquisitionWorker.origin(id,url),NexusDirectAcquisitionWorker.origin(UUID.randomUUID(),url))
+        assertNotEquals(NexusDirectAcquisitionWorker.origin(id,url),NexusDirectAcquisitionWorker.origin(id,url+"2"))
+        assertEquals("selected.mp4",NexusDirectAcquisitionWorker.title(url))
+    }
+
+    @Test fun blockedAndTerminalAreNotActiveOrSaved() {
+        assertEquals("QUEUED",NexusDirectAcquisitionWorker.state(WorkInfo.State.ENQUEUED))
+        assertEquals("ACTIVE",NexusDirectAcquisitionWorker.state(WorkInfo.State.RUNNING))
+        assertEquals("HELD",NexusDirectAcquisitionWorker.state(WorkInfo.State.FAILED,true))
+        assertEquals("FAILED",NexusDirectAcquisitionWorker.state(WorkInfo.State.FAILED))
+        assertEquals("HELD",NexusDirectAcquisitionWorker.state(WorkInfo.State.CANCELLED))
+        assertEquals("DONE",NexusDirectAcquisitionWorker.state(WorkInfo.State.SUCCEEDED))
+    }
+}

@@ -13,7 +13,7 @@ object NexusDirectAcquisition {
         acquire(context,url,null)
 
     internal fun admissionProblem(url: String): String? {
-        if (url.length >= 4096) return "The original URL is too long."
+        if (url.length >= 4096 || url.toByteArray(Charsets.UTF_8).size >= 4096) return "The original URL is too long."
         val uri = try { URI(url) } catch (_: java.net.URISyntaxException) { null }
         if (uri == null || !uri.scheme.equals("https", true) || uri.host == null || uri.userInfo != null) {
             return "Enter a direct HTTPS video URL without embedded credentials."
@@ -25,21 +25,32 @@ object NexusDirectAcquisition {
     }
 
     @JvmStatic
-    fun acquire(context: Context, url: String, referer: String?): NexusRegistry.Item {
+    fun acquire(context: Context, url: String, referer: String?): NexusRegistry.Item =
+        acquireRegistered(context,url,referer,url,{false},{},true)
+
+    internal fun acquireRegistered(
+        context:Context,url:String,referer:String?,origin:String,
+        cancelled:()->Boolean,progress:(Int)->Unit,publish:Boolean,
+        route:NetworkRoute.AcquisitionBinding?=null,onBytesComplete:()->Unit={}
+    ):NexusRegistry.Item {
         admissionProblem(url)?.let { throw IllegalArgumentException(it) }
         val privateStage = File(context.cacheDir, "nexus-acq-" + UUID.randomUUID().toString())
         check(privateStage.mkdirs()) { "Private transfer staging unavailable" }
         val registry = NexusRegistry(context)
-        registry.job(url, "QUEUED", 0L, null)
+        registry.job(origin, "QUEUED", 0L, null)
         try {
-            registry.job(url, "RECEIVING", 0L, null)
+            registry.job(origin, "RECEIVING", 0L, null)
             val media = NativeMediaDownloader.download(url, referer, privateStage,
-                filenameStem = "selected-original")
+                filenameStem = "selected-original",progress=progress,
+                cancelled=cancelled,connection=route?.let { it::open })
+            route?.checkCurrent()
+            onBytesComplete()
+            check(!cancelled()) { "Direct transfer cancelled" }
             val receipt = File(privateStage, media.name + ".receipt")
             check(NativeMediaReceipt.matches(media, receipt)) {
                 "Downloader transfer receipt does not match the original bytes"
             }
-            registry.job(url, "BYTES_COMPLETE", media.length(), null)
+            registry.job(origin, "BYTES_COMPLETE", media.length(), null)
             val result = media.inputStream().use { input ->
                 registry.ingestForPublication(input, URI(url).path.substringAfterLast('/').ifBlank { media.name },
                     "video/" + when(media.extension.lowercase()) {
@@ -48,14 +59,14 @@ object NexusDirectAcquisition {
                         "mov" -> "quicktime"
                         "ts" -> "mp2t"
                         else -> "x-matroska"
-                    }, "downloader-direct", "owner", url, media.length(), null)
+                    }, "downloader-direct", "owner", origin, media.length(), null)
             }
-            registry.job(url, "VERIFIED", result.length, null)
-            registry.job(url, "INDEXED", result.length, null)
-            com.asterion.nexus.NexusCloudPublication.enqueueIfConnected(context,result)
+            registry.job(origin, "VERIFIED", result.length, null)
+            registry.job(origin, "INDEXED", result.length, null)
+            if(publish)com.asterion.nexus.NexusCloudPublication.enqueueIfConnected(context,result)
             return result
         } catch (problem: Exception) {
-            registry.job(url, "FAILED", 0L, "ACQUISITION_ERROR")
+            registry.job(origin, "FAILED", 0L, "ACQUISITION_ERROR")
             throw problem
         } finally {
             privateStage.deleteRecursively()

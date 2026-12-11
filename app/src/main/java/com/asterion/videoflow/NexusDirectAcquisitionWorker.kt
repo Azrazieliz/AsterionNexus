@@ -1,0 +1,130 @@
+package com.asterion.videoflow
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.content.Context
+import android.content.pm.ServiceInfo
+import androidx.work.Constraints
+import androidx.work.ForegroundInfo
+import androidx.work.NetworkType
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.WorkInfo
+import androidx.work.WorkManager
+import androidx.work.Worker
+import androidx.work.WorkerParameters
+import androidx.work.workDataOf
+import com.asterion.nexus.NexusCloudPublication
+import com.asterion.nexus.NexusLibraryProvider
+import com.asterion.nexus.NexusRegistry
+import com.azrael.pixivdumpsync.DownloadStateSignals
+import java.net.URI
+import java.util.UUID
+import java.util.concurrent.TimeUnit
+
+/** An accepted direct request is an Android-persisted job, not an Activity executor task. */
+class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Worker(context,params) {
+    override fun doWork():Result {
+        val app=applicationContext
+        val address=inputData.getString("address") ?: return Result.failure(workDataOf("problem" to "Direct request is missing."))
+        val admission=NexusDirectAcquisition.admissionProblem(address)
+        if(admission!=null)return Result.failure(workDataOf("problem" to admission))
+        if(!com.azrael.pixivdumpsync.AppPower.enabled(app))return Result.retry()
+        return try{
+            val manager=app.getSystemService(NotificationManager::class.java)
+            manager.createNotificationChannel(NotificationChannel(CHANNEL,"Direct downloads",NotificationManager.IMPORTANCE_LOW))
+            val notification=Notification.Builder(app,CHANNEL).setSmallIcon(android.R.drawable.stat_sys_download)
+                .setContentTitle("Downloading original").setContentText(title(address)).setOngoing(true).build()
+            setForegroundAsync(ForegroundInfo(0x40000000 or (id.hashCode() and 0x3fffffff),
+                notification,ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)).get(15,TimeUnit.SECONDS)
+            val registry=NexusRegistry(app)
+            val origin=origin(id,address)
+            var last=-10
+            val existing=registry.findSourceIdentity("downloader-direct","owner",origin)
+            val item=if(existing!=null){
+                // A restart after the registry commit must not fetch changed bytes for this ID.
+                check(registry.verifyOriginal(existing)) { "Retained original no longer verifies" }
+                existing
+            } else {
+                val route=try{NetworkRoute.bindAcquisition(app,address)}
+                catch(e:Exception){
+                    return Result.failure(workDataOf("routeBlocked" to true,
+                        "problem" to "Download needs an active authorized VPN or valid configured proxy. Open Network route, then retry.",
+                        "retryAddress" to address))
+                }
+                NexusDirectAcquisition.acquireRegistered(app,address,null,origin,{isStopped},{percent->
+                    if(percent>=last+10){
+                        last=percent
+                        setProgressAsync(workDataOf("percent" to percent.coerceIn(0,99),"receiving" to true))
+                        DownloadStateSignals.changed(app)
+                    }
+                },false,route,{
+                    setProgressAsync(workDataOf("receiving" to false))
+                    DownloadStateSignals.changed(app)
+                })
+            }
+            // Publication is separate from durable verified acquisition. A failure there
+            // must not lose the saved original or force the source to be downloaded again.
+            val location=NexusLibraryProvider.uriForItem(app,item).toString()
+            val publication=runCatching {
+                NexusCloudPublication.enqueueIfConnected(app,item)
+                NexusCloudPublication.status(app,item)
+            }.getOrDefault("Original verified; storage publication status unavailable.")
+            Result.success(workDataOf("uri" to location,"mime" to item.mime,"bytes" to item.length,"publication" to publication.take(200)))
+        }catch(e:InterruptedException){
+            Thread.currentThread().interrupt()
+            Result.retry()
+        }catch(e:Exception){
+            // Exact URL stays in app-private WorkManager data for explicit retry only.
+            // Exceptions/provider URLs are deliberately not echoed into UI or logs.
+            Result.failure(workDataOf("problem" to "The original could not be verified and saved.","retryAddress" to address))
+        }finally{
+            DownloadStateSignals.changed(app)
+        }
+    }
+
+    companion object {
+        internal const val TAG="nexus-direct-original"
+        private const val CHANNEL="nexus-direct-original-progress"
+        private const val NAME="nexus-direct-name:"
+        private const val TIME="nexus-direct-at:"
+        internal class Unconfirmed(val job:UUID):IllegalStateException("Download admission could not be confirmed.")
+        internal fun origin(id:UUID,address:String)="nexus-direct-job:"+id+"\n"+address
+        internal fun title(address:String):String=URI(address).path.substringAfterLast('/')
+            .filterNot { it.isISOControl() }.trim().take(100).ifBlank{"Direct original"}
+        internal fun title(info:WorkInfo):String=info.tags.singleOrNull{it.startsWith(NAME)}
+            ?.removePrefix(NAME)?.ifBlank{"Direct original"} ?: "Direct original"
+        internal fun order(info:WorkInfo):Long=info.tags.singleOrNull{it.startsWith(TIME)}
+            ?.removePrefix(TIME)?.toLongOrNull() ?: 0L
+        internal fun state(state:WorkInfo.State,routeBlocked:Boolean=false)=when(state){
+            WorkInfo.State.SUCCEEDED->"DONE"
+            WorkInfo.State.FAILED->if(routeBlocked)"HELD" else "FAILED"
+            WorkInfo.State.CANCELLED->"HELD"
+            WorkInfo.State.RUNNING->"ACTIVE"
+            else->"QUEUED"
+        }
+        /** Invoke off the main thread; report the ID only once WorkManager confirms insertion. */
+        internal fun submit(context:Context,address:String):UUID{
+            NexusDirectAcquisition.admissionProblem(address)?.let{throw IllegalArgumentException(it)}
+            val request=OneTimeWorkRequestBuilder<NexusDirectAcquisitionWorker>()
+                .setInputData(workDataOf("address" to address))
+                .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+                .addTag(TAG).addTag(NAME+title(address)).addTag(TIME+System.currentTimeMillis())
+                .keepResultsForAtLeast(30,TimeUnit.DAYS).build()
+            val work=WorkManager.getInstance(context)
+            try{
+                work.enqueue(request).result.get(8,TimeUnit.SECONDS)
+            }catch(e:Exception){
+                if(e is InterruptedException)Thread.currentThread().interrupt()
+                // Insertion may finish after a timeout; never silently enqueue a duplicate.
+                throw Unconfirmed(request.id)
+            }finally{
+                DownloadStateSignals.changed(context)
+            }
+            return request.id
+        }
+        internal fun history(context:Context):List<WorkInfo> =
+            WorkManager.getInstance(context).getWorkInfosByTag(TAG).get(5,TimeUnit.SECONDS)
+                .sortedByDescending(::order)
+    }
+}

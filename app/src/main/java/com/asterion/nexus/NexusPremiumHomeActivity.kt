@@ -174,6 +174,8 @@ class NexusPremiumHomeActivity : ComponentActivity() {
         if(raw.startsWith("/"))return Uri.fromFile(File(raw))
         return Uri.parse(raw).takeIf{it.scheme in setOf("content","file")}
     }
+    internal var focusedDirectDownload by mutableStateOf<String?>(null)
+        private set
     private var previewEnabled by mutableStateOf(false)
     private val batch=80
     private val navigation by lazy { getSharedPreferences("nexus_library_navigation",MODE_PRIVATE) }
@@ -300,10 +302,7 @@ class NexusPremiumHomeActivity : ComponentActivity() {
                 }
                 if(directDialog)NexusAcquireDialog(
                     onCancel={directDialog=false},
-                    onConfirm={url->
-                        directDialog=false
-                        acquireUrl(url)
-                    }
+                    onDownloads={id->directDialog=false;focusedDirectDownload=id;navigate("Transfers")}
                 )
             }
         }
@@ -480,21 +479,6 @@ class NexusPremiumHomeActivity : ComponentActivity() {
         }
     }
 
-    private fun acquireUrl(url:String){
-        error="Acquiring exact selected original"
-        worker.execute{
-            try{
-                val result=NexusDirectAcquisition.acquire(applicationContext,url)
-                runOnUiThread{
-                    error=NexusCloudPublication.status(applicationContext,result)
-                    loadPage(reset=true)
-                }
-            }catch(e:Exception){
-                runOnUiThread{error="Acquisition failed: "+e.javaClass.simpleName+
-                    ": "+e.message.orEmpty().take(120)}
-            }
-        }
-    }
     override fun onDestroy(){
         queryTask?.let(queryHandler::removeCallbacks)
         worker.shutdownNow();super.onDestroy()
@@ -1322,38 +1306,61 @@ private fun formatSize(bytes:Long):String=when{
 }
 
 @Composable
-private fun NexusAcquireDialog(onCancel:()->Unit,onConfirm:(String)->Unit){
+private fun NexusAcquireDialog(onCancel:()->Unit,onDownloads:(String)->Unit){
+    val app=LocalContext.current.applicationContext
+    val jobScope=androidx.compose.runtime.rememberCoroutineScope()
+    var submitting by remember{mutableStateOf(false)}
+    var receipt by rememberSaveable{mutableStateOf<String?>(null)}
+    var confirmed by rememberSaveable{mutableStateOf(false)}
+    var submitProblem by rememberSaveable{mutableStateOf<String?>(null)}
     var url by rememberSaveable{mutableStateOf("")}
     var attempted by rememberSaveable{mutableStateOf(false)}
     val selected=url.trim()
     val problem=if(attempted)NexusDirectAcquisition.admissionProblem(selected) else null
     AlertDialog(
-        onDismissRequest=onCancel,
+        onDismissRequest={if(!submitting)onCancel()},
         title={Text("Acquire selected original")},
         text={
             Column{
                 Text("Direct HTTPS video file; complete bytes must be verified before library publication.",
                     color=MutedColor,fontSize=13.sp)
-                OutlinedTextField(
-                    value=url,onValueChange={url=it},
+                if(receipt!=null)Text(
+                    (if(confirmed)"Accepted job " else "Could not confirm admission for job ")+receipt+
+                        ". Open Downloads to see this job and its outcome.",
+                    modifier=Modifier.padding(top=10.dp)
+                ) else OutlinedTextField(
+                    value=url,onValueChange={url=it;submitProblem=null},enabled=!submitting,
                     singleLine=true,label={Text("Direct original URL")},isError=problem!=null,
                     modifier=Modifier.fillMaxWidth().padding(top=14.dp),
                     shape=RoundedCornerShape(12.dp)
                 )
+                submitProblem?.let{Text(it,color=MaterialTheme.colorScheme.error)}
                 if(problem!=null)Text(problem,color=MaterialTheme.colorScheme.error,
                     modifier=Modifier.padding(top=6.dp),fontSize=12.sp)
             }
         },
         confirmButton={
-            TextButton(
-                enabled=selected.isNotEmpty(),
-                onClick={
-                    attempted=true
-                    if(NexusDirectAcquisition.admissionProblem(selected)==null)onConfirm(selected)
+            if(receipt!=null)TextButton(onClick={receipt?.let(onDownloads)}){Text("Open Downloads")}
+            else TextButton(enabled=!submitting&&selected.isNotEmpty(),onClick={
+                attempted=true
+                if(NexusDirectAcquisition.admissionProblem(selected)==null){
+                    submitting=true
+                    jobScope.launch{
+                        try{
+                            val id=withContext(Dispatchers.IO){
+                                com.asterion.videoflow.NexusDirectAcquisitionWorker.submit(app,selected)
+                            }
+                            receipt=id.toString();confirmed=true
+                        }catch(e:com.asterion.videoflow.NexusDirectAcquisitionWorker.Unconfirmed){
+                            receipt=e.job.toString();confirmed=false
+                        }catch(e:kotlinx.coroutines.CancellationException){throw e}
+                        catch(e:Exception){submitProblem="Could not submit the direct download."}
+                        finally{submitting=false}
+                    }
                 }
-            ){Text("Acquire")}
+            }){Text(if(submitting)"Submitting…" else "Acquire")}
         },
-        dismissButton={TextButton(onClick=onCancel){Text("Cancel")}}
+        dismissButton={TextButton(enabled=!submitting,onClick=onCancel){Text(if(receipt==null)"Cancel" else "Close")}}
     )
 }
 

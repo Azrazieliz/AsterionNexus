@@ -997,6 +997,10 @@ object UnifiedDownloadsUi {
     }
     private fun exactModuleTotals(a:Activity):Map<String,Totals>{
         val counts=LinkedHashMap<String,Totals>()
+        val direct=com.asterion.videoflow.NexusDirectAcquisitionWorker.history(a)
+            .groupingBy{com.asterion.videoflow.NexusDirectAcquisitionWorker.state(it.state,it.outputData.getBoolean("routeBlocked",false))}.eachCount()
+        counts["Direct original"]=Totals(direct["DONE"]?:0,direct["FAILED"]?:0,
+            direct["QUEUED"]?:0,direct["ACTIVE"]?:0,0,direct["HELD"]?:0)
         fun aggregate(count:Map<String,Int>, saved:Set<String>,
                       failed:Set<String>,queued:Set<String>,
                       active:Set<String>,paused:Set<String>,held:Set<String> = emptySet()):Totals=
@@ -1319,7 +1323,42 @@ object UnifiedDownloadsUi {
                     com.openlocal.office.core.FgTeraboxClient.mime(row.filename))
             }
         }
-        return (staged+waiting+openPlatform+collect(activity).map{row->
+        val direct=com.asterion.videoflow.NexusDirectAcquisitionWorker.history(activity).map{job->
+            val out=job.outputData
+            val phase=com.asterion.videoflow.NexusDirectAcquisitionWorker.state(job.state,out.getBoolean("routeBlocked",false))
+            val detail=when(phase){
+                "DONE"->out.getString("publication")?:"Original verified"
+                "FAILED"->out.getString("problem")?:"Direct download failed"
+                "HELD"->out.getString("problem")?:"Cancelled"
+                "ACTIVE"->if(job.progress.getBoolean("receiving",false))"Receiving the selected original" else "Preparing or verifying the selected original"
+                else->"Waiting to download the selected original"
+            }
+            val retry=if(phase=="FAILED"||out.getBoolean("routeBlocked",false))out.getString("retryAddress") else null
+            NexusQueueEntry("nexus-direct:"+job.id,"Direct original",
+                com.asterion.videoflow.NexusDirectAcquisitionWorker.title(job),
+                detail+" · Job "+job.id,phase,
+                if(phase=="DONE")100 else job.progress.getInt("percent",-1).takeIf{it>=0},
+                out.getLong("bytes",0),out.getLong("bytes",0),
+                if(retry!=null)"Retry as new job" else null,
+                retry?.let{address->
+                    {
+                        kotlin.concurrent.thread(name="nexus-direct-retry"){
+                            val note=try{
+                                val id=com.asterion.videoflow.NexusDirectAcquisitionWorker.submit(activity.applicationContext,address)
+                                "Accepted retry job "+id
+                            }catch(e:com.asterion.videoflow.NexusDirectAcquisitionWorker.Unconfirmed){
+                                "Admission unconfirmed for job "+e.job
+                            }catch(e:Exception){"Could not submit the retry."}
+                            activity.runOnUiThread{
+                                if(!activity.isFinishing&&!activity.isDestroyed)
+                                    android.widget.Toast.makeText(activity,note,android.widget.Toast.LENGTH_LONG).show()
+                            }
+                        }
+                        Unit
+                    }
+                },null,out.getString("uri"),out.getString("mime")?:"video/*",phase=="ACTIVE"&&job.progress.getBoolean("receiving",false))
+        }
+        return (direct+staged+waiting+openPlatform+collect(activity).map{row->
             NexusQueueEntry(
                 rowId(row),row.source,row.filename,
                 row.info,row.state.name,

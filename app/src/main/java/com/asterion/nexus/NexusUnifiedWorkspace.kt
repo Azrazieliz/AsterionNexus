@@ -1564,6 +1564,7 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
 private fun NexusUnifiedTransfers(){
     val ctx=LocalContext.current as Activity
     val scope=rememberCoroutineScope()
+    val focusedJob=(ctx as? NexusPremiumHomeActivity)?.focusedDirectDownload
     var ledger by remember(ctx){mutableStateOf(NexusDownloadBoardPolicy.empty<UnifiedDownloadsUi.NexusQueueEntry>())}
     var showCounts by remember{mutableStateOf(false)}
     var issueDetails by remember{mutableStateOf<UnifiedDownloadsUi.NexusQueueEntry?>(null)}
@@ -1618,10 +1619,13 @@ private fun NexusUnifiedTransfers(){
         }
     }
     LaunchedEffect(filter){if(filter=="Publication")filter="Needs action"}
+    LaunchedEffect(focusedJob){if(focusedJob!=null)filter="Selected job"}
     val snapshot=ledger
     val latestReadOk=snapshot.fresh
     val loaded=snapshot.loaded
-    val visible=snapshot.rows(filter)
+    val selectedJob=filter=="Selected job"&&focusedJob!=null
+    val visible=if(selectedJob)snapshot.rows("All").filter{it.key=="nexus-direct:"+focusedJob}
+        else snapshot.rows(filter)
     val status=when{
         latestReadOk->"Showing "+snapshot.rows("All").size+" recent download records"
         !loaded&&refreshing->"Reading download records"
@@ -1729,6 +1733,9 @@ private fun NexusUnifiedTransfers(){
                             color=C_TEXT,fontSize=17.sp,fontWeight=FontWeight.Medium,modifier=Modifier.weight(1f))
                         if(filter!="Board")TextButton(onClick={filter="Board"}){Text("Back to board")}
                     }
+                    if(selectedJob&&visible.isEmpty())
+                        Text(if(latestReadOk)"Job "+focusedJob+" is not yet visible in the persisted downloads."
+                            else "Reading download "+focusedJob,color=C_MUTED,fontSize=12.sp)
                     val pendingStorage=snapshot.storageActions
                     if(filter=="Board"&&latestReadOk&&pendingStorage>0)Text(pendingStorage.toString()+" storage or recovery records · open Needs action",color=C_MUTED,fontSize=12.sp)
                     val storageStages=visible.count{it.isStorageStage}
