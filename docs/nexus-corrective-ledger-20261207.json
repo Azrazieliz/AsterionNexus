@@ -3,7 +3,7 @@
   "recorded_date": "2026-12-09",
   "branch": "work/nexus-production-correction-20261206",
   "starting_checkpoint": "7b8e30bccc38824171794af904583e063e34c8f7",
-  "code_candidate": "a86f357786d6d4cda04549a56b6c05977e4868dd",
+  "code_candidate": "fc20d11f9e07622614f84dc5c7ad7a53efe863c6",
   "release_ready": false,
   "completion": false,
   "owner_accepted": false,
@@ -3296,6 +3296,57 @@
       "android_compilation": "passed",
       "physical_device_accepted": false,
       "commit": "a86f357786d6d4cda04549a56b6c05977e4868dd"
+    },
+    {
+      "id": "C179",
+      "scope": "Keep manual collection removal, duplicate proven references and sorted pagination consistent",
+      "files": [
+        "app/src/main/java/com/asterion/nexus/NexusCollectionsPane.kt",
+        "app/src/main/java/com/asterion/nexus/NexusCollectionEdit.kt",
+        "app/src/main/java/com/asterion/nexus/NexusRegistry.java",
+        "fusion/src/main/java/com/ailm/android/runtime/FusionSmartCollections.kt"
+      ],
+      "tests": [
+        "app/src/test/java/com/asterion/nexus/NexusCollectionEditTest.kt",
+        "scripts/test_nexus_collection_order.py"
+      ],
+      "limits": "Remove known exact URI/content-hash membership references, prune actual buffered source rows, rewind deleted page-tail cursors, and accept a new view revision only when counted deletions explain the complete change. Concurrent or uncertain edits retain explicit refresh. Four JVM revision/epoch/overflow cases and production SQLite removal-tail tests passed, including original/location preservation. Cross-store interruption and physical UI position fidelity remain unqualified; no file deletion is performed.",
+      "commit": "070fe389d1fc3d07c5f073c7e539b95fb06a1c95",
+      "status": "implemented/unverified",
+      "android_compilation": "passed",
+      "physical_device_accepted": false
+    },
+    {
+      "id": "C180",
+      "scope": "Recover omitted history artifacts before additive metadata upgrades without discarding existing records",
+      "files": [
+        "app/src/main/java/com/asterion/nexus/NexusRegistry.java"
+      ],
+      "tests": [
+        "scripts/test_nexus_continuation_order.py"
+      ],
+      "limits": "Reuse existing IF NOT EXISTS history table/index creation inside the current schema recovery transaction. Real SQLite tests retain existing positions/identities and unknown values, recover a missing sibling history table, and safely reopen warm artifacts. Source compilation passed; actual installed-data migration remains unqualified.",
+      "commit": "070fe389d1fc3d07c5f073c7e539b95fb06a1c95",
+      "status": "implemented/unverified",
+      "android_compilation": "passed",
+      "physical_device_accepted": false
+    },
+    {
+      "id": "C181",
+      "scope": "Use genuine durable read access for remembered native opening settings and acquisition/Creator background inputs",
+      "files": [
+        "app/src/main/java/com/asterion/nexus/NexusRetainedRead.kt",
+        "app/src/main/java/com/asterion/nexus/NexusNativeOpeningSettings.kt",
+        "app/src/main/java/com/asterion/nexus/NexusNativeAcquisitionJobs.kt"
+      ],
+      "tests": [
+        "app/src/test/java/com/asterion/nexus/NexusRetainedReadTest.kt"
+      ],
+      "limits": "Recognize Nexus-owned provider references, exact live retained documents and provider-confirmed children of retained SAF trees. Reject different authorities/roots, revoked permissions and failed child checks. These are read-access checks only; exact configuration digest, native trust, signer, learning and publication checks are unchanged. Four JVM policy tests and full app suite passed; real Android provider grants/revocation/restart behavior remains unqualified.",
+      "commit": "fc20d11f9e07622614f84dc5c7ad7a53efe863c6",
+      "status": "implemented/unverified",
+      "android_compilation": "passed",
+      "physical_device_accepted": false
     }
   ],
   "requirements": [
@@ -11703,7 +11754,9 @@
       "baseline_implementation": "NexusCollectionsPane",
       "baseline_result": "Existing canonical actions retained; assembly requires at least two registered video entries.",
       "current_status": "open",
-      "current_change_ids": [],
+      "current_change_ids": [
+        "C179"
+      ],
       "physical_device_accepted": false,
       "closed": false
     },
@@ -16382,7 +16435,10 @@
       "C175",
       "C176",
       "C177",
-      "C178"
+      "C178",
+      "C179",
+      "C180",
+      "C181"
     ],
     "operationallyQualified": false,
     "apkBuilt": false,
@@ -16398,7 +16454,7 @@
       "reachable": true,
       "captureActive": false
     },
-    "publishing": "Owner-authorized source publication: exact locally compiled/tested tree a86f357786d6d4cda04549a56b6c05977e4868dd on work/nexus-production-correction-20261206. Original remote corrective history is preserved; original local test snapshots are retained on archive branches and their published code-equivalent revisions are identified.",
+    "publishing": "Owner-authorized source publication: latest exact locally compiled/tested code tree fc20d11f9e07622614f84dc5c7ad7a53efe863c6 on work/nexus-production-correction-20261206. Original remote corrective history is preserved, with prepublication local snapshots on archive branches and explicit published equivalents.",
     "functionalQualification": "Open. These source corrections do not complete the entire Nexus/Astra product or any upstream Files competency.",
     "wp09ObservedSourceAnchor": "42b051506a8af54be50f230275ffe3aad09861f9",
     "wp09PinMayAdvance": false,
@@ -16490,10 +16546,11 @@
       "writerReuse": "Compiled adapter JAR inspected: no SingleModelHost, DraftEngine, NarrativeController or ModelContracts classes.",
       "qualificationBoundary": "These are actual source/JVM/offline checks. No native product inference, acquisition, learning, phone UI, migration cutover, signed APK, transfer or installation was qualified."
     },
-    "testedSourceCommit": "a86f357786d6d4cda04549a56b6c05977e4868dd",
-    "testedSourceTree": "5cdea02db77055c3626e7e279208c3ca54a76462",
+    "testedSourceCommit": "fc20d11f9e07622614f84dc5c7ad7a53efe863c6",
+    "testedSourceTree": "c1669913df0b7895d665d3d767425051cba960db",
     "priorPublishedSourceCI": {
-      "commit": "65f0eb7bc67c74a3e31c59ad7bde3724003a4d52",
+      "commit": "0dade594915fd1aa692980c39bd4825bb9d18f75",
+      "codeEquivalentSource": "a86f357786d6d4cda04549a56b6c05977e4868dd",
       "uiContract": "passed",
       "specification": "passed",
       "sourceCompilationAndRegressions": "passed"
@@ -16501,7 +16558,7 @@
     "continuationValidation": {
       "modules": {
         "app": {
-          "tests": 1626,
+          "tests": 1634,
           "failures": 0,
           "errors": 0,
           "skipped": 13
@@ -16543,14 +16600,14 @@
           "skipped": 0
         }
       },
-      "passed": 2061,
+      "passed": 2069,
       "skipped": 125,
       "sourceSqlTests": {
         "retainedDirectory": 3,
         "retainedMultiSource": 3,
         "federatedAndBookMigration": 4,
-        "collectionsAndRevisions": 4,
-        "continuationHistoryAndMigration": 2
+        "collectionsAndRevisionsAndRemoval": 5,
+        "continuationHistoryAndMigrationAndRecovery": 3
       },
       "remoteCorpusOffline": {
         "run": 123,
@@ -16559,7 +16616,7 @@
       },
       "nativeRuntimeExecuted": false,
       "apkBuilt": false,
-      "note": "Latest Core/app suites rerun on this source; unchanged Rounder and donor utility modules retain their previous actual executed results. All 16 production-SQL tests and unified/native-source/specification contracts passed. No skipped test, simulated login fixture, native execution or physical acceptance is counted as a pass."
+      "note": "Latest app suite rerun after retained-read integration; Core suite passed with removal-count helpers. Unchanged Rounder and donor utility modules retain previous actual executed results. All 18 production SQLite/FTS tests and source/native/specification contracts passed. Fixture logins, skips and source compilation are not native or physical qualification."
     },
     "controlPackagePreflight": {
       "command": "nexus-definitive-20261211-42380-phone-apps-05",
@@ -16575,7 +16632,7 @@
       "note": "Package-list failure is distinct from the healthy paired phone transport. No APK transfer or installation."
     },
     "currentPublishedSourceCI": {
-      "commit": "a86f357786d6d4cda04549a56b6c05977e4868dd",
+      "commit": "fc20d11f9e07622614f84dc5c7ad7a53efe863c6",
       "state": "pending-exact-source-runs"
     },
     "remainingExternalBoundary": "Dot has not issued a qualified final checkpoint or permitted Nexus pin advancement. Do not rebuild its implementation or advance vendor/asterion-format from ebb84bf9d9830455f5f4ec3054606c775cc53f84. Final native integration, full modality production/learning qualification, owner-signed APK build/install and physical acceptance remain open. Continue independent host implementation and correct genuine remaining deficiencies."
