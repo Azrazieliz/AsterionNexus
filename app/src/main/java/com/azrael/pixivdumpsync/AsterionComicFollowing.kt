@@ -5,16 +5,12 @@ import android.net.Uri
 import android.widget.*
 import com.azrael.galleryflow.SiteLoginActivity
 import android.content.Intent
-import java.net.URI
+import com.azrael.galleryflow.SiteSession
 
 /** Kuroha-style comic series archive list, reusing original ZIP download and retry queue. */
 object AsterionComicFollowing {
     private val ui=NocturneDesign
-    private val hosts=setOf("toonily.com","mangaread.org","sushiscan.net")
-    private fun allowed(link:String):Boolean=runCatching{
-        val uri=URI(link.trim())
-        uri.scheme=="https" && uri.host.orEmpty().lowercase().removePrefix("www.") in hosts
-    }.getOrDefault(false)
+    private fun allowed(link:String):Boolean=BookEntryPolicy.series(link.trim())
     fun render(a:Activity,parent:LinearLayout,refresh:()->Unit){
         val tasks=ChapterQueue(a).use{it.list().filterNot{job->
             NhentaiChapters.isGallery(job.url)
@@ -22,15 +18,16 @@ object AsterionComicFollowing {
         parent.addView(ui.text(a,"Comics · ZIP archives",21f,ui.white,true),ui.lp(a,13))
         val inputCard=ui.card(a)
         val input=EditText(a).apply{
-            hint="Toonily / MangaRead / Sushi-Scan series URL"
+            hint="Complete series URL"
             setSingleLine(true);textSize=14f
             setTextColor(ui.white);setHintTextColor(ui.secondary)
         }
-        inputCard.addView(input)
+        inputCard.addView(ui.text(a,"Toonily · MangaRead · Sushi-Scan · MangaDex",12f,ui.secondary))
+        inputCard.addView(input,ui.lp(a,6))
         inputCard.addView(ui.action(a,"ADD SERIES · BACKFILL",true){
             val address=input.text.toString().trim()
             if(!allowed(address)) {
-                Toast.makeText(a,"Use a series URL from Toonily, MangaRead or Sushi-Scan",
+                Toast.makeText(a,"Choose a complete supported series, not a single chapter or listing",
                     Toast.LENGTH_LONG).show()
                 return@action
             }
@@ -86,11 +83,15 @@ object AsterionComicFollowing {
                 ChapterArchives.start(a)
                 refresh()
             }
-            val right=ui.action(a,"SIGN IN",false){
+            val host=BookEntryPolicy.host(task.url)
+            if(host!=null)card.addView(ui.text(a,host+" · "+bookSession(a,task.url),
+                12f,ui.secondary),ui.lp(a,5))
+            val right=ui.action(a,if(host!=null&&SiteSession.bound(a,task.url))"Session" else "Sign in",false){
                 a.startActivity(Intent(a,SiteLoginActivity::class.java)
                     .putExtra(SiteLoginActivity.EXTRA_URL,task.url))
             }
-            card.addView(ui.weighted(a,left,right),ui.lp(a,9))
+            if(host!=null)card.addView(ui.weighted(a,left,right),ui.lp(a,9))
+            else card.addView(left,ui.lp(a,9))
             parent.addView(card,ui.lp(a,9))
         }
     }

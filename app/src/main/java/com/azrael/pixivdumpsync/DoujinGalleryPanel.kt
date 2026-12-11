@@ -17,8 +17,7 @@ object DoujinGalleryPanel {
     fun render(a:Activity,parent:LinearLayout,refresh:()->Unit){
         parent.addView(ui.text(a,"Doujin · full gallery ZIPs",21f,ui.white,true),ui.lp(a,14))
         parent.addView(ui.text(a,
-            "Both nHentai hosts use your existing in-app browser sessions. "+
-            "A gallery is complete only after every page is archived in numeric order.",
+            "Sessions are separate for each site. A gallery is complete only after every page is archived in numeric order.",
             12f,ui.secondary),ui.lp(a,6))
         val jobs=ChapterQueue(a).use{it.list().filter{task->NhentaiChapters.isGallery(task.url)}}
         val sourceCard=ui.card(a)
@@ -28,10 +27,9 @@ object DoujinGalleryPanel {
             val name=ui.text(a,host,16f,ui.white,true)
             sourceCard.addView(name,ui.lp(a,if(index==0)0 else 17))
             sourceCard.addView(ui.text(a,
-                (if(bound)"Browser session connected" else "Account not connected")+
-                " · "+jobs.count{it.url.contains(host)}+" galleries in download history",
+                bookSession(a,url)+" · "+jobs.count{BookEntryPolicy.host(it.url)==host}+" in history",
                 12f,ui.secondary),ui.lp(a,4))
-            val signIn=ui.action(a,if(bound)"ACCOUNT / SESSION" else "SIGN IN",false){
+            val signIn=ui.action(a,if(bound)"Session" else "Sign in",false){
                 a.startActivity(Intent(a,SiteLoginActivity::class.java)
                     .putExtra(SiteLoginActivity.EXTRA_URL,url))
             }

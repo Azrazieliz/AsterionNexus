@@ -55,8 +55,24 @@ internal class AsterionAcquisitionPanels(
             })
         }
         put(body,switches,10)
-        // The primary book task remains above website/backfill management.
         val bookUi=getSharedPreferences("asterion_books_compact_ui",Context.MODE_PRIVATE)
+        val discovery=bookUi.getBoolean("sources",false)
+        val views=design.row(this)
+        for((name,catalogue) in listOf("Discover" to true,"Links & queue" to false)){
+            views.addView(design.chip(this,name,discovery==catalogue){
+                if(discovery!=catalogue){
+                    bookUi.edit().putBoolean("sources",catalogue).apply()
+                    refresh()
+                }
+            },LinearLayout.LayoutParams(0,-2,1f).apply{rightMargin=dp(5)})
+        }
+        put(body,views,6)
+        if(discovery){
+            val novels=state.bookMode=="EPUB"
+            SourceIndexPanel.render(this,body,listOf(if(novels)"BOOKS" else "COMICS"),
+                if(novels)"Novels" else "Comics")
+            return@with
+        }
         when(state.bookMode){
             "EPUB"->{
                 val archive=card()
@@ -190,14 +206,7 @@ internal class AsterionAcquisitionPanels(
                 DoujinGalleryPanel.render(this,body){refresh()}
             }
         }
-        val showSources=bookUi.getBoolean("sources",false)
-        put(body,button(if(showSources)"HIDE WEBSITE SYNC & BACKFILL"
-            else "WEBSITES · SYNC & BACKFILL"){
-            bookUi.edit().putBoolean("sources",!showSources).apply()
-            refresh()
-        },10)
-        if(showSources)SourceIndexPanel.render(this,body,
-            if(state.bookMode=="EPUB")"BOOKS" else "COMICS")
+
     }
 
     fun torrents(): Unit = with(activity) {

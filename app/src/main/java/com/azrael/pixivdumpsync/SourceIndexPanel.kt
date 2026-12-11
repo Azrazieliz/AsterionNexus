@@ -330,10 +330,19 @@ object SourceIndexPanel {
             }while(page.hasMore&&offset<500)
             result
         }
-            .filter{it.source in sourceUrls&&AsterionAdultHub.realMedia(it)}
+            .filter{entry->entry.source in sourceUrls && when(entry.area){
+                "BOOKS","COMICS"->SourceIndexParser.safe(entry.url) && BookEntryPolicy.listedEdition(entry)
+                else->AsterionAdultHub.realMedia(entry)
+            }}
             .distinctBy{SearchRanking.canonicalKey(it.url)}
             .sortedByDescending{it.discoveredAt}.take(500)
-        if(sources.isEmpty())return
+        val reading=areas.isNotEmpty() && areas.all{it=="BOOKS" || it=="COMICS"}
+        if(sources.isEmpty()){
+            if(reading)parent.addView(ui.text(a,
+                "No indexed reading sources yet. Use Links & queue for a supported series.",
+                14f,ui.secondary),ui.lp(a,12))
+            return
+        }
         val card=ui.card(a)
         // A native adapter being installed does not establish a successful
         // provider backfill. Display separately from actually checked sources.
@@ -343,8 +352,12 @@ object SourceIndexPanel {
         val problems=sources.count{!it.error.isNullOrEmpty()}
         val accounts=sources.count{it.enabled &&
             com.azrael.galleryflow.SiteSession.bound(a,it.url)}
-        card.addView(ui.text(a,"By website · "+label.lowercase().replaceFirstChar{it.uppercase()},
+        card.addView(ui.text(a,if(reading)"Browse "+label.lowercase()
+            else "By website · "+label.lowercase().replaceFirstChar{it.uppercase()},
             17f,ui.white,true))
+        if(reading)card.addView(ui.text(a,
+            "Choose a title to queue its edition. Showing up to 500 recent index entries. Each source has its own sync and backfill.",
+            12f,ui.secondary),ui.lp(a,5))
         card.addView(ui.text(a,
             sources.distinctBy{SiteControls.key(it.url)}.size.toString()+
                 " sites · "+checked+" index-checked · "+problems+
@@ -391,7 +404,8 @@ object SourceIndexPanel {
                     maxLines=1
                 })
                 textBlock.addView(ui.text(a,
-                    owned.size.toString()+" indexed items · not verified downloads",
+                    if(reading)owned.size.toString()+" titles · "+bookSession(a,owned.first().source)
+                    else owned.size.toString()+" indexed items · not verified downloads",
                     11f,ui.secondary),ui.lp(a,3))
                 header.addView(textBlock,LinearLayout.LayoutParams(0,-2,1f))
                 group.addView(header)
@@ -411,7 +425,7 @@ object SourceIndexPanel {
                         visual.firstOrNull{it.url==tile.url}
                             ?.let{details(a,it)}
                     }
-                }else{
+                }else if(!reading){
                     group.addView(ui.text(a,
                         "No actual image previews indexed for this website.",
                         12f,ui.secondary),ui.lp(a,7))
@@ -431,11 +445,14 @@ object SourceIndexPanel {
                         if(count<without.size)hidden.addView(ui.action(a,
                             "More files · "+(without.size-count),false){showUnpreviewed(count+12)},ui.lp(a,7))
                     }
-                    val button=ui.action(a,
-                        "ITEMS WITHOUT PREVIEWS · "+without.size,false){
-                        if(hidden.childCount>0)hidden.removeAllViews() else showUnpreviewed(12)
+                    if(reading)showUnpreviewed(12)
+                    else{
+                        val button=ui.action(a,
+                            "ITEMS WITHOUT PREVIEWS · "+without.size,false){
+                            if(hidden.childCount>0)hidden.removeAllViews() else showUnpreviewed(12)
+                        }
+                        group.addView(button,ui.lp(a,7))
                     }
-                    group.addView(button,ui.lp(a,7))
                     group.addView(hidden)
                 }
                 card.addView(group,ui.lp(a,7))
@@ -451,7 +468,8 @@ object SourceIndexPanel {
             }
         }else{
             card.addView(ui.text(a,
-                "No site-owned media indexed here. Select Sources to manage "+
+                if(reading)"No eligible editions in this selection. Use Manage websites to check the source or start a backfill."
+                else "No site-owned media indexed here. Select Sources to manage "+
                     "individual Sync and Backfill; previews are never invented.",
                 12f,ui.secondary),ui.lp(a,8))
         }

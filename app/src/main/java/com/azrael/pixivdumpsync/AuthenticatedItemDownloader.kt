@@ -81,11 +81,12 @@ object AuthenticatedItemDownloader {
                 else "Video already queued or saved",Toast.LENGTH_LONG).show()
             return
         }
-        if(item.area=="COMICS" && NhentaiChapters.isGallery(item.url)){
-            ChapterQueue(a).use{it.enqueue(item.url,item.title)}
-            ChapterArchives.start(a)
-            Toast.makeText(a,"Full gallery queued as chapter-order ZIP",
-                Toast.LENGTH_SHORT).show()
+        if(item.area=="COMICS" && (NhentaiChapters.isGallery(item.url) ||
+                BookEntryPolicy.series(item.url))){
+            val added=ChapterQueue(a).use{it.enqueue(item.url,item.title)}
+            if(added)ChapterArchives.start(a)
+            Toast.makeText(a,if(added)"Complete edition queued in reading order"
+                else "Already in Links & queue · progress retained",Toast.LENGTH_SHORT).show()
             return
         }
         Toast.makeText(a,"Resolving accessible original…",Toast.LENGTH_SHORT).show()

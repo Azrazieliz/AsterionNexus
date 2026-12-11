@@ -41,9 +41,12 @@ object Mp4SeriesPanel {
             Mp4SeriesSync.startBackfill(a,id)
             refresh()
         },ui.lp(a,9))
-        form.addView(ui.action(a,"SIGN IN TO MP4DIRECTS",false){
+        val source="https://mp4directs.com/"
+        form.addView(ui.text(a,bookSession(a,source),12f,ui.secondary),ui.lp(a,7))
+        form.addView(ui.action(a,if(com.azrael.galleryflow.SiteSession.bound(a,source))
+            "MP4Directs session" else "Sign in to MP4Directs",false){
             a.startActivity(Intent(a,SiteLoginActivity::class.java)
-                .putExtra(SiteLoginActivity.EXTRA_URL,"https://mp4directs.com/"))
+                .putExtra(SiteLoginActivity.EXTRA_URL,source))
         },ui.lp(a,7))
         form.addView(ui.text(a,
             "Only actual EPUB originals are downloaded for novels; ZIP for image-based related works. Unverified links remain review items.",
