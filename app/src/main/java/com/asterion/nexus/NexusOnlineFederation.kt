@@ -54,6 +54,13 @@ internal object NexusOnlineFederationPolicy{
         require(requested>=0&&previous>=-1)
         return if(successful)maxOf(previous,requested)else previous
     }
+    // Only completed successful empty categories disappear from the default
+    // result view. Failed, stopped, incomplete, and explicitly selected
+    // categories keep their recovery actions and never masquerade as empty.
+    internal fun showInOverview(matches:Int,busy:Boolean,more:Boolean,
+        stopped:Boolean,problem:Boolean,ready:Boolean):Boolean =
+        matches>0||busy||more||stopped||problem||!ready
+
     fun merge(old:List<NexusUnifiedEntry>,incoming:List<NexusUnifiedEntry>):List<NexusUnifiedEntry>{
         val byKey=old.associateByTo(linkedMapOf()){SearchRanking.canonicalKey(requireNotNull(it.web))}
         for(row in incoming){
@@ -216,10 +223,17 @@ internal fun NexusOnlineFederation(query:String,mode:Int,session:String,startNew
     val public=remember(query,mode,session){NexusOnlineFederationPolicy.modes(mode).map{OnlinePages(it,activity,query,scope,lanes,session)}}
     var acquisition by remember{mutableStateOf("")}
     var acquiring by remember{mutableStateOf(false)}
-    var filter by rememberSaveable{mutableStateOf("All sources")}
+    var filter by rememberSaveable(query,mode,session){mutableStateOf("All sources")}
     var filterMenu by remember{mutableStateOf(false)}
     var details by remember{mutableStateOf<OnlinePages?>(null)}
     val busy=websites.busy||public.any{it.busy}
+    val publicOverview=public.filter{
+        NexusOnlineFederationPolicy.showInOverview(it.hits.size,it.busy,it.more,it.stopped,
+            it.errors.isNotEmpty()||it.restoreError.isNotBlank(),it.restored)
+    }.sortedByDescending{it.hits.isNotEmpty()}
+    val showWebsiteOverview=NexusOnlineFederationPolicy.showInOverview(
+        websites.rows.size,websites.busy,websites.more,websites.stopped,websites.problem.isNotBlank(),true)
+    val coverageFailures=public.count{it.errors.isNotEmpty()||it.restoreError.isNotBlank()}
     DisposableEffect(websites,public){
         websites.load();public.forEach{it.initialize(startNew)}
         consumeLaunch()
@@ -245,7 +259,9 @@ internal fun NexusOnlineFederation(query:String,mode:Int,session:String,startNew
             Box{
                 TextButton(onClick={filterMenu=true}){Text(filter)}
                 DropdownMenu(filterMenu,{filterMenu=false}){
-                    (listOf("All sources","Connected websites")+public.map{NexusOnlineFederationPolicy.label(it.mode)}).forEach{choice->
+                    (listOf("All sources")+listOf("Connected websites").filter{showWebsiteOverview||filter==it}+
+                        public.filter{it in publicOverview||filter==NexusOnlineFederationPolicy.label(it.mode)}
+                            .map{NexusOnlineFederationPolicy.label(it.mode)}).forEach{choice->
                         DropdownMenuItem(text={Text(choice)},onClick={filter=choice;filterMenu=false})
                     }
                 }
@@ -253,10 +269,12 @@ internal fun NexusOnlineFederation(query:String,mode:Int,session:String,startNew
             Text((websites.rows.size+public.sumOf{it.hits.size}).toString()+" candidates loaded",fontSize=12.sp,color=NexusVisual.muted,modifier=Modifier.weight(1f))
         }
         if(busy)LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
+        if(coverageFailures>0)Text("$coverageFailures categories have incomplete provider coverage. Matches can be incomplete.",
+            modifier=Modifier.padding(horizontal=8.dp,vertical=3.dp),fontSize=12.sp,color=MaterialTheme.colorScheme.error)
         if(acquisition.isNotBlank())Text(acquisition,modifier=Modifier.padding(8.dp),fontSize=12.sp)
         LazyVerticalStaggeredGrid(columns=StaggeredGridCells.Fixed(2),modifier=Modifier.weight(1f).fillMaxWidth(),
             horizontalArrangement=Arrangement.spacedBy(4.dp),verticalItemSpacing=4.dp,contentPadding=PaddingValues(start=6.dp,end=6.dp,bottom=72.dp)){
-            if(filter=="All sources"||filter=="Connected websites"){
+            if(filter=="Connected websites"||filter=="All sources"&&showWebsiteOverview){
                 item(key="retained-heading",span=StaggeredGridItemSpan.FullLine){
                     Column(Modifier.fillMaxWidth().padding(8.dp)){
                         Text("Connected websites · "+websites.rows.size,fontWeight=FontWeight.Medium)
@@ -275,7 +293,13 @@ internal fun NexusOnlineFederation(query:String,mode:Int,session:String,startNew
                     TextButton(onClick={websites.load()},enabled=!websites.busy){Text(if(websites.problem.isNotBlank())"Retry catalogue page" else "More connected website results")}
                 }
             }
-            for(group in public){
+            if(filter=="All sources"&&!showWebsiteOverview&&publicOverview.isEmpty())item(
+                key="all-categories-empty",span=StaggeredGridItemSpan.FullLine){
+                Text("No matching candidates in the completed source pages.",
+                    modifier=Modifier.padding(12.dp),color=NexusVisual.muted,fontSize=13.sp)
+            }
+            val displayedPublic=if(filter=="All sources")publicOverview else public
+            for(group in displayedPublic){
                 val label=NexusOnlineFederationPolicy.label(group.mode)
                 if(filter!="All sources"&&filter!=label)continue
                 item(key="public-heading:"+group.mode,span=StaggeredGridItemSpan.FullLine){
