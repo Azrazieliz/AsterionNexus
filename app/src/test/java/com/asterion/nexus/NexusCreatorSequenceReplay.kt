@@ -246,8 +246,70 @@ object NexusCreatorSequenceReplay {
         return error to shift
     }
 
+    // Independent JDK UTF-8 decoder rather than the native byte state machine.
+    // Test every produced byte, including incomplete UTF-8 lead/trail units,
+    // against logits from the reopened parameter tensors.
+    private fun nativeReplay(root: File, request: JSONObject, result: JSONObject,
+                             run: (String) -> JSONObject) {
+        val w = reopen(request, result, root).after
+        val prefix = "A separate neutral sample for the numerical continuity check."
+        val receipt = run(prefix)
+        val output = receipt.getString("generated").toByteArray()
+        require(output.size == 64)
+        val start = prefix.toByteArray()
+        val decoder = Charsets.UTF_8.newDecoder()
+        val chars = java.nio.CharBuffer.allocate(65)
+        val candidate = ByteArray(64)
+        fun allowed(n: Int, byte: Int): Boolean {
+            candidate[n] = byte.toByte()
+            val source = ByteBuffer.wrap(candidate, 0, n + 1)
+            chars.clear()
+            decoder.reset()
+            if (decoder.decode(source, chars, false).isError) return false
+            if (source.hasRemaining()) {
+                val lead = candidate[source.position()].toInt() and 255
+                val size = if (lead < 224) 2 else if (lead < 240) 3 else 4
+                return source.position() + size <= 64
+            }
+            chars.flip()
+            return NexusCreatorSequence.valid("_" + chars)
+        }
+        for (i in output.indices) {
+            val history = start + output.copyOf(i)
+            val index = history.size - 28
+            val tokens = IntArray(24) { (history[index + 4 + it].toInt() and 255) + 8 }
+            val memory = FloatArray(32) {
+                if ((history[index + it / 8].toInt() shr (7 - it%8)) and 1 == 1) 1f else -1f
+            }
+            val scores = logits(w,tokens,memory).last()
+            val actual = output[i].toInt() and 255
+            val chosen = (0..255).filter { allowed(i, it) }.maxBy { scores[it+8] }
+            require(chosen == actual) { "Independent decoder differs from native at byte " + i }
+            candidate[i] = actual.toByte()
+            if (i == 0) {
+                val maximum = scores.max().toDouble()
+                val probability = exp(scores[actual + 8] - maximum) / scores.sumOf { exp(it - maximum) }
+                require(abs(probability - receipt.getDouble("topProbability")) < 1e-8)
+            }
+        }
+        val text = receipt.getString("generated")
+        val split = text.offsetByCodePoints(0, text.codePointCount(0, text.length) / 2)
+        val repeated = run(prefix + text.substring(0, split)).getString("generated")
+        val suffix = text.substring(split).toByteArray()
+        // Last three bytes of an independent run can be constrained by the
+        // UTF-8 end boundary of its own 64-byte envelope.
+        val n = suffix.size - 3
+        require(n > 0 && suffix.copyOf(n).contentEquals(repeated.toByteArray().copyOf(n)))
+        require(run(prefix).getString("generated") == text)
+        run("語")
+        run("é".repeat(256))
+        println(result.getString("profile") + " native sequence: all 64 next-byte choices, softmax, exact replay and " +
+            n + " resumed bytes matched; sha256=" + hash(output))
+    }
+
     @JvmStatic fun main(args: Array<String>) {
-        require(args.contentEquals(arrayOf("--synthetic-jni"))) { "Only the isolated native numerical regression is supported" }
+        val inference = args.contentEquals(arrayOf("--synthetic-inference"))
+        require(inference || args.contentEquals(arrayOf("--synthetic-jni"))) { "Only the isolated native numerical regression is supported" }
         val bridge = Class.forName("org.asterion.runtime.InitialAcquisition")
         fun method(name: String) = bridge.getMethod(name, ByteArray::class.java, ByteArray::class.java,
             ByteArray::class.java, ByteArray::class.java, PublicKey::class.java, File::class.java, java.lang.Long.TYPE)
@@ -282,6 +344,14 @@ object NexusCreatorSequenceReplay {
                         previous?.let { hash(it) }, step)
                     val signature = sign(progress)
                     verify.invoke(null, wire, proof, progress, signature, key.public, root, NexusCreatorSpans.MAX_BYTES)
+                    if (inference) {
+                        require(receipt.getJSONObject("last").getInt("sample") == step - 1)
+                        if (step < 16) {
+                            val declined = runCatching { NexusCreatorSequence.invoke(wire,proof,progress,signature,
+                                key.public,root,"Incomplete checkpoint") }.exceptionOrNull()
+                            require(declined?.cause is java.io.IOException)
+                        }
+                    }
                     val (error, change) = replay(request, receipt, root)
                     worst = max(worst, error)
                     smallestChange = min(smallestChange, change)
@@ -289,6 +359,32 @@ object NexusCreatorSequenceReplay {
                     previousSignature = signature
                 }
                 val final = JSONObject(checkNotNull(previous).toString(Charsets.UTF_8))
+                fun snapshot() = checkNotNull(root.listFiles()).associate { it.name to hash(it.readBytes()) }
+                fun invoke(raw: ByteArray, signature: ByteArray, prompt: String): ByteArray =
+                    NexusCreatorSequence.invoke(wire, proof, raw, signature, key.public, root, prompt)
+                fun reject(raw: ByteArray, signature: ByteArray) {
+                    val error = runCatching { invoke(raw, signature, "Plain test query") }.exceptionOrNull()
+                    require(error?.cause is java.io.IOException) { "Expected native query refusal" }
+                }
+                if (inference) {
+                    val baseline = snapshot()
+                    val prior = checkNotNull(previous)
+                    val signature = checkNotNull(previousSignature)
+                    val binding = request.getJSONObject("proposal").getJSONObject("architecture")
+                        .getJSONObject("source").getString("approvalBinding")
+                    require(NexusCreatorSequence.eligible(request, profile))
+                    require(NexusCreatorTraining.continuationAvailable())
+                    nativeReplay(root, request, final) { prompt ->
+                        NexusCreatorSequence.check(invoke(prior,signature,prompt),
+                            id,profile,binding,hash(prior),hash(wire),prompt)
+                    }
+                    val stale = p.copy(final)
+                    stale.getJSONObject("last").put("sample",26)
+                    val wrong = p.utf8(p.canonical(stale))
+                    reject(wrong,sign(wrong))
+                    reject(prior,sign(wire))
+                    require(snapshot() == baseline) { "Read-only query changed a retained journal byte" }
+                }
                 val rows = final.getJSONObject("checkpoint").getJSONObject("parameters")
                 val slot = rows.getJSONObject(rows.keys().next()).getJSONObject("tensor")
                 val span = slot.getJSONArray("nativeSpans").getJSONObject(0)
@@ -300,6 +396,7 @@ object NexusCreatorSequenceReplay {
                 val denied = runCatching { verify.invoke(null,wire,proof,previous,previousSignature,key.public,root,
                     NexusCreatorSpans.MAX_BYTES) }.exceptionOrNull()
                 require(denied?.cause is java.io.IOException)
+                if (inference) reject(checkNotNull(previous), checkNotNull(previousSignature))
                 println(profile + " passed 4 native checkpoint comparisons; worst CE error=" + worst +
                     "; smallest post-update shift=" + smallestChange + "; altered tensor refused by both readers")
             } finally { temp.deleteRecursively() }

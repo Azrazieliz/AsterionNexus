@@ -31,6 +31,20 @@ internal object NexusCreatorCore {
 
     fun initialAcquisitionAvailable(): Boolean = NexusCreatorTraining.available()
 
+    fun continuationAvailable(): Boolean = NexusCreatorTraining.continuationAvailable()
+    fun validSequenceText(value: String): Boolean = NexusCreatorSequence.valid(value)
+
+    fun continueSequence(c: Context, id: String, profile: String, approvalBinding: String, digest: String,
+                         prompt: String, signal: CancellationSignal): JSONObject {
+        require(p.uuid.matches(id) && profile in setOf("E07","E09") && p.sha.matches(approvalBinding) &&
+            p.sha.matches(digest) && validSequenceText(prompt))
+        signal.throwIfCanceled()
+        val drafts = NexusCreatorDrafts(c, id)
+        return drafts.exclusive {
+            NexusCreatorTraining.continueSequence(c, id, profile, approvalBinding, digest, prompt, signal)
+        }
+    }
+
     fun acquisition(c: Context, id: String): JSONObject? {
         val drafts = NexusCreatorDrafts(c, id)
         return drafts.exclusive { NexusCreatorTraining.inspect(c, id) }

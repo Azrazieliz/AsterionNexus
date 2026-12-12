@@ -57,6 +57,8 @@ internal object NexusCreatorTraining {
         java.lang.reflect.Modifier.isStatic(method.modifiers) && method.returnType == ByteArray::class.java
     } catch (_: ReflectiveOperationException) { false } catch (_: LinkageError) { false }
 
+    fun continuationAvailable(): Boolean = available() && NexusCreatorSequence.available() && storedAvailable()
+
     private fun store() = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
 
     @Synchronized private fun enroll() {
@@ -254,7 +256,7 @@ internal object NexusCreatorTraining {
 
     private data class Head(val request: Signed, val previous: Signed?, val summary: JSONObject?)
 
-    private fun open(journal: Journal, step: Int, id: String): Head {
+    private fun open(journal: Journal, step: Int, id: String, inspectOnly: Boolean = false): Head {
         val approved = journal.read(0)
         val request = approved.json()
         val stored = request.getString("schema") == NexusCreatorSpans.SCHEMA
@@ -264,14 +266,24 @@ internal object NexusCreatorTraining {
         val keySha = sha(journal.publicKey().encoded)
         var previous: Signed? = null
         var state: JSONObject? = null
+        var historical = false
         // Reverify each exact predecessor independently of the visible head.
         for (n in SLICE..step step SLICE) {
             val current = journal.read(n)
             state = checkProgress(request, current.json(), requestSha, keySha, previous?.let { sha(it.raw) }, n)
                 .put("digest", sha(current.raw))
+            if (stored && !state.getJSONObject("lastObservation").getBoolean("reportedOrdinalMatches"))
+                historical = true
             previous = current
         }
-        if (stored && previous != null) verifyStored(journal, approved, previous)
+        // Never reinterpret, re-sign or resume an old inconsistent receipt.
+        // On inspection, only the signature and original ordering are known.
+        // The native tensor/optimizer state is deliberately NOT certified.
+        require(!historical || inspectOnly) { "Historical sample receipt; start a new study" }
+        if (!historical && stored && previous != null) verifyStored(journal, approved, previous)
+        state?.put("historical", historical)?.put("requestSha256", requestSha)
+            ?.put("continuationSupported", !historical && step == STEPS && stored &&
+                NexusCreatorSequence.eligible(request, request.getString("profile")) && continuationAvailable())
         return Head(approved, previous, state)
     }
 
@@ -298,8 +310,35 @@ internal object NexusCreatorTraining {
     fun inspect(c: Context, id: String): JSONObject? {
         val journal = Journal(c, id)
         val step = journal.head() ?: return null
-        if (step < STEPS) require(journal.staged(step + SLICE) == null) { "Resume to finish checkpoint enrollment" }
-        return open(journal, step, id).summary
+        // A killed process may leave one fsynced and authenticated result
+        // ahead of its enrollment witness. Inspect it without committing.
+        // Never allow inference until an explicit resume reopens and enrolls it.
+        val pending = step < STEPS && journal.staged(step + SLICE) != null
+        val inspectStep = if (pending) step + SLICE else step
+        return open(journal, inspectStep, id, inspectOnly = true).summary?.apply {
+            put("staged", pending)
+            if (pending) put("continuationSupported", false)
+        }
+    }
+
+    /** Caller holds the exact journal lock. Re-open the immutable, committed
+     * request and its whole signed predecessor chain, not a cursor from UI. */
+    fun continueSequence(c: Context, id: String, profile: String, binding: String, digest: String,
+                         prompt: String, signal: CancellationSignal): JSONObject {
+        signal.throwIfCanceled()
+        val journal = Journal(c,id)
+        require(journal.head() == STEPS && continuationAvailable())
+        val head = open(journal, STEPS, id)
+        val latest = checkNotNull(head.previous)
+        val summary = checkNotNull(head.summary)
+        require(summary.getBoolean("continuationSupported") && summary.getString("profile") == profile &&
+            summary.getString("approvalBinding") == binding && summary.getString("digest") == digest)
+        signal.throwIfCanceled()
+        val bytes = NexusCreatorSequence.invoke(head.request.raw, head.request.proof, latest.raw, latest.proof,
+            journal.publicKey(), journal.spans, prompt)
+        signal.throwIfCanceled()
+        require(journal.head() == STEPS && sha(journal.read(STEPS).raw) == digest)
+        return NexusCreatorSequence.check(bytes, id, profile, binding, digest, summary.getString("requestSha256"), prompt)
     }
 
     /** Caller holds the exact job's write lock and has re-read all originals. */
@@ -351,6 +390,9 @@ internal object NexusCreatorTraining {
             beforeSlice()
             val result = checkProgress(approved, JSONObject(String(bytes, Charsets.UTF_8)),
                 requestSha, keySha, previous?.let { sha(it.raw) }, next)
+            if (stored) require(result.getJSONObject("lastObservation").getBoolean("reportedOrdinalMatches")) {
+                "This runtime reported the wrong sample; no learning receipt was committed"
+            }
             val signed = pending ?: sign(bytes)
             if (stored) verifyStored(journal, head.request, signed)
             journal.commit(next, signed)
