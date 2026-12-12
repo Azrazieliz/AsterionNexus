@@ -714,7 +714,7 @@ private fun HomeEmptyShelf(loading:Boolean,message:String,onOpen:()->Unit){
 private fun homeMediaKey(entry:FgTeraboxSearchIndex.HomeMedia):String=
     com.openlocal.office.core.FgDerivedPreviewCache.cloudIdentity(entry.scope,entry.path,entry.objectId,entry.size,entry.modified,"home-item")
 
-internal data class HomePreview(val image:Bitmap?,val loading:Boolean,val retry:()->Unit)
+internal data class HomePreview(val image:Bitmap?,val loading:Boolean,val failed:Boolean,val retry:()->Unit)
 
 /** A failed card owns its retry. Recomposition or retrying a neighbour must
  * not restart a successful observer or clear its warm source-bound preview. */
@@ -723,17 +723,22 @@ private fun homePreview(revision:String,warm:Bitmap?,load:suspend ((Bitmap)->Uni
     var attempt by remember(revision){mutableIntStateOf(0)}
     var image by remember(revision){mutableStateOf(warm)}
     var loading by remember(revision){mutableStateOf(warm==null)}
+    var failed by remember(revision){mutableStateOf(false)}
     androidx.compose.runtime.LaunchedEffect(revision,attempt){
+        failed=false
         try{
-            kotlinx.coroutines.withTimeoutOrNull(15_000L){
+            val completed=kotlinx.coroutines.withTimeoutOrNull(15_000L){
                 load{pixels->image=pixels;loading=false}
+                true
             }
+            if(completed==null&&image==null)failed=true
         }catch(cancelled:CancellationException){throw cancelled}
-        catch(_:Exception){/* Retry only this exact original. */}
-        catch(_:OutOfMemoryError){/* A failed decode does not discard other previews. */}
+        catch(_:com.openlocal.office.core.FgRounderOriginalPreviews.NoPoster){/* No usable poster. */}
+        catch(_:Exception){failed=image==null}
+        catch(_:OutOfMemoryError){failed=image==null}
         finally{loading=false}
     }
-    return HomePreview(image,loading){
+    return HomePreview(image,loading,failed&&!loading){
         if(image==null&&!loading){loading=true;attempt++}
     }
 }
@@ -793,7 +798,7 @@ private fun HomeCloudMediaTile(entry:FgTeraboxSearchIndex.HomeMedia,onRead:(Uri,
 internal fun registeredPreview(entry:NexusRegistry.Item):HomePreview{
     val context=LocalContext.current.applicationContext
     return homePreview(NexusContentThumbnail.identity(entry),null){publish->
-        kotlinx.coroutines.runInterruptible(Dispatchers.IO){NexusContentThumbnail.load(context,entry)}?.let(publish)
+        kotlinx.coroutines.runInterruptible(Dispatchers.IO){NexusContentThumbnail.loadChecked(context,entry)}?.let(publish)
     }
 }
 
@@ -825,7 +830,7 @@ private fun HomeRegistryMediaTile(entry:NexusRegistry.Item,onRead:(Uri,String,St
             video->"video";image->"image";entry.mime=="application/pdf"->"pdf"
             entry.mime.contains("comic",true)->"comic";else->"book"
         }
-        HomeMediaFrame(preview,entry.displayName,kind,state.loading,frame,state.retry)
+        HomeMediaFrame(preview,entry.displayName,kind,state.loading,frame,state.retry,state.failed)
         if(!image)HomeMediaTitle(entry.displayName)
     }
 }
@@ -857,7 +862,7 @@ private fun HomeMediaTitle(name:String,continuation:Boolean=false){
  * pixels are never silently counted as a loaded image. Original viewers
  * retain their own aspect-ratio/zoom policy; Home thumbnails fit their frames. */
 @Composable
-private fun HomeMediaFrame(preview:Bitmap?,name:String,kind:String,loading:Boolean,modifier:Modifier,retry:()->Unit){
+private fun HomeMediaFrame(preview:Bitmap?,name:String,kind:String,loading:Boolean,modifier:Modifier,retry:()->Unit,failed:Boolean=false){
     Box(modifier.background(NexusVisual.imageBackdrop),contentAlignment=Alignment.Center){
         if(preview!=null){
             Image(preview.asImageBitmap(),name,Modifier.fillMaxSize(),
@@ -871,7 +876,7 @@ private fun HomeMediaFrame(preview:Bitmap?,name:String,kind:String,loading:Boole
                     maxLines=2,overflow=TextOverflow.Ellipsis,textAlign=androidx.compose.ui.text.style.TextAlign.Center)
                 if(loading)LinearProgressIndicator(Modifier.width(38.dp).height(2.dp))
                 else{
-                    Text(when(kind){
+                    Text(if(failed)"Preview failed" else when(kind){
                         "pdf"->"PDF preview unavailable"
                         "comic","book"->"Cover unavailable"
                         else->"Preview unavailable"
@@ -910,7 +915,7 @@ private fun ContinuationPreview(entry:NexusRegistry.Continuation,video:Boolean,e
             kotlinx.coroutines.runInterruptible(Dispatchers.IO){
                 if(cloudFile!=null)NexusBookCovers.load(context,uri,entry.name(),cloudFile.size,modified,objectId)
                 else if(uri.authority==context.packageName+".library"){
-                    NexusContentThumbnail.load(context,NexusLibraryProvider.selectedOriginal(context,uri))
+                    NexusContentThumbnail.loadChecked(context,NexusLibraryProvider.selectedOriginal(context,uri))
                 }else{
                     val actual=NexusDeviceRevision.read(context,uri)
                     if(actual==null||actual.identity()!=entry.identity())null
@@ -929,7 +934,7 @@ private fun ContinuationPreview(entry:NexusRegistry.Continuation,video:Boolean,e
         })){
         val mediaKind=if(video)"video" else if(entry.mime()=="application/pdf")"pdf" else "book"
         HomeMediaFrame(preview,entry.name(),mediaKind,state.loading,
-            Modifier.fillMaxWidth().height(132.dp),state.retry)
+            Modifier.fillMaxWidth().height(132.dp),state.retry,state.failed)
         HomeMediaTitle(entry.name(),continuation=true)
         val progress=(entry.position().toDouble()/entry.total().coerceAtLeast(1L)).coerceIn(0.0,1.0).toFloat()
         if(entry.total()>0)LinearProgressIndicator(progress={progress},modifier=Modifier.fillMaxWidth().height(2.dp),

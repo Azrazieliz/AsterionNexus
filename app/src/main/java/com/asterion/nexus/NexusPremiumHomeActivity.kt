@@ -1106,7 +1106,7 @@ private fun NexusHome(
                             Spacer(Modifier.height(8.dp))}){item,active->
                         val ctx=LocalContext.current
                         val state=registeredPreview(item)
-                        val phase=NexusVideoHandoff.phase(state.image!=null,!state.loading,failed=false)
+                        val phase=NexusVideoHandoff.phase(state.image!=null,!state.loading,state.failed)
                         NexusVideoTile(item.displayName,state.image,registeredVersion(item) in selected,
                             {if(selected.isNotEmpty())choose(item)else onOpen(item)},{choose(item)},
                             uri=NexusLibraryProvider.uriForItem(ctx,item),autoplay=active,
@@ -1411,13 +1411,15 @@ private fun NexusContentCard(
                 }else if(visual&&!selected){
                     BoxWithConstraints(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){
                         val showTitle=maxHeight>=72.dp
+                        val status=if(state.failed)"Failed" else "Unavailable"
+                        val retryLabel=if(maxWidth>=142.dp)"$status · Retry" else "Retry"
                         Column(horizontalAlignment=Alignment.CenterHorizontally){
                             if(showTitle)Text(item.displayName,color=SilverColor,fontSize=12.sp,
                                 maxLines=1,overflow=TextOverflow.Ellipsis,modifier=Modifier.padding(horizontal=4.dp))
                             if(state.loading)LinearProgressIndicator(Modifier.fillMaxWidth(.6f).height(2.dp))
                             else TextButton(onClick=state.retry,contentPadding=PaddingValues(horizontal=4.dp),
-                                modifier=Modifier.semantics{contentDescription="Retry preview: "+item.displayName}){
-                                Text("Retry",maxLines=1,fontSize=12.sp)
+                                modifier=Modifier.semantics{contentDescription="Preview $status. Retry: "+item.displayName}){
+                                Text(retryLabel,maxLines=1,fontSize=12.sp)
                             }
                         }
                     }
@@ -1634,10 +1636,16 @@ internal object NexusContentThumbnail {
         if(item.mime.startsWith("video/"))"registry-location-video-quality-v2" else "registry-location-v1",
         item.accountKey,item.locationId.toString(),item.sha256,item.mime)
 
-    fun load(context:android.content.Context,item:NexusRegistry.Item):Bitmap?{
+    fun load(context:android.content.Context,item:NexusRegistry.Item):Bitmap?=
+        runCatching{loadChecked(context,item)}.getOrNull()
+
+    private class AbsentArtwork:java.io.IOException()
+
+    /** Return null for absent artwork. A failed authorization or decode is not an empty cover. */
+    internal fun loadChecked(context:android.content.Context,item:NexusRegistry.Item):Bitmap?{
         if(!item.mime.startsWith("image/")&&!item.mime.startsWith("video/")&&!item.mime.startsWith("audio/")&&
             !item.mime.contains("pdf")&&!item.mime.contains("comic")&&!item.mime.contains("epub")&&!NexusRarBook.supported(item.mime))return null
-        return runCatching{
+        return try{
             val selected=NexusRegistry(context).findLocation(item.locationId,item.sha256)
                 ?:throw java.io.IOException("Selected catalogue location no longer exists")
             check(selected.accountKey==item.accountKey&&selected.sourceKind==item.sourceKind)
@@ -1688,10 +1696,10 @@ internal object NexusContentThumbnail {
                 }
             }else null
             remote?.let{client!!.requireScope(it.account)}
-            com.openlocal.office.core.FgDerivedPreviewCache.Produced(image,true)
+            com.openlocal.office.core.FgDerivedPreviewCache.Produced(image?:throw AbsentArtwork(),true)
             }
             remote?.let{client!!.requireScope(it.account)}
             preview
-        }.getOrNull()
+        }catch(_:AbsentArtwork){null}
     }
 }

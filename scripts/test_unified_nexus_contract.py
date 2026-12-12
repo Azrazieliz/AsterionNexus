@@ -261,6 +261,10 @@ def check():
     card=shell.split("private fun NexusContentCard(",1)[1].split("// File labels",1)[0]
     assert 'val state=registeredPreview(item)' in card and 'TextButton(onClick=state.retry' in card
     assert 'if(video&&thumbnail!=null)' in card, "Play glyph must not cover the poster retry"
+    assert 'NexusContentThumbnail.loadChecked(context,entry)' in home
+    assert 'catch(_:AbsentArtwork){null}' in shell and 'if(completed==null&&image==null)failed=true' in home
+    assert 'NexusVideoHandoff.phase(state.image!=null,!state.loading,state.failed)' in grid
+    assert 'if(state.failed)"Failed" else "Unavailable"' in card
     history=home.split("private fun homeHistory(",1)[1].split("private fun homeShelf(",1)[0]
     assert 'if(!enabled||!refresh)return HomeHistory()' in history and 'key(registry,watching,resume,retry)' in history
     assert 'HomeHistory(loading=true)' in history and 'if(rows==null)HomeHistory(failed=true)' in history
