@@ -9,6 +9,7 @@ import com.azrael.galleryflow.AdaptiveOriginal
 import com.azrael.galleryflow.AdaptiveProviderEngine
 import com.azrael.galleryflow.AdaptiveProviderTransport
 import com.azrael.galleryflow.AdaptiveProviderUrl
+import com.azrael.galleryflow.AdaptiveRecipe
 import com.azrael.galleryflow.AdaptiveRecipeHistory
 import com.azrael.galleryflow.GalleryDb
 import com.azrael.galleryflow.KyoraSelectedGalleryIdentity
@@ -201,6 +202,9 @@ internal object NexusAdaptiveProviderSimulation {
         }
     }
 
+    // Synthetic proof metadata for local transaction tests, not a live site recipe.
+    private val bookRoute=AdaptiveRecipe("article a","a[download]",MediaKind.FILE,"BOOKS")
+
     private fun explicitRegisteredProviderRepair(context:Context){
         val seed="https://adaptive-repair-fixture.example/"+java.util.UUID.randomUUID()+"/"
         val foreign=seed+"foreign-source/"
@@ -221,11 +225,21 @@ internal object NexusAdaptiveProviderSimulation {
                 check(runCatching{db.commitAdaptivePage(seed,"Existing provider","BOOKS",
                     listOf(candidate(first)),register=true,rootObserved=true)}.isFailure)
                 check(runCatching{db.commitAdaptivePage(seed,"Existing provider","BOOKS",
-                    listOf(candidate(collision)),register=true,rootObserved=true,repairExpected=before)}.isFailure)
-                check(db.sources().single{it.url==seed}.adapter=="native")
+                    listOf(candidate(collision)),register=true,rootObserved=true,repairExpected=before,
+                    verifiedRoutes=mapOf(collision to bookRoute))}.isFailure)
+                // The only verified card is already owned by a different
+                // source. An unsampled same-source card must not save it.
+                check(runCatching{db.commitAdaptivePage(seed,"Existing provider","BOOKS",
+                    listOf(candidate(first),candidate(collision)),register=true,rootObserved=true,repairExpected=before,
+                    verifiedRoutes=mapOf(collision to bookRoute))}.isFailure)
+                check(db.sources().single{it.url==seed}==before)
+                check(db.forSource(seed,100).single{it.url==first}.let{it.kind=="original"&&it.queued})
                 check(db.commitAdaptivePage(seed,"Existing provider","BOOKS",
-                    listOf(candidate(first),candidate(collision)),register=true,rootObserved=true,repairExpected=before))
+                    listOf(candidate(first),candidate(collision)),register=true,rootObserved=true,repairExpected=before,
+                    verifiedRoutes=mapOf(first to bookRoute)))
                 val after=db.sources().single{it.url==seed}
+                check(db.adaptiveSelectionRecipe(after,first)==bookRoute)
+                check(db.adaptiveSelectionRecipe(after,collision)==null)
                 check(after.adapter=="adaptive"&&after.area=="BOOKS"&&after.historyEpoch>before.historyEpoch)
                 check(db.admittedAdaptiveItems(seed,listOf(first,collision)).single().let{it.url==first&&it.queued})
                 check(db.forSource(seed,100).any{it.url==untouched&&it.kind=="original"})
@@ -321,8 +335,11 @@ internal object NexusAdaptiveProviderSimulation {
                 val retry=db.changePendingHold(held,stop=false)
                 check(!PendingAdaptation.stopped(retry)&&!retry.enabled&&retry.historyEpoch==held.historyEpoch+1L)
                 check(!db.recordPendingAdaptation(held,"Stale worker progress"))
+                check(runCatching{db.commitAdaptivePage(seed,"Provisional fixture","BOOKS",listOf(item),
+                    register=true,rootObserved=true,repairExpected=retry)}.isFailure)
+                check(db.sources().single{it.url==seed}.adapter==AdaptiveProviderActions.PENDING)
                 check(db.commitAdaptivePage(seed,"Verified fixture","BOOKS",listOf(item),register=true,
-                    rootObserved=true,repairExpected=retry))
+                    rootObserved=true,repairExpected=retry,verifiedRoutes=mapOf(original to bookRoute)))
                 val verified=db.sources().single{it.url==seed}
                 check(verified.adapter==AdaptiveProviderActions.ADAPTER&&verified.area=="BOOKS"&&verified.historyComplete)
                 check(db.admittedAdaptiveItems(seed,listOf(original)).size==1)

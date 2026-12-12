@@ -54,6 +54,28 @@ class ExactWebsiteModuleTest(unittest.TestCase):
         self.assertIn("it in stopped||prefs.contains(it)",pending)
         self.assertIn("address in stopped",pending)
 
+    def test_admission_counts_only_the_exact_bound_proof(self):
+        entries = re.search(r'db.execSQL\("""(CREATE TABLE entries\(.*?)"""\)', SOURCE, re.S).group(1)
+        self.db.execute(entries)
+        owner, other = ("https://catalog.example/"+name for name in ("a","b"))
+        owned, foreign = owner+"/one", other+"/two"
+        self.db.executemany("INSERT INTO entries(url,source,title,area,kind,discovered_at,queued) VALUES(?,?,'Neutral','VIDEOS','provider_video',42,1)",
+                            [(owned,owner),(foreign,other)])
+        binding = SOURCE.split("if(verified!=null){",1)[1].split("// A stable insertion sequence",1)[0]
+        self.assertIn("val bound=db.update",binding)
+        self.assertIn("item.area==area && bound==1)admittedRepair++",binding)
+        self.assertEqual(SOURCE.count("admittedRepair++"),1)
+        exact = re.search(r'"(url=\? AND source=\? AND area=\? AND discovery_only=0 AND kind=\?)"',binding).group(1)
+        def bind(url,kind="provider_video",area="VIDEOS"):
+            return self.db.execute("UPDATE entries SET adaptive_recipe='local',adaptive_recipe_epoch=5 WHERE "+exact,
+                                   (url,owner,area,kind)).rowcount
+        self.assertEqual(bind(foreign),0)
+        self.assertEqual(bind(owned,"provider_file"),0)
+        self.assertEqual(bind(owned,area="BOOKS"),0)
+        self.assertEqual(bind(owned),1)
+        self.assertEqual(self.db.execute("SELECT source,queued,adaptive_recipe_epoch FROM entries ORDER BY source").fetchall(),
+                         [(owner,1,5),(other,1,None)])
+
     def test_move_pending_only_invalidates_the_selected_site(self):
         self.assertIn("it.url==address", METHOD)
         self.assertIn("Math.addExact(site.historyEpoch,1L)", METHOD)

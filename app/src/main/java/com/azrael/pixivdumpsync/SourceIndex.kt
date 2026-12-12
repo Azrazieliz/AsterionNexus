@@ -537,11 +537,17 @@ class SourceIndexDb(context:Context):
                         db.update("entries",route,existingFilter,arrayOf(item.url,url))
                     }
                 }
-                if(verified!=null)db.update("entries",ContentValues().apply{
-                    put("adaptive_recipe",com.azrael.galleryflow.AdaptiveRecipeHistory.encode(verified).toString())
-                    put("adaptive_recipe_epoch",evidenceEpoch)
-                },"url=? AND source=? AND area=? AND discovery_only=0 AND kind=?",
-                    arrayOf(item.url,url,item.area,item.kind))
+                if(verified!=null){
+                    val bound=db.update("entries",ContentValues().apply{
+                        put("adaptive_recipe",com.azrael.galleryflow.AdaptiveRecipeHistory.encode(verified).toString())
+                        put("adaptive_recipe_epoch",evidenceEpoch)
+                    },"url=? AND source=? AND area=? AND discovery_only=0 AND kind=?",
+                        arrayOf(item.url,url,item.area,item.kind))
+                    // An unsampled card is only a provisional hint. If all
+                    // verified routes belong to a different registration,
+                    // roll back promotion, ledger changes and cursor too.
+                    if(repairExpected!=null && item.area==area && bound==1)admittedRepair++
+                }
                 // A stable insertion sequence is independent of publisher
                 // sort order, page count, new head records and DB rowid.
                 // Only admit canonical adaptive ownership, never a conflicting
@@ -549,10 +555,6 @@ class SourceIndexDb(context:Context):
                 db.execSQL("""INSERT OR IGNORE INTO adaptive_acquisition(source,url)
                     SELECT source,url FROM entries WHERE source=? AND url=? AND discovery_only=0
                       AND kind IN ('provider_album','provider_video','provider_file')""",arrayOf(url,item.url))
-                if(repairExpected!=null && db.rawQuery("""SELECT 1 FROM entries
-                    WHERE source=? AND url=? AND area=? AND discovery_only=0
-                    AND kind IN ('provider_album','provider_video','provider_file')""",
-                    arrayOf(url,item.url,area)).use{it.moveToFirst()})admittedRepair++
             }
             check(repairExpected==null||admittedRepair>0){
                 "No verified selection belongs to this provider; existing route retained"
