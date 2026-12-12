@@ -66,6 +66,22 @@ class TorrentQueueActionsTest {
         assertEquals("EXPORTING",TorrentTransfers.classifyStatus(
             "fec0337b · QUARANTINED · Exporting verified file 2/3",0,0,100))
     }
+    @Test fun firstStatusSurvivesOlderHistoryBeforeFirstPeerSample(){
+        val ids=(0..200).map{it.toString()}
+        val times=mapOf("200" to 900L,"88" to 800L)
+        assertEquals(listOf("200","88"),TorrentTransfers.recentJobs(ids,times,2))
+    }
+    @Test fun partialOrShiftedMetricsNeverBecomeProgress(){
+        assertEquals(listOf(100L,5L,10L,9L,1L),TorrentTransfers.metricValues("100|5|10|9|1"))
+        for(bad in listOf("100||10|9|1","100|7|1|0|0","100|1|2|3","100|1|2|3|4|5"))
+            assertTrue(TorrentTransfers.metricValues(bad).isEmpty())
+    }
+    @Test fun titleCannotReportCompletionOrDiscard(){
+        for(title in listOf("Exported","Quarantined","Cancelled")){
+            val text=TorrentTransfers.progressText(title,"3%")
+            assertEquals("TRANSFERRING",TorrentTransfers.classifyStatus(text,900L,8L,1000L))
+        }
+    }
     @Test fun queuedStateDoesNotInheritOldTransferMetrics(){
         val receipt="fec0337b · QUEUED · waiting for native metadata"
         assertEquals("QUEUED",TorrentTransfers.classifyStatus(receipt,9000L,2000L,10000L))

@@ -211,6 +211,22 @@ object TorrentTransfers {
             DownloadStateSignals.changed(c)
         }catch(t:Throwable){atomic.failWrite(out);throw t}
     }
+    /** Invalid observations are unavailable. Dropping one malformed field
+     * would shift wanted bytes into verified bytes or peers into speed. */
+    internal fun metricValues(text:String):List<Long>{
+        if(text.length !in 1..128)return emptyList()
+        val fields=text.split('|',limit=6)
+        if(fields.size!=5)return emptyList()
+        val values=fields.map{it.toLongOrNull()?.takeIf{n->n>=0L}?:return emptyList()}
+        if(values[0]==0L || values[1]>values[2] || values[4]>Int.MAX_VALUE)return emptyList()
+        return values
+    }
+    internal fun recentJobs(ids:List<String>,times:Map<String,Long>,limit:Int)=
+        ids.sortedByDescending{times[it]?:0L}.take(limit)
+
+    // The title is display text, never an exported/quarantined status.
+    internal fun progressText(name:String,detail:String)="Progress · "+detail+" · "+name.take(32)
+
     /** Read ONLY existing isolated torrent ledger; do not create/launch
      * another native torrent engine from the main Android process.
      */
@@ -218,27 +234,28 @@ object TorrentTransfers {
     internal fun allSnapshots(c:Context):List<Snapshot> = readSnapshots(c,null)
     private fun readSnapshots(c:Context,limit:Int?):List<Snapshot> {
         val prefs=c.getSharedPreferences("torrent_transfers",Context.MODE_PRIVATE)
+        val entries=statusDir(c).listFiles().orEmpty()
+        val times=entries.asSequence().filter{it.name.endsWith(".status") && it.isFile}
+            .map{it.name.removeSuffix(".status") to it.lastModified()}
+            .filter{validJob(it.first)}.toMap()
         val ids=(prefs.all.keys.asSequence()
             .filter{it.startsWith("job_")}.map{it.removePrefix("job_")}
-            .filter(::validJob).toList()+
-            statusDir(c).listFiles().orEmpty().asSequence()
-                .filter{it.isFile && it.name.endsWith(".status")}
-                .map{it.name.removeSuffix(".status")}.filter(::validJob)
-                .toList()).distinct()
-        return (if(limit==null)ids else ids.take(limit)).map{id->
+            .filter(::validJob).toList()+times.keys).distinct()
+        // A newly admitted job has a status but no first peer sample. Rank
+        // before truncating, without inventing a fresh speed observation.
+        return (if(limit==null)ids else recentJobs(ids,times,limit)).map{id->
             val value=status(c,id,prefs)
             val values=runCatching{
                 val file=metricsFile(c,id)
-                if(!file.isFile)return@runCatching emptyList<Long>()
-                String(android.util.AtomicFile(file).readFully(),
-                    Charsets.UTF_8).split('|').mapNotNull{it.toLongOrNull()}
+                if(!file.isFile || file.length() !in 1L..128L)return@runCatching emptyList<Long>()
+                metricValues(String(android.util.AtomicFile(file).readFully(),Charsets.UTF_8))
             }.getOrDefault(emptyList())
             val updated=values.getOrNull(0)?:0L
             val stage=classifyStatus(value,updated,values.getOrNull(3)?:0L,
                 System.currentTimeMillis())
             Snapshot(id,value,stage,values.getOrNull(1)?:0L,
                 values.getOrNull(2)?:0L,values.getOrNull(3)?:0L,
-                values.getOrNull(4)?.toInt()?:0,updated)
+                values.getOrNull(4)?.toInt()?:0,maxOf(updated,times[id]?:0L))
         }
     }
     /** SharedPreferences is cached per Android process and is NOT a reliable
@@ -248,7 +265,7 @@ object TorrentTransfers {
     internal fun record(c: Context, id: String, value: String) {
         val hash=id.removePrefix("job_")
         if(id.startsWith("job_") && validJob(hash) &&
-            isMarkedCancelled(c,hash) && !value.contains("Cancelled",true))
+            isMarkedCancelled(c,hash) && !stateText(value).startsWith("cancelled"))
             return // A stale isolated worker must not revive a discarded job.
         c.getSharedPreferences("torrent_transfers", Context.MODE_PRIVATE)
             .edit().putString(id, value).apply()
@@ -312,7 +329,7 @@ object TorrentTransfers {
             .map{it.name.removeSuffix(".status")}
             .filter(::validJob)
         val keys=(existing+fileIds).distinct().sortedDescending()
-            .filterNot{status(a,it,prefs).contains("Cancelled",true)}
+            .filterNot{stateText(status(a,it,prefs)).startsWith("cancelled")}
         if(keys.isEmpty()){
             Toast.makeText(a,"No torrent transfers yet",Toast.LENGTH_LONG).show()
             return
@@ -1041,7 +1058,7 @@ class TorrentTransferService : Service() {
             val detail=TorrentPeerDiagnostics.describe(
                 percent,speed.toLong(),connected,seeds,if(checking)0L else idle,
                 checkedBytes,wantedBytes,speed.toLong())
-            update(id, "${info.name().take(32)} · $detail",percent)
+            update(id,TorrentTransfers.progressText(info.name(),detail),percent)
             if (status.isFinished()) break // libtorrent has verified selected pieces
             Thread.sleep(2000)
         }
