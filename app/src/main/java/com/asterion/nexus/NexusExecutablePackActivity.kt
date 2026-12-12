@@ -36,6 +36,33 @@ import kotlinx.coroutines.withContext
 class NexusExecutablePackActivity : ComponentActivity() {
     private var running: CancellationSignal? = null
 
+    private data class Shelf(
+        val saved: List<NexusExecutablePack.Edition>,
+        val damaged: Int,
+        val bundled: NexusExecutablePack.Grant? = null,
+        val bundleProblem: String? = null
+    )
+
+    // Only the APK's separately pinned public grant is read for the preview.
+    // No receiver package is opened or published by visiting this screen.
+    private fun readShelf(app: Context, signal: CancellationSignal): Shelf {
+        signal.throwIfCanceled()
+        var unavailable = 0
+        val editions = NexusExecutablePack.installed(app) { unavailable++ }
+        val shelf = Shelf(editions, unavailable)
+        signal.throwIfCanceled()
+        return try {
+            if (!NexusExecutablePack.hasBundle()) shelf
+            else shelf.copy(bundled = NexusExecutablePack.readBundledGrant(app, signal))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            signal.throwIfCanceled()
+            // Never substitute a hand-picked grant for a damaged APK grant.
+            shelf.copy(bundleProblem = NexusExecutablePack.problem(e))
+        }
+    }
+
     private class LocalDocument : ActivityResultContracts.OpenDocument() {
         override fun createIntent(context: Context, input: Array<String>): Intent =
             super.createIntent(context, input).putExtra(Intent.EXTRA_LOCAL_ONLY, true)
@@ -64,10 +91,14 @@ class NexusExecutablePackActivity : ComponentActivity() {
         val colors = MaterialTheme.colorScheme
         val type = MaterialTheme.typography
         val list = rememberLazyListState()
-        var saved by remember { mutableStateOf<List<NexusExecutablePack.Edition>?>(null) }
+        var shelf by remember { mutableStateOf<Shelf?>(null) }
+        val saved = shelf?.saved
+        val damaged = shelf?.damaged ?: 0
+        val bundled = shelf?.bundled
+        val bundleProblem = shelf?.bundleProblem
+        val hasShelf = !saved.isNullOrEmpty() || bundled != null
         var active by remember { mutableStateOf<NexusExecutablePack.Edition?>(null) }
         var importing by remember { mutableStateOf(false) }
-        var damaged by remember { mutableIntStateOf(0) }
         var pack by remember { mutableStateOf<Uri?>(null) }
         var reviewed by remember { mutableStateOf<Pair<Uri, NexusExecutablePack.Grant>?>(null) }
         var busy by remember { mutableStateOf("") }
@@ -123,24 +154,17 @@ class NexusExecutablePackActivity : ComponentActivity() {
             clearInputs()
             active = null
             importing = false
-            saved = null
-            damaged = 0
-            work("Reading saved packs", { signal, _ ->
-                signal.throwIfCanceled()
-                var unavailable = 0
-                val editions = NexusExecutablePack.installed(app) { unavailable++ }
-                editions to unavailable
-            }) { (editions, unavailable) ->
-                saved = editions
-                damaged = unavailable
-                importing = editions.isEmpty()
+            shelf = null
+            work("Reading saved packs", { signal, _ -> readShelf(app, signal) }) { snapshot ->
+                shelf = snapshot
+                importing = snapshot.saved.isEmpty() && snapshot.bundled == null
             }
         }
 
         fun back() {
             when {
                 running != null -> running?.cancel()
-                active != null || (importing && !saved.isNullOrEmpty()) -> load()
+                active != null || (importing && hasShelf) -> load()
                 else -> finish()
             }
         }
@@ -179,6 +203,16 @@ class NexusExecutablePackActivity : ComponentActivity() {
             }
         }
 
+        fun installBundled(grant: NexusExecutablePack.Grant) {
+            if (running != null || importing || active != null || shelf?.bundled !== grant) return
+            work("Checking the bundled Executables", { signal, progress ->
+                NexusExecutablePack.installBundled(app, grant, signal, progress)
+            }) { edition ->
+                clearInputs()
+                active = edition
+            }
+        }
+
         fun check(id: String) {
             work("Reopening all nine signed files", { signal, progress ->
                 NexusExecutablePack.verify(app, id, signal, progress)
@@ -196,7 +230,7 @@ class NexusExecutablePackActivity : ComponentActivity() {
                     TextButton(onClick = { back() }) {
                         Text(when {
                             !idle -> "Stop"
-                            current != null || importing && !saved.isNullOrEmpty() -> "Packs"
+                            current != null || importing && hasShelf -> "Packs"
                             else -> "Close"
                         })
                     }
@@ -216,6 +250,10 @@ class NexusExecutablePackActivity : ComponentActivity() {
                                 TextButton(enabled = idle, onClick = { load() }) { Text("Refresh saved packs") }
                             }
                         }
+                    }
+                    if (bundleProblem != null && current == null) item {
+                        Text("Bundled pack unavailable. $bundleProblem You can still import a separate pack from Files.",
+                            style = type.bodyMedium, color = colors.error)
                     }
                     if (damaged > 0 && current == null) item {
                         Text("Unavailable packs: " + damaged + ". Their saved bytes have been kept. Check the original handoff before retrying.",
@@ -281,14 +319,31 @@ class NexusExecutablePackActivity : ComponentActivity() {
                                     Modifier.padding(top = 6.dp), style = type.bodySmall, color = colors.onSurfaceVariant)
                             }
                         }
-                        !saved.isNullOrEmpty() -> {
-                            item {
-                                Button(enabled = idle, onClick = { clearInputs(); importing = true },
-                                    modifier = Modifier.fillMaxWidth()) { Text("Import another pack") }
-                                Text("Saved on this phone", Modifier.padding(top = 16.dp), style = type.titleLarge)
+                        saved != null -> {
+                            if (bundled != null && saved.none { it.id == bundled.packSha256 }) item {
+                                Surface(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large, color = colors.surfaceContainer) {
+                                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Text("INCLUDED WITH NEXUS", style = type.labelSmall, color = colors.primary)
+                                        Text("Nine Executables", style = type.titleLarge)
+                                        Text("Nexus verifies the nine signatures and File Creator’s Motion evidence before saving a private copy. Installation does not run or train the files.",
+                                            style = type.bodyMedium)
+                                        GrantPins(bundled)
+                                        Button(enabled = idle, onClick = { installBundled(bundled) },
+                                            modifier = Modifier.fillMaxWidth()) { Text("Install bundled Executables") }
+                                    }
+                                }
                             }
-                            items(saved.orEmpty(), key = { it.id }) { edition ->
+                            item {
+                                OutlinedButton(enabled = idle, onClick = { clearInputs(); importing = true },
+                                    modifier = Modifier.fillMaxWidth()) { Text("Import a separate pack from Files") }
+                                if (saved.isNotEmpty()) Text("Saved on this phone", Modifier.padding(top = 16.dp), style = type.titleLarge)
+                            }
+                            items(saved, key = { it.id }) { edition ->
                                 PackIdentity(edition, false) {
+                                    if (edition.id == bundled?.packSha256) {
+                                        Text("Same pack ID as this build. Verify the saved files before opening.",
+                                            style = type.bodySmall, color = colors.onSurfaceVariant)
+                                    }
                                     Button(enabled = idle, onClick = { check(edition.id) },
                                         modifier = Modifier.fillMaxWidth()) { Text("Verify and open") }
                                 }
@@ -305,7 +360,7 @@ class NexusExecutablePackActivity : ComponentActivity() {
         Text(owner.trust.getJSONObject("trustedKeys").length().toString() + " owner namespaces · " +
             size(owner.maximumStoreBytes) + " maximum", style = MaterialTheme.typography.labelLarge)
         Pin("Expected pack SHA-256", grant.packSha256)
-        Text("Compare the fingerprint and public keys with the owner’s independent handoff before importing.",
+        Text("Compare the fingerprint and public keys with the owner’s independent handoff.",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         var details by remember(grant.grantSha256) { mutableStateOf(false) }
         TextButton(onClick = { details = !details }) { Text(if (details) "Hide fingerprints" else "Check grant, manifest and keys") }

@@ -2,13 +2,17 @@ package com.asterion.nexus
 
 import android.content.Context
 import android.content.Intent
+import android.content.res.AssetManager
 import android.net.Uri
 import android.os.CancellationSignal
 import android.system.Os
 import android.system.OsConstants
+import com.azrael.pixivdumpsync.BuildConfig
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.InputStream
 import java.nio.ByteBuffer
 import java.nio.channels.OverlappingFileLockException
 
@@ -209,23 +213,78 @@ internal object NexusExecutablePack {
         } finally { Os.close(fd) }
     }
 
+    /** The release may carry two separately approved originals. Neither the
+     * asset list nor a manifest inside the pack can nominate its own trust. */
+    internal class AssetPins(private val pack: String, private val grant: String) {
+        val available = p.sha.matches(pack) && p.sha.matches(grant) && pack != grant
+
+        fun verifiedText(input: InputStream, cancel: () -> Unit): String {
+            require(available)
+            val out = ByteArrayOutputStream()
+            val actual = docs.copy(input, out, CONTROL, cancel).first
+            if (!p.equalSecret(actual, grant)) reject("The bundled receiver grant differs from the approved release.")
+            return Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(out.toByteArray())).toString()
+        }
+
+        fun admit(owner: Grant): Grant {
+            if (!available || !p.equalSecret(owner.grantSha256, grant) || !p.equalSecret(owner.packSha256, pack))
+                reject("The bundled receiver grant does not match the approved Executables.")
+            return owner
+        }
+    }
+
+    private val bundled = AssetPins(BuildConfig.NEXUS_EXECUTABLE_PACK_SHA256, BuildConfig.NEXUS_EXECUTABLE_GRANT_SHA256)
+    fun hasBundle() = bundled.available
+
+    private fun <T> asset(c: Context, path: String, signal: CancellationSignal, read: (InputStream) -> T): T {
+        if (!hasBundle()) reject("This release has no approved Executable pack.")
+        signal.throwIfCanceled()
+        return c.assets.open(path, AssetManager.ACCESS_STREAMING).use { input ->
+            // Asset reads are local and synchronous. Check between bounded
+            // reads; do not close a native AssetInputStream from a second thread.
+            signal.throwIfCanceled()
+            read(input).also { signal.throwIfCanceled() }
+        }
+    }
+
+    fun readBundledGrant(c: Context, signal: CancellationSignal): Grant {
+        val raw = asset(c, "nexus-executables/receiver-grant.json", signal) {
+            bundled.verifiedText(it, signal::throwIfCanceled)
+        }
+        return bundled.admit(parseGrant(docs.parse(raw), raw))
+    }
+
+    fun installBundled(c: Context, reviewed: Grant, signal: CancellationSignal,
+                       progress: (String) -> Unit): Edition {
+        val owner = readBundledGrant(c, signal)
+        return activate(c, owner, reviewed, signal, progress) { read ->
+            asset(c, "nexus-executables/first-edition.nexexec", signal, read)
+        }
+    }
+
     fun install(c: Context, pack: Uri, grant: Uri, reviewed: Grant, signal: CancellationSignal,
                 progress: (String) -> Unit): Edition {
         if (NexusNativeOutputGrant.overlaps(NexusNativeOutputGrant.identity(c, pack),
                 NexusNativeOutputGrant.identity(c, grant))) reject("Select the pack and a separate independent owner grant.")
         val owner = readGrant(c, grant, signal)
+        return activate(c, owner, reviewed, signal, progress) { read -> docs.reading(c, pack, signal, read) }
+    }
+
+    /** APK and owner-picked SAF bytes have exactly one admission path. */
+    private fun activate(c: Context, owner: Grant, reviewed: Grant, signal: CancellationSignal,
+                         progress: (String) -> Unit, source: ((InputStream) -> String) -> String): Edition {
         if (!p.equalSecret(owner.grantSha256, reviewed.grantSha256)) reject("Owner grant changed. Review it again.")
         return stream.publish(root(c), owner.packSha256, ::sync, signal::throwIfCanceled, { dir ->
             if (saved(dir).grant.grantSha256 != owner.grantSha256)
                 reject("This pack already exists under a different grant. No files were replaced.")
             progress("Checking the selected pack against the retained edition")
-            val selected = docs.reading(c, pack, signal) { input ->
+            val selected = source { input ->
                 docs.copy(input, null, owner.ceiling, signal::throwIfCanceled).first
             }
             if (!p.equalSecret(selected, owner.packSha256)) reject("The selected pack differs from the retained edition.")
             verify(c, owner.packSha256, signal, progress)
         }) { dir ->
-            val raw = docs.reading(c, pack, signal) { input ->
+            val raw = source { input ->
                 stream.receive(input, dir, owner.ceiling, owner.packSha256, owner.manifestSha256, { manifest ->
                     roster(manifest, owner).drop(7).map { it.getString("candidateSha256") }
                 }, signal::throwIfCanceled, progress)
