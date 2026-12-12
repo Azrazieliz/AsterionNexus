@@ -138,3 +138,19 @@ canonical manifest length, that manifest's UTF-8 bytes, then nine
 big-endian eight-byte lengths and the corresponding uncompressed signed
 bytes in E01–E09 order. There are no embedded paths, executable scripts,
 private keys, or trailing members.
+
+### What the on-screen route check means
+
+A saved pack is an index, not a verification. After reopening under the
+independent receiver grant, Nexus shows **Route check SHA-256** only if all
+nine signed originals, their first-revision lineage, the pre-Creator witness
+and their callable learned entries pass the read-only checks. Each profile
+needs at least one weighted primary operation. The digest binds the pack,
+manifest and exact grant to the ordered file pins, model and selector
+revisions, operation and dispatch identities, and weighted counts. It is
+recomputed, never loaded as a grant or trusted from an older index.
+
+This is a local comparison value, not an evaluator signature. An AAR, a
+runtime capability check, a private acquisition checkpoint or a collection
+of component studies cannot supply it. The check neither invokes a learned
+operation nor establishes skill, qualification, publication or owner approval.

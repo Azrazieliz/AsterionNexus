@@ -65,7 +65,7 @@ class NexusExecutablePackActivity : ComponentActivity() {
         val type = MaterialTheme.typography
         val list = rememberLazyListState()
         var saved by remember { mutableStateOf<List<NexusExecutablePack.Edition>?>(null) }
-        var active by remember { mutableStateOf<NexusExecutablePack.Edition?>(null) }
+        var active by remember { mutableStateOf<NexusExecutablePack.Verified?>(null) }
         var importing by remember { mutableStateOf(false) }
         var damaged by remember { mutableIntStateOf(0) }
         var pack by remember { mutableStateOf<Uri?>(null) }
@@ -224,8 +224,10 @@ class NexusExecutablePackActivity : ComponentActivity() {
                     when {
                         current != null -> {
                             item {
-                                PackIdentity(current, true)
-                                Text("Inspect any signed file. Running an operation needs separate permission and may require additional Knowledge or other files.",
+                                PackIdentity(current.edition, true) {
+                                    Pin("Route check SHA-256", current.readbackSha256)
+                                }
+                                Text("All nine files have signed operations with acquired parameters. This check didn't run them or score their quality. Running an operation needs separate permission.",
                                     Modifier.padding(top = 12.dp), style = type.bodyMedium, color = colors.onSurfaceVariant)
                             }
                             items(current.files, key = { it.profile }) { entry ->
@@ -350,7 +352,8 @@ class NexusExecutablePackActivity : ComponentActivity() {
         Surface(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainer) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(if (reopened) "Signed files verified" else "Saved pack", style = t.titleMedium)
-                Text(edition.files.size.toString() + " Executables · " + size(edition.files.sumOf { it.bytes }),
+                val units = if (reopened) " Executables" else " indexed files · Verify before use"
+                Text(edition.files.size.toString() + units + " · " + size(edition.files.sumOf { it.bytes }),
                     style = t.bodyMedium)
                 Pin("Pack SHA-256", edition.id)
                 if (reopened) Pin("Manifest SHA-256", edition.manifestSha256)

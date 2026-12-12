@@ -1,6 +1,8 @@
 package com.asterion.nexus
 
+import org.json.JSONArray
 import org.json.JSONObject
+import java.security.MessageDigest
 
 /** Read signed tables, not the Creator's journal, a file name, or features declared in a case.
  * This is Android admission for benchmarking, not an independent acceptance report. */
@@ -84,7 +86,32 @@ internal object NexusInitialRoutes {
         return actual.isNotEmpty()
     }
 
-    fun read(pin: JSONObject, request: (String) -> String): Map<String, String> {
+    /** Derived only while querying an already authorized, physically pinned
+     * session. Never reconstruct this observation from the saved pack index. */
+    internal class Observation(val operations: Map<String, String>, val executable: Executable?)
+    internal class Executable(val pin: String, val model: String, val selector: String,
+                              val dispatch: String, val primary: Int, val weighted: Int)
+
+    /** Match the actual owned package writer. A descriptor, a tensor fit or
+     * a Java bridge cannot substitute for the dispatch and its signed lineage.
+     * verifyClosure has already followed the kind-6 reference; do not confuse
+     * its domain-separated chunk id with the dispatch's ordinary SHA-256. */
+    internal fun dispatch(body: JSONObject) {
+        require(body.text("abi") == "asterion.native/1" && body.text("entry") == "run" &&
+            body.getJSONArray("effects").length() == 0)
+        val imports = body.getJSONArray("imports")
+        require((0 until imports.length()).map { imports.get(it) } ==
+            listOf("length", "read", "allocate", "write", "request"))
+        body.getJSONObject("contract").text("id")
+        body.hash("bodySha256")
+        chunk(body.getJSONObject("body"))
+        val lineage = body.get("acquisition")
+        require((lineage is JSONArray && lineage.length() > 0) || (lineage is JSONObject && lineage.length() > 0))
+    }
+
+    fun read(pin: JSONObject, request: (String) -> String): Map<String, String> = observe(pin, request).operations
+
+    internal fun observe(pin: JSONObject, request: (String) -> String): Observation {
         val profile = pin.text("profile")
         val owner = pin.text("namespace")
         val revision = pin.hash("revision")
@@ -148,12 +175,30 @@ internal object NexusInitialRoutes {
             }
         }
         val weighted = mutableSetOf<String>()
+        val dispatchHash = MessageDigest.getInstance("SHA-256")
+        var count = 0
         for ((name, model) in required) {
-            val body = record("mechanisms", bind(name), "owned:learned-closure")
+            val mechanism = bind(name)
+            val body = record("mechanisms", mechanism, "owned:learned-closure")
             val program = record("objects", body.text("program"), "owned:sequence-program", "owned:tensor-program")
-            if (learned(body, model, program)) weighted.add(model)
+            val usesParameters = learned(body, model, program)
+            if (usesParameters) { weighted.add(model); count++ }
+            if (profile !in domains) {
+                dispatch(body)
+                // Frame each operation with a fixed-width hash. The file,
+                // closure and physical manifest pins bind the actual tables.
+                val row = JSONObject().put("operation", name).put("mechanism", mechanism)
+                    .put("program", body.text("program")).put("body", body.hash("bodySha256"))
+                    .put("weighted", usesParameters)
+                dispatchHash.update(P.utf8(P.digest(row)))
+            }
         }
         require(weighted == required.values.toSet()) { "Missing acquired inference parameters for $profile." }
-        return admitted.toMap()
+        val executable = if (profile in domains) null else {
+            val acquired = data.getJSONObject("initialOwnedAcquisition")
+            Executable(P.digest(pin), acquired.hash("modelRevision"), acquired.hash("selectorDigest"),
+                P.hex(dispatchHash.digest()), required.size, count)
+        }
+        return Observation(admitted.toMap(), executable)
     }
 }

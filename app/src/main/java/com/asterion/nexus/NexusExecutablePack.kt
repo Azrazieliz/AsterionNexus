@@ -29,6 +29,15 @@ internal object NexusExecutablePack {
     data class Entry(val profile: String, val namespace: String, val revision: String, val sha256: String,
                      val bytes: Long, val operations: List<String>)
     data class Edition(val id: String, val manifestSha256: String, val files: List<Entry>)
+    /** A saved index is an Edition. Only a fresh, successful all-nine
+     * readback under the exact receiver grant can produce a Verified result. */
+    sealed interface Verified {
+        val edition: Edition
+        val readbackSha256: String
+        val id get() = edition.id
+        val files get() = edition.files
+    }
+    private class Reopened(override val edition: Edition, override val readbackSha256: String) : Verified
     private data class Saved(val edition: Edition, val grant: Grant, val manifest: String)
     private fun names(row: JSONObject) = row.keys().asSequence().toSet()
     private fun reject(reason: String): Nothing = throw NexusExecutableStream.Rejected(reason)
@@ -115,11 +124,12 @@ internal object NexusExecutablePack {
     }
 
     private fun inspect(c: Context, dir: File, raw: String, owner: Grant, signal: CancellationSignal,
-                        progress: (String) -> Unit): Edition {
+                        progress: (String) -> Unit): Verified {
         val rows = roster(raw, owner)
         val plan = NexusInitialBaselines.Plan(raw, owner.manifestSha256, owner.opening, emptyList(), false)
         NexusNativeHost.initialize(c)
         var left = plan.ceiling
+        val observations = mutableListOf<NexusInitialRoutes.Executable>()
         val entries = rows.drop(7).mapIndexed { index, row ->
             signal.throwIfCanceled()
             val role = stream.roles[index]
@@ -139,19 +149,23 @@ internal object NexusExecutablePack {
                     require(signed.get("revision") == revision && signed.get("namespace") == namespace)
                     checkBinding(role, signed.getJSONObject("discovery").getJSONObject("nexusFirstFile"), rows, owner.preCreator)
                     require(JSONObject(runtime.request("{\"method\":\"derivativeValidate\"}")).get("state") == "structurally-admissible")
-                    val routes = NexusInitialRoutes.read(checked) { request ->
+                    val routes = NexusInitialRoutes.observe(checked) { request ->
                         signal.throwIfCanceled()
                         runtime.request(request)
                     }
-                    require(routes.isNotEmpty() && file.length() == size)
-                    Entry(role, namespace, revision, sha, size, routes.keys.sorted())
+                    require(routes.operations.isNotEmpty() && file.length() == size)
+                    observations.add(requireNotNull(routes.executable))
+                    Entry(role, namespace, revision, sha, size, routes.operations.keys.sorted())
                 }
             } catch (_: Exception) {
                 signal.throwIfCanceled()
                 reject("$role failed native signature, lineage, parameter or resource verification.")
             }
         }
-        return Edition(owner.packSha256, owner.manifestSha256, entries)
+        signal.throwIfCanceled()
+        val proof = NexusExecutableReadback.digest(owner.packSha256, owner.manifestSha256, owner.grantSha256,
+            rows.drop(7), observations)
+        return Reopened(Edition(owner.packSha256, owner.manifestSha256, entries), proof)
     }
 
     private fun receipt(edition: Edition, owner: Grant): String {
@@ -193,11 +207,11 @@ internal object NexusExecutablePack {
                 try { saved(dir).edition } catch (_: Exception) { damaged(dir.name); null }
             }
 
-    fun verify(c: Context, id: String, signal: CancellationSignal, progress: (String) -> Unit): Edition {
+    fun verify(c: Context, id: String, signal: CancellationSignal, progress: (String) -> Unit): Verified {
         val dir = directory(c, id)
         val retained = saved(dir)
         return inspect(c, dir, retained.manifest, retained.grant, signal, progress).also {
-            require(it == retained.edition)
+            require(it.edition == retained.edition)
         }
     }
 
@@ -210,7 +224,7 @@ internal object NexusExecutablePack {
     }
 
     fun install(c: Context, pack: Uri, grant: Uri, reviewed: Grant, signal: CancellationSignal,
-                progress: (String) -> Unit): Edition {
+                progress: (String) -> Unit): Verified {
         if (NexusNativeOutputGrant.overlaps(NexusNativeOutputGrant.identity(c, pack),
                 NexusNativeOutputGrant.identity(c, grant))) reject("Select the pack and a separate independent owner grant.")
         val owner = readGrant(c, grant, signal)
@@ -230,7 +244,8 @@ internal object NexusExecutablePack {
                     roster(manifest, owner).drop(7).map { it.getString("candidateSha256") }
                 }, signal::throwIfCanceled, progress)
             }
-            val edition = inspect(c, dir, raw, owner, signal, progress)
+            val result = inspect(c, dir, raw, owner, signal, progress)
+            val edition = result.edition
             var remaining = owner.opening.maximumStoreBytes - edition.files.sumOf { it.bytes }
             for ((name, value) in listOf("grant.json" to owner.raw, "manifest.json" to raw,
                 "receipt.json" to receipt(edition, owner))) {
@@ -239,7 +254,7 @@ internal object NexusExecutablePack {
                 remaining -= data.size
                 stream.save(File(dir, name)) { it.write(data) }
             }
-            edition
+            result
         }
     }
 

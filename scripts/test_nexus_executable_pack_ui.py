@@ -55,6 +55,22 @@ class ExecutablePackEntry(unittest.TestCase):
         for forbidden in ('NexusNativeExecutionGate', 'NexusNativeAcquisitionActivity', 'runtime.request(', 'compute('):
             self.assertNotIn(forbidden, UI)
 
+    def test_all_nine_status_only_follows_an_independent_native_readback(self):
+        self.assertIn("mutableStateOf<NexusExecutablePack.Verified?>(null)", UI)
+        self.assertIn("current.readbackSha256", UI)
+        receiver = (NEXUS / 'NexusExecutablePack.kt').read_text(encoding="utf-8")
+        index = receiver.split('private fun saved(', 1)[1].split('fun verify(', 1)[0]
+        self.assertNotIn("Reopened(", index)
+        self.assertNotIn("NexusExecutableReadback", index)
+        live = receiver.split('private fun inspect(', 1)[1].split('private fun receipt(', 1)[0]
+        ordered = ["roster(raw, owner)", "baseline.opening(c, plan, file, row, false",
+                   "NexusFirstRevision.verify(", "checkBinding(", "derivativeValidate",
+                   "NexusInitialRoutes.observe(", "NexusExecutableReadback.digest(", "return Reopened("]
+        positions = [live.index(step) for step in ordered]
+        self.assertEqual(positions, sorted(positions))
+        for forbidden in ("NexusCreatorTraining", "NexusCreatorJobs", "NexusCreatorFit", "NexusCreatorCore"):
+            self.assertNotIn(forbidden, live)
+
     def test_stop_discards_worker_result_and_errors_are_public(self):
         self.assertIn('if (running != null) return', UI)
         self.assertIn('withContext(Dispatchers.IO)', UI)
