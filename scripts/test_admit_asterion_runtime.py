@@ -5,10 +5,75 @@ import io
 from unittest import mock
 import json
 from pathlib import Path
+import struct
 import tempfile
 import unittest
 import zipfile
 import admit_asterion_runtime as a
+
+
+def initial_class():
+    """Java 8 fixture for method-table admission. No real implementation."""
+    constants = []
+
+    def u(n):
+        return struct.pack(">H", n)
+
+    def entry(tag, payload):
+        constants.append(bytes([tag]) + payload)
+        return len(constants)
+
+    def utf(name):
+        return entry(1, u(len(name)) + name)
+
+    cls = entry(7, u(utf(b"org/asterion/runtime/InitialAcquisition")))
+    sup = entry(7, u(utf(b"java/lang/Object")))
+    code = utf(b"Code")
+    methods = {
+        b"advance": b"([B[B[B[BLjava/security/PublicKey;)[B",
+        b"advanceStored": b"([B[B[B[BLjava/security/PublicKey;Ljava/io/File;J)[B",
+        b"verifyStored": b"([B[B[B[BLjava/security/PublicKey;Ljava/io/File;J)V",
+        b"continueStored": b"([B[B[B[BLjava/security/PublicKey;Ljava/io/File;J[B)[B",
+        b"advance0": b"([B[B[B)[B",
+        b"stored0": b"([B[B[B[BJZ)[B",
+        b"sequence0": b"([B[B[B[BJ[B)[B",
+    }
+    rows = []
+    for name, desc in methods.items():
+        native = name.endswith(b"0")
+        row = struct.pack(">HHHH", 0x10a if native else 0x09, utf(name), utf(desc), 0 if native else 1)
+        if not native:
+            instr = b"\xb1" if desc.endswith(b"V") else b"\x01\xb0"
+            raw = struct.pack(">HHI", 1, 10, len(instr)) + instr + bytes(4)
+            row += struct.pack(">HI", code, len(raw)) + raw
+        rows.append(row)
+    return (bytes.fromhex("cafebabe00000034") + u(len(constants) + 1) + b"".join(constants)
+            + struct.pack(">HHHHHH", 0x31, cls, sup, 0, 0, len(rows)) + b"".join(rows) + u(0))
+
+
+EXPORTS = ("advance0", "stored0", "sequence0")
+
+
+def tiny_store(machine=183, *, exports=EXPORTS, info=0x12, other=0, section=1, load=5):
+    """ELF dynamic metadata only. Contains no executable instructions."""
+    data = bytearray(4096)
+    struct.pack_into("<16sHHIQQQIHHHHHH", data, 0, b"\x7fELF\x02\x01\x01",
+                     3, machine, 1, 0, 64, 3000, 0, 64, 56, 2, 64, 4, 0)
+    struct.pack_into("<IIQQQQQQ", data, 64, 1, load, 0, 0, 0, len(data), len(data), 4096)
+    struct.pack_into("<IIQQQQQQ", data, 120, 2, 4, 320, 320, 320, 80, 80, 8)
+    strings = bytearray(b"\0")
+    for i, method in enumerate(exports):
+        struct.pack_into("<IBBHQQ", data, 512 + 24*(i + 1), len(strings), info, other, section, 256 + 4*i, 4)
+        strings.extend(b"Java_org_asterion_runtime_InitialAcquisition_" + method.encode() + b"\x00")
+    data[1024:1024+len(strings)] = strings
+    for i, (tag, value) in enumerate([(5, 1024), (6, 512), (10, len(strings)), (11, 24), (0, 0)]):
+        struct.pack_into("<QQ", data, 320 + 16*i, tag, value)
+    sections = [(1, 6, 256, 64, 0, 0), (11, 2, 512, 24*(len(exports) + 1), 3, 24),
+                (3, 2, 1024, len(strings), 0, 0)]
+    for i, (typ, flags, off, length, link, stride) in enumerate(sections, 1):
+        struct.pack_into("<IIQQQQIIQQ", data, 3000 + 64*i, 0, typ, flags, off, off, length, link, 1, 8, stride)
+    return bytes(data)
+
 
 class NativeHandoffTests(unittest.TestCase):
     def setUp(self):
@@ -18,12 +83,22 @@ class NativeHandoffTests(unittest.TestCase):
         self.addCleanup(substitute.stop)
 
     def make(self, root, omit=None, tamper=None, extra=None, *, change=None,
-             omit_class=None, abi=183, manifest=None, receipt_suffix=b""):
+             omit_class=None, abi=183, manifest=None, receipt_suffix=b"", initial=None,
+             store=None, x86_store=None):
         data = b"\x7fELF\x02\x01\x01" + bytes(9) + bytes((3, 0, abi, 0)) + b"synthetic"
         sha = hashlib.sha256(data).hexdigest()
-        libs = [{"abi": "arm64-v8a", "name": n, "bytes": len(data), "sha256": sha}
-                for n in sorted(a.QNN | a.RUNTIME)]
-        receipt = {"schema": "asterion.phone-native-build/1", "profile": "phone", "nativeApi": 26,
+        members = {"jni/arm64-v8a/" + n: data for n in a.QNN | a.RUNTIME}
+        members["jni/arm64-v8a/libasterion_store.so"] = tiny_store(abi) if store is None else store
+        if x86_store is not None:
+            members["jni/x86_64/libasterion_store.so"] = x86_store
+            members["jni/x86_64/libasterion_accel.so"] = data[:18] + bytes((62, 0)) + data[20:]
+        libs = [{"abi": n.split("/")[1], "name": n.split("/")[2], "bytes": len(payload),
+                 "sha256": hashlib.sha256(payload).hexdigest()} for n, payload in sorted(members.items())]
+        receipt = {"schema": "asterion.phone-native-build/1", "nativeApi": 26,
+                   "profile": "phone" if x86_store is None else "ndk",
+                   "cargoLockSha256": a.LOCK_SHA, "androidJavaPlatformSha256": "a"*64, "driverSourceDigest": "b"*64,
+                   "apkSigningIdentity": "host-owned; not changed by this AAR build",
+                   "qualification": "artifact identity and ELF closure only; no runtime competence established",
                    "sdkLicenseLocalPackagingAcknowledged": True, "libraryReceipts": libs,
                    "sourceCheckpoint": dict(a.CHECKPOINT), "qualificationFixtures": False}
         dsp = {"schema": "asterion.qairt-dsp-assets/1", "architecture": "hexagon-v81",
@@ -38,18 +113,19 @@ class NativeHandoffTests(unittest.TestCase):
         jar = io.BytesIO()
         with zipfile.ZipFile(jar, "w") as classes:
             for name in a.BRIDGE_CLASSES - {omit_class}:
-                classes.writestr("org/asterion/runtime/" + name + ".class",
-                                 bytes.fromhex("cafebabe00000034") + b"synthetic")
+                payload = bytes.fromhex("cafebabe00000034") + b"synthetic"
+                if name == "InitialAcquisition":
+                    payload = initial_class() if initial is None else initial
+                classes.writestr("org/asterion/runtime/" + name + ".class", payload)
         with zipfile.ZipFile(root / a.FILES[0], "w") as z:
             z.writestr("classes.jar", jar.getvalue())
             z.writestr("AndroidManifest.xml", self.manifest if manifest is None else manifest)
             z.writestr(a.RECEIPT_ASSET, raw + receipt_suffix)
             z.writestr("assets/asterion/qairt/v81/manifest.json", encoded)
-            members = ["jni/arm64-v8a/" + n for n in a.QNN | a.RUNTIME]
-            members += ["assets/asterion/qairt/v81/" + n for n in a.DSP]
-            for name in members:
+            members.update({"assets/asterion/qairt/v81/" + n: data for n in a.DSP})
+            for name, payload in members.items():
                 if name != omit:
-                    z.writestr(name, b"tampered!" if name == tamper else data)
+                    z.writestr(name, b"tampered!" if name == tamper else payload)
             if extra:
                 z.writestr(extra, data)
         return receipt
@@ -59,6 +135,81 @@ class NativeHandoffTests(unittest.TestCase):
             root = Path(d)
             receipt = self.make(root)
             self.assertEqual(a.verify_aar(root, receipt, "phone"), a.sha(root / a.FILES[0]))
+
+    def test_java_binding_rejects_wrong_owner_signature_or_old_class(self):
+        cls = initial_class()
+        variants = [
+            cls.replace(b"InitialAcquisition", b"InitialAcquisitioX"),
+            cls.replace(b"sequence0", b"sequenXe0"),
+            cls.replace(b"continueStored", b"continueStoreX"),
+            cls.replace(b"([B[B[B[BJ[B)[B", b"([B[B[B[BJ[I)[B"),
+            cls.replace(b"Ljava/io/File;J", b"Ljava/io/File;I"),
+            cls.replace(b"\x01\x0a", b"\x00\x0a"),
+            cls[:-1],
+        ]
+        for i, bad in enumerate(variants):
+            with self.subTest(case=i), tempfile.TemporaryDirectory() as d:
+                self.assertNotEqual(bad, cls)
+                receipt = self.make(Path(d), initial=bad)
+                with self.assertRaisesRegex(ValueError, "InitialAcquisition"):
+                    a.verify_aar(Path(d), receipt, "phone")
+
+    def test_rehashed_store_must_export_all_three_real_functions(self):
+        for name in EXPORTS:
+            # A matching stray byte string and a fresh SHA cannot replace a definition.
+            data = tiny_store(exports=[x for x in EXPORTS if x != name])
+            data += b"Java_org_asterion_runtime_InitialAcquisition_" + name.encode() + b"\0"
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as d:
+                receipt = self.make(Path(d), store=data)
+                with self.assertRaisesRegex(ValueError, "Missing linked InitialAcquisition"):
+                    a.verify_aar(Path(d), receipt, "phone")
+
+    def test_unmapped_undefined_hidden_and_malformed_exports(self):
+        detached = bytearray(tiny_store())
+        struct.pack_into("<Q", detached, 344, 768)  # DT_SYMTAB no longer points at .dynsym
+        for i, bad in enumerate((tiny_store(info=0x11), tiny_store(info=2), tiny_store(other=2),
+                                 tiny_store(section=0), tiny_store(load=4), tiny_store(exports=EXPORTS+("stored0",)),
+                                 tiny_store(exports=EXPORTS+("other",)), detached, tiny_store()[:3050])):
+            with self.subTest(case=i), self.assertRaises(ValueError):
+                a.verify_initial_exports(io.BytesIO(bad), len(bad), 183)
+
+    def test_every_ndk_abi_requires_the_current_binding(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            receipt = self.make(root, x86_store=tiny_store(62))
+            self.assertEqual(a.verify_aar(root, receipt, "ndk"), a.sha(root / a.FILES[0]))
+            for args in ({"x86_store": tiny_store(62, exports=EXPORTS[:2])},
+                         {"x86_store": tiny_store(62), "store": tiny_store(exports=EXPORTS[:2])}):
+                receipt = self.make(root, **args)
+                with self.assertRaisesRegex(ValueError, "Missing linked InitialAcquisition"):
+                    a.verify_aar(root, receipt, "ndk")
+
+    def test_exact_record_reopens_and_old_retained_pins_fail(self):
+        # Only the local checkout/SDK are substituted. Run the entire record
+        # and prepared-NDK path, including every byte and ABI check, twice.
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(
+                a, "pin", return_value=a.FILES_COMMIT), mock.patch.object(
+                a, "source_lock", return_value=a.LOCK_SHA), mock.patch.object(
+                a, "platform", return_value="a"*64):
+            root = Path(d)
+            self.make(root, x86_store=tiny_store(62))
+            digest = a.sha(root / a.FILES[0])
+            (root / a.FILES[2]).write_text(digest + "\n")
+            a.record(root, root, "ndk")
+            pins = {"ASTERION_ANDROID_HOST": "ndk",
+                    "ASTERION_PREPARED_RUNTIME_AAR_SHA256": digest,
+                    "ASTERION_PREPARED_RUNTIME_RECEIPT_SHA256": a.sha(root / a.FILES[1])}
+            with mock.patch.dict(a.os.environ, pins, clear=True):
+                record = a.verify_prepared_record(root, root, "ndk")
+                self.assertEqual((record["sourceRevision"], record["sourceGitTree"]),
+                                 (a.FILES_COMMIT, a.FILES_TREE))
+                for key in ("ASTERION_PREPARED_RUNTIME_AAR_SHA256", "ASTERION_PREPARED_RUNTIME_RECEIPT_SHA256"):
+                    with mock.patch.dict(a.os.environ, {key: "0"*64}), self.assertRaisesRegex(ValueError, "pins"):
+                        a.verify_prepared_record(root, root, "ndk")
+                for key in ("sourceRevision", "sourceGitTree"):
+                    (root / a.FILES[3]).write_text(json.dumps({**record, key: "0"*40}))
+                    with self.assertRaisesRegex(ValueError, "handoff differs"):
+                        a.verify_prepared_record(root, root, "ndk")
 
     def test_missing_modified_or_additional_components(self):
         for args in ({"omit": "jni/arm64-v8a/libasterion_store.so"},
@@ -74,6 +225,12 @@ class NativeHandoffTests(unittest.TestCase):
     def test_source_tree_and_linked_mode_cannot_be_relabelled(self):
         changes = [
             lambda v: v.pop("sourceCheckpoint"),
+            lambda v: v["sourceCheckpoint"].update(commit="1b1bc80aaef70f090361bf777487633ce5cd329c"),
+            lambda v: v.pop("driverSourceDigest"),
+            lambda v: v.update(androidJavaPlatformSha256="unknown"),
+            lambda v: v.update(cargoLockSha256="0"*64),
+            lambda v: v.update(apkSigningIdentity="different"),
+            lambda v: v.update(qualification="passed"),
             lambda v: v["sourceCheckpoint"].update(commit="0"*40),
             lambda v: v["sourceCheckpoint"].update(gitTree="1"*40),
             lambda v: v["sourceCheckpoint"].update(scope="unchecked"),
