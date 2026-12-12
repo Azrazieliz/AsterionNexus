@@ -181,6 +181,7 @@ android {
         }
         release {
             isMinifyEnabled = false
+            proguardFiles("creator-reflection.pro")
             // Nexus must never ship with the original Downloader signing certificate.
             // A stable, private Nexus signer is supplied only by the owner's release pipeline.
         }

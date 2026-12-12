@@ -23,12 +23,16 @@ internal object NexusCreatorEvidence {
     private val p = NexusCorpusProtocol
     const val TOTAL = 512L * 1024 * 1024
     private const val SAMPLE = 4 * 1024 * 1024
-    data class Source(val evidence: JSONObject, val motion: ByteArray?)
+    data class Source(val evidence: JSONObject, val sample: ByteArray?)
 
-    fun read(c: Context, uri: Uri, signal: CancellationSignal, motion: Boolean, remaining: Long): Source {
+    fun read(c: Context, uri: Uri, signal: CancellationSignal, motion: Boolean, remaining: Long, acquire: Boolean = false): Source {
         signal.throwIfCanceled()
         if (!NexusRetainedRead.has(c, uri)) throw SecurityException()
-        val limit = if (motion) minOf(remaining, NexusCreatorMotion.MAX_ARCHIVE.toLong()) else remaining
+        val limit = when {
+            motion -> minOf(remaining, NexusCreatorMotion.MAX_ARCHIVE.toLong())
+            acquire -> minOf(remaining, SAMPLE.toLong())
+            else -> remaining
+        }
         val batch = ByteArrayOutputStream()
         val digest = MessageDigest.getInstance("SHA-256")
         var count = 0L
@@ -87,7 +91,7 @@ internal object NexusCreatorEvidence {
             val result = observe(bytes, count, signal)
             if (result != null) evidence.put("measurement", result.put("inspectedBytes", bytes.size))
         }
-        return Source(evidence, if (motion) bytes else null)
+        return Source(evidence, if (motion || acquire) bytes else null)
     }
 
     private fun dimensions(data: ByteArray) = BitmapFactory.Options().also {
@@ -113,6 +117,22 @@ internal object NexusCreatorEvidence {
         return decode(data, 1) { bitmap ->
             require(bitmap.width == width && bitmap.height == height)
             IntArray(width * height).also { bitmap.getPixels(it, 0, width, 0, 0, width, height) }
+        }
+    }
+
+    fun image(data: ByteArray): NexusCreatorExamples.Pixels {
+        val info = dimensions(data)
+        require(info.outMimeType in setOf("image/jpeg", "image/png", "image/webp") &&
+            info.outWidth in 8..24000 && info.outHeight in 8..24000 &&
+            info.outWidth.toLong() * info.outHeight <= 128_000_000L)
+        var factor = 1
+        while (max(info.outWidth, info.outHeight) / factor > 512) factor *= 2
+        return decode(data, factor) { bitmap ->
+            val w = bitmap.width; val h = bitmap.height
+            require(w in 8..1024 && h in 8..1024)
+            val pixels = IntArray(w * h)
+            bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
+            NexusCreatorExamples.Pixels(w, h, pixels)
         }
     }
 

@@ -1,0 +1,135 @@
+package com.asterion.nexus
+
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import kotlin.math.*
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+
+class NexusCreatorAcquisitionTest {
+    private val job = "bbd37822-120f-4690-8d15-c4f71fc25fce"
+    private val source = "2".repeat(64)
+    private val binding = "b".repeat(64)
+    private val p = NexusCorpusProtocol
+    private fun sampleWave(): ByteArray {
+        val n = 2048
+        val b = ByteBuffer.allocate(44 + n * 2).order(ByteOrder.LITTLE_ENDIAN)
+        b.put("RIFF".toByteArray()).putInt(b.capacity() - 8).put("WAVEfmt ".toByteArray()).putInt(16)
+            .putShort(1).putShort(1).putInt(16000).putInt(32000).putShort(2).putShort(16)
+            .put("data".toByteArray()).putInt(n * 2)
+        repeat(n) { b.putShort((16000 * sin(it * .25)).toInt().toShort()) }
+        return b.array()
+    }
+
+    private fun request(profile: String): JSONObject {
+        val study = NexusCreatorCurriculum(job, profile, binding, 1)
+        study.add(source) { count, emit ->
+            when (profile) {
+                "E01", "E02", "E08" -> {
+                    val pixels = IntArray(64) { (0xff000000L + it * 0x020304).toInt() }
+                    NexusCreatorExamples.image(NexusCreatorExamples.Pixels(8, 8, pixels), profile, source, count, emit)
+                }
+                "E03" -> {
+                    val mesh = "v 0 0 0\nv 1 0 0\nv 0 1 0\nv 0 1 1\n" + "f 1 2 3\nf 1 3 4\n".repeat(8)
+                    NexusCreatorExamples.geometry(mesh.toByteArray(), count, {}, emit)
+                }
+                "E04" -> {
+                    val keys = JSONArray()
+                    repeat(48) { keys.put(JSONArray(listOf(sin(it*.2), cos(it*.2)))) }
+                    NexusCreatorExamples.motion(JSONObject().put("fps",24).put("controlsRadians",keys), count, emit)
+                }
+                "E05", "E06" -> NexusCreatorExamples.audio(sampleWave(), profile == "E06", count, emit)
+                "E07", "E09" -> NexusCreatorExamples.text(
+                    "{ \"note\": \"Étude éditable pour vérifier les classes UTF-8.\" }".toByteArray(),
+                    profile == "E09", count, emit)
+            }
+        }
+        return study.request()
+    }
+
+    @Test fun allNineHaveObservedExamplesAndReachableTensorEntries() {
+        val entries = mutableSetOf<String>()
+        for (profile in (1..9).map { "E0" + it }) {
+            val request = request(profile)
+            assertEquals(profile, request.getString("profile"))
+            val plan = request.getJSONObject("proposal")
+            val arch = plan.getJSONObject("architecture")
+            assertEquals(binding, arch.getJSONObject("source").getString("approvalBinding"))
+            val entry = arch.getJSONObject("programs").keys().asSequence().single()
+            assertTrue(entries.add(entry))
+            val graph = arch.getJSONObject("programs").getJSONObject(entry)
+            val parameters = arch.getJSONObject("parameters")
+            assertEquals(parameters.keys().asSequence().toSet(), graph.getJSONObject("parameters").keys().asSequence().toSet())
+            val edges = parameters.keys().asSequence().toMutableSet().also { it.add("x") }
+            val nodes = graph.getJSONArray("nodes")
+            for (i in 0 until nodes.length()) {
+                val n = nodes.getJSONObject(i)
+                val args = n.getJSONArray("inputs")
+                assertTrue((0 until args.length()).all { args.getString(it) in edges })
+                assertTrue(edges.add(n.getString("id")))
+            }
+            assertTrue(graph.getJSONObject("outputs").getString("prediction") in edges)
+            val samples = request.getJSONArray("samples")
+            assertEquals(NexusCreatorCurriculum.STEPS, samples.length())
+            for (i in 0 until samples.length()) {
+                val sample = samples.getJSONObject(i)
+                assertEquals(source, sample.getJSONArray("evidence").getString(0))
+                assertEquals("stage-0", sample.getString("stage"))
+                val parts = sample.getJSONObject("fields")
+                assertEquals(p.canonical(graph.getJSONObject("inputs").getJSONObject("x").getJSONArray("shape")),
+                    p.canonical(parts.getJSONObject("input").getJSONArray("shape")))
+                assertTrue(parts.getJSONObject("target").getJSONArray("values").length() > 0)
+            }
+            assertTrue(p.utf8(p.canonical(request)).size < 1024 * 1024)
+        }
+    }
+
+    @Test fun byteClassificationUsesFilesLiteralOffsetAndCausalLabels() {
+        val x = request("E07").getJSONArray("samples").getJSONObject(0).getJSONObject("fields")
+        val input = x.getJSONObject("input").getJSONArray("values")
+        val labels = x.getJSONObject("target").getJSONArray("values")
+        assertEquals('{'.code + 8, input.getInt(0))
+        for (i in 1 until input.length()) assertEquals(input.getInt(i), labels.getInt(i - 1))
+    }
+
+    @Test fun rejectUnboundEvidenceAndSyntheticFallbacks() {
+        val study = NexusCreatorCurriculum(job, "E07", binding, 1)
+        assertTrue(runCatching { study.request() }.isFailure)
+        assertTrue(runCatching { study.add(source) { _,_ -> } }.isFailure)
+        assertTrue(runCatching { NexusCreatorExamples.audio(ByteArray(128), false, 1) { _,_ -> } }.isFailure)
+        assertTrue(runCatching {
+            NexusCreatorExamples.text("not structured, nothing to learn here".toByteArray(), true, 1) { _,_ -> }
+        }.isFailure)
+        assertTrue(runCatching {
+            NexusCreatorExamples.geometry("v 1 2 3\nf 1 2 3".toByteArray(), 1, {}) { _,_ -> }
+        }.isFailure)
+    }
+
+    @Test fun signatureBindingMovementAndChronologyCannotBeInferredFromProgress() {
+        val request = request("E07")
+        val parameters = request.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("parameters")
+        val names = parameters.keys().asSequence().toList()
+        val tensor = JSONObject().apply { names.forEach { put(it, binding) } }
+        val record = JSONObject().put("schema","asterion.initial-native-progress/1")
+            .put("phase","private-component-acquisition").put("job",job).put("profile","E07")
+            .put("requestSha256", source).put("sourceRevision", source).put("signerSha256", binding)
+            .put("previousSha256", JSONObject.NULL).put("accepted", false).put("canonicalWrite", false)
+            .put("qualityVerified",false).put("sealedTruthConsumed",false).put("packageCreated",false)
+            .put("complete",false).put("acquisitionPerformed",true)
+            .put("checkpoint",JSONObject().put("step", 4).put("sourceRevision",source).put("parameters",parameters))
+            .put("last",JSONObject().put("step",4).put("gradientNorm",.12).put("loss",.8)
+                .put("evidence",JSONArray().put(source)))
+            .put("changedParameters",JSONArray(names)).put("movedParameters",JSONArray(names))
+            .put("gradientMovement",true).put("parameterElements", 11000).put("tensorSha256",tensor)
+        fun check(row: JSONObject) = NexusCreatorTraining.checkProgress(request,row,source,binding,null,4)
+        assertEquals(4, check(record).getInt("step"))
+        for ((key, replacement) in mapOf("job" to "other", "previousSha256" to binding, "signerSha256" to source,
+                "gradientMovement" to false, "profile" to "E09", "movedParameters" to JSONArray(),
+                "qualityVerified" to true, "accepted" to true, "packageCreated" to true, "complete" to true,
+                "sealedTruthConsumed" to true, "canonicalWrite" to true)) {
+            assertTrue(key, runCatching { check(JSONObject(record.toString()).put(key, replacement)) }.isFailure)
+        }
+    }
+}

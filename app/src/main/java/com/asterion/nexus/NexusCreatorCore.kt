@@ -29,9 +29,17 @@ internal object NexusCreatorCore {
         return drafts.exclusive { drafts.edit(basisDigest, frame, shoulder, elbow) }
     }
 
+    fun initialAcquisitionAvailable(): Boolean = NexusCreatorTraining.available()
+
+    fun acquisition(c: Context, id: String): JSONObject? {
+        val drafts = NexusCreatorDrafts(c, id)
+        return drafts.exclusive { NexusCreatorTraining.inspect(c, id) }
+    }
+
     fun run(c: Context, id: String, profile: String, objective: String, sources: List<Uri>,
-            signal: CancellationSignal, setupId: String?, progress: (String) -> Unit): JSONObject {
+            signal: CancellationSignal, setupId: String?, acquire: Boolean = false, progress: (String) -> Unit): JSONObject {
         require(profile in NexusFirstPlan.profiles && p.uuid.matches(id))
+        require(!acquire || (setupId == null && profile.startsWith("E")))
         if (setupId == null) {
             require(objective.length in 2..2000 && objective == objective.trim())
             require(sources.size in 1..16 && sources.distinct().size == sources.size)
@@ -43,12 +51,13 @@ internal object NexusCreatorCore {
         signal.throwIfCanceled()
         val binding = p.digest(JSONObject().put("request", id).put("profile", profile)
             .put("objective", objective).put("setup", setupId ?: JSONObject.NULL)
-            .put("originals", JSONArray(sources.map { p.digest(it.toString()) })))
+            .put("originals", JSONArray(sources.map { p.digest(it.toString()) }))
+            .apply { if (acquire) put("acquire", true) })
         val drafts = NexusCreatorDrafts(c, id)
         return drafts.exclusive {
             val work = drafts.open(binding)
             if (setupId == null) {
-                direct(c, drafts, work, profile, sources, signal, progress)
+                direct(c, drafts, work, profile, sources, signal, acquire, progress)
             } else {
                 retained(c, profile, objective, setupId, signal, progress)
             }
@@ -56,13 +65,17 @@ internal object NexusCreatorCore {
     }
 
     private fun direct(c: Context, drafts: NexusCreatorDrafts, work: JSONObject, profile: String,
-                       sources: List<Uri>, signal: CancellationSignal, progress: (String) -> Unit): JSONObject {
+                       sources: List<Uri>, signal: CancellationSignal, acquire: Boolean, progress: (String) -> Unit): JSONObject {
+        if (acquire && !initialAcquisitionAvailable())
+            return result("blocked", "This installed runtime does not include independent initial acquisition. No training was run.")
+        val training = if (acquire) NexusCreatorCurriculum(work.getString("id"), profile,
+            work.getString("binding"), sources.size) else null
         var remaining = NexusCreatorEvidence.TOTAL
         var motion: ByteArray? = null
         for ((i, uri) in sources.withIndex()) {
             progress("Checking original " + (i + 1) + "/" + sources.size)
             val read = try {
-                NexusCreatorEvidence.read(c, uri, signal, profile == "K06", remaining)
+                NexusCreatorEvidence.read(c, uri, signal, profile == "K06" || (profile == "E04" && acquire), remaining, acquire)
             } catch (e: OperationCanceledException) {
                 throw e
             } catch (e: SecurityException) {
@@ -70,7 +83,7 @@ internal object NexusCreatorCore {
             } catch (_: Exception) {
                 signal.throwIfCanceled()
                 return result("blocked", "Could not read the complete original " + (i + 1) +
-                    ". Check local access and size (512 MiB total, 16 MiB for motion). No source was substituted.")
+                    ". Check access and size (512 MiB total, 4 MiB per study input or 16 MiB per motion archive). No source was substituted.")
             }
             signal.throwIfCanceled()
             try { drafts.pin(work, i, read.evidence) } catch (_: IllegalArgumentException) {
@@ -78,7 +91,62 @@ internal object NexusCreatorCore {
                     " changed or duplicates another selection. Restore the exact input or start a separate request.")
             }
             remaining -= read.evidence.getLong("length")
-            motion = read.motion
+            if (profile == "K06") motion = read.sample
+            if (training != null) {
+                val data = checkNotNull(read.sample)
+                val sha = read.evidence.getString("sha256")
+                try {
+                    training.add(sha) { count, emit ->
+                        when (profile) {
+                            "E01", "E02", "E08" -> NexusCreatorExamples.image(NexusCreatorEvidence.image(data), profile, sha, count, emit)
+                            "E03" -> NexusCreatorExamples.geometry(data, count, signal::throwIfCanceled, emit)
+                            "E04" -> NexusCreatorExamples.motion(NexusCreatorMotion.author(data,
+                                NexusCreatorEvidence::frame, signal::throwIfCanceled, progress), count, emit)
+                            "E05", "E06" -> NexusCreatorExamples.audio(data, profile == "E06", count, emit)
+                            "E07", "E09" -> NexusCreatorExamples.text(data, profile == "E09", count, emit)
+                            else -> error("Unsupported component")
+                        }
+                    }
+                } catch (e: OperationCanceledException) {
+                    throw e
+                } catch (_: Exception) {
+                    signal.throwIfCanceled()
+                    return result("blocked", "Original " + (i + 1) + " cannot supply the selected " + profile +
+                        " component study. Check its format and content. No original was silently skipped.")
+                }
+            }
+        }
+        if (training != null) {
+            signal.throwIfCanceled()
+            NexusNativeHost.initialize(c)
+            val report = try {
+                NexusCreatorTraining.run(c, training.request(), signal, {
+                    for (uri in sources) {
+                        if (!NexusRetainedRead.has(c, uri)) throw SecurityException()
+                        if (uri.authority == c.packageName + ".library") {
+                            val row = NexusLibraryProvider.selectedOriginal(c, uri)
+                            if (row.sourceKind == "cloud-verified" || !NexusRegistry(c).localPresent(row) ||
+                                NexusLibraryProvider.uriForItem(c, row) != uri) throw SecurityException()
+                        }
+                    }
+                }, progress)
+            } catch (e: OperationCanceledException) {
+                throw e
+            } catch (e: SecurityException) {
+                throw e
+            } catch (e: java.lang.reflect.InvocationTargetException) {
+                signal.throwIfCanceled()
+                val code = e.cause?.message?.substringBefore(':')?.takeIf { it.matches(Regex("E_[A-Z_]{1,48}")) }
+                return result("blocked", "The native component study stopped" + (code?.let { " (" + it + ")" } ?: "") +
+                    ". Any verified checkpoint was preserved. No file was published.")
+            } catch (_: Exception) {
+                signal.throwIfCanceled()
+                return result("blocked", "The approved request, device signing key or exact learning checkpoint could not be verified. No prior data was replaced.")
+            }
+            return if (report.getBoolean("complete")) result("prepared",
+                "Completed the private " + profile + " component study. Parameters and optimizer history retained. " +
+                "This is not a full Executable, a package or a quality result.")
+            else result("prepared", "Private learning checkpoint retained. Resume the exact selection to continue.")
         }
         if (profile == "K06") {
             val curve = drafts.motion() ?: run {
@@ -146,6 +214,24 @@ internal object NexusCreatorCore {
                 .put("namespace", g.namespace).put("revision", g.revision)
                 .put("targetNamespace", target.namespace).put("targetJob", target.job)
         } catch (_: Exception) { null }
+    }
+
+    /** Owner-requested readback only. No acquisition, advance or publish.
+     * An independent publication cannot substitute another reviewed revision. */
+    fun inspectReviewed(c: Context, jobId: String, selectionId: String, profile: String, objective: String,
+                        revision: String, sha256: String, signal: CancellationSignal): JSONObject {
+        require(p.sha.matches(jobId) && p.sha.matches(selectionId) && p.sha.matches(revision) && p.sha.matches(sha256))
+        signal.throwIfCanceled()
+        val row = records(c).single { it.getString("id") == jobId && this.selectionId(it) == selectionId }
+        val opening = jobs.opening(c, row, signal)
+        val creator = checkNotNull(opening.creator)
+        require(creator.grant.profile == profile && objective == opening.grant.request.getString("identity"))
+        val live = NexusNativeAcquisition.creatorOperation(c, opening.file, opening.grant,
+            opening.key, opening.dependencies, creator, "inspect", signal)
+        NexusNativeCreator.checkReview(live, creator.grant)
+        val report = conclusion(live, creator.grant.namespace, profile)
+        require(report.getString("revision") == revision && report.getString("sha256") == sha256)
+        return report
     }
 
     private fun retained(c: Context, profile: String, objective: String, id: String,
