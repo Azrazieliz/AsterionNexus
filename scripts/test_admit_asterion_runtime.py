@@ -10,6 +10,7 @@ import tempfile
 import unittest
 import zipfile
 import admit_asterion_runtime as a
+import verify_nexus_apk_models as apk_guard
 
 
 def initial_class(resolver=False):
@@ -91,7 +92,7 @@ class NativeHandoffTests(unittest.TestCase):
 
     def make(self, root, omit=None, tamper=None, extra=None, *, change=None,
              omit_class=None, abi=183, manifest=None, receipt_suffix=b"", initial=None,
-             store=None, x86_store=None, resolver=None):
+             store=None, x86_store=None, resolver=None, jar_extra=None, deflate=False):
         data = b"\x7fELF\x02\x01\x01" + bytes(9) + bytes((3, 0, abi, 0)) + b"synthetic"
         sha = hashlib.sha256(data).hexdigest()
         members = {"jni/arm64-v8a/" + n: data for n in a.QNN | a.RUNTIME}
@@ -119,6 +120,11 @@ class NativeHandoffTests(unittest.TestCase):
         (root / a.FILES[1]).write_bytes(raw)
         jar = io.BytesIO()
         with zipfile.ZipFile(jar, "w") as classes:
+            classes.writestr("META-INF/", b"")
+            classes.writestr("META-INF/MANIFEST.MF", b"Manifest-Version: 1.0\r\n\r\n")
+            classes.writestr("org/asterion/runtime/", b"")
+            if jar_extra:
+                classes.writestr(jar_extra, b"unbound")
             for name in a.BRIDGE_CLASSES - {omit_class}:
                 payload = bytes.fromhex("cafebabe00000034") + b"synthetic"
                 if name == "InitialAcquisition":
@@ -126,7 +132,11 @@ class NativeHandoffTests(unittest.TestCase):
                 if name == "InitialResolverBinding":
                     payload = initial_class(resolver=True) if resolver is None else resolver
                 classes.writestr("org/asterion/runtime/" + name + ".class", payload)
-        with zipfile.ZipFile(root / a.FILES[0], "w") as z:
+        compression = zipfile.ZIP_DEFLATED if deflate else zipfile.ZIP_STORED
+        with zipfile.ZipFile(root / a.FILES[0], "w", compression=compression) as z:
+            z.writestr("META-INF/", b"")
+            z.writestr("META-INF/MANIFEST.MF", b"Manifest-Version: 1.0\r\n\r\n")
+            z.writestr("assets/asterion/", b"")
             z.writestr("classes.jar", jar.getvalue())
             z.writestr("AndroidManifest.xml", self.manifest if manifest is None else manifest)
             z.writestr(a.RECEIPT_ASSET, raw + receipt_suffix)
@@ -144,6 +154,90 @@ class NativeHandoffTests(unittest.TestCase):
             root = Path(d)
             receipt = self.make(root)
             self.assertEqual(a.verify_aar(root, receipt, "phone"), a.sha(root / a.FILES[0]))
+
+    def test_deflated_store_streams_once_then_inspects_verified_copy(self):
+        counts = []
+        original = zipfile.ZipExtFile.read
+
+        def watch(stream, amount=-1):
+            if stream.name.endswith("/libasterion_store.so"):
+                self.assertTrue(0 < amount <= 1 << 20)
+                block = original(stream, amount)
+                counts.append(len(block))
+                return block
+            return original(stream, amount)
+
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            image = tiny_store() + bytes((3 << 20) + 77)
+            receipt = self.make(root, store=image, deflate=True)
+            with mock.patch.object(zipfile.ZipExtFile, "read", watch), mock.patch.object(
+                    zipfile.ZipExtFile, "seek", side_effect=AssertionError("deflated seek")):
+                a.verify_aar(root, receipt, "phone")
+            self.assertEqual(sum(counts), len(image))
+            self.assertEqual(max(counts), 1 << 20)
+            def rehash(receipt):
+                for row in receipt["libraryReceipts"]:
+                    if row["name"] == "libasterion_store.so":
+                        row["sha256"] = hashlib.sha256(image[:-1] + b"!").hexdigest()
+
+            receipt = self.make(root, store=image, deflate=True, change=rehash)
+            with mock.patch.object(a, "verify_initial_exports") as inspect, self.assertRaisesRegex(ValueError, "SHA"):
+                a.verify_aar(root, receipt, "phone")
+            inspect.assert_not_called()
+
+    def test_closed_aar_and_java_jar_reject_nonruntime_contents(self):
+        for path in ("assets/asterion/private/selected-original.txt", apk_guard.WRITING_GRAPH,
+                     "assets/initial/E07.asterion", "jni/arm64-v8a/stage.bin", "libs/unused.jar",
+                     "assets/./hidden", "assets//hidden", "assets/hidden/"):
+            with self.subTest(path=path), tempfile.TemporaryDirectory() as d:
+                root = Path(d)
+                receipt = self.make(root, extra=path)
+                with self.assertRaises(ValueError):
+                    a.verify_aar(root, receipt, "phone")
+        for path in ("org/asterion/runtime/evidence.txt", "assets/retained-source.bin",
+                     "org/another/Misplaced.class", "org/asterion/runtime/../Other.class"):
+            with self.subTest(jar=path), tempfile.TemporaryDirectory() as d:
+                root = Path(d)
+                receipt = self.make(root, jar_extra=path)
+                with self.assertRaisesRegex(ValueError, "classes.jar"):
+                    a.verify_aar(root, receipt, "phone")
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            receipt = self.make(root, jar_extra="org/asterion/runtime/Evidence.class")
+            with self.assertRaisesRegex(ValueError, "runtime class"):
+                a.verify_aar(root, receipt, "phone")
+
+    def test_apk_writing_graph_is_the_only_nexus_owned_asterion_asset(self):
+        name = apk_guard.WRITING_GRAPH
+        source = apk_guard.APP / name.removeprefix("assets/")
+        intake = (apk_guard.ROOT / "app/src/main/java/com/asterion/nexus/NexusWritingIntake.kt").read_text(
+            encoding="utf-8")
+        self.assertIn('const val TEMPLATE = "' + apk_guard.WRITING_SHA + '"', intake)
+        self.assertIn('const val ASSET = "' + name.removeprefix("assets/") + '"', intake)
+        self.assertEqual(a.sha(source), apk_guard.WRITING_SHA)
+        upstream = {a.RECEIPT_ASSET: (1, "0"*64)}
+
+        def run(*, data=None, extra=None, aar=False, sources=True):
+            raw = io.BytesIO()
+            with zipfile.ZipFile(raw, "w") as z:
+                z.writestr(a.RECEIPT_ASSET, b"1")
+                if data is not None:
+                    z.writestr(name, data)
+                z.writestr("assets/unrelated-feature.txt", b"left to its own gate")
+                if extra:
+                    z.writestr(extra, b"unbound")
+            with zipfile.ZipFile(raw) as z:
+                apk_guard.verify_asterion_assets(z, {name: source} if sources else {},
+                                                 {**upstream, name: (1, "0"*64)} if aar else upstream)
+
+        graph = source.read_bytes()
+        run(data=graph)
+        for opts in ({}, {"data": graph[:-1] + b"!"}, {"data": graph, "aar": True},
+                     {"data": graph, "sources": False}, {"data": graph, "extra": "assets/asterion/E07.asterion"},
+                     {"data": graph, "extra": "assets/asterion/training/source.txt"}):
+            with self.subTest(options=list(opts)), self.assertRaises(ValueError):
+                run(**opts)
 
     def test_java_binding_rejects_wrong_owner_signature_or_old_class(self):
         cls = initial_class()

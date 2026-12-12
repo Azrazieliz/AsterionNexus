@@ -5,6 +5,7 @@ The generating host must run the pinned upstream build with its explicit
 local QAIRT license acknowledgement. This script validates the resulting
 artifact identity, not an independent evaluator signature or competence.
 """
+import contextlib
 import hashlib
 import io
 import json
@@ -276,18 +277,38 @@ def verify_initial_exports(source, size, machine):
     require(found == INITIAL_NATIVE.keys(), "Missing linked InitialAcquisition JNI exports")
 
 
+def payload_members(z, label):
+    """Files uses jar cf: optional JDK manifest and empty directories only."""
+    seen, entries = set(), set()
+    for row in z.infolist():
+        name = row.filename
+        require(name == row.orig_filename and name not in seen and "\\" not in name
+                and not set(name.removesuffix("/").split("/")) & {"", ".", ".."}
+                and not stat.S_ISLNK(row.external_attr >> 16),
+                "Unsafe or duplicate " + label + " member")
+        seen.add(name)
+        if row.is_dir():
+            require(row.file_size == 0, "Nonempty " + label + " directory")
+        elif name == "META-INF/MANIFEST.MF":
+            require(0 < row.file_size <= 64 << 10, "Invalid JDK manifest extent")
+        else:
+            entries.add(name)
+    return entries
+
+
 def verify_bridge(z):
     manifest = member_bytes(z, "AndroidManifest.xml")
     require(hashlib.sha256(manifest).hexdigest() == MANIFEST_SHA, "AAR Android manifest differs from Files")
     with zipfile.ZipFile(io.BytesIO(member_bytes(z, "classes.jar", 32 << 20))) as classes:
-        names = classes.namelist()
-        require(len(set(names)) == len(names), "Duplicate native runtime class")
-        for name in BRIDGE_CLASSES:
-            path = "org/asterion/runtime/" + name + ".class"
-            require(path in names and 8 < classes.getinfo(path).file_size <= 8 << 20,
-                    "Missing or invalid Asterion Java bridge: " + name)
+        names = payload_members(classes, "classes.jar")
+        require(all(re.fullmatch(r"org/asterion/runtime/[A-Za-z_$][A-Za-z0-9_$]*\.class", name)
+                    for name in names), "Unexpected classes.jar payload")
+        require({"org/asterion/runtime/" + name + ".class" for name in BRIDGE_CLASSES} <= names,
+                "Missing Asterion Java bridge")
+        for path in names:
+            require(8 < classes.getinfo(path).file_size <= 8 << 20, "Invalid runtime class: " + path)
             with classes.open(path) as f:
-                require(f.read(8) == bytes.fromhex("cafebabe00000034"), "Expected upstream Java 8 binding: " + name)
+                require(f.read(8) == bytes.fromhex("cafebabe00000034"), "Expected upstream Java 8 binding: " + path)
 
         verify_initial_class(member_bytes(classes, INITIAL_CLASS.decode("ascii") + ".class", 256 << 10))
         verify_initial_class(member_bytes(classes, RESOLVER_CLASS.decode("ascii") + ".class", 256 << 10),
@@ -295,13 +316,31 @@ def verify_bridge(z):
 
 
 
-def verify_member(z, name, size, digest):
+def verify_member(z, name, size, digest, machine=None):
     require(type(size) is int and size > 0 and isinstance(digest, str) and HEX.fullmatch(digest),
             "Malformed native component receipt")
     info = z.getinfo(name)
     require(info.file_size == size, "Native component extent differs: " + name)
-    with z.open(info) as f:
-        require(sha_stream(f) == digest, "Native component SHA differs: " + name)
+    # jar cf deflates the linked store. Seeking to the section table and
+    # backwards through a ZipExtFile repeatedly re-inflates the library.
+    # Read exactly once, in fixed blocks, and inspect that same hashed image
+    # via an anonymous temporary file. No vendor library or asset is spooled.
+    store = machine is not None and name.endswith("/libasterion_store.so")
+    with z.open(info) as f, (tempfile.TemporaryFile() if store else contextlib.nullcontext()) as image:
+        h = hashlib.sha256()
+        count = 0
+        for block in iter(lambda: f.read(1 << 20), b""):
+            if count == 0 and machine is not None:
+                require(block[:7] == b"\x7fELF\x02\x01\x01" and block[16:20] == bytes((3, 0, machine, 0)),
+                        "Expected a linked shared ELF: " + name)
+            count += len(block)
+            require(count <= size, "Native component exceeds receipt: " + name)
+            h.update(block)
+            if image is not None:
+                require(image.write(block) == len(block), "Incomplete runtime inspection copy")
+        require(count == size and h.hexdigest() == digest, "Native component SHA differs: " + name)
+        if image is not None:
+            verify_initial_exports(image, size, machine)
 
 def verify_aar(directory, receipt, profile):
     aar = directory / FILES[0]
@@ -321,12 +360,7 @@ def verify_aar(directory, receipt, profile):
             and receipt.get("qualification") == "artifact identity and ELF closure only; no runtime competence established",
             "Inconsistent Files build provenance")
     with zipfile.ZipFile(aar) as z:
-        names = set()
-        for row in z.infolist():
-            require(row.filename not in names and not row.filename.startswith(("/", "\\"))
-                    and "\\" not in row.filename and ".." not in row.filename.split("/")
-                    and not stat.S_ISLNK(row.external_attr >> 16), "Unsafe or duplicate AAR member")
-            names.add(row.filename)
+        names = payload_members(z, "AAR")
         verify_bridge(z)
         embedded = member_bytes(z, RECEIPT_ASSET, 256 << 10)
         # D29 uses the exact receipt bytes, not equality after JSON coercion.
@@ -341,21 +375,19 @@ def verify_aar(directory, receipt, profile):
             require(abi in expected_abis and name in allowed, "Unexpected native ABI or library")
             path = "jni/" + abi + "/" + name
             require(path not in seen, "Duplicate ELF receipt")
-            with z.open(path) as f:
-                header = f.read(20)
             machine = 183 if abi == "arm64-v8a" else 62
-            require(header[:7] == b"\x7fELF\x02\x01\x01" and header[16:20] == bytes((3, 0, machine, 0)),
-                    "Expected a linked shared ELF for " + abi + ": " + name)
-            verify_member(z, path, row["bytes"], row["sha256"])
-            if name == "libasterion_store.so":
-                with z.open(path) as stream:
-                    verify_initial_exports(stream, row["bytes"], machine)
+            verify_member(z, path, row["bytes"], row["sha256"], machine)
             seen.add(path)
-        actual = {name for name in names if name.startswith("jni/") and name.endswith(".so")}
         required = {"jni/" + abi + "/" + lib for abi in expected_abis for lib in RUNTIME}
         required |= {"jni/arm64-v8a/" + lib for lib in QNN}
-        require(actual == seen and required <= seen, "Incomplete native runtime or unexpected ABI")
+        require(required <= seen, "Incomplete native runtime or unexpected ABI")
         dsp_root = "assets/asterion/qairt/v81/"
+        # Only the native receipt and the selected V81 payload travel as
+        # Files assets. Nexus owns its symbolic graphs; studies, journals,
+        # extra JARs and Knowledge records have no place in this library.
+        assets = {dsp_root + n for n in DSP | {"manifest.json"}}
+        require(names == seen | assets | {"AndroidManifest.xml", "classes.jar", RECEIPT_ASSET},
+                "Unexpected or incomplete Files AAR payload")
         manifest = member_bytes(z, dsp_root + "manifest.json", 64 << 10)
         require(hashlib.sha256(manifest).hexdigest() == receipt.get("qairtDspManifestSha256"),
                 "V81 manifest differs from its upstream receipt")
@@ -370,8 +402,7 @@ def verify_aar(directory, receipt, profile):
             require(name in DSP and name not in found, "Unexpected DSP asset")
             verify_member(z, dsp_root + name, row["bytes"], row["sha256"])
             found.add(name)
-        require(found == DSP and {x for x in names if x.startswith(dsp_root) and not x.endswith("/")}
-                == {dsp_root + n for n in DSP | {"manifest.json"}}, "Incomplete DSP asset population")
+        require(found == DSP, "Incomplete DSP asset population")
     return sha(aar)
 
 def validate(repo, directory, profile, initialize=False):

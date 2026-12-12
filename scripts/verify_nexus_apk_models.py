@@ -16,6 +16,10 @@ DETECTOR_SHA = "6fcdfc6af18b3a26aca62aad0e00faffbeea23413abf868808d2d98d399999c9
 DETECTOR = "assets/bundled_anime_person_v11_n.onnx"
 TRANSLATION_FILES = ("manifest.json", "encoder.onnx", "decoder.onnx", "source.spm", "target.spm", "vocab.json", "config.json")
 TAXONOMY = "nexus_reference_knowledge/owner_taxonomy_20261128"
+# Frozen symbolic operators only. This is also the digest admitted at
+# point of use by NexusWritingIntake, not a trained E07 first edition.
+WRITING_GRAPH = "assets/asterion/writing-graphs-v1.json"
+WRITING_SHA = "120e63bf467416d753f183e6a82e13186396c00f5b4bf358a3bbaa372275cf1d"
 
 def file_hash(path):
     with path.open("rb") as stream:
@@ -48,7 +52,22 @@ def source_assets(fusion=FUSION, app=APP):
         entries[f"assets/video-models/{name}"] = app / "video-models" / name
     wheel = "yt_dlp-2026.10.26-py3-none-any.whl"
     entries[f"assets/{wheel}"] = app / wheel
+    entries[WRITING_GRAPH] = app / WRITING_GRAPH.removeprefix("assets/")
     return entries
+
+
+def verify_asterion_assets(apk, sources, expected_runtime):
+    """Keep the one shipped Nexus topology separate from Files and private studies."""
+    namespace = "assets/asterion/"
+    actual = {name for name in apk.namelist() if name.startswith(namespace) and not name.endswith("/")}
+    upstream = {name for name in expected_runtime if name.startswith(namespace)}
+    runtime.require(WRITING_GRAPH not in upstream and actual == upstream | {WRITING_GRAPH},
+                    "APK Asterion asset inventory differs from the admitted runtime and Nexus source")
+    source = sources.get(WRITING_GRAPH)
+    runtime.require(source is not None and source.is_file() and not source.is_symlink()
+                    and source.stat().st_size == apk.getinfo(WRITING_GRAPH).file_size
+                    and file_hash(source) == WRITING_SHA == entry_hash(apk, WRITING_GRAPH),
+                    "APK Writing graph differs from the approved Nexus operators")
 
 def verified_runtime(sdk=SDK_OUTPUT):
     profile = runtime.read_meta(sdk / runtime.FILES[3])["profile"]
@@ -75,6 +94,7 @@ def verify_apk(path, sources, sdk=SDK_OUTPUT):
     with zipfile.ZipFile(path) as apk:
         names = apk.namelist()
         runtime.require(len(names) == len(set(names)), "Duplicate APK ZIP entries")
+        verify_asterion_assets(apk, sources, expected_runtime)
         runtime_members = {name for name in names if not name.endswith("/") and (
             name.startswith("assets/asterion/qairt/") or name == runtime.RECEIPT_ASSET
             or (name.startswith("lib/") and name.rsplit("/", 1)[-1] in runtime.RUNTIME | runtime.QNN))}
