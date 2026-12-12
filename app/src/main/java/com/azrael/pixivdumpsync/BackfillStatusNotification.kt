@@ -4,9 +4,7 @@ import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
-import android.app.PendingIntent
 import android.content.Context
-import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 
@@ -27,13 +25,11 @@ object BackfillStatusNotification {
             manager.createNotificationChannel(NotificationChannel(
                 CHANNEL,"Backfill and sync controls",
                 NotificationManager.IMPORTANCE_LOW))
-            val open=PendingIntent.getActivity(app,41987,
-                Intent(app,AsterionHomeActivity::class.java),
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+            val open=com.asterion.nexus.NexusDownloadNotice.open(app)
             val stop=EmergencyBackfillStopReceiver.action(app)
             val notification=Notification.Builder(app,CHANNEL)
                 .setSmallIcon(android.R.drawable.stat_sys_download)
-                .setContentTitle("Asterion Downloader · Backfill")
+                .setContentTitle("Nexus · Backfill")
                 .setContentText("Background sync enabled · stop without opening the app")
                 .setContentIntent(open)
                 .setOngoing(true)

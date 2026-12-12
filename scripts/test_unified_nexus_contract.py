@@ -208,6 +208,9 @@ def check():
     assert 'if(activeSection!="Transfers")focusedDirectDownload=null' in shell
     assert 'downloadOpenVersion=savedInstanceState.getLong("nexus_download_open",0L)\n            if(activeSection=="Transfers")' in shell
     assert 'downloadOpenVersion=0L' not in shell, "Leaving Transfers must not reuse a consumed open version"
+    for action in ('com.ailm.android.MainActivity.ACTION_OPEN_AUTOMATION',
+                   'NexusResearchReviewNotice.ACTION_OPEN_REVIEW', 'NexusReferenceInbox.ACTION_OPEN_REVIEW'):
+        assert f'if(savedInstanceState==null&&intent?.action=={action})' in shell, "Recreation must not replay old startup notices over a restored job"
     assert 'fun select(target:String,choice:String,resume:Boolean=false)' in shell and 'onRoute("Cloud")' in shell and 'onRoute("CloudConnect")' in shell and '"CloudConnect","Review:files"->onRoute(target)' in shell, "Source workflows must remain reachable"
     assert shell.count('AnimatedVisibility(visible=!showSearch&&chromeVisible') >= 2
     assert 'nestedScroll(scrollObserver)' in shell and 'chromeVisible=false;showMore=false;showTools=false;toolGroup=""' in shell

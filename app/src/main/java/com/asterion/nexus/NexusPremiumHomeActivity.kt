@@ -246,12 +246,12 @@ class NexusPremiumHomeActivity : ComponentActivity() {
             selectDownload(NexusDownloadNotice.selectedJob(intent))
             activeSection="Transfers";query="";showSearch=false
         }
-        if(intent?.action==com.ailm.android.MainActivity.ACTION_OPEN_AUTOMATION)activeSection="Activity"
-        if(intent?.action==NexusResearchReviewNotice.ACTION_OPEN_REVIEW){
+        if(savedInstanceState==null&&intent?.action==com.ailm.android.MainActivity.ACTION_OPEN_AUTOMATION)activeSection="Activity"
+        if(savedInstanceState==null&&intent?.action==NexusResearchReviewNotice.ACTION_OPEN_REVIEW){
             recordFrame();activeSection="Review";query="";showSearch=false
             NexusResearchReviewNotice.dismiss(this)
         }
-        if(intent?.action==NexusReferenceInbox.ACTION_OPEN_REVIEW){
+        if(savedInstanceState==null&&intent?.action==NexusReferenceInbox.ACTION_OPEN_REVIEW){
             recordFrame();activeSection="Review";query="";showSearch=false
             NexusReferenceInbox.dismissNotification(this)
         }
