@@ -1639,7 +1639,7 @@ internal object NexusContentThumbnail {
     private class AbsentArtwork:java.io.IOException()
 
     /** Return null for absent artwork. A failed authorization or decode is not an empty cover. */
-    internal fun loadChecked(context:android.content.Context,item:NexusRegistry.Item):Bitmap?{
+    internal fun loadChecked(context:android.content.Context,item:NexusRegistry.Item,regenerate:Boolean=false):Bitmap?{
         if(!item.mime.startsWith("image/")&&!item.mime.startsWith("video/")&&!item.mime.startsWith("audio/")&&
             !item.mime.contains("pdf")&&!item.mime.contains("comic")&&!item.mime.contains("epub")&&!NexusRarBook.supported(item.mime))return null
         return try{
@@ -1651,7 +1651,7 @@ internal object NexusContentThumbnail {
                 ?:throw java.io.IOException("Selected verified cloud location unavailable") else null
             val client=remote?.let{com.openlocal.office.core.FgTeraboxClient.forScope(context,it.account)}
             remote?.let{client!!.requireScope(it.account)}
-            val preview=com.openlocal.office.core.FgDerivedPreviewCache.load(context,identity(item)){
+            val generator=com.openlocal.office.core.FgDerivedPreviewCache.Generator{
             val uri=NexusLibraryProvider.uriForItem(context,item)
             val image=if(item.mime.startsWith("image/")){
                 com.openlocal.office.core.FgRounderOriginalPreviews.decodePreviewSource(android.graphics.ImageDecoder.createSource(context.contentResolver,uri))
@@ -1695,6 +1695,11 @@ internal object NexusContentThumbnail {
             remote?.let{client!!.requireScope(it.account)}
             com.openlocal.office.core.FgDerivedPreviewCache.Produced(image?:throw AbsentArtwork(),true)
             }
+            val preview=if(regenerate)com.openlocal.office.core.FgDerivedPreviewCache.regenerate(context,identity(item),generator)
+                else com.openlocal.office.core.FgDerivedPreviewCache.load(context,identity(item),generator)
+            val after=NexusRegistry(context).findLocation(item.locationId,item.sha256)
+                ?:throw java.io.IOException("Selected catalogue location no longer exists")
+            check(after.accountKey==item.accountKey&&after.sourceKind==item.sourceKind)
             remote?.let{client!!.requireScope(it.account)}
             preview
         }catch(_:AbsentArtwork){null}

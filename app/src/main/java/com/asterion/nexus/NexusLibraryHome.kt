@@ -884,7 +884,9 @@ private fun HomeCloudMediaTile(entry:FgTeraboxSearchIndex.HomeMedia,onRead:(Uri,
 @Composable
 internal fun registeredPreview(entry:NexusRegistry.Item):HomePreview{
     val context=LocalContext.current.applicationContext
-    return homePreview(NexusContentThumbnail.identity(entry),null){publish,_->
+    val uri=remember(entry.locationId,entry.sha256){NexusLibraryProvider.uriForItem(context,entry)}
+    val revision=NexusPreviewRestoration.version(uri)
+    return homePreview(NexusContentThumbnail.identity(entry)+":restore:"+revision,null){publish,_->
         kotlinx.coroutines.runInterruptible(Dispatchers.IO){NexusContentThumbnail.loadChecked(context,entry)}?.let(publish)
     }
 }

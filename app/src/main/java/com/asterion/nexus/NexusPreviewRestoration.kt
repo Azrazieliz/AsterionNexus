@@ -37,6 +37,13 @@ internal object NexusPreviewRestoration {
                 version.path,version.size,version.modified,version.objectId.toString())
             check(pixels.width>0&&pixels.height>0)
             client.requireScope(file.scope)
+        }else if(uri.authority==c.packageName+".library"){
+            if(uri.getQueryParameter("location")==null)throw IOException("Select the exact registered original location in Library")
+            val item=NexusLibraryProvider.selectedOriginal(c,uri)
+            check(item.mime==mime){"Selected original type changed"}
+            val pixels=NexusContentThumbnail.loadChecked(c,item,true)
+                ?:throw IOException("Registered original has no preview")
+            check(pixels.width>0&&pixels.height>0)
         }else{
             val revision=NexusDeviceRevision.read(c,uri)
                 ?:throw IOException("No stable original revision is available for durable preview restoration")
