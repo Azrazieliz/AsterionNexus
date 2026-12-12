@@ -674,6 +674,11 @@ private fun NexusHome(
     val requestChrome:()->Unit=remember{{
         afterMovement=false;chromeVisible=true;interaction++
     }}
+    var applicationMuted by remember{mutableStateOf(runCatching{com.openlocal.office.core.FgApplicationAudio.muted(activity)}.getOrDefault(true))}
+    DisposableEffect(activity){
+        val subscription=runCatching{com.openlocal.office.core.FgApplicationAudio.observe(activity){applicationMuted=it}}.getOrNull()
+        onDispose{runCatching{subscription?.close()}}
+    }
     var customizeHome by rememberSaveable { mutableStateOf(false) }
     var requestedFolderState by rememberSaveable{mutableStateOf(emptyList<String>())}
     val requestedFolder=requestedFolderState.takeIf{it.size==2}?.let{NexusFolderTarget(it[0],it[1])}
@@ -767,7 +772,6 @@ private fun NexusHome(
         }
     }
     val searchOpen by rememberUpdatedState(showSearch)
-    val lastMovement=remember{java.util.concurrent.atomic.AtomicLong(0L)}
     val scrollObserver=remember{
         object:NestedScrollConnection{
             override fun onPostScroll(consumed:Offset,available:Offset,source:NestedScrollSource):Offset{
@@ -777,7 +781,6 @@ private fun NexusHome(
                 if(!searchOpen&&(kotlin.math.abs(consumed.y)>1f||kotlin.math.abs(consumed.x)>1f)&&
                     (source==NestedScrollSource.UserInput||afterMovement)){
                     afterMovement=true
-                    lastMovement.set(android.os.SystemClock.elapsedRealtime())
                     chromeVisible=false;showMore=false;showTools=false;toolGroup=""
                 }
                 return Offset.Zero
@@ -787,25 +790,10 @@ private fun NexusHome(
     LaunchedEffect(section){requestChrome();showMore=false;showTools=false;toolGroup=""}
     LaunchedEffect(showSearch,section){
         if(showSearch&&!librarySearch)onShowSearch(false)
-        if(showSearch){showMore=false;showTools=false;toolGroup=""}
-        requestChrome()
+        if(showSearch){showMore=false;showTools=false;toolGroup="";requestChrome()}
     }
-    LaunchedEffect(chromeVisible,section){
-        // Native/Compose scrolls do not always deliver an onPostFling
-        // callback. Restore when actual consumed motion has settled,
-        // including a completed drag without fling.
-        if(!chromeVisible){
-            // An idle timeout alone must never reopen or reserve the controls.
-            snapshotFlow{afterMovement}.first{it}
-            while(!chromeVisible&&afterMovement){
-                kotlinx.coroutines.delay(100)
-                if(android.os.SystemClock.elapsedRealtime()-lastMovement.get()>=400L){
-                    requestChrome()
-                    break
-                }
-            }
-        }
-    }
+    // Settling a scroll is not a request to reopen the immersive controls.
+    // The inward edge gesture, accessibility action and explicit navigation own that transition.
     val focused=androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
     val timeout=androidx.compose.ui.platform.LocalAccessibilityManager.current
         ?.calculateRecommendedTimeoutMillis(4000L,containsIcons=true,containsText=true,containsControls=true)?:4000L
@@ -834,6 +822,13 @@ private fun NexusHome(
                     NexusFloatingAction("More",if(section=="Home")"Home options and customization" else "Current view options"){showMore=false;toolGroup="";showTools=true}
                     DropdownMenu(expanded=showTools,onDismissRequest={showTools=false;toolGroup=""}){
                         fun done(action:()->Unit){showTools=false;toolGroup="";action()}
+                        if(toolGroup.isEmpty())DropdownMenuItem(
+                            text={Text(if(applicationMuted)"Unmute Nexus" else "Mute Nexus")},
+                            onClick={done{
+                                runCatching{com.openlocal.office.core.FgApplicationAudio.setMuted(activity,!applicationMuted)}
+                                    .onSuccess{applicationMuted=!applicationMuted}
+                                    .onFailure{android.widget.Toast.makeText(activity,"Audio preference could not be saved",android.widget.Toast.LENGTH_SHORT).show()}
+                            }})
                         if(toolGroup.isNotEmpty()){
                             DropdownMenuItem(text={Text("Back")},onClick={toolGroup=""})
                         }
@@ -950,7 +945,6 @@ private fun NexusHome(
         LocalNexusContentInteraction provides {
             if(!searchOpen){
                 afterMovement=true
-                lastMovement.set(android.os.SystemClock.elapsedRealtime())
                 chromeVisible=false;showMore=false;showTools=false;toolGroup=""
             }
         }){
@@ -1148,7 +1142,8 @@ private fun NexusHome(
                         keyOf={it.locationId.toString()+":"+it.sha256},
                         initialRatio={item->if(item.mime.startsWith("video/"))16f/9f else if(item.mime.startsWith("image/"))1f else 3.8f},
                         onVisible={lastVisible=it},anchorScope=anchorScope,entriesComplete=indexComplete,
-                        restoreCanPage=hasMore&&!loading&&!indexFailure,onMissingAnchor=onMore,footer={
+                        restoreCanPage=hasMore&&!loading&&!indexFailure,onMissingAnchor=onMore,
+                        animationCandidate={NexusAnimatedTile.isGif(it.mime,it.displayName)},allowAnimation=selected.isEmpty(),footer={
                             if(visible.isEmpty()&&indexComplete&&!indexFailure&&!loading)Text("No matching registered originals",fontSize=13.sp,color=MutedColor,modifier=Modifier.padding(12.dp))
                             if(loading)LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
                             if(hasMore&&!loading)TextButton(onClick=onMore,modifier=Modifier.fillMaxWidth()){Text("More files")}
@@ -1328,10 +1323,7 @@ private fun NexusVideoFeed(
                 Column(Modifier.weight(1f)){
                     Text(item.displayName,color=Color.White,fontSize=15.sp,maxLines=2,
                         overflow=TextOverflow.Ellipsis)
-                    Text(if(ready&&!failed)"Muted preview" else "Open video",
-                        color=SilverColor,fontSize=11.sp)
                 }
-                Text("▶",color=Color.White,fontSize=24.sp,modifier=Modifier.padding(8.dp))
             }
         }
     }
@@ -1404,8 +1396,10 @@ private fun NexusContentCard(
     item:NexusRegistry.Item,featured:Boolean=false,selected:Boolean=false,
     cellSize:Modifier?=null,onRatio:(Float)->Unit={},onLongClick:(()->Unit)?=null,onClick:()->Unit
 ){
-    val state=registeredPreview(item)
-    val thumbnail=state.image
+    val context=LocalContext.current
+    val animate=LocalNexusAnimatedTile.current&&!selected&&NexusAnimatedTile.isGif(item.mime,item.displayName)
+    val state=if(!animate)registeredPreview(item) else null
+    val thumbnail=state?.image
     val image=item.mime.startsWith("image/")
     val video=item.mime.startsWith("video/")
     val visual=image||video
@@ -1426,12 +1420,15 @@ private fun NexusContentCard(
                     .background(NexusVisual.imageBackdrop),
                 contentAlignment=Alignment.Center
             ){
-                if(thumbnail!=null){
+                if(animate){
+                    val uri=remember(item.locationId,item.accountKey,item.sha256){NexusLibraryProvider.uriForItem(context,item)}
+                    NexusAnimatedTile.Render(uri,item.displayName,Modifier.fillMaxSize(),onRatio)
+                }else if(thumbnail!=null){
                     Image(bitmap=thumbnail.asImageBitmap(),
                         contentDescription="Original thumbnail: "+item.displayName,
                         modifier=Modifier.fillMaxSize(),
                         contentScale=ContentScale.Fit)
-                }else if(visual&&!selected){
+                }else if(visual&&!selected&&state!=null){
                     NexusPreviewRecovery(item.displayName,state)
                 }else{
                     Text(item.displayName,color=SilverColor,fontSize=12.sp,maxLines=3,
@@ -1440,19 +1437,6 @@ private fun NexusContentCard(
                 if(selected)Surface(Modifier.align(Alignment.TopEnd).padding(5.dp),
                     shape=RoundedCornerShape(14.dp),color=NexusVisual.raisedPanel){
                     Text("✓",Modifier.padding(horizontal=7.dp,vertical=2.dp),color=NexusVisual.silver)
-                }
-                if(video&&thumbnail!=null){
-                    Box(Modifier.align(Alignment.Center)
-                        .background(Color.Black.copy(alpha=0.46f),
-                            RoundedCornerShape(50))
-                        .padding(horizontal=13.dp,vertical=7.dp)){
-                        Text("▶",color=Color.White,fontSize=23.sp)
-                    }
-                    Text("VIDEO",color=Color.White,fontSize=10.sp,
-                        modifier=Modifier.align(Alignment.BottomEnd).padding(7.dp)
-                            .background(Color.Black.copy(alpha=0.70f),
-                                RoundedCornerShape(5.dp))
-                            .padding(horizontal=7.dp,vertical=4.dp))
                 }
             }
             // File labels stay readable but never overwhelm the visual gallery.

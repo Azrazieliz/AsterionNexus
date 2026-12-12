@@ -414,9 +414,21 @@ class NexusVideoEditActivity:ComponentActivity(){
         val dialog=android.app.AlertDialog.Builder(this).setTitle(source.item.displayName).setView(panel)
             .setPositiveButton(if(reviewOnly)"Close" else "Apply marks"){_,_->if(!reviewOnly){row.start=start.toString();row.end=end.toString();renderRows();saveDraft()}}
             .setNegativeButton("Cancel",null).create()
-        dialog.setOnDismissListener{handler.removeCallbacks(ticker);video.stopPlayback()}
-        video.setOnPreparedListener{prepared=true;seek.isEnabled=true;video.seekTo(start.toInt());display()}
-        video.setOnErrorListener{_,_,_->prepared=false;seek.isEnabled=false;position.text="Preview decoder unavailable; numerical trim remains available";true}
+        var audioSubscription:AutoCloseable?=null
+        fun detachAudio(){runCatching{audioSubscription?.close()};audioSubscription=null}
+        dialog.setOnDismissListener{detachAudio();handler.removeCallbacks(ticker);video.stopPlayback()}
+        video.setOnPreparedListener{media->
+            detachAudio()
+            media.setVolume(0f,0f)
+            audioSubscription=runCatching{com.openlocal.office.core.FgApplicationAudio.observe(this){muted->
+                if(dialog.isShowing)runCatching{
+                    val level=com.openlocal.office.core.FgApplicationAudio.volume(muted,false)
+                    media.setVolume(level,level)
+                }
+            }}.getOrNull()
+            prepared=true;seek.isEnabled=true;video.seekTo(start.toInt());display()
+        }
+        video.setOnErrorListener{_,_,_->detachAudio();prepared=false;seek.isEnabled=false;position.text="Preview decoder unavailable; numerical trim remains available";true}
         dialog.show()
         video.setVideoURI(android.net.Uri.fromFile(source.file))
         handler.post(ticker)
