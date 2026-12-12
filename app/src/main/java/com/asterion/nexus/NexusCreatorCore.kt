@@ -134,7 +134,8 @@ internal object NexusCreatorCore {
                             "E03" -> training.geometry(sha, data, count, signal::throwIfCanceled, emit)
                             "E04" -> training.motion(sha, data, count, NexusCreatorEvidence::frame,
                                 signal::throwIfCanceled, progress, emit)
-                            "E05", "E06" -> NexusCreatorExamples.audio(data, profile == "E06", count, emit)
+                            "E05" -> NexusCreatorExamples.audio(data, count, signal::throwIfCanceled, emit = emit)
+                            "E06" -> training.voice(sha, data, count, signal::throwIfCanceled, emit)
                             "E07", "E09" -> NexusCreatorExamples.text(data, profile == "E09", count, emit)
                             else -> error("Unsupported component")
                         }

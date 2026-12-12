@@ -28,6 +28,7 @@ internal class NexusCreatorCurriculum(
     private val samples = JSONArray()
     private val roots = linkedSetOf<String>()
     private val temporalWindows = JSONArray()
+    private val acoustic = if (profile == "E06") NexusCreatorAcoustics() else null
     private val declarations = JSONObject()
     private val edges = JSONObject()
     private val nodes = JSONArray()
@@ -213,6 +214,11 @@ internal class NexusCreatorCurriculum(
             boundary.getJSONObject("inputs").put("media", contract("original-media"))
             coder.responses.forEach { boundary.getJSONObject("outputs").put(it, contract(it)) }
         }
+        acoustic?.let {
+            it.append(graph, declarations, samples, source)
+            boundary.getJSONObject("inputs").put("acousticMedia", contract("prior-mono-pcm"))
+            boundary.getJSONObject("outputs").put("acousticContext", contract("acoustic-context"))
+        }
         if (profile == "E04") {
             require(temporalWindows.length() == samples.length() && (0 until samples.length()).all { i ->
                 temporalWindows.getJSONObject(i).getString("sourceSha256") ==
@@ -256,6 +262,11 @@ internal class NexusCreatorCurriculum(
             stage.getJSONObject("inputs").put("media", "media")
             it.objectives(stage.getJSONArray("objectives"))
         }
+        if (acoustic != null) {
+            stage.getJSONObject("inputs").put("acousticMedia", "acousticMedia")
+            stage.getJSONArray("objectives").put(JSONObject().put("output", "acousticContext")
+                .put("target", "laterAcoustics").put("kind", "mse").put("weight", 1))
+        }
         return JSONObject().put("seed", approvalBinding.take(12).toLong(16)).put("steps", STEPS)
             .put("learning_rate", .001).put("weight_decay", .001).put("gradient_clip", 1.0)
             .put("checkpoint_every", CHECKPOINT).put("device", "cpu").put("maximum_sample_bytes", 262144)
@@ -287,6 +298,10 @@ internal class NexusCreatorCurriculum(
             emit(x, y)
         }
     }
+
+    fun voice(sha: String, data: ByteArray, count: Int, check: () -> Unit,
+              emit: (List<Number>, List<Number>) -> Unit) =
+        checkNotNull(acoustic).capture(data, sha, count, check, emit)
 
     /** Every selected original contributes at least one independently bound
      * sample. Do not silently drop unsupported inputs or invent negatives. */
