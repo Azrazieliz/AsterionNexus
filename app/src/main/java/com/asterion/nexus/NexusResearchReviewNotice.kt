@@ -17,8 +17,8 @@ internal object NexusResearchReviewNotice {
     const val ACTION_OPEN_REVIEW="com.asterion.nexus.OPEN_RESEARCH_REVIEW"
     private const val CHANNEL="nexus-native-research-review"
     private const val NOTIFICATION=23042
-    internal fun ready(job:JSONObject)=job.optString("kind")=="research"&&job.optString("state")=="boundary"&&
-        job.optJSONObject("receipt")?.let{it.optString("protocol")=="asterion.native-research/1"&&it.optBoolean("reviewReady")}==true
+    internal fun ready(job:JSONObject)=job.optString("state")=="boundary"&&
+        NexusNativeResearchContinuation.retainedSummary(job)?.opt("reviewReady")==true
     @Synchronized fun changed(c:Context){
         val manager=c.getSystemService(NotificationManager::class.java)?:return
         if(Build.VERSION.SDK_INT>=33&&c.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED)return
@@ -35,7 +35,7 @@ internal object NexusResearchReviewNotice {
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         val pending=PendingIntent.getActivity(c,NOTIFICATION,intent,PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         manager.notify(NOTIFICATION,Notification.Builder(c,CHANNEL)
-            .setSmallIcon(android.R.drawable.ic_menu_info_details).setContentTitle("Series and Character research ready for review")
+            .setSmallIcon(android.R.drawable.ic_menu_info_details).setContentTitle("Series and Character review recorded")
             .setContentText("Open Organising → Review → Series and Character review → Retained research jobs.")
             .setContentIntent(pending).setAutoCancel(true).setOnlyAlertOnce(true).setVisibility(Notification.VISIBILITY_PRIVATE).build())
         prefs.edit().putString("lastNotified",pin).apply()

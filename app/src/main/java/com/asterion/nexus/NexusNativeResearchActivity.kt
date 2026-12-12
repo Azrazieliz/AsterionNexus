@@ -246,7 +246,10 @@ class NexusNativeResearchActivity:ComponentActivity(){
         val restored=retainedJob
         if(restored!=null){
             text(root,"Retained investigation: "+restored.optString("targetNamespace")+"\nRun: "+restored.getString("job"))
-            restored.optJSONObject("receipt")?.let{receipt->
+            val matched=NexusNativeResearchContinuation.retainedSummary(restored)
+            if(restored.has("receipt")&&matched==null)
+                text(root,"Summary unavailable for this run. Reopen the signed workspace to refresh.")
+            matched?.let{receipt->
                 text(root,"Last observed native phase: "+receipt.optString("phase")+" · checkpoint "+receipt.optLong("sequence"))
                 if(receipt.has("candidateCount"))text(root,receipt.optInt("candidateCount").toString()+" proposed identities; review the actual originals.")
                 if(receipt.optString("phase")=="admitted"&&receipt.optBoolean("constructionQueueRetained"))

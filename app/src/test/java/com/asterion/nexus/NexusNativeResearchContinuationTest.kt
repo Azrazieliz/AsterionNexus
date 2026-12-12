@@ -14,6 +14,33 @@ class NexusNativeResearchContinuationTest {
         .put("producerRevision",scope.revision).put("phase",phase).put("sequence",sequence)
         .put("objective",objective.json()).put("submission",JSONObject.NULL).put("researchComplete",false)
         .put("canonicalWrite",false).put("externalCanonicalWrite",false).put("proposal",JSONObject().put("candidates",JSONArray()))
+    @Test fun retainedReviewMustMatchItsRunGrantObjectiveAndProducer(){
+        val run="research-00000000-0000-4000-8000-000000000001"
+        val grant="b".repeat(64)
+        val family=NexusCorpusProtocol.digest("research:"+grant)
+        val original=report("review",4).put("run",run)
+        val job=JSONObject().put("kind","research").put("state","boundary").put("job",run)
+            .put("grantPin",grant).put("family",family).put("id",NexusCorpusProtocol.digest(family+":"+run))
+            .put("namespace",scope.namespace).put("revision",scope.revision).put("researchObjective",objective.json())
+            .put("receipt",NexusNativeResearchContinuation.summary(original))
+        assertTrue(NexusResearchReviewNotice.ready(job))
+        fun copy()=JSONObject(job.toString())
+        for((field,value) in listOf("run" to "different","producerRevision" to "d".repeat(64),
+            "producer" to "elsewhere","phase" to "submitted","sequence" to "4","reviewReady" to "true",
+            "authoritativeLiveState" to true,"submissionPin" to "c".repeat(64))){
+            val other=copy();other.getJSONObject("receipt").put(field,value)
+            assertFalse(field,NexusResearchReviewNotice.ready(other))
+        }
+        assertFalse(NexusResearchReviewNotice.ready(copy().put("state","running")))
+        assertFalse(NexusResearchReviewNotice.ready(copy().put("grantPin","f".repeat(64))))
+        assertFalse(NexusResearchReviewNotice.ready(copy().put("researchObjective",objective.json().put("reference","Different"))))
+        val update=copy().put("researchObjective",NexusNativeResearchContinuation.Objective("update-characters","SE0041","en").json())
+        update.getJSONObject("receipt").put("objective",JSONObject().put("mode","update-characters")
+            .put("seriesScope","SE0041").put("locale","en"))
+        assertTrue(NexusResearchReviewNotice.ready(update))
+        update.getJSONObject("receipt").getJSONObject("objective").put("seriesScope","SE0042")
+        assertFalse(NexusResearchReviewNotice.ready(update))
+    }
     @Test fun investigationStopsAtActualOwnerReviewAndNeverSubmits(){
         val calls=mutableListOf<String>()
         val receipts=mutableListOf<JSONObject>()

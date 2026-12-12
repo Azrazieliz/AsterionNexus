@@ -22,7 +22,9 @@ internal object NexusNativeResearchContinuation {
         }
     }
     data class Scope(val run:String,val namespace:String,val revision:String,val objective:Objective){
-        fun check(report:JSONObject){
+        fun checkOrigin(report:JSONObject){
+            val sequence=report.get("sequence")
+            require(sequence is Int||sequence is Long)
             require(report.getString("protocol")=="asterion.native-research/1"&&report.getString("run")==run&&
                 report.getString("producer")==namespace&&report.getString("producerRevision")==revision&&report.getLong("sequence")>=0){
                 "Native research report differs from the exact retained opening"
@@ -33,6 +35,9 @@ internal object NexusNativeResearchContinuation {
                 else actual.getString("seriesScope")==objective.reference){"Native research objective changed"}
             require(report.getString("phase") in setOf("investigating","awaiting-host","review","submitted","approved","admitting","admitted","complete","cancelled"))
             for(field in listOf("researchComplete","canonicalWrite","externalCanonicalWrite"))require(report.get(field) is Boolean)
+        }
+        fun check(report:JSONObject){
+            checkOrigin(report)
             require(report.has("submission"))
         }
         fun request(operation:String,prior:JSONObject?=null):JSONObject{
@@ -52,6 +57,28 @@ internal object NexusNativeResearchContinuation {
             }
             return q
         }
+    }
+    /** A host summary is only a historical pointer, never a new grant. Do not
+     * surface a different run's roster or offer a continuation from it. The
+     * signed journal is still reopened before acting, including for recovery. */
+    fun retainedSummary(job:JSONObject):JSONObject?{
+        if(job.optString("kind")!="research")return null
+        val row=job.optJSONObject("receipt")?:return null
+        return try{
+            val run=job.getString("job")
+            val pin=job.getString("grantPin")
+            val family=NexusCorpusProtocol.digest("research:"+pin)
+            require(NexusCorpusProtocol.sha.matches(pin)&&run.startsWith("research-")&&
+                NexusCorpusProtocol.uuid.matches(run.removePrefix("research-"))&&
+                job.getString("family")==family&&job.getString("id")==NexusCorpusProtocol.digest(family+":"+run))
+            val scope=Scope(run,job.getString("namespace"),job.getString("revision"),
+                Objective.parse(job.getJSONObject("researchObjective")))
+            require(scope.namespace.isNotBlank()&&NexusCorpusProtocol.sha.matches(scope.revision))
+            scope.checkOrigin(row)
+            require(row.get("authoritativeLiveState")==false&&row.get("reviewReady") is Boolean)
+            if(row.get("reviewReady")==true)require(row.getString("phase")=="review"&&!row.has("submissionPin"))
+            row
+        }catch(_:Exception){null}
     }
     fun continues(value:JSONObject):Boolean=value.optString("phase") in setOf("investigating","awaiting-host")&&
         value.optBoolean("canonicalWrite")==false&&value.optBoolean("externalCanonicalWrite")==false&&value.isNull("submission")

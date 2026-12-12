@@ -277,7 +277,7 @@ internal object NexusNativeAcquisitionJobs {
     @Synchronized fun continueReviewedResearch(c:Context,id:String,action:String){
         val row=read(c,id)?:error("Retained investigation unavailable")
         require(row.optString("kind")=="research"&&row.optString("state")=="boundary")
-        val receipt=row.getJSONObject("receipt")
+        val receipt=checkNotNull(NexusNativeResearchContinuation.retainedSummary(row)){"Reopen the signed research journal before continuing"}
         require(NexusNativeResearchContinuation.reviewedAction(receipt)==action){"Inspect the current signed research boundary first"}
         val opening=researchOpening(c,row,CancellationSignal())
         require(opening.grant.research.optBoolean("ownerSubmissionGrant")){"Owner submission authority required"}
@@ -297,8 +297,8 @@ internal object NexusNativeAcquisitionJobs {
     @Synchronized fun enqueueCharacterCollection(c:Context,parentId:String,authorityUri:Uri):String{
         val parent=checkNotNull(read(c,parentId)){"Retained research unavailable"}
         require(parent.optString("kind")=="research"&&parent.optString("state")=="boundary")
-        val receipt=parent.getJSONObject("receipt")
-        require(receipt.optString("phase")=="admitted"&&receipt.optBoolean("constructionQueueRetained"))
+        val receipt=checkNotNull(NexusNativeResearchContinuation.retainedSummary(parent)){"Reopen the signed investigation before construction"}
+        require(receipt.optString("phase")=="admitted"&&receipt.opt("constructionQueueRetained")==true)
         val source=researchOpening(c,parent,CancellationSignal())
         val policy=NexusNativeCharacterCollection.authority(c,authorityUri,source.grant,CancellationSignal())
         val retained=records(c).filter{it.optString("kind")=="collection"&&it.optString("grantPin")==source.grant.identity&&
@@ -555,7 +555,8 @@ internal object NexusNativeAcquisitionJobs {
             NexusNativeResearchContinuation.Objective.parse(j.getJSONObject("researchObjective")))
         scope.check(report)
         val receipt=NexusNativeResearchContinuation.summary(report)
-        if(receipt.getLong("sequence")<(j.optJSONObject("receipt")?.optLong("sequence",-1L)?:-1L))return false
+        // A misbound host summary must not prevent recovery from the actual signed run.
+        if(receipt.getLong("sequence")<(NexusNativeResearchContinuation.retainedSummary(j)?.getLong("sequence")?:-1L))return false
         val phase=receipt.getString("phase")
         j.put("receipt",receipt).put("updated",System.currentTimeMillis()).put("state",when{
             phase=="cancelled"->"cancelled"

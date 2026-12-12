@@ -514,9 +514,14 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                 }
                 if(jobsLoaded&&backgroundJobs.isEmpty())Text("No retained native jobs. Configure an authorized operation to begin.")
                 val visibleJobs=backgroundJobs.filter{!researchOnly||it.optString("kind") in setOf("research","collection")}
+                val observations=remember(backgroundJobs){
+                    backgroundJobs.filter{it.optString("kind")=="research"}.associateWith{
+                        NexusNativeResearchContinuation.retainedSummary(it)
+                    }
+                }
                 fun matches(filter:String,job:JSONObject)=NexusNativeJobPresentation.matches(filter,job.optString("state"),
-                    job.optBoolean("unreadable"),job.optString("kind")=="research"&&job.optJSONObject("receipt")?.let{
-                        it.optBoolean("reviewReady")||NexusNativeResearchContinuation.reviewedAction(it)!=null||
+                    job.optBoolean("unreadable"),job.optString("state")=="boundary"&&observations[job]?.let{
+                        it.opt("reviewReady")==true||NexusNativeResearchContinuation.reviewedAction(it)!=null||
                             it.optBoolean("constructionQueueRetained")&&it.optString("phase")=="admitted"
                     }==true)
                 val focus=focusedJob
@@ -592,9 +597,12 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                                  job.optString("mode")=="start"->"Start pending · "+state
                                  else->state
                              })
-                            job.optJSONObject("receipt")?.let{NexusNativeReceiptCard(it)}
-                            if(state=="boundary")Text(if(job.optString("kind")=="research"&&job.optJSONObject("receipt")?.optBoolean("reviewReady")==true)
-                                "Native roster ready for owner inspection. Reopen signed state before deciding."
+                            val observation=if(job.optString("kind")=="research")observations[job] else job.optJSONObject("receipt")
+                            observation?.let{NexusNativeReceiptCard(it)}
+                            if(job.optString("kind")=="research"&&job.has("receipt")&&observation==null)
+                                Text("This summary doesn’t match the investigation. Reopen its native journal to refresh.")
+                            if(state=="boundary")Text(if(observations[job]?.opt("reviewReady")==true)
+                                "Last observation: roster ready for review. Reopen signed state before deciding."
                                 else "Reached the native stage boundary. No new publication or acceptance is implied.")
                             job.optString("error").takeIf{it.isNotBlank()}?.let{Text(it,color=MaterialTheme.colorScheme.error)}
                             if(!job.optBoolean("unreadable")&&!batchBusy)Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
@@ -609,7 +617,7 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                                 TextButton(enabled=!foregroundBusy&&!batchBusy,onClick={inspectAccess(id)}){Text("Repair document access")}
                             if(!job.optBoolean("unreadable")){
                                 if(job.optString("kind")=="research"){
-                                    val next=job.optJSONObject("receipt")?.let(NexusNativeResearchContinuation::reviewedAction)
+                                    val next=observations[job]?.let(NexusNativeResearchContinuation::reviewedAction)
                                     if(state=="boundary"&&next!=null){
                                         TextButton(enabled=!foregroundBusy&&!batchBusy&&(next!="admit"||job.optBoolean("canonicalAdmissionGranted")),onClick={
                                             reviewedResearch=id to next
