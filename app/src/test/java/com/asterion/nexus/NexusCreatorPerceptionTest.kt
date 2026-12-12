@@ -99,14 +99,21 @@ class NexusCreatorPerceptionTest {
         try {
             val retained = NexusCreatorSpans(dir).stage(request(archive())) {}
             assertTrue(NexusCreatorOperator.eligible(retained))
-            val architecture = retained.getJSONObject("proposal").getJSONObject("architecture")
+            val reopened = JSONObject(p.canonical(retained))
+            assertTrue(NexusCreatorOperator.eligible(reopened))
+            val architecture = reopened.getJSONObject("proposal").getJSONObject("architecture")
             val source = architecture.getJSONObject("source")
             source.put("maskScope","image")
-            assertFalse(NexusCreatorOperator.eligible(retained))
+            assertFalse(NexusCreatorOperator.eligible(reopened))
             source.put("maskScope","subject")
             val graph = architecture.getJSONObject("programs").getJSONObject(source.getString("task"))
+            val norm = graph.getJSONArray("nodes").getJSONObject(1).getJSONObject("attrs")
+            norm.put("epsilon",1.01e-5)
+            assertFalse(NexusCreatorOperator.eligible(reopened))
+            norm.put("epsilon",1e-5)
+            assertTrue(NexusCreatorOperator.eligible(reopened))
             graph.getJSONArray("nodes").getJSONObject(0).put("op","expand")
-            assertFalse(NexusCreatorOperator.eligible(retained))
+            assertFalse(NexusCreatorOperator.eligible(reopened))
         } finally { dir.deleteRecursively() }
     }
 

@@ -83,7 +83,9 @@ internal object NexusCreatorOperator {
             (request.getString("profile") != "E08" || src.optString("task") != "perception.subject-mask" ||
                 src.optString("partition") != "construction" || src.optString("imageScope") != "image" ||
                 src.optString("maskScope") != "subject" ||
-                !p.same(graph,NexusCreatorPerception.graph(JSONObject(),JSONArray())))) return false
+                // Compare both on the same JSON round trip. A stored 1.0E-5
+                // may reopen as 0.00001; the signed bytes remain unchanged.
+                !p.same(p.copy(graph),p.copy(NexusCreatorPerception.graph(JSONObject(),JSONArray()))))) return false
         val admitted = classes(graph)
         val nodes = graph.getJSONArray("nodes")
         return src.optString("author") == "asterion-developed" &&
