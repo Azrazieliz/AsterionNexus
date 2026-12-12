@@ -71,6 +71,7 @@ internal object NexusArtworkAnalysis {
         // Only a fully validated source binding can contribute an early
         // catalogue score. An absent binding is not an unrated artwork.
         if(remote!=null&&onCloudRating!=null&&stored!=null){
+            FgTeraboxClient.forScope(context,remote.account).requireScope(remote.account)
             onCloudRating(if(stored.manual in 0..100)"Personal rating: ${stored.manual}/100"
                 else "Personal rating: Unrated")
         }
@@ -98,6 +99,7 @@ internal object NexusArtworkAnalysis {
             if(saved>=0){
                 if(remote!=null&&onCloudRating!=null){
                     ensureActive()
+                    FgTeraboxClient.forScope(context,remote.account).requireScope(remote.account)
                     val label=stored?.manual?.takeIf{it in 0..100}?.let{"Personal rating: $it/100"}
                     onCloudRating((label?.plus(" · ") ?: "")+"Saved content rating: $saved/100")
                 }

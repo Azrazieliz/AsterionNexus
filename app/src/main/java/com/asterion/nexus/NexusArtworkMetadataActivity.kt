@@ -95,7 +95,10 @@ class NexusArtworkMetadataActivity:ComponentActivity(){
                         check(registered>0){"The selected artwork has no current catalogue entry."}
                         id=registered
                     }catch(cancelled:CancellationException){throw cancelled}
-                    catch(failure:Exception){error=failure.message?:"Artwork metadata unavailable"}
+                    catch(failure:Exception){
+                        if(cloud)summary=null
+                        error=failure.message?:"Artwork metadata unavailable"
+                    }
                 }
                 // Original dimension inspection can require a remote read.
                 // Present the registered metadata independently of that read.
