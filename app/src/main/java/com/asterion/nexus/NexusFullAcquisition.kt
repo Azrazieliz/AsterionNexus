@@ -21,6 +21,8 @@ internal object NexusFullAcquisition {
         route("E04",16,4,"temporal-codec","temporal-flow","native-conditioning","spatial-motion","spatial-construction",
             "artwork-correspondence","edit-localization"),
         route("E05",16,4,"sound-structure","long-form-sound","audio-codec","audio-flow","audio-continuation","native-conditioning"),
+        route("E06",16,4,"phonology","singing-score","singing-alignment","vocal-identity-construction",
+            "speech-transcription","acoustic-alignment","performance","waveform-codec","waveform-flow"),
         route("E08",16,4,"perception","native-observation","native-conditioning","observation-correction")
     ).associateBy { it.profile }
     fun route(profile: String): Route? = routes[profile]
@@ -86,9 +88,34 @@ internal object NexusFullAcquisition {
                 require(keys(row) == setOf("stage","evidence","sampleBytes","sampleSha256"))
                 hash(row.getString("sampleSha256"))
                 p.integer(row,"sampleBytes",1,1L shl 20)
-            } else row.getJSONObject("fields")
+            } else if (route.profile == "E06" && (i == 4 || i == 5 || i == 7)) {
+                voiceObservation(row, evidence, i == 7)
+            } else {
+                require(!row.has("voice"))
+                if (route.profile == "E06") require(keys(row) == setOf("stage","evidence","fields"))
+                row.getJSONObject("fields")
+            }
         }
         require(observed == originals.toSet())
+    }
+
+    /** The measured Voice ports are projected by Files, never provided
+     * as caller-authored tensors. Bind raw WAVE first and annotation second. */
+    internal fun voiceObservation(row: JSONObject, evidence: List<String>, codec: Boolean) {
+        require(keys(row) == setOf("stage", "evidence", "voice") && evidence.size == if (codec) 1 else 2)
+        val observation = row.getJSONObject("voice")
+        require(keys(observation) == if (codec) setOf("waveHex") else setOf("waveHex", "annotationUtf8"))
+        val wave = observation.get("waveHex")
+        require(wave is String && wave.length in 2..(1 shl 20) && wave.length % 2 == 0 &&
+            wave.all { it in "0123456789abcdef" })
+        val raw = ByteArray(wave.length / 2) { i ->
+            ((wave[i * 2].digitToInt(16) shl 4) or wave[i * 2 + 1].digitToInt(16)).toByte()
+        }
+        require(digest(raw) == evidence[0])
+        if (!codec) {
+            val label = observation.get("annotationUtf8")
+            require(label is String && p.utf8(label).size in 1..65536 && p.digest(label) == evidence[1])
+        }
     }
 
     /** Rebuild the exact signed manifest without creating a missing sample or
@@ -100,7 +127,7 @@ internal object NexusFullAcquisition {
         var remaining = NexusCreatorSpans.MAX_BYTES
         for (i in 0 until rows.length()) {
             val row = rows.getJSONObject(i)
-            val data = p.utf8(p.canonical(row))
+            val data = NexusSymbolicRequest.sampleBytes(reviewed,row)
             require(data.size in 1..(1 shl 20) && data.size <= remaining)
             remaining -= data.size
             refs.put(JSONObject().put("stage",row.get("stage")).put("evidence",row.getJSONArray("evidence"))

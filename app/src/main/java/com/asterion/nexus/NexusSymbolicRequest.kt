@@ -4,10 +4,10 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * Initial V2 manifests only. JSONObject.numberToString silently changes a
+ * Initial V2 manifests and signed E04 teaching labels. JSONObject.numberToString silently changes a
  * symbolic 1000.0 into integer 1000. The independent graph verifier binds
  * those kinds separately. Keep sorted keys and preserve the original numeric
- * kind without touching sample bytes, grants, or older signed requests.
+ * kind without rewriting grants, older signed requests, or legacy samples.
  */
 internal object NexusSymbolicRequest {
     fun encode(staged: JSONObject): ByteArray {
@@ -18,6 +18,24 @@ internal object NexusSymbolicRequest {
             val row = rows.getJSONObject(i)
             require(!row.has("fields") && NexusCorpusProtocol.sha.matches(row.getString("sampleSha256")))
         }
+        return exact(staged)
+    }
+
+    /** Files compares E04 typed construction and correction records directly
+     * to the untouched annotation document. Keep integral floats as floats
+     * on those pages, both at staging and during independent resume replay. */
+    fun sampleBytes(request: JSONObject, row: JSONObject): ByteArray {
+        val fields = row.optJSONObject("fields")
+        if (request.opt("profile") == "E04" && fields != null &&
+            (fields.has("adjacency") || fields.has("editable")) &&
+            request.optJSONObject("proposal")?.optJSONObject("architecture")?.optJSONObject("source")
+                ?.optJSONObject("ownedAssets")?.optJSONObject("initialAnimation") != null) {
+            return exact(row)
+        }
+        return NexusCorpusProtocol.utf8(NexusCorpusProtocol.canonical(row))
+    }
+
+    private fun exact(staged: JSONObject): ByteArray {
         val text = StringBuilder()
         fun emit(x: Any, depth: Int) {
             require(depth <= 128 && text.length <= (1 shl 20))

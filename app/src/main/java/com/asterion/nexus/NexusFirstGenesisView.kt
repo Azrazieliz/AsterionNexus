@@ -303,6 +303,7 @@ private fun AttachedEdition(profile: String, protect: (Uri) -> Unit, roles: () -
                                 "E01", "E02" -> item { NexusVisualIntakeUi(profile, protect, ::refresh) }
                                 "E03", "E04" -> item { NexusSpatialIntakeUi(profile, protect, ::refresh) }
                                 "E05" -> item { NexusSoundIntakeUi(protect, ::refresh) }
+                                "E06" -> item { NexusVoiceIntakeUi(protect, ::refresh) }
                                 "E08" -> item { NexusRecognitionIntakeUi(protect, ::refresh) }
                             }
                         } else if (profile == "E01" || profile == "E02") item {

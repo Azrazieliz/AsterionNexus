@@ -76,7 +76,7 @@ internal class NexusCreatorSpans(private val root: File, create: Boolean = true)
         for (i in 0 until rows.length()) {
             check()
             val sample = rows.getJSONObject(i)
-            val bytes = p.utf8(p.canonical(sample))
+            val bytes = NexusSymbolicRequest.sampleBytes(source,sample)
             require(bytes.size <= budget)
             budget -= bytes.size
             val sha = retain(bytes)

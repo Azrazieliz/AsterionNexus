@@ -8,16 +8,16 @@ provider, storage, application, authorization and file-effect operations.
 Existing Fusion records and functions remain recoverable until their qualified
 replacement; they are not the final taxonomy authority.
 
-This isolated Nexus branch consumes the [native paired Genesis source proof](https://github.com/Azrazieliz/.asterion/commit/0347c42cd54baaf6d149e16abf32fec521721899)
+This isolated Nexus branch consumes the [native paired Genesis source proof](https://github.com/Azrazieliz/.asterion/commit/f84e78868413ad28c8f71c5fe09b9e133bab2826)
 through the committed `vendor/asterion-format` gitlink. The immutable [original WP09 checkpoint](https://github.com/Azrazieliz/.asterion/commit/0fdb60ae13975f1c1f4b2d9d5e711a82123082fe) is preserved as its ancestor through the approved Android build corrections. The source gate checks
-commit `0347c42cd54baaf6d149e16abf32fec521721899`,
-tree `ddd746f84c9e9010f475babc6421588eac86b0af` and the unchanged exact Cargo lock.
+commit `f84e78868413ad28c8f71c5fe09b9e133bab2826`,
+tree `1fded98c1834eb7bf7a0f43b3ff1e81762b7911c` and the unchanged exact Cargo lock.
 A production AAR must bind that clean checkpoint in its embedded build receipt;
 the local Android 36 platform, Java bridge, native ABI libraries and V81 assets
 are checked on private admission and before packaging. Retain the separate
 `nexus.native-runtime-handoff/1` record, including `sourceRevision`,
 `sourceGitTree`, `aarSha256` and the exact `receiptSha256` for D29.
-These are build inputs and integrity checks, not device or product approval. The previous AAR does not match this successor. The Linux proof does not authorize an official dependency change or Android delivery. This isolated pin links the expanded native paired producers and independently signed replay. Nexus enables Writing from one journal and keeps the separate paired Sound preparation and issuance paths. The Linux proof used generated neutral journals and does not issue a production Executable or qualify full profile acquisition.
+These are build inputs and integrity checks, not device or product approval. The previous AAR does not match this successor. The Linux proof does not authorize an official dependency change or Android delivery. This isolated pin includes the expanded paired producers, the native live visual projection, and a separately gated E09 bridge. The [exact neutral Linux Creator replay](https://github.com/Azrazieliz/.asterion/actions/runs/49039398096) is not a real K06 witness or an issued E09 edition. Nexus enables Writing from one journal and keeps the separate paired Sound preparation and issuance paths. The Linux proof used generated neutral journals and does not issue a production Executable or qualify full profile acquisition.
 
 ## Actual host
 

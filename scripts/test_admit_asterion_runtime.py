@@ -49,6 +49,8 @@ def initial_class(resolver=False, *, paired=None, verified=None, creator=None):
         b"genesis0": b"([B[B[B[BJ[BJJ[BLjava/io/OutputStream;[[B)[B",
         b"checked": b"([B[BILjava/security/PublicKey;)[B",
     }
+    if not resolver and (creator if creator is not None else a.creator_required()):
+        methods[b"initialImageProjectionSchema"] = b"()Ljava/lang/String;"
     if resolver:
         methods = {b"inspectPairedStored": b"([B[B[B[BLjava/security/PublicKey;Ljava/io/File;J[B[B[B[BLjava/security/PublicKey;Ljava/io/File;J[B[BLjava/security/PublicKey;)[B"}
         if paired:
@@ -250,6 +252,7 @@ class NativeHandoffTests(unittest.TestCase):
         graphs = apk_guard.NEXUS_GRAPHS
         self.assertIn(apk_guard.WRITING_GRAPH, graphs)
         self.assertIn(apk_guard.SOUND_GRAPH, graphs)
+        self.assertIn(apk_guard.VOICE_GRAPH, graphs)
         self.assertIn(apk_guard.IMAGE_GRAPH, graphs)
         self.assertIn(apk_guard.RADIOMETRIC_GRAPH, graphs)
         self.assertIn(apk_guard.GEOMETRY_GRAPH, graphs)
@@ -350,7 +353,7 @@ class NativeHandoffTests(unittest.TestCase):
 
     def test_exact_inspection_only_pin_is_not_a_downgrade_for_other_sources(self):
         old_commit, old_tree = a.INSPECTION_ONLY_PAIR
-        old = dict(initial=initial_class(paired=False), resolver=initial_class(True, paired=False),
+        old = dict(initial=initial_class(paired=False, creator=False), resolver=initial_class(True, paired=False, creator=False),
                    store=tiny_store(resolver_exports=()))
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)

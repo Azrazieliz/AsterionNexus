@@ -21,7 +21,8 @@ class NexusCreatorRuntimeContractTest {
         ("fc9c48111ad2250a236328895324066dec75eabe" to "02af4b9c6e5cfb15279409c94daf755737b7ce07") to Bridge.INSPECTION,
         ("cbcf3d475343b51b66a98a69fbadc7737a369359" to "ac0faddcc0a7a14f4ad97bbd455b51ab32d56bb2") to Bridge.PAIRED_LOWERING,
         ("ba039b4037f60803c65c69dd0629d32ed22ffdc5" to "5e2162f2b67ae5ee5c7cd97fc503c4a058cddfaa") to Bridge.PAIRED_VERIFICATION,
-        ("0347c42cd54baaf6d149e16abf32fec521721899" to "ddd746f84c9e9010f475babc6421588eac86b0af") to Bridge.PAIRED_VERIFICATION
+        ("0347c42cd54baaf6d149e16abf32fec521721899" to "ddd746f84c9e9010f475babc6421588eac86b0af") to Bridge.PAIRED_VERIFICATION,
+        ("f84e78868413ad28c8f71c5fe09b9e133bab2826" to "1fded98c1834eb7bf7a0f43b3ff1e81762b7911c") to Bridge.CREATOR_VERIFICATION
     )
     private fun contract(commit: String, tree: String) = checkNotNull(reviewed[commit to tree]) {
         "Review the standalone bridge on this exact Files successor."
@@ -79,6 +80,9 @@ class NexusCreatorRuntimeContractTest {
         method(acquisition, "stored0", nativeFlags, bytes, bytes, bytes, bytes, long, java.lang.Boolean.TYPE)
         method(acquisition, "sequence0", nativeFlags, bytes, bytes, bytes, bytes, long, bytes)
         val acquisitionMethods = acquisition.declaredMethods.map { it.name }
+        assertEquals(creator, "initialImageProjectionSchema" in acquisitionMethods)
+        if(creator)assertEquals("asterion.initial-owned-codec-flow/1",
+            acquisition.getDeclaredMethod("initialImageProjectionSchema").invoke(null))
         for (name in listOf("inspectFirstStored", "lowerFirstStored", "verifyFirstStored", "genesis0"))
             assertEquals(name, genesis, name in acquisitionMethods)
         if (!genesis) return

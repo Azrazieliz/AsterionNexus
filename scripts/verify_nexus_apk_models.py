@@ -32,7 +32,10 @@ ANIMATION_GRAPH = "assets/asterion/animation-graphs-v1.json"
 ANIMATION_SHA = "bc86f8019f246a3c2daf622035621b2be0b028718ee415843303e0aac1192295"
 RECOGNITION_GRAPH = "assets/asterion/recognition-graphs-v1.json"
 RECOGNITION_SHA = "fa93624061a58e29ed275ae53c6e625b30ebd54e3a12031348e92ca11caed3f6"
+VOICE_GRAPH = "assets/asterion/voice-graphs-v1.json"
+VOICE_SHA = "ee9274bb5dd644d5eb874c305a17cce7a96b5e338f607c44376190bd9be22c66"
 NEXUS_GRAPHS = {
+    VOICE_GRAPH: ("Voice", VOICE_SHA),
     WRITING_GRAPH: ("Writing", WRITING_SHA),
     SOUND_GRAPH: ("Sound", SOUND_SHA),
     IMAGE_GRAPH: ("Image", IMAGE_SHA),

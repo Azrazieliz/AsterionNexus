@@ -30,8 +30,8 @@ RUNTIME = {"libasterion_store.so", "libasterion_accel.so"}
 QAIRT_SHA = "e821833cff67b0c55a413c920658cf9132a92e06309b6c26900149fd1a8809da"
 MAX_META = 1024 * 1024
 # Reviewed isolated Files source, not a floating branch, build or product acceptance result.
-FILES_COMMIT = "0347c42cd54baaf6d149e16abf32fec521721899"
-FILES_TREE = "ddd746f84c9e9010f475babc6421588eac86b0af"
+FILES_COMMIT = "f84e78868413ad28c8f71c5fe09b9e133bab2826"
+FILES_TREE = "1fded98c1834eb7bf7a0f43b3ff1e81762b7911c"
 LOCK_SHA = "280b0bb21feed6441b97d1e7eccf16bc96c9e47ca6127313ec7539fa78ac73b7"
 MANIFEST_SHA = "fe23393a1eac639d85c70881be1647dc3adb15c16ad653cbbd9af3cee5c16a86"
 RECEIPT_ASSET = "assets/asterion/native-build-receipt.json"
@@ -161,7 +161,7 @@ RESOLVER_VERIFY_NATIVE = {b"verify0": b"([B[B[BJ[B[B[BJ[B[B[B[B[B)[B"}
 
 # Deliberately unavailable until an exact, independently reviewed Files
 # commit AND tree enable the Creator bridge. Never infer it from input bytes.
-CREATOR_PAIR = None
+CREATOR_PAIR = ("f84e78868413ad28c8f71c5fe09b9e133bab2826", "1fded98c1834eb7bf7a0f43b3ff1e81762b7911c")
 CREATOR_INPUTS = PAIR_INPUTS + b"[B[B[BLjava/security/PublicKey;"
 RESOLVER_CREATOR = {
     b"lowerCreatorStored": CREATOR_INPUTS + b"Ljava/io/OutputStream;)[B",
@@ -258,10 +258,14 @@ def verify_initial_class(data, owner_name=INITIAL_CLASS, public=INITIAL_PUBLIC, 
         # lowerPairedStored authenticates via this package-private helper.
         # Pairing it with the older *private* checked() would fail at linkage.
         expected[b"checked"] = (0x0008, b"([B[BILjava/security/PublicKey;)[B")
+    projection_marker = b"initialImageProjectionSchema"
+    if owner_name == INITIAL_CLASS and creator_required():
+        # This exact foreground source pair includes the live visual path.
+        expected[projection_marker] = (0x0009, b"()Ljava/lang/String;")
     methods = {}
     for _ in range(u2()):
         flags, name, descriptor = u2(), strings.get(u2()), strings.get(u2())
-        if (name in expected or flags & 0x100 or
+        if (name in expected or flags & 0x100 or (owner_name == INITIAL_CLASS and name == projection_marker) or
                 (owner_name == RESOLVER_CLASS and (name in RESOLVER_LOWER or name in RESOLVER_VERIFY
                                                     or name in RESOLVER_CREATOR))):
             require(name not in methods, "Ambiguous InitialAcquisition method")

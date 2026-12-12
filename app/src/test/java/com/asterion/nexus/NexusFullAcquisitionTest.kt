@@ -38,8 +38,32 @@ class NexusFullAcquisitionTest {
         }
     }
 
+    @Test fun voiceProjectionIsRestrictedToExactDigestBoundObservations() {
+        val route = checkNotNull(host.route("E06"))
+        assertEquals(listOf("speech-transcription","acoustic-alignment","waveform-codec"), listOf(4,5,7).map { route.roles[it] })
+        for (i in listOf(4,5,7)) {
+            val codec = i == 7
+            val voice = JSONObject().put("waveHex","57415645")
+            val pins = mutableListOf(NexusCorpusProtocol.digest("WAVE"))
+            if (!codec) {
+                voice.put("annotationUtf8","{}")
+                pins.add(NexusCorpusProtocol.digest("{}"))
+            }
+            val row = JSONObject().put("stage","stage-$i").put("voice",voice).put("evidence",JSONArray(pins))
+            host.voiceObservation(row,pins,codec)
+            refuses { host.voiceObservation(row,pins,!codec) }
+            row.put("fields",JSONObject())
+            refuses { host.voiceObservation(row,pins,codec) }
+            row.remove("fields")
+            voice.put("waveHex","57415646")
+            refuses { host.voiceObservation(row,pins,codec) }
+            voice.put("waveHex","57415645").put("annotationUtf8","[]")
+            refuses { host.voiceObservation(row,pins,codec) }
+        }
+    }
+
     @Test fun cursorChecksCoverEveryApprovedSliceAndRejectGlobalIndicesOrBrokenPrior() {
-        for (profile in listOf("E01","E02","E03","E04","E05","E08")) {
+        for (profile in listOf("E01","E02","E03","E04","E05","E06","E08")) {
             val route = checkNotNull(host.route(profile))
             val roots = route.roles.indices.map { NexusCorpusProtocol.digest("original-$it") }
             val selection = JSONObject().put("job","synthetic")
