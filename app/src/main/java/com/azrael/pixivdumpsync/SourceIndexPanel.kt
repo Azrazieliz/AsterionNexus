@@ -503,7 +503,7 @@ object SourceIndexPanel {
             val key="limit_"+areas.sorted().joinToString("_")
             val limit=prefs.getInt(key,10).coerceIn(5,500)
             for((host,owned) in groups.take(limit)){
-                val group=ui.card(a,8)
+                val group=ui.card(a,5)
                 val display=AlohaSources.all.firstOrNull{
                     SiteControls.key(it.url)==host
                 }?.name ?: sources.firstOrNull{
@@ -511,12 +511,12 @@ object SourceIndexPanel {
                 }?.name?:host
                 val header=ui.row(a).apply{gravity=android.view.Gravity.CENTER_VERTICAL}
                 val textBlock=LinearLayout(a).apply{orientation=LinearLayout.VERTICAL}
-                textBlock.addView(ui.text(a,display,15f,ui.white,true).apply{
+                textBlock.addView(ui.text(a,display,14f,ui.white,true).apply{
                     maxLines=1
                 })
                 textBlock.addView(ui.text(a,
                     if(reading)owned.size.toString()+" titles · "+bookSession(a,owned.first().source)
-                    else owned.size.toString()+" indexed items · not verified downloads",
+                    else owned.size.toString()+" indexed · downloads unverified",
                     11f,ui.secondary),ui.lp(a,3))
                 header.addView(textBlock,LinearLayout.LayoutParams(0,-2,1f))
                 group.addView(header)
@@ -566,7 +566,7 @@ object SourceIndexPanel {
                     }
                     group.addView(hidden)
                 }
-                card.addView(group,ui.lp(a,7))
+                card.addView(group,ui.lp(a,4))
             }
             if(groups.size>limit){
                 card.addView(ui.action(a,

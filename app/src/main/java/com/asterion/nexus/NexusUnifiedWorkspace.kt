@@ -2040,8 +2040,8 @@ private fun NexusUnifiedTransfers(){
             items(visible,key={it.key}){item->
                 Card(colors=CardDefaults.cardColors(containerColor=C_CARD),
                     border=BorderStroke(1.dp,C_BORDER),
-                    shape=RoundedCornerShape(15.dp)){
-                    Column(Modifier.fillMaxWidth().padding(horizontal=13.dp,vertical=11.dp)){
+                    shape=RoundedCornerShape(10.dp)){
+                    Column(Modifier.fillMaxWidth().padding(horizontal=10.dp,vertical=6.dp)){
                         Row(verticalAlignment=Alignment.CenterVertically){
                             Text(item.source,color=C_MUTED,fontSize=11.sp,maxLines=1,
                                 overflow=TextOverflow.Ellipsis,modifier=Modifier.weight(1f))
@@ -2064,23 +2064,12 @@ private fun NexusUnifiedTransfers(){
                                     modifier=Modifier.padding(horizontal=6.dp,vertical=3.dp))
                             }
                         }
-                        Text(item.title,color=C_TEXT,fontSize=15.sp,fontWeight=FontWeight.Medium,
-                            maxLines=2,overflow=TextOverflow.Ellipsis,modifier=Modifier.padding(top=5.dp))
-                        if(item.detail.isNotBlank())Text(item.detail,
-                            color=C_MUTED,fontSize=12.sp,
-                            maxLines=3,overflow=TextOverflow.Ellipsis,
-                            modifier=Modifier.padding(top=4.dp))
-                        if(item.routeBlocked || item.routeSite!=null){
-                            TextButton(enabled=latestReadOk,onClick={
-                                performDownloadAction("Could not open this source’s network settings."){
-                                    val current=ledger.takeIf{it.fresh}?.rows("All")?.firstOrNull{
-                                        it.key==item.key && it.state==item.state &&
-                                            it.routeSite==item.routeSite && it.routeBlocked==item.routeBlocked
-                                    }?:error("Route selection changed")
-                                    NexusNetworkRouteDialog.show(ctx,current.routeSite)
-                                }
-                            }){Text("Network route",color=C_SILVER)}
-                        }
+                        Text(item.title,color=C_TEXT,fontSize=14.sp,fontWeight=FontWeight.Medium,
+                            maxLines=2,overflow=TextOverflow.Ellipsis,modifier=Modifier.padding(top=3.dp))
+                        if(item.detail.isNotBlank()&&item.state!="DONE")Text(
+                            if(item.routeBlocked)"Authorized network route required" else item.detail,
+                            color=C_MUTED,fontSize=11.sp,maxLines=1,overflow=TextOverflow.Ellipsis,
+                            modifier=Modifier.padding(top=2.dp))
                         val bytePercent=if(item.expected>0&&item.transferred>=0)
                             (100.0*item.transferred/item.expected).toInt().coerceIn(0,100) else null
                         if(item.transferred>0||item.expected>0){
@@ -2099,7 +2088,7 @@ private fun NexusUnifiedTransfers(){
                                 color=C_SILVER,trackColor=C_BORDER)
                         }
                         Row(horizontalArrangement=Arrangement.spacedBy(8.dp),
-                            verticalAlignment=Alignment.CenterVertically,modifier=Modifier.padding(top=10.dp)){
+                            verticalAlignment=Alignment.CenterVertically,modifier=Modifier.padding(top=3.dp)){
                             if(item.state=="DONE"&&!item.savedUri.isNullOrBlank()){
                                 UnifiedButton("Open",latestReadOk){
                                     performDownloadAction("Could not open this downloaded file."){
@@ -2121,13 +2110,23 @@ private fun NexusUnifiedTransfers(){
                                     refresh()
                                 }
                             }
-                            if(item.state in setOf("FAILED","HELD")||item.remove!=null||item.key.startsWith("nexus-direct:")){
+                            if(item.detail.isNotBlank()||item.routeBlocked||item.routeSite!=null||item.remove!=null||item.state in setOf("FAILED","HELD")||item.key.startsWith("nexus-direct:")){
                                 var options by remember{mutableStateOf(false)}
                                 Box{
                                     NexusFloatingAction("More","Download record actions"){options=true}
                                     DropdownMenu(expanded=options,onDismissRequest={options=false}){
-                                        if(item.state in setOf("FAILED","HELD")||item.key.startsWith("nexus-direct:"))
+                                        if(item.detail.isNotBlank()||item.state in setOf("FAILED","HELD")||item.key.startsWith("nexus-direct:"))
                                             DropdownMenuItem(text={Text("Details")},onClick={options=false;issueDetails=item})
+                                        if(item.routeBlocked||item.routeSite!=null)
+                                            DropdownMenuItem(text={Text("Network route")},enabled=latestReadOk,onClick={
+                                                options=false
+                                                performDownloadAction("Could not open this source's network settings."){
+                                                    val current=ledger.takeIf{it.fresh}?.rows("All")?.firstOrNull{
+                                                        it.key==item.key&&it.state==item.state&&it.routeSite==item.routeSite&&it.routeBlocked==item.routeBlocked
+                                                    }?:error("Route selection changed")
+                                                    NexusNetworkRouteDialog.show(ctx,current.routeSite)
+                                                }
+                                            })
                                         if(item.remove!=null)
                                             DropdownMenuItem(text={Text(if(item.state=="DONE")"Hide" else "Remove")},enabled=latestReadOk,
                                                 onClick={options=false;pendingRemove=item})
