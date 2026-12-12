@@ -135,7 +135,8 @@ internal fun NexusCloudVideoTile(title:String,uri:Uri,version:String,size:Long,m
                                  onOpenAt:((Long)->Unit)?=null){
     val context=LocalContext.current.applicationContext
     var attempt by remember(uri,version){mutableIntStateOf(0)}
-    key(uri,version,attempt){
+    val restored=NexusPreviewRestoration.version(uri)
+    key(uri,version,attempt,restored){
         val warm=remember{NexusMediaPreviews.cachedSelection(context,uri)}
         val result by produceState(NexusPosterResult(warm),uri,version,attempt){
             var failed=false
@@ -198,10 +199,8 @@ internal fun NexusVideoTile(title:String,preview:Bitmap?,selected:Boolean,onOpen
                         view.tag=null
                     },update={})
             }
-            if(!selected)Surface(Modifier.align(Alignment.BottomEnd).padding(5.dp),shape=RoundedCornerShape(6.dp),color=NexusVisual.panel){
-                Text(if(active&&ready&&!failed)"Muted" else "▶",
-                    Modifier.padding(horizontal=7.dp,vertical=3.dp),color=NexusVisual.text)
-            }
+            // Poster/content is the accessible tap target. No permanent
+            // play glyph or Muted label over the media.
         }
         Row(Modifier.fillMaxWidth().padding(horizontal=5.dp,vertical=4.dp)){
             if(selected)Text("✓",Modifier.padding(end=4.dp),color=NexusVisual.silver)

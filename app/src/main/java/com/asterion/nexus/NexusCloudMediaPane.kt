@@ -1127,11 +1127,12 @@ private fun cloudPreviewState(
 ): HomePreview {
     val context = LocalContext.current
     val classifyPng = onCard != null && item.mime == "image/png"
-    val warm=remember(item.version,book,classifyPng){
+    val restored=NexusPreviewRestoration.version(item.uri)
+    val warm=remember(item.version,book,classifyPng,restored){
         if(classifyPng&&cloudCardTypes.get(item.version)==true)null
         else NexusMediaPreviews.cachedCloud(context,item.scope,item.path,item.size,item.modified,item.objectId,book)
     }
-    val state=homePreview("cloud:$book:$classifyPng:$allowOriginal:${item.version}",warm){publish,onFailure->
+    val state=homePreview("cloud:$book:$classifyPng:$allowOriginal:${item.version}:$restored",warm){publish,onFailure->
         if(book){
             if(warm==null)publish(runInterruptible(dispatcher){
                 NexusBookCovers.load(context,item.uri,item.name,item.size,item.modified,item.objectId)
@@ -1204,16 +1205,12 @@ private fun CloudVideo(item: CloudMedia, poster: Bitmap?, active: Boolean, onDet
                         view.tag=null
                     }, update = {})
             }
-            Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth()
-                .background(Brush.verticalGradient(listOf(Color.Transparent,Color.Black.copy(alpha=.94f))))
-                .padding(start=18.dp,end=18.dp,top=48.dp,bottom=18.dp), verticalAlignment=Alignment.CenterVertically){
-                Column(Modifier.weight(1f)){
-                    Text(item.name,color=Color.White,fontWeight=FontWeight.Medium,fontSize=16.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
-                    Text(if(ready&&!unavailable)"Muted preview" else "Open to play",color=NexusVisual.silver,style=MaterialTheme.typography.bodySmall)
-                }
-                Surface(color=Color.Black.copy(alpha=.55f),shape=RoundedCornerShape(50),border=BorderStroke(.7.dp,NexusVisual.silver.copy(alpha=.6f))){
-                    Box(Modifier.size(44.dp),contentAlignment=Alignment.Center){Text("▶",color=Color.White,fontSize=19.sp)}
-                }
+            // Content is the tap target. Labels are contextual, not a
+            // permanent play/mute badge covering the media.
+            if(LocalNexusChromeVisible.current){
+                Text(item.name,Modifier.align(Alignment.BottomCenter)
+                    .background(Color.Black.copy(alpha=.55f)).padding(horizontal=10.dp,vertical=5.dp),
+                    color=Color.White,fontSize=13.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
             }
         }
     }

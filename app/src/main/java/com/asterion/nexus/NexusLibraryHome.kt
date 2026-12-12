@@ -813,7 +813,7 @@ internal fun homePreview(revision:String,warm:Bitmap?,load:suspend ((Bitmap)->Un
     androidx.compose.runtime.LaunchedEffect(revision,attempt){
         failed=false
         try{
-            val completed=kotlinx.coroutines.withTimeoutOrNull(15_000L){
+            val completed=kotlinx.coroutines.withTimeoutOrNull(60_000L){
                 load({pixels->image=pixels;loading=false;failed=false},{if(image==null)failed=true})
                 true
             }
@@ -845,11 +845,12 @@ private fun HomeCloudMediaTile(entry:FgTeraboxSearchIndex.HomeMedia,onRead:(Uri,
             else->FgTeraboxClient.mime(entry.path)
         }
     }
-    val warm=remember(homeMediaKey(entry)){
+    val restored=NexusPreviewRestoration.version(uri)
+    val warm=remember(homeMediaKey(entry),restored){
         NexusMediaPreviews.cachedCloud(context,entry.scope,entry.path,entry.size,entry.modified,
             entry.objectId,entry.kind in setOf("book","comic","pdf"))
     }
-    val state=homePreview(homeMediaKey(entry),warm){publish,onFailure->
+    val state=homePreview(homeMediaKey(entry)+":$restored",warm){publish,onFailure->
         if(entry.kind in setOf("book","comic","pdf")){
             if(warm==null)publish(kotlinx.coroutines.runInterruptible(Dispatchers.IO){
                 NexusBookCovers.load(context,uri,entry.name,entry.size,entry.modified,entry.objectId)
