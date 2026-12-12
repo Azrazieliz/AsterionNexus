@@ -478,11 +478,16 @@ internal fun NexusFolderSearch(
         }else if(category=="Images"&&results.none{it.directory}){
             var density by remember{mutableIntStateOf(3)}
             NexusAdaptiveGallery(results,density,{density=it},Modifier.weight(1f),keyOf={it.version},
-                onVisible=onVisible,footer=more){match,cell,ratio->
-                val preview=searchPreview(match)
+                onVisible=onVisible,footer=more,
+                animationCandidate={match->NexusAnimatedTile.isGif(match.mime,match.name)&&
+                    match.size>0&&match.modified>0&&(match.objectId.toLongOrNull()?:0L)>0L},
+                allowAnimation=!opening&&!filterDialog&&!options&&!showCoverage){match,cell,ratio->
+                val animate=LocalNexusAnimatedTile.current
+                val preview=if(animate)null else searchPreview(match)
                 preview?.let{bitmap->SideEffect{ratio(bitmap.width.toFloat()/bitmap.height)}}
                 Box(cell.background(NexusVisual.imageBackdrop).clickable{open(match)},contentAlignment=Alignment.Center){
-                    if(preview!=null)Image(preview.asImageBitmap(),match.name,Modifier.fillMaxSize(),contentScale=ContentScale.Fit)
+                    if(animate)NexusAnimatedTile.Render(match.uri,match.name,Modifier.fillMaxSize(),ratio)
+                    else if(preview!=null)Image(preview.asImageBitmap(),match.name,Modifier.fillMaxSize(),contentScale=ContentScale.Fit)
                     else Text(match.name,color=NexusVisual.muted,maxLines=2,modifier=Modifier.padding(6.dp))
                 }
             }
@@ -528,11 +533,12 @@ internal fun NexusFolderSearch(
 internal fun searchPreview(match:FolderMatch):Bitmap?{
     if(match.directory||(!match.book&&!match.mime.startsWith("image/")&&!match.mime.startsWith("video/")))return null
     val context=LocalContext.current.applicationContext
-    val warm=remember(match.version){
+    val restored=NexusPreviewRestoration.version(match.uri)
+    val warm=remember(match.version,restored){
         NexusMediaPreviews.cachedCloud(context,match.account.scope,match.path,match.size,
             match.modified,match.objectId,match.book)
     }
-    val preview by key(match.version){produceState<Bitmap?>(warm,match.version){
+    val preview by key(match.version,restored){produceState<Bitmap?>(warm,match.version,restored){
         if(match.book){
             if(warm==null)value=try{
                 runInterruptible(Dispatchers.IO){

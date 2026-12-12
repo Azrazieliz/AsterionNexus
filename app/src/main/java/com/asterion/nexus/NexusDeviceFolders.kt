@@ -482,7 +482,8 @@ private fun DeviceTile(row:DeviceChild,selected:Boolean,cellSize:Modifier,onRati
     preview?.let{bitmap->SideEffect{onRatio(bitmap.width.toFloat()/bitmap.height.coerceAtLeast(1))}}
     Box(cellSize.background(NexusVisual.imageBackdrop)
         .combinedClickable(onClick=onOpen,onLongClick=onLong),contentAlignment=Alignment.Center){
-        if(animate)NexusAnimatedTile.Render(row.uri,row.name,Modifier.fillMaxSize(),onRatio)
+        if(animate)NexusAnimatedTile.Render(row.uri,row.name,Modifier.fillMaxSize(),onRatio,
+            NexusObservedDeviceImage(row.size,row.modified))
         else if(preview!=null)Image(preview!!.asImageBitmap(),row.name,Modifier.fillMaxSize(),contentScale=ContentScale.Fit)
         else Column(Modifier.padding(9.dp),horizontalAlignment=Alignment.CenterHorizontally){
             if(row.folder)NexusActionMark("Folder",NexusVisual.muted,24)

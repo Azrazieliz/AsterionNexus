@@ -500,7 +500,6 @@ internal fun NexusImageSurface(item:NexusGalleryItem,modifier:Modifier=Modifier,
 private fun NexusImageSurfaceContent(item:NexusGalleryItem,modifier:Modifier,viewport:IntSize,
     preview:Bitmap?,onTap:()->Unit,onZoom:(Boolean)->Unit,onLongPress:(()->Unit)?,onPageTap:((Float)->Unit)?,feedbackVisible:Boolean){
     val context=LocalContext.current.applicationContext
-    val lifecycle=LocalLifecycleOwner.current.lifecycle
     var reload by remember(item.key){mutableIntStateOf(0)}
     // Keep the first authorized revision across Retry and viewport changes.
     val originalPin=remember(item.key,item.uri){NexusViewerOriginalPin()}
@@ -538,19 +537,6 @@ private fun NexusImageSurfaceContent(item:NexusGalleryItem,modifier:Modifier,vie
     val moving=drawable as? AnimatedImageDrawable
     val bitmap=(drawable as? BitmapDrawable)?.bitmap
     val expectsAnimation=item.mime.equals("image/gif",ignoreCase=true)||item.title.endsWith(".gif",ignoreCase=true)
-    DisposableEffect(moving,lifecycle){
-        // ImageDecoder supplies the original loop count; never overwrite it.
-        val observer=LifecycleEventObserver{_,event->
-            when(event){
-                Lifecycle.Event.ON_START,Lifecycle.Event.ON_RESUME->moving?.start()
-                Lifecycle.Event.ON_PAUSE,Lifecycle.Event.ON_STOP,Lifecycle.Event.ON_DESTROY->moving?.stop()
-                else->Unit
-            }
-        }
-        lifecycle.addObserver(observer)
-        if(lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))moving?.start()
-        onDispose{lifecycle.removeObserver(observer);moving?.stop()}
-    }
     var scale by remember(item.key,item.uri,reload){mutableFloatStateOf(1f)}
     var pan by remember(item.key,item.uri,reload){mutableStateOf(Offset.Zero)}
     LaunchedEffect(scale>1.01f){onZoom(scale>1.01f)}
@@ -613,8 +599,7 @@ private fun NexusImageSurfaceContent(item:NexusGalleryItem,modifier:Modifier,vie
         val imageModifier=Modifier.fillMaxSize().graphicsLayer(scaleX=scale,scaleY=scale,translationX=pan.x,translationY=pan.y)
         when{
             moving!=null->Box(gestures){
-                AndroidView(factory={ctx->android.widget.ImageView(ctx).apply{scaleType=android.widget.ImageView.ScaleType.FIT_CENTER}},
-                    update={if(it.drawable!==moving)it.setImageDrawable(moving)},modifier=imageModifier)
+                NexusAnimatedPixels(moving,item.title,imageModifier)
             }
             bitmap!=null&&decoded!=null->Box(gestures){
                 Image(bitmap.asImageBitmap(),item.title,imageModifier,contentScale=ContentScale.Fit)
@@ -729,14 +714,17 @@ internal object NexusOriginalImage {
     }
     private val openDecoders=java.util.concurrent.Semaphore(2,true)
     fun decode(context:android.content.Context,uri:Uri,viewport:IntSize,
-               pin:NexusViewerOriginalPin=NexusViewerOriginalPin()):Decoded{
+               pin:NexusViewerOriginalPin=NexusViewerOriginalPin(),deviceImage:NexusObservedDeviceImage?=null):Decoded{
         openDecoders.acquire()
-        try{return open(context,uri,viewport,pin)}finally{openDecoders.release()}
+        try{return open(context,uri,viewport,pin,deviceImage)}finally{openDecoders.release()}
     }
-    private fun open(context:android.content.Context,uri:Uri,viewport:IntSize,pin:NexusViewerOriginalPin):Decoded{
+    private fun open(context:android.content.Context,uri:Uri,viewport:IntSize,pin:NexusViewerOriginalPin,
+                     deviceImage:NexusObservedDeviceImage?):Decoded{
         if(uri.authority!=FgTeraboxDocumentsProvider.AUTHORITY){
             val source=ImageDecoder.createSource(context.contentResolver,uri)
             val revision=NexusDeviceRevision.read(context,uri)
+            if(deviceImage!=null&&!deviceImage.matches(revision?.size(),revision?.modified()))
+                throw IOException("Selected device original changed")
             fun confirm(){
                 if(revision!=null&&NexusDeviceRevision.read(context,uri)!=revision)
                     throw IOException("Selected device original changed")

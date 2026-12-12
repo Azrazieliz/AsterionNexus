@@ -284,24 +284,37 @@ internal fun <T> NexusAdaptiveGallery(
     val animationsAllowed=NexusInlinePreviewAllowed(allowAnimation)
     val latestCandidate by rememberUpdatedState(animationCandidate)
     val latestEntries by rememberUpdatedState(entries)
-    var animatedKey by remember(anchorScope){mutableStateOf<String?>(null)}
-    LaunchedEffect(list,rows,keys,animationsAllowed){
-        animatedKey=null
+    val latestLayout by rememberUpdatedState(layout)
+    val admission=remember(list,anchorScope,animationsAllowed){NexusGifAdmission()}
+    var activeTurn by remember(admission){mutableStateOf<NexusGifAdmission.Turn?>(null)}
+    LaunchedEffect(admission){
         if(animationsAllowed)snapshotFlow{
-            if(list.isScrollInProgress||pinching)null else {
+            if(list.isScrollInProgress||pinching)emptyList() else {
                 val info=list.layoutInfo
-                val candidates=info.visibleItemsInfo.mapNotNull{visible->
-                    val row=rows.getOrNull(visible.index)?:return@mapNotNull null
-                    val index=(row.start until row.end).firstOrNull{
-                        latestEntries.getOrNull(it)?.let(latestCandidate)==true
-                    }?:return@mapNotNull null
-                    NexusVideoViewportPolicy.Candidate(keys[index],visible.offset,visible.size)
+                val staged=latestLayout
+                val candidates=buildList{
+                    for(visible in info.visibleItemsInfo){
+                        val row=staged.rows.getOrNull(visible.index)?:continue
+                        if(visible.key!="row:"+staged.keys[row.start])continue
+                        for(i in row.start until row.end){
+                            if(latestEntries.getOrNull(i)?.let(latestCandidate)==true)
+                                add(NexusGifAdmission.Candidate(staged.keys[i],visible.offset,visible.size))
+                        }
+                    }
                 }
-                NexusVideoViewportPolicy.centered(info.viewportStartOffset,info.viewportEndOffset,candidates)
+                NexusGifAdmission.visible(info.viewportStartOffset,info.viewportEndOffset,candidates)
             }
-        }.collectLatest{candidate->
-            animatedKey=null
-            if(candidate!=null){kotlinx.coroutines.delay(300L);animatedKey=candidate}
+        }.collectLatest{keysInView->
+            val next=admission.update(keysInView)
+            if(activeTurn!==next){
+                activeTurn=null
+                if(next!=null){kotlinx.coroutines.delay(300L);activeTurn=next}
+            }
+        }
+    }
+    val handoff:(()->Unit)?=remember(admission,activeTurn){
+        activeTurn?.let{turn->
+            { if(activeTurn===turn)activeTurn=admission.finish(turn) }
         }
     }
     BoxWithConstraints(modifier.fillMaxWidth()){
@@ -343,7 +356,9 @@ internal fun <T> NexusAdaptiveGallery(
                         val item=entries[i]
                         val id=keys[i]
                         key(id){
-                            CompositionLocalProvider(LocalNexusAnimatedTile provides (animationsAllowed&&animatedKey==id)){
+                            val admitted=animationsAllowed&&activeTurn?.key==id
+                            CompositionLocalProvider(LocalNexusAnimatedTile provides admitted,
+                                LocalNexusGifHandoff provides (if(admitted)handoff else null)){
                             cell(item,Modifier.width((height*proportions[i]).coerceAtLeast(1.dp)).height(height)){measured->
                                 if(measured.isFinite()&&measured>0f){
                                     val value=NexusGalleryRows.ratio(measured)
