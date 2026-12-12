@@ -33,6 +33,12 @@ class ExactWebsiteModuleTest(unittest.TestCase):
         self.assertEqual(self.state("b"), ("VIDEOS","VIDEOS",7,"other",0,None))
         self.assertEqual(self.db.execute(MOVE, ("ARTWORK","ARTWORK",5,1,"https://catalog.example/a","adaptive_pending","VIDEOS",4)).rowcount,0)
 
+    def test_registered_source_identity_precedes_host_fallback(self):
+        scope = SOURCE.split("private fun nexusRegistrationAddresses(", 1)[1].split("internal fun nexusCatalogueSlice(", 1)[0]
+        self.assertIn("it.url==source", scope)
+        self.assertLess(scope.index("return listOf(exact.url)"), scope.index("SiteControls.key(source)"))
+        self.assertEqual(SOURCE.count("val addresses=nexusRegistrationAddresses(source)"), 2)
+
     def test_move_verified_keeps_recipe_authority_and_cursor(self):
         self.assertEqual(self.db.execute(MOVE, ("HENTAI","VIDEOS",9,0,"https://catalog.example/c","adaptive","VIDEOS",9)).rowcount,1)
         self.assertEqual(self.state("c"), ("HENTAI","VIDEOS",9,"index warning",1,"p2"))

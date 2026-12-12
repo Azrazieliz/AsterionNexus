@@ -1128,8 +1128,7 @@ class SourceIndexDb(context:Context):
         }
         if(source!=null){
             if(registeredCatalogue){
-                val host=SiteControls.key(source)
-                val addresses=sources().filter{SiteControls.key(it.url)==host}.map{it.url}
+                val addresses=nexusRegistrationAddresses(source)
                 if(addresses.isEmpty())return emptyList()
                 where.add("source IN ("+addresses.joinToString(","){"?"}+")")
                 args.addAll(addresses)
@@ -1149,6 +1148,18 @@ class SourceIndexDb(context:Context):
      * many rows match a query. The cursor is the last inspected row, not an
      * offset into a changing list. Even a sparse slice can be continued.
      * No publisher access or acquisition is performed by this local query. */
+    /** A clicked result carries a registered URL. Keep that identity exact
+     * even if distinct path registrations live on the same host. Legacy host
+     * scopes may still expand only when there is no exact registration. */
+    private fun nexusRegistrationAddresses(source:String):List<String>{
+        val registered=sources()
+        val exact=registered.singleOrNull{it.url==source}
+        if(exact!=null)return listOf(exact.url)
+        val host=SiteControls.key(source)
+        return if(host.isBlank())emptyList()
+            else registered.filter{SiteControls.key(it.url)==host}.map{it.url}
+    }
+
     internal fun nexusCatalogueSlice(term:String,area:String?,source:String?,
             after:SourceIndex.NexusCatalogueCursor?,limit:Int):SourceIndex.NexusCatalogueSlice{
         val pageSize=limit.coerceIn(1,250)
@@ -1162,8 +1173,7 @@ class SourceIndexDb(context:Context):
             args.add(area)
         }
         if(source!=null){
-            val host=SiteControls.key(source)
-            val addresses=sources().filter{host.isNotBlank()&&SiteControls.key(it.url)==host}.map{it.url}
+            val addresses=nexusRegistrationAddresses(source)
             if(addresses.isEmpty())return SourceIndex.NexusCatalogueSlice(emptyList(),null,0)
             where.add("source IN ("+addresses.joinToString(","){"?"}+")")
             args.addAll(addresses)

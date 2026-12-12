@@ -1448,7 +1448,9 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
             // Distinguish an unavailable source from an empty local search.
             // These are retained catalogue states; this screen does not probe
             // providers, disclose request URLs or assert original availability.
-            val scoped=providers.filter{sourceFilter==null||SiteControls.key(it.url)==SiteControls.key(sourceFilter.orEmpty())}
+            val exactSource=providers.singleOrNull{it.url==sourceFilter}
+            val scoped=(if(exactSource!=null)listOf(exactSource)
+                else providers.filter{sourceFilter==null||SiteControls.key(it.url)==SiteControls.key(sourceFilter.orEmpty())})
                 .groupBy{SiteControls.key(it.url)}.values
             val needsAttention=scoped.count{group->group.any{!it.error.isNullOrBlank()}}
             val notYetCovered=scoped.count{group->group.none{!it.error.isNullOrBlank()}&&group.any{!it.historyComplete}}
