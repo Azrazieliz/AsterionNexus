@@ -56,10 +56,6 @@ def _manifest(path):
         raw = src.read(MAX_MANIFEST + 1)
         if len(raw) != size:
             raise ValueError("Manifest changed while reading")
-    return _manifest_bytes(raw)
-
-
-def _manifest_bytes(raw):
     doc = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_pairs)
     if type(doc) is not dict or set(doc) != {"schema", "files"} or doc["schema"] != FORMAT:
         raise ValueError("Expected the existing first-edition cohort manifest")

@@ -10,8 +10,6 @@ import os
 from pathlib import Path
 import subprocess
 import time
-import zipfile
-import nexus_executable_bundle as bundle
 import deliver_verified_nexus_owner_windows as delivery
 import verify_nexus_apk_models as verifier
 
@@ -48,11 +46,7 @@ def main():
     assert receipt["signing"] == "unsigned_private_owner_signing_required"
     assert receipt["native_runtime_handoff"]["sourceRevision"] == runtime
     assert receipt["native_runtime_handoff"]["qualificationFixtures"] is False
-    components = verifier.verify_apk(unsigned, verifier.source_assets())
-    assert receipt["component_sha256"] == components
-    approved = bundle.receipt(components)
-    bundle.require(receipt.get("executable_bundle", {"bundled": False}) == approved,
-                   "Executable approval differs from unsigned receipt")
+    assert receipt["component_sha256"] == verifier.verify_apk(unsigned, verifier.source_assets())
     auth = delivery.auth()
     deadline = time.monotonic() + 1800
     state = None
@@ -84,14 +78,9 @@ def main():
     expected = delivery.ROOT / ("AsterionNexus-" + head[:12] + ".apk")
     assert not expected.exists(), "Existing signed artifact; inspect prior receipt instead"
     signed = delivery.sign(unsigned)
-    # Reopen the signed bytes before any transfer. A public release pin is
-    # not a grant to run, sign or train the files embedded in the update.
-    with zipfile.ZipFile(signed) as apk:
-        bundle.require(bundle.receipt(bundle.verify(apk)) == approved,
-                       "Signed Executable assets differ from validated inputs")
     # Transfer is owner-authorized for manual testing. No uninstall/install action.
     result = delivery.transfer(signed)
-    result.update({"executable_bundle": approved, "interimTest": True, "finalWP09": False, "runtime": runtime,
+    result.update({"interimTest": True, "finalWP09": False, "runtime": runtime,
                    "physicalAcceptance": False, "ownerAccepted": False, "sourceGates": state})
     assert result["cert_sha256"].lower() == CERT
     (delivery.ROOT / "interim-verified-phone-transfer.json").write_text(json.dumps(result, indent=2))

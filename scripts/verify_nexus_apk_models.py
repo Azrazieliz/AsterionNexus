@@ -6,7 +6,6 @@ import pathlib
 import sys
 import zipfile
 import admit_asterion_runtime as runtime
-import nexus_executable_bundle as bundle
 
 SDK_OUTPUT = pathlib.Path(__file__).resolve().parents[1] / "app/build/asterion-sdk"
 
@@ -94,7 +93,7 @@ def verify_apk(path, sources, sdk=SDK_OUTPUT):
         else:
             assert {"lib/arm64-v8a/libasterion_store.so", "lib/x86_64/libasterion_store.so"} <= set(names)
         assert not any(n.startswith("assets/translation-models/zh/") for n in names)
-        digests = bundle.verify(apk)
+        digests = {}
         for name in sorted(required):
             info = apk.getinfo(name)
             assert info.file_size > 0, name
@@ -125,7 +124,7 @@ def main():
     receipt = {"commit": sys.argv[1], "sha256": file_hash(path),
                "bytes": path.stat().st_size, "signing": "unsigned_private_owner_signing_required",
                "model_components": sorted(digests), "component_sha256": digests,
-               "native_runtime_handoff": handoff, "executable_bundle": bundle.receipt(digests)}
+               "native_runtime_handoff": handoff}
     (ROOT / "nexus-release-receipt.json").write_text(json.dumps(receipt, indent=2))
     print("Verified actual APK assets and native runtime components:", len(digests))
 

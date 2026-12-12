@@ -49,7 +49,6 @@ jobs:
       - name: Exercise Executable pack transport and Android entry contracts
         run: |
           python3 scripts/test_nexus_executable_pack.py
-          python3 scripts/test_nexus_executable_bundle.py
           python3 scripts/test_nexus_executable_pack_ui.py
       - name: Verify the exact original rating and metadata write guards
         run: python3 scripts/test_nexus_rating_source.py

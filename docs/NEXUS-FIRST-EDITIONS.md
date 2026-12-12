@@ -138,37 +138,3 @@ canonical manifest length, that manifest's UTF-8 bytes, then nine
 big-endian eight-byte lengths and the corresponding uncompressed signed
 bytes in E01–E09 order. There are no embedded paths, executable scripts,
 private keys, or trailing members.
-
-## Bundle first Executables in the owner's APK
-
-The seven reusable Knowledge types (Character, Methodology, Theme, Art Style,
-Artist, Motion and Identification Taxonomy) are native runtime profiles.
-Bundling does not copy individual Knowledge records into the APK. In
-particular, the K06 Motion witness is verified as signed evidence for the
-first Creator revision; the Motion file itself and its original content do
-not go into the Executable pack.
-
-After independently admitting the nine genuine first Executables, export
-them using the transport above. In the private owner build workspace, outside
-the checkout, stage just these two approved files:
-
-    nexus-executables/first-edition.nexexec
-    nexus-executables/receiver-grant.json
-
-Set `NEXUS_EXECUTABLE_ASSET_DIR` to that private staging root. Set
-`NEXUS_EXECUTABLE_PACK_SHA256` and `NEXUS_EXECUTABLE_GRANT_SHA256` to the
-separately approved exact digests. These are owner build inputs, not values
-to accept from the proposed pack. Keep all three settings consistent from
-release assembly through APK verification and signing. Never put signing
-keys, a model registry, raw observations or working originals in the staging
-root. APK assets are extractable; this bundle is for the owner's private test
-APK, not a public release or a substitute for granting third-party access.
-
-When the approved bundle is present, **Asterion files → Executable packs**
-can activate it without document pickers. Nexus still independently verifies
-the sealed roster, preserved file signatures, exact file bytes and Creator
-witness before adding it. Activation does not start any workflow, make a
-first file writable, authorize computation or change an existing copy.
-Without the three build inputs, the ordinary test APK is unbundled and the
-manual importer stays available. A partial input or digest mismatch is a
-packaging error, never a successful bundled release.
