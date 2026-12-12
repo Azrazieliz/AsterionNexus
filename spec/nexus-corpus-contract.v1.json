@@ -5,11 +5,11 @@
   "reviewedConsumer": {
     "repository": "Azrazieliz/.asterion",
     "branch": "dot/wp09-native-bootstrap-proof-20261212",
-    "latestInspected": "5d55f9d6ea209f86c79f02e1fb850a63b0b9e57f",
+    "latestInspected": "fc9c48111ad2250a236328895324066dec75eabe",
     "firstContractInspected": "f5a66222c04f5e8526db542a8b15c7dee50e6efb",
     "readOnly": true,
-    "nexusPinnedRuntime": "5d55f9d6ea209f86c79f02e1fb850a63b0b9e57f",
-    "nexusPinnedRuntimeTree": "2f927d18352254cc930af9dec2729ab6fcb3e7e1",
+    "nexusPinnedRuntime": "fc9c48111ad2250a236328895324066dec75eabe",
+    "nexusPinnedRuntimeTree": "02af4b9c6e5cfb15279409c94daf755737b7ce07",
     "architectureReconciliationIssue": "https://github.com/Azrazieliz/.asterion/issues/2",
     "previousNexusPinnedRuntime": "1b1bc80aaef70f090361bf777487633ce5cd329c",
     "runtimeStatus": "Paired source candidate only for the native pre-Creator bootstrap. The prior retained production AAR cannot satisfy this new exact pin. Linux component acquisition was exercised; Android packaging, complete Executable acquisition and device acceptance are not established."

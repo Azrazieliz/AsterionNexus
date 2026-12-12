@@ -29,8 +29,8 @@ RUNTIME = {"libasterion_store.so", "libasterion_accel.so"}
 QAIRT_SHA = "e821833cff67b0c55a413c920658cf9132a92e06309b6c26900149fd1a8809da"
 MAX_META = 1024 * 1024
 # Owner-selected final Files source, not a branch tip, build or acceptance result.
-FILES_COMMIT = "5d55f9d6ea209f86c79f02e1fb850a63b0b9e57f"
-FILES_TREE = "2f927d18352254cc930af9dec2729ab6fcb3e7e1"
+FILES_COMMIT = "fc9c48111ad2250a236328895324066dec75eabe"
+FILES_TREE = "02af4b9c6e5cfb15279409c94daf755737b7ce07"
 LOCK_SHA = "280b0bb21feed6441b97d1e7eccf16bc96c9e47ca6127313ec7539fa78ac73b7"
 MANIFEST_SHA = "fe23393a1eac639d85c70881be1647dc3adb15c16ad653cbbd9af3cee5c16a86"
 RECEIPT_ASSET = "assets/asterion/native-build-receipt.json"
@@ -39,7 +39,7 @@ CHECKPOINT = {"commit": FILES_COMMIT, "gitTree": FILES_TREE,
 BRIDGE_CLASSES = {"DocumentPackage", "NativePackage", "PackageView", "NexusCorpusClient",
                   "NexusLibraryOriginal", "NexusLibraryPort", "NexusResearch", "NexusAcquisition",
                   "NexusAssetProvider", "NexusAssetJobService", "CollectionJobService",
-                  "InitialAcquisition"}
+                  "InitialAcquisition", "InitialResolverBinding"}
 
 def require(condition, reason):
     if not condition:
@@ -138,16 +138,24 @@ INITIAL_PUBLIC = {
     b"advanceStored": b"(" + INITIAL_DIR + b")[B",
     b"verifyStored": b"(" + INITIAL_DIR + b")V",
     b"continueStored": b"(" + INITIAL_DIR + b"[B)[B",
+    b"inspectFirstStored": b"(" + INITIAL_DIR + b")[B",
+    b"lowerFirstStored": b"(" + INITIAL_DIR + b"Ljava/lang/String;JJLjava/lang/String;Ljava/io/OutputStream;)[B",
+    b"verifyFirstStored": b"(" + INITIAL_DIR + b"[B[B[B[BLjava/security/PublicKey;[B[BLjava/security/PublicKey;)[B",
 }
 INITIAL_NATIVE = {
     b"advance0": b"([B[B[B)[B",
     b"stored0": b"([B[B[B[BJZ)[B",
     b"sequence0": b"([B[B[B[BJ[B)[B",
+    b"genesis0": b"([B[B[B[BJ[BJJ[BLjava/io/OutputStream;[[B)[B",
 }
 INITIAL_JNI = b"Java_" + INITIAL_CLASS.replace(b"/", b"_") + b"_"
+RESOLVER_CLASS = b"org/asterion/runtime/InitialResolverBinding"
+RESOLVER_PUBLIC = {b"inspectPairedStored": b"(" + INITIAL_DIR + INITIAL_DIR +
+    b"[B[BLjava/security/PublicKey;)[B"}
 
 
-def verify_initial_class(data):
+
+def verify_initial_class(data, owner_name=INITIAL_CLASS, public=INITIAL_PUBLIC, native=INITIAL_NATIVE):
     """Read the Java 8 method table, not references or string constants."""
     source = io.BytesIO(data)
 
@@ -180,7 +188,7 @@ def verify_initial_class(data):
             i += int(tag in (5, 6))
         i += 1
     flags, owner = u2(), u2()
-    require(i == count and flags & 0x601 == 1 and strings.get(classes.get(owner)) == INITIAL_CLASS,
+    require(i == count and flags & 0x601 == 1 and strings.get(classes.get(owner)) == owner_name,
             "Unexpected InitialAcquisition class identity")
     take(2)  # super_class
     take(2 * u2())
@@ -190,13 +198,13 @@ def verify_initial_class(data):
     methods = {}
     for _ in range(u2()):
         flags, name, descriptor = u2(), strings.get(u2()), strings.get(u2())
-        if name in INITIAL_NATIVE or name in INITIAL_PUBLIC or flags & 0x100:
+        if name in native or name in public or flags & 0x100:
             require(name not in methods, "Ambiguous InitialAcquisition method")
             methods[name] = (flags, descriptor)
         attributes()
     attributes()
-    expected = {name: (0x0009, desc) for name, desc in INITIAL_PUBLIC.items()}  # public static
-    expected.update({name: (0x010a, desc) for name, desc in INITIAL_NATIVE.items()})  # private static native
+    expected = {name: (0x0009, desc) for name, desc in public.items()}  # public static
+    expected.update({name: (0x010a, desc) for name, desc in native.items()})  # private static native
     require(source.tell() == len(data) and methods == expected, "InitialAcquisition method descriptors differ")
 
 
@@ -282,6 +290,9 @@ def verify_bridge(z):
                 require(f.read(8) == bytes.fromhex("cafebabe00000034"), "Expected upstream Java 8 binding: " + name)
 
         verify_initial_class(member_bytes(classes, INITIAL_CLASS.decode("ascii") + ".class", 256 << 10))
+        verify_initial_class(member_bytes(classes, RESOLVER_CLASS.decode("ascii") + ".class", 256 << 10),
+                             owner_name=RESOLVER_CLASS, public=RESOLVER_PUBLIC, native={})
+
 
 
 def verify_member(z, name, size, digest):

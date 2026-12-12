@@ -12,7 +12,7 @@ import zipfile
 import admit_asterion_runtime as a
 
 
-def initial_class():
+def initial_class(resolver=False):
     """Java 8 fixture for method-table admission. No real implementation."""
     constants = []
 
@@ -26,7 +26,7 @@ def initial_class():
     def utf(name):
         return entry(1, u(len(name)) + name)
 
-    cls = entry(7, u(utf(b"org/asterion/runtime/InitialAcquisition")))
+    cls = entry(7, u(utf(b"org/asterion/runtime/" + (b"InitialResolverBinding" if resolver else b"InitialAcquisition"))))
     sup = entry(7, u(utf(b"java/lang/Object")))
     code = utf(b"Code")
     methods = {
@@ -34,10 +34,17 @@ def initial_class():
         b"advanceStored": b"([B[B[B[BLjava/security/PublicKey;Ljava/io/File;J)[B",
         b"verifyStored": b"([B[B[B[BLjava/security/PublicKey;Ljava/io/File;J)V",
         b"continueStored": b"([B[B[B[BLjava/security/PublicKey;Ljava/io/File;J[B)[B",
+        b"inspectFirstStored": b"([B[B[B[BLjava/security/PublicKey;Ljava/io/File;J)[B",
+        b"lowerFirstStored": b"([B[B[B[BLjava/security/PublicKey;Ljava/io/File;JLjava/lang/String;JJLjava/lang/String;Ljava/io/OutputStream;)[B",
+        b"verifyFirstStored": b"([B[B[B[BLjava/security/PublicKey;Ljava/io/File;J[B[B[B[BLjava/security/PublicKey;[B[BLjava/security/PublicKey;)[B",
+
         b"advance0": b"([B[B[B)[B",
         b"stored0": b"([B[B[B[BJZ)[B",
         b"sequence0": b"([B[B[B[BJ[B)[B",
+        b"genesis0": b"([B[B[B[BJ[BJJ[BLjava/io/OutputStream;[[B)[B",
     }
+    if resolver:
+        methods = {b"inspectPairedStored": b"([B[B[B[BLjava/security/PublicKey;Ljava/io/File;J[B[B[B[BLjava/security/PublicKey;Ljava/io/File;J[B[BLjava/security/PublicKey;)[B"}
     rows = []
     for name, desc in methods.items():
         native = name.endswith(b"0")
@@ -51,7 +58,7 @@ def initial_class():
             + struct.pack(">HHHHHH", 0x31, cls, sup, 0, 0, len(rows)) + b"".join(rows) + u(0))
 
 
-EXPORTS = ("advance0", "stored0", "sequence0")
+EXPORTS = ("advance0", "stored0", "sequence0", "genesis0")
 
 
 def tiny_store(machine=183, *, exports=EXPORTS, info=0x12, other=0, section=1, load=5):
@@ -84,7 +91,7 @@ class NativeHandoffTests(unittest.TestCase):
 
     def make(self, root, omit=None, tamper=None, extra=None, *, change=None,
              omit_class=None, abi=183, manifest=None, receipt_suffix=b"", initial=None,
-             store=None, x86_store=None):
+             store=None, x86_store=None, resolver=None):
         data = b"\x7fELF\x02\x01\x01" + bytes(9) + bytes((3, 0, abi, 0)) + b"synthetic"
         sha = hashlib.sha256(data).hexdigest()
         members = {"jni/arm64-v8a/" + n: data for n in a.QNN | a.RUNTIME}
@@ -116,6 +123,8 @@ class NativeHandoffTests(unittest.TestCase):
                 payload = bytes.fromhex("cafebabe00000034") + b"synthetic"
                 if name == "InitialAcquisition":
                     payload = initial_class() if initial is None else initial
+                if name == "InitialResolverBinding":
+                    payload = initial_class(resolver=True) if resolver is None else resolver
                 classes.writestr("org/asterion/runtime/" + name + ".class", payload)
         with zipfile.ZipFile(root / a.FILES[0], "w") as z:
             z.writestr("classes.jar", jar.getvalue())
@@ -154,7 +163,7 @@ class NativeHandoffTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "InitialAcquisition"):
                     a.verify_aar(Path(d), receipt, "phone")
 
-    def test_rehashed_store_must_export_all_three_real_functions(self):
+    def test_rehashed_store_must_export_every_real_function(self):
         for name in EXPORTS:
             # A matching stray byte string and a fresh SHA cannot replace a definition.
             data = tiny_store(exports=[x for x in EXPORTS if x != name])
@@ -183,6 +192,16 @@ class NativeHandoffTests(unittest.TestCase):
                 receipt = self.make(root, **args)
                 with self.assertRaisesRegex(ValueError, "Missing linked InitialAcquisition"):
                     a.verify_aar(root, receipt, "ndk")
+
+    def test_genesis_resolver_requires_the_exact_paired_public_method(self):
+        cls = initial_class(resolver=True)
+        for invalid in (cls.replace(b"inspectPairedStored", b"inspectPairedStoreX"),
+                        cls.replace(b"Ljava/io/File;J", b"Ljava/io/File;I"),
+                        initial_class()):
+            with self.subTest(case=invalid[:8]), tempfile.TemporaryDirectory() as d:
+                receipt = self.make(Path(d), resolver=invalid)
+                with self.assertRaisesRegex(ValueError, "InitialAcquisition"):
+                    a.verify_aar(Path(d), receipt, "phone")
 
     def test_exact_record_reopens_and_old_retained_pins_fail(self):
         # Only the local checkout/SDK are substituted. Run the entire record
