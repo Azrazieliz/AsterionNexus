@@ -836,6 +836,22 @@ public final class FgTeraboxClient {
            (before>=0&&created.optLong("size",-1)!=before))
             throw new IOException("Cloud transfer submitted but target verification failed");
     }
+    /** Owner-confirmed exact file mutation. The host journals admission and
+     * proves the fresh directory postcondition. Never use a stale path alone. */
+    public void deleteSelectedCloud(String scope,FgCloudRevision.Selection selection,String expectedMd5)throws Exception{
+        if(selection==null||expectedMd5==null||!expectedMd5.matches("[0-9a-f]{32}"))
+            throw new IllegalArgumentException("Exact cloud object and checksum required");
+        String from=safePath(selection.path);
+        if("/".equals(from))throw new IllegalArgumentException("Cannot delete cloud root");
+        requireScope(scope);
+        JSONObject details=fileDetails(from);
+        selection.requireDetails(details);
+        requireMovedIdentity(details,from,selection.size,selection.objectId,expectedMd5);
+        requireScope(scope);
+        try{manageCloudFile("delete",new JSONArray().put(from));}
+        finally{invalidateCloudFolder(cloudParent(from));}
+        requireScope(scope);
+    }
     public void deleteCloud(String path)throws Exception{
         String from=safePath(path);
         if("/".equals(from))throw new IllegalArgumentException("Cannot delete cloud root");

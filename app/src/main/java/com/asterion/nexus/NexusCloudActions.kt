@@ -123,12 +123,26 @@ object NexusCloudActions {
             dialog.show()
         }
     }
+    fun delete(a:Activity,uri:Uri){
+        if(FgTeraboxDocumentsProvider.revisionForUri(uri)==null){error(a,"Reopen the versioned cloud folder before deleting");return}
+        run(a,"Inspect selected cloud file",{NexusCloudOperations.inspectSelected(a.applicationContext,uri)}){remote->
+            if(remote.md5.isEmpty()){error(a,"Provider did not expose a verifiable checksum");return@run}
+            AlertDialog.Builder(a).setTitle("Delete selected cloud original?")
+                .setMessage(remote.path+"\n"+android.text.format.Formatter.formatFileSize(a,remote.bytes)+
+                    "\n\nOnly this exact object in its authorized account is submitted. Recovery depends on the provider. Other originals and ratings are retained.")
+                .setNegativeButton("Cancel",null).setPositiveButton("Delete"){_,_->
+                    run(a,"Delete selected cloud original",{NexusCloudOperations.deleteSelected(a.applicationContext,uri,remote)}){showMove(a,it)}
+                }.show()
+        }
+    }
     private fun showMove(a:Activity,receipt:NexusCloudOperations.Move){
         val d=AlertDialog.Builder(a).setTitle(when(receipt.state){
+            "DELETED"->"Deletion verified"
+            "ABSENT_UNCONFIRMED"->"Original absent; deletion unconfirmed"
             "MOVED"->"Move verified"
             "ROLLED_BACK"->"Rollback verified"
-            else->"Move outcome unresolved"
-        }).setMessage(receipt.original.path+"\n→ "+receipt.target+"\n\n"+receipt.state+
+            else->if(receipt.kind=="DELETE")"Deletion outcome unresolved" else "Move outcome unresolved"
+        }).setMessage(receipt.original.path+(if(receipt.kind=="DELETE")"" else "\n→ "+receipt.target)+"\n\n"+receipt.state+
             if(receipt.error.isEmpty())"" else "\n"+receipt.error).setPositiveButton("Close",null)
         if(receipt.state=="MOVED")d.setNeutralButton("Undo"){_,_->
             AlertDialog.Builder(a).setTitle("Restore original location?")

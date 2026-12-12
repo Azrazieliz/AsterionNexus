@@ -402,6 +402,10 @@ object NexusFileDetails {
                 text="Move or rename"
                 setOnClickListener{NexusCloudActions.move(activity,uri)}
             })
+            if(FgTeraboxDocumentsProvider.revisionForUri(uri)!=null)body.addView(android.widget.Button(activity).apply{
+                text="Delete selected original"
+                setOnClickListener{closeSheet();NexusCloudActions.delete(activity,uri)}
+            })
         }
         NexusDeviceOrganization.treeFor(activity,uri)?.let{tree->
             body.addView(android.widget.Button(activity).apply{

@@ -23,7 +23,7 @@ object NexusCloudOperations {
             (md5.isEmpty()||other.md5.isEmpty()||md5==other.md5)
     }
     data class ArtworkBinding(val imageId:Int,val sourceUri:String,val sha:String,val sourceFolder:String,val sourceRelative:String,val destinationRelative:String)
-    data class Move(val id:String,val original:Remote,val target:String,val state:String,val updated:Long,val error:String,val artwork:ArtworkBinding?=null)
+    data class Move(val id:String,val original:Remote,val target:String,val state:String,val updated:Long,val error:String,val artwork:ArtworkBinding?=null,val kind:String="MOVE",val deleteAccepted:Boolean=false)
     private fun path(input:String):String{
         require(input.length in 2..4096&&input.startsWith("/")&&!input.endsWith("/")&&!input.contains('\\'))
         require(input.drop(1).split('/').all{it.isNotBlank()&&it!="."&&it!=".."&&it.none{c->c.isISOControl()}})
@@ -64,7 +64,7 @@ object NexusCloudOperations {
         val value=JSONObject().put("version",1).put("id",move.id).put("account",move.original.account)
             .put("fs_id",move.original.fsId).put("source",move.original.path).put("bytes",move.original.bytes)
             .put("md5",move.original.md5).put("target",move.target).put("state",move.state)
-            .put("updated",move.updated).put("error",move.error.take(100))
+            .put("updated",move.updated).put("error",move.error.take(100)).put("kind",move.kind).put("deleteAccepted",move.deleteAccepted)
         move.artwork?.let{a->value.put("artwork",JSONObject().put("image_id",a.imageId).put("uri",a.sourceUri).put("sha",a.sha)
             .put("source_folder",a.sourceFolder).put("source_relative",a.sourceRelative).put("destination_relative",a.destinationRelative))}
         val file=journal(context,move.id);val out=file.startWrite()
@@ -81,7 +81,7 @@ object NexusCloudOperations {
             j.getLong("bytes"),j.getString("md5")),path(j.getString("target")),j.getString("state"),
             j.getLong("updated"),j.optString("error"),j.optJSONObject("artwork")?.let{a->
                 ArtworkBinding(a.getInt("image_id"),a.getString("uri"),a.getString("sha"),a.getString("source_folder"),
-                    a.getString("source_relative"),a.getString("destination_relative"))})
+                    a.getString("source_relative"),a.getString("destination_relative"))},j.optString("kind","MOVE"),j.optBoolean("deleteAccepted"))
     }
     fun history(context:Context,limit:Int=60):List<Move>{
         require(limit in 1..200)
@@ -217,12 +217,61 @@ object NexusCloudOperations {
         if(!undo)NexusRegistry(context).resolveOrganizationReview(move.original.account,move.original.path,move.original.fsId)
         return state(context,move,if(undo)"ROLLED_BACK" else "MOVED")
     }
+    /** Exact cloud delete is independent of moves and never uses an
+     * automatic cleanup, duplicate deletion, or different provider account. */
+    @Synchronized fun deleteSelected(context:Context,uri:Uri,expected:Remote):Move{
+        val selection=com.openlocal.office.core.FgTeraboxDocumentsProvider.revisionForUri(uri)
+            ?:error("Reopen the versioned cloud folder before deleting")
+        val file=com.openlocal.office.core.FgTeraboxDocumentsProvider.scopedFile(uri)
+        check(file.scope==expected.account&&file.path==expected.path&&file.size==expected.bytes&&
+            selection.objectId==expected.fsId&&expected.md5.isNotEmpty()){"Exact selected cloud revision required"}
+        return NexusPublicationLock.withFolderLocks(context.filesDir,expected.account,listOf(parent(expected.path)),{Thread.currentThread().isInterrupted}){
+            check(!NexusCloudTreeOrganization.conflicts(context,expected.account,listOf(expected.path))){"Reconcile the affected cloud operation first"}
+            val client=FgTeraboxClient.forScope(context,expected.account)
+            val actual=inspect(client,expected.account,expected.path,selection)
+            check(expected==actual){"Selected source changed"}
+            var entry=persist(context,Move(UUID.randomUUID().toString(),expected,expected.path,"REQUESTED",System.currentTimeMillis(),"",kind="DELETE"))
+            try{
+                client.deleteSelectedCloud(expected.account,selection,expected.md5)
+                entry=persist(context,entry.copy(deleteAccepted=true,updated=System.currentTimeMillis()))
+                reconcileDeletion(context,entry)
+            }catch(e:Exception){state(context,entry,"UNKNOWN",e.javaClass.simpleName)}
+        }
+    }
+    private fun reconcileDeletion(context:Context,entry:Move):Move{
+        val selected=entry.original
+        val client=FgTeraboxClient.forScope(context,selected.account)
+        try{
+            client.requireScope(selected.account)
+            var complete=false
+            var pathReused=false
+            for(page in 1..100){
+                val rows=client.listPage(parent(selected.path),page)
+                for(i in 0 until rows.length()){
+                    val row=rows.optJSONObject(i)?:continue
+                    if(row.optString("path")==selected.path){
+                        if(row.optLong("fs_id",-1)==selected.fsId)
+                            return state(context,entry,"UNKNOWN","Selected original is still listed")
+                        pathReused=true
+                    }
+                }
+                if(rows.length()<FgTeraboxClient.pageSize()){complete=true;break}
+            }
+            client.requireScope(selected.account)
+            if(!complete)return state(context,entry,"UNKNOWN","Cloud folder listing incomplete")
+            if(!entry.deleteAccepted)return state(context,entry,"ABSENT_UNCONFIRMED","Original absent; provider deletion was not acknowledged")
+            // Index invalidation is limited to the exact account and a
+            // confirmed empty path. Preserve independent originals and ratings.
+            if(!pathReused)FgTeraboxSearchIndex(context,client,selected.account,null).use{it.noteDeleted(selected.account,selected.path)}
+            return state(context,entry,"DELETED")
+        }catch(e:Exception){return state(context,entry,"UNKNOWN","Fresh cloud deletion readback unavailable")}
+    }
     @Synchronized fun reconcile(context:Context,id:String):Move{
         val entry=load(context,id)
         return NexusPublicationLock.withFolderLocks(context.filesDir,entry.original.account,
             listOf(parent(entry.original.path),parent(entry.target)),{Thread.currentThread().isInterrupted}){
             when(entry.state){
-                "REQUESTED","UNKNOWN"->reconcileInternal(context,entry,false)
+                "REQUESTED","UNKNOWN"->if(entry.kind=="DELETE")reconcileDeletion(context,entry) else reconcileInternal(context,entry,false)
                 "UNDO_REQUESTED","UNDO_UNKNOWN"->reconcileInternal(context,entry,true)
                 else->entry
             }
