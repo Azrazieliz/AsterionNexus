@@ -24,6 +24,19 @@ class NetworkRouteTest {
         assertEquals("http",NetworkRoute.acquisitionMode("http"))
         assertEquals("socks5",NetworkRoute.acquisitionMode("socks5"))
     }
+    @Test fun diagnosticNeverTestsAnotherProxyModeHostOrPort(){
+        val saved=NetworkRoute.Route("http","proxy.example",8080)
+        assertEquals(saved,NetworkRoute.diagnosticRoute(saved,saved))
+        assertEquals(saved,NetworkRoute.diagnosticRoute(saved,null))
+        assertEquals(NetworkRoute.Route("vpn"),NetworkRoute.diagnosticRoute(NetworkRoute.Route("direct"),null))
+        for(draft in listOf(saved.copy(mode="socks5"),saved.copy(host="other.example"),
+            saved.copy(port=8081),NetworkRoute.Route("direct"),NetworkRoute.Route("vpn"))){
+            assertThrows(IllegalStateException::class.java){NetworkRoute.diagnosticRoute(saved,draft)}
+        }
+        assertThrows(IllegalStateException::class.java){
+            NetworkRoute.diagnosticRoute(NetworkRoute.Route("vpn"),NetworkRoute.Route("direct"))
+        }
+    }
     @Test fun invalidConfiguredProxyDoesNotBecomeDirect(){
         assertThrows(IllegalArgumentException::class.java){
             NetworkRoute.validatedRoute("http","",8080)

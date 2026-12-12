@@ -178,8 +178,8 @@ internal object NetworkRoute {
     /** Explicitly observe the same admitted egress that acquisitions use.
      * The diagnostic must not test an ordinary connection when a selected
      * VPN disconnects, nor use a different site's route for the probe host. */
-    private fun probeCountry(context:Context,route:Route,now:Long):VerifiedExit {
-        val conn=openOnAcquisitionRoute(context,route,URL("https://ipwho.is/"))
+    private fun probeCountry(binding:AcquisitionBinding,now:Long):VerifiedExit {
+        val conn=binding.open("https://ipwho.is/")
         conn.instanceFollowRedirects=false
         conn.connectTimeout=8000
         conn.readTimeout=8000
@@ -210,8 +210,21 @@ internal object NetworkRoute {
             return VerifiedExit(ip,country,now)
         }finally{conn.disconnect()}
     }
-    private fun publisherExit(context:Context,url:String):VerifiedExit =
-        probeCountry(context,acquisitionRoute(context,url),android.os.SystemClock.elapsedRealtime())
+    /** Never probe a different saved proxy for an unsaved draft. Capture
+     * the admitted exit so a concurrent edit cannot redirect the diagnostic. */
+    internal fun diagnosticRoute(saved:Route,requested:Route?):Route{
+        check(requested==null||requested==saved){"Route changed. Save or load the source route before checking."}
+        return if(acquisitionMode(saved.mode)=="vpn")Route("vpn") else validatedRoute(saved.mode,saved.host,saved.port)
+    }
+    private fun publisherExit(context:Context,url:String,requested:Route?):VerifiedExit {
+        val saved=checkNotNull(configured(context,url)){"Enter a valid source domain"}
+        val route=diagnosticRoute(saved,requested)
+        val binding=bindRoute(context,url,url,route)
+        val exit=probeCountry(binding,android.os.SystemClock.elapsedRealtime())
+        binding.checkCurrent()
+        check(configured(context,url)==saved){"Saved route changed. Check again."}
+        return exit
+    }
 
     /** Acquisition must use a real alternate egress, not the owner's
      * ordinary unconfigured connection. Historical direct selections mean
@@ -266,7 +279,9 @@ internal object NetworkRoute {
     }
     fun bindAcquisition(context:Context,publisher:String,selected:String=publisher):AcquisitionBinding{
         val app=context.applicationContext
-        val route=acquisitionRoute(app,publisher,selected)
+        return bindRoute(app,publisher,selected,acquisitionRoute(app,publisher,selected))
+    }
+    private fun bindRoute(app:Context,publisher:String,selected:String,route:Route):AcquisitionBinding{
         val network=if(route.mode=="vpn")activeVpnNetwork(app)else null
         return AcquisitionBinding(app,publisher,selected,route,network).also{it.checkCurrent()}
     }
@@ -294,8 +309,8 @@ internal object NetworkRoute {
     }
 
     /** Explicit diagnostic; region information is descriptive only. */
-    fun verifyVpnExit(context:Context,url:String):String {
-        val exit=publisherExit(context,url)
+    fun verifyVpnExit(context:Context,url:String,requested:Route?=null):String {
+        val exit=publisherExit(context,url,requested)
         return "Observed public exit: "+exit.ip+" · "+exit.country+
             " · source access not tested"
     }
