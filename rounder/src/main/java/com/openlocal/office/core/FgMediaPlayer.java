@@ -55,6 +55,7 @@ public final class FgMediaPlayer implements AutoCloseable {
     private final boolean wasFullscreen;
     private final boolean wasKeepScreenOn;
     private final ExoPlayer player;
+    private AutoCloseable audioSubscription;
     private final ExecutorService io=Executors.newSingleThreadExecutor();
     private volatile boolean closed;
     private volatile boolean fallbackStarted;
@@ -136,6 +137,25 @@ public final class FgMediaPlayer implements AutoCloseable {
         player=new ExoPlayer.Builder(activity).build();
         player.setSeekParameters(SeekParameters.EXACT);
         display.setPlayer(player);
+        final Button audioToggle=new Button(activity);
+        audioToggle.setAllCaps(false);audioToggle.setTextColor(-1);
+        audioToggle.setTextSize(12);audioToggle.setPadding(0,0,0,0);
+        audioToggle.setBackgroundColor(0x00000000);
+        audioToggle.setContentDescription("Toggle Nexus application audio");
+        audioToggle.setOnClickListener(v->{
+            try{FgApplicationAudio.setMuted(activity,!FgApplicationAudio.muted(activity));}
+            catch(RuntimeException e){android.widget.Toast.makeText(activity,"Audio preference could not be saved",android.widget.Toast.LENGTH_SHORT).show();}
+        });
+        player.setVolume(0f); // Fail quiet if the preference service is unavailable.
+        try{
+            audioSubscription=FgApplicationAudio.observe(activity,muted->{
+                if(closed)return;
+                player.setVolume(FgApplicationAudio.volume(muted,false));
+                audioToggle.setText(muted?"Unmute":"Mute");
+                audioToggle.setContentDescription(muted?"Unmute Nexus application audio":"Mute Nexus application audio");
+            });
+        }catch(RuntimeException e){audioToggle.setText("Audio");}
+
         if(video){
             // Some Media3 Controller layouts retain the legacy seek buttons
             // even when PlayerView flags are false. Hide only the competing
@@ -154,7 +174,7 @@ public final class FgMediaPlayer implements AutoCloseable {
         title.setText(filename);
         title.setTextColor(0xffffffff);
         title.setBackgroundColor(0xcc152039);
-        title.setPadding(20,16,150,16);
+        title.setPadding(20,16,(int)(170*activity.getResources().getDisplayMetrics().density),16);
         title.setTextSize(14);
         if(!video)root.addView(title,new FrameLayout.LayoutParams(-1,-2,Gravity.TOP));
         Button back=new Button(activity);
@@ -162,6 +182,10 @@ public final class FgMediaPlayer implements AutoCloseable {
         back.setOnClickListener(v->onExit.run());
         if(!video){
             root.addView(back,new FrameLayout.LayoutParams(-2,-2,Gravity.TOP|Gravity.RIGHT));
+            float audioDp=activity.getResources().getDisplayMetrics().density;
+            FrameLayout.LayoutParams audioParams=new FrameLayout.LayoutParams((int)(76*audioDp),(int)(48*audioDp),Gravity.TOP|Gravity.RIGHT);
+            audioParams.rightMargin=(int)(88*audioDp);
+            root.addView(audioToggle,audioParams);
             if(onDetails!=null){title.setOnClickListener(v->onDetails.run());title.setContentDescription("File details: "+filename);title.setFocusable(true);}
         }
         else {
@@ -204,6 +228,7 @@ public final class FgMediaPlayer implements AutoCloseable {
             videoTitle.setTextColor(-1);videoTitle.setSingleLine(true);
             videoTitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
             heading.addView(videoTitle,new LinearLayout.LayoutParams(0,-2,1f));
+            heading.addView(audioToggle,new LinearLayout.LayoutParams((int)(68*dp),(int)(48*dp)));
             if(onDetails!=null){
                 Button details=new Button(activity);details.setText("Details");details.setTextColor(-1);
                 details.setAllCaps(false);details.setBackgroundColor(0x00000000);
@@ -1082,6 +1107,7 @@ public final class FgMediaPlayer implements AutoCloseable {
     @Override public void close(){
         if(closed)return;
         closed=true;session++;
+        if(audioSubscription!=null){try{audioSubscription.close();}catch(Exception ignored){}audioSubscription=null;}
         clearOpeningPoster();
         if(frameDeadline!=null)frameHandler.removeCallbacks(frameDeadline);
         if(growing!=null){growing.cancelled=true;growing.wake();}

@@ -17,6 +17,8 @@ import java.util.function.Consumer;
 public final class FgMediaPreview implements AutoCloseable {
     private final TextureView view;
     private final ExoPlayer player;
+    private AutoCloseable audioSubscription;
+    private boolean closed;
 
     public FgMediaPreview(Context context, Uri uri, Runnable ready, Runnable failed,
                           Consumer<Float> aspectRatio) {
@@ -31,6 +33,9 @@ public final class FgMediaPreview implements AutoCloseable {
             .build();
         player.setVideoTextureView(view);
         player.setVolume(0f);
+        try{audioSubscription=FgApplicationAudio.observe(context,muted->{
+            if(!closed)player.setVolume(FgApplicationAudio.volume(muted,true));
+        });}catch(RuntimeException ignored){/* Inline playback remains silent. */}
         player.setAudioAttributes(AudioAttributes.DEFAULT, false);
         player.setRepeatMode(Player.REPEAT_MODE_ONE);
         player.addListener(new Player.Listener() {
@@ -54,6 +59,9 @@ public final class FgMediaPreview implements AutoCloseable {
     public void pause() { player.pause(); }
 
     @Override public void close() {
+        if(closed)return;
+        closed=true;
+        if(audioSubscription!=null){try{audioSubscription.close();}catch(Exception ignored){}audioSubscription=null;}
         player.clearVideoTextureView(view);
         player.release();
     }
