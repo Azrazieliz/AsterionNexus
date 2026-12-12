@@ -233,3 +233,26 @@ At source checkpoint `cc18ae0f9ac984c534aa3a0cc35c2280b56c11ba`, all nine broad 
 Owner approved two Android source fixes only. Nexus advances the Files dependency from immutable WP09 `0fdb60ae13975f1c1f4b2d9d5e711a82123082fe` to its isolated direct descendant `ecfe079263e0c3aff8be32c58621cef6db0a818d` (tree `7509067391d1a717519ff196eae708a90206b09f`). The only upstream file changes fix the collection open callback’s live-panel scope and a Java field initializer in the result pane. The native ABI, lockfile, Android manifest, original checkpoint, and acceptance boundaries are unchanged. This source update is not an APK, a phone installation, or evidence that the first sixteen files exist.
 
 Owner also approved the bounded native compiler repair. The Nexus source candidate points to Files `1b1bc80aaef70f090361bf777487633ce5cd329c` (tree `957ac73d06690d3ccc4216603e45945fb3dd8559`). The final compiler log from the prior Java-corrected pin reported eight errors; only the six named Rust files were edited to address them. Runtime, packaging, ABI, and signer gates and the original source checkpoint remain in place. A gitlink is not native execution or physical acceptance.
+
+## 2026-12-12 follow-up before phone delivery
+
+This source follow-up starts from Nexus `3489dfa33c458936253fbc43b6cb056bcc7e4f2d`.
+The Files and Astra gitlinks are unchanged. The earlier APK is not this work.
+
+| Entry | New source evidence | Physical evidence still needed |
+| --- | --- | --- |
+| NX11-D023 / D053 / D056 | Rating and metadata paths hold the exact selected original/location and revision on read and at write; stale recognizer results cannot silently replace newer metadata; retain manual zero and intended slider precision. | Reopen with the exact installed APK and reproduce the owner’s Rating process stop with Android diagnostics. No crash cause inferred. |
+| NX11-D026 | Confirmation pins the exact reviewed checkpoint and signed construction queue through the document picker and durable handoff. | Run signed review and Character construction on the actual device under its own grant. |
+| NX11-D039 / D040 / D062 / D080 | No fallback to a sibling registration on the same host; registered module choices are explicit; direct links entered in External search go to the existing Downloads confirmation; incomplete coverage is not shown as a complete miss. Source details show title and host rather than a signed URL. | Replay both original URL entry attempts; confirm supported direct requests preserve their job ID and visible outcome through relaunch. Check current provider output only with its authorization. |
+| NX11-D047 / D070 / D074 | Scoped navigation preserves real parent and back targets, distinguishes Library folders from searching, and keeps Home control and coverage labels actionable. | Verify real-device presentation and remaining ambiguous annotation intent. |
+| NX11-D063 / D079 | Recovered delayed transfer choices cannot disappear while occupying a slot; edited route settings invalidate stale diagnostics and require the exact saved selection. | Verify the isolated service and approved routes with authorized inputs; no live routes were exercised. |
+| NX11-D017 / D033 | No same-looking original was merged and no provider declared working without exact evidence. | Still evidence-blocked. Inspect registered original/location and exact recorded sequence before any merge; separately authorize provider replay. |
+
+The offline Executable pack is separate from application installation.
+The importer reopens the exact nine signed first revisions privately under
+a separately supplied owner grant and checks the signed E09/K06 lineage.
+The 82-entry defect status roster above, including older
+issue #8 evidence, must not be reclassified as Android-verified from this
+source follow-up. Package creation, training and product acceptance are
+separate. No APK, pack containing real first editions, or phone execution is
+asserted by this tracker entry.
