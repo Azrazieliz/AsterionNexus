@@ -291,6 +291,15 @@ def check():
     assert 'recentBooks.isNotEmpty()&&reading.isEmpty()' not in home
     assert 'if(showRecent&&(homeLoading||(recentMedia==null&&!localMediaFailed)))' in home
     registry=(APP/"java/com/asterion/nexus/NexusRegistry.java").read_text(encoding="utf-8")
+    # Back can race an asynchronous reader/player save. Observe before taking the snapshot.
+    assert history.index("registerContentObserver(registry.historyChanges(watching)") < history.index("registry.recentContinuation(watching,4)")
+    assert "Channel.CONFLATED" in history and "for(update in updates)" in history
+    assert "updates.close()" in history and "resolver.unregisterContentObserver(observer)" in history
+    assert "notifyChange(historyChanges(watching),null,false)" in registry
+    for method,kind in (("Playback","true"),("Reading","false"),("Cloud","video"),("Device","video")):
+        writer=registry.split("public void note"+method+"Progress(",1)[1].split("\n    }",1)[0]
+        assert "committed=helper.getWritableDatabase().insertWithOnConflict" in writer and "!=-1L;" in writer
+        assert writer.index("finally{helper.close();}") < writer.index("if(committed)publishHistoryChange("+kind+");")
     assert 'searchPage(String query,int offset,int limit,String category)' in registry
     assert 'val chosenCategory=category' in shell and 'loadPage(reset=true)' in shell
     assert '"Audio"->m.startsWith("audio/")' in shell

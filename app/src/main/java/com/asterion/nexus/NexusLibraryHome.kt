@@ -94,14 +94,40 @@ private fun homeHistory(registry:NexusRegistry,watching:Boolean,enabled:Boolean,
     // history is being read. Pausing the host also cancels this lookup.
     if(!enabled||!refresh)return HomeHistory()
     return key(registry,watching,resume,retry){
+        val resolver=LocalContext.current.contentResolver
         val history by produceState(HomeHistory(loading=true)){
-            value=try{
-                val rows=kotlinx.coroutines.withTimeoutOrNull(12_000L){
-                    kotlinx.coroutines.runInterruptible(Dispatchers.IO){registry.recentContinuation(watching,4)}
+            // onPause writes asynchronously. Subscribe before the first read:
+            // a commit during the query must queue another read, not disappear.
+            val updates=kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
+            val observer=object:android.database.ContentObserver(null){
+                override fun onChange(selfChange:Boolean){updates.trySend(Unit)}
+            }
+            val registered=runCatching{
+                resolver.registerContentObserver(registry.historyChanges(watching),false,observer)
+            }.isSuccess
+            try{
+                updates.trySend(Unit)
+                var fallback=!registered
+                for(update in updates){
+                    value=try{
+                        val rows=kotlinx.coroutines.withTimeoutOrNull(12_000L){
+                            kotlinx.coroutines.runInterruptible(Dispatchers.IO){registry.recentContinuation(watching,4)}
+                        }
+                        if(rows==null)HomeHistory(failed=true) else HomeHistory(rows)
+                    }catch(cancelled:CancellationException){throw cancelled}
+                    catch(_:Exception){HomeHistory(failed=true)}
+                    if(!registered){
+                        // One bounded catch-up if the observer was refused. Never poll.
+                        if(!fallback)break
+                        fallback=false
+                        kotlinx.coroutines.delay(1000L)
+                        updates.trySend(Unit)
+                    }
                 }
-                if(rows==null)HomeHistory(failed=true) else HomeHistory(rows)
-            }catch(cancelled:CancellationException){throw cancelled}
-            catch(_:Exception){HomeHistory(failed=true)}
+            }finally{
+                updates.close()
+                if(registered)runCatching{resolver.unregisterContentObserver(observer)}
+            }
         }
         history
     }

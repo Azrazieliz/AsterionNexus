@@ -1205,10 +1205,21 @@ public final class NexusRegistry {
         requireRatingIdentity(sha);
         if(duration<=0||position<0||position>=duration)throw new IllegalArgumentException("Invalid playback progress");
         Database helper=new Database(app);
+        boolean committed;
         try{
             ContentValues row=new ContentValues();row.put("sha256",sha);row.put("position_ms",position);row.put("duration_ms",duration);row.put("updated_at",System.currentTimeMillis());
-            helper.getWritableDatabase().insertWithOnConflict("playback_progress",null,row,SQLiteDatabase.CONFLICT_REPLACE);
+            committed=helper.getWritableDatabase().insertWithOnConflict("playback_progress",null,row,SQLiteDatabase.CONFLICT_REPLACE)!=-1L;
         }finally{helper.close();}
+        if(committed)publishHistoryChange(true);
+    }
+    // Cross-process invalidation only: never put a URI, title, account or progress value
+    // on the notification. Home always re-reads current, authorized registry rows.
+    Uri historyChanges(boolean watching){
+        return Uri.parse("content://"+app.getPackageName()+".download-events/continue-"+(watching?"watch":"read"));
+    }
+    private void publishHistoryChange(boolean watching){
+        try{app.getContentResolver().notifyChange(historyChanges(watching),null,false);}
+        catch(RuntimeException ignored){/* A notification failure is not a failed save. */}
     }
     public long playbackPosition(String sha){
         requireRatingIdentity(sha);
@@ -1227,6 +1238,7 @@ public final class NexusRegistry {
         String scope=cloudScope(uri);
         if(scope==null||position<0||position>=total||identity==null||identity.isEmpty())return;
         Database helper=new Database(app);
+        boolean committed;
         try{
             ContentValues row=new ContentValues();
             row.put("scope",scope);row.put("kind",video?"watch":"read");row.put("identity",identity);
@@ -1234,8 +1246,9 @@ public final class NexusRegistry {
             row.put("position",position);row.put("total",total);row.put("updated_at",System.currentTimeMillis());
             long bytes=FgTeraboxDocumentsProvider.sizeHint(uri);if(bytes>=0)row.put("source_bytes",bytes);
             try{com.openlocal.office.core.FgCloudRevision.Selection revision=FgTeraboxDocumentsProvider.revisionForUri(uri);if(revision!=null)row.put("source_modified",revision.modified);}catch(IOException|IllegalArgumentException unavailable){}
-            helper.getWritableDatabase().insertWithOnConflict("cloud_progress",null,row,SQLiteDatabase.CONFLICT_REPLACE);
+            committed=helper.getWritableDatabase().insertWithOnConflict("cloud_progress",null,row,SQLiteDatabase.CONFLICT_REPLACE)!=-1L;
         }finally{helper.close();}
+        if(committed)publishHistoryChange(video);
     }
     public long cloudPlaybackPosition(Uri uri,String identity){return cloudPosition(uri,identity,true);}
     public long cloudPosition(Uri uri,String identity,boolean video){
@@ -1330,14 +1343,16 @@ public final class NexusRegistry {
         NexusDeviceRevision actual=NexusDeviceRevision.read(app,uri);
         if(actual==null||!identity.equals(actual.identity()))return;
         Database helper=new Database(app);
+        boolean committed;
         try{
             ContentValues row=new ContentValues();
             row.put("uri",uri.toString());row.put("kind",video?"watch":"read");row.put("identity",identity);
             row.put("mime",mime==null?"application/octet-stream":mime);row.put("name",label(name,"File"));
             row.put("position",position);row.put("total",total);row.put("updated_at",System.currentTimeMillis());
             row.put("source_bytes",actual.size());row.put("source_modified",actual.modified());
-            helper.getWritableDatabase().insertWithOnConflict("device_progress",null,row,SQLiteDatabase.CONFLICT_REPLACE);
+            committed=helper.getWritableDatabase().insertWithOnConflict("device_progress",null,row,SQLiteDatabase.CONFLICT_REPLACE)!=-1L;
         }finally{helper.close();}
+        if(committed)publishHistoryChange(video);
     }
 
     public long devicePosition(Uri uri,String identity,boolean video){
@@ -1499,11 +1514,13 @@ public final class NexusRegistry {
         requireRatingIdentity(sha);
         if(position<0||total<1||position>=total)throw new IllegalArgumentException("Invalid reading progress");
         Database helper=new Database(app);
+        boolean committed;
         try{
             ContentValues row=new ContentValues();
             row.put("sha256",sha);row.put("position",position);row.put("total",total);row.put("updated_at",System.currentTimeMillis());
-            helper.getWritableDatabase().insertWithOnConflict("reading_progress",null,row,SQLiteDatabase.CONFLICT_REPLACE);
+            committed=helper.getWritableDatabase().insertWithOnConflict("reading_progress",null,row,SQLiteDatabase.CONFLICT_REPLACE)!=-1L;
         }finally{helper.close();}
+        if(committed)publishHistoryChange(false);
     }
     public int readingPosition(String sha){
         requireRatingIdentity(sha);
