@@ -43,7 +43,7 @@ internal data class NexusCreatorFit(
             return value
         }
 
-        fun component(profile: String): String = when (profile) {
+        fun component(profile: String, currentPlan: Boolean = true): String = when (profile) {
             "E01" -> "Drawing · colour flow"
             "E02" -> "Scene · radiance flow"
             "E03" -> "Geometry · surface normals"
@@ -54,14 +54,14 @@ internal data class NexusCreatorFit(
             "E08" -> "Perception · matching spatial positions"
             "E09" -> "File Creator · structure continuation"
             else -> error("Unknown learning component")
-        }
+        } + if (currentPlan && profile in NexusCreatorCodec.supported) " and codec reconstruction" else ""
 
         fun needs(profile: String): String = when (profile) {
             "E01", "E02" -> "Opaque PNG, JPEG or WebP images, at least 8 × 8 pixels"
             "E08" -> "Opaque PNG, JPEG or WebP images with spatial colour variation, at least 8 × 8 pixels"
             "E03" -> "Wavefront OBJ meshes, at least 16 triangular faces"
             "E04" -> "Calibrated two-hinge ZIP: at least 17 RGB frames, rig, camera, clock and SHA-256 manifest"
-            "E05", "E06" -> "PCM16 WAV, mono or stereo, 8–192 kHz, at least 32 sample frames"
+            "E05", "E06" -> "PCM16 WAV, mono or stereo, 8–192 kHz, at least 32 sample frames. Use one sample rate for all files"
             "E07" -> "UTF-8 text, at least 32 bytes"
             "E09" -> "Structured UTF-8 text such as JSON or source, at least 32 bytes"
             else -> error("Only an Executable can use this acquisition path")
@@ -92,7 +92,8 @@ internal fun CreatorFitStatus(task: NexusCreatorTask, enabled: Boolean, resume: 
     }
     HorizontalDivider()
     Text("Private learning", style = MaterialTheme.typography.titleMedium)
-    Text(NexusCreatorFit.component(task.profile), style = MaterialTheme.typography.bodyMedium)
+    // Do not retrospectively label older checkpoints with today's codec objective.
+    Text(NexusCreatorFit.component(task.profile, currentPlan = false), style = MaterialTheme.typography.bodyMedium)
     val checkpoint = fit
     when {
         failed -> {
