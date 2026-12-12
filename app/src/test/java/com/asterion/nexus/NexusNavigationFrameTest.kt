@@ -48,6 +48,55 @@ class NexusNavigationFrameTest {
             assertNull(NexusNavigationFrame.libraryChoice(route))
     }
 
+    @Test fun crossDestinationBackRemembersTheChangedInnerFrameOnly(){
+        val folders=NexusNavigationFrame("Library","Books","private title",true,"second account",true)
+        val transfers=folders.copy(section="Transfers",query="",search=false)
+        val retained=mutableMapOf<String,NexusNavigationFrame>()
+        fun remember(frame:NexusNavigationFrame){retained[NexusNavigationFrame.destination(frame.section)]=frame}
+        assertEquals(transfers,folders.returnTarget(transfers,::remember))
+        assertEquals(folders,NexusNavigationFrame.resumeDestination(folders.copy(section="Home"),retained["Library"]))
+        assertEquals(folders.copy(query="",search=false),NexusNavigationFrame.explicitRoute(transfers,"Library",retained["Library"]))
+        retained.clear()
+        val home=folders.copy(section="Home",query="",search=false)
+        assertEquals(home,folders.returnTarget(home,::remember))
+        assertNull(home.returnTarget(null,::remember))
+        assertTrue(retained.isEmpty())
+        assertEquals(home,transfers.returnTarget(null,::remember))
+        assertEquals(transfers,retained["Downloading"])
+    }
+
+    @Test fun automationDoesNotCarryPrivateSearchAndBackReturnsToTheExactFolder(){
+        val folder=NexusNavigationFrame("Library","Books","private title",true,"second account",true)
+        val notice=folder.copy(section="Activity",query="",search=false)
+        for(stale in listOf(null,folder.copy(section="Activity"))){
+            val next=NexusNavigationFrame.explicitRoute(folder,"Activity",stale)
+            assertEquals(notice,next)
+            assertEquals(folder,next.returnTarget(folder){assertEquals(notice,it)})
+        }
+    }
+
+    @Test fun nestedAndRootFoldersCloseSearchBeforeChangingPhysicalScope(){
+        for(hasParent in listOf(false,true)){
+            for(text in listOf("","  ","needle")){
+                assertEquals(NexusNavigationFrame.FolderBack.CLOSE_SEARCH,
+                    NexusNavigationFrame.folderBack(true,text,hasParent))
+            }
+            assertEquals(NexusNavigationFrame.FolderBack.CLOSE_SEARCH,
+                NexusNavigationFrame.folderBack(false,"hidden filter",hasParent))
+        }
+        assertEquals(NexusNavigationFrame.FolderBack.UP,NexusNavigationFrame.folderBack(false,"",true))
+        assertEquals(NexusNavigationFrame.FolderBack.DEFER,NexusNavigationFrame.folderBack(false,"",false))
+    }
+
+    @Test fun specialistScreensDoNotShowAStaleCheckedDestination(){
+        for(screen in listOf("Core:AdvancedSearch","Library:DeviceFolders","Collections","Acquire:Pixiv",
+            "Core:PluginManager","Indexed sources:site"))
+            assertNull(NexusNavigationFrame.visibleChoice(screen))
+        for((screen,label) in mapOf("Library" to "Folders","Review:files" to "Review","Creators" to "Modules",
+            "Activity" to "Activity","Transfers" to "Transfers","Astra:Art" to "Art"))
+            assertEquals(label,NexusNavigationFrame.visibleChoice(screen))
+    }
+
     @Test fun coldRelaunchRetainsAccountsFiltersAndSearchInOrder() {
         val frames = listOf(
             NexusNavigationFrame("Library", "Books", "", true, "account-one", false),

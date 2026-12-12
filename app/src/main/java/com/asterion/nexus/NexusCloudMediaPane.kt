@@ -219,6 +219,7 @@ internal fun NexusCloudMediaPane(
     onAccount: (String) -> Unit = {},
     requestedFolder:NexusFolderTarget?=null,
     onFolderRequestConsumed:()->Unit={},
+    searchVisible:Boolean,
     onClearQuery: () -> Unit,
     onManageSources: () -> Unit
 ) {
@@ -314,6 +315,7 @@ internal fun NexusCloudMediaPane(
 
     fun navigate(target: String, owner: String) {
         val changed=folder!=target||folderScope!=owner
+        if(searchVisible||query.isNotBlank())onClearQuery()
         folder = target
         folderScope = owner
         preferences.edit().putString(folderKey, target).putString(ownerKey, owner).apply()
@@ -334,9 +336,10 @@ internal fun NexusCloudMediaPane(
 
     // In aggregate browsing, reaching the top-level parent restores the
     // aggregate root. Explicit account selection keeps its own root.
-    BackHandler(enabled = path != "/" || query.isNotBlank() ||
-        accountScope.isEmpty()&&activeAccount.isNotEmpty()) {
-        if(query.isNotBlank())onClearQuery() else up()
+    val back=NexusNavigationFrame.folderBack(searchVisible,query,
+        path!="/"||accountScope.isEmpty()&&activeAccount.isNotEmpty())
+    BackHandler(enabled=back!=NexusNavigationFrame.FolderBack.DEFER) {
+        if(back==NexusNavigationFrame.FolderBack.CLOSE_SEARCH)onClearQuery() else up()
     }
     if (browse.available && selected.isNotEmpty() && searchAllFolders && query.trim().length >= 2) {
         BackHandler { searchAllFolders = false; onClearQuery() }
@@ -355,7 +358,6 @@ internal fun NexusCloudMediaPane(
             onFolder = { target, owner ->
                 navigate(target, owner)
                 searchAllFolders = false
-                onClearQuery()
             }, onOpen = onOpen)
         return
     }

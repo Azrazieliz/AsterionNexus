@@ -9,7 +9,25 @@ internal data class NexusNavigationFrame(
 ){
     fun encode():String=JSONObject().put("section",section).put("category",category)
         .put("query",query).put("cloud",cloud).put("account",account).put("search",search).toString()
+    /** Popping within a destination must not leave the popped page selected.
+     * Crossing a boundary, however, must remember the exact page being left. */
+    fun returnTarget(previous:NexusNavigationFrame?,rememberLeaving:(NexusNavigationFrame)->Unit):NexusNavigationFrame?{
+        val target=previous?:if(section=="Home")return null else copy(section="Home",query="",search=false)
+        if(destination(section)!=destination(target.section))rememberLeaving(this)
+        return target
+    }
+
+    enum class FolderBack { CLOSE_SEARCH, UP, DEFER }
+
     companion object{
+        // A visible empty search field still owns Back. Handle hidden legacy
+        // text too, so no undismissable filter survives in a physical folder.
+        fun folderBack(searchVisible:Boolean,query:String,hasParent:Boolean):FolderBack=when{
+            searchVisible||query.isNotBlank()->FolderBack.CLOSE_SEARCH
+            hasParent->FolderBack.UP
+            else->FolderBack.DEFER
+        }
+
         fun resumeDestination(requested:NexusNavigationFrame,saved:NexusNavigationFrame?):NexusNavigationFrame=
             saved?.takeIf{destination(it.section)==destination(requested.section)}?:requested
 
@@ -20,13 +38,26 @@ internal data class NexusNavigationFrame(
                 val scope=saved?.takeIf{it.cloud&&destination(it.section)=="Library"}?:previous
                 return scope.copy(section="Library",query="",search=false)
             }
-            return saved?.takeIf{it.section==route}?:previous.copy(section=route,query="",search=false)
+            val target=saved?.takeIf{it.section==route}?:previous.copy(section=route)
+            // An explicit choice opens that screen, not an earlier folder
+            // search. Destination switching and Back restore complete frames.
+            return target.copy(query="",search=false)
         }
 
         // Do not mark the last top-level choice as the currently visible screen.
         fun libraryChoice(section:String):String?=when(section){
             "Home"->"Home"
             "Library","CoreGallery"->"Folders"
+            else->null
+        }
+
+        fun visibleChoice(section:String):String?=when{
+            destination(section)=="Library"->libraryChoice(section)
+            section.startsWith("Astra:")->section.substringAfter(":")
+            section=="Review:files"->"Review"
+            section=="Creators"->"Modules"
+            section in setOf("Activity","Taxonomy","Review","Asterion Bridges",
+                "Modules","Suggestions","Search","Transfers")->section
             else->null
         }
 

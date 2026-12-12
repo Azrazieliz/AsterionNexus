@@ -101,6 +101,7 @@ fun NexusCorePane(section:String,onRoute:(String)->Unit,activityExtras:@Composab
             AppDestination.Dashboard->when(screen){
                 AppDestination.ImageViewer->returnFromScreen()
                 AppDestination.FolderBrowser,AppDestination.BulkOperations->onRoute("CoreGallery")
+                AppDestination.Search,AppDestination.AdvancedSearch,AppDestination.SemanticSearch->onRoute("CoreGallery")
                 else->openGallery("Core:LibraryBrowser")
             }
             // Review's Gallery action opens the host's registered Library,

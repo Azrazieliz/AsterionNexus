@@ -106,6 +106,7 @@ private fun children(context:Context,tree:Uri,id:String,offset:Int):DevicePage{
 internal fun NexusDeviceFolders(
     category:String,query:String,modifier:Modifier=Modifier,
     onOpen:(Uri,String,String,Int)->Unit,
+    searchVisible:Boolean,onClearQuery:()->Unit,
     requestedFolder:List<String> = emptyList(),
     onFolderRequestConsumed:()->Unit={},
     indexedContent:@Composable ()->Unit
@@ -153,6 +154,7 @@ internal fun NexusDeviceFolders(
     fun rootName(uri:Uri)=runCatching{DocumentsContract.getTreeDocumentId(uri).substringAfterLast('/').substringAfterLast(':')}
         .getOrNull()?.ifBlank{"Device folder"}?:"Device folder"
     fun select(uri:Uri){
+        if(searchVisible||query.isNotBlank())onClearQuery()
         treeText=uri.toString()
         history=listOf(DocumentsContract.getTreeDocumentId(uri))
         names=listOf(rootName(uri))
@@ -196,7 +198,11 @@ internal fun NexusDeviceFolders(
         else{treeText="";history=emptyList();names=emptyList()}
         error=""
     }
-    BackHandler(enabled=treeText.isNotEmpty()){if(tree==null){treeText="";history=emptyList();names=emptyList()}else up()}
+    val back=NexusNavigationFrame.folderBack(searchVisible,query,treeText.isNotEmpty())
+    BackHandler(enabled=back!=NexusNavigationFrame.FolderBack.DEFER){
+        if(back==NexusNavigationFrame.FolderBack.CLOSE_SEARCH)onClearQuery()
+        else if(tree==null){treeText="";history=emptyList();names=emptyList()}else up()
+    }
     val picker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()){uri->
         if(uri!=null){
             runCatching{
@@ -398,7 +404,11 @@ internal fun NexusDeviceFolders(
                 }){row,cellSize,onRatio->
                     DeviceTile(row,version(row) in selected,cellSize,onRatio,onLong={toggle(row)},onOpen={
                         if(selected.isNotEmpty())toggle(row)
-                        else if(row.folder){history=history+row.id;names=names+row.name}
+                        else if(row.folder){
+                            // The matched directory name need not occur in any child.
+                            if(searchVisible||query.isNotBlank())onClearQuery()
+                            history=history+row.id;names=names+row.name
+                        }
                         else onOpen(row.uri,row.mime,row.name,-1)
                     })
                 }

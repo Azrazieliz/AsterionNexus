@@ -144,24 +144,26 @@ class NexusPremiumHomeActivity : ComponentActivity() {
         if(refresh){queryTask?.let(queryHandler::removeCallbacks);loadPage(reset=true)}
         persistNavigation()
     }
+    private val destinationContext by lazy { getSharedPreferences("nexus_destination_context",Context.MODE_PRIVATE) }
+    private fun rememberDestination(current:NexusNavigationFrame){
+        destinationContext.edit().putString(NexusNavigationFrame.destination(current.section),current.encode()).apply()
+    }
     private fun navigate(route:String){
         if(route==activeSection)return
         val previous=frame()
         val from=NexusNavigationFrame.destination(previous.section)
         val to=NexusNavigationFrame.destination(route)
-        val settings=getSharedPreferences("nexus_destination_context",Context.MODE_PRIVATE)
-        settings.edit().putString(from,previous.encode()).apply()
-        val retained=if(from!=to)NexusNavigationFrame.decode(settings.getString(to,"").orEmpty())else null
+        rememberDestination(previous)
+        val retained=if(from!=to)NexusNavigationFrame.decode(destinationContext.getString(to,"").orEmpty())else null
         val target=NexusNavigationFrame.explicitRoute(previous,route,retained)
         recordFrame()
         restore(target)
     }
     private fun switchDestination(fallback:String){
         val current=frame()
-        val settings=getSharedPreferences("nexus_destination_context",Context.MODE_PRIVATE)
-        settings.edit().putString(NexusNavigationFrame.destination(current.section),current.encode()).apply()
+        rememberDestination(current)
         val requested=current.copy(section=fallback,query="",search=false)
-        val saved=NexusNavigationFrame.decode(settings.getString(NexusNavigationFrame.destination(fallback),"").orEmpty())
+        val saved=NexusNavigationFrame.decode(destinationContext.getString(NexusNavigationFrame.destination(fallback),"").orEmpty())
         recordFrame();restore(NexusNavigationFrame.resumeDestination(requested,saved))
     }
     private fun changeStorage(cloud:Boolean,account:String){
@@ -174,12 +176,9 @@ class NexusPremiumHomeActivity : ComponentActivity() {
         recordFrame();restore(frame().copy(category=value))
     }
     private fun returnToPrevious():Boolean{
-        if(routeHistory.isEmpty()){
-            if(activeSection=="Home")return false
-            restore(frame().copy(section="Home",query="",search=false))
-            return true
-        }
-        restore(routeHistory.removeAt(routeHistory.lastIndex))
+        val previous=if(routeHistory.isEmpty())null else routeHistory.removeAt(routeHistory.lastIndex)
+        val target=frame().returnTarget(previous,::rememberDestination)?:return false
+        restore(target)
         return true
     }
     private fun nexusOriginalUri(raw:String):Uri?{
@@ -292,17 +291,18 @@ class NexusPremiumHomeActivity : ComponentActivity() {
                 downloadHistoryRequested=focusedDirectDownload==null&&savedInstanceState.getBoolean("nexus_download_history",false)
             }
         }else if(intent?.action==NexusDownloadNotice.ACTION_OPEN){
+            if(activeSection!="Transfers")rememberDestination(frame())
             if(activeSection!="Transfers")recordFrame()
             selectDownload(NexusDownloadNotice.selectedJob(intent),NexusDownloadNotice.opensHistory(intent))
             activeSection="Transfers";query="";showSearch=false
         }
-        if(savedInstanceState==null&&intent?.action==com.ailm.android.MainActivity.ACTION_OPEN_AUTOMATION)activeSection="Activity"
+        if(savedInstanceState==null&&intent?.action==com.ailm.android.MainActivity.ACTION_OPEN_AUTOMATION)navigate("Activity")
         if(savedInstanceState==null&&intent?.action==NexusResearchReviewNotice.ACTION_OPEN_REVIEW){
-            recordFrame();activeSection="Review";query="";showSearch=false
+            navigate("Review")
             NexusResearchReviewNotice.dismiss(this)
         }
         if(savedInstanceState==null&&intent?.action==NexusReferenceInbox.ACTION_OPEN_REVIEW){
-            recordFrame();activeSection="Review";query="";showSearch=false
+            navigate("Review")
             NexusReferenceInbox.dismissNotification(this)
         }
         if(AcquisitionModule.forRoute(activeSection)!=null){
@@ -432,7 +432,7 @@ class NexusPremiumHomeActivity : ComponentActivity() {
             selectDownload(NexusDownloadNotice.selectedJob(intent),NexusDownloadNotice.opensHistory(intent))
             navigate("Transfers")
         }
-        if(intent.action==com.ailm.android.MainActivity.ACTION_OPEN_AUTOMATION)activeSection="Activity"
+        if(intent.action==com.ailm.android.MainActivity.ACTION_OPEN_AUTOMATION)navigate("Activity")
         if(intent.action==NexusReferenceInbox.ACTION_OPEN_REVIEW){navigate("Review");NexusReferenceInbox.dismissNotification(this)}
         if(intent.action==NexusResearchReviewNotice.ACTION_OPEN_REVIEW){navigate("Review");NexusResearchReviewNotice.dismiss(this)}
     }
@@ -728,12 +728,7 @@ private fun NexusHome(
     val episodeContext=section=="EpisodeAssembly"
     val destination=NexusNavigationFrame.destination(section)
     val hasSearchAction=destination=="Library"&&section!="Library:Search"||destination=="Downloading"&&section!="Search"
-    val context=when(destination){
-        "Organising"->organisingContext
-        "Downloading"->downloadingContext
-        "Astra"->astraContext
-        else->libraryContext
-    }
+    val context=NexusNavigationFrame.visibleChoice(section)
     var specialistOrigin by rememberSaveable{mutableStateOf("")}
     fun openSpecialist(route:String){
         if(route.startsWith("Core:")&&com.ailm.android.ui.navigation.AppDestination.entries.none{it.name==route.substringAfter(":")}){
@@ -761,12 +756,13 @@ private fun NexusHome(
             "Astra"->{astraContext=choice;route("Astra:"+choice)}
         }
     }
+    fun closeFolderSearch(){focus.clearFocus();onShowSearch(false);onQuery("")}
     // Close contextual navigation first. Back must not become a chrome toggle.
     androidx.activity.compose.BackHandler{
         when{
             showMore->showMore=false
              showTools->{showTools=false;toolGroup=""}
-            showSearch->{focus.clearFocus();onShowSearch(false);onQuery("")}
+            showSearch->closeFolderSearch()
             else->if(!onReturn()){requestChrome();showMore=true}
         }
     }
@@ -982,7 +978,7 @@ private fun NexusHome(
             }
         }
         .semantics{customActions=listOf(CustomAccessibilityAction("Open navigation"){
-            if(showSearch){focus.clearFocus();onShowSearch(false)}
+            if(showSearch)closeFolderSearch()
             requestChrome();showTools=false;showMore=true;true
         })}){
         val stackedChrome=destination!="Astra"&&maxWidth<(if(hasSearchAction)312.dp else 264.dp)
@@ -997,7 +993,7 @@ private fun NexusHome(
                 OutlinedTextField(value=query,onValueChange=onQuery,singleLine=true,
                     placeholder={Text("Search Library",fontSize=14.sp)},
                     leadingIcon={NexusActionMark("Search",MutedColor,18)},
-                    trailingIcon={IconButton(onClick={focus.clearFocus();onShowSearch(false);onQuery("")}){
+                    trailingIcon={IconButton(onClick=::closeFolderSearch){
                         NexusActionMark("Close",MutedColor,18,"Close search")
                     }},modifier=Modifier.fillMaxWidth().padding(horizontal=8.dp,vertical=2.dp).focusRequester(searchFocus),
                     shape=RoundedCornerShape(15.dp))
@@ -1012,6 +1008,7 @@ private fun NexusHome(
                             "Suggestions"->select("Downloading","Suggestions")
                             "Review"->select("Organising","Review")
                             "CloudConnect"->onRoute("CloudConnect")
+                            "Core:AdvancedSearch"->openSpecialist(route)
                             AcquisitionModule.Models.route->openSpecialist(route)
                             else->onRoute(route)
                         }
@@ -1032,12 +1029,13 @@ private fun NexusHome(
                     NexusCloudMediaPane(category,query,previewEnabled,effectiveCloudScope,onWorkspaceOpen,
                         onCategory=onCategory,onAccount={scope->onStorage(true,scope)},requestedFolder=requestedFolder,
                         onFolderRequestConsumed={requestedFolderState=emptyList()},
-                        onClearQuery={focus.clearFocus();onShowSearch(false);onQuery("")}){onRoute("Cloud")}
+                        searchVisible=showSearch,onClearQuery=::closeFolderSearch){onRoute("Cloud")}
                 }
             }else if(section=="Library:RetainedSearch"){
                 NexusRetainedLibrarySearch(Modifier.weight(1f).fillMaxWidth(),onWorkspaceOpen){scope->onStorage(true,scope)}
             }else if(section=="Library:DeviceFolders"){
             NexusDeviceFolders(category,query,Modifier.weight(1f).fillMaxWidth(),onWorkspaceOpen,
+                searchVisible=showSearch,onClearQuery=::closeFolderSearch,
                 requestedFolder=requestedDeviceFolder,onFolderRequestConsumed={requestedDeviceFolder=emptyList()}){
             BoxWithConstraints(Modifier.fillMaxSize()){
                 val defaultColumns=when{

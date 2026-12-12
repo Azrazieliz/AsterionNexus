@@ -39,6 +39,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridItemSpan
@@ -156,7 +157,12 @@ internal fun NexusLibraryHome(
     var showRecommendations by remember { mutableStateOf(prefs.getBoolean("recommendations", true)) }
     var showCreative by remember { mutableStateOf(prefs.getBoolean("creative_continuation",true)) }
     var showNativeWork by remember{mutableStateOf(prefs.getBoolean("native_work",true))}
-    val shortcutChoices=linkedMapOf("Folders" to "Folders","Review" to "Review","Activity" to "Automation",
+    // Keep the existing Folders preference key. Device folders, retained
+    // search and indexed artwork must never silently open that cloud route.
+    val shortcutChoices=linkedMapOf("Folders" to "TeraBox folders",
+        "Library:DeviceFolders" to "Device files and folders","Library:RetainedSearch" to "Search saved sources",
+        "Core:AdvancedSearch" to "Advanced artwork search","Collections" to "Collections",
+        "Review" to "Review","Activity" to "Automation",
         "Transfers" to "Downloads",AcquisitionModule.Models.route to "Followed models",
         "EpisodeAssembly" to "Episode assembly","Astra:Art" to "Art", "Astra:Sound" to "Sound",
         "Astra:Writer" to "Writer","Astra:Foundry" to "Foundry")
@@ -439,12 +445,13 @@ internal fun NexusLibraryHome(
             }
             Text("Shortcuts",style=MaterialTheme.typography.labelLarge)
             shortcutChoices.forEach{(route,label)->
-                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                val pinned=route in shortcuts
+                Row(Modifier.fillMaxWidth().heightIn(min=48.dp).toggleable(value=pinned,role=Role.Checkbox){checked->
+                    shortcuts=if(checked)shortcuts+route else shortcuts-route
+                    prefs.edit().putStringSet("shortcuts",shortcuts).apply()
+                },verticalAlignment=Alignment.CenterVertically){
                     Text(label,Modifier.weight(1f))
-                    Checkbox(checked=route in shortcuts,onCheckedChange={checked->
-                        shortcuts=if(checked)shortcuts+route else shortcuts-route
-                        prefs.edit().putStringSet("shortcuts",shortcuts).apply()
-                    })
+                    Checkbox(checked=pinned,onCheckedChange=null)
                 }
             }
             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){

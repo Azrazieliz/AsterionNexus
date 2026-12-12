@@ -5623,9 +5623,7 @@ private fun SearchScreen(
     val results=if(submitted)state.searchResults else emptyList()
     val busy=submitted&&state.searchLoadingMore
     val error=state.searchPagingError?.takeIf{submitted&&it.isNotBlank()}
-    val indexed=state.artworkCoverage["indexed"]
-    val analysed=state.artworkCoverage["analysed"]
-    val pending=state.artworkCoverage["pending_accounts"]?:0
+    val feedback=ArtworkSearchFeedback.from(state.artworkCoverage,semantic,busy,results.isNotEmpty())
     val savedTags=applied["tags"] as? List<*>
     val savedFilter=applied["taxonomy_filters"] as? Map<*,*>
     var query by rememberSaveable(mode){mutableStateOf(applied["query"]?.toString().orEmpty())}
@@ -5758,18 +5756,25 @@ private fun SearchScreen(
             if(error!=null){
                 AsterionStatusNotice(error,isError=true)
                 TextButton(onClick={vm.runAdvancedSearch(applied+("page" to 1))}){Text("Retry $scope")}
-            }else if(indexed!=null){
-                Text(if(indexed==0)"No accessible artwork indexed. Check Library folders and intake."
-                    else "$scope · $indexed indexed · ${analysed?:0} analysed"+
-                        (if(pending>0)" · $pending account(s) still indexing" else ""),
-                    style=MaterialTheme.typography.bodySmall)
-                if(semantic){
-                    val candidates=state.artworkCoverage["candidates"]?:0
-                    Text("Ranked up to ${minOf(candidates,600)} of $candidates filtered candidates · top 200",
-                        style=MaterialTheme.typography.bodySmall)
+            }else if(feedback!=null){
+                Text(feedback.label,style=MaterialTheme.typography.bodySmall)
+                if(feedback.offerRecovery){
+                    // These controls navigate or repeat the exact submitted
+                    // query. They never start intake or submit a changed draft.
+                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())){
+                        TextButton(onClick={vm.runAdvancedSearch(applied+("page" to 1))}){Text("Refresh results")}
+                        if(LocalEmbeddedCore.current){
+                            TextButton(onClick={onNavigate(AppDestination.Dashboard)}){Text("Library folders")}
+                            TextButton(onClick={onNavigate(AppDestination.Automation)}){Text("Automation")}
+                        }else TextButton(onClick={onNavigate(AppDestination.FolderBrowser)}){Text("Manage artwork folders")}
+                    }
                 }
-                if(!busy&&indexed>0&&results.isEmpty())Text(if(semantic)"No ranked matches in these candidates."
-                    else "No matches in the current index. Try broader filters.")
+                if(semantic&&!feedback.offerRecovery){
+                    state.artworkCoverage["candidates"]?.let{candidates->
+                        Text("Ranked up to ${minOf(candidates,600)} of $candidates filtered candidates · top 200",
+                            style=MaterialTheme.typography.bodySmall)
+                    }
+                }
                 if(results.isNotEmpty())Text("${results.size} of ${state.totalResults}"+
                     (if(applied["sort_by"]=="random")" · random sample" else ""),style=MaterialTheme.typography.titleSmall)
             }
@@ -5782,8 +5787,7 @@ private fun SearchScreen(
             ) {
                 items(results) { item ->
                     val caption = artworkDisplayTitle(item)
-                    val thumbnail = item["thumbnail_url"]?.toString()?.takeIf { it.isNotBlank() }
-                        ?: item["file_url"]?.toString()?.takeIf { it.isNotBlank() }
+                    val visual=ArtworkPreviewSources.fromImage(item)
                     Card(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -5794,9 +5798,12 @@ private fun SearchScreen(
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            if (!thumbnail.isNullOrBlank()) {
+                            if (visual.preferred!=null) {
                                 ImageTile(
-                                    model = thumbnail,
+                                    model = visual.preferred,
+                                    fallbackModel = visual.original,
+                                    artworkSource = visual.original,
+                                    showRetry = true,
                                     contentDescription = caption,
                                     modifier = Modifier
                                         .width(92.dp)
