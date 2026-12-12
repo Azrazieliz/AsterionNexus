@@ -279,6 +279,11 @@ def check():
     assert core.count('Text(if (LocalEmbeddedCore.current) "Library folders" else "Dashboard")') >= 2
     assert 'val activeError = state.errorMessage?.takeIf(String::isNotBlank)' in core, "A blank Core error must not draw a floating red pill or eclipse real cloud feedback"
     scan_vm=(ROOT/"fusion/src/main/java/com/ailm/android/ui/viewmodel/AppViewModel.kt").read_text(encoding="utf-8")
+    rating_write=scan_vm.split("fun rateArtwork(",1)[1].split("fun rateArtworkDimension(",1)[0]
+    assert rating_write.count("StandaloneRuntime.setSelectedArtworkRating(")==1
+    assert "StandaloneRuntime.manualArtworkRating(imageId)==stars" in rating_write
+    assert "if(!isActive)throw cancelled" in rating_write and "catch(_:OutOfMemoryError)" in rating_write
+    assert '"write_state" to "unconfirmed"' in rating_write and 'now?.get("uri")!=source' in rating_write
     scan=scan_vm.split("private suspend fun updateScanState()",1)[1].split("private fun Any?.asDoubleOrZero",1)[0]
     assert 'errorMessage = status["error"]?.toString()?.takeIf(String::isNotBlank),' in scan
     gallery=core.split("private fun LibraryBrowserScreen(",1)[1].split("private fun LegacyLibraryBrowserScreen(",1)[0]

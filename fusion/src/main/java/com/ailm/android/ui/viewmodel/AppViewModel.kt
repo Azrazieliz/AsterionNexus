@@ -2402,8 +2402,17 @@ class AppViewModel : ViewModel() {
                     StandaloneRuntime.setSelectedArtworkRating(imageId,stars,source,bytes,modified)&&
                         StandaloneRuntime.manualArtworkRating(imageId)==stars
                 }
-            }catch(cancelled:CancellationException){throw cancelled}
-            catch(_:Exception){false}
+            }catch(cancelled:CancellationException){
+                // Cancellation of this screen must not resurrect its UI. A
+                // source cancelling its own operation, however, must release
+                // the active slider instead of leaving it permanently saving.
+                if(!isActive)throw cancelled
+                false
+            }catch(_:OutOfMemoryError){
+                // A failed post-write preference update is not evidence that
+                // SQLite rolled back. Do not retry a write or claim success.
+                false
+            }catch(_:Exception){false}
             val now=_uiState.value.selectedImage
             if(now?.get("image_id")?.toString()?.toIntOrNull()!=imageId||now?.get("uri")!=source)return@launch
             val scores=_uiState.value.artworkRating
