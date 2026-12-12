@@ -30,8 +30,11 @@ FINAL_BRANCHES = (FIRST_RELEASE_BRANCH, "work/nexus-functional-parity-recovery-2
                   "work/nexus-provider-repair-forwardport-20261203",
                   "work/nexus-production-correction-20261206")
 INTERIM_INTEGRATION_BRANCH = "dot/nexus-wp09-defects-integration-20261212"
+PHYSICAL_CORRECTION_BRANCH = "work/nexus-physical-acceptance-corrections-20261212"
+if not __debug__:
+    raise RuntimeError("Nexus delivery requires integrity assertions; do not use optimized Python")
 assert BRANCH in FINAL_BRANCHES or (
-    BRANCH == INTERIM_INTEGRATION_BRANCH and __name__ != "__main__"
+    BRANCH in (INTERIM_INTEGRATION_BRANCH, PHYSICAL_CORRECTION_BRANCH) and __name__ != "__main__"
 ), "The WP09 integration branch is only eligible for the guarded interim delivery helper"
 HEAD = os.environ["NEXUS_DELIVERY_SHA"]
 assert re.fullmatch(r"[a-f0-9]{40}", HEAD)
@@ -295,7 +298,7 @@ def _ensure_owner_signing_identity_locked(env):
         "Local Nexus signing identity has changed; refusing APK")
     return key, expected
 
-def sign(unsigned):
+def sign(unsigned, *, expected_cert=None):
     env=os.environ.copy()
     temp=TOOLS/"tmp"
     temp.mkdir(parents=True,exist_ok=True)
@@ -307,6 +310,8 @@ def sign(unsigned):
     aapt=signer.parent/"aapt.exe"
     assert aapt.is_file()
     key, cert = ensure_owner_signing_identity(env)
+    if expected_cert is not None:
+        assert cert == expected_cert, "Unexpected signing identity for this update"
     package=run([aapt,"dump","badging",unsigned],env=env,capture_output=True,text=True,timeout=180).stdout
     assert "package: name='com.asterion.nexus'" in package,"Wrong package"
     signed=ROOT/("AsterionNexus-"+HEAD[:12]+".apk")

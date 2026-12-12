@@ -1,7 +1,7 @@
 name: Nexus one-app UI contract
 on:
   push:
-    branches: [work/nexus-harmonization-20261126, work/nexus-completion-20261128b, work/nexus-functional-parity-recovery-20261129, work/nexus-production-correction-20261206, dot/nexus-wp09-defects-integration-20261212]
+    branches: [work/nexus-harmonization-20261126, work/nexus-completion-20261128b, work/nexus-functional-parity-recovery-20261129, work/nexus-production-correction-20261206, dot/nexus-wp09-defects-integration-20261212, work/nexus-physical-acceptance-corrections-20261212]
 permissions:
   contents: read
 jobs:
@@ -15,3 +15,8 @@ jobs:
           python-version: '3.11'
       - name: Prove a single integrated Nexus application
         run: python scripts/test_unified_nexus_contract.py
+      - name: Reject stale correction builds and untrusted owner delivery gates
+        if: github.ref == 'refs/heads/work/nexus-physical-acceptance-corrections-20261212'
+        run: |
+          python scripts/test_nexus_first_release_signing.py
+          python scripts/test_nexus_correction_delivery.py
