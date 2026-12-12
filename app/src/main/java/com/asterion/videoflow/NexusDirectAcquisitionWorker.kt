@@ -25,6 +25,8 @@ import java.util.concurrent.TimeUnit
 
 /** An accepted direct request is an Android-persisted job, not an Activity executor task. */
 class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Worker(context,params) {
+    internal class Unconfirmed(val job:UUID):IllegalStateException("Download admission could not be confirmed.")
+
     override fun doWork():Result {
         val app=applicationContext
         val sealed=inputData.getString("sealedAddress") ?: return Result.failure(workDataOf("problem" to "Direct request is missing."))
@@ -95,7 +97,6 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
         private const val CHANNEL="nexus-direct-original-progress"
         private const val NAME="nexus-direct-name:"
         private const val TIME="nexus-direct-at:"
-        internal class Unconfirmed(val job:UUID):IllegalStateException("Download admission could not be confirmed.")
         internal fun origin(id:UUID,address:String)="nexus-direct-job:"+id+"\n"+address
         internal fun title(address:String):String=URI(address).path.substringAfterLast('/')
             .filterNot { it.isISOControl() }.trim().take(100).ifBlank{"Direct original"}

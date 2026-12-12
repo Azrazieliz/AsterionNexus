@@ -11,7 +11,7 @@ internal object NexusInitialRoutes {
         "K04" to "style.apply", "K05" to "artist.develop", "K06" to "motion.evaluate", "K07" to "taxonomy.traverse"
     )
 
-    private fun JSONObject.names() = keys().asSequence().toSet()
+    private fun JSONObject.keyNames() = keys().asSequence().toSet()
     private fun JSONObject.text(key: String) = P.text(this, key, 4096)
     private fun JSONObject.hash(key: String) = text(key).also { require(P.sha.matches(it)) }
     private fun positive(o: JSONObject, key: String): Long {
@@ -20,7 +20,7 @@ internal object NexusInitialRoutes {
         return o.getLong(key).also { require(it > 0) }
     }
     private fun chunk(o: JSONObject): Long {
-        require(o.names() == setOf("chunk", "kind", "bytes") && positive(o, "kind") == 6L)
+        require(o.keyNames() == setOf("chunk", "kind", "bytes") && positive(o, "kind") == 6L)
         o.hash("chunk")
         return positive(o, "bytes")
     }
@@ -63,7 +63,7 @@ internal object NexusInitialRoutes {
         val owned = body.getJSONObject("parameters")
         val acquired = body.getJSONObject("parameterAcquisition")
         val actual = mutableSetOf<String>()
-        for (name in acquired.names()) {
+        for (name in acquired.keyNames()) {
             val evidence = acquired.getJSONObject(name)
             require(owned.has(name) && positive(evidence, "updates") > 0 &&
                 evidence.getJSONArray("evidence").length() > 0 && evidence.getJSONArray("objectives").length() > 0)
@@ -73,14 +73,14 @@ internal object NexusInitialRoutes {
         for (part in parts) {
             if (!part.has("parameters")) continue
             val table = part.getJSONObject("parameters")
-            for (entry in table.names()) {
+            for (entry in table.keyNames()) {
                 val row = table.getJSONObject(entry)
                 val name = row.text("owned_name")
                 parameter(row, owned.getJSONObject(name))
                 actual.add(name)
             }
         }
-        require(actual == acquired.names()) { "Acquisition evidence does not match the actual program." }
+        require(actual == acquired.keyNames()) { "Acquisition evidence does not match the actual program." }
         return actual.isNotEmpty()
     }
 
@@ -132,7 +132,7 @@ internal object NexusInitialRoutes {
             require(program.text("schema") == "asterion.program/1" && program.getJSONObject("body").length() > 0)
             if (data.has("initialOwnedSpecialists")) {
                 val specialists = data.getJSONObject("initialOwnedSpecialists")
-                for (operation in specialists.names()) required[operation] = specialists.hash(operation)
+                for (operation in specialists.keyNames()) required[operation] = specialists.hash(operation)
             }
         } else {
             val acquisition = data.getJSONObject("initialOwnedAcquisition")

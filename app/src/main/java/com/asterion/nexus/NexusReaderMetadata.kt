@@ -18,7 +18,7 @@ internal object NexusReaderMetadata {
             setContent{
                 NexusSkin{
                     NexusViewerMetadata(activity,NexusGalleryItem(uri.toString(),uri,mime,title),
-                        Modifier.fillMaxSize(),horizontal,close::run)
+                        Modifier.fillMaxSize(),horizontal,onClose=close::run)
                 }
             }
         }
