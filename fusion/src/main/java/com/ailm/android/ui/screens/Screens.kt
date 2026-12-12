@@ -2797,14 +2797,16 @@ private fun ImageViewerScreen(
                 var editing by remember(imageId){mutableStateOf(false)}
                 val reading=state.artworkRating["read_state"]
                 val writing=state.artworkRating["write_state"]
+                val canRate=imageId!=null&&writing!="saving"&&state.artworkRating.containsKey("manual_score")
+                val savingDimension=state.artworkRating["write_dimension"] as? String
                 LaunchedEffect(imageId,manualScore,suggestedScore,editing,writing){
                     if(!editing&&writing!="saving"&&writing!="unconfirmed")
                         overallDraft=(manualScore.takeIf{it>=0}?:suggestedScore.takeIf{it>=0}?:50).toFloat()
                 }
                 val ratingLabel=when{
-                    editing->"Draft: ${overallDraft.toInt()}/100"
-                    writing=="saving"->"Saving your rating…"
-                    writing=="unconfirmed"->"Save not confirmed"
+                    editing->"Draft: ${overallDraft.roundToInt()}/100"
+                    writing=="saving"&&savingDimension==null->"Saving your rating…"
+                    writing=="unconfirmed"&&savingDimension==null->"Save not confirmed"
                     manualScore>=0->"Your rating: $manualScore/100"
                     state.artworkRating.containsKey("manual_score")->"Not rated"
                     reading=="unavailable"->"Saved rating unavailable"
@@ -2817,7 +2819,10 @@ private fun ImageViewerScreen(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                if(reading=="unavailable")TextButton(onClick={onSelectImage(selected)}){Text("Retry rating")}
+                if(savingDimension!=null)Text(
+                    if(writing=="saving")"Saving quality rating…" else "Quality rating not confirmed. Retry to check.",
+                    style=MaterialTheme.typography.bodySmall)
+                if(reading=="unavailable")TextButton(enabled=writing!="saving",onClick={onSelectImage(selected)}){Text("Retry rating")}
                 val automaticBase = (state.artworkRating["automatic_base_score"] as? Number)
                     ?.toInt() ?: -1
                 val preferencePoints = (state.artworkRating["preference_adjustment_points"] as? Number)
@@ -2856,17 +2861,17 @@ private fun ImageViewerScreen(
                 )
                 Slider(
                     value = overallDraft,
-                    enabled=writing!="saving"&&imageId!=null,
+                    enabled=canRate,
                     onValueChange = { editing=true;overallDraft=it },
                     onValueChangeFinished = {
-                        if(imageId!=null)onRateArtwork(imageId,overallDraft.toInt())
+                        if(canRate&&imageId!=null)onRateArtwork(imageId,overallDraft.roundToInt())
                         editing=false
                     },
                     valueRange = 0f..100f,
                     steps = 99,
                 )
                 if (manualScore >= 0) {
-                    TextButton(enabled=writing!="saving",onClick = { if (imageId != null) onRateArtwork(imageId, -1) }) {
+                    TextButton(enabled=canRate,onClick = { if (imageId != null) onRateArtwork(imageId, -1) }) {
                         Text("Clear my overall rating")
                     }
                 }
@@ -2890,6 +2895,7 @@ private fun ImageViewerScreen(
                                 imageId = imageId, dimension = dimension,
                                 title = title,
                                 currentScore = (dimensionScores[dimension] as? Number)?.toInt(),
+                                enabled = canRate,
                                 onChange = onRateArtworkDimension,
                             )
                         }
@@ -3121,24 +3127,31 @@ private fun QualityDimensionSlider(
     dimension: String,
     title: String,
     currentScore: Int?,
+    enabled: Boolean,
     onChange: (Int, String, Int) -> Unit,
 ) {
     var draft by rememberSaveable(imageId, dimension) { mutableStateOf(50f) }
-    LaunchedEffect(imageId, currentScore) { draft = (currentScore ?: 50).toFloat() }
+    var editing by remember(imageId, dimension) { mutableStateOf(false) }
+    LaunchedEffect(imageId, currentScore, enabled, editing) {
+        if (!editing && enabled) draft = (currentScore ?: 50).toFloat()
+    }
     Row(verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier.fillMaxWidth()) {
-        Text("$title · ${currentScore?.toString() ?: "unrated"}",
+        Text("$title · ${if(editing)"Draft: ${draft.roundToInt()}/100" else currentScore?.toString() ?: "unrated"}",
             style = MaterialTheme.typography.bodyMedium,
             modifier = Modifier.weight(1f))
         if (currentScore != null) TextButton(
+            enabled = enabled,
             onClick = { if (imageId != null) onChange(imageId, dimension, -1) }
         ) { Text("Clear") }
     }
     Slider(
         value = draft,
-        onValueChange = { draft = it },
+        enabled = enabled,
+        onValueChange = { editing = true; draft = it },
         onValueChangeFinished = {
-            if (imageId != null) onChange(imageId, dimension, draft.toInt())
+            if (enabled && imageId != null) onChange(imageId, dimension, draft.roundToInt())
+            editing = false
         },
         valueRange = 0f..100f,
         steps = 99,

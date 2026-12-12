@@ -4924,7 +4924,7 @@ object StandaloneRuntime {
             INSERT OR IGNORE INTO fusion_image_profiles
                 (image_id,source_uri,thumbnail_uri,favorite,rating,tags_text,metadata_json,updated_at_ms)
             SELECT image_id,uri,uri,favorite,rating,tags_text,'{}',?
-            FROM images WHERE image_id=?
+            FROM images i WHERE i.image_id=? AND i.active=1 AND ${NexusArtworkCatalogStore.ELIGIBLE_SCOPE}
             """.trimIndent(),
             arrayOf(System.currentTimeMillis(), imageId),
         )
@@ -5017,17 +5017,56 @@ object StandaloneRuntime {
         } finally { db.endTransaction() }
     }
 
+    /** A rating sheet is tied to this revision, not just a reusable row id.
+     * Include the provider binding even when a Library URI resolved by hash. */
+    data class NexusRatingSource(
+        val uri:String, val bytes:Long?, val modified:Long?, val sha256:String?,
+        val account:String?, val path:String?, val remoteId:Long?, val checksum:String?
+    )
+
+    fun nexusRatingSource(imageId:Int):NexusRatingSource? {
+        ensureInitialized()
+        return database.readableDatabase.rawQuery(
+            """SELECT i.uri,i.size_bytes,COALESCE(i.modified_at_ms,i.last_modified_ms),
+                    NULLIF(f.sha256,''),b.account,b.path,b.remote_id,b.checksum
+                FROM images i
+                LEFT JOIN fusion_image_fingerprints f ON f.image_id=i.image_id AND f.source_size_bytes=i.size_bytes
+                LEFT JOIN nexus_artwork_catalog_bindings b ON b.image_id=i.image_id
+                WHERE i.image_id=? AND i.active=1 AND ${NexusArtworkCatalogStore.ELIGIBLE_SCOPE}""".trimIndent(),
+            arrayOf(imageId.toString())
+        ).use { row ->
+            if(!row.moveToFirst())null else {
+                fun number(column:Int)=if(row.isNull(column))null else row.getLong(column)
+                NexusRatingSource(row.getString(0),number(1),number(2),row.getString(3),
+                    row.getString(4),row.getString(5),number(6),row.getString(7))
+            }
+        }
+    }
+
+    /** A different URI is acceptable only for a verified content lookup.
+     * A stale fingerprint is not evidence that a replacement is the original. */
+    fun nexusLocalRatingSource(imageId:Int,uri:String,sha256:String?):NexusRatingSource? =
+        nexusRatingSource(imageId)?.takeIf { source ->
+            (source.uri==uri || (sha256!=null && source.sha256==sha256)) &&
+                (sha256==null || source.sha256==null || source.sha256==sha256)
+        }
+
     /** Read the owner's explicit overall score without deriving automatic
-     * quality, reading image pixels, rebuilding features or writing a profile. */
+     * quality, reading image pixels, rebuilding features or writing a profile.
+     * Losing access is not equivalent to observing a successful clear. */
     fun manualArtworkRating(imageId:Int):Int {
         ensureInitialized()
         return database.readableDatabase.rawQuery(
-            "SELECT p.rating,p.metadata_json FROM fusion_image_profiles p JOIN images i ON i.image_id=p.image_id WHERE p.image_id=? AND i.active=1",
+            """SELECT p.rating,p.metadata_json FROM images i
+               LEFT JOIN fusion_image_profiles p ON i.image_id=p.image_id
+               WHERE i.image_id=? AND i.active=1 AND ${NexusArtworkCatalogStore.ELIGIBLE_SCOPE}""".trimIndent(),
             arrayOf(imageId.toString())
         ).use { row ->
-            if(!row.moveToFirst())-1 else {
-                val json=runCatching { JSONObject(row.getString(1).orEmpty()) }.getOrNull()
-                row.getInt(0).takeIf { it in 0..100 && json?.optBoolean("precision_overall_set",false)==true }?:-1
+            check(row.moveToFirst()){"Rating source unavailable. Reopen the original."}
+            val json=JSONObject(row.getString(1).orEmpty().ifBlank{"{}"})
+            if(!json.optBoolean("precision_overall_set",false))-1 else {
+                check(!row.isNull(0)&&row.getInt(0) in 0..100){"Invalid saved rating"}
+                row.getInt(0)
             }
         }
     }
@@ -5041,10 +5080,7 @@ object StandaloneRuntime {
             """SELECT 1 FROM images i JOIN fusion_image_fingerprints f ON f.image_id=i.image_id
                 WHERE i.image_id=? AND i.uri=? AND i.active=1 AND f.sha256=?
                 AND f.source_size_bytes=i.size_bytes AND i.size_bytes>0
-                AND NOT EXISTS(SELECT 1 FROM nexus_artwork_catalog_exclusions e WHERE e.image_id=i.image_id)
-                AND NOT EXISTS(SELECT 1 FROM nexus_artwork_catalog_bindings b
-                    LEFT JOIN nexus_artwork_catalog_accounts a ON a.account=b.account
-                    WHERE b.image_id=i.image_id AND (b.authorized=0 OR b.conflicted=1 OR COALESCE(a.authorized,0)=0))
+                AND ${NexusArtworkCatalogStore.ELIGIBLE_SCOPE}
                 LIMIT 1""".trimIndent(),arrayOf(imageId.toString(),uri,sha256)
         ).use { it.moveToFirst() } && !nexusArtworkCatalogStore().hasSourceConflict(imageId)
     }
@@ -5091,6 +5127,7 @@ object StandaloneRuntime {
     /** High-precision quality score, never confused with RT classification. */
     fun artworkRating(imageId: Int): Map<String, Any> {
         ensureInitialized()
+        val pinned=checkNotNull(nexusRatingSource(imageId)){"Rating source unavailable"}
         if (!ensureArtworkRatingProfile(imageId)) return mapOf(
             "rating_scale" to 100, "manual_score" to -1,
             "automatic_score" to -1, "rating_source" to "source_unindexed",
@@ -5101,8 +5138,7 @@ object StandaloneRuntime {
         ).use { c -> if (c.moveToFirst()) c.getInt(0) to c.getString(1).orEmpty() else null }
             ?: return mapOf("rating_scale" to 100, "manual_score" to -1,
                 "automatic_score" to -1, "dimension_scores" to emptyMap<String, Int>())
-        var json = runCatching { org.json.JSONObject(snapshot.second) }
-            .getOrDefault(org.json.JSONObject())
+        var json = JSONObject(snapshot.second.ifBlank{"{}"})
         var rawScore = json.optDouble("aesthetic_score", Double.NaN)
         var source = json.optString("aesthetic_model_source", "")
         var visualFeatures = artworkVisualFeatures(json)
@@ -5121,8 +5157,8 @@ object StandaloneRuntime {
                         arrayOf(imageId.toString()),
                     ).use { if (it.moveToFirst()) it.getString(0).orEmpty() else null }
                     if (current != null) {
-                        json = runCatching { org.json.JSONObject(current) }
-                            .getOrDefault(org.json.JSONObject())
+                        check(current==snapshot.second){"Rating profile changed. Retry."}
+                        json = JSONObject(current.ifBlank{"{}"})
                         var updated = false
                         if (!json.optDouble("aesthetic_score", Double.NaN).isFinite()) {
                             json.put("aesthetic_score", (visual.score / 10.0).coerceIn(0.0, 10.0))
@@ -5134,11 +5170,9 @@ object StandaloneRuntime {
                                 org.json.JSONArray(visual.visualFeatures))
                             updated = true
                         }
-                        if (updated) database.writableDatabase.update(
-                            "fusion_image_profiles", ContentValues().apply {
-                                put("metadata_json", json.toString())
-                            }, "image_id=?", arrayOf(imageId.toString()),
-                        )
+                        if (updated) check(updateRatingMetadata(imageId,pinned,current,json,false)){
+                            "Artwork changed while preparing suggestion. Retry."
+                        }
                     }
                 }
                 rawScore = json.optDouble("aesthetic_score", Double.NaN)
@@ -5165,6 +5199,7 @@ object StandaloneRuntime {
         val dimensions = ArtworkPrecisionRatingPolicy.dimensions.keys.mapNotNull { id ->
             dims?.optInt(id, -1)?.takeIf { it in 0..100 }?.let { id to it }
         }.toMap()
+        check(nexusRatingSource(imageId)==pinned){"Rating source changed. Reopen the original."}
         return mapOf(
             "rating_scale" to 100,
             "manual_score" to (manual ?: -1),
@@ -5317,17 +5352,13 @@ object StandaloneRuntime {
     fun setArtworkRating(imageId: Int, score: Int): Boolean =
         setArtworkRatingChecked(imageId,score,null)
 
-    fun setSelectedArtworkRating(imageId:Int,score:Int,source:String,bytes:Long?,modified:Long?):Boolean =
-        setArtworkRatingChecked(imageId,score){
-            database.readableDatabase.rawQuery(
-                """SELECT i.size_bytes,COALESCE(i.modified_at_ms,i.last_modified_ms,0)
-                    FROM images i WHERE i.image_id=? AND i.uri=? AND i.active=1
-                    AND ${NexusArtworkCatalogStore.ELIGIBLE_SCOPE}""".trimIndent(),
-                arrayOf(imageId.toString(),source)).use{row->
-                    row.moveToFirst()&&(bytes==null||row.getLong(0)==bytes)&&
-                        (modified==null||row.getLong(1)==modified)
-                }
-        }
+    fun selectedRatingSource(imageId:Int,uri:String,bytes:Long?,modified:Long?):NexusRatingSource =
+        checkNotNull(nexusRatingSource(imageId)?.takeIf {
+            it.uri==uri && (bytes==null||it.bytes==bytes) && (modified==null||it.modified==modified)
+        }){"Rating source changed. Reopen the original."}
+
+    fun setSelectedArtworkRating(imageId:Int,score:Int,expected:NexusRatingSource):Boolean =
+        setArtworkRatingChecked(imageId,score){nexusRatingSource(imageId)==expected}
 
     /** Check the bound provider identity again inside the same SQLite write
      * transaction as the rating, so concurrent catalogue reconciliation
@@ -5365,8 +5396,8 @@ object StandaloneRuntime {
                 arrayOf(imageId.toString()),
             ).use { if (it.moveToFirst()) it.getString(0).orEmpty() else null }
                 ?: return@synchronized false
-            val json = runCatching { org.json.JSONObject(previous) }
-                .getOrDefault(org.json.JSONObject())
+            val json = runCatching { JSONObject(previous.ifBlank{"{}"}) }
+                .getOrNull() ?: return@synchronized false
             json.put("precision_overall_set", score >= 0)
             json.put("precision_overall_updated_at_ms", System.currentTimeMillis())
             if (score >= 0) json.put("precision_overall_score", score)
@@ -5404,8 +5435,26 @@ object StandaloneRuntime {
         }
     }
 
+    /** Never write a computed preview or dimension over a concurrent profile
+     * refresh. Check the original and perform the compare-and-set together. */
+    private fun updateRatingMetadata(imageId:Int,expected:NexusRatingSource,previous:String,
+                                     json:JSONObject,ownerEdit:Boolean):Boolean {
+        val db=database.writableDatabase
+        db.beginTransaction()
+        try {
+            if(nexusRatingSource(imageId)!=expected)return false
+            val ok=db.update("fusion_image_profiles",ContentValues().apply {
+                put("metadata_json",json.toString())
+                if(ownerEdit)put("updated_at_ms",System.currentTimeMillis())
+            }, "image_id=? AND COALESCE(metadata_json,'')=?",arrayOf(imageId.toString(),previous))==1
+            if(ok)db.setTransactionSuccessful()
+            return ok
+        } finally { db.endTransaction() }
+    }
+
     /** Artstyle and other optional quality dimensions; independent of overall. */
-    fun setArtworkRatingDimension(imageId: Int, dimension: String, score: Int): Boolean {
+    fun setArtworkRatingDimension(imageId: Int, dimension: String, score: Int,
+                                  expected:NexusRatingSource): Boolean {
         ensureInitialized()
         val key = dimension.trim().lowercase(java.util.Locale.ROOT)
         if (imageId <= 0 || !ArtworkPrecisionRatingPolicy.validDimension(key) ||
@@ -5418,17 +5467,14 @@ object StandaloneRuntime {
                 arrayOf(imageId.toString()),
             ).use { if (it.moveToFirst()) it.getString(0).orEmpty() else null }
                 ?: return@synchronized false
-            val json = runCatching { org.json.JSONObject(previous) }
-                .getOrDefault(org.json.JSONObject())
-            val dimensions = json.optJSONObject("rating_dimensions_v2")
-                ?: org.json.JSONObject()
+            val json = runCatching { JSONObject(previous.ifBlank{"{}"}) }
+                .getOrNull() ?: return@synchronized false
+            val dimensions = if(json.has("rating_dimensions_v2"))
+                json.optJSONObject("rating_dimensions_v2") ?: return@synchronized false else JSONObject()
             if (score < 0) dimensions.remove(key) else dimensions.put(key, score)
             json.put("rating_dimensions_v2", dimensions)
             json.put("rating_dimensions_updated_at_ms", System.currentTimeMillis())
-            db.update("fusion_image_profiles", ContentValues().apply {
-                put("metadata_json", json.toString())
-                put("updated_at_ms", System.currentTimeMillis())
-            }, "image_id=?", arrayOf(imageId.toString())) == 1
+            updateRatingMetadata(imageId,expected,previous,json,true)
         }
     }
 

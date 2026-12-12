@@ -101,7 +101,8 @@ object NexusFileDetails {
     }
 
     private data class Target(val sha:String?,val coreId:Int?,val remote:NexusCloudOperations.Remote?=null,
-                              val boundCloud:Boolean=false,val coreUri:String?=null,val retainedManual:Int?=null)
+                              val boundCloud:Boolean=false,val coreUri:String?=null,val retainedManual:Int?=null,
+                              val localSource:StandaloneRuntime.NexusRatingSource?=null)
     private data class Scores(val manual:Int,val pending:Int?)
     private fun identify(activity:Activity,uri:Uri,mime:String,metadataOnly:Boolean=false):Target {
         val registry=NexusRegistry(activity)
@@ -123,11 +124,16 @@ object NexusFileDetails {
             activity.contentResolver.openInputStream(uri)?.use{input->
                 val buf=ByteArray(131072)
                 var total=0L
+                var emptyReads=0
                 while(true){
                     if(Thread.currentThread().isInterrupted)throw java.io.InterruptedIOException("Rating read cancelled")
                     val n=input.read(buf)
                     if(n<0)break
-                    if(n==0)continue
+                    if(n==0){
+                        check(++emptyReads<=8){"Rating source stopped responding. Retry."}
+                        continue
+                    }
+                    emptyReads=0
                     total+=n
                     digest.update(buf,0,n)
                 }
@@ -157,12 +163,17 @@ object NexusFileDetails {
                 id.takeIf{bound || (sha!=null&&StandaloneRuntime.nexusArtworkFingerprintMatches(id,uri.toString(),sha))}
             }else id
         }else null
-        return Target(sha,core,remote,bound)
+        val localSource=if(core!=null&&remote==null)
+            checkNotNull(StandaloneRuntime.nexusLocalRatingSource(core,uri.toString(),sha)){
+                "Original changed or is no longer available. Reopen details."
+            } else null
+        return Target(sha,core,remote,bound,coreUri=localSource?.uri,localSource=localSource)
     }
     private fun read(activity:Activity,target:Target):Scores{
         val local=target.sha?.let{NexusRegistry(activity).fileRating(it)}?:-1
         val core=target.coreId?:return Scores(local,null)
         val rating=target.retainedManual?:StandaloneRuntime.manualArtworkRating(core)
+        target.localSource?.let{check(StandaloneRuntime.nexusRatingSource(core)==it){"Rating source changed."}}
         return Scores(rating,local.takeIf{it>=0})
     }
     /** Always bind a suggestion to the same selection as the manual score.
@@ -172,6 +183,7 @@ object NexusFileDetails {
         val id=identity.coreId?:return "Suggested rating unavailable · no verified artwork link"
         val remote=identity.remote
         val label=StandaloneRuntime.nexusRetainedRatingSuggestion(activity,id,identity.coreUri?:uri.toString())
+        identity.localSource?.let{check(StandaloneRuntime.nexusRatingSource(id)==it)}
         if(remote!=null){
             com.openlocal.office.core.FgTeraboxClient.forScope(activity,remote.account).requireScope(remote.account)
             if(identity.boundCloud){
@@ -200,6 +212,7 @@ object NexusFileDetails {
         val evidence=identity.coreId?.let{id->
             try{
                 val retained=StandaloneRuntime.nexusRetainedEvidence(activity,id,identity.coreUri?:uri.toString())
+                identity.localSource?.let{check(StandaloneRuntime.nexusRatingSource(id)==it)}
                 if(identity.boundCloud&&identity.remote!=null&&
                     NexusCloudIdentity.boundArtwork(activity,uri,identity.remote)?.imageId!=id)null else retained
             }catch(_:Exception){null}
@@ -228,7 +241,7 @@ object NexusFileDetails {
                     target.coreUri?:uri.toString(),remote.account,remote.path,remote.fsId,remote.bytes,remote.md5)
                 remote!=null->StandaloneRuntime.setNexusFingerprintArtworkRating(target.coreId,score,uri.toString(),
                     target.sha?:error("Verified original fingerprint unavailable"))
-                else->StandaloneRuntime.setArtworkRating(target.coreId,score)
+                else->StandaloneRuntime.setSelectedArtworkRating(target.coreId,score,checkNotNull(target.localSource))
             }
             check(saved){"Core rating update failed or source identity changed"}
             val reopened=if(remote!=null&&target.coreUri!=null){
@@ -236,7 +249,10 @@ object NexusFileDetails {
                 check(stored?.imageId==target.coreId&&stored?.uri==target.coreUri){"Rating source changed. Reopen to confirm."}
                 stored?.manual
             }else StandaloneRuntime.manualArtworkRating(target.coreId)
-            check(reopened==score){"Rating could not be confirmed. Reopen to check."}
+            check(reopened==score&&
+                (target.localSource==null||StandaloneRuntime.nexusRatingSource(target.coreId)==target.localSource)){
+                "Rating could not be confirmed. Reopen to check."
+            }
             // Do not clear a different generic score saved during a Core edit.
             if(previous>=0)target.sha?.let{registry.clearFileRatingIf(it,previous)}
         }else{
@@ -713,7 +729,8 @@ object NexusFileDetails {
                         check(current.remote==identity.remote &&
                             (identity.sha==null||current.sha==identity.sha) &&
                             (identity.coreId==null||current.coreId==identity.coreId) &&
-                            (!identity.boundCloud||current.boundCloud)){
+                            current.localSource==identity.localSource &&
+                            (!identity.boundCloud||(current.boundCloud&&current.coreUri==identity.coreUri))){
                             "File identity changed; reopen details before saving"
                         }
                         // A selected remote object may be browsed before any SHA is

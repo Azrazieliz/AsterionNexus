@@ -12,6 +12,14 @@ def query(name):
     body = SRC.split("fun " + name + "(", 1)[1]
     return body.split('"""', 2)[1].replace("$ELIGIBLE_SCOPE", SCOPE)
 
+RUNTIME = (ROOT / "fusion/src/main/java/com/ailm/android/runtime/StandaloneRuntime.kt").read_text()
+def runtime_query(name):
+    body = RUNTIME.split("fun " + name + "(", 1)[1]
+    return body.split('"""', 2)[1].replace("${NexusArtworkCatalogStore.ELIGIBLE_SCOPE}", SCOPE)
+
+PIN = runtime_query("nexusRatingSource")
+MANUAL = runtime_query("manualArtworkRating")
+FINGERPRINT = runtime_query("nexusArtworkFingerprintMatches")
 READ = query("storedSelection")
 MATCH = query("matchesVerifiedBoundOriginal")
 CANON = "content://provider/document/scoped.128"
@@ -108,6 +116,88 @@ class RatingSourceTest(unittest.TestCase):
         self.assertEqual(self.db.execute("SELECT rating FROM fusion_image_profiles").fetchone(), (99,))
         self.assertNotIn("writableDatabase", body)
         self.assertNotIn("ensureArtworkRatingProfile", body)
+
+    def rating_revision(self):
+        self.db.executescript("""
+            ALTER TABLE images ADD COLUMN modified_at_ms INTEGER;
+            ALTER TABLE images ADD COLUMN last_modified_ms INTEGER;
+            UPDATE images SET last_modified_ms=41;
+            CREATE TABLE fusion_image_fingerprints(image_id INTEGER PRIMARY KEY, sha256 TEXT, source_size_bytes INTEGER);
+        """)
+        sha = "cd" * 32
+        self.db.execute("INSERT INTO fusion_image_fingerprints VALUES(7,?,128)",(sha,))
+        return sha
+
+    def test_rating_selection_pins_uri_revision_fingerprint_and_cloud_object(self):
+        sha = self.rating_revision()
+        def pin():
+            return self.db.execute(PIN,("7",)).fetchone()
+        initial = pin()
+        self.assertEqual(initial,(CANON,128,41,sha,"a","/image",44,CHECKSUM))
+        for change in ("UPDATE images SET uri='other'",
+                       "UPDATE images SET modified_at_ms=42", "UPDATE images SET last_modified_ms=42",
+                       "UPDATE images SET size_bytes=129",
+                       "UPDATE fusion_image_fingerprints SET sha256='other'",
+                       "UPDATE fusion_image_fingerprints SET source_size_bytes=129",
+                       "UPDATE nexus_artwork_catalog_bindings SET remote_id=45",
+                       "UPDATE nexus_artwork_catalog_bindings SET path='/moved'",
+                       "UPDATE nexus_artwork_catalog_bindings SET checksum='other'",
+                       "DELETE FROM nexus_artwork_catalog_bindings"):
+            self.db.execute("SAVEPOINT old")
+            self.db.execute(change)
+            self.assertNotEqual(pin(),initial,change)
+            self.db.execute("ROLLBACK TO old")
+            self.db.execute("RELEASE old")
+
+    def test_no_profile_and_real_zero_are_not_loss_of_access(self):
+        sha = self.rating_revision()
+        def manual():
+            return self.db.execute(MANUAL, ("7",)).fetchone()
+        def fingerprint():
+            return self.db.execute(FINGERPRINT, ("7",CANON,sha)).fetchone()
+        self.assertEqual(manual(),(None,None))
+        record = '{"precision_overall_set":true,"precision_overall_score":0}'
+        self.db.execute("INSERT INTO fusion_image_profiles VALUES(7,0,?)",(record,))
+        self.assertEqual(manual(),(0,record))
+        self.assertEqual(fingerprint(),(1,))
+        self.db.execute("INSERT INTO nexus_artwork_catalog_roots VALUES('ancestor','a','/')")
+        for change in ("UPDATE nexus_artwork_catalog_accounts SET authorized=0",
+                       "UPDATE nexus_artwork_catalog_bindings SET authorized=0",
+                       "UPDATE nexus_artwork_catalog_bindings SET conflicted=1",
+                       "UPDATE images SET active=0", "INSERT INTO library_folders VALUES('root',0)",
+                       "INSERT INTO library_folders VALUES('ancestor',0)"):
+            self.db.execute("SAVEPOINT access")
+            self.db.execute(change)
+            self.assertIsNone(self.db.execute(PIN,("7",)).fetchone(),change)
+            self.assertIsNone(manual(),change)
+            self.assertIsNone(fingerprint(),change)
+            self.db.execute("ROLLBACK TO access")
+            self.db.execute("RELEASE access")
+        self.assertEqual(manual(),(0,record))
+
+    def test_dimension_and_preview_cannot_overwrite_a_newer_profile(self):
+        body = RUNTIME.split("private fun updateRatingMetadata(",1)[1].split("fun setImageTags(",1)[0]
+        where = re.search(r'"(image_id=\? AND COALESCE\(metadata_json,.*?\)=\?)"',body).group(1)
+        update = "UPDATE fusion_image_profiles SET metadata_json=? WHERE " + where
+        original = '{"precision_overall_set":true}'
+        fresh = '{"precision_overall_set":true,"recognition":"current"}'
+        edit = '{"precision_overall_set":true,"recognition":"current","rating_dimensions_v2":{"impact":0}}'
+        self.db.execute("INSERT INTO fusion_image_profiles VALUES(7,92,?)",(original,))
+        self.db.commit()
+        # The refresh commits on a different connection after the editor took its snapshot.
+        other = sqlite3.connect(self.path)
+        self.addCleanup(other.close)
+        other.execute("UPDATE fusion_image_profiles SET metadata_json=? WHERE image_id=7",(fresh,))
+        other.commit()
+        self.assertEqual(self.db.execute(update,(edit,"7",original)).rowcount,0)
+        self.assertEqual(self.db.execute(MANUAL,("7",)).fetchone(),(92,fresh))
+        self.assertEqual(self.db.execute(update,(edit,"7",fresh)).rowcount,1)
+        self.db.commit()
+        self.assertEqual(other.execute(MANUAL,("7",)).fetchone(),(92,edit))
+        self.assertIn("updateRatingMetadata(imageId,expected,previous,json,true)",body)
+        self.assertIn("updateRatingMetadata(imageId,pinned,current,json,false)",RUNTIME)
+        self.assertLess(body.index("db.beginTransaction()"),body.index("nexusRatingSource(imageId)!=expected"))
+        self.assertLess(body.index("nexusRatingSource(imageId)!=expected"),body.index("db.update("))
 
     def test_stale_or_out_of_scope_cannot_read_or_confirm_write(self):
         for field, changed in enumerate(("other","/other","45","cd"*16)):

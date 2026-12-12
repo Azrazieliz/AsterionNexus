@@ -107,6 +107,9 @@ internal object NexusArtworkAnalysis {
         check(expectedId==null||existing==expectedId){"Artwork selection changed. Reopen metadata."}
         val id=existing?:StandaloneRuntime.nexusRegisterSelectedArtwork(uri.toString(),folder,name,mime,length)
         ensureActive()
+        val localSource=if(remote==null)checkNotNull(StandaloneRuntime.nexusLocalRatingSource(id,coreUri,sha)){
+            "Original changed or is outside the active Library. Reopen metadata."
+        }else null
         if(remote!=null)check(StandaloneRuntime.nexusArtworkCatalogStore().matchesOriginal(
             id,remote.account,remote.path,remote.fsId,remote.md5)){"Original changed during registration"}
         // Adopt a previously saved verified file rating only if Core does not
@@ -126,7 +129,7 @@ internal object NexusArtworkAnalysis {
                     ensureActive()
                     val adopted=StandaloneRuntime.adoptNexusRatingIfUnset(id,saved){
                         when{
-                            remote==null->true
+                            remote==null->localSource!=null&&StandaloneRuntime.nexusRatingSource(id)==localSource
                             StandaloneRuntime.nexusArtworkCatalogStore().matchesVerifiedBoundOriginal(id,coreUri,
                                 remote.account,remote.path,remote.fsId,remote.bytes,remote.md5)->true
                             else->StandaloneRuntime.nexusArtworkFingerprintMatches(id,coreUri,sha)
@@ -134,11 +137,13 @@ internal object NexusArtworkAnalysis {
                     }
                     // If the original is not yet provably associated with Core,
                     // retain the content rating until the catalogue reconciles it.
-                    if(adopted&&StandaloneRuntime.manualArtworkRating(id)==saved)registry.clearFileRatingIf(sha,saved)
+                    if(adopted&&StandaloneRuntime.manualArtworkRating(id)==saved&&
+                        (localSource==null||StandaloneRuntime.nexusRatingSource(id)==localSource))
+                        registry.clearFileRatingIf(sha,saved)
                 }
             }
         }
-        return Selection(id,coreUri,remote,locationSelected)
+        return Selection(id,localSource?.uri?:coreUri,remote,locationSelected)
     }
 
     internal fun analyze(activity: Activity, uri: Uri, mime: String, name: String, expectedId:Int?=null): String {

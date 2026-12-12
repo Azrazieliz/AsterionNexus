@@ -2324,17 +2324,39 @@ class AppViewModel : ViewModel() {
 
     private var ratingRead:Job?=null
     private var subjectRead:Job?=null
+    private var ratingSelection=0L
+    private var ratingSource:StandaloneRuntime.NexusRatingSource?=null
 
     private fun loadRating(imageId:Int){
         ratingRead?.cancel()
+        val selection=ratingSelection
+        val selected=_uiState.value.selectedImage?:return
+        val uri=selected["uri"]?.toString().orEmpty()
+        val metadata=selected["metadata"] as? Map<*,*>
+        val bytes=(metadata?.get("size_bytes") as? Number)?.toLong()
+        val modified=((metadata?.get("modified_at_ms")?:metadata?.get("last_modified_ms")) as? Number)?.toLong()
+        val expected=ratingSource
         ratingRead=viewModelScope.launch {
-            fun stillSelected()=_uiState.value.selectedImage?.get("image_id")?.toString()?.toIntOrNull()==imageId
+            fun stillSelected()=selection==ratingSelection&&
+                _uiState.value.selectedImage?.get("image_id")?.toString()?.toIntOrNull()==imageId&&
+                _uiState.value.selectedImage?.get("uri")==uri
             try{
-                val manual=com.ailm.android.runtime.NexusMetadataRead.read{StandaloneRuntime.manualArtworkRating(imageId)}
+                val (source,manual)=com.ailm.android.runtime.NexusMetadataRead.read{
+                    val pinned=StandaloneRuntime.selectedRatingSource(imageId,uri,bytes,modified)
+                    check(expected==null||expected==pinned)
+                    val value=StandaloneRuntime.manualArtworkRating(imageId)
+                    check(StandaloneRuntime.nexusRatingSource(imageId)==pinned)
+                    pinned to value
+                }
                 if(!stillSelected())return@launch
+                ratingSource=source
                 _uiState.value=_uiState.value.copy(artworkRating=_uiState.value.artworkRating+
                     mapOf("manual_score" to manual,"read_state" to "checking"))
-                val scores=com.ailm.android.runtime.NexusMetadataRead.read{StandaloneRuntime.artworkRating(imageId)}
+                val scores=com.ailm.android.runtime.NexusMetadataRead.read{
+                    StandaloneRuntime.artworkRating(imageId).also{
+                        check(StandaloneRuntime.nexusRatingSource(imageId)==source)
+                    }
+                }
                 if(stillSelected())_uiState.value=_uiState.value.copy(artworkRating=scores+("read_state" to "loaded"))
             }catch(cancelled:CancellationException){throw cancelled}
             catch(_:Exception){
@@ -2345,6 +2367,8 @@ class AppViewModel : ViewModel() {
     }
 
     fun selectImage(image: Map<String, Any>) {
+        ratingSelection++
+        ratingSource=null
         ratingRead?.cancel()
         subjectRead?.cancel()
         val normalized = normalizeSelectedImage(image)
@@ -2390,17 +2414,18 @@ class AppViewModel : ViewModel() {
         val selected=_uiState.value.selectedImage?:return
         if(selected["image_id"]?.toString()?.toIntOrNull()!=imageId||
             _uiState.value.artworkRating["write_state"]=="saving")return
+        val selection=ratingSelection
+        val pinned=ratingSource?:return
+        val source=pinned.uri
+        if(selected["uri"]!=source)return
         ratingRead?.cancel()
-        val source=selected["uri"]?.toString().orEmpty()
-        val metadata=selected["metadata"] as? Map<*,*>
-        val bytes=(metadata?.get("size_bytes") as? Number)?.toLong()
-        val modified=((metadata?.get("modified_at_ms")?:metadata?.get("last_modified_ms")) as? Number)?.toLong()
         _uiState.value=_uiState.value.copy(artworkRating=_uiState.value.artworkRating+("write_state" to "saving"))
         viewModelScope.launch {
             val ok=try{
                 withContext(Dispatchers.IO){
-                    StandaloneRuntime.setSelectedArtworkRating(imageId,stars,source,bytes,modified)&&
-                        StandaloneRuntime.manualArtworkRating(imageId)==stars
+                    StandaloneRuntime.setSelectedArtworkRating(imageId,stars,pinned)&&
+                        StandaloneRuntime.manualArtworkRating(imageId)==stars&&
+                        StandaloneRuntime.nexusRatingSource(imageId)==pinned
                 }
             }catch(cancelled:CancellationException){
                 // Cancellation of this screen must not resurrect its UI. A
@@ -2414,7 +2439,8 @@ class AppViewModel : ViewModel() {
                 false
             }catch(_:Exception){false}
             val now=_uiState.value.selectedImage
-            if(now?.get("image_id")?.toString()?.toIntOrNull()!=imageId||now?.get("uri")!=source)return@launch
+            if(selection!=ratingSelection||now?.get("image_id")?.toString()?.toIntOrNull()!=imageId||
+                now?.get("uri")!=source)return@launch
             val scores=_uiState.value.artworkRating
             _uiState.value=_uiState.value.copy(
                 artworkRating=if(ok)scores+mapOf("manual_score" to stars,"write_state" to "saved")
@@ -2428,19 +2454,38 @@ class AppViewModel : ViewModel() {
 
     fun rateArtworkDimension(imageId: Int, dimension: String, score: Int) {
         if (imageId <= 0 || score !in -1..100) return
-        runIoAction {
-            val ok = StandaloneRuntime.setArtworkRatingDimension(imageId, dimension, score)
-            val updated = if (ok) StandaloneRuntime.artworkRating(imageId)
-                else emptyMap<String, Any>()
-            withContext(Dispatchers.Main) {
-                if ((_uiState.value.selectedImage?.get("image_id") as? Number)?.toInt() == imageId) {
-                    _uiState.value = _uiState.value.copy(
-                        artworkRating = if (ok) updated else _uiState.value.artworkRating,
-                        lastActionMessage = if (ok) "Quality dimension saved."
-                            else "Could not save this quality dimension.",
-                    )
+        val selection=ratingSelection
+        val pinned=ratingSource?:return
+        val selected=_uiState.value.selectedImage?:return
+        if(selected["image_id"]?.toString()?.toIntOrNull()!=imageId||selected["uri"]!=pinned.uri||
+            _uiState.value.artworkRating["write_state"]=="saving")return
+        ratingRead?.cancel()
+        _uiState.value=_uiState.value.copy(artworkRating=_uiState.value.artworkRating+
+            mapOf("write_state" to "saving","write_dimension" to dimension))
+        viewModelScope.launch {
+            val confirmed=try {
+                withContext(Dispatchers.IO){
+                    check(StandaloneRuntime.setArtworkRatingDimension(imageId,dimension,score,pinned))
+                    val scores=StandaloneRuntime.artworkRating(imageId)
+                    val dims=checkNotNull(scores["dimension_scores"] as? Map<*,*>)
+                    check(scores["rating_source"]!=null&&scores["rating_source"]!="source_unindexed")
+                    check(dims[dimension]==score.takeIf{it>=0}&&StandaloneRuntime.nexusRatingSource(imageId)==pinned)
+                    scores
                 }
-            }
+            }catch(cancelled:CancellationException){
+                if(!isActive)throw cancelled
+                null
+            }catch(_:OutOfMemoryError){null}
+            catch(_:Exception){null}
+            val now=_uiState.value.selectedImage
+            if(selection!=ratingSelection||now?.get("image_id")?.toString()?.toIntOrNull()!=imageId||
+                now?.get("uri")!=pinned.uri)return@launch
+            _uiState.value=_uiState.value.copy(
+                artworkRating=if(confirmed!=null)confirmed+("read_state" to "loaded")
+                    else _uiState.value.artworkRating+mapOf("write_state" to "unconfirmed","read_state" to "unavailable"),
+                lastActionMessage=if(confirmed!=null)"Quality dimension saved." else null,
+                errorMessage=if(confirmed==null)"Quality rating not confirmed. Reopen the original to check or retry." else null
+            )
         }
     }
 
