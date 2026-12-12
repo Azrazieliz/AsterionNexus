@@ -1973,6 +1973,17 @@ private fun NexusUnifiedTransfers(){
                             color=C_MUTED,fontSize=12.sp,
                             maxLines=3,overflow=TextOverflow.Ellipsis,
                             modifier=Modifier.padding(top=4.dp))
+                        if(item.routeBlocked || item.routeSite!=null){
+                            TextButton(enabled=latestReadOk,onClick={
+                                performDownloadAction("Could not open this source’s network settings."){
+                                    val current=ledger.takeIf{it.fresh}?.rows("All")?.firstOrNull{
+                                        it.key==item.key && it.state==item.state &&
+                                            it.routeSite==item.routeSite && it.routeBlocked==item.routeBlocked
+                                    }?:error("Route selection changed")
+                                    NexusNetworkRouteDialog.show(ctx,current.routeSite)
+                                }
+                            }){Text("Network route",color=C_SILVER)}
+                        }
                         val bytePercent=if(item.expected>0&&item.transferred>=0)
                             (100.0*item.transferred/item.expected).toInt().coerceIn(0,100) else null
                         if(item.transferred>0||item.expected>0){

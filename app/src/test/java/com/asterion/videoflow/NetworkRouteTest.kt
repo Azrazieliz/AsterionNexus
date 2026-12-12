@@ -14,6 +14,10 @@ class NetworkRouteTest {
         assertEquals("eporner.com",NetworkRoute.siteKey("https://en.eporner.com/"))
         assertEquals("",NetworkRoute.siteKey("not a domain / invalid url"))
     }
+    @Test fun routeSettingsKeyDoesNotIncludeTheSelectedPathOrSignedQuery(){
+        assertEquals("example.org",NetworkRoute.siteKey(
+            "https://www.example.org/path/private-name?token=redacted#fragment"))
+    }
     @Test fun acquisitionNeverSelectsOrdinaryDirectMode(){
         assertEquals("vpn",NetworkRoute.acquisitionMode("direct"))
         assertEquals("vpn",NetworkRoute.acquisitionMode("vpn"))

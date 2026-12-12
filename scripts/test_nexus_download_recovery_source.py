@@ -37,6 +37,45 @@ class NexusDownloadRecoverySource(unittest.TestCase):
             (1,"queued",1,21),(2,"running",0,40),(3,"running",0,60),
             (4,"done",0,80),(5,"error",2,91)])
 
+    def test_video_row_retries_only_after_a_selected_transition(self):
+        src = (VIDEO / "VideoDb.kt").read_text()
+        body = src.split("fun retry(id:Long):Boolean", 1)[1]
+        sql = re.search(r'compileStatement\(\s*"""(.*?)"""', body, re.S).group(1)
+        conn = sqlite3.connect(":memory:")
+        self.addCleanup(conn.close)
+        conn.execute("""CREATE TABLE videos(id, state, progress, attempts,
+            retry_after, request_origin, error, lease, updated)""")
+        conn.executemany("INSERT INTO videos VALUES(?,?,45,2,900,'user','old',10,100)",
+                         [(1, "error"), (2, "running"), (3, "done"), (4, "retry_wait")])
+        self.assertEqual(conn.execute(sql, (101, 2)).rowcount, 0)
+        self.assertEqual(conn.execute(sql, (101, 3)).rowcount, 0)
+        self.assertEqual(conn.execute(sql, (101, 1)).rowcount, 1)
+        self.assertEqual(conn.execute(sql, (102, 1)).rowcount, 0)
+        self.assertEqual(conn.execute(
+            "SELECT id, state, lease, error FROM videos ORDER BY id").fetchall(),
+            [(1, "queued", 11, None), (2, "running", 10, "old"),
+             (3, "done", 10, "old"), (4, "retry_wait", 10, "old")])
+        row = (BASE / "com/azrael/pixivdumpsync/UnifiedDownloadsUi.kt").read_text()
+        self.assertIn("when(VideoEngine.retrySelectedVideo(a,item.id))", row)
+        worker = (VIDEO / "TransferService.kt").read_text()
+        retry = worker.split("internal fun retrySelectedVideo(", 1)[1].split("const val CHANNEL", 1)[0]
+        self.assertLess(retry.index("if(!changed)return RetryResult.UNCHANGED"),
+                        retry.index("launch(context,false)"))
+        self.assertIn("db.recoverExpired(id)", retry)
+
+    def test_row_network_settings_do_not_trigger_a_probe_or_restart(self):
+        workspace = (NEXUS / "NexusUnifiedWorkspace.kt").read_text()
+        self.assertIn("NexusNetworkRouteDialog.show(ctx,current.routeSite)", workspace)
+        dialog = (NEXUS / "NexusNetworkRouteDialog.kt").read_text()
+        before, click = dialog.split("checkExit.setOnClickListener", 1)
+        check, opening = click.split("dialog.setOnShowListener", 1)
+        self.assertNotIn("verifyVpnExit", before + opening)
+        self.assertIn("NetworkRoute.verifyVpnExit", check)
+        self.assertIn("if(checkedRevision==revision)", check)
+        self.assertIn("load.performClick()", opening)
+        self.assertNotIn("checkExit.performClick()", dialog)
+        self.assertNotIn("retrySelectedVideo(", dialog)
+
     def test_board_distinguishes_waiting_from_active(self):
         source = (NEXUS / "NexusUnifiedWorkspace.kt").read_text()
         self.assertIn("No originals receiving bytes.", source)

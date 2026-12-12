@@ -133,6 +133,14 @@ object VideoEngine {
         return result
     }
     fun resumeVideo(context:Context,id:Long){
+        retrySelectedVideo(context,id)
+    }
+
+    internal enum class RetryResult { UNCHANGED, QUEUED, REQUESTED }
+
+    /** Downloads must not wake unrelated workers on a rejected transition.
+     * A launch request (including a scheduler fallback) is not completion. */
+    internal fun retrySelectedVideo(context:Context,id:Long):RetryResult {
         // A tap on Running/Saved is NOT a retry: do not clear a live
         // worker's stop signal, steal its lease or start a second writer.
         val changed=VideoDb(context).use{db->
@@ -144,11 +152,10 @@ object VideoEngine {
                 db.stateAndUpdated(id)?.first=="queued"||db.retry(id)
             }else false
         }
-        if(changed){
-            stopRequests.remove(id)
-            com.azrael.pixivdumpsync.DownloadStateSignals.changed(context)
-            launch(context,false)
-        }
+        if(!changed)return RetryResult.UNCHANGED
+        stopRequests.remove(id)
+        com.azrael.pixivdumpsync.DownloadStateSignals.changed(context)
+        return if(launch(context,false))RetryResult.REQUESTED else RetryResult.QUEUED
     }
     const val CHANNEL="videoflow-transfers"
     fun makeChannel(context: Context) {

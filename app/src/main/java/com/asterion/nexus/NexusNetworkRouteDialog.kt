@@ -14,7 +14,7 @@ import com.asterion.videoflow.NetworkRoute
  * settings. Neither an available VPN nor a diagnostic country is access
  * authorization or a guarantee of availability. */
 internal object NexusNetworkRouteDialog{
-    fun show(activity:Activity){
+    fun show(activity:Activity,sourceSite:String?=null){
         val padding=(16*activity.resources.displayMetrics.density).toInt()
         val body=LinearLayout(activity).apply{
             orientation=LinearLayout.VERTICAL;setPadding(padding,0,padding,padding)
@@ -22,18 +22,36 @@ internal object NexusNetworkRouteDialog{
         body.addView(TextView(activity).apply{
             text="Use an authorized exit in a region where this source is available. Downloads use Android VPN by default; supported clients can use an explicit site proxy. Enable Android's always-on VPN and block connections without VPN to protect across reconnects."
         })
-        val site=EditText(activity).apply{hint="Source URL or domain";isSingleLine=true}
+        val site=EditText(activity).apply{
+            hint="Source URL or domain";isSingleLine=true
+            setText(NetworkRoute.siteKey(sourceSite.orEmpty()))
+        }
         val mode=Spinner(activity).apply{adapter=ArrayAdapter(activity,android.R.layout.simple_spinner_dropdown_item,
             listOf("Android VPN for acquisitions","Android VPN for all site requests","HTTP proxy","SOCKS5 proxy"))}
         val host=EditText(activity).apply{hint="Proxy host";isSingleLine=true}
         val port=EditText(activity).apply{hint="Proxy port";inputType=android.text.InputType.TYPE_CLASS_NUMBER}
-        val status=TextView(activity)
+        val status=TextView(activity).apply {
+            accessibilityLiveRegion=android.view.View.ACCESSIBILITY_LIVE_REGION_POLITE
+        }
+        // A delayed diagnostic must not overwrite a later save or report
+        // another publisher's result after an edit, even A → B → A.
+        var revision=0L
+        fun invalidateStatus(){revision++;status.text=""}
+        site.addTextChangedListener(object:android.text.TextWatcher{
+            override fun beforeTextChanged(s:CharSequence?,start:Int,count:Int,after:Int){}
+            override fun onTextChanged(s:CharSequence?,start:Int,before:Int,count:Int){}
+            override fun afterTextChanged(s:android.text.Editable?){
+                invalidateStatus()
+                mode.setSelection(0);host.setText("");port.setText("")
+            }
+        })
         listOf(site,mode,host,port,status).forEach{body.addView(it,LinearLayout.LayoutParams(-1,-2))}
         val load=android.widget.Button(activity).apply{text="Load source route"}
         val androidVpn=android.widget.Button(activity).apply{text="Android VPN settings"}
         val checkExit=android.widget.Button(activity).apply{text="Check saved acquisition exit"}
         body.addView(load);body.addView(androidVpn);body.addView(checkExit)
         load.setOnClickListener{
+            invalidateStatus()
             runCatching{
                 require(NetworkRoute.siteKey(site.text.toString()).isNotBlank()){"Enter a source domain"}
                 NetworkRoute.configured(activity,site.text.toString())
@@ -44,36 +62,50 @@ internal object NexusNetworkRouteDialog{
             }.onFailure{status.text=it.message?:"Stored route unavailable"}
         }
         androidVpn.setOnClickListener{
+            invalidateStatus()
             runCatching{activity.startActivity(Intent(android.provider.Settings.ACTION_VPN_SETTINGS))}
                 .onFailure{status.text="Open Android Settings > Connections > VPN"}
         }
         val dialog=AlertDialog.Builder(activity).setTitle("Source network route")
-            .setView(body).setNegativeButton("Close",null).setPositiveButton("Save",null).create()
+            .setView(android.widget.ScrollView(activity).apply{addView(body)})
+            .setNegativeButton("Close",null).setPositiveButton("Save",null).create()
         checkExit.setOnClickListener{
-            val address=site.text.toString().trim()
-            if(NetworkRoute.siteKey(address).isBlank()){
+            val address=NetworkRoute.siteKey(site.text.toString())
+            if(address.isBlank()){
                 status.text="Enter a source domain first"
                 return@setOnClickListener
             }
+            val checkedRevision=revision
             checkExit.isEnabled=false
-            status.text="Checking the saved route through the configured egress…"
+            status.text="Checking the saved route for $address…"
             kotlin.concurrent.thread(name="nexus-acquisition-exit-check"){
-                val result=runCatching{NetworkRoute.verifyVpnExit(activity.applicationContext,address)}
+                val result=runCatching{
+                    val app=activity.applicationContext
+                    val saved=checkNotNull(NetworkRoute.configured(app,address))
+                    val message=NetworkRoute.verifyVpnExit(app,address)
+                    check(NetworkRoute.configured(app,address)==saved){"Saved route changed. Check again."}
+                    "$address · $message"
+                }
                 activity.runOnUiThread{
                     if(dialog.isShowing&&!activity.isFinishing&&!activity.isDestroyed){
                         checkExit.isEnabled=true
-                        status.text=result.getOrElse{it.message?:"Saved acquisition exit unavailable"}
+                        if(checkedRevision==revision)
+                            status.text=result.getOrElse{it.message?:"Saved acquisition exit unavailable"}
                     }
                 }
             }
         }
         dialog.setOnShowListener{
+            // Read only. Neither opening settings nor saving initiates a
+            // network diagnostic, provider request or transfer retry.
+            if(site.text.isNotBlank())load.performClick()
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener{
+                invalidateStatus()
                 runCatching{
                     val selected=listOf("direct","vpn","http","socks5")[mode.selectedItemPosition]
                     NetworkRoute.save(activity,site.text.toString(),selected,host.text.toString().trim(),
                         port.text.toString().toIntOrNull()?:0)
-                }.onSuccess{status.text="Route saved. Source access has not been tested."}
+                }.onSuccess{status.text="Route saved. Source access has not been tested. Retry separately."}
                     .onFailure{status.text=it.message?:"Route could not be saved"}
             }
         }

@@ -149,7 +149,8 @@ object UnifiedDownloadsUi {
         val totalBytes:Long=-1L,
         val posterPage:String?=null,
         val reportedProgress:Int?=null,
-        val receivingOriginal:Boolean=false
+        val receivingOriginal:Boolean=false,
+        val routeSite:String?=null
     )
     private fun open(a:Activity,uri:String,mime:String,title:String){
         runCatching{
@@ -299,9 +300,11 @@ object UnifiedDownloadsUi {
                                     val accepted=VideoDb(a).use{
                                         it.retryMissingSaved(item.id)
                                     }
-                                    if(accepted)VideoEngine.launch(a,false)
-                                    else Toast.makeText(a,
+                                    if(!accepted)Toast.makeText(a,
                                         "Saved file changed; recheck before retry",
+                                        Toast.LENGTH_LONG).show()
+                                    else if(!VideoEngine.launch(a,false))Toast.makeText(a,
+                                        "Original queued. No worker start confirmed. Check download power.",
                                         Toast.LENGTH_LONG).show()
                                 }else if(verifySelectedHoster){
                                     // Reopen the exact selected publisher post.
@@ -318,8 +321,15 @@ object UnifiedDownloadsUi {
                                             com.azrael.galleryflow.SiteLoginActivity.EXTRA_RETRY_VIDEO_ID,
                                             item.id))
                                 }else{
-                                    VideoDb(a).use{it.retry(item.id)}
-                                    VideoEngine.launch(a,false)
+                                    when(VideoEngine.retrySelectedVideo(a,item.id)){
+                                        VideoEngine.RetryResult.UNCHANGED->Toast.makeText(a,
+                                            "No retry started. The job changed or is still active.",
+                                            Toast.LENGTH_LONG).show()
+                                        VideoEngine.RetryResult.QUEUED->Toast.makeText(a,
+                                            "Original queued. No worker start confirmed. Check download power.",
+                                            Toast.LENGTH_LONG).show()
+                                        VideoEngine.RetryResult.REQUESTED->Unit
+                                    }
                                 }
                             }
                             State.ACTIVE,State.QUEUED->VideoEngine.pauseVideo(a,item.id)
@@ -360,6 +370,11 @@ object UnifiedDownloadsUi {
                     transferStage=journal?.stage,
                     transferUpdated=journal?.updated?:0L,
                     posterPage=item.url,
+                    // Project only the publisher key, never the signed address.
+                    routeSite=if(!retired && item.status!="done" &&
+                        (state==State.FAILED || state==State.HELD))
+                        com.asterion.videoflow.NetworkRoute.siteKey(item.url).takeIf{it.isNotBlank()}
+                        else null,
                     reportedProgress=if(state==State.ACTIVE)
                         item.progress.coerceIn(0,100) else null,
                     receivingOriginal=DownloadOverviewPolicy.videoReceiving(state.name,
@@ -1242,7 +1257,8 @@ object UnifiedDownloadsUi {
         val key:String,val source:String,val title:String,val detail:String,
         val state:String,val progress:Int?,val transferred:Long,val expected:Long,
         val actionLabel:String?,val perform:(()->Unit)?,val remove:(()->Unit)?,
-        val savedUri:String?,val mime:String,val receivingOriginal:Boolean=false
+        val savedUri:String?,val mime:String,val receivingOriginal:Boolean=false,
+        val routeSite:String?=null,val routeBlocked:Boolean=false
     ) {
         val isPublication:Boolean get()=NexusQueueRowLimiter.isPublication(key)
         // Direct TeraBox imports are downloads themselves. Other storage
@@ -1368,7 +1384,9 @@ object UnifiedDownloadsUi {
                         }
                         Unit
                     }
-                },null,out.getString("uri"),out.getString("mime")?:"video/*",phase=="ACTIVE"&&job.progress.getBoolean("receiving",false))
+                },null,out.getString("uri"),out.getString("mime")?:"video/*",phase=="ACTIVE"&&job.progress.getBoolean("receiving",false),
+                // Do not unseal a private request to render the board.
+                routeBlocked=phase=="HELD"&&out.getBoolean("routeBlocked",false))
         }
         return (direct+staged+waiting+openPlatform+collect(activity).map{row->
             NexusQueueEntry(
@@ -1378,7 +1396,7 @@ object UnifiedDownloadsUi {
                 row.actionText?.takeUnless{it=="COOLDOWN"},
                 if(row.hasPrimaryAction && row.actionText!=null &&
                     row.actionText!="COOLDOWN")row.action else null,
-                row.onRemove,row.saved,row.mime,row.receivingOriginal
+                row.onRemove,row.saved,row.mime,row.receivingOriginal,routeSite=row.routeSite
             )
         }).distinctBy{it.key}.let(::boundedNexusRows)
     }
