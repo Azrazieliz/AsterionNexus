@@ -53,6 +53,32 @@ class RatingSourceTest(unittest.TestCase):
         self.db.execute("INSERT INTO images VALUES(8,?,1,128,'root')",(GALLERY,))
         self.assertEqual(self.read()[-1],1)  # conflict, never silently merge
 
+    def test_exact_cloud_proof_outside_recent_page_and_replacement(self):
+        registry = (ROOT / "app/src/main/java/com/asterion/nexus/NexusRegistry.java").read_text()
+        body = registry.split("boolean hasVerifiedCloudLocation(",1)[1]
+        exact = re.search(r'"(SELECT 1 FROM remote_locations r JOIN remote_content_proofs p [^"]+)"',body).group(1)
+        self.db.executescript("""
+            CREATE TABLE remote_locations(account TEXT,fs_id INTEGER,path TEXT,bytes INTEGER,
+                remote_md5 TEXT,sha256 TEXT,PRIMARY KEY(account,fs_id));
+            CREATE TABLE remote_content_proofs(account TEXT,fs_id INTEGER,sha256 TEXT,bytes INTEGER,
+                md5 TEXT,verified_at INTEGER,PRIMARY KEY(account,fs_id));
+        """)
+        sha = "cd" * 32
+        scope = "10000000-0000-4000-8000-000000000001"
+        for n in range(1,103):
+            self.db.execute("INSERT INTO remote_locations VALUES(?,?,?,?,?,?)",
+                            (scope,n,"/original-"+str(n),128,CHECKSUM,sha))
+            self.db.execute("INSERT INTO remote_content_proofs VALUES(?,?,?,?,?,?)",
+                            (scope,n,sha,128,CHECKSUM,n))
+        selection = (scope,"1","/original-1","128",CHECKSUM,sha)
+        self.assertEqual(self.db.execute(exact,selection).fetchone(),(1,))
+        for i, bad in enumerate(("other","2","/moved","127","ef"*16,"fe"*32)):
+            changed = list(selection)
+            changed[i] = bad
+            self.assertIsNone(self.db.execute(exact,changed).fetchone())
+        self.db.execute("UPDATE remote_content_proofs SET md5=? WHERE fs_id=1",("ef"*16,))
+        self.assertIsNone(self.db.execute(exact,selection).fetchone())
+
     def test_stale_or_out_of_scope_cannot_read_or_confirm_write(self):
         for field, changed in enumerate(("other","/other","45","cd"*16)):
             identity=list(IDENTITY)

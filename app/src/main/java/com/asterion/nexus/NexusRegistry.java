@@ -850,6 +850,20 @@ public final class NexusRegistry {
         }
         return item;
     }
+    /** Proof lookup for one selected upload/original, never a paged list
+     * of recent locations sharing this SHA. Match the same binding again
+     * inside the query in case publication or a move raced the initial read. */
+    boolean hasVerifiedCloudLocation(RemoteLocation selected){
+        if(selected==null||selected.md5==null||!selected.md5.matches("[0-9a-f]{32}"))return false;
+        requireRatingIdentity(selected.sha256);
+        remoteIdentity(selected.account,selected.fsId,selected.path,selected.length,selected.md5);
+        Database helper=new Database(app);
+        try(Cursor c=helper.getReadableDatabase().rawQuery(
+            "SELECT 1 FROM remote_locations r JOIN remote_content_proofs p ON p.account=r.account AND p.fs_id=r.fs_id AND p.sha256=r.sha256 AND p.bytes=r.bytes AND p.md5=r.remote_md5 WHERE r.account=? AND r.fs_id=? AND r.path=? AND r.bytes=? AND r.remote_md5=? AND r.sha256=? LIMIT 1",
+            new String[]{selected.account,Long.toString(selected.fsId),selected.path,Long.toString(selected.length),selected.md5,selected.sha256})){
+            return c.moveToFirst();
+        }finally{helper.close();}
+    }
     public List<RemoteLocation> verifiedCloudLocations(String sha){
         requireRatingIdentity(sha);
         ArrayList<RemoteLocation> rows=new ArrayList<>();

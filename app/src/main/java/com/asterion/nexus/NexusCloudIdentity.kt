@@ -121,8 +121,10 @@ object NexusCloudIdentity{
         val registry=NexusRegistry(context)
         val binding=registry.remote(remote.account,remote.fsId)?:return null
         if(binding.length!=remote.bytes||binding.md5!=remote.md5||binding.path!=remote.path)return null
-        val proof=registry.verifiedCloudLocations(binding.sha256).any{it.account==remote.account&&it.fsId==remote.fsId}
-        if(proof)return binding.sha256
+        if(registry.hasVerifiedCloudLocation(binding)){
+            FgTeraboxClient.forScope(context,remote.account).requireScope(remote.account)
+            return binding.sha256
+        }
         val item=registry.find(binding.sha256)?:return null
         val evicted=registry.evictedLocation(item)
         if(evicted!=null&&evicted.account==remote.account&&evicted.fsId==remote.fsId&&evicted.md5==remote.md5)return item.sha256
