@@ -74,8 +74,8 @@ android {
         if (!sourceVerification) externalNativeBuild { cmake { targets += listOf("asterioncwd", "nexus_first_files", "nexus_sentencepiece").filter { it != "nexus_sentencepiece" || file("src/main/cpp/third_party/sentencepiece/CMakeLists.txt").isFile } } }
         minSdk = 30
         targetSdk = 35
-        versionCode = 10007
-        versionName = "0.1.6"
+        versionCode = 10008
+        versionName = "0.1.7"
         val revision = providers.environmentVariable("GITHUB_SHA").orNull
         resValue("string", "nexus_source_revision", revision?.takeIf { it.matches(Regex("[0-9a-f]{40}")) } ?: "unknown")
 

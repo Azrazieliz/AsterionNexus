@@ -17,6 +17,17 @@ class CrashSignatureTest {
         assertFalse(signature.toString().contains("owner-folder"))
     }
 
+    @Test fun preservesNativeDecoderStackWithoutExportingMessages(){
+        val signature=CrashSignature.parse("""
+            java.lang.OutOfMemoryError: private media identifier
+                at android.graphics.ImageDecoder.nDecodeBitmap(Native Method)
+                at com.openlocal.office.core.FgRounderOriginalPreviews.decode(FgRounderOriginalPreviews.java:120)
+                at com.asterion.nexus.NexusOriginalImage.decode(NexusOriginalImage.kt:67)
+        """.trimIndent())
+        assertEquals(3,signature.getValue("code_frames").size)
+        assertFalse(signature.toString().contains("private media identifier"))
+    }
+
     @Test fun excludesPathsAndFreeTextDisguisedAsStackFrames() {
         val signature = CrashSignature.parse("at com.asterion.foo.run(/storage/emulated/0/private.java:1)\npassword=secret")
         assertTrue(signature.values.all { it.isEmpty() })
