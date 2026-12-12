@@ -19,6 +19,9 @@ internal class NexusCreatorCurriculum(
         const val STEPS = 16
         const val CHECKPOINT = 4
         const val WIDTH = 16
+        private const val SEQUENCE_WIDTH = 12
+        private const val CONTEXT = 8
+        private const val MEMORY = 4
         const val VOCAB = 264 // ByteTokenizer without merge rules: reserved 0..7, then 256 bytes.
     }
     private val p = NexusCorpusProtocol
@@ -28,6 +31,7 @@ internal class NexusCreatorCurriculum(
     private val edges = JSONObject()
     private val nodes = JSONArray()
     private val token = profile == "E07" || profile == "E09"
+    private val predictionPort = if (token) "logits" else "prediction"
     private val spatial = profile in setOf("E01", "E02", "E08")
     private val length = when {
         spatial -> 64
@@ -96,9 +100,75 @@ internal class NexusCreatorCurriculum(
         val scale = parameter(path + ".weight", listOf(WIDTH), JSONObject().put("kind", "constant").put("value", 1))
         return node("rms_norm", listOf(x, scale), attrs = JSONObject().put("epsilon", 1e-6))
     }
+    /**
+     * Exact Files NativeSequence path, including native memory attention.
+     * E07 is its ordinary sequence entry. E09 is its program's logits path,
+     * not the unobserved family/resource/obligation heads. Storage slots keep
+     * the same names as portable.lower("sequence", root=...) and are never
+     * interchanged between the two independent owners.
+     */
+    private fun sequenceSpec(): JSONObject = JSONObject().put("profile", profile)
+        .put("width", SEQUENCE_WIDTH).put("depth", 1).put("heads", 2).put("latent_channels", 32)
+        .put("codec_widths", JSONArray(listOf(128, 256, 512))).put("context_width", CONTEXT)
+        .put("vocabulary", VOCAB).put("window", 256).put("memory_slots", 32).put("input_channels", 4)
+        .put("sample_rate", 48000).put("region_classes", 256).put("instances", 128)
+        .put("landmarks", 64).put("source_audio_channels", 2).put("version", 1)
+
+    private fun sequence(): JSONObject {
+        val root = "parameter/" + if (profile == "E09") "program." else ""
+        val block = root + "blocks.0."
+        val width = SEQUENCE_WIDTH
+        fun build(op: String, args: List<String>, rows: Int = length, columns: Int = width,
+                  attrs: JSONObject = JSONObject()): String {
+            val name = "value/" + nodes.length().toString().padStart(8, '0')
+            nodes.put(JSONObject().put("id", name).put("op", op).put("inputs", JSONArray(args))
+                .put("shape", JSONArray(listOf(1, rows, columns))).put("attrs", attrs))
+            return name
+        }
+        fun normAt(x: String, name: String): String {
+            val scale = parameter(name + ".weight", listOf(width), JSONObject().put("kind","constant").put("value",1))
+            return build("rms_norm", listOf(x, scale), attrs = JSONObject().put("epsilon", 1e-6))
+        }
+        fun projection(x: String, name: String, from: Int = width, to: Int = width, rows: Int = length) =
+            build("linear", listOf(x, weights(name, to, from)), rows, to)
+        fun attention(query: String, context: String, name: String, causal: Boolean): String {
+            val rows = if (causal) length else MEMORY
+            val channels = if (causal) width else CONTEXT
+            val q = projection(query, name + ".q")
+            val k = projection(context, name + ".k", channels, rows = rows)
+            val v = projection(context, name + ".v", channels, rows = rows)
+            val value = build("attention", listOf(q,k,v), attrs = JSONObject().put("heads",2).put("causal",causal))
+            return projection(value, name + ".out")
+        }
+        val embedding = build("embedding", listOf("tokens", weights(root + "tokens", VOCAB, width)))
+        val positions = build("position_grid", emptyList(), attrs = JSONObject().put("shape",
+            JSONArray(listOf(1,length,width))).put("spatial", JSONArray(listOf(length))))
+        var x = build("add", listOf(embedding, positions))
+        val h = normAt(x, block + "norms.0")
+        x = build("add", listOf(x, attention(h, h, block + "self_attention", true)))
+        val q = normAt(x, block + "norms.1")
+        x = build("add", listOf(x, attention(q, "native", block + "native_attention", false)))
+        val next = normAt(x, block + "norms.2")
+        val hidden = ((width * 8 / 3 + 63) / 64) * 64
+        val up = projection(next, block + "ff.up", to = hidden)
+        val gate = build("silu", listOf(projection(next, block + "ff.gate", to = hidden)), columns = hidden)
+        val product = build("mul", listOf(up, gate), columns = hidden)
+        x = build("add", listOf(x, projection(product, block + "ff.down", hidden)))
+        val logits = projection(normAt(x, root + "norm"), root + "logits", to = VOCAB)
+        val conversion = JSONObject().put("to", "f32").put("purpose", "lossless-integer-index").put("rounding", "exact")
+            .put("from", JSONArray(listOf("int8","uint8","int16","uint16","int32","uint32","int64","uint64",
+                "|i1","|u1","<i2",">i2","<u2",">u2","<i4",">i4","<u4",">u4","<i8",">i8","<u8",">u8")))
+        return JSONObject().put("version", 1).put("origin", "asterion-developed")
+            .put("inputs", JSONObject().put("tokens", tensor(inputShape).put("conversion", conversion))
+                .put("native", tensor(listOf(1, MEMORY, CONTEXT))))
+            .put("parameters", edges).put("nodes", nodes).put("outputs", JSONObject().put("logits", logits))
+            .put("numerical_policy", "ordered-cpu-f64-accumulation-f32-storage/v1")
+            .put("entry", "sequence").put("owned_architecture", p.digest(sequenceSpec()))
+    }
+
     private fun program(): JSONObject {
-        val stem = if (token) node("embedding", listOf("x", weights("tokens", VOCAB, WIDTH)))
-            else linear("x", "observation", inputWidth)
+        if (token) return sequence()
+        val stem = linear("x", "observation", inputWidth)
         val grid = node("position_grid", emptyList(), attrs = JSONObject()
             .put("shape", JSONArray(listOf(1, length, WIDTH)))
             .put("spatial", JSONArray(if (spatial) listOf(8, 8) else listOf(length))))
@@ -122,12 +192,17 @@ internal class NexusCreatorCurriculum(
         .put("native_type", "tensor").put("schema_revision", "1")
     private fun architecture(): JSONObject {
         val boundary = JSONObject().put("owner_revision", "self").put("numeric_policy", "strict-reference-v1")
-            .put("effects", JSONArray()).put("inputs", JSONObject().put("x", contract("source")))
-            .put("outputs", JSONObject().put("prediction", contract("prediction")))
+            .put("effects", JSONArray()).put("inputs", if (token)
+                JSONObject().put("tokens", contract("literal-tokens")).put("native", contract("preceding-bytes"))
+                else JSONObject().put("x", contract("source")))
+            .put("outputs", JSONObject().put(predictionPort, contract("prediction")))
         val graph = program()
         val source = JSONObject().put("author", "asterion-developed").put("task", task)
             .put("approvalBinding", approvalBinding).put("purpose", "private-component-study")
             .put("preparation", "nexus-direct-originals/1")
+        if (token) source.put("ownedArchitecture", sequenceSpec())
+            .put("sequenceRoot", if (profile == "E09") "program" else "")
+            .put("contextEncoding", "preceding-literal-bytes-msb-bipolar/1")
         val limits = JSONObject().put("maximum_nodes", 64).put("maximum_parameters", 64)
             .put("maximum_tensor_elements", 16384).put("maximum_total_elements", 65536)
         return JSONObject().put("version", 1).put("kind", "native-graph").put("profile", profile)
@@ -135,10 +210,11 @@ internal class NexusCreatorCurriculum(
             .put("programs", JSONObject().put(task, graph)).put("boundaries", JSONObject().put(task, boundary))
     }
     private fun acquisition(): JSONObject {
-        val objective = JSONObject().put("kind", kind).put("output", "prediction").put("target", "target").put("weight", 1)
+        val objective = JSONObject().put("kind", kind).put("output", predictionPort).put("target", "target").put("weight", 1)
         if (token) objective.put("class_axis", 2).put("ignore_index", -100)
         val stage = JSONObject().put("entry", task).put("corpus", "local").put("weight", 1)
-            .put("inputs", JSONObject().put("x", "input")).put("objectives", JSONArray().put(objective))
+            .put("inputs", if (token) JSONObject().put("tokens","input").put("native","native") else JSONObject().put("x", "input"))
+            .put("objectives", JSONArray().put(objective))
         return JSONObject().put("seed", approvalBinding.take(12).toLong(16)).put("steps", STEPS)
             .put("learning_rate", .001).put("weight_decay", .001).put("gradient_clip", 1.0)
             .put("checkpoint_every", CHECKPOINT).put("device", "cpu").put("maximum_sample_bytes", 262144)
@@ -153,7 +229,18 @@ internal class NexusCreatorCurriculum(
         val before = samples.length()
         prepare(count) { x, y ->
             require(samples.length() - before < count)
-            val fields = JSONObject().put("input", tensor(inputShape, x)).put("target", tensor(targetShape, y))
+            val fields = JSONObject().put("target", tensor(targetShape, y))
+            if (token) {
+                require(x.size == length + MEMORY && (x + y).all {
+                    it.toInt() in 8 until VOCAB && it.toInt().toDouble() == it.toDouble()
+                })
+                val context = x.take(MEMORY).flatMap { item ->
+                    val byte = item.toInt() - 8
+                    List(CONTEXT) { j -> if ((byte shr (7 - j)) and 1 == 1) 1 else -1 }
+                }
+                fields.put("input", tensor(inputShape, x.drop(MEMORY).map { it.toInt() }).put("dtype", "int32"))
+                    .put("native", tensor(listOf(1, MEMORY, CONTEXT), context))
+            } else fields.put("input", tensor(inputShape, x))
             samples.put(JSONObject().put("stage", "stage-0").put("evidence", JSONArray().put(sha)).put("fields", fields))
         }
         require(samples.length() - before == count)

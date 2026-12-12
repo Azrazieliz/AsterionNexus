@@ -23,9 +23,11 @@ internal object NexusCreatorExamples {
         // or execute a plan, program, model, template or command.
         if (structured) require(text.any { it in "{[(<" } && text.any { it in "}])>" })
         for (i in 0 until count) {
-            val at = offset(data.size - 25, i, count)
+            val at = offset(data.size - 29, i, count)
             fun token(index: Int) = (data[at + index].toInt() and 255) + 8
-            emit(List(24) { token(it) }, List(24) { token(it + 1) })
+            // Four preceding bytes are native context. No target or later
+            // byte is ever an attention key in that context.
+            emit(List(28) { token(it) }, List(24) { token(it + 5) })
         }
     }
 

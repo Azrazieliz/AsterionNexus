@@ -62,7 +62,7 @@ class NexusCreatorAcquisitionTest {
             val graph = arch.getJSONObject("programs").getJSONObject(entry)
             val parameters = arch.getJSONObject("parameters")
             assertEquals(parameters.keys().asSequence().toSet(), graph.getJSONObject("parameters").keys().asSequence().toSet())
-            val edges = parameters.keys().asSequence().toMutableSet().also { it.add("x") }
+            val edges = parameters.keys().asSequence().toMutableSet().also { it.addAll(graph.getJSONObject("inputs").keys().asSequence().toList()) }
             val nodes = graph.getJSONArray("nodes")
             for (i in 0 until nodes.length()) {
                 val n = nodes.getJSONObject(i)
@@ -70,7 +70,8 @@ class NexusCreatorAcquisitionTest {
                 assertTrue((0 until args.length()).all { args.getString(it) in edges })
                 assertTrue(edges.add(n.getString("id")))
             }
-            assertTrue(graph.getJSONObject("outputs").getString("prediction") in edges)
+            val ports = graph.getJSONObject("outputs")
+            assertTrue(ports.getString(ports.keys().asSequence().single()) in edges)
             val samples = request.getJSONArray("samples")
             assertEquals(NexusCreatorCurriculum.STEPS, samples.length())
             for (i in 0 until samples.length()) {
@@ -78,7 +79,7 @@ class NexusCreatorAcquisitionTest {
                 assertEquals(source, sample.getJSONArray("evidence").getString(0))
                 assertEquals("stage-0", sample.getString("stage"))
                 val parts = sample.getJSONObject("fields")
-                assertEquals(p.canonical(graph.getJSONObject("inputs").getJSONObject("x").getJSONArray("shape")),
+                assertEquals(p.canonical(graph.getJSONObject("inputs").getJSONObject(if (parts.has("native")) "tokens" else "x").getJSONArray("shape")),
                     p.canonical(parts.getJSONObject("input").getJSONArray("shape")))
                 assertTrue(parts.getJSONObject("target").getJSONArray("values").length() > 0)
             }
@@ -90,7 +91,10 @@ class NexusCreatorAcquisitionTest {
         val x = request("E07").getJSONArray("samples").getJSONObject(0).getJSONObject("fields")
         val input = x.getJSONObject("input").getJSONArray("values")
         val labels = x.getJSONObject("target").getJSONArray("values")
-        assertEquals('{'.code + 8, input.getInt(0))
+        assertEquals('o'.code + 8, input.getInt(0))
+        val bits = x.getJSONObject("native").getJSONArray("values")
+        assertEquals(32, bits.length())
+        for (i in 0 until 8) assertEquals(if (('{'.code shr (7-i)) and 1 == 1) 1 else -1, bits.getInt(i))
         for (i in 1 until input.length()) assertEquals(input.getInt(i), labels.getInt(i - 1))
     }
 
@@ -105,6 +109,51 @@ class NexusCreatorAcquisitionTest {
         assertTrue(runCatching {
             NexusCreatorExamples.geometry("v 1 2 3\nf 1 2 3".toByteArray(), 1, {}) { _,_ -> }
         }.isFailure)
+    }
+
+    @Test fun literalEntriesMatchReferenceNativeSequenceTopology() {
+        // Compared with portable.lower("sequence", root="" / "program") at
+        // Files 1b1bc80. The owned_name of each parameter is the exact suffix
+        // of its parameter/ edge; no learned values enter this topology test.
+        val expected = mapOf(
+            "E07" to "0a7512e9ae93a830f529f9ad23be5ecbb4ae16596d5cce36d25354a1a87704aa",
+            "E09" to "ea8014050cbcf557c68b9c4c93dfcd4792004d9ee2811bc0effd66b0fa44c280")
+        for ((profile, pin) in expected) {
+            val enrolled = request(profile)
+            val arch = enrolled.getJSONObject("proposal").getJSONObject("architecture")
+            val programs = arch.getJSONObject("programs")
+            val graph = programs.getJSONObject(programs.keys().asSequence().single())
+            assertEquals(pin, p.digest(graph))
+            assertEquals(p.digest(arch.getJSONObject("source").getJSONObject("ownedArchitecture")),
+                graph.getString("owned_architecture"))
+            val fields = enrolled.getJSONArray("samples").getJSONObject(0).getJSONObject("fields")
+            assertEquals("int32", fields.getJSONObject("input").getString("dtype"))
+            assertEquals("f32le", fields.getJSONObject("native").getString("dtype"))
+        }
+    }
+
+    @Test fun boundedPageStorageRequiresExactObservedBytesAndImmutableEnrollment() {
+        val dir = java.nio.file.Files.createTempDirectory("creator-pages").toFile()
+        try {
+            val input = request("E07")
+            val pages = NexusCreatorSpans(dir)
+            val signed = pages.stage(input) {}
+            assertTrue(NexusCreatorTraining.sameSelection(signed, input))
+            assertTrue(p.same(signed, pages.stage(input) {}))
+            pages.recheck(signed)
+            val changed = p.copy(input)
+            changed.getJSONObject("authority").put("originals", JSONArray().put(binding))
+            assertFalse(NexusCreatorTraining.sameSelection(signed, changed))
+            val page = signed.getJSONArray("samples").getJSONObject(0)
+            assertFalse(page.has("fields"))
+            val target = java.io.File(dir, "sample-" + page.getString("sampleSha256") + ".json")
+            val bytes = target.readBytes()
+            bytes[0] = 0
+            target.writeBytes(bytes)
+            assertTrue(runCatching { pages.recheck(signed) }.isFailure)
+            assertTrue(runCatching { pages.stage(input) {} }.isFailure)
+            assertArrayEquals(bytes, target.readBytes())
+        } finally { dir.deleteRecursively() }
     }
 
     @Test fun signatureBindingMovementAndChronologyCannotBeInferredFromProgress() {

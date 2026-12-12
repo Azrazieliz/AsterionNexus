@@ -37,6 +37,21 @@ internal object NexusCreatorTraining {
     private fun bridge() = Class.forName("org.asterion.runtime.InitialAcquisition", false, javaClass.classLoader)
         .getMethod("advance", ByteArray::class.java, ByteArray::class.java, ByteArray::class.java,
             ByteArray::class.java, PublicKey::class.java)
+    private fun storedBridge(name: String): java.lang.reflect.Method =
+        Class.forName("org.asterion.runtime.InitialAcquisition", false, javaClass.classLoader)
+            .getMethod(name, ByteArray::class.java, ByteArray::class.java, ByteArray::class.java,
+                ByteArray::class.java, PublicKey::class.java, File::class.java, java.lang.Long.TYPE)
+            .also {
+                require(java.lang.reflect.Modifier.isStatic(it.modifiers) &&
+                    it.returnType == if (name == "verifyStored") java.lang.Void.TYPE else ByteArray::class.java)
+            }
+
+    private fun storedAvailable() = try {
+        storedBridge("advanceStored")
+        storedBridge("verifyStored")
+        true
+    } catch (_: NoSuchMethodException) { false }
+
     fun available() = try {
         val method = bridge()
         java.lang.reflect.Modifier.isStatic(method.modifiers) && method.returnType == ByteArray::class.java
@@ -70,9 +85,10 @@ internal object NexusCreatorTraining {
     }
 
     private class Journal(c: Context, private val id: String) {
-        private val base = File(c.noBackupFilesDir, "nexus-creator-components")
+        private val base = File(c.noBackupFilesDir.canonicalFile, "nexus-creator-components")
         private val dir = File(base, id)
         private val prefix = KEY + "." + id + "."
+        val spans = File(dir, "spans")
         private val steps = 0..STEPS step SLICE
         init {
             require(p.uuid.matches(id) && dir.canonicalFile == dir && (dir.isDirectory || dir.mkdirs() || dir.isDirectory))
@@ -92,12 +108,16 @@ internal object NexusCreatorTraining {
             val ks = store()
             val marks = steps.filter { ks.containsAlias(prefix + it) }
             if (marks.isEmpty()) {
-                require(steps.none { target(it).baseFile.exists() }) { "Unconfirmed or missing enrollment; start a fresh job" }
+                require(steps.drop(1).none { target(it).baseFile.exists() }) { "Missing device enrollment" }
                 return null
             }
             require(marks == steps.take(marks.size)) { "Acquisition checkpoint history is incomplete" }
-            return marks.last()
+            val latest = marks.last()
+            require(steps.none { it > latest + SLICE && target(it).baseFile.exists() }) { "Uncommitted checkpoint gap" }
+            return latest
         }
+
+        fun staged(step: Int): Signed? = if (target(step).baseFile.exists()) read(step) else null
 
         fun read(step: Int): Signed {
             val result = DataInputStream(target(step).openRead()).use { input ->
@@ -117,6 +137,12 @@ internal object NexusCreatorTraining {
             signed.verify(publicKey())
             val alias = prefix + step
             require(!store().containsAlias(alias))
+            val existing = staged(step)
+            if (existing != null) {
+                require(existing.raw.contentEquals(signed.raw)) { "Unconfirmed acquisition step differs" }
+                mark(alias, step)
+                return
+            }
             val dest = target(step)
             val stream = dest.startWrite()
             try {
@@ -130,8 +156,12 @@ internal object NexusCreatorTraining {
                 throw e
             }
             require(read(step).raw.contentEquals(signed.raw))
-            // A crash before this write leaves a non-authoritative orphan;
-            // it can never supersede a committed optimizer checkpoint.
+            mark(alias, step)
+        }
+
+        private fun mark(alias: String, step: Int) {
+            // Recover only the same verified bytes after a process death
+            // between fsync and enrollment. Never overwrite an earlier step.
             val spec = KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_SIGN or KeyProperties.PURPOSE_VERIFY)
                 .setDigests(KeyProperties.DIGEST_SHA256).build()
             KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_HMAC_SHA256, "AndroidKeyStore").apply {
@@ -148,7 +178,10 @@ internal object NexusCreatorTraining {
         val plan = request.getJSONObject("proposal")
         val architecture = plan.getJSONObject("architecture")
         val names = architecture.getJSONObject("parameters").keys().asSequence().toSet()
-        require(result.getString("schema") == "asterion.initial-native-progress/1" &&
+        val stored = request.getString("schema") == NexusCreatorSpans.SCHEMA
+        val expected = if (stored) "asterion.initial-native-progress/2" else "asterion.initial-native-progress/1"
+        require(result.getString("schema") == expected && (!stored ||
+            result.getString("storage") == "native-spans" && result.getLong("maximumStorageBytes") == NexusCreatorSpans.MAX_BYTES) &&
             result.getString("phase") == "private-component-acquisition" &&
             result.getString("profile") == profile && result.getString("job") == request.getString("job") &&
             result.getString("requestSha256") == requestSha && result.getString("sourceRevision") == requestSha &&
@@ -187,7 +220,9 @@ internal object NexusCreatorTraining {
     private fun open(journal: Journal, step: Int, id: String): Head {
         val approved = journal.read(0)
         val request = approved.json()
-        require(request.getString("job") == id && request.getString("schema") == "asterion.initial-native-acquisition/1")
+        val stored = request.getString("schema") == NexusCreatorSpans.SCHEMA
+        require(request.getString("job") == id && (stored || request.getString("schema") == "asterion.initial-native-acquisition/1"))
+        if (stored) NexusCreatorSpans(journal.spans).recheck(request)
         val requestSha = sha(approved.raw)
         val keySha = sha(journal.publicKey().encoded)
         var previous: Signed? = null
@@ -199,31 +234,66 @@ internal object NexusCreatorTraining {
                 .put("digest", sha(current.raw))
             previous = current
         }
+        if (stored && previous != null) verifyStored(journal, approved, previous)
         return Head(approved, previous, state)
+    }
+
+    private fun verifyStored(journal: Journal, request: Signed, checkpoint: Signed) {
+        storedBridge("verifyStored").invoke(null, request.raw, request.proof, checkpoint.raw, checkpoint.proof,
+            journal.publicKey(), journal.spans, NexusCreatorSpans.MAX_BYTES)
+    }
+
+    /** Re-check the independent admission, not merely a job label. Even if
+     * the application acquires a newer compiler, an existing job continues
+     * with its original exact signed topology, samples, budget and clock. */
+    internal fun sameSelection(approved: JSONObject, incoming: JSONObject): Boolean {
+        fun source(q: JSONObject) = q.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source")
+        val original = p.copy(approved.getJSONObject("authority"))
+        if (approved.getString("schema") == NexusCreatorSpans.SCHEMA)
+            require(original.remove("maximumStorageBytes")?.toString() == NexusCreatorSpans.MAX_BYTES.toString())
+        return approved.getString("job") == incoming.getString("job") &&
+            approved.getString("profile") == incoming.getString("profile") &&
+            source(approved).getString("approvalBinding") == source(incoming).getString("approvalBinding") &&
+            source(approved).getString("task") == source(incoming).getString("task") &&
+            p.same(original, incoming.getJSONObject("authority"))
     }
 
     fun inspect(c: Context, id: String): JSONObject? {
         val journal = Journal(c, id)
         val step = journal.head() ?: return null
+        if (step < STEPS) require(journal.staged(step + SLICE) == null) { "Resume to finish checkpoint enrollment" }
         return open(journal, step, id).summary
     }
 
     /** Caller holds the exact job's write lock and has re-read all originals. */
     fun run(c: Context, request: JSONObject, signal: CancellationSignal, beforeSlice: () -> Unit,
             progress: (String) -> Unit): JSONObject {
-        val method = bridge()
         val id = request.getString("job")
         val journal = Journal(c, id)
-        val raw = p.utf8(p.canonical(request))
-        require(raw.size <= REQUEST)
         signal.throwIfCanceled()
         if (journal.head() == null) {
-            enroll()
-            journal.commit(0, sign(raw))
+            val orphan = journal.staged(0)
+            if (orphan != null) {
+                require(sameSelection(orphan.json(), request))
+                journal.commit(0, orphan)
+            } else {
+                val selected = if (storedAvailable()) NexusCreatorSpans(journal.spans).stage(request, signal::throwIfCanceled)
+                    else request
+                val raw = p.utf8(p.canonical(selected))
+                require(raw.size <= REQUEST)
+                signal.throwIfCanceled()
+                beforeSlice()
+                enroll()
+                journal.commit(0, sign(raw))
+            }
         }
         var step = checkNotNull(journal.head())
         val head = open(journal, step, id)
-        require(head.request.raw.contentEquals(raw)) { "Original evidence or admitted curriculum changed" }
+        val approved = head.request.json()
+        require(sameSelection(approved, request)) { "The authorized original selection or study changed" }
+        val raw = head.request.raw
+        val stored = approved.getString("schema") == NexusCreatorSpans.SCHEMA
+        val method = if (stored) storedBridge("advanceStored") else bridge()
         var previous = head.previous
         val key = journal.publicKey()
         val requestSha = sha(raw); val keySha = sha(key.encoded)
@@ -233,14 +303,19 @@ internal object NexusCreatorTraining {
             signal.throwIfCanceled()
             beforeSlice()
             progress("Private component study · step " + step + "/" + STEPS)
-            val bytes = method.invoke(null, raw, head.request.proof, previous?.raw, previous?.proof, key) as ByteArray
+            val next = step + SLICE
+            val pending = journal.staged(next)
+            val bytes = pending?.raw ?: if (stored) {
+                method.invoke(null, raw, head.request.proof, previous?.raw, previous?.proof, key,
+                    journal.spans, NexusCreatorSpans.MAX_BYTES) as ByteArray
+            } else method.invoke(null, raw, head.request.proof, previous?.raw, previous?.proof, key) as ByteArray
             require(bytes.size in 1..RESULT)
             signal.throwIfCanceled()
             beforeSlice()
-            val next = step + SLICE
-            val result = checkProgress(request, JSONObject(String(bytes, Charsets.UTF_8)),
+            val result = checkProgress(approved, JSONObject(String(bytes, Charsets.UTF_8)),
                 requestSha, keySha, previous?.let { sha(it.raw) }, next)
-            val signed = sign(bytes)
+            val signed = pending ?: sign(bytes)
+            if (stored) verifyStored(journal, head.request, signed)
             journal.commit(next, signed)
             previous = signed
             step = next
