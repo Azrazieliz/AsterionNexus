@@ -30,6 +30,7 @@ internal class NexusCreatorCurriculum(
     private val declarations = JSONObject()
     private val edges = JSONObject()
     private val nodes = JSONArray()
+    private val codec = if (profile in NexusCreatorCodec.supported) NexusCreatorCodec(profile) else null
     private val token = profile == "E07" || profile == "E09"
     private val predictionPort = if (token) "logits" else "prediction"
     private val spatial = profile in setOf("E01", "E02", "E08")
@@ -200,6 +201,13 @@ internal class NexusCreatorCurriculum(
         val source = JSONObject().put("author", "asterion-developed").put("task", task)
             .put("approvalBinding", approvalBinding).put("purpose", "private-component-study")
             .put("preparation", "nexus-direct-originals/1")
+        codec?.let { coder ->
+            coder.append(graph, declarations)
+            source.put("ownedArchitecture", coder.architecture()).put("mediaRoot", coder.member)
+                .put("codecEntries",JSONArray(listOf("codec.encode", "codec.decode")))
+            boundary.getJSONObject("inputs").put("media", contract("original-media"))
+            coder.responses.forEach { boundary.getJSONObject("outputs").put(it, contract(it)) }
+        }
         if (token) source.put("ownedArchitecture", sequenceSpec())
             .put("sequenceRoot", if (profile == "E09") "program" else "")
             .put("contextEncoding", "preceding-literal-bytes-msb-bipolar/1")
@@ -215,6 +223,10 @@ internal class NexusCreatorCurriculum(
         val stage = JSONObject().put("entry", task).put("corpus", "local").put("weight", 1)
             .put("inputs", if (token) JSONObject().put("tokens","input").put("native","native") else JSONObject().put("x", "input"))
             .put("objectives", JSONArray().put(objective))
+        codec?.let {
+            stage.getJSONObject("inputs").put("media", "media")
+            it.objectives(stage.getJSONArray("objectives"))
+        }
         return JSONObject().put("seed", approvalBinding.take(12).toLong(16)).put("steps", STEPS)
             .put("learning_rate", .001).put("weight_decay", .001).put("gradient_clip", 1.0)
             .put("checkpoint_every", CHECKPOINT).put("device", "cpu").put("maximum_sample_bytes", 262144)
@@ -240,6 +252,10 @@ internal class NexusCreatorCurriculum(
                 }
                 fields.put("input", tensor(inputShape, x.drop(MEMORY).map { it.toInt() }).put("dtype", "int32"))
                     .put("native", tensor(listOf(1, MEMORY, CONTEXT), context))
+            } else if (codec != null) {
+                val n = inputShape.fold(1, Int::times)
+                fields.put("input", tensor(inputShape, x.take(n)))
+                codec.bind(fields, x.drop(n), x)
             } else fields.put("input", tensor(inputShape, x))
             samples.put(JSONObject().put("stage", "stage-0").put("evidence", JSONArray().put(sha)).put("fields", fields))
         }

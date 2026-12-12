@@ -86,6 +86,10 @@ internal object NexusCreatorExamples {
                     x.add(t.toFloat())
                 }
             }
+            if (!correspondence) {
+                for (ch in 0..2) for (color in patch) x.add((2 * channel(color, ch, linear) - 1).toFloat())
+                for (color in patch) x.add((color ushr 24) / 255f)
+            }
             emit(x, y)
         }
     }
@@ -205,6 +209,8 @@ internal object NexusCreatorExamples {
                     x.add(channel(j, ch)); x.add(channel(j, ch) - channel(j-1, ch)); y.add(channel(j+1, ch))
                 }
             }
+            if (voice) for (j in base until base+16) x.add(mix(j))
+            else for (ch in 0..1) for (j in base until base+16) x.add(channel(j, ch))
             emit(x, y)
         }
     }

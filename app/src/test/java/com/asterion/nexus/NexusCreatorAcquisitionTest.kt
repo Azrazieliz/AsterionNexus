@@ -71,7 +71,7 @@ class NexusCreatorAcquisitionTest {
                 assertTrue(edges.add(n.getString("id")))
             }
             val ports = graph.getJSONObject("outputs")
-            assertTrue(ports.getString(ports.keys().asSequence().single()) in edges)
+            assertTrue(ports.keys().asSequence().all { ports.getString(it) in edges })
             val samples = request.getJSONArray("samples")
             assertEquals(NexusCreatorCurriculum.STEPS, samples.length())
             for (i in 0 until samples.length()) {
@@ -130,6 +130,49 @@ class NexusCreatorAcquisitionTest {
             assertEquals("int32", fields.getJSONObject("input").getString("dtype"))
             assertEquals("f32le", fields.getJSONObject("native").getString("dtype"))
         }
+    }
+
+    @Test fun encodeDecodeEdgesMatchTheIndependentPortableReferenceAndTheActualTargets() {
+        // Compared against both paired lower() entries at Files 1b1bc80.
+        // The extra image heads measure differences of the original pixels.
+        val expected = mapOf(
+            "E01" to "2e16732c0cf488801c61bf1f66a56a9cc2bdca4a1264728934099ac0881f53eb",
+            "E02" to "5319d2650c744bd610a0a7e32af8f6bc6878c4b8e8fe9c322743f5ec3029555b",
+            "E05" to "1d53530ae6a7f108c7f7d4ef90a07c4610e48311ba36789feb30c30dc5befac8",
+            "E06" to "48928a0d7e9d996eb24f23ce0f90ac101a08f73799fa0dbb9c73e7fe7ca63887")
+        for ((profile, pin) in expected) {
+            val enrolled = request(profile)
+            val plan = enrolled.getJSONObject("proposal")
+            val arch = plan.getJSONObject("architecture")
+            val programs = arch.getJSONObject("programs")
+            val graph = programs.getJSONObject(programs.keys().asSequence().single())
+            assertEquals(pin, p.digest(graph))
+            val parameters = arch.getJSONObject("parameters").keys().asSequence().filter { it.startsWith("parameter/") }
+            assertEquals(24, parameters.count())
+            val stage = plan.getJSONObject("acquisition").getJSONArray("stages").getJSONObject(0)
+            val mediaLoss = stage.getJSONArray("objectives").getJSONObject(1)
+            assertEquals("l1", mediaLoss.getString("kind"))
+            assertEquals("media", mediaLoss.getString("target"))
+            assertEquals("reconstruction", mediaLoss.getString("output"))
+            val observed = enrolled.getJSONArray("samples").getJSONObject(0).getJSONObject("fields")
+            val values = observed.getJSONObject("media").getJSONArray("values")
+            if (profile in setOf("E01", "E02")) {
+                assertEquals(256, values.length())
+                val first = values.getDouble(0)
+                assertEquals(values.getDouble(1) - first, observed.getJSONObject("dx").getJSONArray("values").getDouble(0), 1e-6)
+                assertEquals(values.getDouble(8) - first, observed.getJSONObject("dy").getJSONArray("values").getDouble(0), 1e-6)
+            } else {
+                assertEquals(if (profile == "E06") 16 else 32, values.length())
+                assertEquals(16000, arch.getJSONObject("source").getJSONObject("ownedArchitecture").getInt("sample_rate"))
+            }
+        }
+    }
+
+    @Test fun acousticClockCannotChangeMidStudy() {
+        val codec = NexusCreatorCodec("E06")
+        val media = List(16) { .5 }
+        codec.bind(JSONObject(), media, listOf(16000f / 192000f))
+        assertTrue(runCatching { codec.bind(JSONObject(), media, listOf(44100f / 192000f)) }.isFailure)
     }
 
     @Test fun boundedPageStorageRequiresExactObservedBytesAndImmutableEnrollment() {
