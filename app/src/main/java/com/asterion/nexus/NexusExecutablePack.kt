@@ -202,8 +202,11 @@ internal object NexusExecutablePack {
     }
 
     private fun sync(dir: File) {
-        val fd = Os.open(dir.absolutePath, OsConstants.O_RDONLY or OsConstants.O_DIRECTORY, 0)
-        try { Os.fsync(fd) } finally { Os.close(fd) }
+        val fd = Os.open(dir.absolutePath, OsConstants.O_RDONLY, 0)
+        try {
+            check(OsConstants.S_ISDIR(Os.fstat(fd).st_mode))
+            Os.fsync(fd)
+        } finally { Os.close(fd) }
     }
 
     fun install(c: Context, pack: Uri, grant: Uri, reviewed: Grant, signal: CancellationSignal,
@@ -215,6 +218,11 @@ internal object NexusExecutablePack {
         return stream.publish(root(c), owner.packSha256, ::sync, signal::throwIfCanceled, { dir ->
             if (saved(dir).grant.grantSha256 != owner.grantSha256)
                 reject("This pack already exists under a different grant. No files were replaced.")
+            progress("Checking the selected pack against the retained edition")
+            val selected = docs.reading(c, pack, signal) { input ->
+                docs.copy(input, null, owner.ceiling, signal::throwIfCanceled).first
+            }
+            if (!p.equalSecret(selected, owner.packSha256)) reject("The selected pack differs from the retained edition.")
             verify(c, owner.packSha256, signal, progress)
         }) { dir ->
             val raw = docs.reading(c, pack, signal) { input ->

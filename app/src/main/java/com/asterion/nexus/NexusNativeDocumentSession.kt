@@ -86,10 +86,10 @@ internal class NexusNativeDocumentSession private constructor(
                     if(grant!=null&&(!capabilities.optBoolean("compute")||capabilities.optString("authority")!="Authorized"))
                         throw IOException("Native runtime did not grant independently trusted computation")
                     if(options.has("preservedBaselineSha256"))require(
-                    capabilities.get("preservedBaselineSha256")==options.get("preservedBaselineSha256")&&
-                    !capabilities.getBoolean("tasks")&&!capabilities.getBoolean("edit")
-                ){"Preserved original was not opened read-only"}
-                if(inspectionTrust!=null&&(capabilities.optString("authority")!="Authorized"||
+                        capabilities.get("preservedBaselineSha256")==options.get("preservedBaselineSha256")&&
+                        !capabilities.getBoolean("tasks")&&!capabilities.getBoolean("edit")
+                    ){"Preserved original was not opened read-only"}
+                    if(inspectionTrust!=null&&(capabilities.optString("authority")!="Authorized"||
                         capabilities.optBoolean("edit")||capabilities.optBoolean("compute")))
                         throw IOException("Private review requires exact trusted read-only native inspection")
                     signal.throwIfCanceled()
