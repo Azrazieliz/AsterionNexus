@@ -23,6 +23,8 @@ mkdir "$stage/classes"
 echo "Compiling ${#sources[@]} actual upstream Java files at $expected for source verification only"
 javac --release 8 -classpath "$jar_file" -d "$stage/classes" "${sources[@]}"
 jar cf "$stage/runtime-java-only.jar" -C "$stage/classes" .
-"$python_bin" "$root/scripts/admit_asterion_runtime.py" check-source "$root"
+# Recheck the exact clean source and inspect the actual Java 8 method tables.
+# The paired private lowering still needs a separately admitted native build.
+"$python_bin" "$root/scripts/admit_asterion_runtime.py" check-compiled-bridge "$root" "$stage/runtime-java-only.jar"
 mv "$stage/runtime-java-only.jar" "$out"
 sha256sum "$out"

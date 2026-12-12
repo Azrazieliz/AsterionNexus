@@ -151,9 +151,22 @@ INITIAL_NATIVE = {
 }
 INITIAL_JNI = b"Java_" + INITIAL_CLASS.replace(b"/", b"_") + b"_"
 RESOLVER_CLASS = b"org/asterion/runtime/InitialResolverBinding"
-RESOLVER_PUBLIC = {b"inspectPairedStored": b"(" + INITIAL_DIR + INITIAL_DIR +
-    b"[B[BLjava/security/PublicKey;)[B"}
+RESOLVER_JNI = b"Java_" + RESOLVER_CLASS.replace(b"/", b"_") + b"_"
+PAIR_INPUTS = b"(" + INITIAL_DIR + INITIAL_DIR + b"[B[BLjava/security/PublicKey;"
+RESOLVER_PUBLIC = {b"inspectPairedStored": PAIR_INPUTS + b")[B"}
+RESOLVER_LOWER = {b"lowerPairedStored": PAIR_INPUTS + b"Ljava/io/OutputStream;)[B"}
+RESOLVER_NATIVE = {b"lower0": b"([B[B[BJ[B[B[BJ[B[B[BLjava/io/OutputStream;)[B"}
 
+# Keep this historical pair fixed when advancing FILES_COMMIT / FILES_TREE.
+# Only this exact inspection-only Genesis source predates the separate
+# operator-signed private E05 lowering. Neither an AAR claim nor a missing
+# method selects an older ABI. This comparison never admits an extra pin.
+INSPECTION_ONLY_PAIR = ("fc9c48111ad2250a236328895324066dec75eabe",
+                        "02af4b9c6e5cfb15279409c94daf755737b7ce07")
+
+
+def paired_lowering_required():
+    return (FILES_COMMIT, FILES_TREE) != INSPECTION_ONLY_PAIR
 
 
 def verify_initial_class(data, owner_name=INITIAL_CLASS, public=INITIAL_PUBLIC, native=INITIAL_NATIVE):
@@ -196,17 +209,23 @@ def verify_initial_class(data, owner_name=INITIAL_CLASS, public=INITIAL_PUBLIC, 
     for _ in range(u2()):  # field_info
         take(6)
         attributes()
+    expected = {name: (0x0009, desc) for name, desc in public.items()}  # public static
+    expected.update({name: (0x010a, desc) for name, desc in native.items()})  # private static native
+    if owner_name == INITIAL_CLASS and paired_lowering_required():
+        # lowerPairedStored authenticates via this package-private helper.
+        # Pairing it with the older *private* checked() would fail at linkage.
+        expected[b"checked"] = (0x0008, b"([B[BILjava/security/PublicKey;)[B")
     methods = {}
     for _ in range(u2()):
         flags, name, descriptor = u2(), strings.get(u2()), strings.get(u2())
-        if name in native or name in public or flags & 0x100:
+        if (name in expected or flags & 0x100 or
+                (owner_name == RESOLVER_CLASS and name in RESOLVER_LOWER)):
             require(name not in methods, "Ambiguous InitialAcquisition method")
             methods[name] = (flags, descriptor)
         attributes()
     attributes()
-    expected = {name: (0x0009, desc) for name, desc in public.items()}  # public static
-    expected.update({name: (0x010a, desc) for name, desc in native.items()})  # private static native
-    require(source.tell() == len(data) and methods == expected, "InitialAcquisition method descriptors differ")
+    require(source.tell() == len(data) and methods == expected,
+            "InitialAcquisition / InitialResolverBinding method descriptors differ")
 
 
 def verify_initial_exports(source, size, machine):
@@ -259,22 +278,25 @@ def verify_initial_exports(source, size, machine):
             "Runtime ELF symbols are not the loader's mapped tables")
     table = read_at(symbols[4], symbols[5], 16 << 20)
     strings = read_at(names[4], names[5], 16 << 20)
+    expected = {INITIAL_JNI + name for name in INITIAL_NATIVE}
+    if paired_lowering_required():
+        expected.update(RESOLVER_JNI + name for name in RESOLVER_NATIVE)
     found = set()
     for start, info, other, index, address, length in struct.iter_unpack("<IBBHQQ", table):
-        if not strings.startswith(INITIAL_JNI, start):
+        if not strings.startswith((INITIAL_JNI, RESOLVER_JNI), start):
             continue
         end = strings.find(b"\0", start, start + 256)
         require(end >= 0 and info == 0x12 and other & 3 == 0 and 0 < index < len(sections),
                 "InitialAcquisition requires defined global, visible JNI functions")
-        name = strings[start + len(INITIAL_JNI):end]
+        name = strings[start:end]
         section = sections[index]
-        require(name in INITIAL_NATIVE and name not in found and length > 0
+        require(name in expected and name not in found and length > 0
                 and section[1] == 1 and section[2] & 6 == 6
                 and 0 <= address - section[3] <= section[5] - length
                 and mapped(address, section[4] + address - section[3], length, executable=True),
                 "Ambiguous or non-executable InitialAcquisition JNI export")
         found.add(name)
-    require(found == INITIAL_NATIVE.keys(), "Missing linked InitialAcquisition JNI exports")
+    require(found == expected, "Missing linked InitialAcquisition / InitialResolverBinding JNI exports")
 
 
 def payload_members(z, label):
@@ -299,7 +321,12 @@ def payload_members(z, label):
 def verify_bridge(z):
     manifest = member_bytes(z, "AndroidManifest.xml")
     require(hashlib.sha256(manifest).hexdigest() == MANIFEST_SHA, "AAR Android manifest differs from Files")
-    with zipfile.ZipFile(io.BytesIO(member_bytes(z, "classes.jar", 32 << 20))) as classes:
+    verify_bridge_classes(io.BytesIO(member_bytes(z, "classes.jar", 32 << 20)))
+
+
+def verify_bridge_classes(jar):
+    """Check the same method table on the source-only JAR and packaged AAR."""
+    with zipfile.ZipFile(jar) as classes:
         names = payload_members(classes, "classes.jar")
         require(all(re.fullmatch(r"org/asterion/runtime/[A-Za-z_$][A-Za-z0-9_$]*\.class", name)
                     for name in names), "Unexpected classes.jar payload")
@@ -311,8 +338,11 @@ def verify_bridge(z):
                 require(f.read(8) == bytes.fromhex("cafebabe00000034"), "Expected upstream Java 8 binding: " + path)
 
         verify_initial_class(member_bytes(classes, INITIAL_CLASS.decode("ascii") + ".class", 256 << 10))
+        lower = paired_lowering_required()
         verify_initial_class(member_bytes(classes, RESOLVER_CLASS.decode("ascii") + ".class", 256 << 10),
-                             owner_name=RESOLVER_CLASS, public=RESOLVER_PUBLIC, native={})
+                             owner_name=RESOLVER_CLASS,
+                             public=RESOLVER_PUBLIC | RESOLVER_LOWER if lower else RESOLVER_PUBLIC,
+                             native=RESOLVER_NATIVE if lower else {})
 
 
 
@@ -470,6 +500,14 @@ def admit(repo, source, output):
 
 if __name__ == "__main__":
     try:
+        if len(sys.argv) == 4 and sys.argv[1] == "check-compiled-bridge":
+            repo = Path(sys.argv[2]).resolve()
+            source_lock(repo, pin(repo))
+            jar = Path(sys.argv[3])
+            require(jar.is_file() and 0 < jar.stat().st_size <= 32 << 20,
+                    "Missing or oversized compiled Java bridge")
+            verify_bridge_classes(jar)
+            sys.exit(0)
         if len(sys.argv) == 3 and sys.argv[1] in ("check-source", "prepare-source"):
             repo = Path(sys.argv[2]).resolve()
             preparing = sys.argv[1] == "prepare-source"

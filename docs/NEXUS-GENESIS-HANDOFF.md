@@ -123,3 +123,14 @@ job order, checks validity before and after each native read and verifies
 the paired inspection receipt under the same scope. A missing paired
 bridge cannot fall back to a single-role inspection. No inspection receipt
 can be used as approval for creation, publication, execution or evaluation.
+
+The inspection-only Files pin (`fc9c4811`, tree `02af4b9c`) does not have
+the private E05 lowering ABI. On a separately pinned successor, source-only
+verification checks the compiled Java declarations for both
+`inspectPairedStored` and `lowerPairedStored`, including access to the
+shared signature checker. AAR admission also requires the mapped
+`InitialResolverBinding_lower0` JNI export on each ABI. This is linkage
+evidence only. The E05 target and E07 resolver need a distinct signed
+`asterion.initial-native-genesis-pair-lowering/1` scope and a disposable
+private output stream. Neither that operation nor its ABI check issues
+an edition or changes the existing approval order.

@@ -13,8 +13,10 @@ import admit_asterion_runtime as a
 import verify_nexus_apk_models as apk_guard
 
 
-def initial_class(resolver=False):
+def initial_class(resolver=False, *, paired=None):
     """Java 8 fixture for method-table admission. No real implementation."""
+    if paired is None:
+        paired = a.paired_lowering_required()
     constants = []
 
     def u(n):
@@ -43,16 +45,26 @@ def initial_class(resolver=False):
         b"stored0": b"([B[B[B[BJZ)[B",
         b"sequence0": b"([B[B[B[BJ[B)[B",
         b"genesis0": b"([B[B[B[BJ[BJJ[BLjava/io/OutputStream;[[B)[B",
+        b"checked": b"([B[BILjava/security/PublicKey;)[B",
     }
     if resolver:
         methods = {b"inspectPairedStored": b"([B[B[B[BLjava/security/PublicKey;Ljava/io/File;J[B[B[B[BLjava/security/PublicKey;Ljava/io/File;J[B[BLjava/security/PublicKey;)[B"}
+        if paired:
+            methods[b"lowerPairedStored"] = (
+                b"([B[B[B[BLjava/security/PublicKey;Ljava/io/File;J"
+                b"[B[B[B[BLjava/security/PublicKey;Ljava/io/File;J"
+                b"[B[BLjava/security/PublicKey;Ljava/io/OutputStream;)[B")
+            methods[b"lower0"] = b"([B[B[BJ[B[B[BJ[B[B[BLjava/io/OutputStream;)[B"
     rows = []
     for name, desc in methods.items():
         native = name.endswith(b"0")
-        row = struct.pack(">HHHH", 0x10a if native else 0x09, utf(name), utf(desc), 0 if native else 1)
+        flags = 0x10a if native else 0x09
+        if name == b"checked":
+            flags = 0x08 if paired else 0x0a
+        row = struct.pack(">HHHH", flags, utf(name), utf(desc), 0 if native else 1)
         if not native:
             instr = b"\xb1" if desc.endswith(b"V") else b"\x01\xb0"
-            raw = struct.pack(">HHI", 1, 10, len(instr)) + instr + bytes(4)
+            raw = struct.pack(">HHI", 1, 24, len(instr)) + instr + bytes(4)
             row += struct.pack(">HI", code, len(raw)) + raw
         rows.append(row)
     return (bytes.fromhex("cafebabe00000034") + u(len(constants) + 1) + b"".join(constants)
@@ -62,7 +74,8 @@ def initial_class(resolver=False):
 EXPORTS = ("advance0", "stored0", "sequence0", "genesis0")
 
 
-def tiny_store(machine=183, *, exports=EXPORTS, info=0x12, other=0, section=1, load=5):
+def tiny_store(machine=183, *, exports=EXPORTS, info=0x12, other=0, section=1, load=5,
+               resolver_exports=None):
     """ELF dynamic metadata only. Contains no executable instructions."""
     data = bytearray(4096)
     struct.pack_into("<16sHHIQQQIHHHHHH", data, 0, b"\x7fELF\x02\x01\x01",
@@ -70,13 +83,17 @@ def tiny_store(machine=183, *, exports=EXPORTS, info=0x12, other=0, section=1, l
     struct.pack_into("<IIQQQQQQ", data, 64, 1, load, 0, 0, 0, len(data), len(data), 4096)
     struct.pack_into("<IIQQQQQQ", data, 120, 2, 4, 320, 320, 320, 80, 80, 8)
     strings = bytearray(b"\0")
-    for i, method in enumerate(exports):
+    if resolver_exports is None:
+        resolver_exports = ("lower0",) if a.paired_lowering_required() else ()
+    symbols = ["InitialAcquisition_" + name for name in exports]
+    symbols.extend("InitialResolverBinding_" + name for name in resolver_exports)
+    for i, method in enumerate(symbols):
         struct.pack_into("<IBBHQQ", data, 512 + 24*(i + 1), len(strings), info, other, section, 256 + 4*i, 4)
-        strings.extend(b"Java_org_asterion_runtime_InitialAcquisition_" + method.encode() + b"\x00")
+        strings.extend(b"Java_org_asterion_runtime_" + method.encode() + b"\x00")
     data[1024:1024+len(strings)] = strings
     for i, (tag, value) in enumerate([(5, 1024), (6, 512), (10, len(strings)), (11, 24), (0, 0)]):
         struct.pack_into("<QQ", data, 320 + 16*i, tag, value)
-    sections = [(1, 6, 256, 64, 0, 0), (11, 2, 512, 24*(len(exports) + 1), 3, 24),
+    sections = [(1, 6, 256, 64, 0, 0), (11, 2, 512, 24*(len(symbols) + 1), 3, 24),
                 (3, 2, 1024, len(strings), 0, 0)]
     for i, (typ, flags, off, length, link, stride) in enumerate(sections, 1):
         struct.pack_into("<IIQQQQIIQQ", data, 3000 + 64*i, 0, typ, flags, off, off, length, link, 1, 8, stride)
@@ -89,6 +106,12 @@ class NativeHandoffTests(unittest.TestCase):
         substitute = mock.patch.object(a, "MANIFEST_SHA", hashlib.sha256(self.manifest).hexdigest())
         substitute.start()
         self.addCleanup(substitute.stop)
+
+    def select_test_pin(self, commit="c"*40, tree="e"*40):
+        # Substitute the test harness's compiled-in source identity, never a
+        # flag on the artifact or a caller-controlled downgrade parameter.
+        return mock.patch.multiple(a, FILES_COMMIT=commit, FILES_TREE=tree,
+                                   CHECKPOINT={**a.CHECKPOINT, "commit": commit, "gitTree": tree})
 
     def make(self, root, omit=None, tamper=None, extra=None, *, change=None,
              omit_class=None, abi=183, manifest=None, receipt_suffix=b"", initial=None,
@@ -296,6 +319,67 @@ class NativeHandoffTests(unittest.TestCase):
                 receipt = self.make(Path(d), resolver=invalid)
                 with self.assertRaisesRegex(ValueError, "InitialAcquisition"):
                     a.verify_aar(Path(d), receipt, "phone")
+
+    def test_exact_inspection_only_pin_is_not_a_downgrade_for_other_sources(self):
+        old_commit, old_tree = a.INSPECTION_ONLY_PAIR
+        old = dict(initial=initial_class(paired=False), resolver=initial_class(True, paired=False),
+                   store=tiny_store(resolver_exports=()))
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            with self.select_test_pin(old_commit, old_tree):
+                receipt = self.make(root, **old)
+                self.assertEqual(a.verify_aar(root, receipt, "phone"), a.sha(root / a.FILES[0]))
+                for extra in (dict(resolver=initial_class(True, paired=True)),
+                              dict(store=tiny_store(resolver_exports=("lower0",)))):
+                    with self.assertRaises(ValueError):
+                        a.verify_aar(root, self.make(root, **(old | extra)), "phone")
+            for commit, tree in ((old_commit, "e"*40), ("c"*40, old_tree), ("c"*40, "e"*40)):
+                with self.select_test_pin(commit, tree), self.subTest(commit=commit, tree=tree):
+                    with self.assertRaisesRegex(ValueError, "source checkpoint"):
+                        a.verify_aar(root, receipt, "phone")
+                    with self.assertRaisesRegex(ValueError, "method descriptors"):
+                        a.verify_aar(root, self.make(root, **old), "phone")
+
+    def test_private_e05_pair_requires_both_java_signatures_and_callable_checked(self):
+        with self.select_test_pin(), tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            cls = initial_class(True, paired=True)
+            for invalid in (initial_class(True, paired=False),
+                            cls.replace(b"lowerPairedStored", b"lowerPairedStoreX"),
+                            cls.replace(b"lower0", b"loweX0"),
+                            cls.replace(b"[B[B[BJ", b"[B[B[BI"),
+                            cls.replace(b"PublicKey;Ljava/io/OutputStream;", b"PublicKey;Ljava/io/OutputStreax;"),
+                            cls.replace(b"inspectPairedStored", b"inspectPairedStoreX"),
+                            cls.replace(b"\x01\x0a", b"\x01\x09")):
+                self.assertNotEqual(cls, invalid)
+                with self.subTest(resolver=hashlib.sha256(invalid).hexdigest()), self.assertRaises(ValueError):
+                    a.verify_aar(root, self.make(root, resolver=invalid), "phone")
+            with self.assertRaisesRegex(ValueError, "method descriptors"):
+                a.verify_aar(root, self.make(root, initial=initial_class(paired=False)), "phone")
+
+    def test_private_e05_pair_requires_a_distinct_mapped_lower0_on_each_abi(self):
+        with self.select_test_pin(), tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            for machine in (183, 62):
+                good = tiny_store(machine, resolver_exports=("lower0",))
+                kwargs = {"store": good} if machine == 183 else {"x86_store": good}
+                profile = "phone" if machine == 183 else "ndk"
+                receipt = self.make(root, **kwargs)
+                self.assertEqual(a.verify_aar(root, receipt, profile), a.sha(root / a.FILES[0]))
+                bad = [tiny_store(machine, resolver_exports=()) +
+                       b"Java_org_asterion_runtime_InitialResolverBinding_lower0\0",
+                       tiny_store(machine, resolver_exports=("lower0", "lower0")),
+                       tiny_store(machine, resolver_exports=("lower0__wrong",)),
+                       tiny_store(machine, exports=EXPORTS + ("lower0",), resolver_exports=())]
+                # Mutate only the fifth (resolver) symbol, not acquisition.
+                for offset, fmt, value in ((4, "B", 2), (5, "B", 2), (6, "H", 0), (8, "Q", 1024)):
+                    broken = bytearray(good)
+                    struct.pack_into("<" + fmt, broken, 512 + 5 * 24 + offset, value)
+                    bad.append(bytes(broken))
+                for i, raw in enumerate(bad):
+                    with self.subTest(machine=machine, case=i), self.assertRaisesRegex(ValueError, "JNI"):
+                        variants = {"store": raw} if machine == 183 else {"x86_store": raw}
+                        a.verify_aar(root, self.make(root, **variants), profile)
 
     def test_exact_record_reopens_and_old_retained_pins_fail(self):
         # Only the local checkout/SDK are substituted. Run the entire record
