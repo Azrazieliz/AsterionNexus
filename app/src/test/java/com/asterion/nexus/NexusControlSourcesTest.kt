@@ -42,6 +42,58 @@ class NexusControlSourcesTest {
     }
     private fun file() = folder.newFile().also { it.writeBytes(bytes) }
 
+    @Test fun inspectionScalesOnlyAfterTheSmallFileThresholdAndNeverBeyondHostCaps() {
+        val maximum = source.MAX_BYTES
+        for (size in listOf(200L, 1_000_000L, 12_500_000L)) assertNull(source.inspectionBudget(size, maximum))
+        for (size in listOf(12_500_001L, 31_767_000L, 32L shl 20, 64L shl 20, 128L shl 20, maximum)) {
+            val b = requireNotNull(source.inspectionBudget(size, maximum))
+            assertEquals(setOf("work", "read_bytes", "memory_bytes", "output_bytes", "depth", "branches"),
+                b.keys().asSequence().toSet())
+            assertEquals(minOf(1_000_000_000L, 8 * size), b.getLong("work"))
+            assertEquals((2 * size).coerceIn(64L shl 20, maximum), b.getLong("read_bytes"))
+            assertEquals(128L shl 20, b.getLong("memory_bytes"))
+            assertEquals(16L shl 20, b.getLong("output_bytes"))
+            assertEquals(128, b.getInt("depth"))
+            assertEquals(100_000, b.getInt("branches"))
+        }
+        for (size in listOf(0L, 199L, maximum + 1, Long.MIN_VALUE, Long.MAX_VALUE)) {
+            assertThrows(IllegalArgumentException::class.java) { source.inspectionBudget(size, maximum) }
+        }
+        assertThrows(IllegalArgumentException::class.java) { source.inspectionBudget(200, Long.MAX_VALUE) }
+        assertThrows(IllegalArgumentException::class.java) { source.inspectionBudget((32L shl 20) + 1, 32L shl 20) }
+    }
+
+    @Test fun signedInspectionIsBehindTheExactFileSealAndClosesOnFailureOrRevocation() {
+        val original = file()
+        var calls = 0
+        for (wrong in listOf(pin.copy(sha256 = p.digest("different")), pin.copy(bytes = pin.bytes + 1), original())) {
+            val stream = original.inputStream()
+            refused(if (wrong.type == "K01") "STALE" else "OUT_OF_SCOPE") {
+                Session.openCharacter(stream, wrong, {}, {}) { calls++ }
+            }
+            assertFalse(stream.channel.isOpen)
+        }
+        assertEquals(0, calls)
+        var revoked = false
+        val delayed = original.inputStream()
+        assertThrows(ControlDenied::class.java) {
+            Session.openCharacter(delayed, pin, { if (revoked) throw ControlDenied("REVOKED") }, {}) {
+                calls++
+                revoked = true
+            }
+        }
+        assertFalse(delayed.channel.isOpen)
+        val rejected = original.inputStream()
+        refused("UNREADABLE") {
+            Session.openCharacter(rejected, pin, {}, {}) { calls++; throw Failure("UNREADABLE") }
+        }
+        assertFalse(rejected.channel.isOpen)
+        Session.openCharacter(original.inputStream(), pin, {}, {}) { calls++ }.use {
+            assertArrayEquals(bytes.copyOfRange(0, 98), it.read(0, 98))
+        }
+        assertEquals(3, calls)
+    }
+
     @Test fun onlyExactFirstCharacterReceiptsAreOwnerPickerHints() {
         val changes = listOf<(JSONObject) -> Unit>(
             { it.put("profile", "K02") }, { it.put("profile", "E09") }, { it.put("incomplete", true) },

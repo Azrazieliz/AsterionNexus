@@ -101,7 +101,10 @@ internal object NexusControlArtifactStore {
         file.inputStream().buffered(128).use { require(NexusAsterionPackage.wire(it) == NexusAsterionPackage.Wire.NEUTRAL) }
         NexusNativeHost.initialize(context)
         // No embedded corpus or package-provided host permissions.
-        NativePackage(file, binding.options).use { runtime ->
+        active()
+        val options = JSONObject(binding.options)
+        NexusControlSources.inspectionBudget(q.bytes, binding.grant.maxBytes)?.let { options.put("budget", it) }
+        NativePackage(file, options.toString()).use { runtime ->
             verifyHead(q, binding.grant.maxBytes) { json -> active(); runtime.request(json) }
         }
         active()
@@ -175,7 +178,10 @@ internal object NexusControlArtifactStore {
                 output.fd.sync()
             }
             if (grants.requireWrite(who, token) != grant) throw ControlDenied("OUT_OF_SCOPE")
-            inspect(context, stage, b, active)
+            inspect(context, stage, b) {
+                active()
+                if (grants.requireWrite(who, token) != grant) throw ControlDenied("REVOKED")
+            }
             NexusPublicationLock.withLock(files) {
                 active()
                 grants.consumeWrite(who, token, grant) {
@@ -209,7 +215,10 @@ internal object NexusControlArtifactStore {
             return registry.corpusFindLocation(id, request.sha256) ?: throw ControlDenied("STALE")
         }
         val original = find()
-        inspect(context, registry.original(original), b, active)
+        inspect(context, registry.original(original), b) {
+            active()
+            if (grants.requireReceipt(who, token) != b.grant) throw ControlDenied("REVOKED")
+        }
         StandaloneRuntime.nexusSmartCollections(context).controlProject(b.collection, b.project, false) {
             if (find().locationId != original.locationId) throw ControlDenied("STALE")
         }

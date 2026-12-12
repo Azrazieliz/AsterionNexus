@@ -20,7 +20,8 @@ class NexusControlArtifactStoreTest {
     private val q = parse(body())
 
     @Test fun noDestinationOrAuthorityInRequest() {
-        for (key in listOf("destination","uri","path","account","collectionId","projectId","trustedKeys","edit","overwrite")) {
+        for (key in listOf("destination","uri","path","account","collectionId","projectId","trustedKeys","edit","overwrite",
+            "budget","work","read_bytes","memory_bytes","output_bytes","compute","tasks")) {
             assertThrows(ControlDenied::class.java) { parse(body().put(key, "x")) }
         }
         for (n in listOf<Any>("4096", 4096.25, 0, 199, 67108865L, true)) {

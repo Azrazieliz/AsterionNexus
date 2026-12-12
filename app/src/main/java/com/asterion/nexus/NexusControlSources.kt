@@ -119,6 +119,23 @@ internal object NexusControlSources {
         file to receipt
     }
 
+    /** Only for an already hash-bound, local signed-file candidate. Closure
+     * verification meters hashing, parsing and signature work separately from
+     * the input extent. The default 100M work can fail below the 32 MiB UI cap.
+     * Keep defaults for small inputs. Scale only work and repeat reads, under
+     * the Nexus 1B-work policy and 512 MiB read cap; memory is HALF the native
+     * default. The runtime still admits the session against its process ledger.
+     * This is not a request option or a grant for another file or operation. */
+    internal fun inspectionBudget(bytes: Long, ceiling: Long): JSONObject? {
+        require(ceiling in 200..MAX_BYTES && bytes in 200..ceiling)
+        val work = minOf(1_000_000_000L, bytes * 8)
+        if (work <= 100_000_000L) return null
+        return JSONObject().put("work", work)
+            .put("read_bytes", (bytes * 2).coerceIn(64L shl 20, MAX_BYTES))
+            .put("memory_bytes", 128L shl 20).put("output_bytes", 16L shl 20)
+            .put("depth", 128).put("branches", 100_000L)
+    }
+
     /** Standalone read-only native inspection: no embedded corpus client, task
      * runtime, inference, editing or trust supplied by the recipient. */
     private fun signed(c: Context, pin: Pin, file: File, row: JSONObject) = source {
@@ -126,6 +143,7 @@ internal object NexusControlSources {
         val options = NexusNativeDocumentSession.validatedTrust(row.getJSONObject("trust").toString())
             .put("revision", pin.revision).put("preservedBaselineSha256", pin.sha256)
             .put("compute", false).put("edit", false)
+        inspectionBudget(pin.bytes, MAX_BYTES)?.let { options.put("budget", it) }
         NexusNativeHost.initialize(c)
         NativePackage(file, options.toString()).use { runtime ->
             val observed = NexusFirstRevision.verify(file, runtime, "K01", namespace, pin.revision, pin.sha256, MAX_BYTES)
@@ -206,9 +224,9 @@ internal object NexusControlSources {
         if (parent == null) {
             val (file, receipt) = first(c, pin)
             check()
-            signed(c, pin, file, receipt)
-            check()
-            return Session.open(source { file.inputStream() }, pin, check) { first(c, pin) }
+            return Session.openCharacter(source { file.inputStream() }, pin, check, { first(c, pin) }) {
+                signed(c, pin, file, receipt)
+            }
         }
         verify(c, parent, check)
         val item = exact(c, pin)
@@ -312,6 +330,23 @@ internal object NexusControlSources {
         }
 
         companion object {
+            /** Seal the exact source before making a size-based observation
+             * allowance. No read can escape a failed or revoked inspection. */
+            internal fun openCharacter(stream: FileInputStream, pin: Pin, check: () -> Unit,
+                                       current: () -> Unit, inspect: () -> Unit): Session {
+                val session = open(stream, pin, check, current)
+                try {
+                    if (pin.type != "K01") throw Failure("OUT_OF_SCOPE")
+                    inspect()
+                    current()
+                    session.live()
+                    return session
+                } catch (e: Throwable) {
+                    runCatching { session.close() }
+                    throw e
+                }
+            }
+
             internal fun open(stream: FileInputStream, pin: Pin, check: () -> Unit, current: () -> Unit): Session {
                 try {
                     val chunks = ((pin.bytes + MAX_READ - 1) / MAX_READ).toInt()
