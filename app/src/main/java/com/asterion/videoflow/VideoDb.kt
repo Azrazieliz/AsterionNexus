@@ -824,18 +824,33 @@ class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", n
         statement.bindLong(1,now)
         return statement.executeUpdateDelete()
     }
-    fun scheduleRetry(id:Long,reason:String) {
+    /** A preflight ownsClaim read is not a lock. A pause, a fresh lease,
+     * or replacement of a deleted row can win before this callback arrives.
+     * Write the outcome and cooldown together or leave the successor intact. */
+    internal fun failClaim(item:Video,reason:String,hold:Boolean=false):VideoFailurePolicy.Transition? {
         val db=writableDatabase
-        val count=db.rawQuery("SELECT attempts FROM videos WHERE id=?",arrayOf(id.toString())).use{
-            if(it.moveToFirst())it.getInt(0)+1 else 1
+        val before=db.rawQuery(
+            "SELECT attempts FROM videos WHERE id=? AND url=? AND lease=? AND state='running'",
+            arrayOf(item.id.toString(),item.url,item.lease.toString())).use{
+            if(it.moveToFirst())it.getInt(0) else return null
         }
-        val category=VideoFailurePolicy.classify(reason)
-        val requiresAction=VideoFailurePolicy.actionable(category)
-        val waiting=!requiresAction && count<=VideoFailurePolicy.maxRetries(category)
-        val wait=if(waiting)VideoFailurePolicy.delayMs(category,count) else 0L
-        update(id,if(waiting)"retry_wait" else "error",error=reason)
-        db.execSQL("UPDATE videos SET attempts=?,retry_after=? WHERE id=?",
-            arrayOf(count,if(waiting)System.currentTimeMillis()+wait else 0L,id))
+        val now=System.currentTimeMillis()
+        val result=VideoFailurePolicy.transition(reason,before,now,hold)
+        val changed=db.compileStatement(
+            """UPDATE videos SET state=?,progress=0,attempts=?,retry_after=?,error=?,updated=?
+                WHERE id=? AND url=? AND lease=? AND state='running' AND attempts=?""").use{stmt->
+            stmt.bindString(1,result.state)
+            stmt.bindLong(2,result.attempts.toLong())
+            stmt.bindLong(3,result.retryAfter)
+            stmt.bindString(4,reason.take(700))
+            stmt.bindLong(5,now)
+            stmt.bindLong(6,item.id)
+            stmt.bindString(7,item.url)
+            stmt.bindLong(8,item.lease)
+            stmt.bindLong(9,before.toLong())
+            stmt.executeUpdateDelete()
+        }
+        return result.takeIf{changed==1}
     }
     /** Durable due-time for retriable work; periodic polling alone makes a
      * 20-second retry wait up to 15 minutes. Scheduling can wake exactly when due.

@@ -302,18 +302,19 @@ object VideoEngine {
                         onStatus("Paused video: "+next.title)
                     }else if(VideoErrorDetail.workerInterrupted(t) ||
                         Thread.currentThread().isInterrupted){
-                        db.workerInterrupted(next.id,next.lease)
-                        VideoTransferJournal.record(context,next.id,"worker_interrupted")
-                        onStatus("Download worker interrupted; saved work retained")
+                        if(db.workerInterrupted(next.id,next.lease)){
+                            VideoTransferJournal.record(context,next.id,"worker_interrupted")
+                            onStatus("Download worker interrupted; saved work retained")
+                        }
                         Thread.currentThread().interrupt()
                         break
                     }else if(t is SecondaryNativeDeferred){
-                        db.deferToPrimary(next.id,next.lease)
+                        if(!db.deferToPrimary(next.id,next.lease))continue
                         VideoTransferJournal.record(context,next.id,
                             "native_deferred","Primary extractor required")
                         onStatus("Selected original returned to primary extractor")
                     }else if(t is FullVersionUnavailable) {
-                        db.update(next.id,"full_only_hold",error=t.message)
+                        db.failClaim(next,t.message?:"Full version unverified",hold=true)?:continue
                         VideoTransferJournal.record(context,next.id,"held")
                         onStatus("Full version unverified: ${next.title}")
                     }else{
@@ -323,12 +324,13 @@ object VideoEngine {
                         val reason=host+": "+VideoErrorDetail.summary(t)
                         val failedAt=VideoTransferJournal.current(context,next.id)?.stage
                             ?:"unknown"
-                        db.scheduleRetry(next.id,reason)
-                        DownloaderEventJournal.record(context,next.id,"failure_classified",
-                            VideoFailurePolicy.classify(reason).name)
-                        VideoTransferJournal.record(context,next.id,"failed",
-                            failedAt+"/"+VideoFailurePolicy.classify(reason).name+": "+reason)
-                        onStatus("Failed ${next.title}")
+                        val outcome=db.failClaim(next,reason)?:continue
+                        val waiting=outcome.state=="retry_wait"
+                        val category=VideoFailurePolicy.classify(reason).name
+                        DownloaderEventJournal.record(context,next.id,"failure_classified",category)
+                        VideoTransferJournal.record(context,next.id,if(waiting)"retry_wait" else "failed",
+                            failedAt+"/"+category+": "+reason)
+                        onStatus(if(waiting)"Retry scheduled: ${next.title}" else "Failed ${next.title}")
                     }
                 }
             }

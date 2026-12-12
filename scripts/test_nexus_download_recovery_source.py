@@ -9,6 +9,38 @@ VIDEO = BASE / "com/asterion/videoflow"
 NEXUS = BASE / "com/asterion/nexus"
 
 class NexusDownloadRecoverySource(unittest.TestCase):
+    def test_late_failure_cannot_resurrect_a_pause_or_steal_a_new_attempt(self):
+        src = (VIDEO / "VideoDb.kt").read_text()
+        body = src.split("internal fun failClaim(",1)[1].split("/** Durable due-time",1)[0]
+        sql = re.search(r'compileStatement\(\s*"""(.*?)"""', body, re.S).group(1)
+        schema = re.search(r'db.execSQL\("(CREATE TABLE videos.*?)"\)',src).group(1)
+        db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        db.execute(schema)
+        original = "https://neutral.invalid/asset-a"
+        db.execute("INSERT INTO videos(id,url,title,state,lease,progress,updated) VALUES(7,?,'Neutral','running',1,27,42)",(original,))
+        worker = (VIDEO / "TransferService.kt").read_text()
+        self.assertIn("val outcome=db.failClaim(next,reason)?:continue",worker)
+        self.assertIn('if(waiting)"retry_wait" else "failed"',worker)
+        self.assertNotIn("db.update(next.id",worker)
+        def finish():
+            return db.execute(sql,("retry_wait",1,20100,"timeout",100,7,original,1,0)).rowcount
+        # The old worker had passed ownsClaim before each of these changes.
+        for state,url,lease,attempts in [
+                ("paused",original,2,0), ("dismissed",original,2,0),
+                ("publication_pending",original,1,0), ("done",original,1,0),
+                ("queued",original,3,0), ("running",original,4,0),
+                ("running","https://neutral.invalid/new",1,0), ("running",original,1,2)]:
+            db.execute("UPDATE videos SET state=?,url=?,lease=?,attempts=?",(state,url,lease,attempts))
+            before=db.execute("SELECT * FROM videos").fetchone()
+            self.assertEqual(finish(),0)
+            self.assertEqual(db.execute("SELECT * FROM videos").fetchone(),before)
+        db.execute("UPDATE videos SET attempts=0")
+        self.assertEqual(finish(),1)
+        self.assertEqual(finish(),0)
+        self.assertEqual(db.execute("SELECT state,progress,attempts,retry_after,error,updated,url FROM videos").fetchone(),
+                         ("retry_wait",0,1,20100,"timeout",100,original))
+
     def test_selected_retry_preserves_other_and_live_claims(self):
         src = (VIDEO / "VideoDb.kt").read_text()
         body = src.split("private fun recoverStale(", 1)[1]

@@ -30,6 +30,16 @@ internal object VideoFailurePolicy {
         Kind.METADATA->2
         Kind.TRANSIENT,Kind.OTHER->2
     }
+    /** Hold, retry and terminal failure are distinct persisted outcomes.
+     * Decide the entire transition before writing a single claim-scoped row. */
+    data class Transition(val state:String,val attempts:Int,val retryAfter:Long)
+    fun transition(reason:String,attempts:Int,now:Long,hold:Boolean=false):Transition {
+        if(hold)return Transition("full_only_hold",attempts,0L)
+        val kind=classify(reason)
+        val count=if(attempts==Int.MAX_VALUE)attempts else attempts+1
+        if(actionable(kind)||count>maxRetries(kind))return Transition("error",count,0L)
+        return Transition("retry_wait",count,now+delayMs(kind,count))
+    }
     fun delayMs(kind:Kind,attempt:Int):Long {
         if(kind==Kind.RATE_LIMIT)return 10L*60_000L
         if(kind==Kind.DNS)return 2L*60_000L
