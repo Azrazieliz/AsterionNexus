@@ -461,7 +461,9 @@ class NexusInitialBaselinesActivity : ComponentActivity() {
                                         Text("Device signature confirms local integrity only. It does not establish quality or authorize learning.",
                                             style = font.bodySmall)
                                         val before = reference
-                                        if (before == null) TextButton(onClick = { reference = reading }, enabled = idle) {
+                                        if (reading.policyHash == null) Text("This older result has no opening policy fingerprint. Its counters are retained, but not comparable.",
+                                            style = font.bodySmall)
+                                        else if (before == null) TextButton(onClick = { reference = reading }, enabled = idle) {
                                             Text("Keep counters to compare revisions")
                                         } else if (before.caseHash != reading.caseHash) {
                                             val mismatch = before.mismatch(reading)

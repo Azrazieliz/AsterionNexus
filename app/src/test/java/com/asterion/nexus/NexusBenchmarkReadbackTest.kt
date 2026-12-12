@@ -29,6 +29,7 @@ class NexusBenchmarkReadbackTest {
         .put("manifestSha256",t.manifest).put("caseSha256",t.caseHash).put("operation",t.operation)
         .put("mechanism",t.mechanism).put("seed",t.seed).put("source",t.original.pin)
         .put("authority","local host integrity only").put("qualityAccepted",false)
+        .put("openingPolicySha256",p.digest("policy"))
         .put("trainingAuthorized",false).put("promoted",false)
         .put("requestSha256",p.digest("request")).put("responseSha256",p.digest("response"))
         .put("clock",NexusBenchmarkReadback.CLOCK).put("elapsedNanos",90).put("responseBytes",320L)
@@ -78,6 +79,28 @@ class NexusBenchmarkReadbackTest {
             assertNotNull(a.mismatch(NexusBenchmarkReadback.from(b, changed)))
         }
     }
+    @Test fun compareOnlyKnownEquivalentOpeningPoliciesWithoutRetainingPaths() {
+        val a = reading(trial())
+        val b = trial("c")
+        val earlier = report(b).apply { remove("openingPolicySha256") }
+        val historical = NexusBenchmarkReadback.from(b,earlier)
+        assertEquals(35L,historical.invocationWork)
+        assertNotNull(a.mismatch(historical))
+        assertNotNull(a.mismatch(NexusBenchmarkReadback.from(b,report(b).put("openingPolicySha256",p.digest("different")))))
+        val admission = NexusNativeTaskOptions.Admission(JSONObject(),NexusNativeTaskOptions.defaultResources(),1L)
+        val options = JSONObject().put("budget", NexusNativeTaskOptions.sessionBudget(admission))
+        val scratch = JSONObject().put("directory","private/a").put("maximumStorageBytes",4194304).put("maximumWriteBytes",1048576)
+        options.put("inferenceScratch",scratch)
+        val first = NexusBenchmarkReadback.openingPolicy(options,admission)
+        scratch.put("directory","private/b")
+        assertEquals(first,NexusBenchmarkReadback.openingPolicy(options,admission))
+        scratch.put("maximumStorageBytes",3145728)
+        assertNotEquals(first,NexusBenchmarkReadback.openingPolicy(options,admission))
+        scratch.put("maximumStorageBytes",4194304)
+        options.put("accelerationQualifications",JSONObject().put("issuer","new"))
+        assertNotEquals(first,NexusBenchmarkReadback.openingPolicy(options,admission))
+    }
+
     @Test fun staleCounterScopeForgedClaimsAndArithmeticOverflowCannotBecomeMetrics() {
         val a = trial()
         fun reject(change:(JSONObject)->Unit) {

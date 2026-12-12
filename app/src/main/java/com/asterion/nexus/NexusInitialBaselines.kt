@@ -122,13 +122,16 @@ internal object NexusInitialBaselines {
     }
 
     internal fun <T> opening(c: Context, plan: Plan, file: File, row: JSONObject, compute: Boolean,
-                            signal: CancellationSignal, action: (NativePackage) -> T): T {
+                            signal: CancellationSignal, capturePolicy: ((String) -> Unit)? = null,
+                            action: (NativePackage) -> T): T {
         signal.throwIfCanceled()
         val options = P.copy(plan.owner.trust).put("revision", row.getString("revision"))
             .put("preservedBaselineSha256", row.getString("candidateSha256")).put("compute", compute)
             .put("edit", false)
-        if (compute) NexusNativeHost.configureTrustedCompute(c, options, plan.owner)
-        else NexusNativeTaskOptions.applyOpeningGrant(options, plan.owner)
+        if (compute) {
+            NexusNativeHost.configureTrustedCompute(c, options, plan.owner)
+            capturePolicy?.invoke(NexusBenchmarkReadback.openingPolicy(options, plan.owner))
+        } else NexusNativeTaskOptions.applyOpeningGrant(options, plan.owner)
         return NativePackage(file, options.toString()).use { runtime ->
             signal.setOnCancelListener { runtime.cancel() }
             try {

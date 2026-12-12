@@ -114,7 +114,8 @@ internal object NexusBaselineBenchmark {
         val output = minOf(available, limits.getLong("output_bytes"), Runtime.getRuntime().maxMemory() / 16L)
         require(output >= 4096) { "Not enough private space or output allowance for this case." }
         limits.put("output_bytes", output)
-        val evidence = B.opening(c, cohort.plan, original.file, row, true, signal) { runtime ->
+        var policy: String? = null
+        val evidence = B.opening(c, cohort.plan, original.file, row, true, signal, capturePolicy = { policy = it }) { runtime ->
             val cap = JSONObject(runtime.request(JSONObject().put("method", "capabilities").toString()))
             require(cap.get("protocol") == "asterion.native/1" && cap.get("authority") == "Authorized" &&
                 cap.get("compute") == true && cap.get("edit") == false && cap.get("tasks") == false &&
@@ -147,6 +148,7 @@ internal object NexusBaselineBenchmark {
                 .put("source", row).put("operation", trial.operation).put("mechanism", trial.mechanism)
                 .put("requestSha256", P.digest(request)).put("seed", trial.seed).put("limits", limits)
                 .put("elapsedNanos", elapsed).put("clock", NexusBenchmarkReadback.CLOCK)
+                .put("openingPolicySha256", checkNotNull(policy))
                 .put("authority", "local host integrity only").put("qualityAccepted", false)
                 .put("trainingAuthorized", false).put("promoted", false)
             observed to response
