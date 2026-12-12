@@ -2270,6 +2270,17 @@ private fun NexusUnifiedCloud(
                 fontSize=16.sp,modifier=Modifier.weight(1f))
             TextButton(onClick={showSources=!showSources}){Text("Sources")}
         }
+        if(selectedTree==null&&!addingAccount&&accounts.isNotEmpty()){
+            val eligible=accounts.filter{accountScope.isEmpty()||it.scope==accountScope}
+            BrowseReconnectAction(eligible,enabled=!connecting){previous,verified->
+                if(previous==verified.scope&&accountScope==previous)refresh(true)
+                else{
+                    accounts=FgTeraboxClient.accounts(ctx)
+                    accountScope=verified.scope
+                    folder="/";page=1;rows=emptyList();selected=null;hasNextCloudPage=false
+                }
+            }
+        }
         if(showSources)AlertDialog(
             onDismissRequest={showSources=false},
             title={Text("Sources and accounts")},

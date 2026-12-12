@@ -950,6 +950,7 @@ private fun NexusHome(
                             "Images","Videos","Books"->select("Library","Folders")
                             "Suggestions"->select("Downloading","Suggestions")
                             "Review"->select("Organising","Review")
+                            "CloudConnect"->onRoute("CloudConnect")
                             AcquisitionModule.Models.route->openSpecialist(route)
                             else->onRoute(route)
                         }
@@ -959,7 +960,7 @@ private fun NexusHome(
                         // A recent folder retains its actual connected account.
                         onStorage(true,NexusNavigationFrame.folderAccount(effectiveCloudScope,target.scope))
                     },onLibraryRefresh=onLibraryRefresh,
-                    onCustomize={customizeHome=true},
+                    onCustomize={customizeHome=true},onBrowseAccount={scope->onStorage(true,scope)},
                     customization=customizeHome,onCloseCustomization={customizeHome=false})
             }else if(destination=="Astra"){
                 NexusAstraPane(astraContext,Modifier.weight(1f).fillMaxWidth()){specialist->
@@ -970,10 +971,10 @@ private fun NexusHome(
                     NexusCloudMediaPane(category,query,previewEnabled,effectiveCloudScope,onWorkspaceOpen,
                         onCategory=onCategory,onAccount={scope->onStorage(true,scope)},requestedFolder=requestedFolder,
                         onFolderRequestConsumed={requestedFolderState=emptyList()},
-                        onClearQuery={focus.clearFocus();onShowSearch(false);onQuery("")}){onRoute("CloudConnect")}
+                        onClearQuery={focus.clearFocus();onShowSearch(false);onQuery("")}){onRoute("Cloud")}
                 }
             }else if(section=="Library:RetainedSearch"){
-                NexusRetainedLibrarySearch(Modifier.weight(1f).fillMaxWidth(),onWorkspaceOpen)
+                NexusRetainedLibrarySearch(Modifier.weight(1f).fillMaxWidth(),onWorkspaceOpen){scope->onStorage(true,scope)}
             }else if(section=="Library:DeviceFolders"){
             NexusDeviceFolders(category,query,Modifier.weight(1f).fillMaxWidth(),onWorkspaceOpen,
                 requestedFolder=requestedDeviceFolder,onFolderRequestConsumed={requestedDeviceFolder=emptyList()}){

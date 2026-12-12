@@ -247,7 +247,6 @@ internal fun NexusFederatedLibraryResults(query:String,onOpen:(Uri,String,String
     var openError by remember{mutableStateOf("")}
     var sourceFilter by rememberSaveable{mutableStateOf("All sources")}
     var selectedScope by rememberSaveable{mutableStateOf<String?>(null)}
-    var reconnect by remember{mutableStateOf<ScopedFolderSearch?>(null)}
     var showEvidence by rememberSaveable(query,sourceFilter,selectedScope){mutableStateOf(false)}
     var menu by remember{mutableStateOf(false)}
     val viewPrefs=remember{context.getSharedPreferences("nexus_library_search_view_v1",Context.MODE_PRIVATE)}
@@ -328,14 +327,6 @@ internal fun NexusFederatedLibraryResults(query:String,onOpen:(Uri,String,String
     }
     DisposableEffect(clouds){clouds.forEach{it.search(query)};onDispose{clouds.forEach{it.close()}}}
     RecheckBrowseAccess(clouds)
-    reconnect?.let{selected->
-        BrowseReconnect(selected.account,{reconnect=null}){account->
-            reconnect=null
-            if(selectedScope!=null)selectedScope=account.scope
-            clouds.firstOrNull{it.account.scope==account.scope}?.refreshCatalogue()
-            epoch++
-        }
-    }
     val choices=listOf("All sources","Registered originals","Book text","Device folders","TeraBox")
     fun choose(hit:LibraryHit){
         if(opening)return
@@ -433,10 +424,22 @@ internal fun NexusFederatedLibraryResults(query:String,onOpen:(Uri,String,String
             if(frontiers.isNotEmpty())item(key="coverage"){
                 NexusSearchReadout(loaded,summary,blocked,searching||incomplete&&!blocked,showEvidence,
                     {showEvidence=!showEvidence}){
-                    if(!showEvidence&&signIn!=null)TextButton(onClick={reconnect=signIn}){Text("Sign in")}
-                    else if(!showEvidence&&affected!=null)TextButton(enabled=!affected.busy,onClick=affected.retry){Text("Retry")}
+                    if(!showEvidence&&affected!=null)TextButton(enabled=!affected.busy,onClick=affected.retry){Text("Retry")}
                 }
             }
+            if(visible("TeraBox")&&selectedAccounts.isNotEmpty()&&
+                (sourceFilter=="TeraBox"||unavailable||clouds.any{it.problem.isNotBlank()||it.blockedPages>0}))
+                item(key="browse-reconnect"){
+                    BrowseReconnectAction(selectedAccounts){previous,verified->
+                        if(previous==verified.scope){
+                            clouds.firstOrNull{it.account.scope==previous}?.refreshCatalogue()?:run{cloudRetry++}
+                        }else{
+                            sourceFilter="TeraBox"
+                            selectedScope=verified.scope
+                        }
+                        epoch++
+                    }
+                }
             // Keep zero-result sources and separate scanner evidence available
             // on disclosure, never as empty sections above the real matches.
             if(showEvidence)frontiers.forEach{f->item(key="evidence:"+f.id){
@@ -450,7 +453,6 @@ internal fun NexusFederatedLibraryResults(query:String,onOpen:(Uri,String,String
                         Text(f.problem,color=MaterialTheme.colorScheme.error,fontSize=12.sp)
                         Row{
                             TextButton(enabled=!f.busy,onClick=f.retry){Text("Retry "+f.label)}
-                            if(cloud?.needsSession==true)TextButton(onClick={reconnect=cloud}){Text("Sign in")}
                         }
                     }
                 }

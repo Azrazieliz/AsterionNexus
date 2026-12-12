@@ -351,6 +351,7 @@ internal fun NexusCloudMediaPane(
         }
         NexusFolderSearch(searchableAccounts, "All", query, knownMatches=knownMatches,
             onBackToFolder = { searchAllFolders = false },
+            onBrowseAccount = onAccount,
             onFolder = { target, owner ->
                 navigate(target, owner)
                 searchAllFolders = false
@@ -611,6 +612,22 @@ internal fun NexusCloudMediaPane(
         val folderTools=accounts.isNotEmpty()&&LocalNexusChromeVisible.current
         Box(Modifier.fillMaxSize()){
         Column(Modifier.fillMaxSize().padding(top=if(folderTools)64.dp else 0.dp)){
+            if(selected.isNotEmpty() && (path=="/" || failed)){
+                val affected=selected.filter{it.scope in directory.errors || it.scope in directory.refreshErrors}
+                Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically){
+                    Text(when{
+                        failed&&folderHasContent->"Saved files · folder incomplete"
+                        failed->"Folder read failed"
+                        selected.size==1->selected.single().label
+                        else->"All connected accounts"
+                    },Modifier.weight(1f),maxLines=2,overflow=TextOverflow.Ellipsis,
+                        style=MaterialTheme.typography.labelMedium,color=NexusVisual.muted)
+                    BrowseReconnectAction(affected.ifEmpty{selected}){previous,verified->
+                        if(previous==verified.scope&&selected.size==1)requestMore(refresh=true)
+                        else onAccount(verified.scope)
+                    }
+                }
+            }
             if (!compact&&folders.isNotEmpty() && rows.isNotEmpty() && !(bookLayout&&NexusFolderPolicy.bookLocation(path))) {
                 val rail = rememberLazyListState()
                 NexusRestoreListAnchor(rail,folders.map{it.version},anchorContext,allPagesLoaded,hasMore&&!busy,::more)
@@ -705,7 +722,7 @@ internal fun NexusCloudMediaPane(
                     when {
                         !browse.available -> Column(horizontalAlignment=Alignment.CenterHorizontally){
                             Text("This folder's account is unavailable",color=NexusVisual.muted)
-                            TextButton(onClick=onManageSources){Text("Reconnect TeraBox")}
+                            TextButton(onClick=onManageSources){Text("Manage TeraBox accounts")}
                             TextButton(onClick={
                                 if(accountScope.isEmpty())navigate("/","")else onAccount("")
                             }){Text("Return to connected accounts")}
@@ -713,13 +730,12 @@ internal fun NexusCloudMediaPane(
                         accounts.isEmpty() -> TextButton(onClick = onManageSources) { Text("Connect TeraBox") }
                         selected.isEmpty() -> Column(horizontalAlignment=Alignment.CenterHorizontally){
                             Text("Selected cloud account is unavailable",color=NexusVisual.muted)
-                            TextButton(onClick=onManageSources){Text("Reconnect TeraBox")}
+                            TextButton(onClick=onManageSources){Text("Manage TeraBox accounts")}
                         }
                         busy || !failed && directory.next.isEmpty() -> CircularProgressIndicator(color = NexusVisual.silver)
                         failed -> Column(horizontalAlignment=Alignment.CenterHorizontally){
                             Text("Folder unavailable. Check the TeraBox connection.",color=NexusVisual.muted)
                             TextButton(onClick={requestMore(refresh=true)}){Text("Retry")}
-                            TextButton(onClick=onManageSources){Text("Reconnect TeraBox")}
                         }
                         else -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             Text(if (query.isBlank()&&!metadataFilter.active) "No files in this folder" else "No matches in this folder",

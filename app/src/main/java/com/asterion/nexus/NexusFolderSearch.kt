@@ -330,13 +330,12 @@ internal fun NexusFolderSearch(
     query: String,
     knownMatches:List<FolderMatch> = emptyList(),
     onBackToFolder: () -> Unit,
+    onBrowseAccount: (String) -> Unit,
     onFolder: (String, String) -> Unit,
     onOpen: (android.net.Uri, String, String, Int) -> Unit
 ) {
     val context = LocalContext.current
-    var reconnect by remember{mutableStateOf<ScopedFolderSearch?>(null)}
-    var additional by remember(accounts.map{it.scope}){mutableStateOf(emptyList<FgTeraboxClient.Account>())}
-    val selectedAccounts=(accounts+additional).distinctBy{it.scope}
+    val selectedAccounts=accounts.distinctBy{it.scope}
     val scopes=selectedAccounts.map{it.scope}
     val viewPrefs=remember(context){context.getSharedPreferences("nexus_library_search_views",Context.MODE_PRIVATE)}
     var order by androidx.compose.runtime.saveable.rememberSaveable{mutableStateOf(viewPrefs.getString("order","Relevance")?.takeIf{it=="Relevance"||it in NexusFolderViewPolicy.orders.drop(1)}?:"Relevance")}
@@ -358,13 +357,6 @@ internal fun NexusFolderSearch(
     }
     DisposableEffect(searches) { onDispose { searches.forEach(ScopedFolderSearch::close) } }
     RecheckBrowseAccess(searches)
-    reconnect?.let{selected->
-        BrowseReconnect(selected.account,{reconnect=null}){account->
-            reconnect=null
-            if(account.scope !in scopes)additional=additional+account
-            else searches.firstOrNull{it.account.scope==account.scope}?.refreshCatalogue()
-        }
-    }
     LaunchedEffect(searches, query) {
         delay(240)
         searches.forEach { it.search(query.trim()) }
@@ -423,8 +415,13 @@ internal fun NexusFolderSearch(
             else->selectedAccounts.size.toString()+" connected accounts"
         }
         NexusSearchReadout(results.size,detail,incomplete,searching||indexing,showCoverage,{showCoverage=!showCoverage}){
-            if(!showCoverage&&single?.needsSession==true)TextButton(onClick={reconnect=single}){Text("Sign in")}
-            else if(!showCoverage&&incomplete)TextButton(enabled=!searching,onClick={retry()}){Text("Retry")}
+            if(!showCoverage&&incomplete)TextButton(enabled=!searching,onClick={retry()}){Text("Retry")}
+        }
+        // Retry only refreshes a catalogue. Make sign-in independently reachable
+        // for prior persisted errors, failed account readers and partial matches.
+        BrowseReconnectAction(selectedAccounts){previous,verified->
+            if(verified.scope!=previous)onBrowseAccount(verified.scope)
+            else searches.firstOrNull{it.account.scope==previous}?.refreshCatalogue()?:run{connectionRetry++}
         }
         if(showCoverage)Column(Modifier.fillMaxWidth().heightIn(max=180.dp).verticalScroll(rememberScrollState())){
             searches.forEach{search->
@@ -438,7 +435,6 @@ internal fun NexusFolderSearch(
                     TextButton(enabled=!search.loading,onClick={search.refreshCatalogue()}){
                         Text(if(search in affected)"Retry" else "Refresh")
                     }
-                    if(search.needsSession)TextButton(onClick={reconnect=search}){Text("Sign in")}
                 }
             }
             if(searches.size!=selectedAccounts.size&&!searching)TextButton(onClick={connectionRetry++}){

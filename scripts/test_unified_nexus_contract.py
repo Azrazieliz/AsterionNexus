@@ -84,6 +84,15 @@ def check():
                   "AsterionAdultHub.render", "panels.books()", "panels.torrents()", "AssetsPanel.render"]:
         assert panel in modules, "Original acquisition workflow missing: " + panel
     assert 'effectiveCloudScope' in shell and 'onRoute("CloudConnect")' in shell
+    assert 'onBrowseAccount={scope->onStorage(true,scope)}' in shell
+    assert 'NexusRetainedLibrarySearch(Modifier.weight(1f).fillMaxWidth(),onWorkspaceOpen){scope->onStorage(true,scope)}' in shell
+    assert 'BrowseReconnectAction(affected.ifEmpty{selected})' in cloud_media
+    assert 'if(previous==verified.scope&&selected.size==1)requestMore(refresh=true)' in cloud_media
+    assert 'TextButton(onClick=onManageSources){Text("Reconnect TeraBox")}' not in cloud_media
+    assert 'BrowseReconnectAction(eligible,enabled=!connecting)' in cloud_body
+    # Manage, reconnect and add-account are distinct owner actions.
+    reconnect=cloud_body.split('BrowseReconnectAction(eligible,enabled=!connecting)',1)[1].split('if(showSources)AlertDialog(',1)[0]
+    assert 'NexusCloudPublication' not in reconnect and 'accountScope=verified.scope' in reconnect
     publication=(APP/"java/com/asterion/nexus/NexusCloudPublication.kt").read_text(encoding="utf-8")
     add=publication.split('fun addAccount(',1)[1].split('fun selectAccount(',1)[0]
     assert 'FgTeraboxClient.addAccount(context,label,"ndus="+token)' in add and 'NduTeraboxClient' not in add
@@ -231,6 +240,7 @@ def check():
     assert 'readingState.loading||watchingState.loading' in home and '!readingState.failed&&!watchingState.failed' in home
     assert 'if(!checking)TextButton(onClick={readingRetry++;watchingRetry++})' in home
     assert 'TextButton(onClick=onCustomize)' in home and 'onCustomize={customizeHome=true}' in shell
+    assert 'BrowseReconnectAction(access){_,verified->onBrowseAccount(verified.scope)}' in home
     assert 'AcquisitionModule.Models.route to "Followed models"' in home and 'AcquisitionModule.Models.route->openSpecialist(route)' in shell
     assert 'recentRegistry("Videos",watching,cloudVideos)' in home
     assert 'recentRegistry("Books",reading,cloudBooks)' in home

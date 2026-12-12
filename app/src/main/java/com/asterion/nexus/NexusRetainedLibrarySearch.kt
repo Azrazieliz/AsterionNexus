@@ -17,7 +17,8 @@ import kotlinx.coroutines.runInterruptible
 
 /** A query of retained source metadata inside the same Library. The
  * ordinary live folders remain available without this optional inventory. */
-@Composable internal fun NexusRetainedLibrarySearch(modifier:Modifier,onOpen:(Uri,String,String,Int)->Unit){
+@Composable internal fun NexusRetainedLibrarySearch(modifier:Modifier,onOpen:(Uri,String,String,Int)->Unit,
+    onBrowseAccount:(String)->Unit){
     val c=LocalContext.current.applicationContext;val tasks=rememberCoroutineScope()
     val prefs=remember{c.getSharedPreferences("nexus_retained_search_view_v1",android.content.Context.MODE_PRIVATE)}
     var name by rememberSaveable{mutableStateOf(prefs.getString("name","").orEmpty())}
@@ -246,6 +247,16 @@ import kotlinx.coroutines.runInterruptible
         }
         pin?.let{p->
             val selected=p.selected
+            // Only offer the exact account(s) belonging to the authorized snapshot.
+            // Reconnection never relabels old inventory or changes its consent.
+            val allowed=selected.mapNotNull{item->cloudScopes[item.collection]}.toSet()
+            val accounts=remember(allowed,p.digest){
+                if(allowed.isEmpty())emptyList()
+                else com.openlocal.office.core.FgTeraboxClient.accounts(c).filter{it.scope in allowed}
+            }
+            if(accounts.isNotEmpty()) BrowseReconnectAction(accounts,enabled=!busy){_,verified->
+                onBrowseAccount(verified.scope)
+            }
             val detail=(selected.size-p.incomplete.size).toString()+" / "+selected.size+" sources ready · "+
                 selected.sumOf{it.count}+" saved locations"
             val gap=p.incomplete.singleOrNull()

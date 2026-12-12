@@ -112,6 +112,7 @@ internal fun NexusLibraryHome(
     onOpenFolder:(NexusFolderTarget)->Unit,
     onLibraryRefresh:()->Unit,
     onCustomize:()->Unit,
+    onBrowseAccount:(String)->Unit,
     customization:Boolean=false,
     onCloseCustomization:()->Unit={}
 ) {
@@ -438,15 +439,25 @@ internal fun NexusLibraryHome(
                     }
                 }
             }
+            // A visible account action, independent of the auto-hiding overflow.
+            val access=remember(activity,resumeEpoch,refresh){
+                if(refresh)FgTeraboxClient.accounts(activity) else emptyList()
+            }
+            @Composable fun AccountAction(){
+                if(access.isNotEmpty())BrowseReconnectAction(access){_,verified->onBrowseAccount(verified.scope)}
+                else if(refresh)TextButton(onClick={onRoute("CloudConnect")}){Text("Connect TeraBox")}
+            }
             androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth()){
                 val wide=maxWidth>=320.dp*androidx.compose.ui.platform.LocalDensity.current.fontScale
-                if(pinned.isNotEmpty()&&wide){
-                    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-                        PinnedLinks(Modifier.weight(1f))
+                Column(Modifier.fillMaxWidth()){
+                    if(wide)Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,
+                        verticalAlignment=Alignment.CenterVertically){
+                        AccountAction()
                         TextButton(onClick=onCustomize){Text("Customize Home",fontSize=13.sp)}
+                    }else{
+                        HomeShelfHeader("Home","Customize Home",onCustomize)
+                        AccountAction()
                     }
-                }else Column{
-                    HomeShelfHeader("Home","Customize Home",onCustomize)
                     if(pinned.isNotEmpty())PinnedLinks(Modifier.fillMaxWidth())
                 }
             }

@@ -1,6 +1,8 @@
 package com.asterion.nexus
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -58,6 +60,45 @@ internal fun RecheckBrowseAccess(searches:List<ScopedFolderSearch>){
     }
 }
 
+/** Browsing access only. This never selects a publication destination or
+ * reconnects a removed source by name. Choosing a different verified session
+ * opens that scope explicitly; saved paths and queued uploads are not moved. */
+@Composable
+internal fun BrowseReconnectAction(
+    accounts: List<FgTeraboxClient.Account>,
+    enabled: Boolean = true,
+    connected: (String, FgTeraboxClient.Account) -> Unit
+) {
+    val choices = accounts.distinctBy { it.scope }
+    if (choices.isEmpty()) return
+    val keys = choices.map { it.scope }
+    var choose by remember(keys) { mutableStateOf(false) }
+    var selected by remember(keys) { mutableStateOf<String?>(null) }
+    TextButton(enabled=enabled, onClick={
+        if (choices.size == 1) selected = choices.single().scope else choose = true
+    }) { Text("Reconnect TeraBox") }
+    if (choose) AlertDialog(
+        title={ Text("Which TeraBox account?") },
+        onDismissRequest={ choose=false },
+        text={
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+                choices.forEachIndexed { index, account ->
+                    val name=account.label.ifBlank { "Account" }
+                    val suffix=if (choices.count { it.label==account.label }>1) " · "+(index+1) else ""
+                    TextButton(onClick={ choose=false; selected=account.scope }) { Text(name+suffix) }
+                }
+            }
+        },
+        confirmButton={ TextButton(onClick={ choose=false }) { Text("Cancel") } }
+    )
+    choices.singleOrNull { it.scope==selected }?.let { target ->
+        BrowseReconnect(target,{ selected=null }) { verified ->
+            selected=null
+            connected(target.scope, verified)
+        }
+    }
+}
+
 @Composable
 internal fun BrowseReconnect(account:FgTeraboxClient.Account,dismiss:()->Unit,connected:(FgTeraboxClient.Account)->Unit){
     val context=LocalContext.current.applicationContext
@@ -67,9 +108,9 @@ internal fun BrowseReconnect(account:FgTeraboxClient.Account,dismiss:()->Unit,co
     var busy by remember(account.scope){mutableStateOf(false)}
     var problem by remember(account.scope){mutableStateOf(false)}
     AlertDialog(onDismissRequest={if(!busy){input="";dismiss()}},
-        title={Text("Sign in for browsing")},
+        title={Text("Reconnect TeraBox · "+account.label)},
         text={
-            Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
+            Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)){
                 Text(account.label+" keeps its saved results. An unrecognized session opens a separate browsing account. Your upload destination and queued files will not change.")
                 OutlinedTextField(input,{input=it},enabled=!busy,singleLine=true,label={Text("TeraBox session (ndus)")},
                     keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Password),
