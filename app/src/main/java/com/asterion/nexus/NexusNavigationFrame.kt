@@ -13,6 +13,23 @@ internal data class NexusNavigationFrame(
         fun resumeDestination(requested:NexusNavigationFrame,saved:NexusNavigationFrame?):NexusNavigationFrame=
             saved?.takeIf{destination(it.section)==destination(requested.section)}?:requested
 
+        /** Explicit shortcuts choose a screen. Only a destination switch resumes
+         * its inner screen. Folders keeps Library's scope, not an old query. */
+        fun explicitRoute(previous:NexusNavigationFrame,route:String,saved:NexusNavigationFrame?):NexusNavigationFrame{
+            if(route=="Library"){
+                val scope=saved?.takeIf{it.cloud&&destination(it.section)=="Library"}?:previous
+                return scope.copy(section="Library",query="",search=false)
+            }
+            return saved?.takeIf{it.section==route}?:previous.copy(section=route,query="",search=false)
+        }
+
+        // Do not mark the last top-level choice as the currently visible screen.
+        fun libraryChoice(section:String):String?=when(section){
+            "Home"->"Home"
+            "Library","CoreGallery"->"Folders"
+            else->null
+        }
+
         fun destination(section:String):String=when{
             section.startsWith("Astra:")->"Astra"
             section in setOf("Activity","Organize","Intelligence","Taxonomy","Review","Review:files","Asterion Bridges")->"Organising"

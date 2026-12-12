@@ -6,6 +6,12 @@ import android.net.Uri
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -133,9 +139,11 @@ internal fun NexusLibraryHome(
     var acquiring by remember{mutableStateOf(false)}
     var status by remember { mutableStateOf("") }
     var opening by remember { mutableStateOf(false) }
+    var historyFilter by rememberSaveable{mutableStateOf(HomeHistoryFilter.All)}
     val tasks = rememberCoroutineScope()
     val lifecycle=LocalLifecycleOwner.current.lifecycle
     var resumeEpoch by remember{mutableIntStateOf(0)}
+    var resumeFailure by remember(resumeEpoch){mutableStateOf("")}
     DisposableEffect(lifecycle){
         val observer=LifecycleEventObserver{_,event->if(event==Lifecycle.Event.ON_RESUME)resumeEpoch++}
         lifecycle.addObserver(observer)
@@ -509,14 +517,34 @@ internal fun NexusLibraryHome(
         if(reading.isNotEmpty()||watching.isNotEmpty()){
             item(key="continuing"){
                 Column{
-                    HomeShelfHeader("Continue","Collections"){onRoute("Collections")}
+                    val mixed=reading.isNotEmpty()&&watching.isNotEmpty()
+                    // A missing, loading or failed half must never hide the other.
+                    val visibleFilter=if(mixed)historyFilter else HomeHistoryFilter.All
+                    val heading=when{
+                        mixed||readingState.loading||watchingState.loading->"Continue"
+                        reading.isNotEmpty()->"Continue reading"
+                        else->"Continue watching"
+                    }
+                    HomeShelfHeader(heading,"Collections"){onRoute("Collections")}
+                    if(mixed)HomeHistoryChoices(visibleFilter){historyFilter=it}
+                    if(opening){
+                        Text("Checking original…",color=NexusVisual.silver,fontSize=12.sp)
+                        LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical=6.dp).height(2.dp))
+                    }else if(resumeFailure.isNotEmpty()){
+                        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                            Text(resumeFailure,Modifier.weight(1f),color=NexusVisual.text,fontSize=13.sp)
+                            TextButton(onClick={resumeFailure="";readingRetry++;watchingRetry++}){Text("Refresh history")}
+                        }
+                    }
                     val entries=(reading.map{it to false}+watching.map{it to true})
+                        .filter{(_,video)->visibleFilter.includes(video)}
                         .sortedByDescending{it.first.updatedAt()}
-                    LazyRow(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                    val strip=key(visibleFilter){androidx.compose.foundation.lazy.rememberLazyListState()}
+                    LazyRow(state=strip,horizontalArrangement=Arrangement.spacedBy(8.dp)){
                         items(entries,key={(entry,video)->"$video:${entry.uri()}"}){(entry,video)->
                             ContinuationPreview(entry,video,!opening){
                                 if(!opening){
-                                    opening=true;status=""
+                                    opening=true;resumeFailure=""
                                     tasks.launch{
                                         try{
                                             withContext(Dispatchers.IO){checkPlaybackSource(activity,entry)}
@@ -525,7 +553,7 @@ internal fun NexusLibraryHome(
                                                 NexusFileOpen.openPlaybackQueue(activity,listOf(original),0,entry.position())
                                             }else NexusFileOpen.resumeReading(activity,entry)
                                         }catch(e:CancellationException){throw e}
-                                        catch(e:Exception){status=e.message?:"Could not resume original"}
+                                        catch(e:Exception){resumeFailure=e.message?.takeIf{it.isNotBlank()}?:"Could not resume original"}
                                         finally{opening=false}
                                     }
                                 }
@@ -687,6 +715,31 @@ internal fun NexusLibraryHome(
                     edit.apply()
                     homeRetry++
                 }){Text("Retry")}
+            }
+        }
+    }
+}
+
+private enum class HomeHistoryFilter(val label:String){
+    All("All"),Reading("Reading"),Watching("Watching");
+    fun includes(video:Boolean)=when(this){All->true;Reading->!video;Watching->video}
+}
+
+@Composable
+private fun HomeHistoryChoices(current:HomeHistoryFilter,onSelect:(HomeHistoryFilter)->Unit){
+    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).selectableGroup()
+        .padding(bottom=6.dp),horizontalArrangement=Arrangement.spacedBy(6.dp)){
+        HomeHistoryFilter.values().forEach{choice->
+            val selected=current==choice
+            val ink=if(selected)NexusVisual.canvas else NexusVisual.silver
+            Row(Modifier.heightIn(min=48.dp).clip(RoundedCornerShape(14.dp))
+                .background(if(selected)NexusVisual.silver else NexusVisual.panel)
+                .selectable(selected=selected,role=Role.RadioButton,onClick={onSelect(choice)})
+                .padding(horizontal=14.dp,vertical=8.dp),
+                horizontalArrangement=Arrangement.spacedBy(6.dp),verticalAlignment=Alignment.CenterVertically){
+                if(choice!=HomeHistoryFilter.All)
+                    NexusMediaGlyph(if(choice==HomeHistoryFilter.Watching)"video" else "book",ink,Modifier.size(16.dp))
+                Text(choice.label,color=ink,fontSize=13.sp,fontWeight=if(selected)FontWeight.SemiBold else FontWeight.Normal)
             }
         }
     }
@@ -936,6 +989,10 @@ private fun ContinuationPreview(entry:NexusRegistry.Continuation,video:Boolean,e
         HomeMediaFrame(preview,entry.name(),mediaKind,state.loading,
             Modifier.fillMaxWidth().height(132.dp),state.retry,state.failed)
         HomeMediaTitle(entry.name(),continuation=true)
+        NexusMediaCaption.resumePosition(video,entry.position(),entry.total())?.let{marker->
+            Text(marker,Modifier.padding(start=5.dp,end=5.dp,bottom=5.dp),color=NexusVisual.silver,
+                fontSize=12.sp,fontWeight=FontWeight.SemiBold,maxLines=1,overflow=TextOverflow.Ellipsis)
+        }
         val progress=(entry.position().toDouble()/entry.total().coerceAtLeast(1L)).coerceIn(0.0,1.0).toFloat()
         if(entry.total()>0)LinearProgressIndicator(progress={progress},modifier=Modifier.fillMaxWidth().height(2.dp),
             color=NexusVisual.silver,trackColor=NexusVisual.panel)

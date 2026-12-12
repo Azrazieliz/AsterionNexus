@@ -11,6 +11,17 @@ internal object NexusMediaCaption {
     private val numbered=Regex("""\s+-\s+(\d{1,3})$""")
     private val whitespace=Regex("""\s+""")
     private fun clean(text:String)=text.replace(whitespace," ").trim(' ','_','.','-')
+    /** Display the exact saved position. Reader indices can be pages or chapters;
+     * playback positions are milliseconds. Never use this text to seek. */
+    fun resumePosition(video:Boolean,position:Long,total:Long):String?{
+        if(position<0||total<=position)return null
+        if(!video)return (position+1).toString()+" / "+total
+        val seconds=position/1000L
+        val hours=seconds/3600
+        val minutes=seconds/60%60
+        val prefix=if(hours==0L)minutes.toString() else hours.toString()+":"+minutes.toString().padStart(2,'0')
+        return prefix+":"+(seconds%60).toString().padStart(2,'0')
+    }
     fun title(name:String):String{
         val stem=name.replace(extension,"").replace('_',' ').trim().ifBlank{return name}
         if(!video.containsMatchIn(name))return stem

@@ -276,6 +276,13 @@ def check():
     assert 'AcquisitionModule.Models.route to "Followed models"' in home and 'AcquisitionModule.Models.route->openSpecialist(route)' in shell
     assert 'recentRegistry("Videos",watching,cloudVideos)' in home
     assert 'recentRegistry("Books",reading,cloudBooks)' in home
+    strip=home.split('item(key="continuing")',1)[1].split('item(key="locations")',1)[0]
+    assert 'if(mixed)historyFilter else HomeHistoryFilter.All' in strip
+    assert 'visibleFilter.includes(video)' in strip and '.sortedByDescending{it.first.updatedAt()}' in strip
+    assert 'Text(resumeFailure' in strip and 'Text("Refresh history")' in strip
+    assert strip.index("checkPlaybackSource(activity,entry)") < strip.index("NexusFileOpen.openPlaybackQueue")
+    assert 'entry.position()' in strip and 'NexusFileOpen.resumeReading(activity,entry)' in strip
+    assert 'NexusMediaCaption.resumePosition(video,entry.position(),entry.total())' in home
     assert 'val excludedCloud=cloud.map(::homeCloudLocation).toSet()+continuedCloud(continuing)' in home
     assert 'it.item.sha256 !in continuingHashes&&(it.remoteKey==null||it.remoteKey !in excludedCloud)' in home
     assert 'recentVideos.isNotEmpty()&&watching.isEmpty()' not in home
@@ -302,6 +309,9 @@ def check():
     assert 'Text(if (embeddedCore) "Open Library folders" else "Gallery")' in review
     assert 'if(section=="Review"&&screen==AppDestination.ReviewQueue) "CoreGallery" else "Core:LibraryBrowser"' in pane
     assert '"CoreGallery"->select("Library","Folders")' in shell
+    assert 'NexusNavigationFrame.explicitRoute(previous,route,retained)' in shell
+    assert 'NexusNavigationFrame.resumeDestination(requested,saved)' in shell
+    assert 'choice==NexusNavigationFrame.libraryChoice(section)' in shell
     assert 'AppDestination.ImageViewer->returnFromScreen()' in pane
     assert 'if(trail.size>1)trail=ArrayList(trail.dropLast(1)) else onRoute("Back")' in pane
     assert 'AppDestination.FolderBrowser,AppDestination.BulkOperations->onRoute("CoreGallery")' in pane

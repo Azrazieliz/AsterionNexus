@@ -152,8 +152,7 @@ class NexusPremiumHomeActivity : ComponentActivity() {
         val settings=getSharedPreferences("nexus_destination_context",Context.MODE_PRIVATE)
         settings.edit().putString(from,previous.encode()).apply()
         val retained=if(from!=to)NexusNavigationFrame.decode(settings.getString(to,"").orEmpty())else null
-        val target=retained?.takeIf{it.section==route||route=="Library"&&it.section in setOf("Library","CoreGallery","Library:DeviceFolders","Library:RetainedSearch")}
-            ?:previous.copy(section=route,query="",search=false)
+        val target=NexusNavigationFrame.explicitRoute(previous,route,retained)
         recordFrame()
         restore(target)
     }
@@ -887,7 +886,7 @@ private fun NexusHome(
                                     DropdownMenuItem(text={Text("Add website or video link")},onClick={done(onAcquire)})
                                     if(section=="Home")DropdownMenuItem(text={Text("Customize Home")},onClick={done{customizeHome=true}})
                                     if(section=="Library:DeviceFolders")DropdownMenuItem(text={Text("Filter registered originals")},onClick={toolGroup="filters"})
-                                    if(section!="Library"&&section!="Home")DropdownMenuItem(text={Text("TeraBox folders")},onClick={done{onRoute("Library")}})
+                                    if(NexusNavigationFrame.libraryChoice(section)==null)DropdownMenuItem(text={Text("TeraBox folders")},onClick={done{onRoute("Library")}})
                                     if(section!="Library:DeviceFolders")DropdownMenuItem(text={Text("Device files and folders")},onClick={done{onRoute("Library:DeviceFolders")}})
                                     if(section!="Library:RetainedSearch")DropdownMenuItem(text={Text("Search saved sources")},onClick={done{onRoute("Library:RetainedSearch")}})
                                      if(android.os.Process.is64Bit())DropdownMenuItem(text={Text("Asterion documents")},onClick={done{
@@ -938,8 +937,8 @@ private fun NexusHome(
                     }
                     if(target==destination)DropdownMenu(expanded=showMore,onDismissRequest={showMore=false}){
                         contexts.getValue(target).forEach{choice->
-                            val current=choice==context
-                            val label=when(choice){"Search"->"External search";"Transfers"->"Downloads";"Activity"->"Automation";else->choice}
+                            val current=if(target=="Library")choice==NexusNavigationFrame.libraryChoice(section) else choice==context
+                            val label=when(choice){"Folders"->"TeraBox folders";"Search"->"External search";"Transfers"->"Downloads";"Activity"->"Automation";else->choice}
                             DropdownMenuItem(text={Text(label,fontWeight=if(current)FontWeight.SemiBold else FontWeight.Normal)},
                                 trailingIcon=if(current){{NexusActionMark("Review",NexusVisual.silver,18)}}else null,
                                 onClick={showMore=false;select(target,choice)})

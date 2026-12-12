@@ -21,6 +21,33 @@ class NexusNavigationFrameTest {
         assertEquals(requested,NexusNavigationFrame.resumeDestination(requested,library))
         assertEquals("Astra",NexusNavigationFrame.destination("Astra:Writer"))
     }
+    @Test fun galleryOpensFoldersButDestinationSwitchRestoresTheInnerScreen(){
+        val review=NexusNavigationFrame("Review","All","review",true,"earlier",true)
+        for(route in listOf("Library","CoreGallery","Library:DeviceFolders","Library:RetainedSearch","Library:Search")){
+            val saved=NexusNavigationFrame(route,"Books","private title",true,"chosen",true)
+            val requested=review.copy(section="Library")
+            assertEquals(saved.copy(section="Library",query="",search=false),
+                NexusNavigationFrame.explicitRoute(review,"Library",saved))
+            assertEquals(saved,NexusNavigationFrame.resumeDestination(requested,saved))
+        }
+        assertEquals(review.copy(section="Library",query="",search=false),
+            NexusNavigationFrame.explicitRoute(review,"Library",review.copy(section="Search",account="other")))
+    }
+
+    @Test fun foldersNeverAdoptLegacyOrForeignScopeOrInventAnActiveChoice(){
+        val now=NexusNavigationFrame("Library:DeviceFolders","Images","q",true,"chosen",true)
+        val requested=now.copy(section="Library",query="",search=false)
+        assertEquals(requested,NexusNavigationFrame.explicitRoute(now,"Library",null))
+        assertEquals(requested,NexusNavigationFrame.explicitRoute(now,"Library",now.copy(cloud=false,account="")))
+        val aggregate=requested.copy(account="")
+        assertEquals(aggregate,NexusNavigationFrame.explicitRoute(now,"Library",aggregate))
+        assertEquals("Folders",NexusNavigationFrame.libraryChoice("CoreGallery"))
+        assertEquals("Folders",NexusNavigationFrame.libraryChoice("Library"))
+        assertEquals("Home",NexusNavigationFrame.libraryChoice("Home"))
+        for(route in listOf("Library:DeviceFolders","Library:RetainedSearch","Library:Search","Collections"))
+            assertNull(NexusNavigationFrame.libraryChoice(route))
+    }
+
     @Test fun coldRelaunchRetainsAccountsFiltersAndSearchInOrder() {
         val frames = listOf(
             NexusNavigationFrame("Library", "Books", "", true, "account-one", false),
