@@ -38,6 +38,7 @@ class DeviceTransferSimulation:Instrumentation() {
     private var archiveFixture=false
     private var pdfFixture=false
     private var correctionFixture=false
+    private var creatorFixture=false
     override fun onCreate(arguments:Bundle?) {
         super.onCreate(arguments)
         cacheRestart=arguments?.getString("nexus_cache_restart")=="true"
@@ -45,6 +46,7 @@ class DeviceTransferSimulation:Instrumentation() {
         archiveFixture=arguments?.getString("nexus_archive_fixture")=="true"
         pdfFixture=arguments?.getString("nexus_pdf_fixture")=="true"
         correctionFixture=arguments?.getString("nexus_correction_fixture")=="true"
+        creatorFixture=arguments?.getString("nexus_creator_fixture")=="true"
         start()
     }
     private fun reportFailure(t:Throwable){
@@ -67,6 +69,13 @@ class DeviceTransferSimulation:Instrumentation() {
     override fun onStart(){
         Log.i("ASTERION_SIM","AST_SIM: INSTRUMENTATION_ON_START")
         super.onStart()
+        if(creatorFixture){
+            try{
+                com.asterion.nexus.NexusCreatorInstrumentedTest.verify(this,::status)
+                finish(0,Bundle().apply{putString("result","NEXUS_CREATOR_FIXTURE_PASS")})
+            }catch(t:Throwable){reportFailure(t)}
+            return
+        }
         if(correctionFixture){
             try{
                 com.asterion.nexus.NexusNativePreviewRestorationTest.verify(this,::status)
