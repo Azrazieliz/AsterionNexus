@@ -171,8 +171,16 @@ object SourceIndexPanel {
             if(site.adapter==AdaptiveProviderActions.PENDING){
                 val card=ui.card(a)
                 card.addView(ui.text(a,labels.getValue(site.url),15f,ui.white,true))
-                card.addView(ui.text(a,"Registered · "+AdaptiveProviderActions.statusLabel(site.error?:"Adaptation pending"),12f,ui.secondary),ui.lp(a,4))
-                card.addView(ui.action(a,"Retry adaptation",false){adaptRegistered(a,site,refresh)},ui.lp(a,5))
+                val running=AdaptiveProviderActions.adaptationRunning(site.url)
+                val phase=AdaptiveProviderActions.statusLabel(site.error?:"Adaptation pending")
+                card.addView(ui.text(a,if(running)"Adapting · "+phase else "Registered · "+phase,12f,ui.secondary),ui.lp(a,4))
+                if(running){
+                    card.addView(android.widget.ProgressBar(a,null,android.R.attr.progressBarStyleHorizontal).apply{isIndeterminate=true},ui.lp(a,2))
+                    card.addView(ui.action(a,"Stop adaptation",false){
+                        AdaptiveProviderActions.cancelAdaptation(site.url)
+                        refresh()
+                    },ui.lp(a,5))
+                }else card.addView(ui.action(a,"Retry adaptation",false){adaptRegistered(a,site,refresh)},ui.lp(a,5))
                 surface.addView(card,ui.lp(a,6))
                 return@renderLive
             }

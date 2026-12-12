@@ -144,6 +144,13 @@ internal object AdaptiveProviderActions {
     internal class AdaptationBusyException:IllegalStateException("This website is already being adapted")
 
     private val repairing=java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val cancelled=java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    internal fun adaptationRunning(url:String)=url in repairing
+    internal fun cancelAdaptation(url:String):Boolean{
+        if(url !in repairing)return false
+        cancelled.add(url)
+        return true
+    }
 
     /**
      * Relearn a selected registered website, in its existing owner-selected
@@ -161,15 +168,16 @@ internal object AdaptiveProviderActions {
         check(AppPower.enabled(context)){"Resume downloads first"}
         require(canRepair(site)){"This provider is not eligible for automatic original adaptation"}
         if(!repairing.add(site.url))throw AdaptationBusyException()
+        val active={checkpoint()&&site.url !in cancelled}
         try {
             val current=SourceIndexDb(context).use{db->db.sources().singleOrNull{it.url==site.url}}
                 ?:error("The website is no longer registered")
             check(current.area==site.area && current.adapter==site.adapter &&
                 current.historyEpoch==site.historyEpoch){"Website registration changed; reopen its controls"}
             val adapter=AdaptiveGalleryAdapter(context.applicationContext)
-            val catalog=adapter.repairCatalog(current.url,current.area,progress,checkpoint)
+            val catalog=adapter.repairCatalog(current.url,current.area,progress,active)
             val entries=try{
-                if(!checkpoint())throw InterruptedException("Adaptation interrupted")
+                if(!active())throw InterruptedException("Adaptation interrupted")
                 check(AdaptiveProviderRouting.accepts(current.area,catalog.kind,catalog.fileArea)){
                     "Provider did not expose a verified original in its selected module"
                 }
@@ -190,6 +198,7 @@ internal object AdaptiveProviderActions {
             SiteControls.applyToEngines(context,current.url)
             return Enrollment(entries,catalog.version,catalog.samples,catalog.next,current.area,current.url)
         }finally{
+            cancelled.remove(site.url)
             repairing.remove(site.url)
         }
     }
@@ -260,7 +269,7 @@ internal object AdaptiveProviderActions {
     internal fun resumePending(context:Context,site:IndexedSource,stop:()->Boolean={false},
                                progress:(String)->Unit={}):Enrollment{
         require(site.adapter==PENDING && canRepair(site))
-        fun active()=!stop()&&!Thread.currentThread().isInterrupted&&AppPower.enabled(context)
+        fun active()=!stop()&&!Thread.currentThread().isInterrupted&&AppPower.enabled(context)&&site.url !in cancelled
         check(active()){"Website registered; resume downloads to continue adaptation"}
         if(!repairing.add(site.url))throw AdaptationBusyException()
         try{
@@ -295,7 +304,7 @@ internal object AdaptiveProviderActions {
                     else failure.message?:"Adaptation unavailable; registration retained")}
                 throw failure
             }
-        }finally{repairing.remove(site.url)}
+        }finally{cancelled.remove(site.url);repairing.remove(site.url)}
     }
 
     fun continueCatalogue(context:Context,source:String):Enrollment {
