@@ -159,6 +159,13 @@ internal object NexusFirstFiles {
             require(inspection.getString("revision")==revision&&p.same(inspection.getJSONObject("discovery")
                 .getJSONObject("nexusFirstFile"),binding(plan))){"The retained first edition belongs to another exact lowering or owner"}
             s.throwIfCanceled()
+            if(plan.profile=="E07"&&plan.genesisSha256!=null){
+                NexusGenesisWritingEvidence.reopen(plan.payload,revision,result.getString("manifestChunk")){request->
+                    s.throwIfCanceled()
+                    runtime.request(request)
+                }
+                s.throwIfCanceled()
+            }
             require(JSONObject(runtime.request("{\"method\":\"derivativeValidate\"}")).getString("state")=="structurally-admissible")
             result
         }

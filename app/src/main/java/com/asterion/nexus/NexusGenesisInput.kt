@@ -1,5 +1,6 @@
 package com.asterion.nexus
 
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.OutputStream
@@ -87,6 +88,11 @@ internal class NexusGenesisInput(private val request:ByteArray,private val reque
             row.getJSONObject("checkpoint").getLong("step")==step.toLong()&&row.getJSONObject("last").getLong("step")==step.toLong())
         for(flag in listOf("qualityVerified","packageCreated","accepted","canonicalWrite","sealedTruthConsumed"))
             require(row.get(flag)==false)
+    }
+    fun checkEvidence(plan:JSONObject,heldOut:JSONArray){
+        if(profile=="E07")NexusGenesisWritingEvidence.check(plan,
+            source.getJSONObject("ownedAssets").getJSONObject("initialWriting").getJSONObject("studies"),
+            authority.getJSONArray("originals"),heldOut)
     }
     private fun args()=arrayOf(request,requestSignature,progress,progressSignature,key,spans,storage)
     fun inspect():JSONObject=JSONObject(exact(inspectMethod().invoke(null,*args()) as ByteArray,2 shl 20))

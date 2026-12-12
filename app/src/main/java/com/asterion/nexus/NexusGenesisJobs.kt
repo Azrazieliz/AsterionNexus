@@ -286,6 +286,7 @@ internal object NexusGenesisJobs {
         val acquisition=records.getJSONObject(plan.objectId).getJSONObject("payload").getJSONObject("data")
             .getJSONObject("initialOwnedAcquisition")
         require(acquisition.get("modelRevision")==run.model&&acquisition.get("selectorDigest")==run.selector)
+        run.input.checkEvidence(plan.payload,auth.grant.getJSONArray("heldOutSha256"))
         verifyPack(ready.pack,plan.sourceBytes,plan.payload.getJSONArray("chunks"),s::throwIfCanceled)
         val genesis=p.digest(JSONObject().put("schema","nexus.genesis-binding/1").put("grantSha256",q.grantSha256)
             .put("lineageSha256",lineageSha).put("planSha256",plan.planSha).put("verification",report))

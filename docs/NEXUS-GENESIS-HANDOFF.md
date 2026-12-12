@@ -77,6 +77,15 @@ The operator signs the exact generated plan and lineage. The native receiver
 reconstructs that plan independently. Nexus checks every chunk against
 the plan before showing the second, edition-specific confirmation.
 
+E07 retains the four approved UTF-8 originals, **not only their hashes**.
+Nexus checks each role, exact text, byte length, raw SHA-256 and typed
+native chunk ID against the enrollment. The pack cannot include a protected
+chunk, a second copy of an original or an unselected evidence root. Initial
+issuance, recovery and reopening read the signed manifest and the actual
+profile, evolution, four studies and four original representations through
+read-only queries. This proves which originals were retained, not that any
+operation produced a usable document or passed independent evaluation.
+
 ## Crash and duplicate handling
 
 The durable source assignment binds job, grant and terminal checkpoint.
