@@ -135,10 +135,11 @@ class NexusArtworkMetadataActivity:ComponentActivity(){
                         Text(title,Modifier.weight(1f),maxLines=1,overflow=TextOverflow.Ellipsis)
                         TextButton(enabled=!analysing,onClick={nativePicker.launch(arrayOf("*/*"))}){Text("Identify")}
                         TextButton(enabled=id>0&&!analysing,onClick={
+                            val selectedId=id
                             analysing=true;status="Analysing original"
                             scope.launch{
                                 try{
-                                    status=withContext(Dispatchers.IO){NexusArtworkAnalysis.analyze(this@NexusArtworkMetadataActivity,uri,mime,title)}
+                                    status=withContext(Dispatchers.IO){NexusArtworkAnalysis.analyze(this@NexusArtworkMetadataActivity,uri,mime,title,selectedId)}
                                     revision++
                                 }catch(cancelled:CancellationException){throw cancelled}
                                 catch(failure:Exception){status=failure.message.orEmpty().ifBlank{"Analysis unavailable"}.take(250)}

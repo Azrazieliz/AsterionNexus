@@ -35,7 +35,20 @@ internal object NexusArtworkAnalysis {
     // Reuse only this attempt's live, account-checked receipt; don't make a
     // parallel fileDetails call, infer a manual rating or retain the receipt.
     internal fun register(activity: Activity, uri: Uri, mime: String, name: String,
-                          onCloudRating:((String)->Unit)?): Int {
+                          onCloudRating:((String)->Unit)?): Int =
+        registerSelection(activity,uri,mime,name,onCloudRating).id
+
+    // A selected Library location is a source identity, like a pinned cloud
+    // account. A content rating can follow bytes, but a SHA match in another
+    // location must never choose the Core record to read, analyse or edit.
+    internal fun lookupSha(sha:String?,cloud:Boolean,locationSelected:Boolean):String? =
+        if(cloud||locationSelected)null else sha
+
+    private data class Selection(val id:Int,val source:String,val remote:NexusCloudOperations.Remote?,
+                                 val locationSelected:Boolean)
+
+    private fun registerSelection(activity:Activity,uri:Uri,mime:String,name:String,
+                                  onCloudRating:((String)->Unit)?,expectedId:Int?=null):Selection {
         val context = activity.applicationContext
         val resolver = context.contentResolver
         val cloud = uri.authority == FgTeraboxDocumentsProvider.AUTHORITY
@@ -79,15 +92,20 @@ internal object NexusArtworkAnalysis {
         ensureActive()
         val sha=when{
             remote!=null->NexusCloudIdentity.knownForSelected(context,uri,remote,allowLocalRead=false)
-            uri.authority==activity.packageName+".library"->NexusRegistry(context).find(uri.lastPathSegment)?.sha256
+            uri.authority==activity.packageName+".library"&&uri.pathSegments.firstOrNull()=="original"->
+                NexusLibraryProvider.selectedOriginal(context,uri).sha256
             else->null
         }
         // A byte-identical original in another cloud account can share content
         // evidence, but it is not the selected source. Keep its Core identity
         // and Review location pinned to this account's exact original URI.
         ensureActive()
-        val id=stored?.imageId?:StandaloneRuntime.nexusArtworkId(uri.toString(),if(cloud)null else sha)
-            ?:StandaloneRuntime.nexusRegisterSelectedArtwork(uri.toString(),folder,name,mime,length)
+        val locationSelected=uri.authority==activity.packageName+".library"&&uri.getQueryParameter("location")!=null
+        val existing=stored?.imageId?:StandaloneRuntime.nexusArtworkId(uri.toString(),lookupSha(sha,cloud,locationSelected))
+        // An open metadata pane is pinned to one catalogue item. Do not
+        // register a replacement or adopt its rating after a changed lookup.
+        check(expectedId==null||existing==expectedId){"Artwork selection changed. Reopen metadata."}
+        val id=existing?:StandaloneRuntime.nexusRegisterSelectedArtwork(uri.toString(),folder,name,mime,length)
         ensureActive()
         if(remote!=null)check(StandaloneRuntime.nexusArtworkCatalogStore().matchesOriginal(
             id,remote.account,remote.path,remote.fsId,remote.md5)){"Original changed during registration"}
@@ -120,25 +138,45 @@ internal object NexusArtworkAnalysis {
                 }
             }
         }
-        return id
+        return Selection(id,coreUri,remote,locationSelected)
     }
 
-    internal fun analyze(activity: Activity, uri: Uri, mime: String, name: String): String {
-        val id=register(activity,uri,mime,name)
-        val response = StandaloneRuntime.runAutonomousImageWorkflow(mapOf("image_id" to id,
+    internal fun analyze(activity: Activity, uri: Uri, mime: String, name: String, expectedId:Int?=null): String {
+        val selected=registerSelection(activity,uri,mime,name,null,expectedId)
+        val response=StandaloneRuntime.runAutonomousImageWorkflow(mapOf("image_id" to selected.id,
             "retain_original_location" to true, "independent_request" to true))
-        val details = StandaloneRuntime.viewerDetails(id)
-        return buildString {
-            append(response["message"]?.toString()?.take(200) ?: if (response["ok"] == true)
-                "Artwork analysis finished." else "Artwork analysis is unavailable.")
-            if (response["ok"] == true && details != null) {
-                for (subject in details.subjects) {
-                    append("\n\n")
-                    append(subject.identity ?: "Subject " + (subject.index + 1))
-                    if (subject.tags.isNotEmpty()) append("\n" + subject.tags.values.distinct().joinToString(", "))
-                }
-                if (response["automation_state"] == "review_pending") append("\n\nReview the outstanding observations in Organising.")
+        // The metadata pane refreshes its own evidence below the compact
+        // status. The standalone dialog must use the same scoped projection,
+        // never the unfiltered subject cache or a previous run's observations.
+        val retained=if(expectedId!=null||response["ok"]!=true)null else try{
+            StandaloneRuntime.nexusRetainedEvidence(activity,selected.id,selected.source)
+        }catch(_:Exception){null}
+        if(selected.locationSelected)NexusLibraryProvider.selectedOriginal(activity,uri)
+        selected.remote?.let{remote->
+            FgTeraboxClient.forScope(activity,remote.account).requireScope(remote.account)
+            check(StandaloneRuntime.nexusArtworkCatalogStore().matchesOriginal(
+                selected.id,remote.account,remote.path,remote.fsId,remote.md5)){"Artwork source changed. Reopen metadata."}
+        }
+        return report(response,retained)
+    }
+
+    internal fun report(response:Map<String,Any>,retained:StandaloneRuntime.RetainedArtworkEvidence?):String =
+        buildString {
+            // Lead with pending work even when no subjects were extracted or
+            // the sheet only has room for a few lines of status.
+            val ok=response["ok"]==true
+            append(when(response["automation_state"]){
+                "review_pending"->"Review pending. Open Organising → Review."
+                "retry_required"->"Analysis needs a retry."
+                "waiting_for_knowledge"->"Analysis is waiting for reference knowledge."
+                "complete"->if(ok)"Analysis complete." else "Analysis incomplete."
+                else->if(ok)"Analysis response" else "Analysis unavailable."
+            })
+            response["message"]?.toString()?.trim()?.takeIf{it.isNotEmpty()}?.let{append("\n"+it.take(200))}
+            if(ok&&retained!=null){
+                append("\n\nRetained evidence · "+retained.provenance)
+                if(retained.identities.isNotEmpty())append("\nIdentity: "+retained.identities.joinToString())
+                if(retained.tags.isNotEmpty())append("\nCanonical tags: "+retained.tags.joinToString())
             }
         }
-    }
 }

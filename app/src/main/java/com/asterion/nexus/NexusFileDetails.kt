@@ -142,7 +142,9 @@ object NexusFileDetails {
             (!metadataOnly||runtimeReady&&(sha!=null||remote!=null))&&
             (remote==null||sha!=null||runtimeReady)){
             StandaloneRuntime.initialize(activity.applicationContext)
-            val id=StandaloneRuntime.nexusArtworkId(uri.toString(),if(remote!=null)null else sha)
+            val locationSelected=uri.authority==activity.packageName+".library"&&uri.getQueryParameter("location")!=null
+            val id=StandaloneRuntime.nexusArtworkId(uri.toString(),
+                NexusArtworkAnalysis.lookupSha(sha,remote!=null,locationSelected))
             if(remote!=null&&id!=null){
                 val catalogue=StandaloneRuntime.nexusArtworkCatalogStore()
                 check(catalogue.matchesOriginal(id,remote.account,remote.path,remote.fsId,remote.md5)){
