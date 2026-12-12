@@ -14,6 +14,8 @@ internal object NexusAstraRecents {
     internal fun workspaceKey(specialist:String,mode:String,project:String)="$specialist:$mode:$project"
     internal fun validProfile(specialist:String,mode:String,profile:String)=specialist in specialists&&
         NexusAstraProfiles.modes(specialist).any{it.id==mode&&it.profile==profile}
+    internal fun sameWorkspace(key:String,specialist:String,mode:String,project:String,profile:String)=
+        key==workspaceKey(specialist,mode,project)&&validProfile(specialist,mode,profile)
     internal fun validRevision(value:String?)=value!=null&&value.matches(Regex("[a-f0-9]{64}"))
     private fun entry(r:JSONObject)=Entry(Uri.parse(r.getString("uri")),r.getString("specialist"),r.getString("mode"),r.getString("project"),
         r.getString("namespace"),r.getString("profile"),r.getString("revision"),r.getLong("opened"))

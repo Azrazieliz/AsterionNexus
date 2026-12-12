@@ -8,6 +8,15 @@ import android.os.Bundle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -78,6 +87,7 @@ internal object NexusAstraProfiles {
         Box(modifier.fillMaxWidth().padding(16.dp)){LinearProgressIndicator(Modifier.fillMaxWidth())}
         return
     }
+    var resume by remember(workspace){mutableStateOf<NexusAstraRecents.Entry?>(null)}
     var chooseMode by remember{mutableStateOf(false)}
     var chooseProject by remember{mutableStateOf(false)}
     var showProjectFiles by remember{mutableStateOf(false)}
@@ -88,6 +98,28 @@ internal object NexusAstraProfiles {
     var projects by remember{mutableStateOf<List<ProductionProject>>(emptyList())}
     var failure by remember{mutableStateOf("")}
     var loading by remember{mutableStateOf(false)}
+    // A card is an inspected reference, not a document grant. Recheck it
+    // off the UI thread, and never fall back to a different or latest revision.
+    LaunchedEffect(workspace,resume){
+        val entry=resume?:return@LaunchedEffect
+        try{
+            withContext(Dispatchers.IO){
+                require(NexusAstraRecents.sameWorkspace(workspace,entry.specialist,entry.mode,entry.project,entry.profile))
+                val current=if(entry.project.isEmpty()) NexusAstraRecents.read(activity)
+                    else NexusAstraRecents.projectFiles(activity,entry.project)
+                require(entry in current){"The retained file changed. Choose it again."}
+                require(NexusRetainedRead.has(activity,entry.uri)){"Read access expired. Choose the file again."}
+            }
+            if(selectedUri.isEmpty()&&pendingWorkspace==null){
+                prefs.edit().putString("file:$workspace",entry.uri.toString())
+                    .putString("revision:$workspace",entry.revision).apply()
+                selectedRevision=entry.revision;selectedUri=entry.uri.toString();selectionVersion++
+                failure=""
+            }
+        }catch(e:kotlinx.coroutines.CancellationException){throw e}
+        catch(e:Exception){failure=e.message.orEmpty().ifBlank{"This file could not be reopened."}}
+        finally{resume=null}
+    }
     val journal=remember(activity){DurableWorkspace(File(activity.filesDir,"art-reconstruction-v1"))}
     LaunchedEffect(journal){
         try{projects=withContext(Dispatchers.IO){journal.projects()}}
@@ -178,7 +210,8 @@ internal object NexusAstraProfiles {
             }
         }){Text("Create")}},dismissButton={TextButton(onClick={creatingProject=false}){Text("Cancel")}})
     Column(modifier){
-        if(LocalNexusChromeVisible.current||selectedUri.isEmpty())Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),
+        if(LocalNexusChromeVisible.current&&selectedUri.isNotEmpty())Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal=8.dp),
             horizontalArrangement=Arrangement.spacedBy(4.dp)){
             Box{
                 TextButton(onClick={chooseMode=true}){Text(mode.title)}
@@ -186,7 +219,7 @@ internal object NexusAstraProfiles {
                     modes.forEach{item->DropdownMenuItem(text={Text(item.title)},onClick={modeId=item.id;chooseMode=false})}
                 }
             }
-            Box(Modifier.weight(1f)){
+            Box(Modifier.widthIn(max=200.dp)){
                 TextButton(onClick={chooseProject=true}){Text(if(projectId.isEmpty())"Independent work" else projects.firstOrNull{it.id==projectId}?.name?:"Retained project")}
                 DropdownMenu(chooseProject,{chooseProject=false}){
                     DropdownMenuItem(text={Text("Independent work")},onClick={projectId="";chooseProject=false})
@@ -217,12 +250,88 @@ internal object NexusAstraProfiles {
                 }
             }
         }else{
-            LazyColumn(Modifier.weight(1f).fillMaxWidth(),contentPadding=PaddingValues(16.dp)){
-                item{TextButton(onClick={chooseFile()}){Text("Open ${mode.title.lowercase()} file")}}
-                if(projectId.isNotBlank())item{TextButton(onClick={showProjectFiles=true}){Text("Retained project files and revisions")}}
-                // Only real saved project entries are displayed; no sample output cards.
-                items(projects,key={it.id}){project->
-                    TextButton(onClick={projectId=project.id}){Text(project.name)}
+            // The landing surface has work to do even without a project.
+            // No stock imagery, fabricated work, or implicit compute action.
+            val independent=remember(workspace,selectionVersion){
+                if(projectId.isEmpty())NexusAstraRecents.read(activity) else emptyList()
+            }
+            val inspected=remember(workspace,independent,retainedProjectFiles){
+                (if(projectId.isEmpty()) independent else retainedProjectFiles)
+                    .asSequence().filter{
+                        NexusAstraRecents.sameWorkspace(workspace,it.specialist,it.mode,it.project,it.profile)
+                    }.take(4).toList()
+            }
+            val projectTitle=if(projectId.isEmpty())"Independent work"
+                else projects.firstOrNull{it.id==projectId}?.name?:"Retained project"
+            val idle=resume==null&&!loading&&pendingWorkspace==null
+            if(resume!=null)LinearProgressIndicator(Modifier.fillMaxWidth())
+            LazyColumn(Modifier.weight(1f).fillMaxWidth(),
+                contentPadding=PaddingValues(start=16.dp,end=16.dp,top=12.dp,bottom=100.dp),
+                verticalArrangement=Arrangement.spacedBy(10.dp)){
+                item(key="active"){
+                    Surface(Modifier.fillMaxWidth(),shape=RoundedCornerShape(18.dp),color=NexusVisual.panel){
+                        Column(Modifier.padding(18.dp),verticalArrangement=Arrangement.spacedBy(10.dp)){
+                            Text("Astra  /  "+specialist+"  ·  "+mode.profile,color=NexusVisual.muted,fontSize=13.sp)
+                            Text(mode.title,color=NexusVisual.text,style=MaterialTheme.typography.headlineSmall,
+                                fontWeight=FontWeight.SemiBold)
+                            Text(projectTitle,color=NexusVisual.silver,style=MaterialTheme.typography.bodyMedium,
+                                maxLines=2,overflow=TextOverflow.Ellipsis)
+                            Button(onClick={chooseFile()},enabled=idle,modifier=Modifier.fillMaxWidth(),
+                                colors=ButtonDefaults.buttonColors(containerColor=NexusVisual.silver,contentColor=NexusVisual.canvas)){
+                                Text("Open .asterion file")
+                            }
+                            if(projectId.isNotBlank())TextButton(onClick={showProjectFiles=true},enabled=idle){
+                                Text("All project files and revisions")
+                            }
+                        }
+                    }
+                }
+                if(modes.size>1)item(key="modes"){
+                    BoxWithConstraints(Modifier.fillMaxWidth()){
+                        val columns=if(maxWidth>=322.dp*LocalDensity.current.fontScale)2 else 1
+                        Column(verticalArrangement=Arrangement.spacedBy(6.dp)){
+                            modes.chunked(columns).forEach{group->
+                                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                                    group.forEach{option->
+                                        FilterChip(selected=option.id==mode.id,enabled=idle,
+                                            onClick={modeId=option.id;failure=""},
+                                            modifier=Modifier.weight(1f).heightIn(min=48.dp),
+                                            label={Text(option.title,maxLines=3,overflow=TextOverflow.Ellipsis)})
+                                    }
+                                    if(group.size<columns)Spacer(Modifier.weight(1f))
+                                }
+                            }
+                        }
+                    }
+                }
+                if(inspected.isNotEmpty())item(key="reopen"){
+                    Text("Resume a revision",style=MaterialTheme.typography.titleMedium,color=NexusVisual.text)
+                }
+                items(inspected,key={"recent:"+NexusAstraRecents.historyKey(it.uri.toString(),it.specialist,
+                    it.mode,it.project,it.namespace,it.revision)}){entry->
+                    Surface(Modifier.fillMaxWidth().clickable(enabled=idle){resume=entry},
+                        shape=RoundedCornerShape(12.dp),color=NexusVisual.panel){
+                        Column(Modifier.padding(14.dp)){
+                            Text(entry.namespace,color=NexusVisual.text,maxLines=2,overflow=TextOverflow.Ellipsis)
+                            Text(entry.profile+"  ·  "+entry.revision.take(16),color=NexusVisual.muted,fontSize=12.sp)
+                        }
+                    }
+                }
+                item(key="projects"){
+                    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                        Text("Projects",Modifier.weight(1f),style=MaterialTheme.typography.titleMedium,color=NexusVisual.text)
+                        TextButton(onClick={creatingProject=true},enabled=idle){Text("New project")}
+                    }
+                    if(projectId.isNotEmpty())TextButton(onClick={projectId="";failure=""},enabled=idle){
+                        Text("Switch to independent work")
+                    }
+                }
+                items(projects.filterNot{it.id==projectId},key={"project:"+it.id}){project->
+                    Surface(Modifier.fillMaxWidth().clickable(enabled=idle){projectId=project.id;failure=""},
+                        color=NexusVisual.panel,shape=RoundedCornerShape(12.dp)){
+                        Text(project.name,Modifier.padding(14.dp),color=NexusVisual.text,
+                            maxLines=2,overflow=TextOverflow.Ellipsis)
+                    }
                 }
             }
         }

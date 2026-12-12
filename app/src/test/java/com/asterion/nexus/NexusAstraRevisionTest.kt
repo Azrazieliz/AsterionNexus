@@ -9,6 +9,16 @@ class NexusAstraRevisionTest {
         assertNotEquals(NexusAstraRecents.workspaceKey("Art","temporal",""),NexusAstraRecents.workspaceKey("Foundry","animation",""))
         assertNotEquals(NexusAstraRecents.workspaceKey("Writer","writing","a"),NexusAstraRecents.workspaceKey("Writer","writing","b"))
     }
+    @Test fun landingScreenNeverMixesProjectsOrEquivalentSpecialistProfiles(){
+        val k=NexusAstraRecents.workspaceKey("Art","temporal","p")
+        fun allowed(specialist:String,mode:String,project:String,profile:String)=
+            NexusAstraRecents.sameWorkspace(k,specialist,mode,project,profile)
+        assertTrue(allowed("Art","temporal","p","E04"))
+        assertFalse(allowed("Foundry","animation","p","E04"))
+        assertFalse(allowed("Art","temporal","","E04"))
+        assertFalse(allowed("Art","temporal","q","E04"))
+        assertFalse(allowed("Art","temporal","p","E01"))
+    }
     @Test fun retainedProfilesCannotBeReinterpretedByAnUnrelatedWorkspace(){
         assertTrue(NexusAstraRecents.validProfile("Art","anime","E01"))
         assertTrue(NexusAstraRecents.validProfile("Sound","voice","E06"))
