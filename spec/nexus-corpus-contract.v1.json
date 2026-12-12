@@ -5,14 +5,14 @@
   "reviewedConsumer": {
     "repository": "Azrazieliz/.asterion",
     "branch": "dot/wp09-native-bootstrap-proof-20261212",
-    "latestInspected": "ba039b4037f60803c65c69dd0629d32ed22ffdc5",
+    "latestInspected": "0347c42cd54baaf6d149e16abf32fec521721899",
     "firstContractInspected": "f5a66222c04f5e8526db542a8b15c7dee50e6efb",
     "readOnly": true,
-    "nexusPinnedRuntime": "ba039b4037f60803c65c69dd0629d32ed22ffdc5",
-    "nexusPinnedRuntimeTree": "5e2162f2b67ae5ee5c7cd97fc503c4a058cddfaa",
+    "nexusPinnedRuntime": "0347c42cd54baaf6d149e16abf32fec521721899",
+    "nexusPinnedRuntimeTree": "ddd746f84c9e9010f475babc6421588eac86b0af",
     "architectureReconciliationIssue": "https://github.com/Azrazieliz/.asterion/issues/2",
     "previousNexusPinnedRuntime": "1b1bc80aaef70f090361bf777487633ce5cd329c",
-    "runtimeStatus": "Isolated paired source candidate only. Supports separately signed E05 lowering, independent verification and scoped private issuance in source. Exact Linux JNI replay verified signed lineage and plan on generated neutral journals only. No AAR, Android delivery, production acquisition or device acceptance is established."
+    "runtimeStatus": "Isolated paired source candidate only. Pins the exact reviewed runtime with native paired E01–E06 and E08. Nexus issuance in source remains E07 standalone or scoped E05. Exact Linux JNI replay verified signed lineage and plan on generated neutral journals only. No AAR, Android delivery, production acquisition or device acceptance is established."
   },
   "authority": {
     "endpoint": "content://${applicationId}.corpus",

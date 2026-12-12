@@ -86,17 +86,30 @@ internal object NexusFirstFiles {
         .put("seedObservationSha256",plan.payload.opt("seedObservationSha256")?:JSONObject.NULL)
         .put("checkerPin",plan.checker?.let{p.digest(it)}?:JSONObject.NULL)
         .apply{plan.genesisSha256?.let{put("genesisSha256",it)}}
-    internal fun envelope(plan:NexusFirstPlan.Plan,source:File,key:File,stage:File,target:File):String{
-        val q=plan.payload
-        val rows=q.getJSONArray("chunks")
+    /**
+     * Native Genesis has a verified contiguous, immutable journal pack. Use
+     * the admitted Files single-source reader instead of reopening the same
+     * pack for every chunk. Manual SAF source descriptors stay unchanged.
+     */
+    internal fun sourceTransport(rows:JSONArray,source:File,extent:Long,genesis:Boolean):JSONObject{
+        if(genesis){
+            require(source.isAbsolute&&extent in 1..(8L shl 30))
+            return JSONObject().put("chunks",rows).put("sourcePack",JSONObject().put("path",source.path).put("bytes",extent))
+        }
         val chunks=JSONArray()
         for(i in 0 until rows.length())chunks.put(p.copy(rows.getJSONObject(i)).put("path",source.path))
+        return JSONObject().put("chunks",chunks)
+    }
+
+    internal fun envelope(plan:NexusFirstPlan.Plan,source:File,key:File,stage:File,target:File):String{
+        val q=plan.payload
+        val transport=sourceTransport(q.getJSONArray("chunks"),source,plan.sourceBytes,plan.genesisSha256!=null)
         val request=p.copy(plan.admission.trust)
             .put("construct",true).put("edit",true).put("namespace",plan.namespace).put("profile",plan.profile)
             .put("authorityEpoch",plan.epoch).put("maximumCandidateBytes",plan.maximum)
             .put("budget",NexusNativeTaskOptions.sessionBudget(plan.admission))
             .put("path",target.path).put("stagingPath",stage.path).put("signingKeyFile",key.path)
-            .put("chunks",chunks)
+        for(name in transport.keys())request.put(name,transport.get(name))
         // Preserve signed numeric literals, including floats and full-width
         // integer program constants; org.json may coerce them on round-trip.
         val fields=Json.parseToJsonElement(request.toString()).jsonObject.toMutableMap()

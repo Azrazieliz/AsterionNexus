@@ -29,9 +29,9 @@ DSP = {"libQnnHtpV81Skel.so", "libQnnHtpV81.so", "libQnnSystem.so"}
 RUNTIME = {"libasterion_store.so", "libasterion_accel.so"}
 QAIRT_SHA = "e821833cff67b0c55a413c920658cf9132a92e06309b6c26900149fd1a8809da"
 MAX_META = 1024 * 1024
-# Owner-selected final Files source, not a branch tip, build or acceptance result.
-FILES_COMMIT = "ba039b4037f60803c65c69dd0629d32ed22ffdc5"
-FILES_TREE = "5e2162f2b67ae5ee5c7cd97fc503c4a058cddfaa"
+# Reviewed isolated Files source, not a floating branch, build or product acceptance result.
+FILES_COMMIT = "0347c42cd54baaf6d149e16abf32fec521721899"
+FILES_TREE = "ddd746f84c9e9010f475babc6421588eac86b0af"
 LOCK_SHA = "280b0bb21feed6441b97d1e7eccf16bc96c9e47ca6127313ec7539fa78ac73b7"
 MANIFEST_SHA = "fe23393a1eac639d85c70881be1647dc3adb15c16ad653cbbd9af3cee5c16a86"
 RECEIPT_ASSET = "assets/asterion/native-build-receipt.json"

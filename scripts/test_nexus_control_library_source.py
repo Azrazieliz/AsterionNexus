@@ -60,6 +60,20 @@ class ControlLibrarySource(unittest.TestCase):
         self.assertIn("Lifecycle.State.RESUMED", owner)
         self.assertNotIn("choices(applicationContext).take(64)", owner)
 
+    def test_structural_budget_is_host_owned_after_exact_binding(self):
+        read = (SOURCE / "NexusControlSources.kt").read_text()
+        write = (SOURCE / "NexusControlArtifactStore.kt").read_text()
+        self.assertIn("return Session.openCharacter(source { file.inputStream() }, pin, check", read)
+        self.assertLess(read.index("val session = open(stream, pin, check, current)"), read.index("inspect()"))
+        self.assertEqual(read.count("signed(c, pin, file, receipt)"), 1)
+        self.assertIn("inspectionBudget(pin.bytes, MAX_BYTES)", read)
+        self.assertLess(write.index("NexusOriginalStore.matches(file, q.bytes, q.sha256)"),
+                        write.index("inspectionBudget(q.bytes, binding.grant.maxBytes)"))
+        self.assertIn("NativePackage(file, options.toString())", write)
+        for data in (read, write):
+            self.assertIn('.put("compute", false).put("edit", false)', data)
+            self.assertNotIn("configureProcessMemory", data)
+
     def test_write_needs_its_own_foreground_selection_and_no_path_input(self):
         provider = (SOURCE / "NexusControlLibraryProvider.kt").read_text()
         activity = (SOURCE / "NexusControlLibraryConsentActivity.kt").read_text()

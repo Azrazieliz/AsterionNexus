@@ -218,7 +218,7 @@ class NativeHandoffTests(unittest.TestCase):
             inspect.assert_not_called()
 
     def test_closed_aar_and_java_jar_reject_nonruntime_contents(self):
-        for path in ("assets/asterion/private/selected-original.txt", apk_guard.WRITING_GRAPH,
+        for path in ("assets/asterion/private/selected-original.txt", *apk_guard.NEXUS_GRAPHS,
                      "assets/initial/E07.asterion", "jni/arm64-v8a/stage.bin", "libs/unused.jar",
                      "assets/./hidden", "assets//hidden", "assets/hidden/"):
             with self.subTest(path=path), tempfile.TemporaryDirectory() as d:
@@ -239,36 +239,44 @@ class NativeHandoffTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "runtime class"):
                 a.verify_aar(root, receipt, "phone")
 
-    def test_apk_writing_graph_is_the_only_nexus_owned_asterion_asset(self):
-        name = apk_guard.WRITING_GRAPH
-        source = apk_guard.APP / name.removeprefix("assets/")
-        intake = (apk_guard.ROOT / "app/src/main/java/com/asterion/nexus/NexusWritingIntake.kt").read_text(
-            encoding="utf-8")
-        self.assertIn('const val TEMPLATE = "' + apk_guard.WRITING_SHA + '"', intake)
-        self.assertIn('const val ASSET = "' + name.removeprefix("assets/") + '"', intake)
-        self.assertEqual(a.sha(source), apk_guard.WRITING_SHA)
+    def test_only_exact_nexus_graphs_and_admitted_aar_assets_can_ship(self):
+        graphs = apk_guard.NEXUS_GRAPHS
+        self.assertIn(apk_guard.WRITING_GRAPH, graphs)
+        self.assertIn(apk_guard.SOUND_GRAPH, graphs)
+        self.assertEqual(len({pin for _, pin in graphs.values()}), len(graphs))
+        sources = {name: apk_guard.APP / name.removeprefix("assets/") for name in graphs}
+        for name, (title, pin) in graphs.items():
+            intake = (apk_guard.ROOT / "app/src/main/java/com/asterion/nexus" /
+                      f"Nexus{title}Intake.kt").read_text(encoding="utf-8")
+            self.assertIn('const val TEMPLATE = "' + pin + '"', intake)
+            self.assertIn('const val ASSET = "' + name.removeprefix("assets/") + '"', intake)
+            self.assertEqual(a.sha(sources[name]), pin)
         upstream = {a.RECEIPT_ASSET: (1, "0"*64)}
 
-        def run(*, data=None, extra=None, aar=False, sources=True):
+        def run(*, missing=None, changed=None, extra=None, aar=None, unbound=None):
             raw = io.BytesIO()
             with zipfile.ZipFile(raw, "w") as z:
                 z.writestr(a.RECEIPT_ASSET, b"1")
-                if data is not None:
-                    z.writestr(name, data)
+                for name, source in sources.items():
+                    if name != missing:
+                        data = source.read_bytes()
+                        z.writestr(name, data[:-1] + b"!" if name == changed else data)
                 z.writestr("assets/unrelated-feature.txt", b"left to its own gate")
                 if extra:
                     z.writestr(extra, b"unbound")
             with zipfile.ZipFile(raw) as z:
-                apk_guard.verify_asterion_assets(z, {name: source} if sources else {},
-                                                 {**upstream, name: (1, "0"*64)} if aar else upstream)
+                apk_guard.verify_asterion_assets(z, {k: v for k, v in sources.items() if k != unbound},
+                                                {**upstream, aar: (1, "0"*64)} if aar else upstream)
 
-        graph = source.read_bytes()
-        run(data=graph)
-        for opts in ({}, {"data": graph[:-1] + b"!"}, {"data": graph, "aar": True},
-                     {"data": graph, "sources": False}, {"data": graph, "extra": "assets/asterion/E07.asterion"},
-                     {"data": graph, "extra": "assets/asterion/training/source.txt"}):
-            with self.subTest(options=list(opts)), self.assertRaises(ValueError):
-                run(**opts)
+        run()
+        for name in graphs:
+            for case in ("missing", "changed", "aar", "unbound"):
+                with self.subTest(case=case, name=name), self.assertRaises(ValueError):
+                    run(**{case: name})
+        for extra in ("assets/asterion/E07.asterion", "assets/asterion/training/source.txt",
+                      "assets/asterion/unapproved-graphs.json"):
+            with self.subTest(extra=extra), self.assertRaises(ValueError):
+                run(extra=extra)
 
     def test_java_binding_rejects_wrong_owner_signature_or_old_class(self):
         cls = initial_class()

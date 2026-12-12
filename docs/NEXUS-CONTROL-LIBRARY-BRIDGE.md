@@ -63,6 +63,15 @@ committed receipt only after independently reopening the result. The
 JSON without a source descriptor and returns only the exact committed
 receipt. It does not expose a document read.
 
+For both signed-file inspections, Nexus verifies the exact local byte extent
+and SHA-256 before deriving any additional native verification work. Above
+12,500,000 bytes the host allows up to eight work units per byte (at most
+one billion) and bounded repeat reads (64 to 512 MiB). The explicit session
+uses at most 128 MiB of native memory and 16 MiB of output; the shared native
+process admission still applies. These are inspection ceilings, not a promise
+that every file fits. A failure grants no access. No caller budget, additional
+source, account, model, execution or edit right is accepted.
+
 The default diagnostic bridge, existing original exchange, Library browsing,
 provider credentials and Nexus corpus authorization are unchanged. This
 contract is only Nexus-side source until the signed Control client exercises
