@@ -119,6 +119,25 @@ class NexusGenesisJournalTest {
         assertThrows(CancellationException::class.java){NexusGenesisJobs.verifyPack(pack,6,chunks){throw CancellationException()}}
     }
 
+    @Test fun stageCursorIsNotTheDistinctRoleCountOrTheComponentCadence(){
+        val stages=JSONArray()
+        val descriptors=JSONArray()
+        for(name in listOf("role-A","role-B","role-A")){
+            stages.put(JSONObject().put("corpus",name))
+            descriptors.put(JSONObject().put("component",name))
+        }
+        val origin=JSONObject().put("author","asterion-developed").put("purpose","initial-owned-acquisition")
+            .put("approvalBinding",assignment).put("ownedArchitecture",JSONObject()).put("parameterNames",JSONObject())
+            .put("acquisitionComponents",descriptors)
+        val selection=JSONObject().put("schema","asterion.initial-native-acquisition/2").put("job","neutral").put("profile","E07")
+            .put("proposal",JSONObject().put("architecture",JSONObject().put("source",origin))
+                .put("acquisition",JSONObject().put("steps",73).put("stages",stages)))
+        // This is a locator test, not authority to run an absent native graph.
+        assertEquals(73,NexusGenesisInput.terminal(selection,"neutral","E07"))
+        descriptors.getJSONObject(2).put("component","role-B")
+        assertThrows(IllegalArgumentException::class.java){NexusGenesisInput.terminal(selection,"neutral","E07")}
+    }
+
     @Test fun componentProgressCannotMasqueradeAsAFullCurriculum(){
         val origin=JSONObject().put("author","asterion-developed").put("purpose","component-acquisition")
         val request=JSONObject().put("schema","asterion.initial-native-acquisition/2").put("job","neutral").put("profile","E07")

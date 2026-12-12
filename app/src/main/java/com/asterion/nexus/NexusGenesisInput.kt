@@ -48,11 +48,12 @@ internal class NexusGenesisInput(private val request:ByteArray,private val reque
             val plan=proposal.getJSONObject("acquisition")
             val stages=plan.getJSONArray("stages")
             val components=source.getJSONArray("acquisitionComponents")
-            require(stages.length()>0&&components.length()==stages.length())
-            val names=mutableSetOf<String>()
+            // Stage descriptors are ordinal; the registry is a distinct
+            // roster. Multiple approved stages may train the same role.
+            require(stages.length() in 1..128&&components.length()==stages.length())
             for(i in 0 until stages.length()){
                 val name=p.text(stages.getJSONObject(i),"corpus")
-                require(names.add(name)&&components.getJSONObject(i).getString("component")==name)
+                require(components.getJSONObject(i).get("component")==name)
             }
             return p.integer(plan,"steps",1,10_000_000).toInt()
         }
@@ -69,7 +70,9 @@ internal class NexusGenesisInput(private val request:ByteArray,private val reque
     val step=checkNotNull(terminal(requestRow,job,profile))
     val requestSha=sha(request)
     val checkpointSha=sha(progress)
-    val components=source.getJSONArray("acquisitionComponents").let{a->(0 until a.length()).map{a.getJSONObject(it).getString("component")}}
+    val components=source.getJSONArray("acquisitionComponents").let{a->
+        (0 until a.length()).map{a.getJSONObject(it).getString("component")}.distinct()
+    }
     val originals=authority.getJSONArray("originals").let{a->(0 until a.length()).map{hash(a.getString(it))}.toSet()}
 
     fun requireTerminal(id:String,expected:String,count:Int){
