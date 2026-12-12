@@ -94,8 +94,20 @@ internal object NexusCreatorJobs {
      * Do not open parameters, originals or provider sessions for the menu. */
     fun hasStudy(c: Context, profile: String): Boolean {
         require(profile in NexusCreatorContinuation.profiles)
-        return ids(c).any { id ->
-            val task = synchronized(this) { read(c, id) }
+        return hasReadableStudy(ids(c), profile) { id -> synchronized(this) { read(c, id) } }
+    }
+
+    internal fun hasReadableStudy(ids: Iterable<String>, profile: String,
+                                  readOne: (String) -> NexusCreatorTask?): Boolean {
+        require(profile in NexusCreatorContinuation.profiles)
+        return ids.any { id ->
+            // History still exposes damaged rows. One unreadable sibling
+            // must not hide a different, usable retained study.
+            val task = try {
+                readOne(id)
+            } catch (_: Exception) {
+                null
+            }
             task != null && NexusCreatorContinuation.study(task, profile)
         }
     }

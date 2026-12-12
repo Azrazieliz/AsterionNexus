@@ -119,6 +119,26 @@ class NexusCreatorTaskTest {
         rejects { NexusCreatorTask.read(request.id, request.encode().put("stage", "COMPLETED")) }
     }
 
+    @Test fun corruptOrMissingStudyDoesNotHideTheNextEligibleStudy() {
+        val eligible = request.copy(profile = "E07", acquire = true, stage = Stage.PREPARED)
+        val checked = mutableListOf<String>()
+        val visible = NexusCreatorJobs.hasReadableStudy(listOf("damaged", "missing", "other", "match", "not read"), "E07") {
+            checked.add(it)
+            when (it) {
+                "damaged" -> throw IllegalArgumentException("Invalid receipt")
+                "missing" -> null
+                "other" -> eligible.copy(profile = "E09")
+                "match" -> eligible
+                else -> throw AssertionError("Should stop at the first matching study")
+            }
+        }
+        assertTrue(visible)
+        assertEquals(listOf("damaged", "missing", "other", "match"), checked)
+        assertFalse(NexusCreatorJobs.hasReadableStudy(listOf("damaged", "other"), "E07") {
+            if (it == "damaged") throw IllegalArgumentException("Unreadable") else eligible.copy(profile = "E09")
+        })
+    }
+
     @Test fun onlyExplicitLocalExecutableConsentCanFitParameters() {
         val executable = request.copy(profile = "E01")
         val versionOne = executable.encode().put("version", 1).apply { remove("acquire") }
