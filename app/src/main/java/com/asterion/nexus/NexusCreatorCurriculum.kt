@@ -32,24 +32,26 @@ internal class NexusCreatorCurriculum(
     private val edges = JSONObject()
     private val nodes = JSONArray()
     private val codec = if (profile in NexusCreatorCodec.supported) NexusCreatorCodec(profile) else null
-    private val token = profile == "E07" || profile == "E09"
+    private val mesh = profile == "E03"
+    private val geometryWindows = JSONArray()
+    private val token = mesh || profile == "E07" || profile == "E09"
     private val predictionPort = if (token) "logits" else "prediction"
     private val spatial = profile in setOf("E01", "E02", "E08")
     private val length = when {
         spatial -> 64
+        mesh -> NexusCreatorGeometry.LENGTH
         token -> 24
         else -> 16
     }
     private val inputWidth = when (profile) {
         "E01", "E02", "E06" -> 4
-        "E03" -> 9
         "E04", "E08" -> 6
         "E05" -> 5
-        "E07", "E09" -> 1
+        "E03", "E07", "E09" -> 1
         else -> error("Unknown execution profile")
     }
     private val outputWidth = when (profile) {
-        "E01", "E02", "E03" -> 3
+        "E01", "E02" -> 3
         "E04" -> 4
         "E05" -> 2
         "E06", "E08" -> 1
@@ -63,6 +65,8 @@ internal class NexusCreatorCurriculum(
     private val task = when (profile) {
         "E01" -> "drawing.srgb-flow"
         "E02" -> "scene.linear-radiance-flow"
+        // Preserve the signed study key so an old normal-only job resumes
+        // its original approved graph. New graph scope is in source.geometry.
         "E03" -> "geometry.surface-normal"
         "E04" -> "motion.continuation"
         "E05" -> "audio.stereo-continuation"
@@ -104,10 +108,10 @@ internal class NexusCreatorCurriculum(
     }
     /**
      * Exact Files NativeSequence path, including native memory attention.
-     * E07 is its ordinary sequence entry. E09 is its program's logits path,
-     * not the unobserved family/resource/obligation heads. Storage slots keep
-     * the same names as portable.lower("sequence", root=...) and are never
-     * interchanged between the two independent owners.
+     * E07 is its ordinary sequence entry. E09 uses program logits, not
+     * unobserved family/resource/obligation heads. E03 appends only measured
+     * geometry heads. Storage slots keep the names of the corresponding
+     * Files lowering and remain independent for each owner.
      */
     private fun sequenceSpec(): JSONObject = JSONObject().put("profile", profile)
         .put("width", SEQUENCE_WIDTH).put("depth", 1).put("heads", 2).put("latent_channels", 32)
@@ -117,7 +121,7 @@ internal class NexusCreatorCurriculum(
         .put("landmarks", 64).put("source_audio_channels", 2).put("version", 1)
 
     private fun sequence(): JSONObject {
-        val root = "parameter/" + if (profile == "E09") "program." else ""
+        val root = "parameter/" + if (profile == "E09" || mesh) "program." else ""
         val block = root + "blocks.0."
         val width = SEQUENCE_WIDTH
         fun build(op: String, args: List<String>, rows: Int = length, columns: Int = width,
@@ -165,7 +169,7 @@ internal class NexusCreatorCurriculum(
                 .put("native", tensor(listOf(1, MEMORY, CONTEXT))))
             .put("parameters", edges).put("nodes", nodes).put("outputs", JSONObject().put("logits", logits))
             .put("numerical_policy", "ordered-cpu-f64-accumulation-f32-storage/v1")
-            .put("entry", "sequence").put("owned_architecture", p.digest(sequenceSpec()))
+            .put("entry", if (mesh) "geometry" else "sequence").put("owned_architecture", p.digest(sequenceSpec()))
     }
 
     private fun program(): JSONObject {
@@ -178,7 +182,7 @@ internal class NexusCreatorCurriculum(
         val h = norm(positioned, "norms.0")
         val qkv = listOf("q", "k", "v").map { linear(h, "self_attention." + it) }
         val attention = node("attention", qkv, attrs = JSONObject().put("heads", 2)
-            .put("causal", !spatial && profile != "E03"))
+            .put("causal", !spatial))
         val residual = node("add", listOf(positioned, linear(attention, "self_attention.out")))
         val context = norm(residual, "norms.1")
         val up = linear(context, "ff.up", to = 32)
@@ -216,7 +220,20 @@ internal class NexusCreatorCurriculum(
             })
             source.put("temporalWindows", temporalWindows).put("temporalSampling", "sRGB-box-NCTHW/1")
         }
-        if (token) source.put("ownedArchitecture", sequenceSpec())
+        if (mesh) {
+            require(geometryWindows.length() == samples.length() && (0 until samples.length()).all { i ->
+                geometryWindows.getJSONObject(i).getString("sourceSha256") ==
+                    samples.getJSONObject(i).getJSONArray("evidence").getString(0)
+            })
+            NexusCreatorGeometry.append(graph, declarations, SEQUENCE_WIDTH)
+            source.put("ownedArchitecture", sequenceSpec()).put("sequenceRoot", "program")
+                .put("geometry", "measured-obj-program/1").put("geometryWindows", geometryWindows)
+                .put("contextEncoding", "ordered-face-pair-bounds-area-perimeter/1")
+            val inputs = boundary.getJSONObject("inputs")
+            inputs.put("tokens", contract("preceding-events")).put("native", contract("mesh-context"))
+            NexusCreatorGeometry.inputs.forEach { inputs.put(it, contract(it)) }
+            NexusCreatorGeometry.outputs.forEach { boundary.getJSONObject("outputs").put(it, contract(it)) }
+        } else if (token) source.put("ownedArchitecture", sequenceSpec())
             .put("sequenceRoot", if (profile == "E09") "program" else "")
             .put("contextEncoding", "preceding-literal-bytes-msb-bipolar/1")
         val limits = JSONObject().put("maximum_nodes", 64).put("maximum_parameters", 64)
@@ -231,6 +248,10 @@ internal class NexusCreatorCurriculum(
         val stage = JSONObject().put("entry", task).put("corpus", "local").put("weight", 1)
             .put("inputs", if (token) JSONObject().put("tokens","input").put("native","native") else JSONObject().put("x", "input"))
             .put("objectives", JSONArray().put(objective))
+        if (mesh) {
+            NexusCreatorGeometry.inputs.forEach { stage.getJSONObject("inputs").put(it, it) }
+            NexusCreatorGeometry.objectives(stage.getJSONArray("objectives"))
+        }
         codec?.let {
             stage.getJSONObject("inputs").put("media", "media")
             it.objectives(stage.getJSONArray("objectives"))
@@ -239,6 +260,16 @@ internal class NexusCreatorCurriculum(
             .put("learning_rate", .001).put("weight_decay", .001).put("gradient_clip", 1.0)
             .put("checkpoint_every", CHECKPOINT).put("device", "cpu").put("maximum_sample_bytes", 262144)
             .put("stages", JSONArray().put(stage))
+    }
+
+    fun geometry(sha: String, data: ByteArray, count: Int, check: () -> Unit,
+                 emit: (List<Number>, List<Number>) -> Unit) {
+        require(mesh)
+        NexusCreatorExamples.geometry(data, count, check) { coordinates, corners, window ->
+            require(sha == window.getString("sourceSha256") && geometryWindows.length() == samples.length())
+            geometryWindows.put(window)
+            emit(coordinates, corners)
+        }
     }
 
     /** Couple each codec window to its exact construction example and
@@ -265,8 +296,11 @@ internal class NexusCreatorCurriculum(
         val before = samples.length()
         prepare(count) { x, y ->
             require(samples.length() - before < count)
-            val fields = JSONObject().put("target", tensor(targetShape, y))
-            if (token) {
+            val fields = JSONObject()
+            if (!mesh) fields.put("target", tensor(targetShape, y))
+            if (mesh) {
+                NexusCreatorGeometry.bind(fields, x, y, geometryWindows.getJSONObject(samples.length()))
+            } else if (token) {
                 require(x.size == length + MEMORY && (x + y).all {
                     it.toInt() in 8 until VOCAB && it.toInt().toDouble() == it.toDouble()
                 })

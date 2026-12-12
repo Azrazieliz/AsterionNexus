@@ -57,7 +57,8 @@ internal data class NexusCreatorFit(
         fun component(profile: String, currentPlan: Boolean = true): String = when (profile) {
             "E01" -> "Drawing · colour flow"
             "E02" -> "Scene · radiance flow"
-            "E03" -> "Geometry · surface normals"
+            "E03" -> if (currentPlan) "Geometry · mesh events, vertex positions, normals and face connections"
+                else "Geometry · retained signed study"
             "E04" -> "Animation · motion continuation"
             "E05" -> "Audio · stereo continuation"
             "E06" -> "Voice · waveform continuation"

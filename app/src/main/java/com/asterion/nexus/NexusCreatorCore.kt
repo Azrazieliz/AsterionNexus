@@ -113,7 +113,7 @@ internal object NexusCreatorCore {
                     training.add(sha) { count, emit ->
                         when (profile) {
                             "E01", "E02", "E08" -> NexusCreatorExamples.image(NexusCreatorEvidence.image(data), profile, sha, count, emit)
-                            "E03" -> NexusCreatorExamples.geometry(data, count, signal::throwIfCanceled, emit)
+                            "E03" -> training.geometry(sha, data, count, signal::throwIfCanceled, emit)
                             "E04" -> training.motion(sha, data, count, NexusCreatorEvidence::frame,
                                 signal::throwIfCanceled, progress, emit)
                             "E05", "E06" -> NexusCreatorExamples.audio(data, profile == "E06", count, emit)

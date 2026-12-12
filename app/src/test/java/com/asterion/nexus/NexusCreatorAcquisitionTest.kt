@@ -27,7 +27,12 @@ class NexusCreatorAcquisitionTest {
     private fun digest(raw: ByteArray) = p.hex(java.security.MessageDigest.getInstance("SHA-256").digest(raw))
     private fun image(bytes: ByteArray, w: Int, h: Int) =
         NexusCreatorCoreTest().decodeFixturePng(bytes, w, h)
-    private fun original(profile: String) = if (profile == "E04") digest(animation) else source
+    private val mesh = ("v 0 0 0\nv 1 0 0\nv 0 1 0\nv 0 1 1\n" + "f 1 2 3\nf 1 3 4\n".repeat(8)).toByteArray()
+    private fun original(profile: String) = when (profile) {
+        "E03" -> digest(mesh)
+        "E04" -> digest(animation)
+        else -> source
+    }
     private fun request(profile: String): JSONObject {
         val study = NexusCreatorCurriculum(job, profile, binding, 1)
         study.add(original(profile)) { count, emit ->
@@ -36,10 +41,7 @@ class NexusCreatorAcquisitionTest {
                     val pixels = IntArray(64) { (0xff000000L + it * 0x020304).toInt() }
                     NexusCreatorExamples.image(NexusCreatorExamples.Pixels(8, 8, pixels), profile, source, count, emit)
                 }
-                "E03" -> {
-                    val mesh = "v 0 0 0\nv 1 0 0\nv 0 1 0\nv 0 1 1\n" + "f 1 2 3\nf 1 3 4\n".repeat(8)
-                    NexusCreatorExamples.geometry(mesh.toByteArray(), count, {}, emit)
-                }
+                "E03" -> study.geometry(digest(mesh), mesh, count, {}, emit)
                 "E04" -> study.motion(digest(animation), animation, count, ::image, {}, {}, emit)
                 "E05", "E06" -> NexusCreatorExamples.audio(sampleWave(), profile == "E06", count, emit)
                 "E07", "E09" -> NexusCreatorExamples.text(
@@ -108,7 +110,7 @@ class NexusCreatorAcquisitionTest {
             NexusCreatorExamples.text("not structured, nothing to learn here".toByteArray(), true, 1) { _,_ -> }
         }.isFailure)
         assertTrue(runCatching {
-            NexusCreatorExamples.geometry("v 1 2 3\nf 1 2 3".toByteArray(), 1, {}) { _,_ -> }
+            NexusCreatorExamples.geometry("v 1 2 3\nf 1 2 3".toByteArray(), 1, {}) { _,_,_ -> }
         }.isFailure)
     }
 

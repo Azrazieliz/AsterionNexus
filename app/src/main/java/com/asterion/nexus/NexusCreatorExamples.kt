@@ -97,8 +97,6 @@ internal object NexusCreatorExamples {
     }
 
     private data class Vertex(val x: Double, val y: Double, val z: Double) {
-        operator fun minus(v: Vertex) = Vertex(x-v.x, y-v.y, z-v.z)
-        fun cross(v: Vertex) = Vertex(y*v.z-z*v.y, z*v.x-x*v.z, x*v.y-y*v.x)
         val length get() = sqrt(x*x + y*y + z*z)
         fun addTo(out: MutableList<Number>, scale: Double) {
             out.add((x/scale).toFloat()); out.add((y/scale).toFloat()); out.add((z/scale).toFloat())
@@ -106,7 +104,10 @@ internal object NexusCreatorExamples {
     }
 
     /** Read indexed geometry only. Do not follow OBJ material references. */
-    fun geometry(data: ByteArray, count: Int, check: () -> Unit, emit: (List<Number>, List<Number>) -> Unit) {
+    fun geometry(data: ByteArray, count: Int, check: () -> Unit,
+                 emit: (List<Number>, List<Number>, JSONObject) -> Unit) {
+        require(data.size in 1..4_194_304 && count in 1..NexusCreatorCurriculum.STEPS)
+        val sha = NexusCorpusProtocol.hex(java.security.MessageDigest.getInstance("SHA-256").digest(data))
         val vertices = ArrayList<Vertex>()
         val faces = ArrayList<IntArray>()
         val space = Regex("\\s+")
@@ -137,17 +138,22 @@ internal object NexusCreatorExamples {
         }
         require(faces.size >= 16 && scale > 0.0)
         for (i in 0 until count) {
-            val at = offset(faces.size - 16, i, count)
-            val x = ArrayList<Number>(); val y = ArrayList<Number>()
-            for (j in 0..15) {
-                val f = faces[at+j]
-                val a = vertices[f[0]]; val u = vertices[f[1]] - a; val v = vertices[f[2]] - a
-                val normal = u.cross(v)
-                require(normal.length > 1e-12 * u.length * v.length)
-                a.addTo(x, scale); u.addTo(x, scale); v.addTo(x, scale)
-                normal.addTo(y, normal.length)
+            check()
+            val at = offset(faces.size - NexusCreatorGeometry.FACES, i, count)
+            val points = ArrayList<Number>()
+            val corners = ArrayList<Number>()
+            val originals = linkedMapOf<Int, Int>()
+            for (j in 0 until NexusCreatorGeometry.FACES) {
+                for (vertex in faces[at+j]) corners.add(originals.getOrPut(vertex) {
+                    vertices[vertex].addTo(points, scale)
+                    originals.size
+                })
             }
-            emit(x, y)
+            // All indices here are zero-based. The scale and source index
+            // mapping recover the original OBJ frame, not a stand-in mesh.
+            emit(points, corners, JSONObject().put("sourceSha256", sha).put("firstFace", at)
+                .put("sourceVertices", org.json.JSONArray(originals.keys.toList()))
+                .put("sourceScale", scale))
         }
     }
 
