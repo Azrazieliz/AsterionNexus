@@ -27,6 +27,13 @@ class NexusFolderVisitsTest{
         assertEquals("Personal · Art",NexusFolderVisits.hint(c,visits,labels))
         assertEquals("",NexusFolderVisits.hint(NexusFolderTarget("one","/Books/Books"),visits,labels))
     }
+    @Test fun uniqueLeavesAvoidPathNoiseAndCrossedBranchesStayDistinct(){
+        val paths=listOf("/Alpha/Art/Series","/Alpha/Work/Series","/Beta/Art/Series","/Beta/Work/Series","/Alpha/Artworks")
+        val visits=paths.map{NexusFolderVisit(NexusFolderTarget("one",it),1,1L)}
+        val hints=visits.map{NexusFolderVisits.hint(it.target,visits,mapOf("one" to "Work"))}
+        assertEquals(listOf("Alpha / Art","Alpha / Work","Beta / Art","Beta / Work",""),hints)
+        assertEquals(paths,visits.map{it.target.path})
+    }
     @Test fun historyIsBoundedAndInvalidPathsNotRecorded(){
         var rows=emptyList<NexusFolderVisit>()
         repeat(70){rows=NexusFolderVisits.increment(rows,NexusFolderTarget("scope","/Folder "+it),it.toLong())}

@@ -29,13 +29,22 @@ internal object NexusFolderVisits{
     fun hint(target:NexusFolderTarget,locations:List<NexusFolderVisit>,accounts:Map<String,String>):String{
         val leaf=target.path.substringAfterLast('/')
         val peers=locations.map{it.target}.filter{it!=target&&it.path.substringAfterLast('/')==leaf}
+        // A unique leaf needs no repetition of its parent's shelf tile.
+        if(peers.isEmpty())return ""
         val account=if(peers.any{it.scope!=target.scope})accounts[target.scope] else null
         fun parents(entry:NexusFolderTarget)=entry.path.split('/').dropLast(1).asReversed()
             .filter{it.isNotBlank()&&it!=leaf}
         val local=peers.filter{it.scope==target.scope}.map(::parents)
         val names=parents(target)
         val hint=names.indices.firstOrNull{index->local.none{it.getOrNull(index)==names[index]}}
-            ?.let{names[it]}?:names.firstOrNull()
+            ?.let{names[it]}
+            // Two crossed pairs can share every ancestor in isolation.
+            // Retain the shortest distinguishing branch rather than making
+            // two different folders look like identical cards.
+            ?: (1..names.size).firstOrNull{depth->
+                local.none{it.take(depth)==names.take(depth)}
+            }?.let{depth->names.take(depth).asReversed().joinToString(" / ")}
+            ?:names.firstOrNull()
         return listOfNotNull(account,hint).distinct().joinToString(" · ")
     }
     private fun read(context:Context):List<NexusFolderVisit> = runCatching{
