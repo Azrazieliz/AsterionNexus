@@ -464,6 +464,68 @@ object KeywordSources {
         return found.values.toList()
     }
 
+    /** General public webpages are a separate search scope, not video discovery.
+     * No registered-site allowlist, download suffix, account or local index is sent. */
+    internal fun generalWebIndexUrl(query:String,page:Int):String {
+        require(query.trim().length in 2..180 && page in 0..99)
+        return "https://www.bing.com/search?q="+URLEncoder.encode(query.trim(),"UTF-8")+
+            "&adlt=strict&count=30&first="+(page.toLong()*30L+1L)
+    }
+
+    /** Organic links only; allow publisher home pages as well as articles. */
+    internal fun generalPublisherUrl(raw:String):String? {
+        val outer=runCatching{URI(raw)}.getOrNull()?:return null
+        val host=outer.host.orEmpty().lowercase(Locale.ROOT)
+        val candidate=if(host=="bing.com"||host=="www.bing.com"){
+            if(outer.path!="/ck/a"||outer.userInfo!=null||outer.port!=-1)return null
+            val tokens=outer.rawQuery.orEmpty().split('&').filter{it.startsWith("u=")}
+            if(tokens.size!=1)return null
+            val token=tokens.single().removePrefix("u=")
+            if(!token.startsWith("a1")||token.length !in 14..4000||
+                !token.drop(2).matches(Regex("[A-Za-z0-9_-]+={0,2}")))return null
+            runCatching{String(Base64.getUrlDecoder().decode(token.drop(2)),Charsets.UTF_8)}.getOrNull()?:return null
+        }else raw
+        val uri=runCatching{URI(candidate)}.getOrNull()?:return null
+        val domain=uri.host.orEmpty().lowercase(Locale.ROOT).removePrefix("www.")
+        if(uri.scheme!="https"||uri.userInfo!=null||uri.port!=-1||
+            !domain.contains('.')||domain.endsWith(".onion")||
+            domain.matches(Regex("[0-9.]+"))||
+            domain in setOf("bing.com","google.com","duckduckgo.com","yahoo.com","brave.com")||
+            domain.endsWith(".bing.com")||!eligibleDiscoveryUrl(candidate))return null
+        return candidate
+    }
+
+    internal fun parseGeneralWeb(html:String,base:String,rss:Boolean=false):List<RankedHit>{
+        val doc=if(rss)Jsoup.parse(html,base,org.jsoup.parser.Parser.xmlParser()) else Jsoup.parse(html,base)
+        val hits=linkedMapOf<String,RankedHit>()
+        for(node in doc.select(if(rss)"rss > channel > item" else "li.b_algo").take(60)){
+            val link=node.selectFirst(if(rss)"link" else "h2 a[href]")?:continue
+            val url=generalPublisherUrl(if(rss)link.text().trim() else link.absUrl("href"))?:continue
+            val title=(if(rss)node.selectFirst("title")?.text() else link.text()).orEmpty().trim().take(220)
+            if(title.length<3)continue
+            val snippet=node.selectFirst(if(rss)"description" else ".b_caption p,.compText")?.text().orEmpty().take(400)
+            hits.putIfAbsent(SearchRanking.canonicalKey(url),RankedHit(title,url,"Public web index",snippet))
+        }
+        return hits.values.toList()
+    }
+
+    data class GeneralWebPage(val hits:List<RankedHit>,val more:Boolean)
+    fun generalWeb(context:Context,query:String,page:Int):GeneralWebPage{
+        val address=generalWebIndexUrl(query,page)
+        val response=connection(context,address).followRedirects(false).ignoreHttpErrors(true)
+            .maxBodySize(3_000_000).timeout(12_000).execute()
+        require(response.statusCode() in 200..299){"Public web index unavailable (HTTP "+response.statusCode()+")"}
+        val results=parseGeneralWeb(response.body(),address)
+        if(results.isNotEmpty())return GeneralWebPage(results,page<99)
+        check(page==0){"No additional organic page could be read"}
+        val fallback=connection(context,address+"&format=rss").followRedirects(false)
+            .ignoreHttpErrors(true).maxBodySize(3_000_000).timeout(10_000).execute()
+        require(fallback.statusCode() in 200..299){"Public web index unavailable"}
+        val rss=parseGeneralWeb(fallback.body(),address,true)
+        check(rss.isNotEmpty()){"No organic results could be verified from the index response"}
+        return GeneralWebPage(rss,false)
+    }
+
     /** Bing organic web index, paged and never mistaken for original media. */
     internal fun webIndexUrl(keyword:String,area:VideoSearchArea,page:Int):String{
         require(page>=0){"Negative search page"}

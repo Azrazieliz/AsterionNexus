@@ -542,6 +542,20 @@ private fun NexusUnifiedSearch(onLibraryRefresh:()->Unit){
     val publicSearchInstance=remember{java.util.UUID.randomUUID().toString()}
     DisposableEffect(Unit){onDispose{generation.incrementAndGet();activeSearch?.cancel()}}
     suspend fun providerPage(query:String,mode:Int,page:Int,token:Int){
+        if(mode==8){
+            val result=runInterruptible(Dispatchers.IO){com.azrael.pixivdumpsync.KeywordSources.generalWeb(ctx,query,page)}
+            if(token!=generation.get())return
+            val incoming=result.hits.map{NexusUnifiedEntry(it.title,it.description,it.source,
+                web=it.url,area="WEB",kind="public_web",sources=listOf(it.source))}
+            val before=hits.size
+            hits=(hits+incoming).distinctBy{SearchRanking.canonicalKey(it.web.orEmpty())}
+            providerCount=1
+            completedQuery=query;completedMode=mode;searchPage=page
+            moreOnline=result.more&&hits.size>before
+            autoContinue=false
+            status="${hits.size} public webpage candidates · not verified downloads"
+            return
+        }
         if (AdaptiveProviderActions.supports(query)) {
             val cursor = providerCursor
             val provider = providerSource
@@ -656,7 +670,7 @@ private fun NexusUnifiedSearch(onLibraryRefresh:()->Unit){
         activeSearch=scope.launch{
             try{
                 providerPage(completedQuery,completedMode,searchPage+1,token)
-                if(token==generation.get() && !AdaptiveProviderActions.supports(completedQuery))status=resultStatus()
+                if(token==generation.get() && completedMode!=8 && !AdaptiveProviderActions.supports(completedQuery))status=resultStatus()
             }
             catch(cancelled:CancellationException){throw cancelled}
             catch(_:Exception){
@@ -672,6 +686,23 @@ private fun NexusUnifiedSearch(onLibraryRefresh:()->Unit){
         val input=term.trim()
         val query=if(input.startsWith("www.",true))"https://$input" else input
         if(query!=input)term=query
+        if(onlineMode==8){
+            if(AsterionSearchHub.isDirectAddress(query)||query.length !in 2..180){
+                status="Enter 2–180 characters of search text, not a private or signed URL";return
+            }
+            val token=generation.incrementAndGet()
+            activeSearch?.cancel()
+            onlineQuery="";onlineSession="";hits=emptyList();providerCount=0;providerErrors=emptyList()
+            moreOnline=false;nextPageFailed=false;autoContinue=false;completedQuery="";completedMode=-1
+            providerFilter="";creatorFilter="";searchPage=-1;loading=true;status="Searching the public web"
+            activeSearch=scope.launch{
+                try{providerPage(query,8,0,token)}
+                catch(e:CancellationException){throw e}
+                catch(e:Exception){if(token==generation.get())status=e.message?:"Public web search unavailable"}
+                finally{if(token==generation.get())loading=false}
+            }
+            return
+        }
         if(com.asterion.videoflow.NexusDirectAcquisition.admissionProblem(query)==null&&
             !AdaptiveProviderActions.isMediaDescription(query)){
             // Search itself is not a request to start a transfer.
@@ -870,7 +901,7 @@ private fun NexusUnifiedSearch(onLibraryRefresh:()->Unit){
     var modesOpen by remember{mutableStateOf(false)}
     var sourcesOpen by remember{mutableStateOf(false)}
     var diagnostics by remember{mutableStateOf(false)}
-    val modes=listOf(NexusOnlineFederationPolicy.ALL to "All content",0 to "Videos",1 to "Adult videos",2 to "Adult animation",3 to "Games",4 to "Books",
+    val modes=listOf(8 to "Public web",NexusOnlineFederationPolicy.ALL to "All content",0 to "Videos",1 to "Adult videos",2 to "Adult animation",3 to "Games",4 to "Books",
         AsterionSearchHub.COMICS to "Comics",AsterionSearchHub.MODELS to "3D assets")
     val providers=hits.flatMap{it.sources}.distinct().sorted()
     val creators=hits.flatMap{it.creators}.distinct().sorted()
@@ -879,11 +910,11 @@ private fun NexusUnifiedSearch(onLibraryRefresh:()->Unit){
             (creatorFilter.isBlank()||creatorFilter in it.creators)
     }
     Column(Modifier.fillMaxSize()){
-        Text("External · submitting sends this query to online providers.",
+        Text(if(onlineMode==8)"Public web · searches an independent general index; no automatic registration or download." else "External · submitting sends this query to online providers.",
             color=C_MUTED,fontSize=11.sp,modifier=Modifier.padding(horizontal=10.dp))
         Row(Modifier.fillMaxWidth().padding(horizontal=5.dp,vertical=2.dp),verticalAlignment=Alignment.CenterVertically){
             OutlinedTextField(value=term,onValueChange={if(it!=term){term=it;invalidateSearch()}},singleLine=true,
-                placeholder={Text("Search External or enter a provider URL",color=C_MUTED)},modifier=Modifier.weight(1f),
+                placeholder={Text(if(onlineMode==8)"Search public websites" else "Search External or enter a provider URL",color=C_MUTED)},modifier=Modifier.weight(1f),
                 shape=RoundedCornerShape(24.dp),keyboardOptions=KeyboardOptions(imeAction=ImeAction.Search),
                 keyboardActions=KeyboardActions(onSearch={if(!loading&&!onlineSearching){focus.clearFocus();submit()}}),
                 trailingIcon={Row(verticalAlignment=Alignment.CenterVertically){
@@ -932,7 +963,7 @@ private fun NexusUnifiedSearch(onLibraryRefresh:()->Unit){
             }
         }
         if(onlineQuery.isBlank()||onlineSession.isBlank()){
-        retainedPublic?.let{retained->
+        retainedPublic?.takeIf{onlineMode!=8}?.let{retained->
             Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically){
                 Column(Modifier.weight(1f)){
                     Text("Retained external search",fontSize=12.sp,color=C_MUTED)
@@ -955,9 +986,22 @@ private fun NexusUnifiedSearch(onLibraryRefresh:()->Unit){
             horizontalArrangement=Arrangement.spacedBy(4.dp),verticalItemSpacing=4.dp,
             contentPadding=PaddingValues(horizontal=4.dp,vertical=6.dp)){
             staggeredItems(shown,key={it.web!!},span={entry->
-                if(NexusOnlineFederationPolicy.video(entry))StaggeredGridItemSpan.FullLine else StaggeredGridItemSpan.SingleLane
+                if(entry.kind=="public_web"||NexusOnlineFederationPolicy.video(entry))StaggeredGridItemSpan.FullLine else StaggeredGridItemSpan.SingleLane
             }){item->
-                NexusExternalSearchTile(item){
+                if(item.kind=="public_web"){
+                    Card(modifier=Modifier.fillMaxWidth(),colors=CardDefaults.cardColors(containerColor=C_CARD)){
+                        Column(Modifier.padding(12.dp)){
+                            Text(item.title,color=C_TEXT,fontWeight=FontWeight.Medium,maxLines=2,overflow=TextOverflow.Ellipsis)
+                            Text(Uri.parse(item.web.orEmpty()).host.orEmpty(),color=C_SILVER,fontSize=11.sp)
+                            Text(item.detail,color=C_MUTED,fontSize=12.sp,maxLines=3,overflow=TextOverflow.Ellipsis)
+                            TextButton(onClick={
+                                val destination=com.azrael.pixivdumpsync.KeywordSources.generalPublisherUrl(item.web.orEmpty())
+                                if(destination!=null)runCatching{ctx.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(destination)))}
+                                    .onFailure{status="No application can open this webpage"}
+                            }){Text("Open webpage")}
+                        }
+                    }
+                }else NexusExternalSearchTile(item){
                     if(!acquiring&&item.web!=null){
                         acquiring=true;acquisitionStatus="Resolving selected original"
                         scope.launch{
