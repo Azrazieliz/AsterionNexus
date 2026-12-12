@@ -28,8 +28,8 @@ RUNTIME = {"libasterion_store.so", "libasterion_accel.so"}
 QAIRT_SHA = "e821833cff67b0c55a413c920658cf9132a92e06309b6c26900149fd1a8809da"
 MAX_META = 1024 * 1024
 # Owner-selected final Files source, not a branch tip, build or acceptance result.
-FILES_COMMIT = "1b1bc80aaef70f090361bf777487633ce5cd329c"
-FILES_TREE = "957ac73d06690d3ccc4216603e45945fb3dd8559"
+FILES_COMMIT = "887e8c74d7d0b02dc4f1032038b3b9782900684e"
+FILES_TREE = "ec48e9ceb8dc09da87ad8077752e7c32bec8d769"
 LOCK_SHA = "280b0bb21feed6441b97d1e7eccf16bc96c9e47ca6127313ec7539fa78ac73b7"
 MANIFEST_SHA = "fe23393a1eac639d85c70881be1647dc3adb15c16ad653cbbd9af3cee5c16a86"
 RECEIPT_ASSET = "assets/asterion/native-build-receipt.json"
@@ -37,7 +37,8 @@ CHECKPOINT = {"commit": FILES_COMMIT, "gitTree": FILES_TREE,
               "scope": "exact working tree checked before build and before AAR assembly"}
 BRIDGE_CLASSES = {"DocumentPackage", "NativePackage", "PackageView", "NexusCorpusClient",
                   "NexusLibraryOriginal", "NexusLibraryPort", "NexusResearch", "NexusAcquisition",
-                  "NexusAssetProvider", "NexusAssetJobService", "CollectionJobService"}
+                  "NexusAssetProvider", "NexusAssetJobService", "CollectionJobService",
+                  "InitialAcquisition"}
 
 def require(condition, reason):
     if not condition:

@@ -4,15 +4,15 @@
   "completeContractAdmission": false,
   "reviewedConsumer": {
     "repository": "Azrazieliz/.asterion",
-    "branch": "dot/wp09-android-build-repair-20261212",
-    "latestInspected": "1b1bc80aaef70f090361bf777487633ce5cd329c",
+    "branch": "dot/wp09-native-bootstrap-proof-20261212",
+    "latestInspected": "887e8c74d7d0b02dc4f1032038b3b9782900684e",
     "firstContractInspected": "f5a66222c04f5e8526db542a8b15c7dee50e6efb",
     "readOnly": true,
-    "nexusPinnedRuntime": "1b1bc80aaef70f090361bf777487633ce5cd329c",
-    "nexusPinnedRuntimeTree": "957ac73d06690d3ccc4216603e45945fb3dd8559",
+    "nexusPinnedRuntime": "887e8c74d7d0b02dc4f1032038b3b9782900684e",
+    "nexusPinnedRuntimeTree": "ec48e9ceb8dc09da87ad8077752e7c32bec8d769",
     "architectureReconciliationIssue": "https://github.com/Azrazieliz/.asterion/issues/2",
-    "previousNexusPinnedRuntime": "ecfe079263e0c3aff8be32c58621cef6db0a818d",
-    "runtimeStatus": "Final WP09 Files checkpoint plus the authorized Android Java and Rust compiler fixes; Nexus integration is a source candidate only. Build, execution, acquisition, migration, device qualification and owner acceptance are separate."
+    "previousNexusPinnedRuntime": "1b1bc80aaef70f090361bf777487633ce5cd329c",
+    "runtimeStatus": "Paired source candidate only for the native pre-Creator bootstrap. The prior retained production AAR cannot satisfy this new exact pin. Linux component acquisition was exercised; Android packaging, complete Executable acquisition and device acceptance are not established."
   },
   "authority": {
     "endpoint": "content://${applicationId}.corpus",

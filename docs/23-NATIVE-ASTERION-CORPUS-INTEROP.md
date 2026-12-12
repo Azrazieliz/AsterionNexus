@@ -8,16 +8,16 @@ provider, storage, application, authorization and file-effect operations.
 Existing Fusion records and functions remain recoverable until their qualified
 replacement; they are not the final taxonomy authority.
 
-Nexus consumes the isolated [WP09 Android build correction](https://github.com/Azrazieliz/.asterion/commit/1b1bc80aaef70f090361bf777487633ce5cd329c)
+Nexus consumes the isolated [native pre-Creator source proof](https://github.com/Azrazieliz/.asterion/commit/887e8c74d7d0b02dc4f1032038b3b9782900684e)
 through the committed `vendor/asterion-format` gitlink. The immutable [original WP09 checkpoint](https://github.com/Azrazieliz/.asterion/commit/0fdb60ae13975f1c1f4b2d9d5e711a82123082fe) is preserved as its ancestor through the approved Android build corrections. The source gate checks
-commit `1b1bc80aaef70f090361bf777487633ce5cd329c`,
-tree `957ac73d06690d3ccc4216603e45945fb3dd8559` and the unchanged exact Cargo lock.
+commit `887e8c74d7d0b02dc4f1032038b3b9782900684e`,
+tree `ec48e9ceb8dc09da87ad8077752e7c32bec8d769` and the unchanged exact Cargo lock.
 A production AAR must bind that clean checkpoint in its embedded build receipt;
 the local Android 36 platform, Java bridge, native ABI libraries and V81 assets
 are checked on private admission and before packaging. Retain the separate
 `nexus.native-runtime-handoff/1` record, including `sourceRevision`,
 `sourceGitTree`, `aarSha256` and the exact `receiptSha256` for D29.
-These are build inputs and integrity checks, not device or product approval.
+These are build inputs and integrity checks, not device or product approval. The previous AAR does not match this successor. Native bootstrap component progress is not a signed Executable or full profile acquisition result.
 
 ## Actual host
 
