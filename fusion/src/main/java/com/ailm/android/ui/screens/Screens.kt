@@ -1624,7 +1624,8 @@ private fun LibraryBrowserScreen(
         }
         // Keep exceptional source failures visible without reserving permanent
         // gallery space. Routine scan/export notices are not gallery content.
-        val activeError = state.errorMessage ?: cloudOpenFeedback.takeIf(String::isNotBlank)
+        val activeError = state.errorMessage?.takeIf(String::isNotBlank)
+            ?: cloudOpenFeedback.takeIf(String::isNotBlank)
         if (activeError != null && state.searchPagingError == null) {
             Surface(
                 modifier = Modifier.align(Alignment.BottomCenter)

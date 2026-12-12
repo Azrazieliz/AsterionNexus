@@ -247,6 +247,7 @@ def check():
     assert 'Text(if (embeddedCore) "Open Library folders" else "Gallery")' in review
     assert 'if(section=="Review"&&screen==AppDestination.ReviewQueue) "CoreGallery" else "Core:LibraryBrowser"' in pane
     assert '"CoreGallery"->select("Library","Folders")' in shell
+    assert 'val activeError = state.errorMessage?.takeIf(String::isNotBlank)' in core, "A blank Core error must not draw a floating red pill or eclipse real cloud feedback"
     assert "ArtworkPreferenceSuggestions(" in core
     source=ROOT/"fusion/src/main/assets/nexus_reference_knowledge/series_1623_entries.json"
     records=json.loads(source.read_text(encoding="utf-8"))
