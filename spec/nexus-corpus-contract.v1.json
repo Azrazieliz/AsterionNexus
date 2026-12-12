@@ -5,14 +5,14 @@
   "reviewedConsumer": {
     "repository": "Azrazieliz/.asterion",
     "branch": "dot/wp09-native-bootstrap-proof-20261212",
-    "latestInspected": "fc9c48111ad2250a236328895324066dec75eabe",
+    "latestInspected": "cbcf3d475343b51b66a98a69fbadc7737a369359",
     "firstContractInspected": "f5a66222c04f5e8526db542a8b15c7dee50e6efb",
     "readOnly": true,
-    "nexusPinnedRuntime": "fc9c48111ad2250a236328895324066dec75eabe",
-    "nexusPinnedRuntimeTree": "02af4b9c6e5cfb15279409c94daf755737b7ce07",
+    "nexusPinnedRuntime": "cbcf3d475343b51b66a98a69fbadc7737a369359",
+    "nexusPinnedRuntimeTree": "ac0faddcc0a7a14f4ad97bbd455b51ab32d56bb2",
     "architectureReconciliationIssue": "https://github.com/Azrazieliz/.asterion/issues/2",
     "previousNexusPinnedRuntime": "1b1bc80aaef70f090361bf777487633ce5cd329c",
-    "runtimeStatus": "Paired source candidate only for the native pre-Creator bootstrap. The prior retained production AAR cannot satisfy this new exact pin. Linux component acquisition was exercised; Android packaging, complete Executable acquisition and device acceptance are not established."
+    "runtimeStatus": "Isolated paired source candidate only for separately signed E05 lowering. Exact Linux JNI and retained-pack verification passed on generated neutral journals only. No AAR, Android delivery, production acquisition or device acceptance is established."
   },
   "authority": {
     "endpoint": "content://${applicationId}.corpus",

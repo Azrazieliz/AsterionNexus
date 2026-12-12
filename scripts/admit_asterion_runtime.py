@@ -30,8 +30,8 @@ RUNTIME = {"libasterion_store.so", "libasterion_accel.so"}
 QAIRT_SHA = "e821833cff67b0c55a413c920658cf9132a92e06309b6c26900149fd1a8809da"
 MAX_META = 1024 * 1024
 # Owner-selected final Files source, not a branch tip, build or acceptance result.
-FILES_COMMIT = "fc9c48111ad2250a236328895324066dec75eabe"
-FILES_TREE = "02af4b9c6e5cfb15279409c94daf755737b7ce07"
+FILES_COMMIT = "cbcf3d475343b51b66a98a69fbadc7737a369359"
+FILES_TREE = "ac0faddcc0a7a14f4ad97bbd455b51ab32d56bb2"
 LOCK_SHA = "280b0bb21feed6441b97d1e7eccf16bc96c9e47ca6127313ec7539fa78ac73b7"
 MANIFEST_SHA = "fe23393a1eac639d85c70881be1647dc3adb15c16ad653cbbd9af3cee5c16a86"
 RECEIPT_ASSET = "assets/asterion/native-build-receipt.json"
