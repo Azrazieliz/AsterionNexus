@@ -1105,13 +1105,13 @@ private fun NexusHome(
                             if(hasMore&&!loading)TextButton(onClick=onMore){Text("More files")}
                             Spacer(Modifier.height(8.dp))}){item,active->
                         val ctx=LocalContext.current
-                        val preview by key(item.sha256,item.locationId){produceState<Bitmap?>(null,item.sha256,item.locationId){
-                            value=kotlinx.coroutines.runInterruptible(Dispatchers.IO){NexusContentThumbnail.load(ctx,item)}
-                        }}
-                        NexusVideoTile(item.displayName,preview,registeredVersion(item) in selected,
+                        val state=registeredPreview(item)
+                        val phase=NexusVideoHandoff.phase(state.image!=null,!state.loading,failed=false)
+                        NexusVideoTile(item.displayName,state.image,registeredVersion(item) in selected,
                             {if(selected.isNotEmpty())choose(item)else onOpen(item)},{choose(item)},
                             uri=NexusLibraryProvider.uriForItem(ctx,item),autoplay=active,
-                            onOpenAt={position->if(selected.isNotEmpty())choose(item)else onOpenAt(item,position)})
+                            onOpenAt={position->if(selected.isNotEmpty())choose(item)else onOpenAt(item,position)},
+                            poster=NexusPosterControls(phase,state.retry))
                     }
                 }else Box(Modifier.fillMaxSize()){
                     if(compact){
@@ -1381,12 +1381,8 @@ private fun NexusContentCard(
     item:NexusRegistry.Item,featured:Boolean=false,selected:Boolean=false,
     cellSize:Modifier?=null,onRatio:(Float)->Unit={},onLongClick:(()->Unit)?=null,onClick:()->Unit
 ){
-    val context=LocalContext.current
-    val thumbnail by produceState<Bitmap?>(null,item.locationId,item.accountKey,item.sha256){
-        value=withContext(Dispatchers.IO){
-            NexusContentThumbnail.load(context,item)
-        }
-    }
+    val state=registeredPreview(item)
+    val thumbnail=state.image
     val image=item.mime.startsWith("image/")
     val video=item.mime.startsWith("video/")
     val visual=image||video
@@ -1408,10 +1404,23 @@ private fun NexusContentCard(
                 contentAlignment=Alignment.Center
             ){
                 if(thumbnail!=null){
-                    Image(bitmap=thumbnail!!.asImageBitmap(),
+                    Image(bitmap=thumbnail.asImageBitmap(),
                         contentDescription="Original thumbnail: "+item.displayName,
                         modifier=Modifier.fillMaxSize(),
                         contentScale=ContentScale.Fit)
+                }else if(visual&&!selected){
+                    BoxWithConstraints(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){
+                        val showTitle=maxHeight>=72.dp
+                        Column(horizontalAlignment=Alignment.CenterHorizontally){
+                            if(showTitle)Text(item.displayName,color=SilverColor,fontSize=12.sp,
+                                maxLines=1,overflow=TextOverflow.Ellipsis,modifier=Modifier.padding(horizontal=4.dp))
+                            if(state.loading)LinearProgressIndicator(Modifier.fillMaxWidth(.6f).height(2.dp))
+                            else TextButton(onClick=state.retry,contentPadding=PaddingValues(horizontal=4.dp),
+                                modifier=Modifier.semantics{contentDescription="Retry preview: "+item.displayName}){
+                                Text("Retry",maxLines=1,fontSize=12.sp)
+                            }
+                        }
+                    }
                 }else{
                     Text(item.displayName,color=SilverColor,fontSize=12.sp,maxLines=3,
                         overflow=TextOverflow.Ellipsis,modifier=Modifier.padding(6.dp))
@@ -1420,7 +1429,7 @@ private fun NexusContentCard(
                     shape=RoundedCornerShape(14.dp),color=NexusVisual.raisedPanel){
                     Text("✓",Modifier.padding(horizontal=7.dp,vertical=2.dp),color=NexusVisual.silver)
                 }
-                if(video){
+                if(video&&thumbnail!=null){
                     Box(Modifier.align(Alignment.Center)
                         .background(Color.Black.copy(alpha=0.46f),
                             RoundedCornerShape(50))

@@ -251,6 +251,16 @@ def check():
     assert 'val ratio=thumbnail?.let{' in shell, "Media tiles must preserve original aspect ratio"
     home=(APP/"java/com/asterion/nexus/NexusLibraryHome.kt").read_text(encoding="utf-8")
     assert 'registry.searchDevicePage("",0,48,category)' in home, "Never surface publication staging on Home"
+    # D008/D013: null is not success, and retry is scoped to the displayed original.
+    assert 'homePreview(NexusContentThumbnail.identity(entry),null)' in home
+    assert 'if(image==null&&!loading){loading=true;attempt++}' in home
+    assert 'NexusLibraryProvider.selectedOriginal(context,uri)' in home
+    assert 'NexusRegistry(context).find(uri.lastPathSegment)' not in home
+    grid=shell.split("NexusTwoColumnVideoGrid(visible,",1)[1].split("}else Box(Modifier.fillMaxSize())",1)[0]
+    assert 'val state=registeredPreview(item)' in grid and 'poster=NexusPosterControls(phase,state.retry)' in grid
+    card=shell.split("private fun NexusContentCard(",1)[1].split("// File labels",1)[0]
+    assert 'val state=registeredPreview(item)' in card and 'TextButton(onClick=state.retry' in card
+    assert 'if(video&&thumbnail!=null)' in card, "Play glyph must not cover the poster retry"
     history=home.split("private fun homeHistory(",1)[1].split("private fun homeShelf(",1)[0]
     assert 'if(!enabled||!refresh)return HomeHistory()' in history and 'key(registry,watching,resume,retry)' in history
     assert 'HomeHistory(loading=true)' in history and 'if(rows==null)HomeHistory(failed=true)' in history

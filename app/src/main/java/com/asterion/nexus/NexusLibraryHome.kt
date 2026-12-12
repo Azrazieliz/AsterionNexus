@@ -714,7 +714,7 @@ private fun HomeEmptyShelf(loading:Boolean,message:String,onOpen:()->Unit){
 private fun homeMediaKey(entry:FgTeraboxSearchIndex.HomeMedia):String=
     com.openlocal.office.core.FgDerivedPreviewCache.cloudIdentity(entry.scope,entry.path,entry.objectId,entry.size,entry.modified,"home-item")
 
-private data class HomePreview(val image:Bitmap?,val loading:Boolean,val retry:()->Unit)
+internal data class HomePreview(val image:Bitmap?,val loading:Boolean,val retry:()->Unit)
 
 /** A failed card owns its retry. Recomposition or retrying a neighbour must
  * not restart a successful observer or clear its warm source-bound preview. */
@@ -787,6 +787,16 @@ private fun HomeCloudMediaTile(entry:FgTeraboxSearchIndex.HomeMedia,onRead:(Uri,
     }
 }
 
+/** Home and registered grids retry the same authorized location and cache
+ * revision. The attempt belongs to this composition, never the whole list. */
+@Composable
+internal fun registeredPreview(entry:NexusRegistry.Item):HomePreview{
+    val context=LocalContext.current.applicationContext
+    return homePreview(NexusContentThumbnail.identity(entry),null){publish->
+        kotlinx.coroutines.runInterruptible(Dispatchers.IO){NexusContentThumbnail.load(context,entry)}?.let(publish)
+    }
+}
+
 /** Verified registry media remains available even before a recursive
  * cloud index supplies an item of that type. No artificial cover is generated. */
 @OptIn(ExperimentalFoundationApi::class)
@@ -794,9 +804,7 @@ private fun HomeCloudMediaTile(entry:FgTeraboxSearchIndex.HomeMedia,onRead:(Uri,
 private fun HomeRegistryMediaTile(entry:NexusRegistry.Item,onRead:(Uri,String,String,Int)->Unit,
                                   width:androidx.compose.ui.unit.Dp){
     val context=LocalContext.current
-    val state=homePreview(entry.locationId.toString()+":"+entry.sha256,null){publish->
-        kotlinx.coroutines.runInterruptible(Dispatchers.IO){NexusContentThumbnail.load(context,entry)}?.let(publish)
-    }
+    val state=registeredPreview(entry)
     val preview=state.image
     val image=entry.mime.startsWith("image/")
     val video=entry.mime.startsWith("video/")
@@ -902,7 +910,7 @@ private fun ContinuationPreview(entry:NexusRegistry.Continuation,video:Boolean,e
             kotlinx.coroutines.runInterruptible(Dispatchers.IO){
                 if(cloudFile!=null)NexusBookCovers.load(context,uri,entry.name(),cloudFile.size,modified,objectId)
                 else if(uri.authority==context.packageName+".library"){
-                    NexusRegistry(context).find(uri.lastPathSegment)?.let{NexusContentThumbnail.load(context,it)}
+                    NexusContentThumbnail.load(context,NexusLibraryProvider.selectedOriginal(context,uri))
                 }else{
                     val actual=NexusDeviceRevision.read(context,uri)
                     if(actual==null||actual.identity()!=entry.identity())null
