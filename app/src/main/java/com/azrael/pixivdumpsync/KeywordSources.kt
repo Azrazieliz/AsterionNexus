@@ -486,9 +486,11 @@ object KeywordSources {
             runCatching{String(Base64.getUrlDecoder().decode(token.drop(2)),Charsets.UTF_8)}.getOrNull()?:return null
         }else raw
         val uri=runCatching{URI(candidate)}.getOrNull()?:return null
-        val domain=uri.host.orEmpty().lowercase(Locale.ROOT).removePrefix("www.")
+        val domain=uri.host.orEmpty().lowercase(Locale.ROOT).trimEnd('.').removePrefix("www.")
         if(uri.scheme!="https"||uri.userInfo!=null||uri.port!=-1||
             !domain.contains('.')||domain.endsWith(".onion")||
+            domain.endsWith(".local")||domain.endsWith(".localhost")||
+            domain.endsWith(".internal")||domain.endsWith(".home.arpa")||
             domain.matches(Regex("[0-9.]+"))||
             domain in setOf("bing.com","google.com","duckduckgo.com","yahoo.com","brave.com")||
             domain.endsWith(".bing.com")||!eligibleDiscoveryUrl(candidate))return null
@@ -500,7 +502,13 @@ object KeywordSources {
         val hits=linkedMapOf<String,RankedHit>()
         for(node in doc.select(if(rss)"rss > channel > item" else "li.b_algo").take(60)){
             val link=node.selectFirst(if(rss)"link" else "h2 a[href]")?:continue
-            val url=generalPublisherUrl(if(rss)link.text().trim() else link.absUrl("href"))?:continue
+            // Jsoup's URL normalization can discard user-info before
+            // validation. Resolve the literal attribute using URI instead,
+            // so malformed or credential-bearing destinations fail closed.
+            val raw=if(rss)link.text().trim() else link.attr("href").trim()
+            if(raw.isEmpty())continue
+            val resolved=runCatching{URI(base).resolve(URI(raw)).toString()}.getOrNull()?:continue
+            val url=generalPublisherUrl(resolved)?:continue
             val title=(if(rss)node.selectFirst("title")?.text() else link.text()).orEmpty().trim().take(220)
             if(title.length<3)continue
             val snippet=node.selectFirst(if(rss)"description" else ".b_caption p,.compText")?.text().orEmpty().take(400)

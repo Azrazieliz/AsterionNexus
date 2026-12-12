@@ -11,6 +11,14 @@ class GeneralPublicWebSearchTest {
         assertFalse(url.contains("video"))
         assertFalse(url.contains("site%3A"))
     }
+    @Test fun literalUntrustedLinksAreRejectedBeforeNormalization(){
+        for(url in listOf("https://secret@example.com/","https://127.0.0.1/private",
+            "https://[::1]/private","https://www.localhost./","https://host.local./",
+            "https://host.internal/","https://device.home.arpa/","http://example.com/")){
+            assertNull(url,KeywordSources.generalPublisherUrl(url))
+        }
+        assertEquals("https://www.nasa.gov/",KeywordSources.generalPublisherUrl("https://www.nasa.gov/"))
+    }
     @Test fun ordinaryPublisherHomepageAndArticleAreAdmitted(){
         val hits=KeywordSources.parseGeneralWeb("""
             <li class="b_algo"><h2><a href="https://www.nasa.gov/">NASA</a></h2></li>
