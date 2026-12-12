@@ -86,12 +86,13 @@ internal object NexusCreatorTraining {
         return Signed(bytes, proof)
     }
 
-    private class Journal(c: Context, private val id: String) {
+    private class Journal(c: Context, private val id: String, fullWriting: Boolean = false) {
         private val base = File(c.noBackupFilesDir.canonicalFile, "nexus-creator-components")
         private val dir = File(base, id)
         private val prefix = KEY + "." + id + "."
         val spans = File(dir, "spans")
-        private val steps = 0..STEPS step SLICE
+        private val cadence = if (fullWriting) NexusGenesisWriting.SLICE else SLICE
+        private val steps = 0..(if (fullWriting) NexusGenesisWriting.STEPS else STEPS) step cadence
         init {
             require(p.uuid.matches(id) && dir.canonicalFile == dir && (dir.isDirectory || dir.mkdirs() || dir.isDirectory))
         }
@@ -110,16 +111,23 @@ internal object NexusCreatorTraining {
             val ks = store()
             val marks = steps.filter { ks.containsAlias(prefix + it) }
             if (marks.isEmpty()) {
-                require(steps.drop(1).none { target(it).baseFile.exists() }) { "Missing device enrollment" }
+                require(steps.drop(1).none { present(it) }) { "Missing device enrollment" }
                 return null
             }
             require(marks == steps.take(marks.size)) { "Acquisition checkpoint history is incomplete" }
             val latest = marks.last()
-            require(steps.none { it > latest + SLICE && target(it).baseFile.exists() }) { "Uncommitted checkpoint gap" }
+            require(steps.none { it > latest + cadence && present(it) }) { "Uncommitted checkpoint gap" }
             return latest
         }
 
-        fun staged(step: Int): Signed? = if (target(step).baseFile.exists()) read(step) else null
+        private fun present(step: Int): Boolean {
+            val file = target(step).baseFile
+            val backup = File(file.path + ".bak")
+            require(backup.canonicalFile == backup)
+            return file.exists() || backup.exists()
+        }
+
+        fun staged(step: Int): Signed? = if (present(step)) read(step) else null
 
         fun read(step: Int): Signed = readSigned(target(step), step)
 
@@ -301,11 +309,21 @@ internal object NexusCreatorTraining {
 
     /** Caller holds the Creator draft lease throughout verification and handoff.
      * This is a read of committed native state, never an import/enrollment API. */
-    internal fun fullTerminal(c: Context, id: String, profile: String): NexusGenesisInput? {
+    internal fun fullTerminal(c: Context, id: String, profile: String, signal: CancellationSignal): NexusGenesisInput? {
         val journal = Journal(c,id)
         val signed = journal.read(0)
         val request = signed.json()
         val step = NexusGenesisInput.terminal(request, id, profile) ?: return null
+        // The app-native Writing enrollment is stronger than the generic
+        // terminal pair. Reopen every signed slice and witness on every
+        // later handoff, not just when displaying acquisition status.
+        if (profile == "E07" && step == NexusGenesisWriting.STEPS) {
+            val writing = Journal(c, id, fullWriting = true)
+            if (writing.head() != step) return null
+            val state = writingHead(writing, id, null, signal)
+            require(signed.raw.contentEquals(state.approved.raw))
+            return writingInput(writing, state)
+        }
         val latest = journal.enrolledTerminal(step)
         return NexusGenesisInput(signed.raw, signed.proof, latest.raw, latest.proof,
             journal.publicKey(), journal.spans).also { it.requireTerminal(id,profile,step) }
@@ -314,6 +332,146 @@ internal object NexusCreatorTraining {
     private fun verifyStored(journal: Journal, request: Signed, checkpoint: Signed) {
         storedBridge("verifyStored").invoke(null, request.raw, request.proof, checkpoint.raw, checkpoint.proof,
             journal.publicKey(), journal.spans, NexusCreatorSpans.MAX_BYTES)
+    }
+
+    // Unlike a component study this path accepts exactly the complete
+    // foreground Writing intake. Neither a component cursor nor a staged
+    // uncommitted checkpoint can be returned as an acquired candidate.
+    fun fullWritingAvailable(): Boolean = NexusGenesisInput.available() && storedAvailable()
+
+    private data class WritingHead(val approved: Signed, val request: JSONObject,
+                                   val step: Int, val previous: Signed?)
+
+    private fun writingHead(journal: Journal, id: String, expected: JSONObject?,
+                            signal: CancellationSignal): WritingHead {
+        signal.throwIfCanceled()
+        val latest = checkNotNull(journal.head())
+        val approved = journal.read(0)
+        val request = approved.json()
+        require(NexusGenesisWriting.admit(request, true) == id)
+        if (expected != null) NexusGenesisWriting.same(request, expected)
+        NexusCreatorSpans(journal.spans, create = false).recheck(request)
+        val requestSha = sha(approved.raw)
+        val signer = sha(journal.publicKey().encoded)
+        var previous: Signed? = null
+        for (step in NexusGenesisWriting.SLICE..latest step NexusGenesisWriting.SLICE) {
+            signal.throwIfCanceled()
+            val signed = journal.read(step)
+            NexusGenesisWriting.checkpoint(request, signed.json(), step, requestSha, signer,
+                previous?.let { sha(it.raw) })
+            previous = signed
+        }
+        // Only the newest signed spans are expected to remain resident.
+        // Historical receipts above are verified as a signed predecessor chain.
+        if (previous != null) verifyStored(journal, approved, previous)
+        signal.throwIfCanceled()
+        return WritingHead(approved, request, latest, previous)
+    }
+
+    private fun writingInput(journal: Journal, head: WritingHead): NexusGenesisInput {
+        require(head.step == NexusGenesisWriting.STEPS)
+        val terminal = checkNotNull(head.previous)
+        return NexusGenesisInput(head.approved.raw, head.approved.proof, terminal.raw, terminal.proof,
+            journal.publicKey(), journal.spans).also {
+                it.requireTerminal(head.request.getString("job"), "E07", head.step)
+            }
+    }
+
+    private fun writingResult(journal: Journal, head: WritingHead, signal: CancellationSignal): JSONObject {
+        signal.throwIfCanceled()
+        val request = sha(head.approved.raw)
+        val checkpoint = sha(checkNotNull(head.previous).raw)
+        val id = head.request.getString("job")
+        val complete = head.step == NexusGenesisWriting.STEPS
+        val production = complete && NexusGenesisJobs.writingBound(writingInput(journal, head), signal)
+        return JSONObject().put("job", id).put("profile", "E07")
+            .put("requestSha256", request).put("checkpointSha256", checkpoint)
+            .put("approvalBinding", NexusGenesisWriting.approval(head.request))
+            .put("step", head.step).put("steps", NexusGenesisWriting.STEPS)
+            .put("complete", complete).put("productionSourceBound", production)
+            .put("packageCreated", false).put("accepted", false)
+    }
+
+    /** Read-only checkpoint inspection. No selected URI, key generation,
+     * automatic enrollment of fsynced results, or advancement on reopen. */
+    fun fullWritingStatus(c: Context, job: String, signal: CancellationSignal): JSONObject? {
+        signal.throwIfCanceled()
+        require(p.uuid.matches(job))
+        val root = File(c.noBackupFilesDir.canonicalFile, "nexus-creator-components")
+        val dir = File(root, job)
+        require(dir.canonicalFile == dir)
+        if (!dir.exists()) return null
+        require(dir.isDirectory)
+        check(fullWritingAvailable())
+        return NexusCreatorDrafts(c, job).exclusive {
+            val journal = Journal(c, job, fullWriting = true)
+            if ((journal.head() ?: 0) == 0) return@exclusive null
+            NexusNativeHost.initialize(c)
+            writingResult(journal, writingHead(journal, job, null, signal), signal)
+        }
+    }
+
+    /** Caller holds the exact Creator draft lease and freshly rechecks the
+     * selected originals in authorize(). Never schedule a continuation. */
+    fun runFullWriting(c: Context, request: JSONObject, signal: CancellationSignal,
+                       authorize: () -> Unit, progress: (String) -> Unit): JSONObject {
+        fun approve() {
+            signal.throwIfCanceled()
+            authorize()
+            signal.throwIfCanceled()
+        }
+        signal.throwIfCanceled()
+        check(fullWritingAvailable())
+        val reviewed = p.copy(request)
+        val id = NexusGenesisWriting.admit(reviewed, false)
+        approve()
+        val journal = Journal(c, id, fullWriting = true)
+        if (journal.head() == null) {
+            val orphan = journal.staged(0)
+            if (orphan != null) {
+                val stored = orphan.json()
+                NexusGenesisWriting.same(stored, reviewed)
+                NexusCreatorSpans(journal.spans, create = false).recheck(stored)
+                approve()
+                journal.commit(0, orphan)
+            } else {
+                val stored = NexusCreatorSpans(journal.spans).stage(reviewed, signal::throwIfCanceled)
+                NexusGenesisWriting.same(stored, reviewed)
+                val raw = p.utf8(p.canonical(stored))
+                require(raw.size in 1..REQUEST)
+                approve()
+                enroll()
+                journal.commit(0, sign(raw))
+            }
+        }
+        val head = writingHead(journal, id, reviewed, signal)
+        var step = head.step
+        var previous = head.previous
+        val key = journal.publicKey()
+        val requestSha = sha(head.approved.raw)
+        val signer = sha(key.encoded)
+        val method = storedBridge("advanceStored")
+        val deadline = android.os.SystemClock.elapsedRealtime() + 180000L
+        while (step < NexusGenesisWriting.STEPS && android.os.SystemClock.elapsedRealtime() < deadline) {
+            progress("Private Writing curriculum · step " + step + "/" + NexusGenesisWriting.STEPS)
+            approve()
+            val next = step + NexusGenesisWriting.SLICE
+            val pending = journal.staged(next)
+            val bytes = pending?.raw ?: method.invoke(null, head.approved.raw, head.approved.proof,
+                previous?.raw, previous?.proof, key, journal.spans, NexusCreatorSpans.MAX_BYTES) as ByteArray
+            require(bytes.size in 1..RESULT)
+            signal.throwIfCanceled()
+            NexusGenesisWriting.checkpoint(head.request, JSONObject(NexusGenesisInput.exact(bytes, RESULT)),
+                next, requestSha, signer, previous?.let { sha(it.raw) })
+            approve()
+            val signed = pending ?: sign(bytes)
+            verifyStored(journal, head.approved, signed)
+            approve()
+            journal.commit(next, signed)
+            previous = signed
+            step = next
+        }
+        return writingResult(journal, head.copy(step = step, previous = previous), signal)
     }
 
     /** Re-check the independent admission, not merely a job label. Even if

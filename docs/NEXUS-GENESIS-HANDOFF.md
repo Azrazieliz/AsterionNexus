@@ -6,6 +6,27 @@ imported operator plan or an ordinary Creator component. It does not enqueue
 work or schedule training. This is a receiver contract, not evidence that a
 complete curriculum, an approved edition or a device build exists.
 
+## Private Writing acquisition and recovery
+
+The E07 intake is an explicit foreground action, not an edition grant. Its
+four separately approved originals (language, narrative, continuity and
+revision) and stated limits bind the exact run. Nexus stages the reviewed
+pages privately and signs the bounded V2 request. Seven distinct programs
+advance in four-step slices through step 28. This is the end of that
+authorized experiment, **not** a competence threshold. Each action stops
+on cancellation or at a checkpoint boundary after its soft three-minute
+budget. No background service restarts the action.
+
+After interruption, explicitly reselecting and approving the same inputs
+reopens the exact signed topology, page digests, evidence and cursor history.
+A fsynced result lacking a commit witness must authenticate against its
+predecessor and pass native verification before that exact step can be
+enrolled. Status alone does not enroll or advance anything. The full chain
+also reopens at a later Genesis handoff. The final registry can distinguish
+whether production source assets are bound, but never grants publication,
+evaluation, execution or creation. Neither the app nor this source ships
+the owner's original material or an acquired first edition.
+
 ## Native source
 
 The evidence enrollment must already have a private signed V2 request and

@@ -81,7 +81,12 @@ internal object NexusGenesisJobs {
     }
     private fun open(c:Context,id:String,profile:String,s:CancellationSignal):Bound?{
         s.throwIfCanceled()
-        val input=NexusCreatorTraining.fullTerminal(c,id,profile)?:return null
+        val input=NexusCreatorTraining.fullTerminal(c,id,profile,s)?:return null
+        return registry(input,s)
+    }
+    private fun registry(input:NexusGenesisInput,s:CancellationSignal):Bound?{
+        s.throwIfCanceled()
+        val id=input.job
         val row=input.inspect()
         s.throwIfCanceled()
         require(row.getString("schema")=="asterion.initial-native-model-registry/1")
@@ -93,6 +98,12 @@ internal object NexusGenesisJobs {
             manifest.get("schema")=="asterion.initial-native-owned-model/1"&&
             manifest.get("origin")=="asterion-developed"&&manifest.get("state")=="trained_candidate")
         return state
+    }
+
+    /** Already under the exact draft lease. No issuance or operator enrollment. */
+    internal fun writingBound(input:NexusGenesisInput,s:CancellationSignal):Boolean {
+        require(input.profile=="E07"&&input.step==NexusGenesisWriting.STEPS)
+        return registry(input,s)!=null
     }
 
     /** Explicit pre-signed pairing only. Never creates a key, selects a
@@ -110,7 +121,7 @@ internal object NexusGenesisJobs {
         fun checkTime(){s.throwIfCanceled();grant.requireCurrent(System.currentTimeMillis())}
         fun read(member:NexusGenesisPair.Member):NexusGenesisInput{
             checkTime()
-            val input=checkNotNull(NexusCreatorTraining.fullTerminal(c,member.job,member.profile))
+            val input=checkNotNull(NexusCreatorTraining.fullTerminal(c,member.job,member.profile,s))
             require(input.signer==grant.host&&input.requestSha==member.request&&input.checkpointSha==member.checkpoint&&
                 input.approval==member.approval)
             checkTime()
