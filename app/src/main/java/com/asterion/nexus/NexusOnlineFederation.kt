@@ -86,13 +86,34 @@ internal object NexusOnlineFederationPolicy{
         row.kind=="video"||row.kind=="provider_video"
     // Provider labels may themselves be a URL; never put userinfo, request
     // arguments, magnet payloads or signed paths on the result surface.
+    private val requestField=Regex("""(?i)(?:[?&][^\s=?&]+|(?:^|\s)(?:token|access_token|sig|signature|x-amz-[\w-]+))=""")
+    private fun NexusUnifiedEntry.plain(value:String?)=value?.trim()?.takeIf{
+        it.isNotBlank()&&it!=web?.trim()&&!it.startsWith("/")&&!it.contains("://")&&!it.contains("magnet:",true)&&
+            !requestField.containsMatchIn(it)
+    }
+    private fun host(value:String?)=runCatching{java.net.URI(value.orEmpty()).host}.getOrNull()
+        ?.lowercase(java.util.Locale.ROOT)?.removePrefix("www.")?.takeIf{it.isNotBlank()}
+
     fun videoIdentity(row:NexusUnifiedEntry):Pair<String,String>{
-        fun plain(label:String)=label.trim().takeIf{
-            it.isNotBlank()&&!it.contains("://")&&!it.startsWith("magnet:",true)&&it!=row.web
+        val title=row.plain(row.title)?:row.plain(row.filename)?:"Untitled video"
+        return title to (host(row.web)?:row.plain(row.source)?:"External")
+    }
+
+    // Retained receipts can use the entire request URL as a missing title,
+    // a source label or a detail. Keep the original only in the action target.
+    fun sourceDetails(row:NexusUnifiedEntry):Pair<String,List<String>>{
+        val title=if(video(row))videoIdentity(row).first else row.plain(row.title)?:row.plain(row.filename)?:"Untitled result"
+        val labels=buildList{
+            val origin=host(row.web)
+            origin?.let{add(it)}
+            val sources=row.sources.mapNotNull{row.plain(it)?:host(it)}.distinct().filterNot{it==origin}
+            if(sources.isNotEmpty())add("Found through: "+sources.joinToString(", "))
+            val creators=row.creators.mapNotNull{row.plain(it)}.distinct()
+            if(creators.isNotEmpty())add(creators.joinToString(", "))
+            row.plain(row.filename)?.takeUnless{it==title}?.let{add(it)}
+            row.plain(row.detail)?.takeUnless{it==title}?.let{add(it)}
         }
-        val host=runCatching{java.net.URI(row.web.orEmpty()).host}.getOrNull()
-            ?.lowercase(java.util.Locale.ROOT)?.removePrefix("www.")?.takeIf{it.isNotBlank()}
-        return (plain(row.title)?:"Untitled video") to (host?:plain(row.source)?:"External")
+        return title to labels.distinct()
     }
 
     fun merge(old:List<NexusUnifiedEntry>,incoming:List<NexusUnifiedEntry>):List<NexusUnifiedEntry>{

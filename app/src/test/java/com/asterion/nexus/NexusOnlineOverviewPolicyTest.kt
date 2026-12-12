@@ -15,6 +15,31 @@ class NexusOnlineOverviewPolicyTest {
         assertTrue(policy.video(hit.copy(area="HENTAI",kind="")))
         assertFalse(policy.video(hit.copy(area="BOOKS",kind="book")))
     }
+    @Test fun retainedSourceDetailsNeverRedisplayTheRawFallbackRequest(){
+        val url="https://viewer@www.example.org/private/clip.mp4?signature=test-only"
+        val policy=NexusOnlineFederationPolicy
+        val row=policy.decode(0,org.json.JSONObject().put("url",url).put("source",url)
+            .put("filename","Clip 12.mp4").put("detail","watch?sig=test-only")
+            .put("creators",org.json.JSONArray().put("Studio").put("magnet:?xt=test-only")))!!
+        assertEquals("Clip 12.mp4" to "example.org",policy.videoIdentity(row))
+        val (title,labels)=policy.sourceDetails(row)
+        assertEquals("Clip 12.mp4",title)
+        assertEquals(listOf("example.org","Studio"),labels)
+        assertEquals(url,row.web)
+        val opaque=row.copy(title="opaque-address",web="opaque-address",filename=null)
+        assertEquals("Untitled video",policy.videoIdentity(opaque).first)
+        assertEquals("Untitled video",policy.sourceDetails(row.copy(filename="/private/clip.mp4")).first)
+    }
+
+    @Test fun fullTitleAndReadableMetadataSurviveTheDetailsRoute(){
+        val title="A long title ".repeat(20).trim()
+        val row=NexusUnifiedEntry(title,"Episode 12","Public catalogue",kind="video",
+            web="https://example.org/episode",filename="Episode 12.mp4",creators=listOf("Creator"))
+        val (shown,labels)=NexusOnlineFederationPolicy.sourceDetails(row)
+        assertEquals(title,shown)
+        assertEquals(listOf("example.org","Found through: Public catalogue","Creator","Episode 12.mp4","Episode 12"),labels)
+    }
+
     @Test fun interruptedReceiptRestoreCanRetryWithoutStartingOnlineWork() {
         val policy=NexusOnlineFederationPolicy
         assertTrue(policy.needsReceiptRetry(false,false,true,""))

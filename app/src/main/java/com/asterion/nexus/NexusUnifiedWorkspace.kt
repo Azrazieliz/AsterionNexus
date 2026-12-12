@@ -1058,8 +1058,8 @@ private fun NexusSearchTileBody(entry:NexusUnifiedEntry,onDismissRecommendation:
                 if(!hidden)preview(Modifier.widthIn(max=480.dp).fillMaxWidth(.42f).clip(RoundedCornerShape(6.dp)))
                 Column(Modifier.weight(1f).padding(start=if(hidden)0.dp else 10.dp)){
                     Text(identity.first,color=C_TEXT,fontWeight=FontWeight.Medium,fontSize=14.sp,
-                        maxLines=2,overflow=TextOverflow.Ellipsis)
-                    Text(identity.second,color=C_SILVER,fontSize=12.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
+                        maxLines=3,overflow=TextOverflow.Ellipsis)
+                    Text(identity.second,color=C_SILVER,fontSize=12.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
                     if(hidden)Text("Previews hidden",color=C_MUTED,fontSize=11.sp)
                 }
             }
@@ -1078,17 +1078,16 @@ private fun NexusSearchTileBody(entry:NexusUnifiedEntry,onDismissRecommendation:
             })
         }
     }
-    if(details)AlertDialog(onDismissRequest={details=false},title={Text(entry.title,maxLines=2)},
-        text={Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
-            entry.web?.let{address->
-                runCatching{Uri.parse(address).host}.getOrNull()?.let{Text(it,color=C_TEXT)}
-            }
-            Text("Found through: "+entry.sources.joinToString(", "),color=C_MUTED)
-            if(entry.creators.isNotEmpty())Text(entry.creators.joinToString(", "),color=C_MUTED)
-            entry.filename?.let{Text(it,color=C_MUTED)}
-            if(entry.detail.isNotBlank())Text(entry.detail,color=C_MUTED)
-        }},confirmButton={TextButton(onClick={details=false;action()}){Text("Acquire")}},
-        dismissButton={TextButton(onClick={details=false}){Text("Close")}})
+    if(details){
+        val (title,labels)=NexusOnlineFederationPolicy.sourceDetails(entry)
+        AlertDialog(onDismissRequest={details=false},title={Text("Source details")},
+            text={Column(Modifier.heightIn(max=420.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement=Arrangement.spacedBy(8.dp)){
+                Text(title,color=C_TEXT,fontWeight=FontWeight.Medium)
+                labels.forEach{Text(it,color=C_MUTED)}
+            }},confirmButton={TextButton(onClick={details=false;action()}){Text("Acquire")}},
+            dismissButton={TextButton(onClick={details=false}){Text("Close")}})
+    }
 }
 
 internal fun IndexedItem.nexusEntry()=NexusUnifiedEntry(title,
