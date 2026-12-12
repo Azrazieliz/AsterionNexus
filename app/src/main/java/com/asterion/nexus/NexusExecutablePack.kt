@@ -252,10 +252,25 @@ internal object NexusExecutablePack {
         return NexusPrivateReviewSource.intent(c, binding(retained.edition, entry), retained.grant.opening.trust)
     }
 
+    private fun retained(dir: File, pin: NexusPrivateReviewSource.Binding): Saved {
+        val result = saved(dir)
+        val edition = result.edition
+        require(binding(edition, edition.files.single { it.profile == pin.profile }) == pin)
+        return result
+    }
+
+    /** Preserved openings hash the complete file under the native read/work
+     * meter. Reuse the exact inspection ceilings rather than a 64 MiB default;
+     * this must never authorize computation, mutation or a task journal. */
+    fun inspectionBudget(c: Context, pin: NexusPrivateReviewSource.Binding, trust: JSONObject): JSONObject {
+        val opening = retained(directory(c, pin.key), pin).grant.opening
+        require(p.same(opening.trust, trust))
+        return NexusNativeTaskOptions.sessionBudget(opening)
+    }
+
     fun file(c: Context, pin: NexusPrivateReviewSource.Binding): File {
         val dir = directory(c, pin.key)
-        val edition = saved(dir).edition
-        require(binding(edition, edition.files.single { it.profile == pin.profile }) == pin)
+        retained(dir, pin)
         return original(dir, pin.profile)
     }
 

@@ -516,7 +516,9 @@ internal class NexusNativeSurface(
         if(busy||compute||disposed.get())return
         busy=true;action.isEnabled=false;dependencyAction.isEnabled=false
         io.execute{
-            val saved=runCatching{NexusNativeOpeningSettings.rememberDependencies(applicationContext,source,revision,productionProject,selected)}
+            val saved=runCatching{
+                if(!packedExecutable)NexusNativeOpeningSettings.rememberDependencies(applicationContext,source,revision,productionProject,selected)
+            }
             runOnUiThread{
                 if(disposed.get())return@runOnUiThread
                 busy=false;action.isEnabled=true;dependencyAction.isEnabled=!compute
@@ -524,7 +526,8 @@ internal class NexusNativeSurface(
                 saved.fold(onSuccess={
                     dependencyUris=selected;dependencyIssue=null;sessionInputs.addAll(selected)
                     dependencyAction.text=if(selected.isEmpty())"Files" else "Files ("+selected.size+")"
-                    status.text="Exact cooperating files retained. Native authority will be verified on opening."
+                    status.text=if(packedExecutable)"Files selected for this session only. Native authority will be verified on opening."
+                        else "Exact cooperating files retained. Native authority will be verified on opening."
                 },onFailure={status.text=it.message?:"Cooperating file access could not be retained"})
             }
         }

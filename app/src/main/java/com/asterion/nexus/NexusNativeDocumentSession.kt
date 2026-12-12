@@ -51,6 +51,8 @@ internal class NexusNativeDocumentSession private constructor(
                 if(b.kind=="first" || b.kind=="pack"){
                     require(expectedRevision==b.revision)
                     options.put("preservedBaselineSha256",b.sha)
+                    if(b.kind=="pack"&&inspectionTrust!=null)
+                        options.put("budget",NexusExecutablePack.inspectionBudget(context,b,inspectionTrust))
                 }
             }
             signal.throwIfCanceled()
