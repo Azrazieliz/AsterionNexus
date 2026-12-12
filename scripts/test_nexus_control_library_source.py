@@ -1,5 +1,6 @@
 """Regression checks for the manifest and the cross-app scope handoff."""
 import unittest
+import re
 from pathlib import Path
 from xml.etree import ElementTree
 
@@ -26,6 +27,11 @@ class ControlLibrarySource(unittest.TestCase):
 
     def test_binder_and_read_callback_do_not_take_caller_identity_or_paths(self):
         source = (SOURCE / "NexusControlLibraryProvider.kt").read_text()
+        original = (APP / "java" / "com" / "asterion" / "bridge" / "AsterionControlBridgeProvider.java").read_text()
+        saved = (SOURCE / "NexusControlGrants.kt").read_text()
+        owner = re.search(r'OWNER_SHA256\s*=\s*"([0-9a-f]{64})"', original).group(1)
+        self.assertIn(f'CERTIFICATE = "{owner}"', source)
+        self.assertIn(f'"{owner}"', saved)
         self.assertIn('getPackagesForUid(uid)?.toList() != listOf(PACKAGE)', source)
         self.assertIn('info.applicationInfo?.uid != uid', source)
         self.assertIn("getApkContentsSigners", (APP / "java" / "com" / "asterion" / "bridge" /
