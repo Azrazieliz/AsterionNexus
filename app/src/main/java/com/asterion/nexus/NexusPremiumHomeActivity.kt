@@ -633,7 +633,7 @@ private fun NexusHome(
         "Library" to listOf("Home","Folders"),
         "Organising" to listOf("Activity","Taxonomy","Review","Asterion Bridges"),
         "Downloading" to listOf("Modules","Suggestions","Search","Transfers"),
-        "Astra" to listOf("Art","Sound","Writer","Foundry")
+        "Astra" to listOf("Executables","Art","Sound","Writer","Foundry")
     )
     val navigationPrefs=remember(activity){activity.getSharedPreferences("nexus_library_navigation",Context.MODE_PRIVATE)}
     var libraryContext by rememberSaveable { mutableStateOf(

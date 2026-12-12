@@ -52,11 +52,23 @@ internal class NexusCreatorDraft : ViewModel() {
 }
 
 class NexusCreatorActivity : ComponentActivity() {
+    companion object {
+        private const val EXTRA_TYPE = "nexus.creator.initial-type"
+        /** Selection only. Never accept objectives, source URIs, approval or
+         * automatic actions from an Intent, even from another app screen. */
+        fun forType(context: android.content.Context, profile: String): Intent {
+            require(profile in NexusInitialBaselines.profiles)
+            return Intent(context, NexusCreatorActivity::class.java).putExtra(EXTRA_TYPE, profile)
+        }
+    }
+
     private var foreground by mutableIntStateOf(0)
     override fun onResume() { super.onResume(); foreground++ }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val draft = ViewModelProvider(this)[NexusCreatorDraft::class.java]
+        if (savedInstanceState == null)
+            draft.profile = intent.getStringExtra(EXTRA_TYPE)?.takeIf { it in NexusInitialBaselines.profiles }.orEmpty()
         setContent { NexusSkin { Creator(draft) } }
     }
 
@@ -194,7 +206,8 @@ class NexusCreatorActivity : ComponentActivity() {
                         Text("Retain read access to these originals for recovery.")
                         if (acquire) {
                             Text(NexusCreatorFit.component(profile), style = type.titleMedium)
-                            Text("Fit one component to only these originals. This saves private parameters, not a signed Executable, a benchmark or a publication.")
+                            Text("Fit one component to only these originals. The phone retains private study samples and optimizer state (up to 128 MiB of sample and state storage per run). No publication, benchmark or signed Executable.")
+                            Text("16 steps · four resumable stages", style = type.labelLarge)
                             Text(NexusCreatorFit.needs(profile), style = type.bodySmall)
                             Row(Modifier.fillMaxWidth().toggleable(permission) { permission = it }.heightIn(min = 48.dp),
                                 verticalAlignment = Alignment.CenterVertically) {
@@ -318,6 +331,9 @@ class NexusCreatorActivity : ComponentActivity() {
             }
             HorizontalDivider()
             Text("Native tools", style = MaterialTheme.typography.titleMedium)
+            if (draft.profile == "K07") TextButton(onClick = {
+                startActivity(Intent(this@NexusCreatorActivity, NexusNativeMigrationActivity::class.java))
+            }) { Text("K07 migration and authority") }
             TextButton(onClick = { acquisition() }) { Text("Acquisition, review and recovery") }
             TextButton(onClick = { startActivity(Intent(this@NexusCreatorActivity, NexusFirstFilesActivity::class.java)) }) {
                 Text("First editions and benchmarks")

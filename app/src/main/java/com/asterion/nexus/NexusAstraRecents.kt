@@ -10,7 +10,7 @@ internal object NexusAstraRecents {
     data class Entry(val uri:Uri,val specialist:String,val mode:String,val project:String,
                      val namespace:String,val profile:String,val revision:String,val opened:Long)
     private fun prefs(c:Context)=c.getSharedPreferences("nexus_astra_workspaces",Context.MODE_PRIVATE)
-    private val specialists=setOf("Art","Sound","Writer","Foundry")
+    private val specialists=setOf("Art","Sound","Writer","Foundry","Executables")
     internal fun workspaceKey(specialist:String,mode:String,project:String)="$specialist:$mode:$project"
     internal fun validProfile(specialist:String,mode:String,profile:String)=specialist in specialists&&
         NexusAstraProfiles.modes(specialist).any{it.id==mode&&it.profile==profile}

@@ -165,7 +165,7 @@ internal fun NexusLibraryHome(
         "Review" to "Review","Activity" to "Automation",
         "Transfers" to "Downloads",AcquisitionModule.Models.route to "Followed models",
         "EpisodeAssembly" to "Episode assembly","Astra:Art" to "Art", "Astra:Sound" to "Sound",
-        "Astra:Writer" to "Writer","Astra:Foundry" to "Foundry")
+        "Astra:Writer" to "Writer","Astra:Foundry" to "Foundry","Astra:Executables" to "Executables")
     var shortcuts by remember{mutableStateOf(prefs.getStringSet("shortcuts",emptySet()).orEmpty().toSet())}
     var suggestionEpoch by remember{mutableIntStateOf(0)}
     var acquiring by remember{mutableStateOf(false)}

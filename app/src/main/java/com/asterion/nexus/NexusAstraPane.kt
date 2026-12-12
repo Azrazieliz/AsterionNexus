@@ -37,6 +37,7 @@ import java.io.File
 internal object NexusAstraProfiles {
     data class Mode(val id:String,val title:String,val profile:String)
     fun modes(specialist:String)=when(specialist){
+        "Executables"->NexusInitialBaselines.profiles.filterKeys{it.startsWith("E")}.map{(code,name)->Mode(code,name,code)}
         "Sound"->listOf(Mode("music","Music and sound effects","E05"),Mode("voice","Voice","E06"))
         "Writer"->listOf(Mode("writing","Writing","E07"))
         "Foundry"->listOf(Mode("geometry","3D construction","E03"),Mode("animation","Animation","E04"))
@@ -53,7 +54,14 @@ internal object NexusAstraProfiles {
     val prefs=remember(activity){activity.getSharedPreferences("nexus_astra_workspaces",Context.MODE_PRIVATE)}
     val scope=rememberCoroutineScope()
     val modes=remember(specialist){NexusAstraProfiles.modes(specialist)}
-    var modeId by rememberSaveable(specialist){mutableStateOf(prefs.getString("mode:$specialist",modes.first().id).orEmpty())}
+    val executables=specialist=="Executables"
+    var restoring by remember(specialist){mutableStateOf(prefs.getString("restoreSpecialist",null)==specialist)}
+    var modeId by rememberSaveable(specialist){mutableStateOf(
+        if(executables&&!restoring)"" else prefs.getString("mode:$specialist",modes.first().id).orEmpty())}
+    if(executables&&!restoring&&modes.none{it.id==modeId}){
+        NexusExecutableChooser(modes,modifier){modeId=it.id}
+        return
+    }
     val mode=modes.firstOrNull{it.id==modeId}?:modes.first()
     var projectId by rememberSaveable{mutableStateOf(prefs.getString("project","").orEmpty())}
     val workspace=NexusAstraRecents.workspaceKey(specialist,mode.id,projectId)
@@ -63,7 +71,6 @@ internal object NexusAstraProfiles {
     var selectedRevision by remember(workspace){mutableStateOf(prefs.getString("revision:$workspace",null))}
     var selectionVersion by remember(workspace){mutableIntStateOf(0)}
     var pendingWorkspace by rememberSaveable{mutableStateOf<String?>(null)}
-    var restoring by remember(specialist){mutableStateOf(prefs.getString("restoreSpecialist",null)==specialist)}
     LaunchedEffect(specialist){
         if(restoring){
             val restored=prefs.getString("restoreMode",null)
@@ -209,11 +216,13 @@ internal object NexusAstraProfiles {
                 finally{loading=false}
             }
         }){Text("Create")}},dismissButton={TextButton(onClick={creatingProject=false}){Text("Cancel")}})
+    BackHandler(enabled=executables&&selectedUri.isEmpty()&&pendingWorkspace==null){modeId=""}
     Column(modifier){
         if(LocalNexusChromeVisible.current&&selectedUri.isNotEmpty())Row(
             Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal=8.dp),
             horizontalArrangement=Arrangement.spacedBy(4.dp)){
-            Box{
+            if(executables) TextButton(onClick={modeId=""},enabled=pendingWorkspace==null){Text("Executables · "+mode.profile)}
+            else Box{
                 TextButton(onClick={chooseMode=true}){Text(mode.title)}
                 DropdownMenu(chooseMode,{chooseMode=false}){
                     modes.forEach{item->DropdownMenuItem(text={Text(item.title)},onClick={modeId=item.id;chooseMode=false})}
@@ -269,7 +278,12 @@ internal object NexusAstraProfiles {
                 contentPadding=PaddingValues(start=16.dp,end=16.dp,top=12.dp,bottom=100.dp),
                 verticalArrangement=Arrangement.spacedBy(10.dp)){
                 item(key="active"){
-                    Surface(Modifier.fillMaxWidth(),shape=RoundedCornerShape(18.dp),color=NexusVisual.panel){
+                    if(executables){
+                        NexusExecutableCommands(mode,projectTitle,idle,{modeId=""},{chooseFile()})
+                        if(projectId.isNotBlank())TextButton(onClick={showProjectFiles=true},enabled=idle){
+                            Text("All project files and revisions")
+                        }
+                    }else Surface(Modifier.fillMaxWidth(),shape=RoundedCornerShape(18.dp),color=NexusVisual.panel){
                         Column(Modifier.padding(18.dp),verticalArrangement=Arrangement.spacedBy(10.dp)){
                             Text("Astra  /  "+specialist+"  ·  "+mode.profile,color=NexusVisual.muted,fontSize=13.sp)
                             Text(mode.title,color=NexusVisual.text,style=MaterialTheme.typography.headlineSmall,
@@ -280,13 +294,14 @@ internal object NexusAstraProfiles {
                                 colors=ButtonDefaults.buttonColors(containerColor=NexusVisual.silver,contentColor=NexusVisual.canvas)){
                                 Text("Open .asterion file")
                             }
+                            TextButton(onClick={onSpecialist("Executables")},enabled=idle){Text("Executables")}
                             if(projectId.isNotBlank())TextButton(onClick={showProjectFiles=true},enabled=idle){
                                 Text("All project files and revisions")
                             }
                         }
                     }
                 }
-                if(modes.size>1)item(key="modes"){
+                if(modes.size>1&&!executables)item(key="modes"){
                     BoxWithConstraints(Modifier.fillMaxWidth()){
                         val columns=if(maxWidth>=322.dp*LocalDensity.current.fontScale)2 else 1
                         Column(verticalArrangement=Arrangement.spacedBy(6.dp)){
