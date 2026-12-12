@@ -2604,6 +2604,9 @@ object StandaloneRuntime {
                 "automation_stage_failures" to 0,
             )
 
+        val selected = nexusRatingSource(imageId)
+            ?.takeIf { it.uri == record.uri && it.bytes == record.sizeBytes }
+            ?: return automationFingerprintSourceChanged()
         val parsed = Uri.parse(record.uri)
         val localFile = stagedRemote ?: parsed.takeIf { it.scheme.equals("file", true) }
             ?.path?.let(::File)
@@ -2621,21 +2624,25 @@ object StandaloneRuntime {
         // fingerprint read. Do not apply evidence to a different catalogue row.
         val current = repository.getImageRecordsByIds(listOf(imageId)).firstOrNull()
         if (current == null || current.uri != record.uri || current.sizeBytes != record.sizeBytes ||
-            nexusArtworkCatalogStore().hasSourceConflict(imageId)) {
-            return mapOf("ok" to false, "status" to "source_identity_conflict",
-                "automation_state" to "retry_required", "automation_skipped" to 1,
-                "message" to "Source changed during fingerprint validation; previous evidence retained.")
-        }
+            !selected.matchesRevision(nexusRatingSource(imageId)) ||
+            nexusArtworkCatalogStore().hasSourceConflict(imageId)) return automationFingerprintSourceChanged()
         // Fingerprinting may block on a provider. Commit its observations only
         // if this is still the run that requested it, after the read finishes.
         return commitAutomationResult(generation) {
-            applyAutomationImageInspection(imageId, record, inspection)
+            if (!selected.matchesRevision(nexusRatingSource(imageId))) automationFingerprintSourceChanged()
+            else applyAutomationImageInspection(imageId, record, selected, inspection)
         }
     }
+
+    private fun automationFingerprintSourceChanged(): Map<String, Any> =
+        mapOf("ok" to false, "status" to "source_identity_conflict",
+            "automation_state" to "retry_required", "automation_skipped" to 1,
+            "message" to "Source changed during fingerprint validation; previous evidence retained.")
 
     private fun applyAutomationImageInspection(
         imageId: Int,
         record: LocalRepository.ImageRecord,
+        selected: NexusRatingSource,
         inspection: ImageFingerprintInspection,
     ): Map<String, Any>? {
         if (inspection.status == "unreadable") {
@@ -2682,7 +2689,8 @@ object StandaloneRuntime {
             )
         }
 
-        nexusRecordImageGeometry(imageId,record.uri,fingerprint.width,fingerprint.height)
+        if (!nexusRecordImageGeometry(imageId, selected, fingerprint.width, fingerprint.height))
+            return automationFingerprintSourceChanged()
         val exact = resolutionStore.findExactDuplicate(imageId, fingerprint.sha256)
         val visual = if (exact == null) {
             resolutionStore
