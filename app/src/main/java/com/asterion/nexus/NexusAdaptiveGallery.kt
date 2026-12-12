@@ -187,6 +187,8 @@ internal fun <T> NexusAdaptiveGallery(
     entriesComplete:Boolean=true,
     restoreCanPage:Boolean=false,
     onMissingAnchor:()->Unit={},
+    animationCandidate:(T)->Boolean={false},
+    allowAnimation:Boolean=true,
     cell:@Composable (T,Modifier,(Float)->Unit)->Unit
 ){
     val context=androidx.compose.ui.platform.LocalContext.current.applicationContext
@@ -277,6 +279,31 @@ internal fun <T> NexusAdaptiveGallery(
             rows.getOrNull(last)?.end?.minus(1)?:if(last>=rows.size)entries.lastIndex else -1
         }.collect{onVisibleCurrent(it)}
     }
+    // Admit at most one sufficiently visible GIF. Release the old decoder
+    // while scrolling and before a new original is opened.
+    val animationsAllowed=NexusInlinePreviewAllowed(allowAnimation)
+    val latestCandidate by rememberUpdatedState(animationCandidate)
+    val latestEntries by rememberUpdatedState(entries)
+    var animatedKey by remember(anchorScope){mutableStateOf<String?>(null)}
+    LaunchedEffect(list,rows,keys,animationsAllowed){
+        animatedKey=null
+        if(animationsAllowed)snapshotFlow{
+            if(list.isScrollInProgress||pinching)null else {
+                val info=list.layoutInfo
+                val candidates=info.visibleItemsInfo.mapNotNull{visible->
+                    val row=rows.getOrNull(visible.index)?:return@mapNotNull null
+                    val index=(row.start until row.end).firstOrNull{
+                        latestEntries.getOrNull(it)?.let(latestCandidate)==true
+                    }?:return@mapNotNull null
+                    NexusVideoViewportPolicy.Candidate(keys[index],visible.offset,visible.size)
+                }
+                NexusVideoViewportPolicy.centered(info.viewportStartOffset,info.viewportEndOffset,candidates)
+            }
+        }.collectLatest{candidate->
+            animatedKey=null
+            if(candidate!=null){kotlinx.coroutines.delay(300L);animatedKey=candidate}
+        }
+    }
     BoxWithConstraints(modifier.fillMaxWidth()){
         val width=maxWidth
         LazyColumn(state=list,modifier=Modifier.fillMaxSize().pointerInput(Unit){
@@ -316,6 +343,7 @@ internal fun <T> NexusAdaptiveGallery(
                         val item=entries[i]
                         val id=keys[i]
                         key(id){
+                            CompositionLocalProvider(LocalNexusAnimatedTile provides (animationsAllowed&&animatedKey==id)){
                             cell(item,Modifier.width((height*proportions[i]).coerceAtLeast(1.dp)).height(height)){measured->
                                 if(measured.isFinite()&&measured>0f){
                                     val value=NexusGalleryRows.ratio(measured)
@@ -323,6 +351,7 @@ internal fun <T> NexusAdaptiveGallery(
                                     if(abs(value-proportions[i])>proportions[i]*.01f)pending[i]=id to value
                                     else pending.remove(i)
                                 }
+                            }
                             }
                         }
                     }

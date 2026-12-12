@@ -398,6 +398,8 @@ internal fun NexusDeviceFolders(
                 contentPadding=PaddingValues(bottom=4.dp),
                 anchorScope=anchorContext,entriesComplete=!busy&&!next&&problem.isBlank(),
                 restoreCanPage=next&&!busy&&rows.isNotEmpty(),onMissingAnchor={requestPage()},
+                animationCandidate={!it.folder&&NexusAnimatedTile.isGif(it.mime,it.name)},
+                allowAnimation=selected.isEmpty(),
                 footer={
                     if(shown.isEmpty()&&!busy&&!next&&problem.isBlank())Text("No matching files",color=NexusVisual.muted,modifier=Modifier.padding(12.dp))
                     if(next&&!busy&&rows.isNotEmpty())TextButton(onClick={requestPage()},modifier=Modifier.fillMaxWidth()){Text("More files")}
@@ -465,8 +467,10 @@ private val localPreviewSlots=Dispatchers.IO.limitedParallelism(2)
 @Composable
 private fun DeviceTile(row:DeviceChild,selected:Boolean,cellSize:Modifier,onRatio:(Float)->Unit,onLong:()->Unit,onOpen:()->Unit){
     val context=LocalContext.current
-    val preview by produceState<Bitmap?>(null,row.uri,row.modified,row.size){
-        if(!row.folder)value=withContext(localPreviewSlots){
+    val animate=LocalNexusAnimatedTile.current&&!row.folder&&NexusAnimatedTile.isGif(row.mime,row.name)
+    val restored=NexusPreviewRestoration.version(row.uri)
+    val preview by key(row.uri,row.modified,row.size,animate,restored){produceState<Bitmap?>(null,row.uri,row.modified,row.size,animate,restored){
+        if(!row.folder&&!animate)value=withContext(localPreviewSlots){
             runCatching{
                 NexusDevicePreviews.load(context,row.uri,row.name,row.mime,row.size,row.modified,false)
             }.getOrElse{e->
@@ -474,11 +478,12 @@ private fun DeviceTile(row:DeviceChild,selected:Boolean,cellSize:Modifier,onRati
                 null
             }
         }
-    }
+    }}
     preview?.let{bitmap->SideEffect{onRatio(bitmap.width.toFloat()/bitmap.height.coerceAtLeast(1))}}
     Box(cellSize.background(NexusVisual.imageBackdrop)
         .combinedClickable(onClick=onOpen,onLongClick=onLong),contentAlignment=Alignment.Center){
-        if(preview!=null)Image(preview!!.asImageBitmap(),row.name,Modifier.fillMaxSize(),contentScale=ContentScale.Fit)
+        if(animate)NexusAnimatedTile.Render(row.uri,row.name,Modifier.fillMaxSize(),onRatio)
+        else if(preview!=null)Image(preview!!.asImageBitmap(),row.name,Modifier.fillMaxSize(),contentScale=ContentScale.Fit)
         else Column(Modifier.padding(9.dp),horizontalAlignment=Alignment.CenterHorizontally){
             if(row.folder)NexusActionMark("Folder",NexusVisual.muted,24)
             else Text(row.name.substringAfterLast('.',"File").uppercase(),color=NexusVisual.muted,fontSize=11.sp)

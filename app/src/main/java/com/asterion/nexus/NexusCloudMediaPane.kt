@@ -795,10 +795,13 @@ internal fun NexusCloudMediaPane(
                         }
                     },onVisible={last=it},contentPadding=PaddingValues(bottom=4.dp),
                     anchorScope=anchorContext,entriesComplete=allPagesLoaded,
-                    restoreCanPage=hasMore&&!busy,onMissingAnchor={requestMore()}){item,cellSize,onRatio->
+                    restoreCanPage=hasMore&&!busy,onMissingAnchor={requestMore()},
+                    animationCandidate={NexusAnimatedTile.isGif(it.mime,it.name)},
+                    allowAnimation=gallerySelection==null&&selectedKeys.isEmpty()){item,cellSize,onRatio->
                         val book=NexusFolderPolicy.visible("Books",item.path,item.mime,false)
                         val visual=book||item.mime.startsWith("image/")||item.mime.startsWith("video/")
-                        val state=if(visual)cloudPreviewState(item,clients,previewDispatcher,book) else null
+                        val animate=LocalNexusAnimatedTile.current&&NexusAnimatedTile.isGif(item.mime,item.name)
+                        val state=if(visual&&!animate)cloudPreviewState(item,clients,previewDispatcher,book) else null
                         val bitmap=state?.image
                         bitmap?.let{image->SideEffect{onRatio(image.width.toFloat()/image.height.coerceAtLeast(1))}}
                         val chosen=item.version in selectedKeys
@@ -806,7 +809,9 @@ internal fun NexusCloudMediaPane(
                             .background(NexusVisual.imageBackdrop)
                             .combinedClickable(onLongClick={toggle(item)},onClick={open(item)}),
                             contentAlignment=Alignment.Center){
-                            if(bitmap!=null){
+                            if(animate){
+                                NexusAnimatedTile.Render(item.uri,item.name,Modifier.fillMaxSize(),onRatio)
+                            }else if(bitmap!=null){
                                 Image(bitmap.asImageBitmap(),item.name,Modifier.fillMaxSize(),contentScale=ContentScale.Fit)
                             }else if(state!=null&&!chosen){
                                 NexusPreviewRecovery(item.name,state)
