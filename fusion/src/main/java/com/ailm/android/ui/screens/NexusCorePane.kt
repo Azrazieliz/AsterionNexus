@@ -294,25 +294,31 @@ private fun AutomationMetric(label:String,value:Int){
  * original. No new taxonomy, recognizer, rating store or donor Activity. */
 @Composable
 fun NexusCoreArtworkMetadata(imageId:Int,revision:Int,onClose:()->Unit){
-    NexusCoreArtworkMetadata(imageId,revision,0,onClose)
+    NexusCoreArtworkMetadata(imageId,revision,0,onClose=onClose)
 }
 
 @Composable
-fun NexusCoreArtworkMetadata(imageId:Int,revision:Int,geometryRevision:Int,onClose:()->Unit){
+fun NexusCoreArtworkMetadata(imageId:Int,revision:Int,geometryRevision:Int,
+                             expected:StandaloneRuntime.NexusRatingSource?=null,onClose:()->Unit){
     val vm:AppViewModel=viewModel()
     // Analysis and geometry updates refresh the same image, not a new
     // viewer. Keep the existing controls mounted and avoid losing scroll
     // and editing context while refreshing that selected artwork.
-    var ready by remember(imageId){mutableStateOf(false)}
-    var refreshing by remember(imageId){mutableStateOf(true)}
-    var error by remember(imageId){mutableStateOf<String?>(null)}
-    var retry by remember(imageId){mutableIntStateOf(0)}
-    var loadedRevision by remember(imageId){mutableStateOf<Int?>(null)}
-    LaunchedEffect(imageId,revision,geometryRevision,retry){
+    var ready by remember(imageId,expected){mutableStateOf(false)}
+    var refreshing by remember(imageId,expected){mutableStateOf(true)}
+    var error by remember(imageId,expected){mutableStateOf<String?>(null)}
+    var retry by remember(imageId,expected){mutableIntStateOf(0)}
+    var loadedRevision by remember(imageId,expected){mutableStateOf<Int?>(null)}
+    LaunchedEffect(imageId,revision,geometryRevision,retry,expected){
         refreshing=true;error=null
         try{
-            val row=com.ailm.android.runtime.NexusMetadataRead.read{StandaloneRuntime.searchByImageId(imageId)}
-                ?:throw IllegalStateException("The selected artwork is not indexed")
+            val row=com.ailm.android.runtime.NexusMetadataRead.read{
+                val current=StandaloneRuntime.searchByImageId(imageId)
+                if(expected!=null&&(current?.get("uri")!=expected.uri||
+                    !expected.matchesRevision(StandaloneRuntime.nexusRatingSource(imageId))))
+                    throw ArtworkSourceChanged()
+                current
+            }?:throw IllegalStateException("The selected artwork is not indexed")
             if(loadedRevision==revision){
                 // Late bounds are not new analysis. Do not clear the visible
                 // rating or start a second concurrent viewer/score lookup.
@@ -324,6 +330,10 @@ fun NexusCoreArtworkMetadata(imageId:Int,revision:Int,geometryRevision:Int,onClo
             }
             ready=true
         }catch(cancelled:CancellationException){throw cancelled}
+        catch(_:ArtworkSourceChanged){
+            ready=false;loadedRevision=null
+            error="Original changed or is no longer available. Reopen metadata."
+        }
         catch(failure:Exception){error=failure.message?:"Artwork metadata unavailable"}
         finally{refreshing=false}
     }
@@ -349,3 +359,5 @@ fun NexusCoreArtworkMetadata(imageId:Int,revision:Int,geometryRevision:Int,onClo
         }
     }
 }
+
+private class ArtworkSourceChanged:IllegalStateException()

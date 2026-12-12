@@ -44,11 +44,11 @@ internal object NexusArtworkAnalysis {
     internal fun lookupSha(sha:String?,cloud:Boolean,locationSelected:Boolean):String? =
         if(cloud||locationSelected)null else sha
 
-    private data class Selection(val id:Int,val source:String,val remote:NexusCloudOperations.Remote?,
-                                 val locationSelected:Boolean)
+    internal data class Selection(val id:Int,val pin:StandaloneRuntime.NexusRatingSource,
+                                  val remote:NexusCloudOperations.Remote?,val locationSelected:Boolean)
 
-    private fun registerSelection(activity:Activity,uri:Uri,mime:String,name:String,
-                                  onCloudRating:((String)->Unit)?,expectedId:Int?=null):Selection {
+    internal fun registerSelection(activity:Activity,uri:Uri,mime:String,name:String,
+                                   onCloudRating:((String)->Unit)?,expected:Selection?=null):Selection {
         val context = activity.applicationContext
         val resolver = context.contentResolver
         val cloud = uri.authority == FgTeraboxDocumentsProvider.AUTHORITY
@@ -104,7 +104,9 @@ internal object NexusArtworkAnalysis {
         val existing=stored?.imageId?:StandaloneRuntime.nexusArtworkId(uri.toString(),lookupSha(sha,cloud,locationSelected))
         // An open metadata pane is pinned to one catalogue item. Do not
         // register a replacement or adopt its rating after a changed lookup.
-        check(expectedId==null||existing==expectedId){"Artwork selection changed. Reopen metadata."}
+        check(expected==null||(existing==expected.id&&remote==expected.remote&&locationSelected==expected.locationSelected)){
+            "Artwork selection changed. Reopen metadata."
+        }
         val id=existing?:StandaloneRuntime.nexusRegisterSelectedArtwork(uri.toString(),folder,name,mime,length)
         ensureActive()
         val localSource=if(remote==null)checkNotNull(StandaloneRuntime.nexusLocalRatingSource(id,coreUri,sha)){
@@ -112,6 +114,9 @@ internal object NexusArtworkAnalysis {
         }else null
         if(remote!=null)check(StandaloneRuntime.nexusArtworkCatalogStore().matchesOriginal(
             id,remote.account,remote.path,remote.fsId,remote.md5)){"Original changed during registration"}
+        val pin=localSource?:checkNotNull(StandaloneRuntime.nexusRatingSource(id))
+        check((remote==null||pin.uri==coreUri)&&(pin.bytes==null||pin.bytes==length)&&
+            (expected==null||expected.pin.matchesRevision(pin))){"Original changed. Reopen metadata."}
         // Adopt a previously saved verified file rating only if Core does not
         // already contain a manual rating. Conflicting scores remain intact.
         if(sha!=null){
@@ -143,24 +148,27 @@ internal object NexusArtworkAnalysis {
                 }
             }
         }
-        return Selection(id,localSource?.uri?:coreUri,remote,locationSelected)
+        check(pin.matchesRevision(StandaloneRuntime.nexusRatingSource(id))){"Original changed. Reopen metadata."}
+        return Selection(id,pin,remote,locationSelected)
     }
 
-    internal fun analyze(activity: Activity, uri: Uri, mime: String, name: String, expectedId:Int?=null): String {
-        val selected=registerSelection(activity,uri,mime,name,null,expectedId)
-        val response=StandaloneRuntime.runAutonomousImageWorkflow(mapOf("image_id" to selected.id,
-            "retain_original_location" to true, "independent_request" to true))
+    internal fun analyze(activity: Activity, uri: Uri, mime: String, name: String, expected:Selection?=null): String {
+        val selected=registerSelection(activity,uri,mime,name,null,expected)
+        val response=StandaloneRuntime.runSelectedArtworkWorkflow(selected.id,selected.pin)
         // The metadata pane refreshes its own evidence below the compact
         // status. The standalone dialog must use the same scoped projection,
         // never the unfiltered subject cache or a previous run's observations.
-        val retained=if(expectedId!=null||response["ok"]!=true)null else try{
-            StandaloneRuntime.nexusRetainedEvidence(activity,selected.id,selected.source)
+        val retained=if(expected!=null||response["ok"]!=true)null else try{
+            StandaloneRuntime.nexusRetainedEvidence(activity,selected.id,selected.pin.uri)
         }catch(_:Exception){null}
         if(selected.locationSelected)NexusLibraryProvider.selectedOriginal(activity,uri)
         selected.remote?.let{remote->
             FgTeraboxClient.forScope(activity,remote.account).requireScope(remote.account)
             check(StandaloneRuntime.nexusArtworkCatalogStore().matchesOriginal(
                 selected.id,remote.account,remote.path,remote.fsId,remote.md5)){"Artwork source changed. Reopen metadata."}
+        }
+        check(selected.pin.matchesRevision(StandaloneRuntime.nexusRatingSource(selected.id))){
+            "Artwork source changed. Reopen metadata."
         }
         return report(response,retained)
     }

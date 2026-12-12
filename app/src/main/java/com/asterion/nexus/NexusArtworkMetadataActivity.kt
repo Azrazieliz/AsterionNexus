@@ -51,7 +51,7 @@ class NexusArtworkMetadataActivity:ComponentActivity(){
                 var retry by remember{mutableIntStateOf(0)}
                 var revision by remember{mutableIntStateOf(0)}
                 var geometryRevision by remember{mutableIntStateOf(0)}
-                var id by remember{mutableIntStateOf(0)}
+                var selection by remember(uri){mutableStateOf<NexusArtworkAnalysis.Selection?>(null)}
                 var error by remember{mutableStateOf<String?>(null)}
                 var status by remember{mutableStateOf("")}
                 var analysing by remember{mutableStateOf(false)}
@@ -82,19 +82,19 @@ class NexusArtworkMetadataActivity:ComponentActivity(){
                     catch(_:Exception){summary="Personal rating unavailable"}
                 }
                 LaunchedEffect(retry){
-                    id=0;error=null
+                    selection=null;error=null
                     try{
                         // Launch status delivery on this attempt's UI scope, not
                         // the worker thread or an Activity-wide scope. A timed-out
                         // or disposed registration must not overwrite a retry.
                         val attempt=this@LaunchedEffect
                         val registered=NexusMetadataRead.read(12_000L){
-                            NexusArtworkAnalysis.register(this@NexusArtworkMetadataActivity,uri,mime,title){ retained->
-                                attempt.launch { if(id==0&&error==null)summary=retained }
-                            }
+                            NexusArtworkAnalysis.registerSelection(this@NexusArtworkMetadataActivity,uri,mime,title,{ retained->
+                                attempt.launch { if(selection==null&&error==null)summary=retained }
+                            })
                         }
-                        check(registered>0){"The selected artwork has no current catalogue entry."}
-                        id=registered
+                        check(registered.id>0){"The selected artwork has no current catalogue entry."}
+                        selection=registered
                     }catch(cancelled:CancellationException){throw cancelled}
                     catch(failure:Exception){
                         if(cloud)summary=null
@@ -103,9 +103,9 @@ class NexusArtworkMetadataActivity:ComponentActivity(){
                 }
                 // Original dimension inspection can require a remote read.
                 // Present the registered metadata independently of that read.
-                LaunchedEffect(id){
-                    val registered=id
-                    if(registered<=0)return@LaunchedEffect
+                LaunchedEffect(selection){
+                    val opened=selection?:return@LaunchedEffect
+                    val registered=opened.id
                     try{
                         val recorded=NexusMetadataRead.read{
                             val host=this@NexusArtworkMetadataActivity
@@ -113,15 +113,17 @@ class NexusArtworkMetadataActivity:ComponentActivity(){
                                 ?:return@read false
                             val source=if(uri.authority==com.openlocal.office.core.FgTeraboxDocumentsProvider.AUTHORITY){
                                 val live=NexusCloudIdentity.selected(host,uri,requireChecksum=false)
+                                if(live!=opened.remote)return@read false
                                 val stored=NexusCloudIdentity.boundArtwork(host,uri,live)
                                 if(stored!=null&&stored.imageId!=registered)return@read false
                                 stored?.uri?:uri.toString()
                             }else uri.toString()
-                            if(Thread.currentThread().isInterrupted||host.isFinishing||host.isDestroyed)return@read false
+                            if(source!=opened.pin.uri||Thread.currentThread().isInterrupted||
+                                host.isFinishing||host.isDestroyed)return@read false
                             com.ailm.android.runtime.StandaloneRuntime.nexusRecordImageGeometry(
-                                registered,source,geometry.first,geometry.second)
+                                registered,opened.pin,geometry.first,geometry.second)
                         }
-                        if(recorded&&id==registered)geometryRevision++
+                        if(recorded&&selection==opened)geometryRevision++
                     }catch(cancelled:CancellationException){throw cancelled}
                     catch(_:Exception){/* Keep unverified geometry unknown. */}
                 }
@@ -135,12 +137,12 @@ class NexusArtworkMetadataActivity:ComponentActivity(){
                         TextButton(onClick={finish()}){NexusActionMark("Back",NexusVisual.silver,22,"Return to artwork")}
                         Text(title,Modifier.weight(1f),maxLines=1,overflow=TextOverflow.Ellipsis)
                         TextButton(enabled=!analysing,onClick={nativePicker.launch(arrayOf("*/*"))}){Text("Identify")}
-                        TextButton(enabled=id>0&&!analysing,onClick={
-                            val selectedId=id
+                        TextButton(enabled=selection!=null&&!analysing,onClick=analyse@{
+                            val opened=selection?:return@analyse
                             analysing=true;status="Analysing original"
                             scope.launch{
                                 try{
-                                    status=withContext(Dispatchers.IO){NexusArtworkAnalysis.analyze(this@NexusArtworkMetadataActivity,uri,mime,title,selectedId)}
+                                    status=withContext(Dispatchers.IO){NexusArtworkAnalysis.analyze(this@NexusArtworkMetadataActivity,uri,mime,title,opened)}
                                     revision++
                                 }catch(cancelled:CancellationException){throw cancelled}
                                 catch(failure:Exception){status=failure.message.orEmpty().ifBlank{"Analysis unavailable"}.take(250)}
@@ -154,7 +156,8 @@ class NexusArtworkMetadataActivity:ComponentActivity(){
                         style=MaterialTheme.typography.bodySmall,maxLines=3,overflow=TextOverflow.Ellipsis)
                     val details:@Composable (Modifier)->Unit={extent->
                     Box(extent){
-                        if(id>0)NexusCoreArtworkMetadata(id,revision,geometryRevision){finish()}
+                        val opened=selection
+                        if(opened!=null)NexusCoreArtworkMetadata(opened.id,revision,geometryRevision,opened.pin){finish()}
                         else Column(Modifier.align(Alignment.Center),horizontalAlignment=Alignment.CenterHorizontally){
                             Text(mime,style=MaterialTheme.typography.bodySmall)
                             Text(summary?:(if(error==null)"Reading personal rating…" else "Personal rating unavailable"),

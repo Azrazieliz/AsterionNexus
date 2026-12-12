@@ -1941,7 +1941,18 @@ object StandaloneRuntime {
         finally { autonomousImageGate.unlock() }
     }
 
-    private fun runAutonomousImageWorkflowLocked(payload: Map<String, Any>): Map<String, Any> {
+    /** Recheck after waiting for the analysis gate and at each existing
+     * cancellation boundary. A reused catalogue id is not a selection. */
+    fun runSelectedArtworkWorkflow(imageId:Int,pinned:NexusRatingSource):Map<String,Any> {
+        autonomousImageGate.lockInterruptibly()
+        try {
+            return runAutonomousImageWorkflowLocked(mapOf("image_id" to imageId,
+                "retain_original_location" to true, "independent_request" to true),pinned)
+        } finally { autonomousImageGate.unlock() }
+    }
+
+    private fun runAutonomousImageWorkflowLocked(payload: Map<String, Any>,
+                                                  pinned:NexusRatingSource?=null): Map<String, Any> {
         ensureInitialized()
         val imageId = payload["image_id"].toIntOrNullValue()
             ?: return mapOf("ok" to false, "status" to "invalid", "message" to "image_id is required")
@@ -1951,7 +1962,8 @@ object StandaloneRuntime {
             (payload["automation_generation"] as? Number)?.toLong() ?: automationGeneration()
         } else null
         fun runCurrent(): Boolean = !Thread.currentThread().isInterrupted &&
-            (generation == null || automationRunIsCurrent(generation))
+            (generation == null || automationRunIsCurrent(generation)) &&
+            (pinned==null || pinned.matchesRevision(nexusRatingSource(imageId)))
         fun stage(message: String) { if (generation != null) updateAutomationStage(message, generation) }
         if (!runCurrent()) return interruptedAutomationResult()
 
@@ -1964,6 +1976,7 @@ object StandaloneRuntime {
         // separately for whole-file hashing, bitmap decoding, OCR and Qwen.
         val startedAt = SystemClock.elapsedRealtime()
         val source = repository.getImageRecordsByIds(listOf(imageId)).firstOrNull()
+        if(pinned!=null && (source?.uri!=pinned.uri || !runCurrent()))return interruptedAutomationResult()
         stage("Opening source and validating fingerprint for image #$imageId")
         // Every SAF/content image must be opened once and passed as a verified
         // local file to OCR, ONNX and Qwen. A successful model probe alone did
@@ -1972,9 +1985,12 @@ object StandaloneRuntime {
             stageAiImageSource(imageId, record.uri, record.filename, record.sizeBytes ?: 0L)
         }
         val stagedRemote = sourceStage?.file
-        if (!runCurrent()) {
+        val digestMismatch=pinned?.sha256!=null && stagedRemote!=null && sourceStage?.sha256!=pinned.sha256
+        if (!runCurrent() || digestMismatch) {
             if (stagedRemote != null) cleanupPreparedRemoteImage(
                 mapOf("_asterion_staged_remote_path" to stagedRemote.absolutePath))
+            if(digestMismatch)return mapOf("ok" to false,"status" to "source_identity_conflict",
+                "message" to "Original fingerprint changed. Reopen metadata before analysing.")
             return interruptedAutomationResult()
         }
         if (sourceStage != null && stagedRemote == null) {
@@ -4983,7 +4999,7 @@ object StandaloneRuntime {
 
     /** Update only technical bounds proven from the exact selected original.
      * Never create a recognition result, change a rating, or relink an identity. */
-    fun nexusRecordImageGeometry(imageId:Int,expectedUri:String,width:Int,height:Int):Boolean{
+    fun nexusRecordImageGeometry(imageId:Int,expected:NexusRatingSource,width:Int,height:Int):Boolean{
         ensureInitialized()
         if(width<=0||height<=0||nexusArtworkCatalogStore().hasSourceConflict(imageId))return false
         val values=ContentValues().apply{
@@ -4992,8 +5008,15 @@ object StandaloneRuntime {
             put("aspect_ratio",width.toDouble()/height)
             put("orientation",when{width>height->"landscape";height>width->"portrait";else->"square"})
         }
-        return database.writableDatabase.update("images",values,
-            "image_id=? AND uri=? AND active=1",arrayOf(imageId.toString(),expectedUri))==1
+        val db=database.writableDatabase
+        db.beginTransaction()
+        try {
+            if(!expected.matchesRevision(nexusRatingSource(imageId)))return false
+            val updated=db.update("images",values,
+                "image_id=? AND uri=? AND active=1",arrayOf(imageId.toString(),expected.uri))==1
+            if(updated)db.setTransactionSuccessful()
+            return updated
+        } finally {db.endTransaction()}
     }
 
     /** Add the selected original to the native catalogue without copying or moving it. */
@@ -5022,7 +5045,12 @@ object StandaloneRuntime {
     data class NexusRatingSource(
         val uri:String, val bytes:Long?, val modified:Long?, val sha256:String?,
         val account:String?, val path:String?, val remoteId:Long?, val checksum:String?
-    )
+    ) {
+        // Analysis may establish the first fingerprint. A known digest may
+        // never disappear or change, and every other source field is fixed.
+        fun matchesRevision(current:NexusRatingSource?):Boolean =
+            current!=null && (this==current || (sha256==null && copy(sha256=current.sha256)==current))
+    }
 
     fun nexusRatingSource(imageId:Int):NexusRatingSource? {
         ensureInitialized()
@@ -5047,7 +5075,7 @@ object StandaloneRuntime {
      * A stale fingerprint is not evidence that a replacement is the original. */
     fun nexusLocalRatingSource(imageId:Int,uri:String,sha256:String?):NexusRatingSource? =
         nexusRatingSource(imageId)?.takeIf { source ->
-            (source.uri==uri || (sha256!=null && source.sha256==sha256)) &&
+            (source.uri==uri || (source.account==null && sha256!=null && source.sha256==sha256)) &&
                 (sha256==null || source.sha256==null || source.sha256==sha256)
         }
 
