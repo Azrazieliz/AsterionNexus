@@ -26,7 +26,7 @@ internal object NexusInitialBaselines {
     fun rows(doc: JSONObject): List<JSONObject> {
         require(doc.keys().asSequence().toSet() == setOf("schema", "files") && doc.get("schema") == SCHEMA)
         val files = doc.getJSONArray("files")
-        require(files.length() == profiles.size) { "The complete first edition needs all sixteen files." }
+        require(files.length() == profiles.size) { "The first-edition manifest needs all sixteen ordered receipt pins." }
         val owners = mutableSetOf<String>()
         val sources = mutableSetOf<String>()
         return profiles.keys.mapIndexed { index, profile ->

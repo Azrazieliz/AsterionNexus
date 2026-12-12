@@ -5,7 +5,6 @@ import android.os.ParcelFileDescriptor
 import com.openlocal.office.core.FgTeraboxClient
 import org.asterion.runtime.NativePackage
 import org.json.JSONObject
-import java.io.Closeable
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileNotFoundException
@@ -231,7 +230,7 @@ internal object NexusControlSources {
     class Session private constructor(
         private val stream: FileInputStream, private val pin: Pin, private val hashes: Array<ByteArray>,
         private val check: () -> Unit, private val current: () -> Unit
-    ) : Closeable {
+    ) : ControlRangeReader {
         @Volatile private var closed = false
         override fun close() {
             closed = true
@@ -280,7 +279,7 @@ internal object NexusControlSources {
             live()
         }
 
-        @Synchronized fun read(offset: Long, count: Int): ByteArray {
+        @Synchronized override fun read(offset: Long, count: Int): ByteArray {
             try {
                 live()
                 if (count !in 1..MAX_READ || offset < 0 || offset > pin.bytes - count) throw Failure("OUT_OF_SCOPE")

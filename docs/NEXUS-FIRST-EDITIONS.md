@@ -10,19 +10,21 @@ grant a benchmark. Writing acquisition has a separate confirmation below.
 
 ## From a retained full acquisition
 
-Choose **Astra → Executables → an E01–E09 specialist → First edition**, or
-**Asterion files → First editions → Create from a full acquisition**. The
-specialist passes just a role. Nexus lists only complete, signed private
-acquisitions verified for that role. A component study cannot be promoted.
-Opening this screen never starts training. Without the matching native
-methods or a full run, it reports the missing prerequisite instead of asking
-for a model, plan or binary pack. E07 has a separate local intake below.
+Choose **Astra → Executables → E07 → Writing acquisition & first edition**, or
+**Asterion files → First editions → Create from a full acquisition**. Writing
+is the only role the current single-acquisition chooser can issue. It lists
+only complete, signed private Writing runs reopened by the pinned runtime.
+A component study cannot be promoted. Opening the chooser never starts
+training. Sound uses both a selected E05 and a separately selected E07 run;
+the isolated paired Sound methods are not yet a foreground intake or release.
 
-The seven Knowledge types are not a bundle of user content. The private
-first-edition roster still requires distinct K01–K07 receipts, then E01–E09.
-Before first E09 the independent D23 / G11 observation must name the exact
-K06 Motion edition. The list is only an index; authorization reopens the
-signed predecessor chain.
+The seven Knowledge types are shared definitions, not preloaded personal
+records. The Executable pack has exactly nine payload files and its separate
+provenance manifest records all sixteen ordered receipt pins (K01–K07, then
+E01–E09), not seven extra Knowledge payloads. Before first E09 the independent
+D23 / G11 observation must name the exact K06 Motion edition. A receipt index
+is not itself authority: private creation still verifies the actual signed
+predecessor chain.
 
 1. Select the exact run. Check the request, checkpoint and local operator
    fingerprints. If needed, explicitly enroll a non-exportable Android

@@ -12,7 +12,7 @@
     "nexusPinnedRuntimeTree": "5e2162f2b67ae5ee5c7cd97fc503c4a058cddfaa",
     "architectureReconciliationIssue": "https://github.com/Azrazieliz/.asterion/issues/2",
     "previousNexusPinnedRuntime": "1b1bc80aaef70f090361bf777487633ce5cd329c",
-    "runtimeStatus": "Isolated paired source candidate for separately signed E05 lowering and independent verification. Exact Linux JNI replay verified signed lineage and plan on generated neutral journals only. No AAR, Android delivery, production acquisition or device acceptance is established."
+    "runtimeStatus": "Isolated paired source candidate only. Supports separately signed E05 lowering, independent verification and scoped private issuance in source. Exact Linux JNI replay verified signed lineage and plan on generated neutral journals only. No AAR, Android delivery, production acquisition or device acceptance is established."
   },
   "authority": {
     "endpoint": "content://${applicationId}.corpus",

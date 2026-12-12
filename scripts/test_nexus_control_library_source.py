@@ -45,6 +45,21 @@ class ControlLibrarySource(unittest.TestCase):
         self.assertNotIn("putString(\"source_pin\"", source)
         self.assertIn('override fun insert(uri: Uri, values: ContentValues?): Uri? = closed()', source)
 
+    def test_idle_read_cleanup_is_on_the_real_binder_and_owner_paths(self):
+        source = (SOURCE / "NexusControlLibraryProvider.kt").read_text()
+        grant = (SOURCE / "NexusControlGrants.kt").read_text()
+        owner = (SOURCE / "NexusControlLibraryConsentActivity.kt").read_text()
+        self.assertIn("scope.reserveRead(principal, a.token, a.item, a.revision)", source)
+        self.assertIn("lease.attach(asNexus { NexusControlSources.open(app(), pin, ::live) })", source)
+        self.assertIn("val source = lease.reader()", source)
+        self.assertIn("override fun onRelease() = lease.close()", source)
+        self.assertIn("ControlReadLease.revoke(id)", grant)
+        self.assertIn("ControlReadLease.revoke(entry.scope.id, expired = true)", grant)
+        self.assertIn("ControlApprovalDetails.summary(record)", owner)
+        self.assertIn("ControlApprovalDetails.summary(row)", owner)
+        self.assertIn("Lifecycle.State.RESUMED", owner)
+        self.assertNotIn("choices(applicationContext).take(64)", owner)
+
     def test_write_needs_its_own_foreground_selection_and_no_path_input(self):
         provider = (SOURCE / "NexusControlLibraryProvider.kt").read_text()
         activity = (SOURCE / "NexusControlLibraryConsentActivity.kt").read_text()
