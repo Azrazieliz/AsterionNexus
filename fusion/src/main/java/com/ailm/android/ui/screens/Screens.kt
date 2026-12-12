@@ -1303,10 +1303,10 @@ private fun FolderBrowserScreen(
 
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(onClick = { onNavigate(AppDestination.Dashboard) }) {
-                Text("Dashboard")
+                Text(if (LocalEmbeddedCore.current) "Library folders" else "Dashboard")
             }
             Button(onClick = { onNavigate(AppDestination.LibraryBrowser) }) {
-                Text("Library")
+                Text(if (LocalEmbeddedCore.current) "Indexed artwork" else "Library")
             }
         }
     }
@@ -2942,7 +2942,7 @@ private fun ImageViewerScreen(
         }
 
         TextButton(onClick = { onNavigate(AppDestination.Dashboard) }) {
-            Text(if(metadataOnly)"Back to artwork" else "Back to gallery")
+            Text(if(metadataOnly)"Back to artwork" else if(LocalEmbeddedCore.current)"Back" else "Back to gallery")
         }
     }
 }
@@ -7113,9 +7113,9 @@ private fun FileManagerScreen(
         }
 
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-            Button(onClick = { onNavigate(AppDestination.LibraryBrowser) }) { Text("Library") }
-            Button(onClick = { onNavigate(AppDestination.FolderBrowser) }) { Text("Folder Browser") }
-            Button(onClick = { onNavigate(AppDestination.Dashboard) }) { Text("Dashboard") }
+            Button(onClick = { onNavigate(AppDestination.LibraryBrowser) }) { Text(if (LocalEmbeddedCore.current) "Indexed artwork" else "Library") }
+            Button(onClick = { onNavigate(AppDestination.FolderBrowser) }) { Text(if (LocalEmbeddedCore.current) "Manage artwork folders" else "Folder Browser") }
+            Button(onClick = { onNavigate(AppDestination.Dashboard) }) { Text(if (LocalEmbeddedCore.current) "Library folders" else "Dashboard") }
         }
     }
 }

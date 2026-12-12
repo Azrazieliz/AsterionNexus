@@ -84,14 +84,28 @@ fun NexusCorePane(section:String,onRoute:(String)->Unit,activityExtras:@Composab
         return
     }
     val screen=AppDestination.valueOf(trail.last())
-    BackHandler(enabled=trail.size>1){trail=ArrayList(trail.dropLast(1))}
+    fun returnFromScreen(){
+        if(trail.size>1)trail=ArrayList(trail.dropLast(1)) else onRoute("Back")
+    }
+    BackHandler(enabled=trail.size>1){returnFromScreen()}
+    fun openGallery(route:String){
+        // Re-selecting the same shell section is a no-op. Pop an existing
+        // embedded artwork index instead, without crossing host account scopes.
+        val index=trail.lastIndexOf(AppDestination.LibraryBrowser.name)
+        if(route=="Core:LibraryBrowser"&&index>=0)trail=ArrayList(trail.take(index+1))
+        else onRoute(route)
+    }
     fun push(next:AppDestination){if(next!=screen)trail=ArrayList(trail+next.name)}
     fun navigate(next:AppDestination){
         when(next){
-            AppDestination.Dashboard->onRoute("Core:LibraryBrowser")
+            AppDestination.Dashboard->when(screen){
+                AppDestination.ImageViewer->returnFromScreen()
+                AppDestination.FolderBrowser,AppDestination.BulkOperations->onRoute("CoreGallery")
+                else->openGallery("Core:LibraryBrowser")
+            }
             // Review's Gallery action opens the host's registered Library,
             // not the separate Core artwork index. Keep explicit Core routes intact.
-            AppDestination.LibraryBrowser->onRoute(
+            AppDestination.LibraryBrowser->openGallery(
                 if(section=="Review"&&screen==AppDestination.ReviewQueue) "CoreGallery" else "Core:LibraryBrowser"
             )
             AppDestination.Collections->onRoute("Collections")

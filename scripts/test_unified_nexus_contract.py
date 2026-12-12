@@ -260,6 +260,13 @@ def check():
     assert 'Text(if (embeddedCore) "Open Library folders" else "Gallery")' in review
     assert 'if(section=="Review"&&screen==AppDestination.ReviewQueue) "CoreGallery" else "Core:LibraryBrowser"' in pane
     assert '"CoreGallery"->select("Library","Folders")' in shell
+    assert 'AppDestination.ImageViewer->returnFromScreen()' in pane
+    assert 'if(trail.size>1)trail=ArrayList(trail.dropLast(1)) else onRoute("Back")' in pane
+    assert 'AppDestination.FolderBrowser,AppDestination.BulkOperations->onRoute("CoreGallery")' in pane
+    assert 'if(route=="Core:LibraryBrowser"&&index>=0)trail=ArrayList(trail.take(index+1))' in pane
+    assert 'AppDestination.LibraryBrowser->openGallery(' in pane
+    assert core.count('Text(if (LocalEmbeddedCore.current) "Indexed artwork" else "Library")') >= 2
+    assert core.count('Text(if (LocalEmbeddedCore.current) "Library folders" else "Dashboard")') >= 2
     assert 'val activeError = state.errorMessage?.takeIf(String::isNotBlank)' in core, "A blank Core error must not draw a floating red pill or eclipse real cloud feedback"
     scan_vm=(ROOT/"fusion/src/main/java/com/ailm/android/ui/viewmodel/AppViewModel.kt").read_text(encoding="utf-8")
     scan=scan_vm.split("private suspend fun updateScanState()",1)[1].split("private fun Any?.asDoubleOrZero",1)[0]

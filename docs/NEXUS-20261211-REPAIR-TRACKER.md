@@ -56,7 +56,7 @@ Executed: 12 offline Python/source-SQLite checks for runtime archive/pin admissi
 | NX11-D044 | Source corrected; device unverified | `ac37bd70` | Search installed artwork using actual retained filename/semantic input; offline exact taxonomy SQL test passed. |
 | NX11-D045 | Source corrected; device unverified | `ac37bd70` | Enter invalid or unmatched query; actual applied and empty/error state is distinct from the full gallery. |
 | NX11-D046 | Source corrected; device unverified | `ac37bd70` | Apply/reset text, tags, collection, native taxonomy; counts match scope. Offline SQL revocation test passed. |
-| NX11-D047 | Partial source correction | `dc89ebbe` / `f81bfef1` | Check actual shell Core routes and native entries; recorded route-purpose emphasis remains to confirm. |
+| NX11-D047 | Partial source correction | Embedded Core navigation correction | Viewer Back now returns to its actual embedded origin. Indexed artwork and Nexus Library folders are no longer duplicate controls. Samples confirm confusing route transitions; exact owner emphasis and installed behavior still need verification. |
 | NX11-D048 | Source corrected; device unverified | `64dc236f` / `1c9c2033` | Open assembly review with exact ordered clips, real sampled frames and one focused editor. |
 | NX11-D049 | Source corrected; device unverified | `64dc236f` / `1c9c2033` | Follow actual stages, file/time spans and signed output readback rather than an operation completion flag. |
 | NX11-D050 | Source corrected; device unverified | `64dc236f` / `ebc6513c` | Leave or reopen during assembly and open the notification. Recover the exact retained request without queueing again; no recorded-crash diagnosis. |
@@ -65,7 +65,7 @@ Executed: 12 offline Python/source-SQLite checks for runtime archive/pin admissi
 | NX11-D053 | Partial source correction | `9fddc88a` and metadata startup correction | Footage shows the Android process-stop dialog after the artwork metadata spinner. The opening now reuses the already validated cloud receipt and converts source-side cancellation to a retryable failure, preserving caller cancellation. Installed build identity and crash diagnostics are still needed to prove root cause. |
 | NX11-D054 | Source corrected; device unverified | `a630bf53` | Load metadata with empty/real status; never render a blank error panel. |
 | NX11-D055 | Source corrected; device unverified | `a630bf53` | Open an account-bound file and show actual decoded folder context. |
-| NX11-D056 | Partial source correction | `a630bf53` | Show actual observed tags/evidence separately from pending analysis; native competence not measured. |
+| NX11-D056 | Partial source correction | `a630bf53` | Show actual observed tags/evidence separately from pending analysis; native competence not measured. Current source already resolves the real scoped metadata folder label and separates personal labels, canonical tags, and recognition provenance. |
 | NX11-D057 | Source corrected; device unverified | `a630bf53` | Open suggested/personal rating with delayed subject resolution; show actual pending/unavailable/retry behavior, not fabricated quality. |
 | NX11-D058 | Source corrected; device unverified | `9fddc88a` / `a630bf53` | Check personal saved values independently of other rating categories and actual current input. |
 | NX11-D059 | Source corrected; device unverified | `0f6bb4f9` | Choose registered or Core Gallery density, reopen after process restart, and do not restore obsolete selections. |
