@@ -30,7 +30,7 @@ import kotlinx.coroutines.withContext
 internal object NexusAstraExecutables {
     val knowledge get() = NexusInitialBaselines.profiles.filterKeys { it.startsWith("K") }
     data class Saved(val files: List<Binding>, val unavailable: Int, val componentStudy: Boolean = false,
-                     val hasStudy: Boolean? = null)
+                     val hasStudy: Boolean? = null, val constructions: Boolean = false)
 
     fun index(c: Context, profile: String): Saved {
         require(profile in NexusExecutableStream.roles)
@@ -49,7 +49,11 @@ internal object NexusAstraExecutables {
         }
         val hasStudy = if (profile !in NexusCreatorContinuation.profiles) false
             else try { NexusCreatorJobs.hasStudy(c, profile) } catch (_: Exception) { null }
-        return Saved(files, unavailable, NexusCreatorJobs.acquisitionAvailable(), hasStudy)
+        val constructions = try {
+            profile == "E09" && NexusCreatorCore.inductionAvailable() &&
+                NexusCreatorJobs.history(c).tasks.any(NexusCreatorInduction::candidate)
+        } catch (_: Exception) { false } catch (_: LinkageError) { false }
+        return Saved(files, unavailable, NexusCreatorJobs.acquisitionAvailable(), hasStudy, constructions)
     }
 
     /** Do not use a previous index read to waive verification of a pack, or
@@ -218,6 +222,10 @@ internal fun NexusExecutableCommands(mode: NexusAstraProfiles.Mode, project: Str
                 Text("Private study · " + NexusCreatorFit.component(profile), style = type.bodyMedium)
             else Text("This runtime cannot train a new component.", style = type.bodyMedium)
         }
+        if (profile == "E09" && matches?.constructions == true)
+            TextButton(enabled = ready, onClick = {
+                activity.startActivity(NexusCreatorActivity.forConstructions(activity))
+            }) { Text("Inspect construction studies") }
         if (matches != null && profile in NexusCreatorContinuation.profiles && matches.hasStudy != false)
             TextButton(enabled = ready, onClick = {
                 activity.startActivity(NexusCreatorActivity.forStudies(activity, profile))

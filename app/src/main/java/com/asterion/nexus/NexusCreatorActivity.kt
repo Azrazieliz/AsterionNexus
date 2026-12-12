@@ -55,12 +55,17 @@ class NexusCreatorActivity : ComponentActivity() {
     companion object {
         private const val EXTRA_TYPE = "nexus.creator.initial-type"
         private const val EXTRA_STUDIES = "nexus.creator.studies"
+        private const val EXTRA_CONSTRUCTIONS = "nexus.creator.constructions"
         /** Selection only. Never accept objectives, source URIs, approval or
          * automatic actions from an Intent, even from another app screen. */
         fun forType(context: android.content.Context, profile: String): Intent {
             require(profile in NexusInitialBaselines.profiles)
             return Intent(context, NexusCreatorActivity::class.java).putExtra(EXTRA_TYPE, profile)
         }
+
+        /** A filter only. No source study is selected and no consent is carried. */
+        fun forConstructions(context: android.content.Context) =
+            forType(context, "E09").putExtra(EXTRA_CONSTRUCTIONS, true)
 
         /** A filter only. The user must choose a study, then explicitly submit text. */
         fun forStudies(context: android.content.Context, profile: String): Intent {
@@ -76,7 +81,10 @@ class NexusCreatorActivity : ComponentActivity() {
         val draft = ViewModelProvider(this)[NexusCreatorDraft::class.java]
         val profile = intent.getStringExtra(EXTRA_TYPE)?.takeIf { it in NexusInitialBaselines.profiles }.orEmpty()
         if (savedInstanceState == null) draft.profile = profile
-        val studies = profile.takeIf { it in NexusCreatorContinuation.profiles && intent.getBooleanExtra(EXTRA_STUDIES, false) }
+        val studies = if (profile == "E09" && intent.getBooleanExtra(EXTRA_CONSTRUCTIONS, false))
+            NexusCreatorOperator.COMPONENT else profile.takeIf {
+                it in NexusCreatorContinuation.profiles && intent.getBooleanExtra(EXTRA_STUDIES, false)
+            }
         setContent { NexusSkin { Creator(draft, studies) } }
     }
 
@@ -448,11 +456,18 @@ private fun NexusCreatorTask.jobMessage() = if (acquire && stage == Stage.PREPAR
 
 @Composable private fun History(history: NexusCreatorJobs.History?, filter: String?, showAll: () -> Unit, focus: (String) -> Unit) {
     if (history == null) return
-    val jobs = if (filter == null) history.tasks else history.tasks.filter { NexusCreatorContinuation.study(it, filter) }
+    val construction = filter == NexusCreatorOperator.COMPONENT
+    val jobs = when {
+        filter == null -> history.tasks
+        construction -> history.tasks.filter(NexusCreatorInduction::candidate)
+        else -> history.tasks.filter { NexusCreatorContinuation.study(it, filter) }
+    }
     LazyColumn {
         if (filter != null) item {
-            Text("Private studies · " + roleTitle(filter), style = MaterialTheme.typography.titleMedium)
-            Text("Open a saved study to inspect its exact checkpoint. A text continuation requires a compatible completed fit.",
+            Text(if (construction) "File Creator · construction studies" else "Private studies · " + roleTitle(filter),
+                style = MaterialTheme.typography.titleMedium)
+            Text(if (construction) "Choose a source to inspect its saved checkpoint. Only a verified, complete construction can supply an E09 study. Learning requires separate confirmation."
+                else "Open a saved study to inspect its exact checkpoint. A text continuation requires a compatible completed fit.",
                 style = MaterialTheme.typography.bodyMedium)
             TextButton(onClick = showAll) { Text("Show all jobs") }
         }
@@ -461,6 +476,7 @@ private fun NexusCreatorTask.jobMessage() = if (acquire && stage == Stage.PREPAR
                 color = MaterialTheme.colorScheme.error)
         }
         if (jobs.isEmpty()) item { Text(if (filter == null) "No readable Creator jobs yet."
+            else if (construction) "No eligible source study was found."
             else "No readable private study for this type. Choose New to prepare inputs.") }
         items(jobs, key = { it.id }) { task ->
             Column(Modifier.fillMaxWidth().clickable { focus(task.id) }.padding(vertical = 12.dp),

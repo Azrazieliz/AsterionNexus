@@ -18,7 +18,8 @@ import java.util.Locale
 internal data class NexusCreatorFit(
     val step: Int, val steps: Int, val complete: Boolean, val digest: String,
     val objective: String, val loss: Double, val parameterCount: Long, val originals: List<String>,
-    val approvalBinding: String, val continuationRequest: String?, val historical: Boolean, val staged: Boolean
+    val approvalBinding: String, val continuationRequest: String?, val inductionRequest: String?,
+    val historical: Boolean, val staged: Boolean
 ) {
     val resumable get() = !historical && (!complete || staged)
 
@@ -40,13 +41,14 @@ internal data class NexusCreatorFit(
             // be inferred from a job label, profile or parameter count.
             val historical = if (row.has("historical")) row.get("historical") as Boolean else false
             val staged = if (row.has("staged")) row.get("staged") as Boolean else false
-            val request = if (row.opt("historical") == false && row.opt("staged") == false &&
-                row.opt("continuationSupported") == true)
+            fun admitted(capability: String) = if (row.opt("historical") == false && row.opt("staged") == false &&
+                row.opt(capability) == true)
                 (row.opt("requestSha256") as? String)?.takeIf { p.sha.matches(it) } else null
             val value = NexusCreatorFit(row.getInt("step"), row.getInt("steps"),
                 row.get("complete") as Boolean, row.getString("digest"), row.getString("objective"),
                 row.getDouble("loss"), row.getLong("parameterCount"), pins,
-                row.getString("approvalBinding"), request, historical, staged)
+                row.getString("approvalBinding"), admitted("continuationSupported"),
+                admitted("inductionSupported"), historical, staged)
             require(value.steps == NexusCreatorCurriculum.STEPS && value.step in 1..value.steps &&
                 value.step % NexusCreatorCurriculum.CHECKPOINT == 0 && value.complete == (value.step == value.steps))
             require(p.sha.matches(value.digest) && value.loss.isFinite() && value.parameterCount > 0)
@@ -134,14 +136,23 @@ internal fun CreatorFitStatus(task: NexusCreatorTask, enabled: Boolean, resume: 
             Text(if (checkpoint.complete) "Bounded fit complete. This is not a signed Executable or a benchmark result. A new experiment needs a new request."
                 else "A partial checkpoint isn’t a signed Executable or a quality result.", style = MaterialTheme.typography.bodyMedium)
             CreatorPin("Checkpoint digest", checkpoint.digest)
+            var learning by remember { mutableStateOf(false) }
+            var reading by remember { mutableStateOf(false) }
             if (checkpoint.complete && NexusCreatorContinuation.study(task, task.profile)) {
                 if (NexusCreatorContinuation.eligible(task, checkpoint)) {
-                    key(task.workName, checkpoint.digest) { CreatorSequenceCheck(task, checkpoint, enabled) }
+                    key(task.workName, checkpoint.digest) {
+                        CreatorSequenceCheck(task, checkpoint, enabled && !learning) { reading = it }
+                    }
                 } else Text(if (task.stage != NexusCreatorTask.Stage.PREPARED)
                     "This attempt did not finish normally. Its checkpoint is for inspection only."
                     else "This checkpoint and runtime don’t support a verified text continuation.",
                     style = MaterialTheme.typography.bodyMedium)
             }
+            val source = remember(task, checkpoint) { NexusCreatorInduction.source(task, checkpoint) }
+            if (source != null) key(source.child) { CreatorInduction(source, task, enabled && !reading) { learning = it } }
+            else if (checkpoint.complete && NexusCreatorInduction.candidate(task))
+                Text("This checkpoint and runtime can’t supply a File Creator construction study.",
+                    style = MaterialTheme.typography.bodyMedium)
             TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "Hide original fingerprints" else "Show original fingerprints") }
             if (expanded) checkpoint.originals.forEachIndexed { index, digest ->
                 CreatorPin(task.originals[index].label, digest)

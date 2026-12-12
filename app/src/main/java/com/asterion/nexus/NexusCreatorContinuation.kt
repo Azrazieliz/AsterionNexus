@@ -65,7 +65,7 @@ internal data class NexusCreatorContinuation(val generated: String, val bytes: I
 /** Keyed by exact task attempt and verified terminal checkpoint. Never
  * save the prompt or result to a Bundle, job journal, log or file. */
 @Composable
-internal fun CreatorSequenceCheck(task: NexusCreatorTask, fit: NexusCreatorFit, enabled: Boolean) {
+internal fun CreatorSequenceCheck(task: NexusCreatorTask, fit: NexusCreatorFit, enabled: Boolean, busy: (Boolean) -> Unit) {
     val app = LocalContext.current.applicationContext
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val scope = rememberCoroutineScope()
@@ -122,6 +122,7 @@ internal fun CreatorSequenceCheck(task: NexusCreatorTask, fit: NexusCreatorFit, 
             if (running == null && !oversized && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
                 val signal = CancellationSignal()
                 running = signal
+                busy(true)
                 error = ""
                 reply = null
                 val source = prompt
@@ -138,7 +139,7 @@ internal fun CreatorSequenceCheck(task: NexusCreatorTask, fit: NexusCreatorFit, 
                         if (running === signal && !signal.isCanceled)
                             error = "This exact checkpoint couldn’t produce a verified continuation. No alternate source was used."
                     } finally {
-                        if (running === signal) { running = null; stopping = false }
+                        if (running === signal) { running = null; stopping = false; busy(false) }
                     }
                 }
             }
