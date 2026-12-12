@@ -22,7 +22,9 @@ object NexusCreatorAcousticsReplay {
     private fun hash(bytes: ByteArray) = p.hex(MessageDigest.getInstance("SHA-256").digest(bytes))
 
     @JvmStatic fun main(args: Array<String>) {
-        require(args.contentEquals(arrayOf("--synthetic-jni")))
+        val sound = args.contentEquals(arrayOf("--synthetic-jni-sound"))
+        require(sound || args.contentEquals(arrayOf("--synthetic-jni")))
+        val profile = if (sound) "E05" else "E06"
         val bridge = Class.forName("org.asterion.runtime.InitialAcquisition")
         fun method(name: String) = bridge.getMethod(name, ByteArray::class.java, ByteArray::class.java,
             ByteArray::class.java, ByteArray::class.java, PublicKey::class.java, File::class.java, java.lang.Long.TYPE)
@@ -37,9 +39,12 @@ object NexusCreatorAcousticsReplay {
             .putShort(1).putShort(1).putInt(16000).putInt(32000).putShort(2).putShort(16)
             .put("data".toByteArray()).putInt(4096)
         repeat(2048) { wave.putShort((16000 * StrictMath.sin(it * .25)).toInt().toShort()) }
-        val creator = NexusCreatorCurriculum(id, "E06", p.digest("test:acoustic"), 1)
+        val creator = NexusCreatorCurriculum(id, profile, p.digest("test:acoustic"), 1)
         val sha = hash(wave.array())
-        creator.add(sha) { count, emit -> creator.voice(sha, wave.array(), count, {}, emit) }
+        creator.add(sha) { count, emit ->
+            if (sound) creator.sound(sha, wave.array(), count, {}, emit)
+            else creator.voice(sha, wave.array(), count, {}, emit)
+        }
         val temp = Files.createTempDirectory("creator-acoustics-replay").toFile().canonicalFile
         try {
             val root = File(temp,"nexus-creator-components/$id/spans")
@@ -53,7 +58,11 @@ object NexusCreatorAcousticsReplay {
             var previousSignature: ByteArray? = null
             fun reopen() = verify.invoke(null, wire, proof, previous, previousSignature, key.public,
                 root, NexusCreatorSpans.MAX_BYTES)
-            val acoustic = setOf("parameter/alignment_features.0.weight", "parameter/alignment_features.0.bias",
+            val acoustic = if (sound) request.getJSONObject("proposal").getJSONObject("architecture")
+                .getJSONObject("parameters").keys().asSequence().filter {
+                    it.startsWith("parameter/structure.") || it.startsWith("parameter/score_context.")
+                }.toSet().also { require(it.size == 19) }
+            else setOf("parameter/alignment_features.0.weight", "parameter/alignment_features.0.bias",
                 "parameter/transcription_context.weight", "parameter/transcription_context.bias")
             for (step in 4..16 step 4) {
                 pages.recheck(request)
@@ -69,8 +78,8 @@ object NexusCreatorAcousticsReplay {
                 previous = bytes
                 previousSignature = sign(bytes)
                 reopen()
-                println("E06 step $step: " + summary.getInt("parameterCount") +
-                    " scalar parameters; " + active.size + " tensors moved, including all 4 acoustic slots")
+                println("$profile step $step: " + summary.getInt("parameterCount") +
+                    " scalar parameters; " + active.size + " tensors moved, including all " + acoustic.size + " head slots")
             }
             fun tamper(page: File) {
                 require(page.canonicalFile == page && page.parentFile == root)
@@ -82,7 +91,8 @@ object NexusCreatorAcousticsReplay {
             }
             val result = JSONObject(checkNotNull(previous).toString(Charsets.UTF_8))
             val tensor = result.getJSONObject("checkpoint").getJSONObject("parameters")
-                .getJSONObject("parameter/transcription_context.weight").getJSONObject("tensor")
+                .getJSONObject(if (sound) "parameter/score_context.weight" else "parameter/transcription_context.weight")
+                .getJSONObject("tensor")
             val span = tensor.getJSONArray("nativeSpans").getJSONObject(0).getString("sha256")
             val sample = request.getJSONArray("samples").getJSONObject(0).getString("sampleSha256")
             require(p.sha.matches(span) && p.sha.matches(sample))

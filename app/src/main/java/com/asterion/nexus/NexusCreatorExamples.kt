@@ -243,12 +243,15 @@ internal object NexusCreatorExamples {
         }
     }
 
+    class Stereo(val hz: Int, val channels: Int, val frames: Int, val channel: (Int, Int) -> Float)
+
     /** Retain the actual stereo relationship for Sound; Voice uses a single
      * downmixed channel, not an asserted speaker identity or transcript. */
     fun audio(data: ByteArray, count: Int, check: () -> Unit,
               context: ((Int, Int, Int, Int, (Int) -> Float) -> Int)? = null,
-              emit: (List<Number>, List<Number>) -> Unit) {
-        require(count in 1..NexusCreatorCurriculum.STEPS)
+              emit: (List<Number>, List<Number>) -> Unit,
+              stereo: ((Stereo, Int) -> Int)? = null) {
+        require(count in 1..NexusCreatorCurriculum.STEPS && (stereo == null || context == null))
         val voice = context != null
         check()
         val b = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN)
@@ -278,9 +281,11 @@ internal object NexusCreatorExamples {
         require(at == data.size && frames >= 32)
         fun channel(i: Int, j: Int) = b.getShort(start + (i * channels + (j % channels)) * 2) / 32768f
         fun mix(i: Int) = (channel(i, 0) + channel(i, 1)) * .5f
+        val pcm = Stereo(hz, channels, frames, ::channel)
         for (i in 0 until count) {
             check()
-            val base = context?.invoke(hz, channels, frames, i, ::mix) ?: (2 + offset(frames - 19, i, count))
+            val base = context?.invoke(hz, channels, frames, i, ::mix) ?: stereo?.invoke(pcm, i)
+                ?: (2 + offset(frames - 19, i, count))
             require(base in 2..frames - 17)
             val x = ArrayList<Number>(); val y = ArrayList<Number>()
             for (j in base until base+16) {

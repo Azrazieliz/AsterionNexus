@@ -31,7 +31,7 @@ class NexusCreatorAcquisitionTest {
     private fun original(profile: String) = when (profile) {
         "E03" -> digest(mesh)
         "E04" -> digest(animation)
-        "E06" -> digest(sampleWave())
+        "E05", "E06" -> digest(sampleWave())
         else -> source
     }
     private fun request(profile: String): JSONObject {
@@ -44,7 +44,7 @@ class NexusCreatorAcquisitionTest {
                 }
                 "E03" -> study.geometry(digest(mesh), mesh, count, {}, emit)
                 "E04" -> study.motion(digest(animation), animation, count, ::image, {}, {}, emit)
-                "E05" -> NexusCreatorExamples.audio(sampleWave(), count, {}, emit = emit)
+                "E05" -> study.sound(digest(sampleWave()), sampleWave(), count, {}, emit)
                 "E06" -> study.voice(digest(sampleWave()), sampleWave(), count, {}, emit)
                 "E07", "E09" -> NexusCreatorExamples.text(
                     "{ \"note\": \"Étude éditable pour vérifier les classes UTF-8.\" }".toByteArray(),
@@ -107,7 +107,7 @@ class NexusCreatorAcquisitionTest {
         val study = NexusCreatorCurriculum(job, "E07", binding, 1)
         assertTrue(runCatching { study.request() }.isFailure)
         assertTrue(runCatching { study.add(source) { _,_ -> } }.isFailure)
-        assertTrue(runCatching { NexusCreatorExamples.audio(ByteArray(128), 1, {}) { _,_ -> } }.isFailure)
+        assertTrue(runCatching { NexusCreatorExamples.audio(ByteArray(128), 1, {}, emit = { _,_ -> }) }.isFailure)
         assertTrue(runCatching {
             NexusCreatorExamples.text("not structured, nothing to learn here".toByteArray(), true, 1) { _,_ -> }
         }.isFailure)
@@ -138,13 +138,14 @@ class NexusCreatorAcquisitionTest {
     }
 
     @Test fun encodeDecodeEdgesMatchTheIndependentPortableReferenceAndTheActualTargets() {
-        // Compared against the paired lower() entries. E06 also includes
-        // voice.transcription.context at Files 5d55f9d. The extra image
-        // heads measure differences of the original pixels.
+        // Compared against the paired lower() entries. Files 5d55f9d E05
+        // also includes the structure sequence and sound.context projection;
+        // E06 includes voice.transcription.context. The image heads measure
+        // differences of the original pixels.
         val expected = mapOf(
             "E01" to "2e16732c0cf488801c61bf1f66a56a9cc2bdca4a1264728934099ac0881f53eb",
             "E02" to "5319d2650c744bd610a0a7e32af8f6bc6878c4b8e8fe9c322743f5ec3029555b",
-            "E05" to "1d53530ae6a7f108c7f7d4ef90a07c4610e48311ba36789feb30c30dc5befac8",
+            "E05" to "7131cc19bb14a3916d99372e55dfb0c06a82ec32a1070da9c878807596f041b1",
             "E06" to "4f644a6f04f31c9019223af8b0ad3b8e31310a593085639302696326b58a8b38")
         for ((profile, pin) in expected) {
             val enrolled = request(profile)
@@ -154,7 +155,7 @@ class NexusCreatorAcquisitionTest {
             val graph = programs.getJSONObject(programs.keys().asSequence().single())
             assertEquals(pin, p.digest(graph))
             val parameters = arch.getJSONObject("parameters").keys().asSequence().filter { it.startsWith("parameter/") }
-            assertEquals(if (profile == "E06") 28 else 24, parameters.count())
+            assertEquals(when (profile) { "E05" -> 43; "E06" -> 28; else -> 24 }, parameters.count())
             val stage = plan.getJSONObject("acquisition").getJSONArray("stages").getJSONObject(0)
             val mediaLoss = stage.getJSONArray("objectives").getJSONObject(1)
             assertEquals("l1", mediaLoss.getString("kind"))

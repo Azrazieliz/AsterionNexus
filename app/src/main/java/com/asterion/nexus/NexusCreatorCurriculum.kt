@@ -29,6 +29,7 @@ internal class NexusCreatorCurriculum(
     private val roots = linkedSetOf<String>()
     private val temporalWindows = JSONArray()
     private val acoustic = if (profile == "E06") NexusCreatorAcoustics() else null
+    private val sound = if (profile == "E05") NexusCreatorSound() else null
     private val declarations = JSONObject()
     private val edges = JSONObject()
     private val nodes = JSONArray()
@@ -126,10 +127,15 @@ internal class NexusCreatorCurriculum(
         .put("sample_rate", 48000).put("region_classes", 256).put("instances", 128)
         .put("landmarks", 64).put("source_audio_channels", 2).put("version", 1)
 
-    private fun sequence(): JSONObject {
-        val root = "parameter/" + if (profile == "E09" || mesh) "program." else ""
+    private fun sequence(waveform: JSONObject? = null): JSONObject {
+        val root = "parameter/" + when {
+            waveform != null -> "structure."
+            profile == "E09" || mesh -> "program."
+            else -> ""
+        }
         val block = root + "blocks.0."
-        val width = SEQUENCE_WIDTH
+        val width = if (waveform != null) WIDTH else SEQUENCE_WIDTH
+        val length = if (waveform != null) NexusCreatorSound.LENGTH else this.length
         fun build(op: String, args: List<String>, rows: Int = length, columns: Int = width,
                   attrs: JSONObject = JSONObject()): String {
             val name = "value/" + nodes.length().toString().padStart(8, '0')
@@ -166,13 +172,28 @@ internal class NexusCreatorCurriculum(
         val gate = build("silu", listOf(projection(next, block + "ff.gate", to = hidden)), columns = hidden)
         val product = build("mul", listOf(up, gate), columns = hidden)
         x = build("add", listOf(x, projection(product, block + "ff.down", hidden)))
-        val logits = projection(normAt(x, root + "norm"), root + "logits", to = VOCAB)
+        val state = normAt(x, root + "norm")
+        val logits = projection(state, root + "logits", to = VOCAB)
         val conversion = JSONObject().put("to", "f32").put("purpose", "lossless-integer-index").put("rounding", "exact")
             .put("from", JSONArray(listOf("int8","uint8","int16","uint16","int32","uint32","int64","uint64",
                 "|i1","|u1","<i2",">i2","<u2",">u2","<i4",">i4","<u4",">u4","<i8",">i8","<u8",">u8")))
+        val tokens = tensor(listOf(1, length)).put("conversion", conversion)
+        val memory = tensor(listOf(1, MEMORY, CONTEXT))
+        if (waveform != null) {
+            // SoundModel.sound.context uses the same causal structure state.
+            // Supervise its actual learned projection, not the mask/concat
+            // plumbing used later when a qualified flow is present.
+            require(profile == "E05")
+            val weight = weights("parameter/score_context", CONTEXT, width)
+            val bias = parameter("parameter/score_context.bias", listOf(CONTEXT),
+                JSONObject().put("kind", "constant").put("value", 0))
+            val response = build("linear", listOf(state, weight, bias), columns = CONTEXT)
+            waveform.getJSONObject("inputs").put("tokens", tokens).put("native", memory)
+            waveform.getJSONObject("outputs").put("scoreLogits", logits).put("scoreResponse", response)
+            return waveform
+        }
         return JSONObject().put("version", 1).put("origin", "asterion-developed")
-            .put("inputs", JSONObject().put("tokens", tensor(inputShape).put("conversion", conversion))
-                .put("native", tensor(listOf(1, MEMORY, CONTEXT))))
+            .put("inputs", JSONObject().put("tokens", tokens).put("native", memory))
             .put("parameters", edges).put("nodes", nodes).put("outputs", JSONObject().put("logits", logits))
             .put("numerical_policy", "ordered-cpu-f64-accumulation-f32-storage/v1")
             .put("entry", if (mesh) "geometry" else "sequence").put("owned_architecture", p.digest(sequenceSpec()))
@@ -224,6 +245,14 @@ internal class NexusCreatorCurriculum(
             boundary.getJSONObject("inputs").put("media", contract("original-media"))
             coder.responses.forEach { boundary.getJSONObject("outputs").put(it, contract(it)) }
         }
+        sound?.let {
+            it.bind(source, samples)
+            sequence(graph)
+            boundary.getJSONObject("inputs").put("tokens", contract("score-control-prefix"))
+                .put("native", contract("prior-stereo-windows"))
+            boundary.getJSONObject("outputs").put("scoreLogits", contract("next-gain-literal"))
+                .put("scoreResponse", contract("next-stereo-window"))
+        }
         acoustic?.let {
             it.append(graph, declarations, samples, source)
             boundary.getJSONObject("inputs").put("acousticMedia", contract("prior-mono-pcm"))
@@ -273,6 +302,7 @@ internal class NexusCreatorCurriculum(
             stage.getJSONObject("inputs").put("media", "media")
             it.objectives(stage.getJSONArray("objectives"))
         }
+        sound?.objectives(stage)
         if (acoustic != null) {
             stage.getJSONObject("inputs").put("acousticMedia", "acousticMedia")
             stage.getJSONArray("objectives").put(JSONObject().put("output", "acousticContext")
@@ -326,6 +356,10 @@ internal class NexusCreatorCurriculum(
             emit(x, y)
         }
     }
+
+    fun sound(sha: String, data: ByteArray, count: Int, check: () -> Unit,
+              emit: (List<Number>, List<Number>) -> Unit) =
+        checkNotNull(sound).capture(sha, data, count, check, emit)
 
     fun voice(sha: String, data: ByteArray, count: Int, check: () -> Unit,
               emit: (List<Number>, List<Number>) -> Unit) =
