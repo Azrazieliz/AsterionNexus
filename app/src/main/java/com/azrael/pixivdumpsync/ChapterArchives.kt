@@ -55,7 +55,7 @@ object ChapterArchives {
     fun notification(context:Context,message:String):Notification{
         context.getSystemService(NotificationManager::class.java).createNotificationChannel(
             NotificationChannel(CHANNEL,"Chapter downloads",NotificationManager.IMPORTANCE_LOW))
-        val open = com.asterion.nexus.NexusDownloadNotice.open(context)
+        val open = com.asterion.nexus.NexusDownloadNotice.open(context,history=true)
         return Notification.Builder(context,CHANNEL)
             .setContentTitle("Nexus · Comics")
             .setVisibility(Notification.VISIBILITY_PRIVATE)

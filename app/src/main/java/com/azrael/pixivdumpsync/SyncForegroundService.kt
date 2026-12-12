@@ -316,7 +316,7 @@ class SyncForegroundService : Service() {
     private fun notification(): Notification {
         val snapshot = SyncControl.snapshot()
 
-        val open = com.asterion.nexus.NexusDownloadNotice.open(this)
+        val open = com.asterion.nexus.NexusDownloadNotice.open(this,history=true)
 
         val toggleAction = if (snapshot.paused) ACTION_RESUME else ACTION_PAUSE
         val toggleLabel = if (snapshot.paused) "Resume" else "Pause"

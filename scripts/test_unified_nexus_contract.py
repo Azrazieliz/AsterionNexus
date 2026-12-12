@@ -231,7 +231,8 @@ def check():
     assert '.putString("website_focus",websiteFocus.takeIf' in shell
     assert 'val focused=host?.websiteFocus' in modules
     assert modules.index('renderAdaptive(activity,body,adaptiveAreas,focusedWebsite)') < modules.index('when (module) {')
-    assert 'if(activeSection!="Transfers")focusedDirectDownload=null' in shell
+    off_board=shell.split('if(activeSection!="Transfers"){',1)[1].split('}',1)[0]
+    assert 'focusedDirectDownload=null' in off_board and 'downloadHistoryRequested=false' in off_board
     assert 'downloadOpenVersion=savedInstanceState.getLong("nexus_download_open",0L)\n            if(activeSection=="Transfers")' in shell
     assert 'downloadOpenVersion=0L' not in shell, "Leaving Transfers must not reuse a consumed open version"
     for action in ('com.ailm.android.MainActivity.ACTION_OPEN_AUTOMATION',

@@ -1715,6 +1715,8 @@ private fun NexusUnifiedTransfers(){
     val scope=rememberCoroutineScope()
     val focusedJob=(ctx as? NexusPremiumHomeActivity)?.focusedDirectDownload
     val openVersion=(ctx as? NexusPremiumHomeActivity)?.downloadOpenVersion?:0L
+    val historyRequested=(ctx as? NexusPremiumHomeActivity)?.downloadHistoryRequested==true
+    val transferList=androidx.compose.foundation.lazy.rememberLazyListState()
     var consumedOpen by rememberSaveable{mutableStateOf(0L)}
     var ledger by remember(ctx){mutableStateOf(NexusDownloadBoardPolicy.empty<UnifiedDownloadsUi.NexusQueueEntry>())}
     var showCounts by remember{mutableStateOf(false)}
@@ -1770,12 +1772,19 @@ private fun NexusUnifiedTransfers(){
         }
     }
     LaunchedEffect(filter){if(filter=="Publication")filter="Needs action"}
-    LaunchedEffect(focusedJob,openVersion){
+    LaunchedEffect(focusedJob,openVersion,historyRequested){
         if(consumedOpen!=openVersion){
             consumedOpen=openVersion
-            filter=if(focusedJob!=null)"Selected job" else "Board"
+            // Aggregate sync and upload notices may have no row receiving
+            // original bytes. Show the real recent ledger, never a fake job.
+            filter=when{
+                focusedJob!=null->"Selected job"
+                historyRequested->"All"
+                else->"Board"
+            }
             issueDetails=null;pendingRemove=null;showCounts=false;actionError=null
             refresh()
+            transferList.scrollToItem(0)
         }else if(focusedJob==null&&filter=="Selected job")filter="Board"
     }
     val snapshot=ledger
@@ -1849,7 +1858,7 @@ private fun NexusUnifiedTransfers(){
                 }
             }
         }
-        LazyColumn(modifier=Modifier.weight(1f),contentPadding=PaddingValues(top=6.dp,bottom=68.dp),
+        LazyColumn(state=transferList,modifier=Modifier.weight(1f),contentPadding=PaddingValues(top=6.dp,bottom=68.dp),
             verticalArrangement=Arrangement.spacedBy(9.dp)){
             item(key="download-summary"){
                 Column(verticalArrangement=Arrangement.spacedBy(8.dp)){

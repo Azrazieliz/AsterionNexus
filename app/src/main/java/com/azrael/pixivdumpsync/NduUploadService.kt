@@ -110,7 +110,7 @@ class NduUploadService : Service() {
         return START_NOT_STICKY
     }
     private fun notification(text:String):Notification {
-        val open = com.asterion.nexus.NexusDownloadNotice.open(this)
+        val open = com.asterion.nexus.NexusDownloadNotice.open(this,history=true)
         val halt=EmergencyBackfillStopReceiver.action(this)
         return Notification.Builder(this,CHANNEL)
             .setSmallIcon(android.R.drawable.stat_sys_upload)

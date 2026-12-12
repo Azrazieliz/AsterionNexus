@@ -130,7 +130,10 @@ class NexusPremiumHomeActivity : ComponentActivity() {
         if(activeSection!=target.section)websiteFocus=null
         activeSection=target.section
         // The Transfers pane retains its last consumed token outside this route.
-        if(activeSection!="Transfers")focusedDirectDownload=null
+        if(activeSection!="Transfers"){
+            focusedDirectDownload=null
+            downloadHistoryRequested=false
+        }
         category=target.category
         query=target.query
         // Restore the owner's single cloud library, not the obsolete local
@@ -189,9 +192,12 @@ class NexusPremiumHomeActivity : ComponentActivity() {
         private set
     internal var downloadOpenVersion by mutableStateOf(0L)
         private set
-    private fun selectDownload(id:String?){
+    internal var downloadHistoryRequested by mutableStateOf(false)
+        private set
+    private fun selectDownload(id:String?,history:Boolean=false){
         directDialog=false
         focusedDirectDownload=id
+        downloadHistoryRequested=id==null&&history
         downloadOpenVersion++
     }
     internal fun openDirectDownload(id:String){
@@ -284,10 +290,11 @@ class NexusPremiumHomeActivity : ComponentActivity() {
             downloadOpenVersion=savedInstanceState.getLong("nexus_download_open",0L)
             if(activeSection=="Transfers"){
                 focusedDirectDownload=savedInstanceState.getString("nexus_direct_focus")
+                downloadHistoryRequested=focusedDirectDownload==null&&savedInstanceState.getBoolean("nexus_download_history",false)
             }
         }else if(intent?.action==NexusDownloadNotice.ACTION_OPEN){
             if(activeSection!="Transfers")recordFrame()
-            selectDownload(NexusDownloadNotice.selectedJob(intent))
+            selectDownload(NexusDownloadNotice.selectedJob(intent),NexusDownloadNotice.opensHistory(intent))
             activeSection="Transfers";query="";showSearch=false
         }
         if(savedInstanceState==null&&intent?.action==com.ailm.android.MainActivity.ACTION_OPEN_AUTOMATION)activeSection="Activity"
@@ -423,7 +430,7 @@ class NexusPremiumHomeActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         if(intent.action==NexusDownloadNotice.ACTION_OPEN){
-            selectDownload(NexusDownloadNotice.selectedJob(intent))
+            selectDownload(NexusDownloadNotice.selectedJob(intent),NexusDownloadNotice.opensHistory(intent))
             navigate("Transfers")
         }
         if(intent.action==com.ailm.android.MainActivity.ACTION_OPEN_AUTOMATION)activeSection="Activity"
@@ -458,6 +465,7 @@ class NexusPremiumHomeActivity : ComponentActivity() {
         outState.putString("nexus_section",activeSection)
         outState.putBoolean("nexus_direct_dialog",directDialog)
         outState.putString("nexus_direct_focus",focusedDirectDownload)
+        outState.putBoolean("nexus_download_history",downloadHistoryRequested)
         outState.putString("nexus_website_focus",websiteFocus)
         outState.putLong("nexus_download_open",downloadOpenVersion)
         outState.putStringArrayList("nexus_route_history",ArrayList(routeHistory.map{it.encode()}))

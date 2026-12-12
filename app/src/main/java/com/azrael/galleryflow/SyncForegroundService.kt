@@ -221,7 +221,7 @@ class SyncForegroundService : Service() {
 
     private fun notification(): Notification {
         val s = SyncControl.snapshot()
-        val open = com.asterion.nexus.NexusDownloadNotice.open(this)
+        val open = com.asterion.nexus.NexusDownloadNotice.open(this,history=true)
         val toggleAction = if (s.paused) ACTION_RESUME else ACTION_PAUSE
         val toggleLabel = if (s.paused) "Resume" else "Pause"
         val toggle = PendingIntent.getService(

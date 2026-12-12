@@ -498,7 +498,7 @@ class TorrentTransferService : Service() {
             getSystemService(NotificationManager::class.java).createNotificationChannel(
                 NotificationChannel(CHANNEL, "Torrent transfers", NotificationManager.IMPORTANCE_LOW))
         }
-        val open = com.asterion.nexus.NexusDownloadNotice.open(this)
+        val open = com.asterion.nexus.NexusDownloadNotice.open(this,history=true)
         return Notification.Builder(this, CHANNEL).setContentTitle("Nexus · Torrent transfers")
             .setVisibility(Notification.VISIBILITY_PRIVATE)
             .setContentText(message.take(100)).setSmallIcon(android.R.drawable.stat_sys_download)
