@@ -38,7 +38,7 @@ internal object NexusImageRegion {
     fun decode(source:ImageDecoder.Source,r:Request):Tile{
         val pixels=(r.right.toLong()-r.left)*(r.bottom.toLong()-r.top)
         require(r.targetWidth>0&&r.targetHeight>0&&r.left>=0&&r.top>=0&&
-            r.right<=r.targetWidth&&r.bottom<=r.targetHeight&&r.right>r.left&&r.bottom>r.top&&pixels<=8_000_000L){
+            r.right<=r.targetWidth&&r.bottom<=r.targetHeight&&r.right>r.left&&r.bottom>r.top&&pixels<=NexusDecodeBudget.pixels(false,true).toLong()){
             "Original detail exceeds the visible decode budget"
         }
         decoders.acquire()

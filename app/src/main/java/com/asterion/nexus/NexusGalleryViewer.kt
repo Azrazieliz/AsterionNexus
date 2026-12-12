@@ -829,7 +829,9 @@ internal object NexusOriginalImage {
             val height = info.size.height
             originalWidth=width
             originalHeight=height
-            val maxPixels = if (info.isAnimated) 3_500_000.0 else 14_000_000.0
+            // A drawable decoder can hold multiple frame buffers. The
+            // process also hosts catalogue and specialist model data.
+            val maxPixels = NexusDecodeBudget.pixels(info.isAnimated,false)
             val maxDimension = if (info.isAnimated) 2304.0 else 6000.0
             val ratio = minOf(1.0, maxDimension / maxOf(width, height),
                 sqrt(maxPixels / (width.toDouble() * height)),

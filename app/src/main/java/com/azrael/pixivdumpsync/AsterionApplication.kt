@@ -11,6 +11,17 @@ import android.webkit.WebView
  * browser fallback must not compete with the main application's WebView.
  */
 class AsterionApplication:Application() {
+    // Drop decoded preview references under Android memory pressure. Never
+    // recycle a bitmap still displayed by Compose, or remove disk originals.
+    override fun onTrimMemory(level:Int){
+        super.onTrimMemory(level)
+        if(level>=android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW)
+            com.openlocal.office.core.FgDerivedPreviewCache.clearMemory()
+    }
+    override fun onLowMemory(){
+        super.onLowMemory()
+        com.openlocal.office.core.FgDerivedPreviewCache.clearMemory()
+    }
     override fun onCreate() {
         super.onCreate()
         CrashDiagnostics.install(this)
