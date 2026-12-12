@@ -25,7 +25,7 @@ internal class NexusGenesisPair private constructor(
                 row.pin("approvalBinding"),row.pin("modelRevision"),row.pin("selectorDigest"))
         }
         fun parse(raw:String,expected:String,now:Long):NexusGenesisPair{
-            require(raw.length in 1..8192&&p.digest(raw)==expected)
+            require(raw.length in 1..4096&&p.digest(raw)==expected)
             val q=JSONObject(raw)
             // Android's JSONObject.quote escapes '/' unlike desktop org.json.
             // Every authorized string has a strict ASCII grammar.
@@ -36,7 +36,8 @@ internal class NexusGenesisPair private constructor(
             val host=q.pin("hostSpkiPin")
             val operator=q.pin("operatorSpkiPin")
             require(target.profile.matches(Regex("E0[1-9]"))&&target.profile!="E07"&&resolver.profile=="E07"&&host!=operator&&
-                target.job!=resolver.job&&target.request!=resolver.request&&target.checkpoint!=resolver.checkpoint)
+                target.job!=resolver.job&&target.request!=resolver.request&&target.checkpoint!=resolver.checkpoint&&
+                target.model!=resolver.model&&target.selector!=resolver.selector)
             fun timestamp(key:String)=NexusNativeTaskOptions.positiveInteger(q,key).also{require(it<=9_007_199_254_740_991L)}
             return NexusGenesisPair(target,resolver,host,operator,timestamp("notBeforeUtcMs"),timestamp("expiresAtUtcMs"),
                 expected).also{it.requireCurrent(now)}

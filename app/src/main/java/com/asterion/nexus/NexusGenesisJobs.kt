@@ -100,10 +100,10 @@ internal object NexusGenesisJobs {
      * execution. Both enrollment leases are held until native readback. */
     fun inspectPair(c:Context,scopeUtf8:ByteArray,signatureDer:ByteArray,approvedScopeSha256:String,
                     s:CancellationSignal):JSONObject{
-        require(scopeUtf8.size in 1..8192&&signatureDer.size in 1..128)
+        require(scopeUtf8.size in 1..4096&&signatureDer.size in 1..128)
         val raw=scopeUtf8.clone()
         val signature=signatureDer.clone()
-        val text=NexusGenesisInput.exact(raw,8192)
+        val text=NexusGenesisInput.exact(raw,4096)
         val grant=NexusGenesisPair.parse(text,approvedScopeSha256,System.currentTimeMillis())
         val key=publicKey()
         require(NexusFirstPlan.verify(p.hex(key.encoded),p.hex(signature),text)==grant.operator)

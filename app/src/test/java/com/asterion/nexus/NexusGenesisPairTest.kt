@@ -40,6 +40,8 @@ class NexusGenesisPairTest{
         for(change in listOf<(JSONObject)->Unit>(
             {it.getJSONObject("resolver").put("job",target)},
             {it.getJSONObject("target").put("profile","K01")},
+            {it.getJSONObject("target").put("modelRevision",it.getJSONObject("resolver").get("modelRevision"))},
+            {it.getJSONObject("target").put("selectorDigest",it.getJSONObject("resolver").get("selectorDigest"))},
             {it.getJSONObject("resolver").put("profile","E05")},
             {it.put("operatorSpkiPin",it.get("hostSpkiPin"))},
             {it.put("expiresAtUtcMs","500")},
