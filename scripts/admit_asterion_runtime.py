@@ -156,6 +156,8 @@ PAIR_INPUTS = b"(" + INITIAL_DIR + INITIAL_DIR + b"[B[BLjava/security/PublicKey;
 RESOLVER_PUBLIC = {b"inspectPairedStored": PAIR_INPUTS + b")[B"}
 RESOLVER_LOWER = {b"lowerPairedStored": PAIR_INPUTS + b"Ljava/io/OutputStream;)[B"}
 RESOLVER_NATIVE = {b"lower0": b"([B[B[BJ[B[B[BJ[B[B[BLjava/io/OutputStream;)[B"}
+RESOLVER_VERIFY = {b"verifyPairedStored": PAIR_INPUTS + b"[B[B[B[B)[B"}
+RESOLVER_VERIFY_NATIVE = {b"verify0": b"([B[B[BJ[B[B[BJ[B[B[B[B[B)[B"}
 
 # Keep this historical pair fixed when advancing FILES_COMMIT / FILES_TREE.
 # Only this exact inspection-only Genesis source predates the separate
@@ -163,10 +165,30 @@ RESOLVER_NATIVE = {b"lower0": b"([B[B[BJ[B[B[BJ[B[B[BLjava/io/OutputStream;)[B"}
 # method selects an older ABI. This comparison never admits an extra pin.
 INSPECTION_ONLY_PAIR = ("fc9c48111ad2250a236328895324066dec75eabe",
                         "02af4b9c6e5cfb15279409c94daf755737b7ce07")
+# This historical private Sound runtime can lower but cannot attest an
+# independently signed paired lineage by native replay.
+LOWERING_ONLY_PAIR = ("cbcf3d475343b51b66a98a69fbadc7737a369359",
+                      "ac0faddcc0a7a14f4ad97bbd455b51ab32d56bb2")
 
 
 def paired_lowering_required():
     return (FILES_COMMIT, FILES_TREE) != INSPECTION_ONLY_PAIR
+
+
+def paired_verification_required():
+    return (FILES_COMMIT, FILES_TREE) not in (INSPECTION_ONLY_PAIR, LOWERING_ONLY_PAIR)
+
+
+def resolver_contract():
+    public = RESOLVER_PUBLIC.copy()
+    native = {}
+    if paired_lowering_required():
+        public.update(RESOLVER_LOWER)
+        native.update(RESOLVER_NATIVE)
+    if paired_verification_required():
+        public.update(RESOLVER_VERIFY)
+        native.update(RESOLVER_VERIFY_NATIVE)
+    return public, native
 
 
 def verify_initial_class(data, owner_name=INITIAL_CLASS, public=INITIAL_PUBLIC, native=INITIAL_NATIVE):
@@ -219,7 +241,7 @@ def verify_initial_class(data, owner_name=INITIAL_CLASS, public=INITIAL_PUBLIC, 
     for _ in range(u2()):
         flags, name, descriptor = u2(), strings.get(u2()), strings.get(u2())
         if (name in expected or flags & 0x100 or
-                (owner_name == RESOLVER_CLASS and name in RESOLVER_LOWER)):
+                (owner_name == RESOLVER_CLASS and (name in RESOLVER_LOWER or name in RESOLVER_VERIFY))):
             require(name not in methods, "Ambiguous InitialAcquisition method")
             methods[name] = (flags, descriptor)
         attributes()
@@ -279,8 +301,7 @@ def verify_initial_exports(source, size, machine):
     table = read_at(symbols[4], symbols[5], 16 << 20)
     strings = read_at(names[4], names[5], 16 << 20)
     expected = {INITIAL_JNI + name for name in INITIAL_NATIVE}
-    if paired_lowering_required():
-        expected.update(RESOLVER_JNI + name for name in RESOLVER_NATIVE)
+    expected.update(RESOLVER_JNI + name for name in resolver_contract()[1])
     found = set()
     for start, info, other, index, address, length in struct.iter_unpack("<IBBHQQ", table):
         if not strings.startswith((INITIAL_JNI, RESOLVER_JNI), start):
@@ -338,11 +359,10 @@ def verify_bridge_classes(jar):
                 require(f.read(8) == bytes.fromhex("cafebabe00000034"), "Expected upstream Java 8 binding: " + path)
 
         verify_initial_class(member_bytes(classes, INITIAL_CLASS.decode("ascii") + ".class", 256 << 10))
-        lower = paired_lowering_required()
+        public, native = resolver_contract()
         verify_initial_class(member_bytes(classes, RESOLVER_CLASS.decode("ascii") + ".class", 256 << 10),
                              owner_name=RESOLVER_CLASS,
-                             public=RESOLVER_PUBLIC | RESOLVER_LOWER if lower else RESOLVER_PUBLIC,
-                             native=RESOLVER_NATIVE if lower else {})
+                             public=public, native=native)
 
 
 

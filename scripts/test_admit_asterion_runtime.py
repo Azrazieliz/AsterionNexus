@@ -13,10 +13,12 @@ import admit_asterion_runtime as a
 import verify_nexus_apk_models as apk_guard
 
 
-def initial_class(resolver=False, *, paired=None):
+def initial_class(resolver=False, *, paired=None, verified=None):
     """Java 8 fixture for method-table admission. No real implementation."""
     if paired is None:
         paired = a.paired_lowering_required()
+    if verified is None:
+        verified = paired and a.paired_verification_required()
     constants = []
 
     def u(n):
@@ -55,6 +57,12 @@ def initial_class(resolver=False, *, paired=None):
                 b"[B[B[B[BLjava/security/PublicKey;Ljava/io/File;J"
                 b"[B[BLjava/security/PublicKey;Ljava/io/OutputStream;)[B")
             methods[b"lower0"] = b"([B[B[BJ[B[B[BJ[B[B[BLjava/io/OutputStream;)[B"
+        if verified:
+            methods[b"verifyPairedStored"] = (
+                b"([B[B[B[BLjava/security/PublicKey;Ljava/io/File;J"
+                b"[B[B[B[BLjava/security/PublicKey;Ljava/io/File;J"
+                b"[B[BLjava/security/PublicKey;[B[B[B[B)[B")
+            methods[b"verify0"] = b"([B[B[BJ[B[B[BJ[B[B[B[B[B)[B"
     rows = []
     for name, desc in methods.items():
         native = name.endswith(b"0")
@@ -84,7 +92,7 @@ def tiny_store(machine=183, *, exports=EXPORTS, info=0x12, other=0, section=1, l
     struct.pack_into("<IIQQQQQQ", data, 120, 2, 4, 320, 320, 320, 80, 80, 8)
     strings = bytearray(b"\0")
     if resolver_exports is None:
-        resolver_exports = ("lower0",) if a.paired_lowering_required() else ()
+        resolver_exports = tuple(name.decode() for name in a.resolver_contract()[1])
     symbols = ["InitialAcquisition_" + name for name in exports]
     symbols.extend("InitialResolverBinding_" + name for name in resolver_exports)
     for i, method in enumerate(symbols):
@@ -341,7 +349,7 @@ class NativeHandoffTests(unittest.TestCase):
                         a.verify_aar(root, self.make(root, **old), "phone")
 
     def test_private_e05_pair_requires_both_java_signatures_and_callable_checked(self):
-        with self.select_test_pin(), tempfile.TemporaryDirectory() as d:
+        with self.select_test_pin(*a.LOWERING_ONLY_PAIR), tempfile.TemporaryDirectory() as d:
             root = Path(d)
             cls = initial_class(True, paired=True)
             for invalid in (initial_class(True, paired=False),
@@ -358,7 +366,7 @@ class NativeHandoffTests(unittest.TestCase):
                 a.verify_aar(root, self.make(root, initial=initial_class(paired=False)), "phone")
 
     def test_private_e05_pair_requires_a_distinct_mapped_lower0_on_each_abi(self):
-        with self.select_test_pin(), tempfile.TemporaryDirectory() as d:
+        with self.select_test_pin(*a.LOWERING_ONLY_PAIR), tempfile.TemporaryDirectory() as d:
             root = Path(d)
             for machine in (183, 62):
                 good = tiny_store(machine, resolver_exports=("lower0",))
@@ -380,6 +388,31 @@ class NativeHandoffTests(unittest.TestCase):
                     with self.subTest(machine=machine, case=i), self.assertRaisesRegex(ValueError, "JNI"):
                         variants = {"store": raw} if machine == 183 else {"x86_store": raw}
                         a.verify_aar(root, self.make(root, **variants), profile)
+
+    def test_verifier_requires_exact_public_descriptor_and_distinct_mapped_native_export(self):
+        with self.select_test_pin(), tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            cls = initial_class(True)
+            receipt = self.make(root)
+            self.assertEqual(a.verify_aar(root, receipt, "phone"), a.sha(root / a.FILES[0]))
+            for args in (
+                {"resolver": initial_class(True, verified=False)},
+                {"resolver": cls.replace(b"verifyPairedStored", b"verifyPairedStoreX")},
+                {"resolver": cls.replace(b"verify0", b"verifX0")},
+                {"store": tiny_store(resolver_exports=("lower0",))},
+                {"store": tiny_store(resolver_exports=("verify0", "verify0"))},
+                {"x86_store": tiny_store(62, resolver_exports=("lower0",))},
+            ):
+                with self.subTest(case=tuple(args)), self.assertRaises(ValueError):
+                    a.verify_aar(root, self.make(root, **args), "ndk" if "x86_store" in args else "phone")
+        # A new verifier may not be spliced into the previously qualified
+        # lower-only Java or ELF surface even though the old functions remain.
+        with self.select_test_pin(*a.LOWERING_ONLY_PAIR), tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            for args in ({"resolver": initial_class(True, verified=True)},
+                         {"store": tiny_store(resolver_exports=("lower0", "verify0"))}):
+                with self.assertRaises(ValueError):
+                    a.verify_aar(root, self.make(root, **args), "phone")
 
     def test_exact_record_reopens_and_old_retained_pins_fail(self):
         # Only the local checkout/SDK are substituted. Run the entire record
