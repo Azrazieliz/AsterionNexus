@@ -10,6 +10,8 @@ import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.nio.ByteBuffer
+import java.nio.file.Files
 import java.security.KeyPairGenerator
 import java.security.KeyStore
 import java.security.MessageDigest
@@ -103,32 +105,82 @@ internal object NexusBenchmarkArchive {
         require(P.hex(digest.digest()) == expected) { "Private measurement bytes changed." }
     }
 
-    fun reopen(c: Context, cohort: NexusInitialBaselines.Collection, trial: NexusBaselineBenchmark.Trial,
-               signal: CancellationSignal): JSONObject? {
+    /** Filenames are untrusted hints only. Enumerate only this freshly
+     * verified cohort, bound page memory and require a full reopen on tap. */
+    data class Cases(val hashes: List<String>, val more: Boolean)
+    fun cases(c: Context, cohort: NexusInitialBaselines.Collection, after: String?, signal: CancellationSignal): Cases {
+        require(after == null || P.sha.matches(after))
+        val page = sortedSetOf<String>()
+        val root = directory(c, cohort.plan.expected)
+        Files.newDirectoryStream(root.toPath(), "*.measurement").use { stream ->
+            for (file in stream) {
+                signal.throwIfCanceled()
+                val hash = file.fileName.toString().removeSuffix(".measurement")
+                if (!P.sha.matches(hash) || (after != null && hash <= after)) continue
+                page.add(hash)
+                if (page.size > 9) page.remove(page.last())
+            }
+        }
+        return Cases(page.take(8), page.size > 8)
+    }
+
+    /** Framing and checksum only. Caller verifies the envelope before this
+     * read, re-admits the case on its roster and checks the response after. */
+    internal fun frozenCase(input: DataInputStream, hash: String, check: () -> Unit): String {
+        val length = input.readLong()
+        require(length in 1L..1024L * 1024L)
+        val frozen = ByteArray(length.toInt())
+        var start = 0
+        while (start < frozen.size) {
+            check()
+            val n = minOf(frozen.size - start, 65536)
+            input.readFully(frozen, start, n)
+            start += n
+        }
+        check()
+        require(sha(frozen) == hash)
+        return Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(frozen)).toString()
+    }
+
+    /** Recover the private frozen case even when the external JSON was lost.
+     * A measurement cannot itself authorize a different roster or access. */
+    fun recover(c: Context, cohort: NexusInitialBaselines.Collection, hash: String,
+                signal: CancellationSignal): Pair<NexusBaselineBenchmark.Trial, JSONObject> {
+        require(P.sha.matches(hash))
         signal.throwIfCanceled()
-        val file = target(c, trial)
-        if (!file.exists()) return null
+        val file = File(directory(c, cohort.plan.expected), "$hash.measurement")
         require(file.isFile && file.canonicalFile == file && file.length() in 24L..cohort.plan.owner.maximumStoreBytes)
         return DataInputStream(file.inputStream().buffered()).use { input ->
             val n = input.readInt()
             require(n in 1..HEADER)
             val bytes = ByteArray(n)
             input.readFully(bytes)
-            val envelope = NexusBaselineDocuments.parse(String(bytes, Charsets.UTF_8))
+            val envelope = NexusBaselineDocuments.parse(Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString())
             val body = verify(envelope)
-            require(body.get("manifestSha256") == cohort.plan.expected && body.get("manifestSha256") == trial.manifest &&
-                body.get("caseSha256") == trial.caseHash && body.get("operation") == trial.operation &&
-                body.get("mechanism") == trial.mechanism && body.get("seed") == trial.seed &&
-                P.same(body.getJSONObject("source"), trial.original.pin) && body.get("qualityAccepted") == false &&
-                body.get("trainingAuthorized") == false && body.get("promoted") == false)
-            segment(input, trial.canonicalCase.toByteArray().size.toLong(), trial.caseHash, signal)
-            val size = body.getLong("responseBytes")
-            require(size in 1L..cohort.plan.owner.resources.getLong("output_bytes") &&
-                file.length() == 20L + n + trial.canonicalCase.toByteArray().size + size)
+            require(body.get("manifestSha256") == cohort.plan.expected && body.get("caseSha256") == hash)
+            val text = frozenCase(input, hash, signal::throwIfCanceled)
+            val length = P.utf8(text).size
+            val trial = NexusBaselineBenchmark.select(cohort, NexusBaselineDocuments.parse(text))
+            require(trial.canonicalCase == text && trial.caseHash == hash)
+            val reading = NexusBenchmarkReadback.from(trial, body)
+            val size = reading.responseBytes
+            require(size <= cohort.plan.owner.resources.getLong("output_bytes") &&
+                file.length() - 20L - n - length == size)
             segment(input, size, body.getString("responseSha256"), signal)
             require(input.read() == -1)
-            envelope
+            signal.throwIfCanceled()
+            trial to envelope
         }
+    }
+
+    fun reopen(c: Context, cohort: NexusInitialBaselines.Collection, trial: NexusBaselineBenchmark.Trial,
+               signal: CancellationSignal): JSONObject? {
+        signal.throwIfCanceled()
+        require(trial.manifest == cohort.plan.expected)
+        if (!target(c, trial).exists()) return null
+        val (stored, envelope) = recover(c, cohort, trial.caseHash, signal)
+        require(stored == trial) { "Saved measurement no longer belongs to this frozen selection." }
+        return envelope
     }
 
     @Synchronized fun retain(c: Context, cohort: NexusInitialBaselines.Collection, trial: NexusBaselineBenchmark.Trial,
@@ -136,6 +188,7 @@ internal object NexusBenchmarkArchive {
         val target = target(c, trial)
         require(!target.exists()) { "The original measurement is already preserved. Reopen it instead." }
         val body = P.copy(measurement).put("responseSha256", sha(response)).put("responseBytes", response.size)
+        NexusBenchmarkReadback.from(trial, body)
         val header = P.utf8(sign(body).toString())
         val frozen = P.utf8(trial.canonicalCase)
         require(header.size in 1..HEADER && 20L + header.size + frozen.size + response.size <= remaining(c, cohort)) {

@@ -70,6 +70,10 @@ class NexusInitialBaselinesActivity : ComponentActivity() {
         var trialUri by remember { mutableStateOf<Uri?>(null) }
         var trial by remember { mutableStateOf<NexusBaselineBenchmark.Trial?>(null) }
         var measured by remember { mutableStateOf<JSONObject?>(null) }
+        var retained by remember { mutableStateOf<NexusBenchmarkArchive.Cases?>(null) }
+        // Only deliberately selected counters are kept while the user
+        // changes editions. No prior grants, case or raw result are reused.
+        var reference by remember { mutableStateOf<NexusBenchmarkReadback?>(null) }
         var confirm by remember { mutableStateOf(false) }
         var pending by remember { mutableStateOf<String?>(null) }
         var busy by remember { mutableStateOf("") }
@@ -86,6 +90,7 @@ class NexusInitialBaselinesActivity : ComponentActivity() {
             trialUri = null
             trial = null
             measured = null
+            retained = null
             confirm = false
             pending = null
             failure = ""
@@ -105,6 +110,8 @@ class NexusInitialBaselinesActivity : ComponentActivity() {
                     done(result)
                 } catch (e: CancellationException) {
                     throw e
+                } catch (_: LinkageError) {
+                    failure = "The native runtime could not load. The preserved editions and results remain unchanged."
                 } catch (e: Exception) {
                     failure = if (signal.isCanceled) "Stopped. Reopen with the same files to resume."
                         else e.message?.takeIf { it.isNotBlank() }?.replace(Regex("(/data/|content://)\\S+"), "[private]")
@@ -112,6 +119,27 @@ class NexusInitialBaselinesActivity : ComponentActivity() {
                 } finally {
                     if (running === signal) { running = null; busy = "" }
                 }
+            }
+        }
+        fun browse(after: String?) {
+            val cohort = verified ?: return
+            work("Finding private measurements", { s -> NexusBenchmarkArchive.cases(c, cohort, after, s) }) {
+                retained = it
+                if (it.hashes.isEmpty()) notice = "No saved measurements in this selection."
+            }
+        }
+        fun recover(hash: String) {
+            val cohort = verified ?: return
+            trial = null
+            measured = null
+            trialUri = null
+            work("Checking the signature, frozen case and result", { s ->
+                NexusBenchmarkArchive.recover(c, cohort, hash, s)
+            }) { (selected, saved) ->
+                trial = selected
+                measured = saved
+                retained = null
+                notice = "Private result reopened. No operation was run."
             }
         }
         val all = arrayOf("*/*")
@@ -135,6 +163,7 @@ class NexusInitialBaselinesActivity : ComponentActivity() {
             if (uri != null && editions != null) {
                 trial = null
                 trialUri = uri
+                retained = null
                 measured = null
                 work("Checking frozen case", { signal ->
                     val selected = M.select(editions, D.parse(D.read(c, uri, signal, 1024L * 1024)))
@@ -192,6 +221,7 @@ class NexusInitialBaselinesActivity : ComponentActivity() {
                     confirm = false
                     work("Measuring " + current.original.profile, { signal -> M.measure(c, checked, current, signal) }) {
                         measured = it
+                        retained = null
                         notice = "First measurement saved. Private input and result reopened."
                     }
                 }) { Text("Run once") } },
@@ -245,6 +275,16 @@ class NexusInitialBaselinesActivity : ComponentActivity() {
                                     receiving -> "Match originals by their exact bytes. You can reuse verified private copies."
                                     else -> "Choose a local edition for each role. No package is run during verification."
                                 }, style = font.bodyMedium)
+                            }
+                        }
+                    }
+                    reference?.let { before ->
+                        item {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text("Reference · " + before.profile + " · " + before.revision.take(16), style = font.titleSmall)
+                                Text("Counters only, until you close this screen. Verify another revision with the same owner, operation, inputs, seed and limits.",
+                                    style = font.bodySmall)
+                                TextButton(onClick = { reference = null }, enabled = idle) { Text("Clear comparison") }
                             }
                         }
                     }
@@ -375,6 +415,23 @@ class NexusInitialBaselinesActivity : ComponentActivity() {
                                 OutlinedButton(onClick = { pickCase.launch(all) }, enabled = idle, modifier = Modifier.fillMaxWidth()) {
                                     Text(if (current == null) "Choose a frozen case" else "Choose another case")
                                 }
+                                TextButton(onClick = { browse(null) }, enabled = idle) {
+                                    Text(if (retained == null) "Reopen a saved measurement" else "First saved cases")
+                                }
+                                retained?.let { page ->
+                                    if (page.hashes.isNotEmpty()) {
+                                        Text("Private cases · select a fingerprint to verify the exact saved input and result.",
+                                            style = font.bodySmall)
+                                        for (hash in page.hashes) OutlinedButton(onClick = { recover(hash) },
+                                            enabled = idle, modifier = Modifier.fillMaxWidth()) {
+                                            Text(hash, fontFamily = FontFamily.Monospace, style = font.bodySmall)
+                                        }
+                                        if (page.more) TextButton(onClick = { browse(page.hashes.last()) }, enabled = idle) {
+                                            Text("Next saved cases")
+                                        }
+                                        TextButton(onClick = { retained = null }, enabled = idle) { Text("Hide saved cases") }
+                                    }
+                                }
                             }
                         }
                         if (current != null) item {
@@ -392,14 +449,36 @@ class NexusInitialBaselinesActivity : ComponentActivity() {
                                             Text("Review benchmark")
                                         }
                                     } else {
-                                        val budget = proof.getJSONObject("budget")
-                                        Text(String.format(Locale.ROOT, "%.2f ms", proof.getLong("elapsedNanos") / 1_000_000.0),
+                                        val reading = remember(current, proof) { NexusBenchmarkReadback.from(current, proof) }
+                                        Text(String.format(Locale.ROOT, "%.2f ms", reading.nanos / 1_000_000.0),
                                             style = font.headlineMedium, color = color.primary)
-                                        Text("One native invocation · " + budget.getLong("work") + " work units\n" +
-                                            size(budget.getLong("readBytes")) + " read · " + size(proof.getLong("responseBytes")) + " response",
+                                        Text("Invocation · " + reading.invocationWork + " work units (" +
+                                            reading.fuel + " fuel + " + reading.hostWork + " host) · " + size(reading.invocationReads) + " read",
+                                            style = font.bodyMedium)
+                                        Text("Whole request · " + reading.requestWork + " / " + reading.workLimit +
+                                            " work units · " + size(reading.requestReads) + " read · " + size(reading.responseBytes) + " response",
                                             style = font.bodyMedium)
                                         Text("Device signature confirms local integrity only. It does not establish quality or authorize learning.",
                                             style = font.bodySmall)
+                                        val before = reference
+                                        if (before == null) TextButton(onClick = { reference = reading }, enabled = idle) {
+                                            Text("Keep counters to compare revisions")
+                                        } else if (before.caseHash != reading.caseHash) {
+                                            val mismatch = before.mismatch(reading)
+                                            if (mismatch != null) Text("Not comparable · " + mismatch, style = font.bodyMedium)
+                                            else {
+                                                HorizontalDivider()
+                                                Text("Matched request · reference → current", style = font.titleSmall)
+                                                Text(String.format(Locale.ROOT, "%.2f → %.2f ms", before.nanos / 1_000_000.0,
+                                                    reading.nanos / 1_000_000.0) +
+                                                    "\nInvocation work · " + before.invocationWork + " → " + reading.invocationWork +
+                                                    "\nWhole request · " + before.requestWork + " → " + reading.requestWork +
+                                                    "\nBytes read · " + before.requestReads + " → " + reading.requestReads,
+                                                    style = font.bodyMedium)
+                                                Text("One run per revision. Timing and cost do not show whether training improved quality.",
+                                                    style = font.bodySmall)
+                                            }
+                                        }
                                         OutlinedButton(onClick = {
                                             work("Reopening archive", { signal ->
                                                 requireNotNull(NexusBenchmarkArchive.reopen(c, checked, current, signal))

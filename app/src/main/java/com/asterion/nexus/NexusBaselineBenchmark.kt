@@ -15,7 +15,7 @@ internal object NexusBaselineBenchmark {
     private const val SCHEMA = "nexus.initial-benchmark-case/1"
     private val fields = setOf("schema", "manifestSha256", "source", "operation", "inputs", "seed")
     data class Trial(val manifest: String, val original: NexusInitialBaselines.Original, val operation: String,
-                     val mechanism: String, val seed: String, val canonicalCase: String) {
+                     val mechanism: String, val seed: String, val canonicalCase: String, val inputsHash: String) {
         val caseHash = P.digest(canonicalCase)
     }
 
@@ -37,7 +37,8 @@ internal object NexusBaselineBenchmark {
         require(P.sha.matches(seed) && !document.isNull("inputs")) { "Supply frozen inputs and a 32-byte lowercase hex seed." }
         val canonical = P.canonical(document)
         require(P.utf8(canonical).size <= 1024 * 1024) { "The benchmark case exceeds one MiB." }
-        return Trial(cohort.plan.expected, original, operation, mechanism, seed, canonical)
+        return Trial(cohort.plan.expected, original, operation, mechanism, seed, canonical,
+            P.digest(P.canonical(document.get("inputs"))))
     }
 
     // Inspect only host-owned counters and authority. The potentially large
@@ -61,11 +62,12 @@ internal object NexusBaselineBenchmark {
 
     private fun measured(raw: String, trial: Trial, limits: JSONObject): JSONObject {
         val actual = JSONObject()
+        val fields = mutableSetOf<String>()
         JsonReader(raw.reader()).use { reader ->
             reader.beginObject()
             while (reader.hasNext()) {
                 val field = reader.nextName()
-                require(!actual.has(field))
+                require(fields.add(field))
                 when (field) {
                     "namespace", "revision", "mechanism" -> actual.put(field, reader.nextString())
                     "validatedPure", "acquisitionGranted" -> actual.put(field, reader.nextBoolean())
@@ -95,11 +97,7 @@ internal object NexusBaselineBenchmark {
             actual.get("mechanism") == trial.mechanism) { "The result did not come from the frozen pure mechanism." }
         val budget = actual.getJSONObject("budget")
         val receipt = actual.getJSONObject("receipt")
-        require(budget.getLong("work") in 1L..limits.getLong("work") &&
-            budget.getLong("readBytes") <= limits.getLong("read_bytes") &&
-            budget.getLong("outputBytes") in 1L..limits.getLong("output_bytes") &&
-            budget.getLong("branches") <= limits.getLong("branches") &&
-            receipt.getLong("fuel") <= limits.getLong("work") - receipt.getLong("hostWork"))
+        NexusBenchmarkReadback.checkCounters(budget, receipt, limits)
         return JSONObject().put("budget", budget).put("receipt", receipt)
     }
 
@@ -148,7 +146,7 @@ internal object NexusBaselineBenchmark {
                 .put("manifestSha256", cohort.plan.expected).put("caseSha256", trial.caseHash)
                 .put("source", row).put("operation", trial.operation).put("mechanism", trial.mechanism)
                 .put("requestSha256", P.digest(request)).put("seed", trial.seed).put("limits", limits)
-                .put("elapsedNanos", elapsed).put("clock", "elapsedRealtimeNanos: one nativeInvoke request")
+                .put("elapsedNanos", elapsed).put("clock", NexusBenchmarkReadback.CLOCK)
                 .put("authority", "local host integrity only").put("qualityAccepted", false)
                 .put("trainingAuthorized", false).put("promoted", false)
             observed to response
