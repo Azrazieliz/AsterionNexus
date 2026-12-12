@@ -21,7 +21,6 @@ class NexusNoticeRoutes(unittest.TestCase):
             (PIXIV + "SyncForegroundService", ".SyncForegroundService"),
             (PIXIV + "TorrentTransfers", ".TorrentTransferService"),
             (PIXIV + "XPhotoEngine", ".XPhotoService"),
-            (PIXIV + "ChapterArchives", ".ChapterArchiveService"),
             (PIXIV + "NduUploadService", ".NduUploadService"),
         ):
             with self.subTest(path=path):
@@ -41,6 +40,15 @@ class NexusNoticeRoutes(unittest.TestCase):
                 if path.endswith(("SyncForegroundService", "NduUploadService")):
                     self.assertIn("EmergencyBackfillStopReceiver.action(this)", body)
                     self.assertIn('"Stop"', body)
+
+    def test_frozen_comics_service_keeps_its_approved_launcher(self):
+        manifest = ElementTree.parse(APP / "AndroidManifest.xml")
+        names = {node.get("{http://schemas.android.com/apk/res/android}name")
+                 for node in manifest.iter("service")}
+        self.assertIn(".ChapterArchiveService", names)
+        body = source(PIXIV + "ChapterArchives")
+        self.assertIn("NexusPremiumHomeActivity::class.java", body)
+        self.assertIn(".setContentIntent(open)", body)
 
     def test_generic_and_direct_notices_remain_distinct(self):
         route = source("asterion/nexus/NexusDownloadNotice")
