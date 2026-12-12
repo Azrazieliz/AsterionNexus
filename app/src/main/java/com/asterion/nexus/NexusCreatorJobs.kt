@@ -90,6 +90,16 @@ internal object NexusCreatorJobs {
         return History(rows.sortedByDescending { it.updated }, damaged)
     }
 
+    /** Workspace shortcut only. Stop at the first matching local receipt.
+     * Do not open parameters, originals or provider sessions for the menu. */
+    fun hasStudy(c: Context, profile: String): Boolean {
+        require(profile in NexusCreatorContinuation.profiles)
+        return ids(c).any { id ->
+            val task = synchronized(this) { read(c, id) }
+            task != null && NexusCreatorContinuation.study(task, profile)
+        }
+    }
+
     fun setups(c: Context): List<NexusCreatorTask.Setup> =
         NexusCreatorCore.setups(c).map(NexusCreatorTask.Setup::read)
 
@@ -163,6 +173,20 @@ internal object NexusCreatorJobs {
             check(read(c, task.id) == task)
             save(c, checked)
         }
+    }
+
+    /** Ephemeral inspection only. No enqueue, resume, receipt update or prompt
+     * persistence. Do not disclose a late answer after its job changed. */
+    fun continueSequence(c: Context, task: NexusCreatorTask, fit: NexusCreatorFit, prompt: String,
+                         signal: CancellationSignal): NexusCreatorContinuation {
+        signal.throwIfCanceled()
+        require(NexusCreatorContinuation.eligible(task, fit) && NexusCreatorCore.validSequenceText(prompt))
+        require(NexusCreatorCore.continuationAvailable())
+        synchronized(this) { check(read(c, task.id) == task) }
+        val row = NexusCreatorCore.continueSequence(c, task.id, task.profile, fit.approvalBinding, fit.digest, prompt, signal)
+        signal.throwIfCanceled()
+        synchronized(this) { check(read(c, task.id) == task) }
+        return NexusCreatorContinuation.read(task, fit, prompt, row)
     }
 
     fun cancel(c: Context, task: NexusCreatorTask) {

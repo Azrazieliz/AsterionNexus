@@ -17,8 +17,11 @@ import java.util.Locale
  * progress and parameter digests never occupy an Asterion revision field. */
 internal data class NexusCreatorFit(
     val step: Int, val steps: Int, val complete: Boolean, val digest: String,
-    val objective: String, val loss: Double, val parameterCount: Long, val originals: List<String>
+    val objective: String, val loss: Double, val parameterCount: Long, val originals: List<String>,
+    val approvalBinding: String, val continuationRequest: String?, val historical: Boolean, val staged: Boolean
 ) {
+    val resumable get() = !historical && (!complete || staged)
+
     companion object {
         private val p = NexusCorpusProtocol
         fun binding(task: NexusCreatorTask): String {
@@ -33,9 +36,17 @@ internal data class NexusCreatorFit(
             require(row.getInt("originalCount") == task.originals.size && digests.length() == task.originals.size)
             val pins = List(digests.length()) { digests.getString(it) }
             require(pins.all { p.sha.matches(it) } && pins.distinct().size == pins.size)
+            // Older checkpoints are still inspectable, but no continuation may
+            // be inferred from a job label, profile or parameter count.
+            val historical = if (row.has("historical")) row.get("historical") as Boolean else false
+            val staged = if (row.has("staged")) row.get("staged") as Boolean else false
+            val request = if (row.opt("historical") == false && row.opt("staged") == false &&
+                row.opt("continuationSupported") == true)
+                (row.opt("requestSha256") as? String)?.takeIf { p.sha.matches(it) } else null
             val value = NexusCreatorFit(row.getInt("step"), row.getInt("steps"),
                 row.get("complete") as Boolean, row.getString("digest"), row.getString("objective"),
-                row.getDouble("loss"), row.getLong("parameterCount"), pins)
+                row.getDouble("loss"), row.getLong("parameterCount"), pins,
+                row.getString("approvalBinding"), request, historical, staged)
             require(value.steps == NexusCreatorCurriculum.STEPS && value.step in 1..value.steps &&
                 value.step % NexusCreatorCurriculum.CHECKPOINT == 0 && value.complete == (value.step == value.steps))
             require(p.sha.matches(value.digest) && value.loss.isFinite() && value.parameterCount > 0)
@@ -70,7 +81,7 @@ internal data class NexusCreatorFit(
 }
 
 @Composable
-internal fun CreatorFitStatus(task: NexusCreatorTask, enabled: Boolean, resume: () -> Unit) {
+internal fun CreatorFitStatus(task: NexusCreatorTask, enabled: Boolean, resume: () -> Unit, repair: (() -> Unit)?) {
     val app = LocalContext.current.applicationContext
     var reload by remember { mutableIntStateOf(0) }
     var ready by remember { mutableStateOf(false) }
@@ -103,6 +114,18 @@ internal fun CreatorFitStatus(task: NexusCreatorTask, enabled: Boolean, resume: 
         }
         !ready -> LinearProgressIndicator(Modifier.fillMaxWidth())
         checkpoint == null -> Text("No learning checkpoint is available yet.")
+        checkpoint.historical -> {
+            Text("Historical record only · the reported sample number does not match the signed sample order. " +
+                "This study was kept, but cannot be resumed or used for inference. Start a new request to run another study.",
+                style = MaterialTheme.typography.bodyMedium)
+            CreatorPin("Historical digest", checkpoint.digest)
+        }
+        checkpoint.staged -> {
+            Text("Step " + checkpoint.step + " / " + checkpoint.steps + " was saved but not registered. " +
+                "Review and resume to register this exact step and finish any remaining learning. Inspection changes nothing.",
+                style = MaterialTheme.typography.bodyMedium)
+            CreatorPin("Pending checkpoint digest", checkpoint.digest)
+        }
         else -> {
             Text("Step " + checkpoint.step + " / " + checkpoint.steps + " · " + checkpoint.parameterCount + " parameters")
             LinearProgressIndicator(progress = { checkpoint.step.toFloat() / checkpoint.steps }, modifier = Modifier.fillMaxWidth())
@@ -110,12 +133,23 @@ internal fun CreatorFitStatus(task: NexusCreatorTask, enabled: Boolean, resume: 
             Text(if (checkpoint.complete) "Bounded fit complete. This is not a signed Executable or a benchmark result. A new experiment needs a new request."
                 else "A partial checkpoint isn’t a signed Executable or a quality result.", style = MaterialTheme.typography.bodyMedium)
             CreatorPin("Checkpoint digest", checkpoint.digest)
+            if (checkpoint.complete && NexusCreatorContinuation.study(task, task.profile)) {
+                if (NexusCreatorContinuation.eligible(task, checkpoint)) {
+                    key(task.workName, checkpoint.digest) { CreatorSequenceCheck(task, checkpoint, enabled) }
+                } else Text(if (task.stage != NexusCreatorTask.Stage.PREPARED)
+                    "This attempt did not finish normally. Its checkpoint is for inspection only."
+                    else "This checkpoint and runtime don’t support a verified text continuation.",
+                    style = MaterialTheme.typography.bodyMedium)
+            }
             TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "Hide original fingerprints" else "Show original fingerprints") }
             if (expanded) checkpoint.originals.forEachIndexed { index, digest ->
                 CreatorPin(task.originals[index].label, digest)
             }
         }
     }
-    if (ready && checkpoint?.complete != true && task.canResume)
+    if (ready && checkpoint?.resumable != false && task.canResume) {
         Button(onClick = resume, enabled = enabled) { Text("Review and resume private fit") }
+        if (repair != null)
+            TextButton(onClick = repair, enabled = enabled) { Text("Restore document access") }
+    }
 }

@@ -54,11 +54,18 @@ internal class NexusCreatorDraft : ViewModel() {
 class NexusCreatorActivity : ComponentActivity() {
     companion object {
         private const val EXTRA_TYPE = "nexus.creator.initial-type"
+        private const val EXTRA_STUDIES = "nexus.creator.studies"
         /** Selection only. Never accept objectives, source URIs, approval or
          * automatic actions from an Intent, even from another app screen. */
         fun forType(context: android.content.Context, profile: String): Intent {
             require(profile in NexusInitialBaselines.profiles)
             return Intent(context, NexusCreatorActivity::class.java).putExtra(EXTRA_TYPE, profile)
+        }
+
+        /** A filter only. The user must choose a study, then explicitly submit text. */
+        fun forStudies(context: android.content.Context, profile: String): Intent {
+            require(profile in NexusCreatorContinuation.profiles)
+            return forType(context, profile).putExtra(EXTRA_STUDIES, true)
         }
     }
 
@@ -67,9 +74,10 @@ class NexusCreatorActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val draft = ViewModelProvider(this)[NexusCreatorDraft::class.java]
-        if (savedInstanceState == null)
-            draft.profile = intent.getStringExtra(EXTRA_TYPE)?.takeIf { it in NexusInitialBaselines.profiles }.orEmpty()
-        setContent { NexusSkin { Creator(draft) } }
+        val profile = intent.getStringExtra(EXTRA_TYPE)?.takeIf { it in NexusInitialBaselines.profiles }.orEmpty()
+        if (savedInstanceState == null) draft.profile = profile
+        val studies = profile.takeIf { it in NexusCreatorContinuation.profiles && intent.getBooleanExtra(EXTRA_STUDIES, false) }
+        setContent { NexusSkin { Creator(draft, studies) } }
     }
 
     private fun acquisition(job: String? = null) {
@@ -78,7 +86,7 @@ class NexusCreatorActivity : ComponentActivity() {
         })
     }
 
-    @Composable private fun Creator(draft: NexusCreatorDraft) {
+    @Composable private fun Creator(draft: NexusCreatorDraft, studies: String?) {
         val scope = rememberCoroutineScope()
         val app = applicationContext
         val changes by NexusCreatorJobs.changes.collectAsState()
@@ -86,7 +94,8 @@ class NexusCreatorActivity : ComponentActivity() {
         var setups by remember { mutableStateOf<List<Setup>?>(null) }
         var readError by remember { mutableStateOf(false) }
         var setupError by remember { mutableStateOf(false) }
-        var pane by rememberSaveable { mutableStateOf("New") }
+        var pane by rememberSaveable { mutableStateOf(if (studies == null) "New" else "Jobs") }
+        var filter by rememberSaveable { mutableStateOf(studies) }
         var selected by rememberSaveable { mutableStateOf<String?>(null) }
         var choosing by remember { mutableStateOf(false) }
         var pickingRole by remember { mutableStateOf(false) }
@@ -205,8 +214,10 @@ class NexusCreatorActivity : ComponentActivity() {
                         originals.forEach { Text(it.label, style = type.bodyMedium) }
                         Text("Retain read access to these originals for recovery.")
                         if (acquire) {
-                            Text(NexusCreatorFit.component(profile), style = type.titleMedium)
-                            Text("Fit one component to only these originals. The phone retains private study samples and optimizer state (up to 128 MiB of sample and state storage per run). No publication, benchmark or signed Executable.")
+                            Text(NexusCreatorFit.component(profile, currentPlan = previous == null), style = type.titleMedium)
+                            if (previous != null) Text("Register any pending signed step and continue only the remaining steps of this study on these originals.")
+                            else Text("Fit one component to only these originals.")
+                            Text("The phone retains private study samples and optimizer state (up to 128 MiB of sample and state storage per run). No publication, benchmark or signed Executable.")
                             Text("16 steps · four resumable stages", style = type.labelLarge)
                             Text(NexusCreatorFit.needs(profile), style = type.bodySmall)
                             Row(Modifier.fillMaxWidth().toggleable(permission) { permission = it }.heightIn(min = 48.dp),
@@ -241,13 +252,13 @@ class NexusCreatorActivity : ComponentActivity() {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text("File Creator", Modifier.weight(1f), style = type.titleLarge)
                 TextButton(onClick = { if (selected == null) finish() else leaveDetail() }) {
-                    Text(if (selected == null) "Done" else "All jobs")
+                    Text(if (selected == null) "Done" else if (filter != null) "Studies" else "All jobs")
                 }
             }
             if (selected == null) Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 for (name in listOf("New", "Signed runs", "Jobs")) {
-                    FilterChip(selected = name == pane, enabled = !busy, onClick = { pane = name; error = "" },
-                        label = { Text(if (name == "Jobs" && now != null) "Jobs · " + now.tasks.size else name) })
+                    FilterChip(selected = name == pane, enabled = !busy, onClick = { pane = name; error = ""; if (name != "Jobs") filter = null },
+                        label = { Text(if (name == "Jobs" && now != null && filter == null) "Jobs · " + now.tasks.size else name) })
                 }
             }
             if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -270,7 +281,7 @@ class NexusCreatorActivity : ComponentActivity() {
                             NexusCreatorJobs.inspect(app, active, signal)
                         }) { inspection = null }
                     })
-                pane == "Jobs" -> History(now, ::focus)
+                pane == "Jobs" -> History(now, filter, { filter = null }, ::focus)
                 pane == "Signed runs" -> SignedRuns(draft.profile, setups, setupError, now, ::focus) { setup ->
                     existing = setup
                     confirming = true
@@ -387,17 +398,16 @@ class NexusCreatorActivity : ComponentActivity() {
             Text(task.stage.label, style = type.titleLarge,
                 color = if (task.stage == Stage.FAILED || task.stage == Stage.BLOCKED) colors.error else colors.primary)
             if (task.stage == Stage.RUNNING || task.stage == Stage.STOPPING) LinearProgressIndicator(Modifier.fillMaxWidth())
-            Text(task.message, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+            Text(task.jobMessage(), Modifier.semantics { liveRegion = LiveRegionMode.Polite })
             Text("Attempt " + task.attempt + " · " + timestamp(task.updated), style = type.bodySmall, color = colors.onSurfaceVariant)
             if (task.canCancel) OutlinedButton(onClick = cancel, enabled = !busy) { Text("Cancel work") }
+            val external = task.originals.any { !it.uri.startsWith("content://" + packageName + ".library/") }
             if (task.acquire && !task.inFlight) {
-                CreatorFitStatus(task, !busy && fitAvailable == true, resume)
+                key(task) { CreatorFitStatus(task, !busy && fitAvailable == true, resume, repair.takeIf { external }) }
                 if (fitAvailable == false) Text("This runtime cannot resume private learning.")
-            }
-            if (task.canResume && !(task.profile == "K06" && task.setup == null && task.stage == Stage.PREPARED)) {
-                if (!task.acquire) Button(onClick = resume, enabled = !busy) { Text("Review and resume") }
-                if (task.originals.any { !it.uri.startsWith("content://" + packageName + ".library/") })
-                    TextButton(onClick = repair, enabled = !busy) { Text("Restore document access") }
+            } else if (task.canResume && !(task.profile == "K06" && task.setup == null && task.stage == Stage.PREPARED)) {
+                Button(onClick = resume, enabled = !busy) { Text("Review and resume") }
+                if (external) TextButton(onClick = repair, enabled = !busy) { Text("Restore document access") }
             }
             if (task.revision != null) {
                 CreatorPin(if (task.stage == Stage.REVIEW) "Candidate revision" else "Retained revision", task.revision)
@@ -431,22 +441,35 @@ private fun capability(profile: String) = when (profile) {
     else -> "Bind local originals to this objective. This step prepares evidence, not a signed file. Native construction requires a compatible signed run."
 }
 
-@Composable private fun History(history: NexusCreatorJobs.History?, focus: (String) -> Unit) {
+// A historical receipt can describe a once-resumable fit. Only a fresh
+// inspection may offer continuation or resumption now.
+private fun NexusCreatorTask.jobMessage() = if (acquire && stage == Stage.PREPARED)
+    "Private study saved. Inspect the checkpoint for its current status." else message
+
+@Composable private fun History(history: NexusCreatorJobs.History?, filter: String?, showAll: () -> Unit, focus: (String) -> Unit) {
     if (history == null) return
+    val jobs = if (filter == null) history.tasks else history.tasks.filter { NexusCreatorContinuation.study(it, filter) }
     LazyColumn {
+        if (filter != null) item {
+            Text("Private studies · " + roleTitle(filter), style = MaterialTheme.typography.titleMedium)
+            Text("Open a saved study to inspect its exact checkpoint. A text continuation requires a compatible completed fit.",
+                style = MaterialTheme.typography.bodyMedium)
+            TextButton(onClick = showAll) { Text("Show all jobs") }
+        }
         if (history.damaged > 0) item {
             Text("Unreadable records: " + history.damaged + ". The original data was kept.",
                 color = MaterialTheme.colorScheme.error)
         }
-        if (history.tasks.isEmpty()) item { Text("No readable Creator jobs yet.") }
-        items(history.tasks, key = { it.id }) { task ->
+        if (jobs.isEmpty()) item { Text(if (filter == null) "No readable Creator jobs yet."
+            else "No readable private study for this type. Choose New to prepare inputs.") }
+        items(jobs, key = { it.id }) { task ->
             Column(Modifier.fillMaxWidth().clickable { focus(task.id) }.padding(vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(roleTitle(task.profile), style = MaterialTheme.typography.titleMedium)
                 Text(task.objective, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Text(task.stage.label + " · " + timestamp(task.updated), style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.primary)
-                Text(task.message, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
+                Text(task.jobMessage(), maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
             }
             HorizontalDivider()
         }

@@ -25,11 +25,12 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** The roster describes types, not acquired files. The only private
- * shortcuts here are previously indexed editions. A model study, raw
- * parameter checkpoint or Creator request can never supply an opening. */
+ * file shortcuts here are previously indexed editions. A private study
+ * can lead to filtered job history, never a package opening. */
 internal object NexusAstraExecutables {
     val knowledge get() = NexusInitialBaselines.profiles.filterKeys { it.startsWith("K") }
-    data class Saved(val files: List<Binding>, val unavailable: Int, val componentStudy: Boolean = false)
+    data class Saved(val files: List<Binding>, val unavailable: Int, val componentStudy: Boolean = false,
+                     val hasStudy: Boolean? = null)
 
     fun index(c: Context, profile: String): Saved {
         require(profile in NexusExecutableStream.roles)
@@ -46,7 +47,9 @@ internal object NexusAstraExecutables {
             if (row.optBoolean("incomplete")) { unavailable++; continue }
             if (row.optString("profile") == profile) files.add(NexusFirstFiles.binding(row))
         }
-        return Saved(files, unavailable, NexusCreatorJobs.acquisitionAvailable())
+        val hasStudy = if (profile !in NexusCreatorContinuation.profiles) false
+            else try { NexusCreatorJobs.hasStudy(c, profile) } catch (_: Exception) { null }
+        return Saved(files, unavailable, NexusCreatorJobs.acquisitionAvailable(), hasStudy)
     }
 
     /** Do not use a previous index read to waive verification of a pack, or
@@ -215,6 +218,11 @@ internal fun NexusExecutableCommands(mode: NexusAstraProfiles.Mode, project: Str
                 Text("Private study · " + NexusCreatorFit.component(profile), style = type.bodyMedium)
             else Text("This runtime cannot train a new component.", style = type.bodyMedium)
         }
+        if (matches != null && profile in NexusCreatorContinuation.profiles && matches.hasStudy != false)
+            TextButton(enabled = ready, onClick = {
+                activity.startActivity(NexusCreatorActivity.forStudies(activity, profile))
+            }) { Text(if (matches.hasStudy == true) "Inspect " + profile + " private studies"
+                else "Couldn’t read all studies. Check jobs") }
         TextButton(enabled = ready, onClick = {
             activity.startActivity(NexusCreatorActivity.forType(activity, profile))
         }) { Text(if (matches?.componentStudy == true) "Prepare inputs for " + profile else "Prepare " + profile + " evidence") }
