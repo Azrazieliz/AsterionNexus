@@ -340,15 +340,7 @@ internal object NexusCreatorTraining {
             current.getString("approvalBinding") == approvalBinding && current.getString("digest") == digest)
         val parent = NexusCreatorOperator.Source(id,profile,approvalBinding,digest,sha(head.request.raw))
         val child = parent.child
-        if (progress == null && !File(c.noBackupFilesDir,"nexus-creator-components/" + child).isDirectory) {
-            // A missing disk snapshot must not turn a committed study into
-            // an apparently fresh enrollment or create files on inspection.
-            val keys = store()
-            require((0..STEPS step SLICE).none { keys.containsAlias(KEY + "." + child + "." + it) }) {
-                "The selected operator checkpoint is missing from this device"
-            }
-            return null
-        }
+        if (progress == null && absent(c,child)) return null
         return NexusCreatorDrafts(c,child).exclusive {
             fun recheck() {
                 signal.throwIfCanceled()
@@ -382,14 +374,104 @@ internal object NexusCreatorTraining {
         }
     }
 
+    /** Relock in dependency order, never upgrading an inspection to a fit.
+     * Each source is a current, witnessed signed result of its own objective.
+     * No K06/D23, independent admission or first-edition authority follows. */
+    fun construction(c: Context, link: NexusCreatorConstruction.Source, action: NexusCreatorConstruction.Action,
+                     expected: NexusCreatorConstruction.Receipt?, signal: CancellationSignal, progress: (String) -> Unit):
+        NexusCreatorConstruction.Snapshot {
+        signal.throwIfCanceled()
+        require(continuationAvailable())
+        val parent = link.parent
+        val base = Journal(c,parent.job)
+        val original = open(base,STEPS,parent.job)
+        val row = checkNotNull(original.summary)
+        require(base.head() == STEPS && row.getBoolean("inductionSupported") &&
+            row.getString("profile") == parent.profile && row.getString("approvalBinding") == parent.binding &&
+            row.getString("digest") == parent.digest && row.getString("requestSha256") == parent.requestSha)
+        return NexusCreatorDrafts(c,parent.child).exclusive {
+            val child = Journal(c,parent.child)
+            require(child.head() == STEPS)
+            val operator = open(child,STEPS,parent.child)
+            val weights = checkNotNull(operator.previous)
+            require(sha(operator.request.raw) == link.operatorRequest && sha(weights.raw) == link.operatorDigest)
+            fun recheck() {
+                signal.throwIfCanceled()
+                for ((journal,pins) in listOf(base to (parent.requestSha to parent.digest),
+                    child to (link.operatorRequest to link.operatorDigest))) {
+                    require(journal.head() == STEPS && sha(journal.read(0).raw) == pins.first &&
+                        sha(journal.read(STEPS).raw) == pins.second)
+                }
+            }
+            recheck()
+            val corpus = NexusCreatorConstruction.derive(link,operator.request.raw,weights.raw,child.spans,
+                sha(child.publicKey().encoded),sha(child.read(STEPS-SLICE).raw),signal::throwIfCanceled)
+            val id = link.job
+            val learn = action == NexusCreatorConstruction.Action.LEARN
+            if (!learn && absent(c,id)) {
+                require(action == NexusCreatorConstruction.Action.READ && expected == null)
+                return@exclusive NexusCreatorConstruction.Snapshot(null)
+            }
+            NexusCreatorDrafts(c,id).exclusive {
+                val trial = Journal(c,id)
+                fun latest(): NexusCreatorConstruction.Receipt? {
+                    recheck()
+                    trial.staged(0)?.let { require(NexusCreatorConstruction.matches(corpus,it.json())) }
+                    val state = inspect(c,id) ?: return null
+                    require(sha(trial.read(0).raw) == state.getString("requestSha256"))
+                    return NexusCreatorConstruction.receipt(link,corpus,state)
+                }
+                val current = latest()
+                if (action == NexusCreatorConstruction.Action.READ) {
+                    require(expected == null)
+                    NexusCreatorConstruction.Snapshot(current)
+                } else {
+                    require(expected == current) { "Construction changed; inspect it again" }
+                    if (learn) {
+                        require(current?.resumable != false)
+                        run(c,corpus.request,signal,::recheck,progress)
+                        NexusCreatorConstruction.Snapshot(checkNotNull(latest()))
+                    } else {
+                        require(action == NexusCreatorConstruction.Action.COMPARE && current?.complete == true)
+                        val result = sequence(c,id,"E09",link.approval,current.digest,corpus.prefix,signal,corpus)
+                        recheck()
+                        NexusCreatorConstruction.Snapshot(current,
+                            NexusCreatorConstruction.compare(corpus,result.getString("generated")))
+                    }
+                }
+            }
+        }
+    }
+
+    private fun absent(c: Context, id: String): Boolean {
+        require(p.uuid.matches(id))
+        if (File(c.noBackupFilesDir,"nexus-creator-components/" + id).isDirectory) return false
+        // A missing disk snapshot must not turn a committed study into an
+        // apparently fresh enrollment or create files on inspection.
+        val keys = store()
+        require((0..STEPS step SLICE).none { keys.containsAlias(KEY + "." + id + "." + it) }) {
+            "The selected checkpoint is missing from this device"
+        }
+        return true
+    }
+
     /** Caller holds the exact journal lock. Re-open the immutable, committed
      * request and its whole signed predecessor chain, not a cursor from UI. */
     fun continueSequence(c: Context, id: String, profile: String, binding: String, digest: String,
-                         prompt: String, signal: CancellationSignal): JSONObject {
+                         prompt: String, signal: CancellationSignal): JSONObject =
+        sequence(c,id,profile,binding,digest,prompt,signal,null)
+
+    private fun sequence(c: Context, id: String, profile: String, binding: String, digest: String,
+                         prompt: String, signal: CancellationSignal, corpus: NexusCreatorConstruction.Corpus?): JSONObject {
         signal.throwIfCanceled()
         val journal = Journal(c,id)
         require(journal.head() == STEPS && continuationAvailable())
         val head = open(journal, STEPS, id)
+        val enrollment = head.request.json()
+        // The general prompt route must not bypass the two source locks.
+        if (corpus == null) require(enrollment.getJSONObject("proposal").getJSONObject("architecture")
+            .getJSONObject("source").getString("preparation") == "nexus-direct-originals/1")
+        else require(prompt == corpus.prefix && NexusCreatorConstruction.matches(corpus,enrollment))
         val latest = checkNotNull(head.previous)
         val summary = checkNotNull(head.summary)
         require(summary.getBoolean("continuationSupported") && summary.getString("profile") == profile &&

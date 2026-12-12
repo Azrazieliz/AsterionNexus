@@ -166,6 +166,10 @@ internal fun CreatorInduction(parent: NexusCreatorOperator.Source, task: NexusCr
             CreatorPin("E09 study", receipt.job)
             CreatorPin("Study checkpoint", receipt.digest)
         }
+        if (receipt != null && receipt.complete && !receipt.staged && !receipt.historical) {
+            val link = NexusCreatorConstruction.Source(parent,receipt.request,receipt.digest)
+            key(link) { CreatorConstruction(link,task,enabled,busy) }
+        }
         if (receipt?.resumable != false)
             OutlinedButton(onClick = { confirming = true }, enabled = enabled) {
                 Text(if (receipt == null) "Study this construction with File Creator" else "Review and resume E09 study")

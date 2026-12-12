@@ -21,7 +21,7 @@ object NexusCreatorOperatorReplay {
     private val p = NexusCorpusProtocol
     private fun hash(bytes: ByteArray) = p.hex(MessageDigest.getInstance("SHA-256").digest(bytes))
     private data class Study(val root: File, val request: ByteArray, val final: ByteArray,
-                             val verify: () -> Unit)
+                             val verify: () -> Unit, val priorSha: String, val continueFrom: (String) -> ByteArray)
 
     @JvmStatic fun main(args: Array<String>) {
         require(args.contentEquals(arrayOf("--synthetic-jni")))
@@ -42,6 +42,7 @@ object NexusCreatorOperatorReplay {
             val proof = sign(wire)
             var previous: ByteArray? = null
             var previousSignature: ByteArray? = null
+            var priorSha = ""
             for (step in 4..16 step 4) {
                 pages.recheck(request)
                 val progress = advance.invoke(null, wire, proof, previous, previousSignature,
@@ -53,11 +54,14 @@ object NexusCreatorOperatorReplay {
                     receipt.getJSONObject("last").getInt("sample") == step - 1)
                 val signature = sign(progress)
                 verify.invoke(null, wire, proof, progress, signature, key.public, root, NexusCreatorSpans.MAX_BYTES)
+                if (step == 16) priorSha = hash(checkNotNull(previous))
                 previous = progress
                 previousSignature = signature
             }
-            return Study(root,wire,checkNotNull(previous)) {
+            return Study(root,wire,checkNotNull(previous),{
                 verify.invoke(null, wire, proof, previous, previousSignature, key.public, root, NexusCreatorSpans.MAX_BYTES)
+            },priorSha) { prompt ->
+                NexusCreatorSequence.invoke(wire,proof,checkNotNull(previous),checkNotNull(previousSignature),key.public,root,prompt)
             }
         }
         try {
@@ -119,6 +123,35 @@ object NexusCreatorOperatorReplay {
                 enrolled.getJSONArray("samples").getJSONObject(7).getJSONArray("evidence").put(0,p.digest("other"))
                 require(!NexusCreatorOperator.matches(parent,enrolled))
                 previous.verify()
+                val link = NexusCreatorConstruction.Source(parent,hash(child.request),hash(child.final))
+                fun corpus() = NexusCreatorConstruction.derive(link,child.request,child.final,child.root,
+                    hash(key.public.encoded),child.priorSha) {}
+                val input = corpus()
+                val construction = fit(input.request)
+                val approved = JSONObject(construction.request.toString(Charsets.UTF_8))
+                require(NexusCreatorConstruction.matches(corpus(),approved))
+                require(NexusCreatorSequence.eligible(approved,"E09"))
+                val answer = construction.continueFrom(input.prefix)
+                val response = NexusCreatorSequence.check(answer,link.job,"E09",link.approval,hash(construction.final),
+                    hash(construction.request),input.prefix)
+                val replay = NexusCreatorConstruction.compare(input,response.getString("generated"))
+                require(replay.prefix in 0..64 && construction.continueFrom(input.prefix).contentEquals(answer))
+                val acquired = JSONObject(construction.final.toString(Charsets.UTF_8))
+                require(acquired.getInt("parameterElements") == 9744 && acquired.getJSONArray("movedParameters").length() == 17)
+                approved.getJSONArray("samples").getJSONObject(7).put("sampleSha256",p.digest("other"))
+                require(!NexusCreatorConstruction.matches(input,approved))
+                val operatorRows = result.getJSONObject("checkpoint").getJSONObject("parameters")
+                val slot = operatorRows.getJSONObject("parameter/program.logits.weight")
+                val page0 = slot.getJSONObject("tensor").getJSONArray("nativeSpans").getJSONObject(0)
+                val sourceFile = File(child.root,"acquisition-span-" + page0.getString("sha256"))
+                val pristine = sourceFile.readBytes()
+                sourceFile.writeBytes(pristine.copyOf().apply { this[0] = (this[0].toInt() xor 1).toByte() })
+                require(runCatching { corpus() }.isFailure && runCatching { child.verify() }.isFailure)
+                sourceFile.writeBytes(pristine)
+                child.verify()
+                construction.verify()
+                println(profile + " -> E09 private native-construction: 17/17 moved, 64-byte replay stable; first mismatch " +
+                    replay.prefix + " (not an independent quality test), altered source span rejected")
                 val params = JSONObject(previous.final.toString(Charsets.UTF_8)).getJSONObject("checkpoint").getJSONObject("parameters")
                 val page = params.getJSONObject(params.keys().next()).getJSONObject("first")
                     .getJSONArray("nativeSpans").getJSONObject(0)

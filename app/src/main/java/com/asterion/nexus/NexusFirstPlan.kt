@@ -164,27 +164,7 @@ internal object NexusFirstPlan {
             val code=program.getJSONObject("payload")
             val trained=body.getJSONObject("parameterAcquisition")
             val parameters=body.getJSONObject("parameters")
-            val seen=mutableSetOf<String>()
-            for(part in listOfNotNull(code,code.optJSONObject("forward"),code.optJSONObject("encoder"),code.optJSONObject("field"))){
-                val table=part.optJSONObject("parameters")?:continue
-                for(slot in table.keys()){
-                    val used=table.getJSONObject(slot);val key=used.getString("owned_name")
-                    val owned=parameters.getJSONObject(key)
-                    require(listOf("dtype","shape","bytes","chunks","sha256").all{p.canonical(used.get(it))==p.canonical(owned.get(it))})
-                    val shape=used.getJSONArray("shape");var bytes=4L
-                    for(i in 0 until shape.length()){
-                        val width=shape.getLong(i);require(width>0);bytes=Math.multiplyExact(bytes,width)
-                    }
-                    require(used.getString("dtype")=="<f4"&&bytes==used.getLong("bytes")&&p.sha.matches(used.getString("sha256")))
-                    val refs=used.getJSONArray("chunks");var count=0L
-                    for(i in 0 until refs.length())count=Math.addExact(count,span(refs.getJSONObject(i)).getLong("length"))
-                    val history=trained.getJSONObject(key)
-                    require(count==bytes&&NexusNativeTaskOptions.positiveInteger(history,"updates")>0&&
-                        history.getJSONArray("evidence").length()>0&&history.getJSONArray("objectives").length()>0)
-                    seen.add(key)
-                }
-            }
-            require(seen==keys(trained))
+            val seen=NexusCreatorWeights.check(code,trained,parameters,::span)
             if(seen.isNotEmpty())weighted.add(revision)
         }
         require(weighted==required.values.toSet()){"An owned acquired inference path with real parameter spans is required"}

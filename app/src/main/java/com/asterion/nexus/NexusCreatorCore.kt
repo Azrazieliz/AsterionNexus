@@ -63,6 +63,16 @@ internal object NexusCreatorCore {
         }
     }
 
+    fun construction(c: Context, link: NexusCreatorConstruction.Source, action: NexusCreatorConstruction.Action,
+                     expected: NexusCreatorConstruction.Receipt?, signal: CancellationSignal, progress: (String) -> Unit):
+        NexusCreatorConstruction.Snapshot {
+        signal.throwIfCanceled()
+        if (action == NexusCreatorConstruction.Action.LEARN) NexusNativeHost.initialize(c)
+        return NexusCreatorDrafts(c,link.parent.job).exclusive {
+            NexusCreatorTraining.construction(c,link,action,expected,signal,progress)
+        }
+    }
+
     fun acquisition(c: Context, id: String): JSONObject? {
         val drafts = NexusCreatorDrafts(c, id)
         return drafts.exclusive { NexusCreatorTraining.inspect(c, id) }
