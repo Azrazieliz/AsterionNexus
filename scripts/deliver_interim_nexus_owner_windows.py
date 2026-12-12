@@ -18,7 +18,7 @@ GATES = ("Nexus source-only compilation and regression",
 BRANCH = delivery.BRANCH
 APPROVED_RUNTIME = {
     "work/nexus-production-correction-20261206": "ebb84bf9d9830455f5f4ec3054606c775cc53f84",
-    delivery.INTERIM_INTEGRATION_BRANCH: "0fdb60ae13975f1c1f4b2d9d5e711a82123082fe",
+    delivery.INTERIM_INTEGRATION_BRANCH: "ecfe079263e0c3aff8be32c58621cef6db0a818d",
 }
 CERT = "2469e78c998067cbf4346edc8acb771e3f7f993097fc569897f187899e70938a"
 

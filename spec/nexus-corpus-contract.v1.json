@@ -4,15 +4,15 @@
   "completeContractAdmission": false,
   "reviewedConsumer": {
     "repository": "Azrazieliz/.asterion",
-    "branch": "implementation/checkpoint19-wp09-integration",
-    "latestInspected": "0fdb60ae13975f1c1f4b2d9d5e711a82123082fe",
+    "branch": "dot/wp09-android-build-repair-20261212",
+    "latestInspected": "ecfe079263e0c3aff8be32c58621cef6db0a818d",
     "firstContractInspected": "f5a66222c04f5e8526db542a8b15c7dee50e6efb",
     "readOnly": true,
-    "nexusPinnedRuntime": "0fdb60ae13975f1c1f4b2d9d5e711a82123082fe",
-    "nexusPinnedRuntimeTree": "90f6bac78deae1861d5e96d285b9cf596e1a073e",
+    "nexusPinnedRuntime": "ecfe079263e0c3aff8be32c58621cef6db0a818d",
+    "nexusPinnedRuntimeTree": "7509067391d1a717519ff196eae708a90206b09f",
     "architectureReconciliationIssue": "https://github.com/Azrazieliz/.asterion/issues/2",
-    "previousNexusPinnedRuntime": "ebb84bf9d9830455f5f4ec3054606c775cc53f84",
-    "runtimeStatus": "Final WP09 Files checkpoint; Nexus integration is a source candidate only. Build, execution, acquisition, migration, device qualification and owner acceptance are separate."
+    "previousNexusPinnedRuntime": "0fdb60ae13975f1c1f4b2d9d5e711a82123082fe",
+    "runtimeStatus": "Final WP09 Files checkpoint plus the two authorized Android build fixes; Nexus integration is a source candidate only. Build, execution, acquisition, migration, device qualification and owner acceptance are separate."
   },
   "authority": {
     "endpoint": "content://${applicationId}.corpus",
