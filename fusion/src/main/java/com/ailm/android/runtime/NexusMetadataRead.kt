@@ -23,6 +23,14 @@ object NexusMetadataRead {
                 val task=FutureTask<Unit>{
                     val value:Result<Value<T>> = try{Result.success(Value(block()))}
                     catch(oom:OutOfMemoryError){Result.failure(IOException("Not enough memory for metadata",oom))}
+                    // This is a synchronous provider callback on a pool worker.
+                    // A provider can cancel its own request while this screen is
+                    // still active. Do not silently cancel the waiting UI job.
+                    // Actual caller cancellation still interrupts the worker and
+                    // suppresses delivery through waiting.isActive below.
+                    catch(problem:java.util.concurrent.CancellationException){
+                        Result.failure(IOException("Metadata request cancelled by the source. Retry.",problem))
+                    }
                     catch(problem:Exception){Result.failure(problem)}
                     if(waiting.isActive)waiting.resumeWith(value)
                 }

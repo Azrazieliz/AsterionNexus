@@ -28,7 +28,14 @@ internal object NexusArtworkAnalysis {
         }
     }
 
-    internal fun register(activity: Activity, uri: Uri, mime: String, name: String): Int {
+    internal fun register(activity: Activity, uri: Uri, mime: String, name: String): Int =
+        register(activity,uri,mime,name,null)
+
+    // The opening screen can show a retained score before Core is ready.
+    // Reuse only this attempt's live, account-checked receipt; don't make a
+    // parallel fileDetails call, infer a manual rating or retain the receipt.
+    internal fun register(activity: Activity, uri: Uri, mime: String, name: String,
+                          onCloudRating:((String)->Unit)?): Int {
         val context = activity.applicationContext
         val resolver = context.contentResolver
         val cloud = uri.authority == FgTeraboxDocumentsProvider.AUTHORITY
@@ -61,6 +68,12 @@ internal object NexusArtworkAnalysis {
         }
         require(length > 0) { "The original file size is unavailable." }
         ensureActive()
+        // Only a fully validated source binding can contribute an early
+        // catalogue score. An absent binding is not an unrated artwork.
+        if(remote!=null&&onCloudRating!=null&&stored!=null){
+            onCloudRating(if(stored.manual in 0..100)"Personal rating: ${stored.manual}/100"
+                else "Personal rating: Unrated")
+        }
         StandaloneRuntime.initialize(context)
         ensureActive()
         val sha=when{
@@ -83,6 +96,11 @@ internal object NexusArtworkAnalysis {
             val registry=NexusRegistry(context)
             val saved=registry.fileRating(sha)
             if(saved>=0){
+                if(remote!=null&&onCloudRating!=null){
+                    ensureActive()
+                    val label=stored?.manual?.takeIf{it in 0..100}?.let{"Personal rating: $it/100"}
+                    onCloudRating((label?.plus(" · ") ?: "")+"Saved content rating: $saved/100")
+                }
                 val native=StandaloneRuntime.manualArtworkRating(id)
                 if(native<0){
                     ensureActive()

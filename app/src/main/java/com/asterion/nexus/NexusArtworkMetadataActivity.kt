@@ -68,8 +68,10 @@ class NexusArtworkMetadataActivity:ComponentActivity(){
                         startActivity(open)
                     }
                 }
-                var summary by remember(uri){mutableStateOf<String?>(null)}
+                val cloud=uri.authority==com.openlocal.office.core.FgTeraboxDocumentsProvider.AUTHORITY
+                var summary by remember(uri,retry){mutableStateOf<String?>(null)}
                 LaunchedEffect(retry,NexusFileDetails.ratingRevision.intValue){
+                    if(cloud)return@LaunchedEffect
                     summary=null
                     try{
                         summary=NexusMetadataRead.read(7_000L){
@@ -81,9 +83,17 @@ class NexusArtworkMetadataActivity:ComponentActivity(){
                 LaunchedEffect(retry){
                     id=0;error=null
                     try{
-                        id=NexusMetadataRead.read(12_000L){
-                            NexusArtworkAnalysis.register(this@NexusArtworkMetadataActivity,uri,mime,title)
+                        // Launch status delivery on this attempt's UI scope, not
+                        // the worker thread or an Activity-wide scope. A timed-out
+                        // or disposed registration must not overwrite a retry.
+                        val attempt=this@LaunchedEffect
+                        val registered=NexusMetadataRead.read(12_000L){
+                            NexusArtworkAnalysis.register(this@NexusArtworkMetadataActivity,uri,mime,title){ retained->
+                                attempt.launch { if(id==0&&error==null)summary=retained }
+                            }
                         }
+                        check(registered>0){"The selected artwork has no current catalogue entry."}
+                        id=registered
                     }catch(cancelled:CancellationException){throw cancelled}
                     catch(failure:Exception){error=failure.message?:"Artwork metadata unavailable"}
                 }
@@ -142,7 +152,8 @@ class NexusArtworkMetadataActivity:ComponentActivity(){
                         if(id>0)NexusCoreArtworkMetadata(id,revision,geometryRevision){finish()}
                         else Column(Modifier.align(Alignment.Center),horizontalAlignment=Alignment.CenterHorizontally){
                             Text(mime,style=MaterialTheme.typography.bodySmall)
-                            Text(summary?:"Reading personal rating…",style=MaterialTheme.typography.bodySmall)
+                            Text(summary?:(if(error==null)"Reading personal rating…" else "Personal rating unavailable"),
+                                style=MaterialTheme.typography.bodySmall)
                             if(error==null){
                                 CircularProgressIndicator()
                                 Text("Opening artwork metadata",Modifier.padding(12.dp),

@@ -61,8 +61,8 @@ Executed: 12 offline Python/source-SQLite checks for runtime archive/pin admissi
 | NX11-D049 | Source corrected; device unverified | `64dc236f` / `1c9c2033` | Follow actual stages, file/time spans and signed output readback rather than an operation completion flag. |
 | NX11-D050 | Source corrected; device unverified | `64dc236f` / `ebc6513c` | Leave or reopen during assembly and open the notification. Recover the exact retained request without queueing again; no recorded-crash diagnosis. |
 | NX11-D051 | Source corrected; device unverified | `a630bf53` | Open metadata in portrait and landscape with media-proportional preview. |
-| NX11-D052 | Source corrected; device unverified | `9fddc88a` | Open and retry image metadata with original/evidence unavailable; expose bounded results rather than indefinite pending. |
-| NX11-D053 | Partial source correction | `9fddc88a` | Reproduce the observed Android stop on a confirmed build and collect crash/ANR evidence; bounded work reduces exposure but no root cause is proven. |
+| NX11-D052 | Source corrected; device unverified | `9fddc88a` | Open and retry image metadata with original/evidence unavailable; expose bounded results rather than indefinite pending. The early cloud rating now comes from the same authorized opening, not a second live lookup. |
+| NX11-D053 | Partial source correction | `9fddc88a` and metadata startup correction | Footage shows the Android process-stop dialog after the artwork metadata spinner. The opening now reuses the already validated cloud receipt and converts source-side cancellation to a retryable failure, preserving caller cancellation. Installed build identity and crash diagnostics are still needed to prove root cause. |
 | NX11-D054 | Source corrected; device unverified | `a630bf53` | Load metadata with empty/real status; never render a blank error panel. |
 | NX11-D055 | Source corrected; device unverified | `a630bf53` | Open an account-bound file and show actual decoded folder context. |
 | NX11-D056 | Partial source correction | `a630bf53` | Show actual observed tags/evidence separately from pending analysis; native competence not measured. |

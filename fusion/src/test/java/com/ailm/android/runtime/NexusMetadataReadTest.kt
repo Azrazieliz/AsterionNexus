@@ -24,6 +24,17 @@ class NexusMetadataReadTest {
         }finally{release.countDown()}
     }
 
+    @Test(timeout=4000) fun sourceCancellationIsRetryableAndDoesNotCancelTheCaller()=runBlocking {
+        val problem=runCatching {
+            NexusMetadataRead.read<Int>(1000L){
+                throw java.util.concurrent.CancellationException("source closed")
+            }
+        }.exceptionOrNull()
+        assertTrue(problem is IOException)
+        assertTrue(problem?.cause is java.util.concurrent.CancellationException)
+        assertEquals(42,NexusMetadataRead.read(1000L){42})
+    }
+
     @Test(timeout=4000) fun cancelledLookupInterruptsWorker()=runBlocking {
         val started=CountDownLatch(1)
         val stopped=CountDownLatch(1)
