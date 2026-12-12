@@ -5,11 +5,11 @@
   "reviewedConsumer": {
     "repository": "Azrazieliz/.asterion",
     "branch": "dot/wp09-android-build-repair-20261212",
-    "latestInspected": "62573f05b540382d5bc468abbb02e517afc8cc9a",
+    "latestInspected": "1b1bc80aaef70f090361bf777487633ce5cd329c",
     "firstContractInspected": "f5a66222c04f5e8526db542a8b15c7dee50e6efb",
     "readOnly": true,
-    "nexusPinnedRuntime": "62573f05b540382d5bc468abbb02e517afc8cc9a",
-    "nexusPinnedRuntimeTree": "535587ba8d5ac1f76f10c0c4abc96f0098c59c75",
+    "nexusPinnedRuntime": "1b1bc80aaef70f090361bf777487633ce5cd329c",
+    "nexusPinnedRuntimeTree": "957ac73d06690d3ccc4216603e45945fb3dd8559",
     "architectureReconciliationIssue": "https://github.com/Azrazieliz/.asterion/issues/2",
     "previousNexusPinnedRuntime": "ecfe079263e0c3aff8be32c58621cef6db0a818d",
     "runtimeStatus": "Final WP09 Files checkpoint plus the authorized Android Java and Rust compiler fixes; Nexus integration is a source candidate only. Build, execution, acquisition, migration, device qualification and owner acceptance are separate."
