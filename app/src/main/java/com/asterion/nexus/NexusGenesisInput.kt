@@ -1,0 +1,98 @@
+package com.asterion.nexus
+
+import org.json.JSONObject
+import java.io.File
+import java.io.OutputStream
+import java.lang.reflect.Modifier
+import java.security.MessageDigest
+import java.security.PublicKey
+
+/** Only the signed terminal request and the corresponding immutable native
+ * spans are inputs. A task label, component study, path or imported lowering
+ * cannot substitute for a complete role. */
+internal class NexusGenesisInput(private val request:ByteArray,private val requestSignature:ByteArray,
+                                 private val progress:ByteArray,private val progressSignature:ByteArray,
+                                 private val key:PublicKey,private val spans:File) {
+    companion object {
+        private val p=NexusCorpusProtocol
+        private val bytes=ByteArray::class.java
+        private val long=java.lang.Long.TYPE
+        private val common=arrayOf(bytes,bytes,bytes,bytes,PublicKey::class.java,File::class.java,long)
+        private fun bridge(name:String,vararg tail:Class<*>)=
+            Class.forName("org.asterion.runtime.InitialAcquisition",false,NexusGenesisInput::class.java.classLoader)
+                .getMethod(name,*common,*tail).also{require(Modifier.isStatic(it.modifiers)&&it.returnType==bytes)}
+        private fun inspectMethod()=bridge("inspectFirstStored")
+        private fun lowerMethod()=bridge("lowerFirstStored",String::class.java,long,long,String::class.java,OutputStream::class.java)
+        private fun verifyMethod()=bridge("verifyFirstStored",bytes,bytes,bytes,bytes,PublicKey::class.java,
+            bytes,bytes,PublicKey::class.java)
+        fun available()=try{
+            inspectMethod();lowerMethod();verifyMethod();true
+        }catch(_:ReflectiveOperationException){false}catch(_:LinkageError){false}catch(_:IllegalArgumentException){false}
+        fun sha(raw:ByteArray)=p.hex(MessageDigest.getInstance("SHA-256").digest(raw))
+        fun exact(raw:ByteArray,maximum:Int):String{
+            require(raw.size in 1..maximum)
+            return raw.toString(Charsets.UTF_8).also{require(p.utf8(it).contentEquals(raw))}
+        }
+        fun hash(value:String)=value.also{require(p.sha.matches(it)&&it.any{ch->ch!='0'})}
+        fun terminal(request:JSONObject,id:String,profile:String):Int?{
+            if(request.optString("job")!=id||request.optString("profile")!=profile||
+                request.optString("schema")!="asterion.initial-native-acquisition/2"||
+                !profile.matches(Regex("E0[1-9]")))return null
+            val proposal=request.getJSONObject("proposal")
+            val source=proposal.getJSONObject("architecture").getJSONObject("source")
+            if(source.optString("author")!="asterion-developed"||
+                source.optString("purpose")!="initial-owned-acquisition")return null
+            source.getJSONObject("ownedArchitecture")
+            source.getJSONObject("parameterNames")
+            hash(source.getString("approvalBinding"))
+            val plan=proposal.getJSONObject("acquisition")
+            val stages=plan.getJSONArray("stages")
+            val components=source.getJSONArray("acquisitionComponents")
+            require(stages.length()>0&&components.length()==stages.length())
+            val names=mutableSetOf<String>()
+            for(i in 0 until stages.length()){
+                val name=p.text(stages.getJSONObject(i),"corpus")
+                require(names.add(name)&&components.getJSONObject(i).getString("component")==name)
+            }
+            return p.integer(plan,"steps",1,10_000_000).toInt()
+        }
+    }
+    private val requestRow=JSONObject(exact(request,1 shl 20))
+    private val authority=requestRow.getJSONObject("authority")
+    private val proposal=requestRow.getJSONObject("proposal")
+    private val storage=p.integer(authority,"maximumStorageBytes",4L shl 20,8L shl 30)
+    private val source=proposal.getJSONObject("architecture").getJSONObject("source")
+    val approval=hash(source.getString("approvalBinding"))
+    val signer=sha(key.encoded)
+    val profile=requestRow.getString("profile")
+    val job=requestRow.getString("job")
+    val step=checkNotNull(terminal(requestRow,job,profile))
+    val requestSha=sha(request)
+    val checkpointSha=sha(progress)
+    val components=source.getJSONArray("acquisitionComponents").let{a->(0 until a.length()).map{a.getJSONObject(it).getString("component")}}
+    val originals=authority.getJSONArray("originals").let{a->(0 until a.length()).map{hash(a.getString(it))}.toSet()}
+
+    fun requireTerminal(id:String,expected:String,count:Int){
+        require(id==job&&expected==profile&&step==count&&p.uuid.matches(id)&&originals.isNotEmpty())
+        require(spans.canonicalFile==spans&&spans.isDirectory)
+        val row=JSONObject(exact(progress,2 shl 20))
+        require(row.getString("schema")=="asterion.initial-native-progress/2"&&
+            row.getString("storage")=="native-spans"&&row.getLong("maximumStorageBytes")==storage&&
+            row.getString("profile")==profile&&row.getString("job")==job&&row.get("complete")==true&&
+            row.getString("requestSha256")==requestSha&&row.getString("signerSha256")==signer&&
+            row.getString("sourceRevision")==requestSha&&row.get("acquisitionPerformed")==true&&
+            row.getJSONObject("checkpoint").getLong("step")==step.toLong()&&row.getJSONObject("last").getLong("step")==step.toLong())
+        for(flag in listOf("qualityVerified","packageCreated","accepted","canonicalWrite","sealedTruthConsumed"))
+            require(row.get(flag)==false)
+    }
+    private fun args()=arrayOf(request,requestSignature,progress,progressSignature,key,spans,storage)
+    fun inspect():JSONObject=JSONObject(exact(inspectMethod().invoke(null,*args()) as ByteArray,2 shl 20))
+    fun lower(namespace:String,epoch:Long,maximum:Long,seed:String?,pack:OutputStream):ByteArray=
+        lowerMethod().invoke(null,*args(),namespace,epoch,maximum,seed,pack) as ByteArray
+    fun verify(material:NexusGenesisJournal.Material,operator:PublicKey,checker:ByteArray?,
+               proof:ByteArray?,checkerKey:PublicKey?):JSONObject{
+        val raw=verifyMethod().invoke(null,*args(),material.lineage,material.lineageSignature,material.plan,
+            material.signature,operator,checker,proof,checkerKey) as ByteArray
+        return JSONObject(exact(raw,256*1024))
+    }
+}

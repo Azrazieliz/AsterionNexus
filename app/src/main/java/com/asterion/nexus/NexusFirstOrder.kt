@@ -84,10 +84,18 @@ internal object NexusFirstOrder {
         return checked
     }
     fun verify(c:Context,plan:NexusFirstPlan.Plan,s:CancellationSignal){
-        val role=order.indexOf(plan.profile)
-        val owners=mutableSetOf(plan.namespace)
-        var expected=previous(plan.profile,plan.previous)
-        var remaining=plan.priorLimit
+        chain(c,plan.profile,plan.namespace,plan.previous,plan.priorLimit,plan.admission,plan.proof,s)
+    }
+    /** The internally lowered route verifies the entire signed predecessor
+     * chain before authorizing any writes. External authoring is unchanged. */
+    internal fun chain(c:Context,profile:String,namespace:String,previousPin:JSONObject?,priorLimit:Long,
+                       admission:NexusNativeTaskOptions.Admission,proof:JSONObject?,s:CancellationSignal,
+                       all:Boolean=false):List<JSONObject>{
+        val verified=mutableListOf<JSONObject>()
+        val role=order.indexOf(profile)
+        val owners=mutableSetOf(namespace)
+        var expected=previous(profile,previousPin)
+        var remaining=priorLimit
         for(i in role-1 downTo 0){
             val pin=checkNotNull(expected)
             val namespace=pin.getString("namespace")
@@ -100,22 +108,24 @@ internal object NexusFirstOrder {
             s.throwIfCanceled()
             // Reopen the signed immediate predecessor for every stage. At
             // first E09 independently recheck ALL fifteen private editions.
-            if(i==role-1||plan.profile=="E09"){
+            if(all||i==role-1||profile=="E09"){
                 val options=NexusNativeDocumentSession.validatedTrust(previous.getJSONObject("trust").toString())
                     .put("revision",pin.getString("revision")).put("preservedBaselineSha256",pin.getString("candidateSha256"))
-                    .put("edit",false).put("compute",false).put("budget",NexusNativeTaskOptions.sessionBudget(plan.admission))
+                    .put("edit",false).put("compute",false).put("budget",NexusNativeTaskOptions.sessionBudget(admission))
                 NativePackage.openEmbedded(file,options.toString(),NexusNativeHost.workspaceLibrary(c)).use{runtime->
                     val actual=NexusFirstRevision.verify(file,runtime,order[i],namespace,pin.getString("revision"),
-                        pin.getString("candidateSha256"),plan.priorLimit)
+                        pin.getString("candidateSha256"),priorLimit)
                     require(p.same(actual,pin))
                     val signed=JSONObject(runtime.request("{\"method\":\"inspect\"}")).getJSONObject("discovery").getJSONObject("nexusFirstFile")
                     require(p.same(previous.getJSONObject("binding"),signed)){"The retained predecessor chain changed"}
                 }
             }
-            if(plan.profile=="E09"&&order[i]=="K06")require(p.same(checkNotNull(plan.proof).getJSONObject("seed"),pin)){
+            if(profile=="E09"&&order[i]=="K06")require(p.same(checkNotNull(proof).getJSONObject("seed"),pin)){
                 "The independent D23 observation does not cover the exact preserved K06"
             }
+            verified+=pin
             expected=this.previous(order[i],previous.getJSONObject("binding").optJSONObject("previous"))
         }
+        return verified.asReversed()
     }
 }

@@ -1,0 +1,80 @@
+# Native Genesis handoff
+
+The foreground route uses a retained, signed, full-role native acquisition.
+It does not accept a Python model, a chunk URI, a package template, an
+imported operator plan or an ordinary Creator component. It does not enqueue
+work or schedule training. This is a receiver contract, not evidence that a
+complete curriculum, an approved edition or a device build exists.
+
+## Native source
+
+The evidence enrollment must already have a private signed V2 request and
+the **exact terminal** progress for its own step count, the Android
+Keystore commit markers for both, and the original job's private span store.
+The step count is not inferred from the 16-step component curriculum.
+Only the runtime's signed registry inspection can check the acquired roles,
+movement and native spans. The roster accepts a run only when the independent
+registry also reports bound production sources. A label, draft or progress
+percentage cannot enable creation. Until the authentic full-run producer
+and the matching Files bridge are installed this roster is empty.
+
+The Files class must expose `inspectFirstStored`, `lowerFirstStored` and
+`verifyFirstStored` with the exact enrolled-request, terminal checkpoint,
+pinned evidence key and private storage arguments. Calling these is not
+authority to train, release or evaluate the model. The registry does not
+replace a first-edition file.
+
+## Separate policy and approvals
+
+The owner separately enrolls the P-256 operator and reviews a UTF-8 policy
+document (at most 128 KiB). It is **not** a model, signing key, evaluation
+verdict or lowering. Its exact SHA-256 binds subsequent actions.
+
+* `schema`: `nexus.initial-genesis-grant/1`; `job`, `profile`, `requestSha256`,
+  `checkpointSha256` exactly match the retained selection. `namespace` is a
+  fresh canonical UUIDv4. `operatorSpkiPin` is the SHA-256 of the DER SPKI
+  of the separately enrolled operator, not the evidence-enrollment key.
+* `construct` and `writePrivate` must be true. `phaseGrants` contains exactly
+  `private_fixture_construction`, `product_execution` and
+  `independent_evaluation`. These permissions do not constitute results.
+* `authorityEpoch`, `maximumSourceBytes`, `maximumCandidateBytes`,
+  `maximumPriorBytes` and `opening` use the existing first-file rules.
+  Exactly one independently pinned Ed25519 public key for the namespace
+  is permitted. The private key is not part of this document.
+* `previous` is the preceding portable first-edition receipt. Every
+  predecessor is reopened under the finite prior-byte budget. Their order
+  is K01–K07 then E01–E09. `heldOutSha256` is the array of distinct protected
+  SHA-256 values, empty only if none are assigned. No held-out root may be a
+  training original.
+* E09 alone adds `preCreator` using the existing independently signed
+  K06/D23/G11 proof and frozen assignment. Its checker differs from the
+  operator and evidence keys. No truth bytes are supplied.
+
+Preview reads the exact grant and existing predecessor chain. A separate
+foreground action authorizes native lowering to a bounded private stream.
+The operator signs the exact generated plan and lineage. The native receiver
+reconstructs that plan independently. Nexus checks every chunk against
+the plan before showing the second, edition-specific confirmation.
+
+## Crash and duplicate handling
+
+The durable source assignment binds job, grant and terminal checkpoint.
+There is one Creator source lease, one job staging lease, then the ordinary
+per-namespace writer lease. A partial write cannot be mistaken for a ready
+directory. An explicit matching retry may replace only recognized partial
+files. A ready directory is immutable: it is rechecked, never regenerated to
+mask damage. A different grant or job cannot take over an existing assignment.
+
+* **new / resume** — an exact verified private lowering awaits package
+  confirmation. A separate 32-byte Ed25519 signing capability is necessary.
+* **recover** — the create-only writer committed a candidate before its
+  receipt. Reopen, verify and retain the actual candidate, without a signer
+  or a second creation.
+* **reopen** — recheck the signed discovery, first revision, closure, actual
+  bytes and prior receipt, without a signer or writes to the edition.
+
+The ordinary private first-file binding additionally records `genesisSha256`
+for this route. It binds the exact grant, signed lineage, signed plan and
+native verification. Existing manual authoring is separate and does not
+gain this proof. Publication, original acquisition, empirical quality and
+device acceptance remain distinct.

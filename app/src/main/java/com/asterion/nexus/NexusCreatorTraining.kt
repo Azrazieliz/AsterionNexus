@@ -95,8 +95,8 @@ internal object NexusCreatorTraining {
         init {
             require(p.uuid.matches(id) && dir.canonicalFile == dir && (dir.isDirectory || dir.mkdirs() || dir.isDirectory))
         }
-        private fun target(step: Int): AtomicFile {
-            require(step in steps)
+        private fun target(step: Int, fullTerminal: Boolean = false): AtomicFile {
+            require(if (fullTerminal) step in 1..10_000_000 else step in steps)
             val file = File(dir, step.toString() + ".signed")
             require(file.canonicalFile == file)
             return AtomicFile(file)
@@ -121,8 +121,18 @@ internal object NexusCreatorTraining {
 
         fun staged(step: Int): Signed? = if (target(step).baseFile.exists()) read(step) else null
 
-        fun read(step: Int): Signed {
-            val result = DataInputStream(target(step).openRead()).use { input ->
+        fun read(step: Int): Signed = readSigned(target(step), step)
+
+        // A genuine complete curriculum specifies its own terminal cursor.
+        // Never reinterpret the fixed 4/8/12/16 component cadence as this run.
+        fun enrolledTerminal(step: Int): Signed {
+            val keys = store()
+            require(keys.containsAlias(prefix + 0) && keys.containsAlias(prefix + step))
+            return readSigned(target(step, fullTerminal = true), step)
+        }
+
+        private fun readSigned(file: AtomicFile, step: Int): Signed {
+            val result = DataInputStream(file.openRead()).use { input ->
                 val size = input.readInt(); val proof = input.readInt()
                 require(size in 1..limit(step) && proof in 1..128)
                 val data = ByteArray(size).also { input.readFully(it) }
@@ -287,6 +297,18 @@ internal object NexusCreatorTraining {
         state?.put("inductionSupported", !historical && step == STEPS && stored &&
             NexusCreatorOperator.eligible(request) && continuationAvailable())
         return Head(approved, previous, state)
+    }
+
+    /** Caller holds the Creator draft lease throughout verification and handoff.
+     * This is a read of committed native state, never an import/enrollment API. */
+    internal fun fullTerminal(c: Context, id: String, profile: String): NexusGenesisInput? {
+        val journal = Journal(c,id)
+        val signed = journal.read(0)
+        val request = signed.json()
+        val step = NexusGenesisInput.terminal(request, id, profile) ?: return null
+        val latest = journal.enrolledTerminal(step)
+        return NexusGenesisInput(signed.raw, signed.proof, latest.raw, latest.proof,
+            journal.publicKey(), journal.spans).also { it.requireTerminal(id,profile,step) }
     }
 
     private fun verifyStored(journal: Journal, request: Signed, checkpoint: Signed) {

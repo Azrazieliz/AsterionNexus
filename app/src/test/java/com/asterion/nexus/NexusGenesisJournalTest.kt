@@ -1,0 +1,134 @@
+package com.asterion.nexus
+
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.Rule
+import org.junit.rules.TemporaryFolder
+import java.io.File
+import java.io.IOException
+import java.io.OutputStream
+import java.nio.file.Files
+import java.util.concurrent.CancellationException
+
+/** Storage and denial regressions. Neutral bytes exercise a private
+ * transaction only, never a production lowering, signature or model. */
+class NexusGenesisJournalTest {
+    @get:Rule val temporary=TemporaryFolder()
+    private val assignment=NexusCorpusProtocol.digest("request + checkpoint + exact owner policy")
+    private val chunk="abcdef".toByteArray()
+    private val root get()=File(temporary.root,"journal")
+    private val journal get()=NexusGenesisJournal(root)
+    private var generations=0
+    private fun payload(out:OutputStream):NexusGenesisJournal.Material{
+        generations++
+        out.write(chunk)
+        return NexusGenesisJournal.Material(byteArrayOf(1),byteArrayOf(2),byteArrayOf(3),byteArrayOf(4))
+    }
+    private fun verify(row:NexusGenesisJournal.Ready):Boolean{
+        assertArrayEquals(chunk,row.pack.readBytes())
+        assertArrayEquals(byteArrayOf(1),row.material.plan)
+        assertArrayEquals(byteArrayOf(2),row.material.signature)
+        assertArrayEquals(byteArrayOf(3),row.material.lineage)
+        assertArrayEquals(byteArrayOf(4),row.material.lineageSignature)
+        return row.resumed
+    }
+
+    @Test fun processRestartReopensOnlyTheExactAssignmentAndNeverReplaysTheProducer(){
+        assertFalse(journal.use(assignment,6,{},::payload,::verify))
+        assertTrue(journal.use(assignment,6,{},::payload,::verify))
+        assertTrue(journal.use(assignment,6,{},null,::verify))
+        assertThrows(IllegalArgumentException::class.java){
+            journal.use(NexusCorpusProtocol.digest("other grant"),6,{},::payload,::verify)
+        }
+        assertEquals(1,generations)
+    }
+
+    @Test fun racingWriterCannotEnterForegroundLease(){
+        journal.use(assignment,6,{},{
+            assertThrows(IllegalStateException::class.java){journal.use(assignment,6,{},::payload,::verify)}
+            payload(it)
+        },::verify)
+        assertEquals(1,generations)
+    }
+
+    @Test fun crashAfterPartialOutputRequiresExplicitRecoveryNotCreation(){
+        assertThrows(IOException::class.java){
+            journal.use(assignment,6,{},{ it.write(chunk,0,3);throw IOException("interrupted") },::verify)
+        }
+        assertFalse(File(root,"ready").exists())
+        assertThrows(IllegalArgumentException::class.java){journal.use(assignment,6,{},null,::verify)}
+        assertTrue(journal.use(assignment,6,{},::payload,::verify))
+        assertEquals(1,generations)
+    }
+
+    @Test fun failedOrCancelledVerificationNeverPublishesThePrivateDirectory(){
+        assertThrows(SecurityException::class.java){
+            journal.use(assignment,6,{},::payload){ throw SecurityException("independent read failed") }
+        }
+        assertFalse(File(root,"ready").exists())
+        var stopped=false
+        assertThrows(CancellationException::class.java){
+            journal.use(assignment,6,{if(stopped)throw CancellationException()},::payload){ verify(it);stopped=true }
+        }
+        assertFalse(File(root,"ready").exists())
+        assertTrue(journal.use(assignment,6,{},::payload,::verify))
+    }
+
+    @Test fun staleOutputOrSizeLimitCannotCauseSilentRegeneration(){
+        assertThrows(IllegalArgumentException::class.java){journal.use(assignment,5,{},::payload,::verify)}
+        assertFalse(File(root,"ready").exists())
+        journal.use(assignment,6,{},::payload,::verify)
+        val count=generations
+        assertTrue(File(root,"ready/plan.sig").delete())
+        assertThrows(IllegalArgumentException::class.java){journal.use(assignment,6,{},::payload,::verify)}
+        assertEquals(count,generations)
+    }
+
+    @Test fun cleanupNeverFollowsASubstitutedPath(){
+        assertThrows(IOException::class.java){
+            journal.use(assignment,6,{},{throw IOException("interrupted")},::verify)
+        }
+        val unrelated=temporary.newFile("unrelated")
+        unrelated.writeText("retain")
+        val link=File(root,"writing/chunks")
+        assertTrue(link.delete())
+        Files.createSymbolicLink(link.toPath(),unrelated.toPath())
+        assertThrows(IllegalArgumentException::class.java){journal.use(assignment,6,{},::payload,::verify)}
+        assertEquals("retain",unrelated.readText())
+        assertEquals(0,generations)
+    }
+
+    @Test fun typedChunkPlanRejectsReplacedOrUnselectedBytes(){
+        fun chunk(offset:Int,value:String)=JSONObject().put("offset",offset).put("length",value.length)
+            .put("expectedSha256",NexusCorpusProtocol.digest(value))
+        val first=chunk(0,"abc")
+        val last=chunk(3,"def")
+        val chunks=JSONArray().put(first).put(last)
+        val pack=temporary.newFile("chunks")
+        pack.writeBytes(chunk)
+        NexusGenesisJobs.verifyPack(pack,6,chunks){}
+        pack.writeText("abcdeg")
+        assertThrows(IllegalArgumentException::class.java){NexusGenesisJobs.verifyPack(pack,6,chunks){}}
+        pack.writeBytes(chunk)
+        last.put("offset",2)
+        assertThrows(IllegalArgumentException::class.java){NexusGenesisJobs.verifyPack(pack,6,chunks){}}
+        last.put("offset",3)
+        assertThrows(IllegalArgumentException::class.java){NexusGenesisJobs.verifyPack(pack,6,JSONArray().put(first)){}}
+        assertThrows(CancellationException::class.java){NexusGenesisJobs.verifyPack(pack,6,chunks){throw CancellationException()}}
+    }
+
+    @Test fun componentProgressCannotMasqueradeAsAFullCurriculum(){
+        val origin=JSONObject().put("author","asterion-developed").put("purpose","component-acquisition")
+        val request=JSONObject().put("schema","asterion.initial-native-acquisition/2").put("job","neutral").put("profile","E07")
+            .put("proposal",JSONObject().put("architecture",JSONObject().put("source",origin)))
+        assertNull(NexusGenesisInput.terminal(request,"neutral","E07"))
+        origin.put("purpose","initial-owned-acquisition")
+        assertTrue(runCatching{NexusGenesisInput.terminal(request,"neutral","E07")}.isFailure)
+        assertNull(NexusGenesisInput.terminal(request,"neutral","E09"))
+        assertNull(NexusGenesisInput.terminal(request,"other","E07"))
+        request.put("schema","asterion.initial-native-acquisition/1")
+        assertNull(NexusGenesisInput.terminal(request,"neutral","E07"))
+    }
+}

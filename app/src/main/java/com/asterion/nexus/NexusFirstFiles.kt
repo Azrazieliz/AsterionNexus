@@ -85,6 +85,7 @@ internal object NexusFirstFiles {
         .put("previous",plan.previous?:JSONObject.NULL)
         .put("seedObservationSha256",plan.payload.opt("seedObservationSha256")?:JSONObject.NULL)
         .put("checkerPin",plan.checker?.let{p.digest(it)}?:JSONObject.NULL)
+        .apply{plan.genesisSha256?.let{put("genesisSha256",it)}}
     internal fun envelope(plan:NexusFirstPlan.Plan,source:File,key:File,stage:File,target:File):String{
         val q=plan.payload
         val rows=q.getJSONArray("chunks")
@@ -104,24 +105,22 @@ internal object NexusFirstFiles {
             ("nexusFirstFile" to Json.parseToJsonElement(binding(plan).toString())))
         return JsonObject(fields).toString()
     }
-    private fun commit(c:Context,plan:NexusFirstPlan.Plan,stage:File,target:File,source:Uri,signer:Uri,s:CancellationSignal):JSONObject{
+    private fun commit(c:Context,plan:NexusFirstPlan.Plan,stage:File,target:File,selected:File,signer:Uri,s:CancellationSignal):JSONObject{
         require(plan.maximum<=stage.parentFile!!.usableSpace/2){"Insufficient separately granted private storage"}
         NexusNativeHost.initialize(c)
         try{
             System.loadLibrary("asterion_store")
             System.loadLibrary("nexus_first_files")
-            return NexusNativeMigration.pinned(c,source,s,plan.sourceBytes){selected->
-                require(selected.length()==plan.sourceBytes){"Select the complete original signed chunk pack"}
-                NexusNativeMigration.pinned(c,signer,s,32){key->
-                    require(key.length()==32L){"Exact Ed25519 package signing capability required"}
-                    val wire=p.utf8(envelope(plan,selected,key,stage,target))
-                    require(wire.size in 1..8*1024*1024)
-                    s.throwIfCanceled()
-                    // Only file descriptors cross this boundary, never key
-                    // material. Cancellation after native entry is observed
-                    // at the next safe boundary; a committed file survives.
-                    JSONObject(construct0(wire).toString(Charsets.UTF_8))
-                }
+            require(selected.length()==plan.sourceBytes){"Select the complete original signed chunk pack"}
+            return NexusNativeMigration.pinned(c,signer,s,32){key->
+                require(key.length()==32L){"Exact Ed25519 package signing capability required"}
+                val wire=p.utf8(envelope(plan,selected,key,stage,target))
+                require(wire.size in 1..8*1024*1024)
+                s.throwIfCanceled()
+                // Only file descriptors cross this boundary, never key
+                // material. Cancellation after native entry is observed
+                // at the next safe boundary; a committed file survives.
+                JSONObject(construct0(wire).toString(Charsets.UTF_8))
             }
         }catch(e:LinkageError){throw IOException("This build lacks the admitted first-file runtime",e)}
     }
@@ -190,6 +189,41 @@ internal object NexusFirstFiles {
             plan.planSha==p.digest(NexusNativeMigration.readText(c,lowering,s,6*1024*1024))){
             "The reviewed authority or lowering changed. Select and review both again."
         }
+        require(plan.genesisSha256==null)
+        return issue(c,plan,s,null){stage,target->
+            NexusNativeMigration.pinned(c,checkNotNull(source),s,plan.sourceBytes){selected->
+                commit(c,plan,stage,target,selected,checkNotNull(signer),s)
+            }
+        }
+    }
+
+    /** Caller holds the exact full-job lease, has already verified the signed
+     * request, plan, native registry, ordered chain and chunk digests. */
+    internal fun genesisStage(c:Context,plan:NexusFirstPlan.Plan):String{
+        require(p.sha.matches(checkNotNull(plan.genesisSha256)))
+        val id=p.digest(plan.namespace)
+        val stage=file(c,id)
+        val record=record(c,id).baseFile
+        if(record.exists()||File(record.path+".bak").exists()){
+            require(stage.isFile&&p.same(receipt(c,id).getJSONObject("binding"),binding(plan))){
+                "This namespace belongs to a different first edition"
+            }
+            return "reopen"
+        }
+        return if(stage.exists())"recover" else "new"
+    }
+
+    internal fun genesis(c:Context,plan:NexusFirstPlan.Plan,pack:File,signer:Uri?,action:String,s:CancellationSignal):JSONObject{
+        require(action in setOf("new","resume","recover","reopen")&&
+            ((signer!=null)==(action=="new"||action=="resume")))
+        return issue(c,plan,s,if(action=="resume")"new" else action){stage,target->
+            require(pack.canonicalFile==pack&&pack.isFile)
+            commit(c,plan,stage,target,pack,checkNotNull(signer),s)
+        }
+    }
+
+    private fun issue(c:Context,plan:NexusFirstPlan.Plan,s:CancellationSignal,action:String?,
+                      construct:(File,File)->JSONObject):JSONObject{
         val id=p.digest(plan.namespace)
         val stage=file(c,id)
         val target=File(root(c),id+".unpublished")
@@ -198,10 +232,20 @@ internal object NexusFirstFiles {
             lock.use{
                 require(!target.exists())
                 val ledger=record(c,id)
-                require(!ledger.baseFile.exists()){"A first edition already exists for this namespace. Open its receipt instead."}
+                if(action==null)require(!ledger.baseFile.exists()&&!File(ledger.baseFile.path+".bak").exists()){
+                    "A first edition already exists for this namespace. Open its receipt instead."
+                }else require(action==genesisStage(c,plan)){"First edition changed. Review the current receipt."}
                 NexusFirstOrder.verify(c,plan,s)
                 s.throwIfCanceled()
-                val native=if(stage.exists())null else commit(c,plan,stage,target,checkNotNull(source),checkNotNull(signer),s)
+                if(action=="reopen"){
+                    val saved=receipt(c,id)
+                    val actual=inspect(c,plan,stage,null,s)
+                    for(field in listOf("key","namespace","profile","revision","manifestChunk","closureDigest",
+                        "sha256","bytes","operations","binding","trust","seedObservation","preCreator"))
+                        require(p.canonical(saved.get(field))==p.canonical(actual.get(field))){"First edition readback differs: "+field}
+                    return saved
+                }
+                val native=if(stage.exists())null else construct(stage,target)
                 if(native!=null)require(native.getString("targetPath")==target.path)
                 check(stage.setReadOnly())
                 val result=inspect(c,plan,stage,native,s)

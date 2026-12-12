@@ -24,7 +24,8 @@ internal object NexusFirstPlan {
     data class Plan(val profile:String,val namespace:String,val planSha:String,val operator:String,
                     val authoritySha:String,val epoch:Long,val sourceBytes:Long,val maximum:Long,val admission:NexusNativeTaskOptions.Admission,
                     val objectId:String,val operations:Int,val payload:JSONObject,val original:JsonObject,
-                    val previous:JSONObject?,val priorLimit:Long,val proof:JSONObject?,val checker:JSONObject?)
+                    val previous:JSONObject?,val priorLimit:Long,val proof:JSONObject?,val checker:JSONObject?,
+                    val genesisSha256:String?=null)
     private fun keys(row:JSONObject)=row.keys().asSequence().toSet()
     private fun hex(value:String):ByteArray{
         require(value.length in 2..1024&&value.length%2==0&&value.all{it in "0123456789abcdef"})
@@ -54,6 +55,21 @@ internal object NexusFirstPlan {
         val digest=p.digest(raw)
         require(digest==grant.getString("planSha256")){"The selected lowering differs from the independent owner's pin"}
         val operatorPin=verify(grant.getString("operatorSpkiHex"),grant.getString("signatureDerHex"),raw)
+        return checked(grant,p.digest(authority),raw,digest,operatorPin)
+    }
+
+    /** The Genesis policy is not an external plan grant. Its independently
+     * reviewed source selection is checked again by the foreground handoff,
+     * and its signed internal lowering uses the same full structural checks. */
+    internal fun nativePlan(grant:JSONObject,grantSha:String,operatorHex:String,signature:String,raw:String):Plan{
+        require(grant.get("schema")=="nexus.initial-genesis-grant/1"&&p.sha.matches(grantSha))
+        val operatorPin=verify(operatorHex,signature,raw)
+        require(operatorPin==grant.get("operatorSpkiPin"))
+        return checked(grant,grantSha,raw,p.digest(raw),operatorPin)
+    }
+    private fun checked(grant:JSONObject,authoritySha:String,raw:String,digest:String,operatorPin:String):Plan{
+        val creator=grant.getString("profile")=="E09"
+        val prior=grant.getString("profile")!="K01"
         val original=Json.parseToJsonElement(raw).jsonObject
         val q=JSONObject(original.toString())
         require(keys(q)==setOf("schema","profile","namespace","authorityEpoch","records","exports",
@@ -102,7 +118,7 @@ internal object NexusFirstPlan {
         val exports=q.getJSONObject("exports")
         val id=exports.getJSONObject("asterion.profile").getString("object")
         val count=admitOwned(profile,id,records,exports,spans)
-        return Plan(profile,namespace,digest,operatorPin,p.digest(authority),epoch,extent,maximum,admission,id,count,q,
+        return Plan(profile,namespace,digest,operatorPin,authoritySha,epoch,extent,maximum,admission,id,count,q,
             original,previous,priorLimit,proof,grant.optJSONObject("preCreator"))
     }
 
