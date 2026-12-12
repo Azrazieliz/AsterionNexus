@@ -102,17 +102,56 @@ internal fun NexusExecutableChooser(modes: List<NexusAstraProfiles.Mode>, modifi
     }
 }
 
+/** K07 is the runtime's identity authority, not a document to draft.
+ * This rule also covers direct type shortcuts and retained legacy jobs.
+ * Navigation never transfers a draft selection, a grant or an identity. */
+internal object NexusCreatorEntry {
+    fun target(profile: String): Class<*> {
+        require(profile in NexusInitialBaselines.profiles)
+        return if (profile == "K07") NexusNativeReferenceActivity::class.java else NexusCreatorActivity::class.java
+    }
+
+    fun draft(profile: String) = profile in NexusInitialBaselines.profiles &&
+        target(profile) == NexusCreatorActivity::class.java
+}
+
+@Composable
+internal fun NexusTaxonomyActions(activity: Activity, close: () -> Unit = {}) {
+    val type = MaterialTheme.typography
+    fun open(intent: Intent) {
+        close()
+        activity.startActivity(intent)
+    }
+    Column(Modifier.fillMaxWidth().padding(vertical = 10.dp)) {
+        Text("K07  " + NexusAstraExecutables.knowledge.getValue("K07"), style = type.titleMedium)
+        Text("Identification uses this shared taxonomy. Reviewing a reference does not change canonical identities.",
+            style = type.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        TextButton(onClick = { open(NexusCreatorActivity.forType(activity, "K07")) }) {
+            Text("Review E08 reference pairs")
+        }
+        TextButton(onClick = {
+            open(Intent(activity, NexusNativeAcquisitionActivity::class.java)
+                .putExtra(NexusNativeAcquisitionActivity.EXTRA_RESEARCH_ONLY, true))
+        }) { Text("Reviewed rosters and K07 admission") }
+        TextButton(onClick = { open(Intent(activity, NexusNativeMigrationActivity::class.java)) }) {
+            Text("K07 migration and status")
+        }
+        Text("Admission and migration each require separate authority.", style = type.bodySmall)
+    }
+}
+
 @Composable
 internal fun NexusKnowledgeChoices(activity: Activity, close: () -> Unit) {
     AlertDialog(onDismissRequest = close, title = { Text("New Knowledge") }, text = {
         LazyColumn(Modifier.heightIn(max = 440.dp)) {
             item {
-                Text("These seven types are built into the shared runtime. Select one to prepare a new instance in File Creator. No personal content is prefilled.",
+                Text("Choose a type to prepare in File Creator. No personal content is prefilled. The shared Identification Taxonomy has its own review tools.",
                     style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(bottom = 10.dp))
             }
             items(NexusAstraExecutables.knowledge.entries.toList(), key = { it.key }) { (code, name) ->
                 HorizontalDivider()
-                Row(Modifier.fillMaxWidth().clickable {
+                if (!NexusCreatorEntry.draft(code)) NexusTaxonomyActions(activity, close)
+                else Row(Modifier.fillMaxWidth().clickable {
                     close()
                     activity.startActivity(NexusCreatorActivity.forType(activity, code))
                 }.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {

@@ -26,6 +26,18 @@ class NexusAstraExecutablesTest {
         for (role in knowledge.keys) assertFalse(NexusAstraRecents.validProfile("Executables", role, role))
     }
 
+    @Test fun canonicalTaxonomyUsesIdentificationInsteadOfAnUnfinishableCreatorDraft() {
+        val editable = NexusInitialBaselines.profiles.keys.filter(NexusCreatorEntry::draft)
+        assertEquals(NexusInitialBaselines.profiles.keys - "K07", editable.toSet())
+        for (role in editable) assertEquals(NexusCreatorActivity::class.java, NexusCreatorEntry.target(role))
+        assertEquals(NexusNativeReferenceActivity::class.java, NexusCreatorEntry.target("K07"))
+        assertFalse(NexusCreatorEntry.draft("K07"))
+        for (invalid in listOf("", "K08", "E10", "K07 ", "k07")) {
+            assertFalse(NexusCreatorEntry.draft(invalid))
+            assertTrue(runCatching { NexusCreatorEntry.target(invalid) }.isFailure)
+        }
+    }
+
     @Test fun selectingExecutablesPreservesFourDestinationsAndLegacyProjects() {
         assertEquals("Astra", NexusNavigationFrame.destination("Astra:Executables"))
         assertEquals("Executables", NexusNavigationFrame.visibleChoice("Astra:Executables"))

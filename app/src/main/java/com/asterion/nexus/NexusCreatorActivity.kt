@@ -59,8 +59,9 @@ class NexusCreatorActivity : ComponentActivity() {
         /** Selection only. Never accept objectives, source URIs, approval or
          * automatic actions from an Intent, even from another app screen. */
         fun forType(context: android.content.Context, profile: String): Intent {
-            require(profile in NexusInitialBaselines.profiles)
-            return Intent(context, NexusCreatorActivity::class.java).putExtra(EXTRA_TYPE, profile)
+            return Intent(context, NexusCreatorEntry.target(profile)).apply {
+                if (NexusCreatorEntry.draft(profile)) putExtra(EXTRA_TYPE, profile)
+            }
         }
 
         /** A filter only. No source study is selected and no consent is carried. */
@@ -79,7 +80,7 @@ class NexusCreatorActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val draft = ViewModelProvider(this)[NexusCreatorDraft::class.java]
-        val profile = intent.getStringExtra(EXTRA_TYPE)?.takeIf { it in NexusInitialBaselines.profiles }.orEmpty()
+        val profile = intent.getStringExtra(EXTRA_TYPE)?.takeIf(NexusCreatorEntry::draft).orEmpty()
         if (savedInstanceState == null) draft.profile = profile
         val studies = if (profile == "E09" && intent.getBooleanExtra(EXTRA_CONSTRUCTIONS, false))
             NexusCreatorOperator.COMPONENT else profile.takeIf {
@@ -194,7 +195,7 @@ class NexusCreatorActivity : ComponentActivity() {
             draft.originals = it
             choosing = false
         }) { choosing = false }
-        if (pickingRole) Roles({ role ->
+        if (pickingRole) Roles(this, { role ->
             if (role == "K06" && draft.originals.size > 1)
                 error = "Remove the other originals before choosing Motion. This pass accepts one calibrated ZIP."
             else { draft.profile = role; error = "" }
@@ -304,7 +305,7 @@ class NexusCreatorActivity : ComponentActivity() {
 
     @Composable private fun NewFile(draft: NexusCreatorDraft, busy: Boolean, fitAvailable: Boolean?, roles: () -> Unit,
                                     library: () -> Unit, documents: () -> Unit, start: (Boolean) -> Unit) {
-        val selected = draft.profile.isNotEmpty()
+        val selected = NexusCreatorEntry.draft(draft.profile)
         val eligible = selected && draft.objective.trim().length in 2..2000 && draft.originals.size in 1..draft.limit
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             OutlinedButton(onClick = roles, modifier = Modifier.fillMaxWidth(), enabled = !busy) {
@@ -350,9 +351,6 @@ class NexusCreatorActivity : ComponentActivity() {
             }
             HorizontalDivider()
             Text("Native tools", style = MaterialTheme.typography.titleMedium)
-            if (draft.profile == "K07") TextButton(onClick = {
-                startActivity(Intent(this@NexusCreatorActivity, NexusNativeMigrationActivity::class.java))
-            }) { Text("K07 migration and authority") }
             TextButton(onClick = { acquisition() }) { Text("Acquisition, review and recovery") }
             TextButton(onClick = { startActivity(Intent(this@NexusCreatorActivity, NexusFirstFilesActivity::class.java)) }) {
                 Text("First editions and benchmarks")
@@ -364,7 +362,7 @@ class NexusCreatorActivity : ComponentActivity() {
     @Composable private fun SignedRuns(profile: String, rows: List<Setup>?, failed: Boolean, history: NexusCreatorJobs.History?,
                                         focus: (String) -> Unit, choose: (Setup) -> Unit) {
         // A selected type is a filter, never permission to use a signed run.
-        val requested = profile.takeIf { it in NexusInitialBaselines.profiles && it != "K07" }
+        val requested = profile.takeIf(NexusCreatorEntry::draft)
         var filter by remember(requested) { mutableStateOf(requested != null) }
         val visible = if (filter) rows?.filter { it.profile == requested } else rows
         LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -410,7 +408,11 @@ class NexusCreatorActivity : ComponentActivity() {
             Text("Attempt " + task.attempt + " · " + timestamp(task.updated), style = type.bodySmall, color = colors.onSurfaceVariant)
             if (task.canCancel) OutlinedButton(onClick = cancel, enabled = !busy) { Text("Cancel work") }
             val external = task.originals.any { !it.uri.startsWith("content://" + packageName + ".library/") }
-            if (task.acquire && !task.inFlight) {
+            if (!NexusCreatorEntry.draft(task.profile)) {
+                // Older versions accepted K07 evidence requests that could never
+                // become Creator files. Keep the receipt, never resubmit it.
+                if (!task.inFlight) NexusTaxonomyActions(this@NexusCreatorActivity)
+            } else if (task.acquire && !task.inFlight) {
                 key(task) { CreatorFitStatus(task, !busy && fitAvailable == true, resume, repair.takeIf { external }) }
                 if (fitAvailable == false) Text("This runtime cannot resume private learning.")
             } else if (task.canResume && !(task.profile == "K06" && task.setup == null && task.stage == Stage.PREPARED)) {
@@ -443,7 +445,6 @@ private fun timestamp(time: Long) = DateFormat.getDateTimeInstance(DateFormat.SH
 private fun roleTitle(code: String) = code + "  " + NexusInitialBaselines.profiles.getValue(code)
 private fun capability(profile: String) = when (profile) {
     "K06" -> "Build an editable two-link motion draft from one calibrated ZIP (frames, rig, camera, clock and manifest; up to 16 MiB). This is not a signed Motion file."
-    "K07" -> "Prepare local evidence. Canonical taxonomy changes require their own migration authority."
     "E09" -> "A qualified File Creator still requires independent pre-Creator Motion evidence and the predecessor chain."
     "E01", "E02", "E03", "E04", "E05", "E06", "E07", "E08" -> "Prepare local evidence. Signing and publication are separate from initial learning."
     else -> "Bind local originals to this objective. This step prepares evidence, not a signed file. Native construction requires a compatible signed run."
@@ -492,13 +493,14 @@ private fun NexusCreatorTask.jobMessage() = if (acquire && stage == Stage.PREPAR
     }
 }
 
-@Composable private fun Roles(choose: (String) -> Unit, close: () -> Unit) {
+@Composable private fun Roles(activity: NexusCreatorActivity, choose: (String) -> Unit, close: () -> Unit) {
     AlertDialog(onDismissRequest = close, title = { Text("File type") }, text = {
         LazyColumn(Modifier.heightIn(max = 440.dp)) {
             for ((prefix, name) in listOf("K" to "Knowledge", "E" to "Executables")) {
                 item { Text(name, Modifier.padding(vertical = 8.dp), style = MaterialTheme.typography.labelLarge) }
                 items(NexusInitialBaselines.profiles.keys.filter { it.startsWith(prefix) }) { role ->
-                    Row(Modifier.fillMaxWidth().clickable { choose(role) }.padding(vertical = 14.dp)) {
+                    if (!NexusCreatorEntry.draft(role)) NexusTaxonomyActions(activity, close)
+                    else Row(Modifier.fillMaxWidth().clickable { choose(role) }.padding(vertical = 14.dp)) {
                         Text(role, fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.primary)
                         Spacer(Modifier.width(14.dp))
                         Text(NexusInitialBaselines.profiles.getValue(role))

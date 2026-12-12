@@ -91,6 +91,15 @@ internal object NexusCreatorInstrumentedTest {
         check(app.packageName == "com.asterion.nexus.testphone1111")
         val activityClass = NexusCreatorActivity::class.java
         check(!app.packageManager.getActivityInfo(ComponentName(app, activityClass), 0).exported)
+        val reference = NexusCreatorActivity.forType(app, "K07")
+        check(reference.component == ComponentName(app, NexusNativeReferenceActivity::class.java))
+        check(reference.extras == null && reference.data == null && reference.clipData == null && reference.flags == 0)
+        check(!app.packageManager.getActivityInfo(checkNotNull(reference.component), 0).exported)
+        for (code in (1..6).map { "K0$it" } + NexusExecutableStream.roles) {
+            val selection = NexusCreatorActivity.forType(app, code)
+            check(selection.component == ComponentName(app, activityClass) &&
+                selection.getStringExtra("nexus.creator.initial-type") == code && selection.extras?.size() == 1)
+        }
         val registry = NexusRegistry(app)
         val bytes = observation()
         val item = registry.ingest(bytes.inputStream(), "Neutral rig.zip", "application/zip", "fixture", "isolated",
