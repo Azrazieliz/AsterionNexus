@@ -74,7 +74,8 @@ class LocalAiManager(
         cacheBytesProvider = modelCache::totalBytes,
     )
     private val executionPlanner = LocalAiExecutionPlanner(
-        modelRegistry = modelRegistry,
+        modelsForTask = modelRegistry::compatibleInstalledModels,
+        packageBlocker = ::packageBlocker,
         hardwareProvider = { hardwareDetector.detectProfile() },
         memoryStateProvider = memoryManager::currentState,
         concurrentTaskProvider = { repository.listTasks(limit = 200).count { it.status == "running" } },

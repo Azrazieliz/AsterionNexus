@@ -669,7 +669,8 @@ class LocalAiModelRegistry(
 }
 
 class LocalAiExecutionPlanner(
-    private val modelRegistry: LocalAiModelRegistry,
+    private val modelsForTask: (String, String, String) -> List<AiModelDescriptor>,
+    private val packageBlocker: (AiModelDescriptor) -> String?,
     private val hardwareProvider: () -> AiHardwareProfile,
     private val memoryStateProvider: () -> Map<String, Any>,
     private val concurrentTaskProvider: () -> Int,
@@ -690,6 +691,8 @@ class LocalAiExecutionPlanner(
         )
     }
 
+    private data class Candidate(val model: AiModelDescriptor, val score: Int, val routes: List<String>)
+
     fun plan(taskType: String, requestedModelId: String = "", requestedVersion: String = ""): Plan {
         val profile = hardwareProvider()
         val hardwarePreference = buildList {
@@ -699,18 +702,30 @@ class LocalAiExecutionPlanner(
         }
         val memory = memoryStateProvider()
         val concurrentTasks = concurrentTaskProvider()
-        val scored = modelRegistry.compatibleInstalledModels(taskType, requestedModelId, requestedVersion)
-            .filter(::hasExecutableBackend)
-            .map { model -> model to scoreModel(model, taskType, profile, memory, concurrentTasks) }
-            .sortedWith(compareByDescending<Pair<AiModelDescriptor, Int>> { it.second }.thenByDescending { it.first.updatedAtMs })
-        val model = scored.firstOrNull()?.first
-        val candidates = model?.let(::providersFor)
-            ?.sortedByDescending { providerCapabilityScore(it.queryCapabilities(), profile) }
-            ?.map { it.runtimeId }
-            ?: emptyList()
+        // A runtime supporting one task in a multi-task descriptor is not
+        // necessarily able to run this stage. Apply the same package and task
+        // gates as readiness *before* scoring, including an explicit model pin.
+        val normalized = AiTaskTypes.normalize(taskType)
+        val providers = availableBackendsProvider().filterIsInstance<AiRuntimeProvider>()
+        val scored = modelsForTask(normalized, requestedModelId, requestedVersion)
+            .mapNotNull { model ->
+                if (packageBlocker(model) != null) return@mapNotNull null
+                val routes = providers.asSequence()
+                    .filter { it.providerState == AiRuntimeProviderState.AVAILABLE && it.supportsModel(model) }
+                    .map { it.runtimeId to it.queryCapabilities() }
+                    .filter { (_, caps) -> caps.supportedTasks.any { AiTaskTypes.normalize(it) == normalized } }
+                    .map { (id, caps) -> id to providerCapabilityScore(caps, profile) }
+                    .sortedByDescending { it.second }
+                    .toList()
+                val best = routes.firstOrNull() ?: return@mapNotNull null
+                Candidate(model, scoreModel(model, normalized, profile, memory, concurrentTasks, best.second),
+                    routes.map { it.first }.distinct())
+            }
+            .sortedWith(compareByDescending<Candidate> { it.score }.thenByDescending { it.model.updatedAtMs })
+        val selected = scored.firstOrNull()
         return Plan(
-            model = model,
-            runtimeCandidates = candidates,
+            model = selected?.model,
+            runtimeCandidates = selected?.routes.orEmpty(),
             hardwarePreference = hardwarePreference,
             candidates = scored.map { (candidate, score) ->
                 mapOf(
@@ -723,7 +738,8 @@ class LocalAiExecutionPlanner(
         )
     }
 
-    private fun scoreModel(model: AiModelDescriptor, taskType: String, profile: AiHardwareProfile, memory: Map<String, Any>, concurrentTasks: Int): Int {
+    private fun scoreModel(model: AiModelDescriptor, taskType: String, profile: AiHardwareProfile,
+                           memory: Map<String, Any>, concurrentTasks: Int, backendScore: Int): Int {
         val capabilityScore = if (model.supportedTasks.map(AiTaskTypes::normalize).contains(AiTaskTypes.normalize(taskType))) 30 else 0
         val quantizationScore = when (model.metadata["quantization"]?.toString()?.lowercase()) {
             "q4", "q4_k_m", "int8" -> 10
@@ -741,7 +757,6 @@ class LocalAiExecutionPlanner(
         }
         val benchmarkScore = ((model.metadata["benchmark_results"] as? Map<*, *>)?.get("score")).toIntValue(0).coerceIn(0, 20)
         val contextScore = (model.metadata["context_length"].toIntValue(0) / 512).coerceIn(0, 10)
-        val backendScore = providersFor(model).maxOfOrNull { provider -> providerCapabilityScore(provider.queryCapabilities(), profile) } ?: 0
         val deviceScore = when {
             profile.thermalStatus >= 4 -> -20
             profile.batterySaverEnabled -> -10
@@ -762,12 +777,6 @@ class LocalAiExecutionPlanner(
         }
         return capabilityScore + quantizationScore + memoryScore + benchmarkScore + contextScore + backendScore + deviceScore + fallbackPenalty + imageEmbeddingPreference
     }
-
-    private fun hasExecutableBackend(model: AiModelDescriptor): Boolean = providersFor(model).isNotEmpty()
-
-    private fun providersFor(model: AiModelDescriptor): List<AiRuntimeProvider> = availableBackendsProvider()
-        .filterIsInstance<AiRuntimeProvider>()
-        .filter { it.providerState == AiRuntimeProviderState.AVAILABLE && it.supportsModel(model) }
 
     private fun providerCapabilityScore(capability: AiRuntimeProviderCapabilities, profile: AiHardwareProfile): Int {
         val accelerationScore = when {
