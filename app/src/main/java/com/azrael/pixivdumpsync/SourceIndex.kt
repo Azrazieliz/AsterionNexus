@@ -243,7 +243,7 @@ class SourceIndexDb(context:Context):
      * inspection never returns. Pending rows have no acquisition authority. */
     internal fun registerPendingAdaptive(url:String,name:String,area:String):IndexedSource{
         require(area in AdaptiveProviderRouting.areas)
-        require(!ProviderRetirement.isRetired(url)&&com.azrael.galleryflow.AdaptiveProviderUrl.parse(url)!=null)
+        require(!ProviderRetirement.isRetired(url)&&AdaptiveProviderActions.websiteAddress(url)?.toString()==url)
         val db=writableDatabase
         db.beginTransactionNonExclusive()
         val site:IndexedSource
@@ -724,31 +724,6 @@ class SourceIndexDb(context:Context):
     // Keep original adapter, media kind, receipts, cursors and storage routing.
     private val moduleExpression="COALESCE(module_area,CASE WHEN adapter='"+
         AdultGalleryActions.INDEX_ADAPTER+"' THEN 'ARTWORK' ELSE area END)"
-    internal fun assignWebsiteModule(address:String,module:String):Int{
-        require(module in AdaptiveProviderRouting.areas || module in setOf("X","KOIKATSU","TORRENTS"))
-        val host=SiteControls.key(address)
-        require(host.isNotBlank())
-        val db=writableDatabase
-        var assigned=0
-        db.beginTransactionNonExclusive()
-        try{
-            val sites=sources().filter{SiteControls.key(it.url)==host&&!ProviderRetirement.isRetired(it.url)}
-            require(sites.isNotEmpty()){"Register the website first"}
-            for(site in sites){
-                assigned+=db.update("sources",ContentValues().apply{
-                    put("module_area",module)
-                    if(site.adapter==AdaptiveProviderActions.PENDING&&site.area!=module){
-                        require(module in AdaptiveProviderRouting.areas)
-                        put("area",module);put("history_epoch",Math.addExact(site.historyEpoch,1L))
-                        put("error","Adaptation pending")
-                    }
-                },"url=?",arrayOf(site.url))
-            }
-            db.setTransactionSuccessful()
-        }finally{db.endTransaction()}
-        DownloadStateSignals.catalogChanged(signalContext)
-        return assigned
-    }
     /** Move the exact selected registration, not its same-host neighbors.
      * A pending source changes recipe area and invalidates older discovery;
      * a verified source retains its recipe, cursor and transfer authority. */
@@ -1126,14 +1101,9 @@ class SourceIndexDb(context:Context):
                 else "area=?")
             args.add(area)
         }
-        if(source!=null){
-            if(registeredCatalogue){
-                val addresses=nexusRegistrationAddresses(source)
-                if(addresses.isEmpty())return emptyList()
-                where.add("source IN ("+addresses.joinToString(","){"?"}+")")
-                args.addAll(addresses)
-            }else{where.add("source=?");args.add(source)}
-        }
+        // The user selected one URL, not a host. The EXISTS predicate and
+        // this exact selection are evaluated in the same SQLite snapshot.
+        if(source!=null){where.add("source=?");args.add(source)}
         if(unqueuedOnly)where.add("queued=0")
         args.add(limit.coerceIn(1,250).toString());args.add(offset.coerceAtLeast(0).toString())
         val sql="SELECT "+discoveryColumns+" FROM entries "+
@@ -1148,19 +1118,7 @@ class SourceIndexDb(context:Context):
      * many rows match a query. The cursor is the last inspected row, not an
      * offset into a changing list. Even a sparse slice can be continued.
      * No publisher access or acquisition is performed by this local query. */
-    /** A clicked result carries a registered URL. Keep that identity exact
-     * even if distinct path registrations live on the same host. Legacy host
-     * scopes may still expand only when there is no exact registration. */
-    private fun nexusRegistrationAddresses(source:String):List<String>{
-        val registered=sources()
-        val exact=registered.singleOrNull{it.url==source}
-        if(exact!=null)return listOf(exact.url)
-        val host=SiteControls.key(source)
-        return if(host.isBlank())emptyList()
-            else registered.filter{SiteControls.key(it.url)==host}.map{it.url}
-    }
-
-    internal fun nexusCatalogueSlice(term:String,area:String?,source:String?,
+    internal fun nexusCatalogueSlice(term:String,modules:Set<String>?,source:String?,
             after:SourceIndex.NexusCatalogueCursor?,limit:Int):SourceIndex.NexusCatalogueSlice{
         val pageSize=limit.coerceIn(1,250)
         val scanLimit=2048
@@ -1168,16 +1126,14 @@ class SourceIndexDb(context:Context):
         val where=ArrayList<String>()
         val args=ArrayList<String>()
         where.add("discovery_only=0 AND EXISTS (SELECT 1 FROM sources s WHERE s.url=entries.source)")
-        if(area!=null){
-            where.add("(SELECT "+moduleExpression+" FROM sources WHERE sources.url=entries.source)=?")
-            args.add(area)
+        if(modules!=null){
+            require(modules.isNotEmpty())
+            where.add("(SELECT "+moduleExpression+" FROM sources WHERE sources.url=entries.source) IN ("+
+                modules.joinToString(","){"?"}+")")
+            args.addAll(modules)
         }
-        if(source!=null){
-            val addresses=nexusRegistrationAddresses(source)
-            if(addresses.isEmpty())return SourceIndex.NexusCatalogueSlice(emptyList(),null,0)
-            where.add("source IN ("+addresses.joinToString(","){"?"}+")")
-            args.addAll(addresses)
-        }
+        // Never reinterpret a removed exact URL as its still-registered siblings.
+        if(source!=null){where.add("source=?");args.add(source)}
         if(after!=null){
             where.add("(discovered_at<? OR (discovered_at=? AND url>?))")
             args.add(after.discoveredAt.toString());args.add(after.discoveredAt.toString());args.add(after.url)
@@ -1992,12 +1948,13 @@ object SourceIndex {
     /** The user may backfill one registered site without resetting unrelated
      * cursors or changing other providers' include/live preferences.
      */
-    fun scanSourceNow(context:Context,address:String,manual:Boolean=false) {
+    fun scanSourceNow(context:Context,address:String,manual:Boolean=false):Boolean {
         val app=context.applicationContext
-        if(ProviderRetirement.isRetired(address) || !AppPower.enabled(app))return
+        if(ProviderRetirement.isRetired(address) || !AppPower.enabled(app))return false
         val source=SourceIndexDb(app).use{db->db.sources().firstOrNull{it.url==address}}
-            ?:return
-        if(!manual && (!source.enabled || source.adapter !in catalogAdapters))return
+            ?:return false
+        if(source.adapter==AdaptiveProviderActions.PENDING)return false
+        if(!manual && (!source.enabled || source.adapter !in catalogAdapters))return false
         if(!manual){
             // Preserve the targeted nature of a live check. A non-manual
             // request must never expand into a scan of all module sources.
@@ -2015,7 +1972,7 @@ object SourceIndex {
                     if(AppPower.enabled(app))scheduleCatchup(app,force=true)
                 }
             }
-            return
+            return true
         }
         // A catalogue check is not authorization for the original-transfer backfill.
         val prefs=requests(app)
@@ -2030,6 +1987,7 @@ object SourceIndex {
         // existing worker may own busy, and Android may terminate this process.
         scheduleCatchup(app,force=true)
         thread(name="asterion-source-specific-backfill"){scan(app)}
+        return true
     }
     fun scanNow(context:Context,area:String?=null){
         if(!AppPower.enabled(context))return
@@ -2550,11 +2508,9 @@ object SourceIndex {
             db.sources().filter{!ProviderRetirement.isRetired(it.url)&&
                 (area=="ALL"||it.moduleArea==area)}
         }
-    /** Retain one registered website identity across all module views. */
+    /** Legacy callers must not silently move every other path on the host. */
     fun assignWebsiteModule(context:Context,address:String,module:String):Int =
-        SourceIndexDb(context).use{db->db.assignWebsiteModule(address,module)
-
-        }
+        moveRegisteredWebsite(context,address,module)
     fun moveRegisteredWebsite(context:Context,address:String,module:String):Int =
         SourceIndexDb(context).use{db->db.moveRegisteredWebsite(address,module)}
 
@@ -2570,7 +2526,15 @@ object SourceIndex {
     fun nexusCatalogueSlice(context:Context,term:String,area:String,source:String?,
                             after:NexusCatalogueCursor?,limit:Int=100):NexusCatalogueSlice =
         SourceIndexDb(context).use{db->
-            db.nexusCatalogueSlice(term.trim().take(180),area.takeUnless{it=="ALL"},source,after,limit)
+            val modules=area.takeUnless{it=="ALL"}?.let{setOf(it)}
+            db.nexusCatalogueSlice(term.trim().take(180),modules,source,after,limit)
+        }
+    /** Category searches use the same source assignment as the module
+     * catalogue, never the media recipe used to resolve the original. */
+    internal fun retainedWebsiteSlice(context:Context,term:String,modules:Set<String>?,
+            after:NexusCatalogueCursor?,limit:Int):NexusCatalogueSlice =
+        SourceIndexDb(context).use{db->
+            db.nexusCatalogueSlice(term.trim().take(180),modules,null,after,limit)
         }
     data class NexusBrowsePage(val entries:List<IndexedItem>,val hasMore:Boolean)
     /** A raw look-ahead row prevents "Next" from opening a known empty page.

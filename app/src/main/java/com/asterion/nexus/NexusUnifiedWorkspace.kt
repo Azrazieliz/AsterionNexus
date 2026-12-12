@@ -497,7 +497,14 @@ private fun NexusPrivateSearch(
 private fun NexusUnifiedSearch(onLibraryRefresh:()->Unit){
     val ctx=LocalContext.current
     val scope=rememberCoroutineScope()
-    var term by rememberSaveable{mutableStateOf("")}
+    // Keep ordinary text drafts, but never serialize a pasted signed URL.
+    // Once submitted, the shared dialog owns only the UUID and its admission.
+    val draftSaver=remember{
+        androidx.compose.runtime.saveable.Saver<String,String>(
+            save={it.takeUnless(AsterionSearchHub::isDirectAddress)},restore={it})
+    }
+    var term by rememberSaveable(stateSaver=draftSaver){mutableStateOf("")}
+    var reviewVideo by rememberSaveable{mutableStateOf(false)}
     var onlineMode by rememberSaveable{mutableStateOf(NexusOnlineFederationPolicy.ALL)}
     var onlineQuery by rememberSaveable{mutableStateOf("")}
     var onlineSession by rememberSaveable{mutableStateOf("")}
@@ -542,7 +549,7 @@ private fun NexusUnifiedSearch(onLibraryRefresh:()->Unit){
             val discovery = runInterruptible(Dispatchers.IO) {
                 if(page==0)AdaptiveProviderActions.enroll(ctx,query,
                     requireNotNull(providerArea){"Select a content module"}) { phase ->
-                    main.post { if (token == generation.get()) status = phase }
+                    main.post { if (token == generation.get()&&loading) status = AdaptiveProviderActions.statusLabel(phase) }
                 } else AdaptiveProviderActions.next(ctx, requireNotNull(provider), requireNotNull(cursor))
             }
             if (token != generation.get()) return
@@ -665,6 +672,13 @@ private fun NexusUnifiedSearch(onLibraryRefresh:()->Unit){
         val input=term.trim()
         val query=if(input.startsWith("www.",true))"https://$input" else input
         if(query!=input)term=query
+        if(com.asterion.videoflow.NexusDirectAcquisition.admissionProblem(query)==null&&
+            !AdaptiveProviderActions.isMediaDescription(query)){
+            // Search itself is not a request to start a transfer.
+            if(ctx is NexusPremiumHomeActivity)reviewVideo=true
+            else status="Open Add a link in Downloading to confirm the video transfer"
+            return
+        }
         if(!checkedRegistered&&com.azrael.galleryflow.AdaptiveProviderUrl.parse(query)!=null){
             val token=generation.incrementAndGet()
             activeSearch?.cancel()
@@ -694,13 +708,17 @@ private fun NexusUnifiedSearch(onLibraryRefresh:()->Unit){
                     }
                 }catch(cancelled:CancellationException){throw cancelled}
                 catch(error:Exception){
-                    if(token==generation.get())status="Registered website check failed · "+(error.message?:"retry")
+                    if(token==generation.get())status="Registered website check failed · retry"
                 }finally{if(token==generation.get())loading=false}
             }
             return
         }
         val providerUrl = AdaptiveProviderActions.supports(query)
         val directAddress = AsterionSearchHub.isDirectAddress(query)
+        if(providerUrl&&AdaptiveProviderActions.websiteAddress(query)==null){
+            status=AdaptiveProviderActions.CLEAN_WEBSITE
+            return
+        }
         if(providerUrl&&chosenModule==null){
             val requested=query
             AsterionSmartAdd.chooseProviderModule(ctx as Activity){selected->
@@ -768,7 +786,7 @@ private fun NexusUnifiedSearch(onLibraryRefresh:()->Unit){
             }catch(e:Exception){
                 if(e is CancellationException)throw e
                 if(token==generation.get())status=if(providerUrl)
-                    e.message.orEmpty().ifBlank { "Provider discovery failed" }
+                    AdaptiveProviderActions.statusLabel(e.message)
                     else {
                         completedQuery=query;completedMode=requestedMode
                         if(coverageByPage[0].isNullOrEmpty()){
@@ -825,6 +843,14 @@ private fun NexusUnifiedSearch(onLibraryRefresh:()->Unit){
             }catch(e:CancellationException){throw e}
             catch(e:Exception){retainedPublic=null;retainedPublicProblem=e.message?:"Retained external search unavailable"}
         }else{retainedPublic=null;retainedPublicProblem=""}
+    }
+    if(reviewVideo&&ctx is NexusPremiumHomeActivity){
+        NexusAcquireDialog(
+            initialAddress=term.trim(),
+            onCancel={reviewVideo=false},
+            onDownloads={id->reviewVideo=false;term="";ctx.openDirectDownload(id)},
+            onWebsite={site->reviewVideo=false;term="";ctx.openAcceptedWebsite(site)},
+            onRetained={site->reviewVideo=false;term="";ctx.openRegisteredWebsite(site)})
     }
     if(openedSource!=null){
         val source=openedSource!!
@@ -1290,8 +1316,8 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
                 }else{
                     val page=SourceIndex.nexusCatalogueSlice(ctx,feedKey.query,feedKey.area,feedKey.source,cursor)
                     check(page.next==null||page.next!=cursor){"Catalogue cursor did not advance"}
-                    FeedBatch(page.entries.map{it.nexusEntry()},if(first)SourceIndex.status(ctx,feedKey.area) else previousSources,
-                        page.next!=null,page.next,page.scanned)
+                    val sources=if(first||feedKey.source!=null)SourceIndex.status(ctx,feedKey.area) else previousSources
+                    FeedBatch(page.entries.map{it.nexusEntry()},sources,page.next!=null,page.next,page.scanned)
                 }
             }}?:run{
                 message=if(suggestions)"Retained recommendations took too long to read" else "Saved catalogue took too long to read"
@@ -1299,11 +1325,16 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
                 return@LaunchedEffect
             }
             val before=if(first)0 else rows.size
-            val combined=if(first||suggestions&&!discovery)batch.entries else rows+batch.entries
+            val missing=!suggestions&&feedKey.source!=null&&batch.sources.none{it.url==feedKey.source}
+            val combined=when{
+                missing->emptyList()
+                first||suggestions&&!discovery->batch.entries
+                else->rows+batch.entries
+            }
             rows=combined.distinctBy{if(suggestions)it.web?.let(SearchRanking::canonicalKey)?:it.title else it.web?:it.title}
             emptyPageCount=if(rows.size==before)(if(first)1 else emptyPageCount+1)else 0
-            providers=batch.sources;discoveryHasMore=batch.more
-            catalogueNext=batch.next;catalogueScanned=(if(first)0 else catalogueScanned)+batch.scanned
+            providers=batch.sources;discoveryHasMore=batch.more&&!missing
+            catalogueNext=batch.next.takeUnless{missing};catalogueScanned=(if(first)0 else catalogueScanned)+batch.scanned
             message=""
         }catch(e:CancellationException){throw e}
         catch(e:Exception){message="Catalogue unavailable: "+e.javaClass.simpleName;loadFailed=true}
@@ -1339,7 +1370,10 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
     var providerOptions by remember{mutableStateOf(false)}
     var chosenProvider by remember{mutableStateOf<String?>(null)}
     var assignProvider by remember{mutableStateOf<IndexedSource?>(null)}
-    val currentProvider=providers.firstOrNull{it.url==chosenProvider}
+    val scoped=providers.filter{sourceFilter==null||it.url==sourceFilter}
+    val currentProvider=providers.singleOrNull{it.url==chosenProvider}
+    val sourceLabels=remember(providers){com.azrael.pixivdumpsync.SourceIndexPanel.websiteLabels(providers)}
+    fun sourceLabel(site:IndexedSource)=sourceLabels[site.url]?:"Selected registration"
     val liveSync=currentProvider?.let{provider->remember(provider.url,refresh){mutableStateOf(SiteControls.sync(ctx,provider.url))}}
     LaunchedEffect(message,onlineMessage){
         val detail=message.ifBlank{onlineMessage}
@@ -1411,20 +1445,20 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
             }
             DropdownMenu(expanded=providerOptions,onDismissRequest={providerOptions=false;chosenProvider=null}){
                 if(currentProvider==null){
-                    providers.groupBy{SiteControls.key(it.url)}.values.forEach{group->
-                        val provider=group.firstOrNull{it.adapter==AdaptiveProviderActions.ADAPTER}?:group.first()
-                        DropdownMenuItem(text={Text(provider.name)},onClick={chosenProvider=provider.url})
+                    providers.forEach{provider->
+                        DropdownMenuItem(text={Text(sourceLabel(provider)+" · "+provider.moduleArea)},
+                            onClick={chosenProvider=provider.url})
                     }
                 }else{
                     val provider=currentProvider
                     DropdownMenuItem(text={Text("Back to providers")},onClick={chosenProvider=null})
-                    DropdownMenuItem(text={Text(provider.name)},enabled=false,onClick={})
+                    DropdownMenuItem(text={Text(sourceLabel(provider))},enabled=false,onClick={})
                     DropdownMenuItem(text={Text("Catalogue")},onClick={providerOptions=false;sourceFilter=provider.url;catalogPage=0;localSearch=true})
                     DropdownMenuItem(text={Text("Move this registration")},onClick={
                         providerOptions=false;assignProvider=provider
                     })
                     if(AdaptiveProviderActions.canRepair(provider)){
-                        DropdownMenuItem(text={Text("Adapt download procedure")},onClick={
+                        DropdownMenuItem(text={Text(if(provider.adapter==AdaptiveProviderActions.PENDING)"Retry adaptation" else "Adapt download procedure")},onClick={
                             providerOptions=false
                             com.azrael.pixivdumpsync.SourceIndexPanel.adaptRegistered(ctx,provider){
                                 catalogPage=0;refresh++
@@ -1434,7 +1468,8 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
                     DropdownMenuItem(text={Text("Account")},onClick={
                         providerOptions=false;ctx.startActivity(Intent(ctx,com.azrael.galleryflow.SiteLoginActivity::class.java).putExtra(com.azrael.galleryflow.SiteLoginActivity.EXTRA_URL,provider.url))
                     })
-                    DropdownMenuItem(text={Text(if(liveSync?.value==true)"Pause live sync" else "Enable live sync")},onClick={
+                    val pending=provider.adapter==AdaptiveProviderActions.PENDING
+                    DropdownMenuItem(text={Text(if(liveSync?.value==true)"Pause live sync for host" else "Enable live sync for host")},enabled=!pending,onClick={
                         providerOptions=false
                         val enabled=liveSync?.value!=true
                         scope.launch{
@@ -1443,16 +1478,22 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
                             }}.onSuccess{liveSync?.value=enabled;refresh++}.onFailure{message="Sync change failed"}
                         }
                     })
-                    DropdownMenuItem(text={Text("Backfill")},onClick={
+                    val nativeCosplay=provider.area=="COSPLAY"&&!AdaptiveProviderActions.isRegistration(provider.adapter)
+                    DropdownMenuItem(text={Text(if(nativeCosplay)"Backfill" else "Refresh catalogue")},enabled=!pending,onClick={
                         providerOptions=false
                         scope.launch{
                             runCatching{withContext(Dispatchers.IO){
-                                if(provider.area=="COSPLAY")ApprovedCosplayActions.backfill(ctx,provider.url)
-                                else{SourceIndex.scanSourceNow(ctx,provider.url,true);"Backfill requested"}
-                            }}.onSuccess{message=it}.onFailure{message="Backfill request failed"}
+                                if(nativeCosplay)ApprovedCosplayActions.backfill(ctx,provider.url)
+                                else if(SourceIndex.scanSourceNow(ctx,provider.url,true))"Catalogue refresh requested"
+                                else "Refresh not queued · check the registration and download status"
+                            }}.onSuccess{message=it}.onFailure{message="Source request failed"}
                         }
                     })
-                    DropdownMenuItem(text={Text(provider.discovered.toString()+" indexed · "+(provider.error?:if(provider.historyComplete)"History complete" else "History not complete"))},enabled=false,onClick={})
+                    val summary=provider.error?.let{
+                        if(AdaptiveProviderActions.isRegistration(provider.adapter))AdaptiveProviderActions.statusLabel(it)
+                        else "Check source status"
+                    }?:if(provider.historyComplete)"History complete" else "History not complete"
+                    DropdownMenuItem(text={Text(provider.discovered.toString()+" indexed · "+summary)},enabled=false,onClick={})
                 }
             }
         }
@@ -1462,12 +1503,8 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
             // Distinguish an unavailable source from an empty local search.
             // These are retained catalogue states; this screen does not probe
             // providers, disclose request URLs or assert original availability.
-            val exactSource=providers.singleOrNull{it.url==sourceFilter}
-            val scoped=(if(exactSource!=null)listOf(exactSource)
-                else providers.filter{sourceFilter==null||SiteControls.key(it.url)==SiteControls.key(sourceFilter.orEmpty())})
-                .groupBy{SiteControls.key(it.url)}.values
-            val needsAttention=scoped.count{group->group.any{!it.error.isNullOrBlank()}}
-            val notYetCovered=scoped.count{group->group.none{!it.error.isNullOrBlank()}&&group.any{!it.historyComplete}}
+            val needsAttention=scoped.count{!it.error.isNullOrBlank()}
+            val notYetCovered=scoped.count{it.error.isNullOrBlank()&&!it.historyComplete}
             Row(Modifier.fillMaxWidth().padding(start=12.dp,end=8.dp,top=3.dp,bottom=3.dp),
                 verticalAlignment=Alignment.CenterVertically){
                 Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(3.dp)){
@@ -1546,7 +1583,7 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
                         suggestions&&loadFailed->"Recommendations unavailable"
                         suggestions->if(discoveryHasMore)"No new recommendations on this page" else "No additional relevant suggestions"
                         else->NexusCatalogScope.emptyHeading(loadFailed,catalogQuery.trim().take(180)!=appliedQuery,
-                            discoveryHasMore,providers.isNotEmpty(),sourceFilter!=null,appliedQuery.isNotBlank())
+                            discoveryHasMore,scoped.isNotEmpty(),sourceFilter!=null,appliedQuery.isNotBlank())
                     },color=C_TEXT,fontSize=16.sp)
                     if(!suggestions){
                         Text("This is the saved source catalogue, not a live external search.",color=C_MUTED,fontSize=12.sp)
@@ -1654,7 +1691,7 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
                     val selectedArea=if(area=="ALL"&&kind=="video")"VIDEOS" else area
                     if(!isMagnet&&(kind=="video"||area in setOf("VIDEOS","ADULT","HENTAI"))&&
                         !SelectedVideoRouter.isSelectedVideo(selectedArea,url,kind)){
-                        error=if(ctx is NexusPremiumHomeActivity&&AdaptiveProviderActions.supports(url))
+                        error=if(ctx is NexusPremiumHomeActivity&&NexusWebsiteOpen.website(url)!=null)
                             "This is a webpage. Choose Index website in a module to discover its catalogue."
                             else "That webpage is not a direct original or a supported provider selection. Open its registered provider to select the original."
                         return@TextButton
@@ -1673,7 +1710,7 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
             dismissButton={TextButton(enabled=!acquiring,onClick={directImport=false}){Text(if(directReceipt==null)"Cancel" else "Close")}})
     }
     assignProvider?.let{provider->
-        AlertDialog(onDismissRequest={assignProvider=null},title={Text("Choose module for "+provider.name)},
+        AlertDialog(onDismissRequest={assignProvider=null},title={Text("Choose module for "+sourceLabel(provider))},
             text={Column(Modifier.heightIn(max=360.dp).verticalScroll(rememberScrollState())){
                 modules.forEach{(target,label)->
                     TextButton(onClick={

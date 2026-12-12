@@ -216,9 +216,13 @@ def check():
 
     # Both recorded website attempts reached the same file-only dialog.
     # A website needs an explicit module choice and distinct retained result.
-    admit=shell.split("private fun NexusAcquireDialog(",1)[1].split("internal object NexusContentThumbnail",1)[0]
+    admit=shell.split("internal fun NexusAcquireDialog(",1)[1].split("internal object NexusContentThumbnail",1)[0]
     assert shell.count('Text("Add website or video link")')==2
-    assert 'var url by remember{mutableStateOf("")}' in admit and 'onQuery' not in admit
+    assert 'var url by remember{mutableStateOf(initialAddress)}' in admit and 'onQuery' not in admit
+    assert 'var url by rememberSaveable' not in admit and 'var receipt by rememberSaveable' in admit
+    assert 'initialAddress=term.trim()' in search and 'ctx.openDirectDownload(id)' in search
+    assert 'var term by rememberSaveable(stateSaver=draftSaver)' in search and 'it.takeUnless(AsterionSearchHub::isDirectAddress)' in search
+    assert 'var reviewVideo by rememberSaveable' in search
     assert 'val area=module?:return@TextButton' in admit
     assert 'AdaptiveProviderActions.prepareWebsite(app,seed,area)' in admit
     assert 'NexusDirectAcquisitionWorker.submit(app,selected,proposed)' in admit

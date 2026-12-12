@@ -13,7 +13,8 @@ class NexusCatalogScopeTest {
         assertEquals("Updating search…",title(updating=true,failed=true))
         assertTrue(title(more=true).contains("more indexed records remain"))
         assertEquals("No registered sources in this scope",title())
-        assertEquals("No indexed files in this scope",title(filtered=true))
+        assertTrue(title(filtered=true).contains("no longer in this module"))
+        assertEquals("No indexed files in this scope",title(filtered=true,hasSources=true))
         assertTrue(title(hasSources=true,hasQuery=true).contains("match this query"))
     }
 

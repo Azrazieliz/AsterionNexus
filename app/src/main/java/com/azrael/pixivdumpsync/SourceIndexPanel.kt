@@ -52,6 +52,23 @@ object SourceIndexPanel {
         }
     }
 
+    /** Preserve distinct path identities without displaying private request paths. */
+    internal fun websiteLabels(sources:List<IndexedSource>):Map<String,String>{
+        val hosts=sources.associate{it.url to SiteControls.key(it.url)}
+        val perHost=hosts.values.groupingBy{it}.eachCount()
+        val perName=sources.groupingBy{it.name}.eachCount()
+        return sources.associate{site->
+            val host=hosts.getValue(site.url).ifBlank{"Website"}
+            val name=site.name.takeIf{it.isNotBlank()&&!it.contains("://")&&!it.contains('?')&&
+                !it.contains('@')&&!it.contains('=')}?.take(90)?:host
+            val duplicate=perHost.getValue(hosts.getValue(site.url))>1||perName.getValue(site.name)>1
+            site.url to if(duplicate){
+                val key=com.asterion.nexus.NexusWebsiteOpen.key(site.url).take(8)
+                (if(name==host)host else "$name · $host")+" · "+key
+            }else name
+        }
+    }
+
     /** The verified provider list lives in its specialist module, not a
      * second generic provider directory. Each saved source has its own
      * exact catalogue cursor and acquisition actions. */
@@ -59,14 +76,6 @@ object SourceIndexPanel {
         var selectedSite:String?=null
         var focusKey=initialFocus
         var redrawAdaptive:(()->Unit)?=null
-        fun label(site:IndexedSource,sources:List<IndexedSource>):String{
-            val host=com.azrael.galleryflow.AdaptiveProviderUrl.parse(site.url)?.host?:"Website"
-            val name=site.name.takeIf{it.isNotBlank()&&!it.contains("://")&&!it.contains('?')&&
-                !it.contains('@')&&!it.contains('=')}?.take(90)?:host
-            val key=com.asterion.nexus.NexusWebsiteOpen.key(site.url)
-            return if(sources.count{SiteControls.key(it.url)==SiteControls.key(site.url)||it.name==site.name}>1)
-                name+" · "+host+" · "+key.take(8) else name
-        }
         val pages=mutableMapOf<String,Int>()
         val drafts=mutableMapOf<String,String>()
         val queries=mutableMapOf<String,String>()
@@ -84,6 +93,9 @@ object SourceIndexPanel {
             dialog.setOnShowListener{
                 dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener{
                     val url=field.text.toString().trim()
+                    if(AdaptiveProviderActions.websiteAddress(url)==null){
+                        field.error=AdaptiveProviderActions.CLEAN_WEBSITE;return@setOnClickListener
+                    }
                     if(!AdaptiveProviderActions.supports(url)){field.error="Enter a new supported HTTPS website";return@setOnClickListener}
                     dialog.dismiss();add.isEnabled=false
                     thread(name="nexus-module-enrollment"){
@@ -149,15 +161,16 @@ object SourceIndexPanel {
                 return@renderLive
             }
             selectedSite=site.url;focusKey=null
-            if(sources.size>1)surface.addView(ui.action(a,label(site,sources)+" · Select website",false){
+            val labels=websiteLabels(sources)
+            if(sources.size>1)surface.addView(ui.action(a,labels.getValue(site.url)+" · Select website",false){
                 AlertDialog.Builder(a).setTitle("Website catalogue")
-                    .setItems(sources.map{label(it,sources)+" · "+it.moduleArea}.toTypedArray()){_,which->
+                    .setItems(sources.map{labels.getValue(it.url)+" · "+it.moduleArea}.toTypedArray()){_,which->
                         selectedSite=sources[which].url;refresh()
                     }.setNegativeButton("Cancel",null).show()
             },ui.lp(a,6))
             if(site.adapter==AdaptiveProviderActions.PENDING){
                 val card=ui.card(a)
-                card.addView(ui.text(a,label(site,sources),15f,ui.white,true))
+                card.addView(ui.text(a,labels.getValue(site.url),15f,ui.white,true))
                 card.addView(ui.text(a,"Registered · "+AdaptiveProviderActions.statusLabel(site.error?:"Adaptation pending"),12f,ui.secondary),ui.lp(a,4))
                 card.addView(ui.action(a,"Retry adaptation",false){adaptRegistered(a,site,refresh)},ui.lp(a,5))
                 surface.addView(card,ui.lp(a,6))
@@ -165,7 +178,7 @@ object SourceIndexPanel {
             }
             run{
                 val card=ui.card(a)
-                card.addView(ui.text(a,label(site,sources),15f,ui.white,true))
+                card.addView(ui.text(a,labels.getValue(site.url),15f,ui.white,true))
                 card.addView(ui.text(a,(AdaptiveProviderRouting.modules[site.moduleArea]?:site.moduleArea)+" · "+site.discovered+" indexed · "+
                     (site.error?.let(AdaptiveProviderActions::statusLabel)?:if(site.historyComplete)"History indexed" else "History pending"),
                     12f,ui.secondary),ui.lp(a,4))
@@ -303,7 +316,7 @@ object SourceIndexPanel {
                         if(!a.isFinishing&&!a.isDestroyed){
                             Toast.makeText(a,result.fold(
                                 {"Verified procedure v"+it.revision+" · "+it.entries.size+" selections indexed. Choose an original or Backfill."},
-                                {it.message?:"Provider adaptation failed"}),Toast.LENGTH_LONG).show()
+                                {AdaptiveProviderActions.statusLabel(it.message)}),Toast.LENGTH_LONG).show()
                             if(result.isSuccess||site.adapter==AdaptiveProviderActions.PENDING)onSuccess()
                         }
                     }
@@ -731,10 +744,14 @@ object SourceIndexPanel {
         }else AuthenticatedItemDownloader.download(a,item)
     }
     internal fun showStatus(a:Activity,areas:List<String>,label:String){
-        // Each host appears ONCE. Native categories and old album rows are
-        // implementation details, not separate user-facing subscriptions.
-        val sites=areas.flatMap{SourceIndex.status(a,it)}
-            .filter{SiteControls.key(it.url).isNotBlank()}
+        // One host subscription. Registration-specific actions require a
+        // concrete selection and cannot inherit an arbitrary same-host path.
+        val registrations=SourceIndex.status(a,"ALL").filter{
+            ("ALL" in areas||it.moduleArea in areas)&&SiteControls.key(it.url).isNotBlank()
+        }
+        val labels=websiteLabels(registrations)
+        val selected=mutableMapOf<String,String>()
+        val sites=registrations
             .groupBy{SiteControls.key(it.url)}
             .toSortedMap().map{(host,entries)->
                 host to entries
@@ -755,22 +772,33 @@ object SourceIndexPanel {
             override fun getItemId(position:Int)=position.toLong()
             override fun getView(position:Int,convertView:android.view.View?,
                                  parent:android.view.ViewGroup?):android.view.View{
-                val (host,group)=sites[position]
-                val site=group.firstOrNull{it.adapter==AdaptiveProviderActions.ADAPTER}
-                    ?:group.firstOrNull{it.adapter==AdaptiveProviderActions.PENDING}
-                    ?:group.firstOrNull{it.adapter=="native"}?:group.first()
-                val name=if(host=="4khd.com")"4KHD" else
-                    AlohaSources.all.firstOrNull{SiteControls.key(it.url)==host}
-                        ?.name?:site.name
+                val (host,siblings)=sites[position]
                 val root=convertView as? LinearLayout?:ui.card(a)
                 root.removeAllViews()
+                val site=siblings.singleOrNull()?:siblings.singleOrNull{it.url==selected[host]}
+                if(siblings.size>1){
+                    root.addView(ui.action(a,"$host · choose registration ("+siblings.size+")",false){
+                        AlertDialog.Builder(a).setTitle("Choose registration")
+                            .setItems(siblings.map{labels.getValue(it.url)+" · "+it.moduleArea}.toTypedArray()){_,index->
+                                selected[host]=siblings[index].url
+                                notifyDataSetChanged()
+                            }.setNegativeButton("Cancel",null).show()
+                    },ui.lp(a,3))
+                }
+                if(site==null)return root
+                val name=when{
+                    siblings.size>1->labels.getValue(site.url)
+                    host=="4khd.com"->"4KHD"
+                    else->AlohaSources.all.firstOrNull{SiteControls.key(it.url)==host}?.name?:labels.getValue(site.url)
+                }
+                val group=listOf(site)
                 root.addView(ui.text(a,name,15f,ui.white,true),ui.lp(a,2))
                 root.addView(ui.action(a,"Module: "+(AdaptiveProviderRouting.modules[site.moduleArea]?:site.moduleArea),false){
                     val modules=AdaptiveProviderRouting.modules.toList()
                     AlertDialog.Builder(a).setTitle("Assign "+name+" to module")
                         .setItems(modules.map{it.second}.toTypedArray()){_,position->
                             thread(name="nexus-website-module"){
-                                val result=runCatching{SourceIndex.assignWebsiteModule(a.applicationContext,site.url,modules[position].first)}
+                                val result=runCatching{SourceIndex.moveRegisteredWebsite(a.applicationContext,site.url,modules[position].first)}
                                 a.runOnUiThread{
                                     if(!a.isDestroyed&&!a.isFinishing){
                                         result.onSuccess{
@@ -788,6 +816,8 @@ object SourceIndexPanel {
                 val checked=group.filter{it.adapter in SourceIndex.catalogAdapters && it.lastCheck>0}
                 val progress=when{
                     !AdultGalleryActions.automaticCatalogAllowed(site.url)->AdultGalleryActions.AUTOMATION_RESTRICTED
+                    issues.isNotEmpty()&&AdaptiveProviderActions.isRegistration(site.adapter)->
+                        AdaptiveProviderActions.statusLabel(issues.first())
                     issues.isNotEmpty()->"ERROR · "+issues.first().take(110)
                     checked.isNotEmpty()->"Indexed "+
                         checked.sumOf{it.discovered}+" observed items · "+
@@ -808,12 +838,12 @@ object SourceIndexPanel {
                 }
                 val flags=ui.row(a)
                 val sync=Switch(a).apply{
-                    text="Sync"
+                    text=if(siblings.size>1)"Sync host" else "Sync"
                     textSize=12f
                     setTextColor(ui.white)
                     isEnabled=AdultGalleryActions.automaticCatalogAllowed(site.url)
                     isChecked=SiteControls.sync(a,site.url,
-                        group.any{it.enabled})
+                        siblings.any{it.enabled})
                     contentDescription="Sync new items on "+name
                     setOnCheckedChangeListener{_,enabled->
                         SiteControls.setSync(a,site.url,enabled)

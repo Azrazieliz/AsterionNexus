@@ -1486,17 +1486,17 @@ internal object NexusWebsiteOpen {
     // A site may enter a persistent source registry, unlike a short-lived
     // signed file link. Never copy credentials, fragments or query arguments.
     fun website(address:String):String?{
-        if(address.length !in 1..4095 || '?' in address || '#' in address ||
-            NexusDirectAcquisition.admissionProblem(address)==null)return null
-        val parsed=com.azrael.galleryflow.AdaptiveProviderUrl.parse(address)?:return null
+        if(NexusDirectAcquisition.admissionProblem(address)==null)return null
+        val parsed=AdaptiveProviderActions.websiteAddress(address)?:return null
         if(!AdaptiveProviderActions.supports(parsed.toString()))return null
         return parsed.toString()
     }
 }
 
 @Composable
-private fun NexusAcquireDialog(onCancel:()->Unit,onDownloads:(String)->Unit,
-                               onWebsite:(IndexedSource)->Unit,onRetained:(IndexedSource)->Unit){
+internal fun NexusAcquireDialog(onCancel:()->Unit,onDownloads:(String)->Unit,
+                               onWebsite:(IndexedSource)->Unit,onRetained:(IndexedSource)->Unit,
+                               initialAddress:String=""){
     val app=LocalContext.current.applicationContext
     val jobScope=androidx.compose.runtime.rememberCoroutineScope()
     var submitting by remember{mutableStateOf(false)}
@@ -1505,7 +1505,7 @@ private fun NexusAcquireDialog(onCancel:()->Unit,onDownloads:(String)->Unit,
     var submitProblem by rememberSaveable{mutableStateOf<String?>(null)}
     // Never serialize a signed URL into the Activity state. Only the
     // proposed UUID and its separately confirmed admission survive.
-    var url by remember{mutableStateOf("")}
+    var url by remember{mutableStateOf(initialAddress)}
     var attempted by remember{mutableStateOf(false)}
     val selected=url.trim()
     var module by remember(selected){mutableStateOf<String?>(null)}

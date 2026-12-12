@@ -34,6 +34,26 @@ class CatalogueRecoveryTest(unittest.TestCase):
         self.assertIn('if(!showWebsiteOverview)Text("No matching indexed items"', view)
         self.assertIn("websites.load(true)", view)
 
+    def test_each_failed_page_can_retry_without_replaying_the_first_error(self):
+        recovery = area("NexusOnlineFederation.kt", "fun retry(page:Int)", "fun stop()")
+        self.assertIn("if(!restored){initialize();return}", recovery)
+        self.assertIn("if(page in errors)load(page)", recovery)
+        self.assertNotIn("minOrNull", recovery)
+        chooser = area("NexusOnlineFederation.kt", "group.errors.toSortedMap()", 'Text("Close")')
+        self.assertIn("group.retry(page)", chooser)
+        self.assertIn("group.restored&&!group.busy", chooser)
+
+    def test_retained_search_uses_owner_assignment_without_changing_original_recipe(self):
+        search = area("NexusOnlineFederation.kt", "private class RetainedWebsitePages", "internal fun NexusOnlineFederation(")
+        self.assertIn("SourceIndex.retainedWebsiteSlice", search)
+        self.assertIn("NexusOnlineFederationPolicy.retainedModules(mode)", search)
+        self.assertIn("slice.entries.map{it.nexusEntry()}", search)
+        self.assertNotIn("accepts(mode,it.area)", search)
+        menu = area("NexusUnifiedWorkspace.kt", "DropdownMenu(expanded=providerOptions", "val needsAttention=scoped")
+        self.assertIn("providers.forEach{provider->", menu)
+        self.assertIn("chosenProvider=provider.url", menu)
+        self.assertNotIn("groupBy{SiteControls.key", menu)
+
     def test_manual_refresh_does_not_clear_results_or_advance_a_failed_cursor(self):
         scope = area("NexusUnifiedWorkspace.kt", "private fun NexusAcquisitionCatalog(", "fun indexWebsite(")
         self.assertIn("NexusCatalogScope.FeedKey(area,appliedQuery,sourceFilter,discovery,suggestions,refresh)", scope)

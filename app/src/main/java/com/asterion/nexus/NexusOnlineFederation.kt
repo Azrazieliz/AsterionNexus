@@ -44,12 +44,25 @@ internal object NexusOnlineFederationPolicy{
         1->"ADULT";2->"HENTAI";3->"GAMES";4->"BOOKS"
         AsterionSearchHub.COMICS->"COMICS";AsterionSearchHub.MODELS->"ASSETS";else->"VIDEOS"
     }
-    fun accepts(mode:Int,area:String):Boolean=when(mode){
-        ALL->true
-        0->area in setOf("VIDEOS","ADULT","HENTAI")
-        AsterionSearchHub.MODELS->area in setOf("ASSETS","KOIKATSU","STUDIO","LIVE2D","ANIMATION","MODS")
-        else->area==NexusOnlineFederationPolicy.area(mode)
+    fun retainedModules(mode:Int):Set<String>?=when(mode){
+        ALL->null
+        0->setOf("VIDEOS","ADULT","HENTAI")
+        AsterionSearchHub.MODELS->setOf("ASSETS","KOIKATSU","STUDIO","LIVE2D","ANIMATION","MODS")
+        else->setOf(area(mode))
     }
+    fun accepts(mode:Int,area:String):Boolean=retainedModules(mode)?.contains(area)?:true
+
+    // A formerly missing earlier route may prove the latest page is a
+    // repeat. Books report global provider cursors and games a snapshot
+    // size; an older comic page alone cannot advance the newest page.
+    fun hasMore(mode:Int,page:Int,last:Int,previous:Boolean,result:JSONObject,
+                pages:Map<Int,List<SearchRoutePage>>):Boolean=when{
+        mode<=2||mode==AsterionSearchHub.MODELS->SearchPageCoverage.hasMore(pages,last)
+        mode==3&&result.has("total_hits")->(last+1L)*30L<result.getInt("total_hits")
+        mode==4||last==page->result.optBoolean("has_more")
+        else->previous
+    }
+
     fun nextPage(previous:Int,requested:Int,successful:Boolean):Int{
         require(requested>=0&&previous>=-1)
         return if(successful)maxOf(previous,requested)else previous
@@ -137,10 +150,8 @@ private class OnlinePages(val mode:Int,private val activity:Activity,private val
         responded=maxOf(responded,count)
         if(count>0||incoming.isNotEmpty()){
             hits=NexusOnlineFederationPolicy.merge(hits,incoming)
-            val previous=last
             last=NexusOnlineFederationPolicy.nextPage(last,page,true)
-            if(mode==3&&result.has("total_hits"))more=(last+1L)*30L<result.getInt("total_hits")
-            else if(mode==4||last==page||last!=previous)more=if(mode<=2||mode==AsterionSearchHub.MODELS)SearchPageCoverage.hasMore(pages,last) else result.optBoolean("has_more")
+            more=NexusOnlineFederationPolicy.hasMore(mode,page,last,more,result,pages)
         }
     }
     fun initialize(autoStart:Boolean=false){
@@ -188,10 +199,9 @@ private class OnlinePages(val mode:Int,private val activity:Activity,private val
             finally{if(token==epoch)busy=false}
         }
     }
-    fun retry(){
+    fun retry(page:Int){
         if(!restored){initialize();return}
-        val page=errors.keys.minOrNull()?:if(last<0)0 else last+1
-        load(page)
+        if(page in errors)load(page)
     }
     fun stop(){
         if(busy){epoch++;job?.cancel();busy=false;stopped=true}
@@ -216,11 +226,12 @@ private class RetainedWebsitePages(private val activity:Activity,private val que
         job=scope.launch{
             try{
                 val slice=runInterruptible(Dispatchers.IO){
-                    SourceIndex.nexusCatalogueSlice(activity.applicationContext,query,"ALL",null,old,64)
+                    SourceIndex.retainedWebsiteSlice(activity.applicationContext,query,
+                        NexusOnlineFederationPolicy.retainedModules(mode),old,64)
                 }
                 if(token!=epoch)return@launch
                 check(slice.next==null||slice.next!=old){"Website catalogue cursor did not advance"}
-                val incoming=slice.entries.filter{NexusOnlineFederationPolicy.accepts(mode,it.area)}.map{it.nexusEntry()}
+                val incoming=slice.entries.map{it.nexusEntry()}
                 rows=NexusOnlineFederationPolicy.merge(if(reset)emptyList()else rows,incoming)
                 scanned=(if(reset)0 else scanned)+slice.scanned
                 cursor=slice.next;more=cursor!=null
@@ -349,7 +360,12 @@ internal fun NexusOnlineFederation(query:String,mode:Int,session:String,startNew
                         else if(group.hits.isEmpty()&&!group.more)Text("No matching candidates",color=NexusVisual.muted,fontSize=12.sp)
                         if(NexusOnlineFederationPolicy.needsReceiptRetry(group.restored,group.busy,group.stopped,group.restoreError))
                             TextButton(onClick={group.initialize(autoStart=false)}){Text("Retry retained search")}
-                        else if(group.errors.isNotEmpty())TextButton(enabled=!group.busy,onClick={group.retry()}){Text("Retry incomplete source page")}
+                        else if(group.errors.isNotEmpty()){
+                            val only=group.errors.keys.singleOrNull()
+                            TextButton(enabled=!group.busy,onClick={
+                                if(only==null)details=group else group.retry(only)
+                            }){Text(if(only==null)"Choose a page to retry" else "Retry incomplete source page")}
+                        }
                     }
                 }
                 items(group.hits,key={"public:"+group.mode+":"+it.web},span={if(group.mode<=2||NexusOnlineFederationPolicy.video(it))StaggeredGridItemSpan.FullLine else StaggeredGridItemSpan.SingleLane}){item->
@@ -369,8 +385,17 @@ internal fun NexusOnlineFederation(query:String,mode:Int,session:String,startNew
                     item{Text("Page "+(page+1),fontWeight=FontWeight.Medium,modifier=Modifier.padding(top=10.dp))}
                     rows.forEach{route->item{Text(route.label+" · "+route.count+" candidates"+if(route.paged)"" else " · single or final page",fontSize=12.sp,color=NexusVisual.muted)}}
                 }
-                group.errors.toSortedMap().forEach{(page,errors)->errors.forEach{problem->item{Text("Page "+(page+1)+": "+problem,color=MaterialTheme.colorScheme.error,fontSize=12.sp,modifier=Modifier.padding(vertical=4.dp))}}}
-            }},confirmButton={TextButton(onClick={details=null}){Text("Close")}},
-            dismissButton={if(group.errors.isNotEmpty())TextButton(enabled=!group.busy,onClick={details=null;group.retry()}){Text("Retry")}})
+                group.errors.toSortedMap().forEach{(page,errors)->
+                    item(key="retry:$page"){
+                        TextButton(enabled=group.restored&&!group.busy,onClick={details=null;group.retry(page)}){
+                            Text("Retry page "+(page+1))
+                        }
+                    }
+                    errors.forEach{problem->item{
+                        Text("Page "+(page+1)+": "+problem,color=MaterialTheme.colorScheme.error,
+                            fontSize=12.sp,modifier=Modifier.padding(vertical=4.dp))
+                    }}
+                }
+            }},confirmButton={TextButton(onClick={details=null}){Text("Close")}})
     }
 }

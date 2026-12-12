@@ -66,6 +66,16 @@ internal object AdaptiveProviderActions {
         val areas:Set<String> = entries.map{it.area}.toSet()
     )
 
+    const val CLEAN_WEBSITE="Use an HTTPS website address without a query or fragment"
+
+    // A media/detail link may require a query to resolve. A new, retained
+    // website identity must not capture transient arguments. Check before
+    // parse(), which intentionally removes fragments for transport.
+    fun websiteAddress(address:String):okhttp3.HttpUrl?{
+        if(address.length !in 1..4095 || '?' in address || '#' in address)return null
+        return AdaptiveProviderUrl.parse(address)?.takeIf{it.toString().length<4096}
+    }
+
     private fun inspectable(address:String):Boolean {
         val url=AdaptiveProviderUrl.parse(address)?:return false
         return !ProviderRetirement.isRetired(address) &&
@@ -83,8 +93,7 @@ internal object AdaptiveProviderActions {
         registeredChoices(context,address).singleOrNull()
 
     private fun registeredChoices(context:Context,address:String):List<IndexedSource>{
-        val candidate=AdaptiveProviderUrl.parse(address)?:return emptyList()
-        if(candidate.query!=null||candidate.fragment!=null)return emptyList()
+        val candidate=websiteAddress(address)?:return emptyList()
         val normalized=candidate.toString().trimEnd('/')
         val host=SiteControls.key(normalized)
         val sites=SourceIndex.status(context,"ALL").filter{SiteControls.key(it.url)==host}
@@ -118,7 +127,7 @@ internal object AdaptiveProviderActions {
                 "Website is already registered in another module","This website is already being adapted",
                 "Website registration changed; reopen its controls","Website assignment changed; reopen its controls",
                 "The registered website is no longer available","Enter a supported HTTPS website",
-                "Select the provider's content module","Use this website's existing Nexus module",AMBIGUOUS_REGISTRATION,
+                "Select the provider's content module","Use this website's existing Nexus module",AMBIGUOUS_REGISTRATION,CLEAN_WEBSITE,
                 "Choose a website, not a file or restricted address")->reason
             reason.contains("resume downloads",true)->"Downloads paused · resume to continue indexing"
             reason.contains("account",true)||reason.contains("verification in its own browser",true)||
@@ -198,7 +207,7 @@ internal object AdaptiveProviderActions {
      * contention or an unreadable catalogue cannot erase the user's choice. */
     fun prepareWebsite(context:Context,address:String,area:String):IndexedSource {
         require(area in AdaptiveProviderRouting.areas){"Select the provider's content module"}
-        val parsed=requireNotNull(AdaptiveProviderUrl.parse(address)){"Enter a supported HTTPS website"}
+        val parsed=requireNotNull(websiteAddress(address)){CLEAN_WEBSITE}
         val seed=parsed.toString()
         require(inspectable(seed)){"Choose a website, not a file or restricted address"}
         val choices=registeredChoices(context,seed)

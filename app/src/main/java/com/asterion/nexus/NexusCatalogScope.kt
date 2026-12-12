@@ -12,7 +12,8 @@ internal object NexusCatalogScope {
         updating->"Updating search…"
         failed->"Catalogue read failed"
         more->"No matches in the scanned portion; more indexed records remain"
-        !hasSources&&!filtered->"No registered sources in this scope"
+        !hasSources&&filtered->"The selected registration is no longer in this module"
+        !hasSources->"No registered sources in this scope"
         hasQuery->"No files in the indexed catalogue match this query"
         else->"No indexed files in this scope"
     }

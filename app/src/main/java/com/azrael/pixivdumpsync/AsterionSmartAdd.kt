@@ -339,6 +339,9 @@ object AsterionSmartAdd {
             val proposed=guess(url)
             if(proposed!=null)register(a,url,proposed,report,done)
             else if (AdaptiveProviderActions.supports(url)) {
+                if(AdaptiveProviderActions.websiteAddress(url)==null){
+                    report(AdaptiveProviderActions.CLEAN_WEBSITE);return
+                }
                 chooseProviderModule(a){area->
                     report("Finding original download route")
                     thread(name="nexus-provider-discovery"){
@@ -347,7 +350,7 @@ object AsterionSmartAdd {
                             if(a.isFinishing||a.isDestroyed)return@runOnUiThread
                             result.onSuccess{
                                 report("${it.area} · ${it.entries.size} items registered");done()
-                            }.onFailure{report(it.message?:"Provider route unavailable")}
+                            }.onFailure{report(AdaptiveProviderActions.statusLabel(it.message))}
                         }
                     }
                 }
