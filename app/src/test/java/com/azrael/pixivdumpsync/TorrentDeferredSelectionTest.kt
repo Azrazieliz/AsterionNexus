@@ -21,6 +21,31 @@ class TorrentDeferredSelectionTest {
             put("job_indices_$id","0,-1")
         }).contains(id))
     }
+    @Test fun coldRecoverySeparatesRepairableSlotsFromCancelledPausedAndValidChoices(){
+        val damaged="b".repeat(24);val paused="c".repeat(24);val cancelled="d".repeat(24)
+        val malformed="e".repeat(24)
+        val values=state().apply{
+            put("job_deferred_$damaged",true)
+            put("job_folder_$damaged","Books");put("job_indices_$damaged","1,1")
+            put("job_deferred_$paused",true);put("job_paused_$paused",true)
+            put("job_deferred_$cancelled",true);put("job_cancelled_$cancelled",true)
+            put("job_deferred_$malformed","true")
+            put("job_deferred_not-a-job",true)
+        }
+        val plan=TorrentDeferredSelection.recovery(values)
+        assertEquals(listOf(id),plan.ready)
+        assertEquals(listOf(damaged,malformed),plan.damaged)
+        assertEquals(listOf(paused,cancelled),plan.inactive)
+        for(slot in plan.damaged+plan.inactive)values.remove("job_deferred_$slot")
+        val next=TorrentDeferredSelection.recovery(values)
+        assertEquals(listOf(id),next.ready)
+        assertTrue(next.damaged.isEmpty()&&next.inactive.isEmpty())
+        assertEquals("1,1",values["job_indices_$damaged"])
+        assertEquals(true,values["job_paused_$paused"])
+        assertEquals(true,values["job_cancelled_$cancelled"])
+        assertEquals(true,values["job_deferred_not-a-job"])
+        assertNull(TorrentDeferredSelection.read(damaged,values,deferred=false))
+    }
     @Test fun consumingWaitSlotPreventsStaleQueueReplayButKeepsExactResume(){
         val values=state()
         val chosen=TorrentDeferredSelection.Selection("Videos","0,2,19")

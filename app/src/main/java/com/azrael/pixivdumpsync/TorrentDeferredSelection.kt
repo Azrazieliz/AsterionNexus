@@ -29,9 +29,26 @@ internal object TorrentDeferredSelection {
         return Selection(folder,raw)
     }
 
-    fun recover(values:Map<String,*>):List<String> =
-        values.keys.asSequence().filter{it.startsWith("job_deferred_")}
-            .map{it.removePrefix("job_deferred_")}
-            .filter{read(it,values,deferred=true)!=null}
-            .sorted().toList()
+    /** Cold starts must also account for slots that cannot run. Silently
+     * dropping those from the in-memory queue leaves ADD permanently blocked.
+     * Retire only the wait marker, never the owner's selection or tombstone. */
+    data class Recovery(val ready:List<String>,val damaged:List<String>,val inactive:List<String>)
+    fun recovery(values:Map<String,*>):Recovery {
+        val ready=mutableListOf<String>()
+        val damaged=mutableListOf<String>()
+        val inactive=mutableListOf<String>()
+        for((key,flag) in values){
+            if(!key.startsWith("job_deferred_")||flag==false)continue
+            val id=key.removePrefix("job_deferred_")
+            if(!jobId.matches(id))continue
+            when{
+                (values["job_paused_$id"]?:false)!=false ||
+                    (values["job_cancelled_$id"]?:false)!=false -> inactive.add(id)
+                read(id,values,deferred=true)!=null -> ready.add(id)
+                else -> damaged.add(id)
+            }
+        }
+        return Recovery(ready.sorted(),damaged.sorted(),inactive.sorted())
+    }
+    fun recover(values:Map<String,*>):List<String> = recovery(values).ready
 }

@@ -615,9 +615,23 @@ class TorrentTransferService : Service() {
      */
     @Synchronized private fun restoreDeferredSelections(){
         val prefs=getSharedPreferences("torrent_transfers",MODE_PRIVATE)
-        TorrentDeferredSelection.recover(prefs.all).forEach{id->
-            if(id !in deferredJobs)deferredJobs.add(id)
+        val plan=TorrentDeferredSelection.recovery(prefs.all)
+        if(plan.damaged.isNotEmpty()||plan.inactive.isNotEmpty()){
+            val repair=prefs.edit()
+            for(id in plan.inactive+plan.damaged){
+                deferredJobs.remove(id)
+                repair.remove("job_deferred_$id")
+            }
+            // Publish the failure before releasing the slot, so a process
+            // stop between those writes cannot leave a phantom queued item.
+            // Never replace a live worker's notification or a cancellation.
+            for(id in plan.damaged)if(id !in inFlight&&!TorrentTransfers.isMarkedCancelled(this,id))
+                TorrentTransfers.record(this,"job_$id",
+                    "${id.take(8)} · FAILED: Saved file selection damaged. Select files and destination again.")
+            if(!repair.commit())
+                android.util.Log.w("TorrentTransfer","Could not persist deferred selection repair")
         }
+        plan.ready.forEach{id->if(id !in deferredJobs)deferredJobs.add(id)}
     }
     /** Begin the next owner-selected torrent only after the previous JNI
      * session has fully returned. One native torrent worker at a time remains
