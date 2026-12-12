@@ -27,6 +27,24 @@ internal object NexusNativeReference{
     }
     private fun exact(row:JSONObject,fields:Set<String>){require(row.keys().asSequence().toSet()==fields){"Incomplete or unexpected independent review fields"}}
     private fun positive(j:JSONObject,k:String,max:Long=Long.MAX_VALUE)=NexusNativeTaskOptions.positiveInteger(j,k).also{require(it<=max)}
+    /** Selection may be followed by minutes of document picking or copying.
+     * Each original has its own rights window in addition to the pair's. */
+    internal fun requireCurrent(plan:JSONObject,now:Long=System.currentTimeMillis()/1000){
+        fun checkWindow(row:JSONObject,label:String){
+            fun second(key:String):Long=when(val value=row.get(key)){
+                is Int->value.toLong()
+                is Long->value
+                else->throw IllegalArgumentException("Invalid "+label+" time")
+            }
+            require(second("notBefore")<=now&&now<second("expires")){
+                "The "+label+" is not currently authorized. Select a current reviewer opening."
+            }
+        }
+        checkWindow(plan,"review plan")
+        val sources=plan.getJSONObject("originals")
+        checkWindow(sources.getJSONObject("left"),"left original")
+        checkWindow(sources.getJSONObject("right"),"right original")
+    }
     fun parse(text:String):Grant{
         val j=JSONObject(text)
         exact(j,setOf("trust","namespace","revision","publicKey","portraitReference","maximumPreviewBytes","maximumDisplaySide"))
@@ -57,8 +75,7 @@ internal object NexusNativeReference{
         val producer=plan.getJSONObject("excludedPredictionProducer")
         exact(producer,setOf("namespace","revision"))
         require(producer.getString("namespace")!=namespace&&P.sha.matches(producer.getString("revision")))
-        val now=System.currentTimeMillis()/1000
-        require(plan.getLong("notBefore")<=now&&plan.getLong("expires")>now)
+        requireCurrent(plan)
         val pair=plan.getJSONObject("sourcePair")
         val masks=plan.getJSONObject("reviewMasks")
         val input=plan.getJSONObject("originals")
@@ -74,8 +91,7 @@ internal object NexusNativeReference{
                 mask.getString("frame")=="E08-perception-grid"&&mask.getString("digest")==region.getString("maskDigest"))
             val source=input.getJSONObject(side)
             exact(source,setOf("resource","expires","notBefore","rightsReceipt","sha256","purposes","groups","bytes","mime","provenance"))
-            require(source.getString("sha256")==region.getString("sha256")&&source.getString("mime").startsWith("image/")&&
-                source.getLong("notBefore")<=now&&source.getLong("expires")>now)
+            require(source.getString("sha256")==region.getString("sha256")&&source.getString("mime").startsWith("image/"))
             P.text(source,"rightsReceipt",8192);source.getJSONObject("resource")
             val purposes=source.getJSONArray("purposes")
             require((0 until purposes.length()).any{purposes.getString(it)=="recognition-calibration"})
@@ -88,6 +104,7 @@ internal object NexusNativeReference{
         return Grant(t,namespace,revision,pub,P.copy(q),preview,display.toInt(),P.digest(j))
     }
     fun matchMaterial(g:Grant,material:JSONObject){
+        requireCurrent(g.plan)
         exact(material,setOf("sourcePair","reviewMasks","predictionScoresSupplied"))
         require(material.get("predictionScoresSupplied")==false&&
             P.same(g.plan.getJSONObject("sourcePair"),material.getJSONObject("sourcePair"))&&
@@ -119,6 +136,7 @@ internal object NexusNativeReference{
     }
     fun adopt(c:Context,uri:Uri,g:Grant,signal:CancellationSignal):File{
         require(uri.scheme=="content")
+        requireCurrent(g.plan)
         val destination=workingPackage(c,g);val dir=destination.parentFile!!
         check(dir.isDirectory||dir.mkdirs()||dir.isDirectory)
         require(destination.parentFile==File(c.filesDir,"asterion-documents").canonicalFile&&!destination.exists()){
@@ -141,6 +159,7 @@ internal object NexusNativeReference{
                 }
             }
             verify(c,tmp,g);signal.throwIfCanceled()
+            requireCurrent(g.plan)
             java.nio.file.Files.move(tmp.toPath(),destination.toPath())
             return destination
         }finally{tmp.delete()}
@@ -150,6 +169,7 @@ internal object NexusNativeReference{
         val target=workingPackage(c,g)
         require(target.isFile&&target.parentFile==File(c.filesDir,"asterion-documents").canonicalFile)
         verify(c,target,g)
+        requireCurrent(g.plan)
         val signer=NexusNativeResearch.hostSigner(c,key,g.publicKey,signal)
         val resources=ArrayList<Closeable>();var runtime:NativePackage?=null
         try{
@@ -165,6 +185,7 @@ internal object NexusNativeReference{
             if(dependencies.isNotEmpty())options.put("dependencies",pins.bindings)
             NexusNativeHost.configureTrustedCompute(c,options,g.trust)
             signal.throwIfCanceled()
+            requireCurrent(g.plan)
             val actual=PortraitReferenceWorkspace.WorkspaceGrant(target,options,g.publicKey,signer,g.previewBytes,g.displaySide){receipt->
                 retainReceipt(dir,journal,receipt)
             }.open(target,false)
@@ -175,6 +196,7 @@ internal object NexusNativeReference{
                 require(cap.getString("namespace")==g.namespace&&cap.getString("revision")==g.revision&&
                     cap.getString("authority")=="Authorized"&&cap.getBoolean("edit"))
                 signal.throwIfCanceled()
+                requireCurrent(g.plan)
                 return NexusNativeResearch.Session(actual,resources.asReversed().toList())
             }finally{signal.setOnCancelListener(null)}
         }catch(e:Throwable){

@@ -10,6 +10,26 @@ class NexusReferenceInboxTest {
         return JSONObject().put("sourcePair",JSONObject().put("left",region("a".repeat(64)))
             .put("right",region("b".repeat(64)))).put("reviewMasks",JSONObject()).put("predictionScoresSupplied",false)
     }
+    @Test fun planAndEachOriginalMustStillBeCurrentAtUse(){
+        fun window()=JSONObject().put("notBefore",10).put("expires",30L)
+        val left=window().put("expires",25)
+        val right=window().put("notBefore",12)
+        val plan=window().put("originals",JSONObject().put("left",left).put("right",right))
+        fun live(time:Long)=runCatching{NexusNativeReference.requireCurrent(plan,time)}.isSuccess
+        assertFalse(live(11))
+        assertTrue(live(12))
+        assertTrue(live(24))
+        assertFalse(live(25))
+        plan.put("expires",22)
+        assertFalse(live(22))
+        right.put("expires","21")
+        assertFalse(live(17))
+        right.put("expires",20.5)
+        assertFalse(live(17))
+        right.put("expires",20L)
+        assertFalse(live(20))
+        assertTrue(live(19))
+    }
     @Test fun inboxNeverShowsScoredOrSameOriginalMaterial(){
         val actual=material()
         assertTrue(NexusReferenceInbox.describe(actual).contains("aaaaaaaaaaaa"))

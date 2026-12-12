@@ -30,13 +30,17 @@ class NexusNativeReferenceActivity:ComponentActivity(){
     private var session:NexusNativeResearch.Session?=null
     private var view:PackageView?=null
     private val grantPicker=registerForActivityResult(ActivityResultContracts.OpenDocument()){uri->
-        if(uri!=null)work("Read independent reviewer authority",{s->
+        if(uri==null)return@registerForActivityResult
+        // Changing authority must not leave the previous signer active if
+        // the replacement is expired, unreadable or for a different pair.
+        grant=null;material=null;key=null;dependencies=emptyList()
+        work("Read independent reviewer authority",{s->
             val g=NexusNativeReference.parse(NexusNativeResearch.readSelected(this,uri))
             g to if(selectedMaterial==null)matchingMaterial(g,s) else {
                 val selected=NexusReferenceInbox.read(this,checkNotNull(selectedMaterial),s)
                 NexusNativeReference.matchMaterial(g,selected);selected
             }
-        }){(g,matched)->grant=g;material=matched;key=null;dependencies=emptyList();form(
+        }){(g,matched)->grant=g;material=matched;form(
             if(matched==null)"Independent grant selected; no matching local pair" else "Exact retained score-free pair bound")}
     }
     private val materialPicker=registerForActivityResult(ActivityResultContracts.OpenDocument()){uri->
@@ -178,7 +182,16 @@ class NexusNativeReferenceActivity:ComponentActivity(){
     private fun showNative(opened:NexusNativeResearch.Session){
         session=opened
         val root=column();val pane=PackageView(this,opened.runtime);view=pane
-        button(root,"Inspect and adjudicate assigned pair"){pane.openPortraitReference()}
+        button(root,"Inspect and adjudicate assigned pair"){
+            val current=grant
+            if(current!=null&&runCatching{NexusNativeReference.requireCurrent(current.plan)}.isSuccess)
+                pane.openPortraitReference()
+            else{
+                closeNative()
+                grant=null;material=null;key=null;dependencies=emptyList()
+                form("Review authorization expired. Select a current reviewer opening.")
+            }
+        }
         button(root,"Close reviewer"){closeNative();form("Independent signed reference receipts remain retained")}
         root.addView(pane,LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,0,1f))
         showContent(root);pane.refresh()
