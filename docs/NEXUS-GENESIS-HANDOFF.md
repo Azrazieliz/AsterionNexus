@@ -78,3 +78,18 @@ for this route. It binds the exact grant, signed lineage, signed plan and
 native verification. Existing manual authoring is separate and does not
 gain this proof. Publication, original acquisition, empirical quality and
 device acceptance remain distinct.
+
+## Paired resolver inspection is not issuance
+
+`NexusGenesisJobs.inspectPair` is an internal, read-only consumer of a
+separate, pre-approved and operator-signed
+`asterion.initial-native-resolver-pair/1` scope. It does not create that
+grant, sign it, enroll an operator, expose a UI action, select a default
+language model or activate production. Both distinct UUIDv4 jobs must have
+their own committed full V2 source and checkpoint under the same evidence
+enrollment. The language source is the exact E07 registry, not an E07
+package or a text study. The reader acquires both Creator leases in sorted
+job order, checks validity before and after each native read and verifies
+the paired inspection receipt under the same scope. A missing paired
+bridge cannot fall back to a single-role inspection. No inspection receipt
+can be used as approval for creation, publication, execution or evaluation.

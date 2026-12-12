@@ -1,0 +1,65 @@
+package com.asterion.nexus
+
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+
+/** Canonical parsing and denials only; these strings grant no authority
+ * and are never signed, enrolled, persisted or sent to a runtime. */
+class NexusGenesisPairTest{
+    private val p=NexusCorpusProtocol
+    private val target="f0000000-0000-4000-8000-000000000001"
+    private val resolver="10000000-0000-4000-8000-000000000002"
+    private fun member(job:String,profile:String)=JSONObject().put("job",job).put("profile",profile)
+        .put("requestSha256",p.digest("request:$job")).put("checkpointSha256",p.digest("checkpoint:$job"))
+        .put("modelRevision",p.digest("model:$job")).put("selectorDigest",p.digest("selector:$job"))
+        .put("approvalBinding",p.digest("common evidence batch"))
+    private fun selection()=JSONObject().put("schema","asterion.initial-native-resolver-pair/1")
+        .put("hostSpkiPin",p.digest("host")).put("operatorSpkiPin",p.digest("operator"))
+        .put("notBeforeUtcMs",200).put("expiresAtUtcMs",500)
+        .put("target",member(target,"E05")).put("resolver",member(resolver,"E07"))
+    private fun parse(row:JSONObject,now:Long=250):NexusGenesisPair{
+        val raw=p.canonical(row)
+        return NexusGenesisPair.parse(raw,p.digest(raw),now)
+    }
+    @Test fun leaseOrderDoesNotReplaceTheSelectedDirection(){
+        val scope=parse(selection(),200)
+        assertEquals(listOf(resolver,target),scope.lockOrder)
+        assertEquals(target,scope.target.job)
+        assertEquals(resolver,scope.resolver.job)
+        scope.requireCurrent(499)
+        assertThrows(IllegalArgumentException::class.java){scope.requireCurrent(500)}
+        assertThrows(IllegalArgumentException::class.java){parse(selection(),199)}
+    }
+    @Test fun aChangedScopeCannotAcquireAnInspection(){
+        val raw=p.canonical(selection())
+        for(bad in listOf(raw+"\n",raw.replace("/1","\\/1"),raw.replace("E05","E07"))){
+            assertTrue(runCatching{NexusGenesisPair.parse(bad,p.digest(bad),250)}.isFailure)
+        }
+        assertTrue(runCatching{NexusGenesisPair.parse(raw,p.digest("other"),250)}.isFailure)
+        for(change in listOf<(JSONObject)->Unit>(
+            {it.getJSONObject("resolver").put("job",target)},
+            {it.getJSONObject("target").put("profile","K01")},
+            {it.getJSONObject("resolver").put("profile","E05")},
+            {it.put("operatorSpkiPin",it.get("hostSpkiPin"))},
+            {it.put("expiresAtUtcMs","500")},
+            {it.put("expiresAtUtcMs",9_007_199_254_740_992L)},
+            {it.put("packageCreated",true)},
+            {it.getJSONObject("target").put("checkpointSha256","0".repeat(64))}
+        ))assertTrue(runCatching{parse(selection().apply(change))}.isFailure)
+    }
+    @Test fun aLateForeignOrExecutionBearingReceiptCannotPass(){
+        val pair=parse(selection())
+        fun fields()=JSONObject().put("schema","asterion.initial-native-resolver-inspection/1")
+            .put("profile","E05").put("job",target).put("resolverJob",resolver)
+            .put("modelRevision",pair.target.model).put("resolverRevision",pair.resolver.model)
+            .put("scopeSha256",pair.digest).put("hostSpkiPin",pair.host).put("operatorSpkiPin",pair.operator)
+            .put("expiresAtUtcMs",500).put("packageCreated",false).put("executionGranted",false)
+            .put("accepted",false).put("canonicalWrite",false).put("qualityVerified",false)
+        assertThrows(IllegalArgumentException::class.java){pair.receipt(fields(),500)}
+        for(field in listOf("scopeSha256","job","resolverJob","resolverRevision","modelRevision","hostSpkiPin","operatorSpkiPin"))
+            assertThrows(IllegalArgumentException::class.java){pair.receipt(fields().put(field,p.digest("foreign")),250)}
+        for(field in listOf("packageCreated","executionGranted","accepted","canonicalWrite","qualityVerified"))
+            assertThrows(IllegalArgumentException::class.java){pair.receipt(fields().put(field,true),250)}
+    }
+}

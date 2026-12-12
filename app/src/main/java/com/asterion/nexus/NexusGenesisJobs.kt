@@ -95,6 +95,48 @@ internal object NexusGenesisJobs {
         return state
     }
 
+    /** Explicit pre-signed pairing only. Never creates a key, selects a
+     * resolver implicitly, persists an answer, lowers a model or authorizes
+     * execution. Both enrollment leases are held until native readback. */
+    fun inspectPair(c:Context,scopeUtf8:ByteArray,signatureDer:ByteArray,approvedScopeSha256:String,
+                    s:CancellationSignal):JSONObject{
+        require(scopeUtf8.size in 1..8192&&signatureDer.size in 1..128)
+        val raw=scopeUtf8.clone()
+        val signature=signatureDer.clone()
+        val text=NexusGenesisInput.exact(raw,8192)
+        val grant=NexusGenesisPair.parse(text,approvedScopeSha256,System.currentTimeMillis())
+        val key=publicKey()
+        require(NexusFirstPlan.verify(p.hex(key.encoded),p.hex(signature),text)==grant.operator)
+        fun checkTime(){s.throwIfCanceled();grant.requireCurrent(System.currentTimeMillis())}
+        fun read(member:NexusGenesisPair.Member):NexusGenesisInput{
+            checkTime()
+            val input=checkNotNull(NexusCreatorTraining.fullTerminal(c,member.job,member.profile))
+            require(input.signer==grant.host&&input.requestSha==member.request&&input.checkpointSha==member.checkpoint&&
+                input.approval==member.approval)
+            checkTime()
+            val row=input.inspect()
+            checkTime()
+            require(row.get("schema")=="asterion.initial-native-model-registry/1"&&
+                (member!=grant.resolver||row.opt("productionSourceBound")==true))
+            val bound=requireRegistry(row,input)
+            require(bound.model==member.model&&bound.selector==member.selector)
+            return input
+        }
+        checkTime()
+        val (first,second)=grant.lockOrder
+        job(c,first);job(c,second)
+        return NexusCreatorDrafts(c,first).exclusive{
+            NexusCreatorDrafts(c,second).exclusive{
+                val target=read(grant.target)
+                val resolver=read(grant.resolver)
+                checkTime()
+                val receipt=target.inspectPair(resolver,raw,signature,key)
+                checkTime()
+                grant.receipt(receipt,System.currentTimeMillis())
+            }
+        }
+    }
+
     /** A component with a reassuring progress label is not an eligible model.
      * Each row comes from verified native registry inspection, not metadata. */
     fun candidates(c:Context,profile:String,s:CancellationSignal):List<Candidate>{

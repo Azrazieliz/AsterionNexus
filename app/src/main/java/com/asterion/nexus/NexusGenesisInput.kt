@@ -90,6 +90,14 @@ internal class NexusGenesisInput(private val request:ByteArray,private val reque
     }
     private fun args()=arrayOf(request,requestSignature,progress,progressSignature,key,spans,storage)
     fun inspect():JSONObject=JSONObject(exact(inspectMethod().invoke(null,*args()) as ByteArray,2 shl 20))
+    /** Proof only. No fallback to inspecting one model when the paired ABI is absent. */
+    fun inspectPair(resolver:NexusGenesisInput,scope:ByteArray,signature:ByteArray,operator:PublicKey):JSONObject{
+        val method=Class.forName("org.asterion.runtime.InitialResolverBinding",false,javaClass.classLoader)
+            .getMethod("inspectPairedStored",*common,*common,bytes,bytes,PublicKey::class.java)
+        require(Modifier.isStatic(method.modifiers)&&method.returnType==bytes)
+        val raw=method.invoke(null,*args(),*resolver.args(),scope,signature,operator) as ByteArray
+        return JSONObject(exact(raw,256*1024))
+    }
     fun lower(namespace:String,epoch:Long,maximum:Long,seed:String?,pack:OutputStream):ByteArray=
         lowerMethod().invoke(null,*args(),namespace,epoch,maximum,seed,pack) as ByteArray
     fun verify(material:NexusGenesisJournal.Material,operator:PublicKey,checker:ByteArray?,
