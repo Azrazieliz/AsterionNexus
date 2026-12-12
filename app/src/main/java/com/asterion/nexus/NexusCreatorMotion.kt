@@ -225,7 +225,8 @@ internal object NexusCreatorMotion {
     }
 
     fun author(bytes: ByteArray, decode: (ByteArray, Int, Int) -> IntArray,
-               check: () -> Unit, progress: (String) -> Unit): JSONObject {
+               check: () -> Unit, progress: (String) -> Unit,
+               observe: ((index: Int, frames: Int, width: Int, height: Int, pixels: IntArray) -> Unit)? = null): JSONObject {
         val contents = unpack(bytes, check)
         val camera = Camera(JSONObject(contents.getValue("camera.json").toString(Charsets.UTF_8)))
         val rig = Rig(JSONObject(contents.getValue("rig_rest.json").toString(Charsets.UTF_8)))
@@ -267,6 +268,9 @@ internal object NexusCreatorMotion {
             if (index > 0) for (j in 0..1) controls[j] = unwrap(controls[j], keys.getJSONArray(index - 1).getDouble(j))
             keys.put(JSONArray(controls.toList()))
             observed.add(elbow to tip)
+            // E04 may measure the same authenticated pixels here. The K06
+            // author and its independent verification remain unchanged.
+            observe?.invoke(index, rig.count, camera.width, camera.height, pixels)
         }
         val curve = JSONObject().put("protocol", "nexus.creator.motion-controls/1")
             .put("basis", "periodic-catmull-rom").put("fps", rig.fps).put("controlsRadians", keys)

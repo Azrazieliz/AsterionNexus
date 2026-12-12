@@ -23,9 +23,14 @@ class NexusCreatorAcquisitionTest {
         return b.array()
     }
 
+    private val animation by lazy { NexusCreatorCoreTest().archive(frames = 32, fps = 24) }
+    private fun digest(raw: ByteArray) = p.hex(java.security.MessageDigest.getInstance("SHA-256").digest(raw))
+    private fun image(bytes: ByteArray, w: Int, h: Int) =
+        NexusCreatorCoreTest().decodeFixturePng(bytes, w, h)
+    private fun original(profile: String) = if (profile == "E04") digest(animation) else source
     private fun request(profile: String): JSONObject {
         val study = NexusCreatorCurriculum(job, profile, binding, 1)
-        study.add(source) { count, emit ->
+        study.add(original(profile)) { count, emit ->
             when (profile) {
                 "E01", "E02", "E08" -> {
                     val pixels = IntArray(64) { (0xff000000L + it * 0x020304).toInt() }
@@ -35,11 +40,7 @@ class NexusCreatorAcquisitionTest {
                     val mesh = "v 0 0 0\nv 1 0 0\nv 0 1 0\nv 0 1 1\n" + "f 1 2 3\nf 1 3 4\n".repeat(8)
                     NexusCreatorExamples.geometry(mesh.toByteArray(), count, {}, emit)
                 }
-                "E04" -> {
-                    val keys = JSONArray()
-                    repeat(48) { keys.put(JSONArray(listOf(sin(it*.2), cos(it*.2)))) }
-                    NexusCreatorExamples.motion(JSONObject().put("fps",24).put("controlsRadians",keys), count, emit)
-                }
+                "E04" -> study.motion(digest(animation), animation, count, ::image, {}, {}, emit)
                 "E05", "E06" -> NexusCreatorExamples.audio(sampleWave(), profile == "E06", count, emit)
                 "E07", "E09" -> NexusCreatorExamples.text(
                     "{ \"note\": \"Étude éditable pour vérifier les classes UTF-8.\" }".toByteArray(),
@@ -76,7 +77,7 @@ class NexusCreatorAcquisitionTest {
             assertEquals(NexusCreatorCurriculum.STEPS, samples.length())
             for (i in 0 until samples.length()) {
                 val sample = samples.getJSONObject(i)
-                assertEquals(source, sample.getJSONArray("evidence").getString(0))
+                assertEquals(original(profile), sample.getJSONArray("evidence").getString(0))
                 assertEquals("stage-0", sample.getString("stage"))
                 val parts = sample.getJSONObject("fields")
                 assertEquals(p.canonical(graph.getJSONObject("inputs").getJSONObject(if (parts.has("native")) "tokens" else "x").getJSONArray("shape")),
@@ -166,6 +167,87 @@ class NexusCreatorAcquisitionTest {
                 assertEquals(16000, arch.getJSONObject("source").getJSONObject("ownedArchitecture").getInt("sample_rate"))
             }
         }
+    }
+
+    @Test fun temporalStudyReadsConsecutivePublicPixelsAndExactSourceClock() {
+        val request = request("E04")
+        val plan = request.getJSONObject("proposal")
+        val arch = plan.getJSONObject("architecture")
+        val windows = arch.getJSONObject("source").getJSONArray("temporalWindows")
+        val samples = request.getJSONArray("samples")
+        assertEquals(16, windows.length())
+        val graph = arch.getJSONObject("programs").getJSONObject("motion.continuation")
+        // Independent paired portable.lower("codec.encode"/"codec.decode")
+        // comparison against Files 731d823: 18 nodes and 24 acquired slots.
+        assertEquals("f7afdba36e42cd2ae934204fde8adf74fb5c181bb49b3ffcc017ea06b98b7db1", p.digest(graph))
+        assertTrue(graph.getJSONObject("outputs").has("dt"))
+        val objectives = plan.getJSONObject("acquisition").getJSONArray("stages")
+            .getJSONObject(0).getJSONArray("objectives")
+        assertEquals("media", objectives.getJSONObject(1).getString("target"))
+        assertEquals("dt", objectives.getJSONObject(2).getString("target"))
+        for (i in 0 until windows.length()) {
+            val window = windows.getJSONObject(i)
+            val fields = samples.getJSONObject(i).getJSONObject("fields")
+            assertEquals(12+i, window.getInt("firstFrame"))
+            assertEquals(4, window.getInt("frames"))
+            assertEquals(24, window.getInt("fps"))
+            assertEquals(32, window.getInt("sourceFrames"))
+            assertEquals(digest(animation), window.getString("sourceSha256"))
+            assertTrue(p.sha.matches(window.getString("cameraSha256")))
+            assertTrue(p.sha.matches(window.getString("clockSha256")))
+            val media = fields.getJSONObject("media")
+            val delta = fields.getJSONObject("dt")
+            assertEquals("[1,4,4,8,8]", p.canonical(media.getJSONArray("shape")))
+            assertEquals("[1,4,3,8,8]", p.canonical(delta.getJSONArray("shape")))
+            val data = media.getJSONArray("values")
+            val dt = delta.getJSONArray("values")
+            for (t in 0 until 4) {
+                val index = t * 64
+                assertEquals(2.0 * (12+i+t) / 255 - 1, data.getDouble(index), 1e-6)
+                assertEquals(4.0 * (12+i+t) / 255 - 1, data.getDouble(256 + index), 1e-6)
+                assertEquals(64.0 / 255 - 1, data.getDouble(512 + index), 1e-6)
+                assertEquals(1.0, data.getDouble(768 + index), 0.0)
+                if (t < 3) {
+                    assertEquals(2.0 / 255, dt.getDouble(index), 1e-6)
+                    assertEquals(4.0 / 255, dt.getDouble(192 + index), 1e-6)
+                    assertEquals(0.0, dt.getDouble(384 + index), 0.0)
+                    assertEquals(0.0, dt.getDouble(576 + index), 0.0)
+                }
+            }
+        }
+    }
+
+    @Test fun minimumWindowCannotWrapTheNextPoseIntoItsFirstVelocity() {
+        fun sample(fault: String): Pair<List<Number>, List<Number>> {
+            val archive = NexusCreatorCoreTest().archive(fault, 17)
+            var result: Pair<List<Number>, List<Number>>? = null
+            NexusCreatorExamples.motion(archive, 1, ::image, {}, {}) { input, target, _ -> result = input to target }
+            return checkNotNull(result)
+        }
+        val clean = sample("")
+        val changed = sample("different-end")
+        assertEquals(clean.first, changed.first)
+        assertEquals(clean.second.dropLast(4), changed.second.dropLast(4))
+        assertNotEquals(clean.second.takeLast(4), changed.second.takeLast(4))
+    }
+
+    @Test fun temporalSamplingRejectsClockMixingAndMissingOrRetargetedOriginals() {
+        fun add(study: NexusCreatorCurriculum, data: ByteArray, id: String = digest(data)) =
+            study.add(id) { count, emit -> study.motion(id, data, count, ::image, {}, {}, emit) }
+        val study = NexusCreatorCurriculum(job, "E04", binding, 2)
+        add(study, animation)
+        assertTrue(runCatching { add(study, NexusCreatorCoreTest().archive(frames = 32, fps = 30)) }.isFailure)
+        assertTrue(runCatching { study.request() }.isFailure)
+        val substituted = NexusCreatorCurriculum(job, "E04", binding, 1)
+        substituted.add(source) { count, emit ->
+            substituted.motion(digest(animation), animation, count, ::image, {}, {}, emit)
+        }
+        assertTrue(runCatching { substituted.request() }.isFailure)
+        val single = NexusCreatorCurriculum(job, "E04", binding, 1)
+        assertTrue(runCatching { add(single, animation, source) }.isFailure)
+        assertTrue(runCatching { add(single, NexusCreatorCoreTest().archive("tampered", 32)) }.isFailure)
+        assertTrue(runCatching { add(single, NexusCreatorCoreTest().archive()) }.isFailure)
+        assertTrue(runCatching { single.request() }.isFailure)
     }
 
     @Test fun acousticClockCannotChangeMidStudy() {

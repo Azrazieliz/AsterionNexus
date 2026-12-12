@@ -13,11 +13,18 @@ import kotlin.math.sqrt
  */
 internal class NexusCreatorCodec(val profile: String) {
     companion object {
-        val supported = setOf("E01", "E02", "E05", "E06")
+        val supported = setOf("E01", "E02", "E04", "E05", "E06")
+        const val FRAMES = 4
+        const val SIDE = 8
     }
     private val image = profile == "E01" || profile == "E02"
     private val channels = when (profile) { "E06" -> 1; "E05" -> 2; else -> 4 }
-    private val spatial = if (image) listOf(8, 8) else listOf(16)
+    private val animation = profile == "E04"
+    private val spatial = when {
+        animation -> listOf(FRAMES, SIDE, SIDE)
+        image -> listOf(SIDE, SIDE)
+        else -> listOf(16)
+    }
     private val axes = spatial.size
     private val mediaShape = listOf(1, channels) + spatial
     private val hidden = 8
@@ -26,12 +33,19 @@ internal class NexusCreatorCodec(val profile: String) {
     val member = when (profile) { "E05" -> "audio"; "E06" -> "waveform"; else -> "" }
     private val prefix = "parameter/" + if (member.isEmpty()) "codec." else member + ".codec."
     private var sampleRate: Int? = null
-    val responses = if (image) listOf("reconstruction", "dy", "dx") else listOf("reconstruction")
+    // Axis 2 is time, not height, for E04. A delta never crosses a
+    // window, channel or archive boundary. The original clock stays signed.
+    private val differences = when {
+        animation -> mapOf(2 to "dt")
+        image -> mapOf(2 to "dy", 3 to "dx")
+        else -> emptyMap()
+    }
+    val responses = listOf("reconstruction") + differences.values
     fun architecture(): JSONObject = JSONObject().put("profile", profile)
         .put("width", 16).put("depth", 1).put("heads", 2).put("latent_channels", latent)
         .put("codec_widths", JSONArray(listOf(hidden))).put("context_width", 8).put("vocabulary", 264)
         .put("window", 256).put("memory_slots", 32).put("input_channels", channels)
-        .put("sample_rate", if (image) 48000 else checkNotNull(sampleRate))
+        .put("sample_rate", if (image || animation) 48000 else checkNotNull(sampleRate))
         .put("region_classes", 256).put("instances", 128).put("landmarks", 64)
         .put("source_audio_channels", 2).put("version", 1)
 
@@ -45,7 +59,7 @@ internal class NexusCreatorCodec(val profile: String) {
     /** The extra data are directly measured clean channel-major originals,
      * not decoder predictions, noisy state or a second media authority. */
     fun bind(fields: JSONObject, clean: List<Number>, source: List<Number>) {
-        if (!image) {
+        if (!image && !animation) {
             val hz = (source.first().toDouble() * 192000).roundToInt()
             require(hz in 8000..192000 && (sampleRate == null || sampleRate == hz)) {
                 "One waveform codec cannot silently change its sample clock"
@@ -53,13 +67,13 @@ internal class NexusCreatorCodec(val profile: String) {
             sampleRate = hz
         }
         fields.put("media", values(mediaShape, clean))
-        if (image) for (axis in 2..3) {
+        for ((axis, port) in differences) {
             val axisLength = spatial[axis - 2]
-            val stride = if (axis == 2) spatial.last() else 1
+            val stride = mediaShape.drop(axis + 1).fold(1, Int::times)
             val changes = ArrayList<Number>()
             for (i in clean.indices) if (i / stride % axisLength < axisLength - 1)
                 changes.add(clean[i + stride].toFloat() - clean[i].toFloat())
-            fields.put(if (axis == 2) "dy" else "dx", values(differenceShape(axis), changes))
+            fields.put(port, values(differenceShape(axis), changes))
         }
     }
 
@@ -115,12 +129,12 @@ internal class NexusCreatorCodec(val profile: String) {
         val output = conv(residual(initial, "decoder.1"), "decoder.2", hidden, mediaShape,
             4, stride = 2, padding = 1, transpose = true)
         ports.put("reconstruction", output)
-        if (image) for (axis in 2..3) {
+        for ((axis, port) in differences) {
             val shape = differenceShape(axis)
             fun slice(offset: Int) = node("slice", listOf(output), shape, JSONObject().put("shape",JSONArray(shape))
                 .put("start",JSONArray(List(shape.size) { i -> if (i == axis) offset else 0 })))
             val difference = node("sub", listOf(slice(1),slice(0)), shape)
-            ports.put(if (axis == 2) "dy" else "dx", difference)
+            ports.put(port, difference)
         }
         graph.put("owned_architecture", NexusCorpusProtocol.digest(architecture()))
     }

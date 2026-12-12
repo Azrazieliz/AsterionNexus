@@ -1,6 +1,8 @@
 package com.asterion.nexus
 
 import org.json.JSONObject
+import com.asterion.nexus.NexusCreatorCodec.Companion.FRAMES
+import com.asterion.nexus.NexusCreatorCodec.Companion.SIDE
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.Random
@@ -149,23 +151,89 @@ internal object NexusCreatorExamples {
         }
     }
 
-    fun motion(curve: JSONObject, count: Int, emit: (List<Number>, List<Number>) -> Unit) {
-        val fps = curve.getInt("fps")
-        val n = curve.getJSONArray("controlsRadians").length()
-        require(n >= 17)
-        for (i in 0 until count) {
-            val at = offset(n - 17, i, count)
-            val x = ArrayList<Number>(); val y = ArrayList<Number>()
-            fun state(j: Int) = NexusCreatorMotion.evaluate(curve, (at + j).toDouble() / fps)
-            for (j in 0..15) {
-                val prev = state(j - 1); val current = state(j); val next = state(j + 1)
-                for (k in 0..1) {
-                    x.add(StrictMath.sin(current[k]).toFloat()); x.add(StrictMath.cos(current[k]).toFloat())
-                    x.add(StrictMath.sin(current[k] - prev[k]).toFloat())
-                    y.add(StrictMath.sin(next[k]).toFloat()); y.add(StrictMath.cos(next[k]).toFloat())
+    /** Area-average the original 8-bit RGB camera observations, not the
+     * inferred joint track. Every source pixel belongs to exactly one cell;
+     * a thin edge or marker cannot disappear between sample centers. */
+    private fun frame(width: Int, height: Int, pixels: IntArray, check: () -> Unit): FloatArray {
+        val plane = SIDE * SIDE
+        val out = FloatArray(plane * 4)
+        for (row in 0 until SIDE) for (col in 0 until SIDE) {
+            val left = col * width / SIDE; val right = (col + 1) * width / SIDE
+            val top = row * height / SIDE; val bottom = (row + 1) * height / SIDE
+            var r = 0; var g = 0; var b = 0
+            for (y in top until bottom) {
+                if (y % 64 == 0) check()
+                for (x in left until right) {
+                    val pixel = pixels[y * width + x]
+                    require(pixel ushr 24 == 255) { "Expected opaque camera pixels" }
+                    r += (pixel ushr 16) and 255
+                    g += (pixel ushr 8) and 255
+                    b += pixel and 255
                 }
             }
-            emit(x, y)
+            val scale = 2.0 / ((right - left) * (bottom - top) * 255)
+            val index = row * SIDE + col
+            out[index] = (r * scale - 1).toFloat()
+            out[plane + index] = (g * scale - 1).toFloat()
+            out[plane * 2 + index] = (b * scale - 1).toFloat()
+            out[plane * 3 + index] = 1f
+        }
+        return out
+    }
+
+    /** Only selected construction frames are reduced during K06 observation.
+     * Retain at most 64 small fields, not another archive or decoded movie.
+     * The withheld next frame never participates in the input clip. */
+    fun motion(data: ByteArray, count: Int, decode: (ByteArray, Int, Int) -> IntArray, check: () -> Unit,
+               progress: (String) -> Unit, emit: (List<Number>, List<Number>, JSONObject) -> Unit) {
+        require(count in 1..NexusCreatorCurriculum.STEPS)
+        val fields = mutableMapOf<Int, FloatArray>()
+        val wanted = mutableSetOf<Int>()
+        var width = 0; var height = 0
+        val curve = NexusCreatorMotion.author(data, decode, check, progress) { index, frames, w, h, pixels ->
+            if (index == 0) {
+                require(frames >= 17)
+                width = w; height = h
+                for (i in 0 until count) {
+                    val next = offset(frames - 17, i, count) + 16
+                    wanted.addAll(next - FRAMES until next)
+                }
+            }
+            if (index in wanted) fields[index] = frame(w, h, pixels, check)
+        }
+        val fps = curve.getInt("fps")
+        val controls = curve.getJSONArray("controlsRadians")
+        val n = controls.length()
+        require(fields.keys == wanted)
+        for (i in 0 until count) {
+            check()
+            val at = offset(n - 17, i, count)
+            val x = ArrayList<Number>(); val y = ArrayList<Number>()
+            // The curve is periodic for playback, not for acquisition.
+            // At tick zero no prior velocity was observed; wrapping would
+            // expose the target pose on a minimum-length (17 frame) clip.
+            fun state(j: Int) = controls.getJSONArray(at + j)
+            for (j in 0..15) {
+                val prev = if (at + j == 0) state(j) else state(j - 1)
+                val current = state(j); val next = state(j + 1)
+                for (k in 0..1) {
+                    val angle = current.getDouble(k)
+                    x.add(StrictMath.sin(angle).toFloat()); x.add(StrictMath.cos(angle).toFloat())
+                    x.add(StrictMath.sin(angle - prev.getDouble(k)).toFloat())
+                    y.add(StrictMath.sin(next.getDouble(k)).toFloat()); y.add(StrictMath.cos(next.getDouble(k)).toFloat())
+                }
+            }
+            val first = at + 16 - FRAMES
+            for (channel in 0..3) for (t in first until first + FRAMES) {
+                val field = fields.getValue(t)
+                val base = channel * SIDE * SIDE
+                for (cell in 0 until SIDE * SIDE) x.add(field[base + cell])
+            }
+            val window = JSONObject().put("firstFrame", first).put("frames", FRAMES).put("fps", fps)
+                .put("sourceFrames", n).put("width", width).put("height", height)
+            for (key in listOf("sourceSha256", "cameraSha256", "clockSha256"))
+                window.put(key, curve.getString(key))
+            emit(x, y, window)
         }
     }
 

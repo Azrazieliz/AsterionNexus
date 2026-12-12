@@ -27,6 +27,7 @@ internal class NexusCreatorCurriculum(
     private val p = NexusCorpusProtocol
     private val samples = JSONArray()
     private val roots = linkedSetOf<String>()
+    private val temporalWindows = JSONArray()
     private val declarations = JSONObject()
     private val edges = JSONObject()
     private val nodes = JSONArray()
@@ -208,6 +209,13 @@ internal class NexusCreatorCurriculum(
             boundary.getJSONObject("inputs").put("media", contract("original-media"))
             coder.responses.forEach { boundary.getJSONObject("outputs").put(it, contract(it)) }
         }
+        if (profile == "E04") {
+            require(temporalWindows.length() == samples.length() && (0 until samples.length()).all { i ->
+                temporalWindows.getJSONObject(i).getString("sourceSha256") ==
+                    samples.getJSONObject(i).getJSONArray("evidence").getString(0)
+            })
+            source.put("temporalWindows", temporalWindows).put("temporalSampling", "sRGB-box-NCTHW/1")
+        }
         if (token) source.put("ownedArchitecture", sequenceSpec())
             .put("sequenceRoot", if (profile == "E09") "program" else "")
             .put("contextEncoding", "preceding-literal-bytes-msb-bipolar/1")
@@ -231,6 +239,22 @@ internal class NexusCreatorCurriculum(
             .put("learning_rate", .001).put("weight_decay", .001).put("gradient_clip", 1.0)
             .put("checkpoint_every", CHECKPOINT).put("device", "cpu").put("maximum_sample_bytes", 262144)
             .put("stages", JSONArray().put(stage))
+    }
+
+    /** Couple each codec window to its exact construction example and
+     * independent evidence digest. A different frame clock needs a new job. */
+    fun motion(sha: String, data: ByteArray, count: Int, decode: (ByteArray, Int, Int) -> IntArray,
+               check: () -> Unit, progress: (String) -> Unit, emit: (List<Number>, List<Number>) -> Unit) {
+        require(profile == "E04")
+        NexusCreatorExamples.motion(data, count, decode, check, progress) { x, y, window ->
+            require(sha == window.getString("sourceSha256") && temporalWindows.length() == samples.length())
+            require(temporalWindows.length() == 0 ||
+                temporalWindows.getJSONObject(0).getInt("fps") == window.getInt("fps")) {
+                "One temporal codec cannot silently change its frame clock"
+            }
+            temporalWindows.put(window)
+            emit(x, y)
+        }
     }
 
     /** Every selected original contributes at least one independently bound

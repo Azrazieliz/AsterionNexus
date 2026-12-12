@@ -100,8 +100,8 @@ internal object NexusCreatorCore {
                         when (profile) {
                             "E01", "E02", "E08" -> NexusCreatorExamples.image(NexusCreatorEvidence.image(data), profile, sha, count, emit)
                             "E03" -> NexusCreatorExamples.geometry(data, count, signal::throwIfCanceled, emit)
-                            "E04" -> NexusCreatorExamples.motion(NexusCreatorMotion.author(data,
-                                NexusCreatorEvidence::frame, signal::throwIfCanceled, progress), count, emit)
+                            "E04" -> training.motion(sha, data, count, NexusCreatorEvidence::frame,
+                                signal::throwIfCanceled, progress, emit)
                             "E05", "E06" -> NexusCreatorExamples.audio(data, profile == "E06", count, emit)
                             "E07", "E09" -> NexusCreatorExamples.text(data, profile == "E09", count, emit)
                             else -> error("Unsupported component")

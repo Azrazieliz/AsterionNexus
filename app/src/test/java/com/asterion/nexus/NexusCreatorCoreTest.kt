@@ -85,7 +85,7 @@ class NexusCreatorCoreTest {
         return result.toByteArray()
     }
 
-    private fun decodeFixturePng(raw: ByteArray, w: Int, h: Int): IntArray {
+    internal fun decodeFixturePng(raw: ByteArray, w: Int, h: Int): IntArray {
         val input = DataInputStream(raw.inputStream())
         require(ByteArray(8).also(input::readFully).contentEquals(pngSig))
         fun chunk(name: String): ByteArray {
@@ -107,7 +107,7 @@ class NexusCreatorCoreTest {
         DataInputStream(InflaterInputStream(compressed.inputStream())).use { decoded ->
             for (y in 0 until h) {
                 require(decoded.readUnsignedByte() == 0)
-                for (x in 0 until w) pixels[y * w + x] = (decoded.readUnsignedByte() shl 16) or
+                for (x in 0 until w) pixels[y * w + x] = -0x1000000 or (decoded.readUnsignedByte() shl 16) or
                     (decoded.readUnsignedByte() shl 8) or decoded.readUnsignedByte()
             }
             require(decoded.read() == -1)
@@ -115,9 +115,9 @@ class NexusCreatorCoreTest {
         return pixels
     }
 
-    private fun archive(fault: String = ""): ByteArray {
+    internal fun archive(fault: String = "", frames: Int = 8, fps: Int = 8): ByteArray {
         val files = linkedMapOf<String, ByteArray>()
-        val rig = JSONObject().put("units", "m").put("duration_s", 1).put("frame_count", 8).put("fps", 8)
+        val rig = JSONObject().put("units", "m").put("duration_s", frames.toDouble()/fps).put("frame_count", frames).put("fps", fps)
             .put("link_lengths_m", JSONArray("[0.04,0.03]"))
             .put("landmark_materials_srgb", JSONObject().put("root", "#FF0000").put("elbow", "#00FF00").put("tip", "#0000FF"))
         val joints = JSONArray()
@@ -135,22 +135,26 @@ class NexusCreatorCoreTest {
             .put("model", "orthographic").put("lens_distortion", "none").put("rolling_shutter", false)
             .put("projection_world_to_image", JSONArray("[[1000,0,0,96.5],[0,-1000,0,96.5]]")).toString().toByteArray()
         val clock = StringBuilder("frame_index,file,time_numerator,time_denominator,time_s,png_sha256\n")
-        for (i in 0 until 8) {
+        for (i in 0 until frames) {
             val path = "frames/frame_" + i.toString().padStart(4, '0') + ".png"
             val image = IntArray(192 * 192)
             fun disk(x: Int, y: Int, rgb: Int) {
                 for (u in -4..4) for (v in -4..4) if (u*u + v*v <= 16) image[(y+v)*192+x+u] = rgb
             }
+            // The first complete source cell carries an independently
+            // measurable changing RGB field outside the landmark centers.
+            if (frames > 8) for (x in 0..23) for (y in 0..23)
+                image[y * 192 + x] = (i shl 16) or (2 * i shl 8) or 32
             disk(96, 96, 0xff0000)
             disk(136, 96, 0x00ff00)
             if (fault != "missing" || i != 3) {
-                val angle = PI / 4 * sin(i * PI / 4)
+                val angle = if (fault == "different-end" && i == frames-1) PI/4 else PI / 4 * sin(i * PI / 4)
                 disk(136 + (30 * cos(angle)).roundToInt(), 96 - (30 * sin(angle)).roundToInt(), 0x0000ff)
             }
             val raw = fixturePng(image, 192, 192)
             files[path] = raw
             val time = if (fault == "clock" && i == 2) 1 else i
-            clock.append(listOf(i, path, time, 8, i / 8.0, sha(raw)).joinToString(",")).append('\n')
+            clock.append(listOf(i, path, time, fps, i.toDouble() / fps, sha(raw)).joinToString(",")).append('\n')
         }
         files["frame_times.csv"] = clock.toString().toByteArray()
         if (fault == "traversal") files["../bad"] = byteArrayOf(1)
