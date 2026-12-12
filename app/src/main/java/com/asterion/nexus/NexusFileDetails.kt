@@ -96,7 +96,7 @@ object NexusFileDetails {
         group("Media tools",setOf("Extract archive","Media inspection","Extract audio track","Extract video frame","Resize or convert","Edit cloud video / transcode","Edit video / transcode"))
         group("Book tools",setOf("Offline translation","Offline translation & book tools","Series lore & terminology","Book index","Edit PDF copy"))
         group(if(embedded)"Related" else "Related files and integrations",setOf("Send to specialist","Related editions and outputs","Find similar artwork"))
-        group(if(embedded)"Storage" else "Storage and integrity",setOf("Verify cloud identity","Pin offline","Local storage and cloud copy","Verify or recover original"))
+        group(if(embedded)"Storage" else "Storage and integrity",setOf("Verify cloud identity","Pin offline","Local storage and cloud copy","Verify or recover original","Restore native preview"))
         if(remaining.isNotEmpty())group("Other file actions",remaining.map{it.text.toString()}.toSet())
     }
 
@@ -354,6 +354,12 @@ object NexusFileDetails {
         }
         if(!ratingOnly){
         if(panel==null)section(body,"File actions")
+        if(NexusPreviewRestoration.supported(uri,type,title.orEmpty())){
+            body.addView(android.widget.Button(activity).apply{
+                text="Restore native preview"
+                setOnClickListener{NexusPreviewRestoration.show(activity,uri,type,title?:"File")}
+            })
+        }
         if(NexusArchiveOperation.supported(type,title)&&NexusArchiveOperation.extractable(activity,uri))body.addView(android.widget.Button(activity).apply{
             text="Extract archive"
             setOnClickListener{closeSheet();NexusArchiveOperation.show(activity,uri,title?:"Archive",type)}

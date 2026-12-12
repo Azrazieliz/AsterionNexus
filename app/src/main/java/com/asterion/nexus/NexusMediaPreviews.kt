@@ -163,7 +163,8 @@ internal object NexusMediaPreviews {
             catch(_:OutOfMemoryError){onFailure();null}
         }
         if(current==null){
-            current=attempt(false)
+            // The original lane must not be starved by a slow thumbnail.
+            current=kotlinx.coroutines.withTimeoutOrNull(5_000L){attempt(false)}
             current?.let(onPreview)
         }
         val initial=current

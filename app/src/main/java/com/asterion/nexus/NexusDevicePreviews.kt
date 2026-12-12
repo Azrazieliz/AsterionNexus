@@ -35,12 +35,28 @@ internal object NexusDevicePreviews {
         return actual
     }
     private fun checkThread(){if(Thread.currentThread().isInterrupted)throw InterruptedIOException("Preview interrupted")}
-    fun load(c:Context,uri:Uri,name:String,mime:String,bytes:Long,modified:Long,durable:Boolean):Bitmap?{
+    private fun decodeOriginal(c:Context,uri:Uri,name:String,kind:String,size:Long):Bitmap?{
+        checkThread()
+        return when(kind){
+            "still"->FgRounderOriginalPreviews.decodePreviewSource(ImageDecoder.createSource(c.contentResolver,uri))
+            "video"->{
+                val decoder=MediaMetadataRetriever()
+                try{decoder.setDataSource(c,uri);FgRounderVideoPreviews.frame(decoder)}
+                finally{decoder.release()}
+            }
+            else->if(name.endsWith(".cbr",true)||name.endsWith(".rar",true))
+                NexusRarBook.scopedDocument(c,uri).use(NexusBookCovers::raster)
+            else ReaderCovers.generateBitmap(c,uri,name,size)
+        }
+    }
+    fun load(c:Context,uri:Uri,name:String,mime:String,bytes:Long,modified:Long,durable:Boolean,regenerate:Boolean=false):Bitmap?{
         val kind=kind(name,mime)?:return null
         val initial=observed(c,uri,bytes,modified)
         if(initial==null){
             if(durable)throw NexusCorpusProtocol.Denied("UNSUPPORTED","Provider has no retained size/time revision")
-            return c.contentResolver.loadThumbnail(uri,Size(512,640),null)
+            // Unversioned originals may be decoded for display only.
+            // Provider thumbnails are not authoritative original pixels.
+            return decodeOriginal(c,uri,name,kind,bytes)
         }
         val cacheKey=key(uri.toString(),initial.identity(),kind)
         fun confirm(){
@@ -48,25 +64,17 @@ internal object NexusDevicePreviews {
             P.require(observed(c,uri,bytes,modified)==initial,"STALE","Device preview revision or permission changed")
         }
         confirm()
-        val bitmap=FgDerivedPreviewCache.load(c,cacheKey){
+        val generator=FgDerivedPreviewCache.Generator{
             confirm()
-            val image=when(kind){
-                "still"->FgRounderOriginalPreviews.decodePreviewSource(ImageDecoder.createSource(c.contentResolver,uri))
-                "video"->{
-                    val decoder=MediaMetadataRetriever()
-                    try{decoder.setDataSource(c,uri);FgRounderVideoPreviews.frame(decoder)}
-                    finally{decoder.release()}
-                }
-                else->if(name.endsWith(".cbr",true)||name.endsWith(".rar",true))
-                    NexusRarBook.scopedDocument(c,uri).use(NexusBookCovers::raster)
-                else ReaderCovers.generateBitmap(c,uri,name,initial.size())
-            }?:throw IOException("No original-derived preview")
+            val image=decodeOriginal(c,uri,name,kind,initial.size())?:throw IOException("No original-derived preview")
             try{
                 if(kind=="video"&&!FgRounderVideoPreviews.usableFrame(image))throw IOException("No usable video frame")
                 confirm()
                 FgDerivedPreviewCache.Produced(image,true)
             }catch(e:Exception){image.recycle();throw e}
         }
+        val bitmap=if(regenerate)FgDerivedPreviewCache.regenerate(c,cacheKey,generator)
+            else FgDerivedPreviewCache.load(c,cacheKey,generator)
         confirm()
         if(durable&&!FgDerivedPreviewCache.hasVerifiedDurable(c,cacheKey))throw IOException("Persistent WebP not retained")
         return bitmap

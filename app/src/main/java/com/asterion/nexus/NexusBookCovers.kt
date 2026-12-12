@@ -27,9 +27,9 @@ internal object NexusBookCovers{
         }
         throw java.io.IOException("No readable CBR cover",failure)
     }
-    fun load(context:Context,uri:Uri,name:String,size:Long,modified:Long,objectId:String):Bitmap{
+    fun load(context:Context,uri:Uri,name:String,size:Long,modified:Long,objectId:String,regenerate:Boolean=false):Bitmap{
         if(!name.endsWith(".cbr",true)&&!name.endsWith(".rar",true))
-            return ReaderCovers.load(context,uri,name,size,modified,objectId)
+            return ReaderCovers.load(context,uri,name,size,modified,objectId,regenerate)
         if(uri.authority!=FgTeraboxDocumentsProvider.AUTHORITY){
             val key=FgDerivedPreviewCache.identity("device-rar-cover",uri.toString(),size.toString(),modified.toString())
             return FgDerivedPreviewCache.load(context,key){
@@ -48,7 +48,7 @@ internal object NexusBookCovers{
         val actualId=id.ifEmpty{match?.objectId.orEmpty()}
         val length=if(size>=0)size else file.size
         val key=FgDerivedPreviewCache.cloudIdentity(file.scope,file.path,actualId,length,actualRevision,"book-cover")
-        val bitmap=FgDerivedPreviewCache.load(context,key){
+        val generator=FgDerivedPreviewCache.Generator{
             val pin=com.openlocal.office.core.FgCloudPreviewRevision.observe(client,file.scope,file.path,actualId,length,actualRevision)
             val image=NexusRarBook.scopedCloudCover(context,uri).use(::raster)
             try{
@@ -56,6 +56,8 @@ internal object NexusBookCovers{
                 FgDerivedPreviewCache.Produced(image,pin.durable())
             }catch(changed:Exception){image.recycle();throw changed}
         }
+        val bitmap=if(regenerate)FgDerivedPreviewCache.regenerate(context,key,generator)
+            else FgDerivedPreviewCache.load(context,key,generator)
         client.requireScope(file.scope)
         return bitmap
     }
