@@ -219,12 +219,16 @@ public final class FgRounderOriginalPreviews {
         long retryAt=0L;
         Exception previewFailure=null;
         try{
-            for(int attempt=0;quick==null&&attempt<2;attempt++){
+            String serverIdentity=previewIdentity(scope,path,objectId,size,modified,false);
+            // Rejecting a malformed payload is revision-scoped. The native
+            // original lane must not wait for repeated bad provider posters.
+            for(int attempt=0;quick==null&&attempt<1&&!upgradeDeferred(serverIdentity);attempt++){
                 try(InputStream thumbnail=cloud.openVersionedThumbnail(path,parent,page,revision)){
                     quick=decodePreview(thumbnail);
                     if(video&&!FgRounderVideoPreviews.usableFrame(quick)){
                         quick.recycle();quick=null;
                         cloud.invalidateVersionedThumbnail(path,revision);
+                        if(versioned)recordUpgrade(serverIdentity,0);
                         // Do not download the same unusable server poster
                         // twice. A bounded original frame is the fallback.
                     }
@@ -234,7 +238,8 @@ public final class FgRounderOriginalPreviews {
                 catch(android.graphics.ImageDecoder.DecodeException invalid){
                     cloud.requireScope(scope);
                     cloud.invalidateVersionedThumbnail(path,revision);
-                    if(attempt==1){previewFailure=invalid;FgDerivedPreviewCache.recordPreviewFailure(invalid);}
+                    previewFailure=invalid;FgDerivedPreviewCache.recordPreviewFailure(invalid);
+                    if(versioned)recordUpgrade(serverIdentity,0);
                 }catch(Exception unavailable){
                     cloud.requireScope(scope);
                     previewFailure=unavailable;
@@ -327,6 +332,23 @@ public final class FgRounderOriginalPreviews {
             ()->produce(path,size,modified,objectId,parent,page,false,null),true);
         if(result==null)throw new IOException("No usable preview");
         cloud.requireScope(scope);return result;
+    }
+
+    /** Explicit native recovery: never consult a provider thumbnail and never
+     * accept a path-only target. Existing content/account permissions apply. */
+    public Bitmap restoreOriginalPreview(String path,long size,long modified,String objectId)throws Exception{
+        String scope=cloud.metadataScope();cloud.requireScope(scope);
+        if(size<0||modified<=0||objectId==null||!objectId.matches("[1-9][0-9]*"))
+            throw new IOException("An exact cloud file revision is required for restoration");
+        boolean video=FgRounderVideoPreviews.isVideo(path);
+        if(!video&&!FgTeraboxClient.image(path))throw new IOException("No native image/video preview decoder for this format");
+        String identity=video?previewIdentity(scope,path,objectId,size,modified,true):
+            stillIdentity(scope,path,objectId,size,modified);
+        Bitmap result=FgDerivedPreviewCache.regenerate(context,identity,
+            ()->produceOriginal(scope,path,objectId,size,modified,video));
+        clearUpgrade(identity);
+        cloud.requireScope(scope);
+        return result;
     }
 
     public Bitmap loadPreview(String path,long size,long modified,String objectId,String parent,int page,boolean allowOriginal)throws Exception{

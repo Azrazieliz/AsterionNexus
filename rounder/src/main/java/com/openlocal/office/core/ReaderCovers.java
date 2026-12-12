@@ -86,9 +86,13 @@ public final class ReaderCovers {
     }
     /** Same versioned cache key for native Nexus and the Rounder cover API. */
     public static Bitmap load(Context ctx,Uri source,String name,long size,long modified,String objectId)throws Exception{
+        return load(ctx,source,name,size,modified,objectId,false);
+    }
+    public static Bitmap load(Context ctx,Uri source,String name,long size,long modified,String objectId,boolean regenerate)throws Exception{
         CoverIdentity identity=new CoverIdentity(ctx,source,size,modified,objectId==null?"":objectId);
-        Bitmap result=FgDerivedPreviewCache.load(ctx,identity.key,
-            ()->identity.generate(ctx,source,name));
+        FgDerivedPreviewCache.Generator generator=()->identity.generate(ctx,source,name);
+        Bitmap result=regenerate?FgDerivedPreviewCache.regenerate(ctx,identity.key,generator):
+            FgDerivedPreviewCache.load(ctx,identity.key,generator);
         identity.verify();return result;
     }
     /** Extraction only. A caller already holding a derived-cache generator

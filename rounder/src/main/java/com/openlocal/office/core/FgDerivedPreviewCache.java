@@ -432,6 +432,56 @@ public final class FgDerivedPreviewCache {
             return image;
         },quick);
     }
+    /** Explicit recovery is restricted to this derived identity. Retain the
+     * prior preview until the replacement has been generated and reopened. */
+    public static Bitmap regenerate(Context context,String identity,Generator generator)throws Exception{
+        if(generator==null)throw new IllegalArgumentException("Original decoder required");
+        String hash=key(identity),memoryKey=root(context).getAbsolutePath()+":"+hash;
+        int shard=shard(hash);
+        File directory=directory(context,shard);
+        File generationFile=new File(directory,"source-"+hash.charAt(2)+".lock");
+        ReentrantLock generationLock=generators.computeIfAbsent(generationFile.getAbsolutePath(),
+            ignored->new ReentrantLock(true));
+        return underFileLock(generationLock,generationFile,()->{
+            if(directory.getUsableSpace()<freeReserve(directory)+MAX_ENCODED)
+                reclaimFreeSpace(context,shard);
+            requireCapacity(directory);
+            decoders.acquire();
+            long started=android.os.SystemClock.elapsedRealtime();
+            originalGenerations.incrementAndGet();
+            Bitmap bitmap=null;
+            try{
+                Produced produced=generator.generate();
+                if(produced==null||produced.bitmap==null)throw new IOException("No original-derived preview");
+                bitmap=bounded(produced.bitmap);
+                final Bitmap pixels=bitmap;
+                if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("Preview restoration cancelled");
+                return underFileLock(locks[shard],new File(directory,"cache.lock"),()->{
+                    Entry prior=findOrMigrate(context,directory,hash);
+                    long expiry=produced.durable?0:System.currentTimeMillis()+TEMPORARY_MS;
+                    Entry replacement=writeWebp(context,directory,hash,pixels,expiry,prior==null?null:prior.file);
+                    Bitmap verified=BitmapFactory.decodeFile(replacement.file.getAbsolutePath());
+                    if(verified==null){
+                        if(prior==null||!prior.file.equals(replacement.file))replacement.file.delete();
+                        throw new IOException("Regenerated preview failed reopening");
+                    }
+                    for(File location:new File[]{webpDirectory(directory,hash),temporaryDirectory(directory),directory}){
+                        File[] older=location.listFiles((d,n)->n.startsWith(hash+".")&&
+                            (n.endsWith(".webp")||n.endsWith(".preview")));
+                        if(older!=null)for(File entry:older)
+                            if(!entry.equals(replacement.file))entry.delete();
+                    }
+                    memory.put(memoryKey,new Memory(verified,replacement.expires));
+                    return verified;
+                });
+            }catch(Exception failure){recordPreviewFailure(failure);throw failure;}
+            finally{
+                if(bitmap!=null)bitmap.recycle();
+                generatedMs.addAndGet(android.os.SystemClock.elapsedRealtime()-started);
+                decoders.release();
+            }
+        });
+    }
     /** Disk or decoded memory only. Returns null on a miss without scheduling source work. */
     public static Bitmap loadCached(Context context,String identity)throws Exception{
         return load(context,identity,null,false);
