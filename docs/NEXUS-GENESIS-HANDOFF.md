@@ -121,6 +121,9 @@ ordered chunk's raw and type-specific hash. The empty scratch file is
 unlinked before the first byte is written. Only scope and plan digests,
 byte count and chunk count return; this does not create a durable file,
 sign a plan or supply independent verification for issuance.
+For E05, `productionSourceBound` proves that original evidence is attached,
+not that the single-job writer can issue Sound. The single-job picker and
+its action guard exclude E05. Existing files remain available on the shelf.
 
 ## Paired resolver inspection is not issuance
 

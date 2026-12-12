@@ -41,6 +41,9 @@ internal object NexusGenesisJobs {
     private data class Authority(val permit:Permit,val grant:JSONObject,val chain:List<JSONObject>,val operator:PublicKey)
 
     fun available()=NexusGenesisInput.available()
+    // A production-bound Sound source can be paired, not lowered by the
+    // single-journal writer. Existing editions use the separate shelf path.
+    fun singleJob(profile:String)=profile.matches(Regex("E0[1-9]"))&&profile!="E05"
     private fun store()=KeyStore.getInstance("AndroidKeyStore").apply{load(null)}
     private fun publicKey()=checkNotNull(store().getCertificate(KEY)){"Enroll the separate Genesis operator first."}.publicKey
     @Synchronized fun operator(c:Context,enroll:Boolean):String?{
@@ -171,7 +174,7 @@ internal object NexusGenesisJobs {
      * Each row comes from verified native registry inspection, not metadata. */
     fun candidates(c:Context,profile:String,s:CancellationSignal):List<Candidate>{
         require(profile.matches(Regex("E0[1-9]")))
-        if(!available())return emptyList()
+        if(!singleJob(profile)||!available())return emptyList()
         return root(c).list().orEmpty().filter{p.uuid.matches(it)}.sorted().mapNotNull{id->
             s.throwIfCanceled()
             try{
@@ -235,6 +238,7 @@ internal object NexusGenesisJobs {
     }
     private fun <T> checked(c:Context,candidate:Candidate,uri:Uri,s:CancellationSignal,expected:String?,
                             block:(Bound,Authority)->T):T{
+        check(singleJob(candidate.profile)){"Sound requires separate E05 and E07 journals."}
         check(available()){"This runtime cannot lower and verify a native full model."}
         s.throwIfCanceled()
         job(c,candidate.job)

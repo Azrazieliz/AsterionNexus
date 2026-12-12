@@ -55,6 +55,14 @@ class NexusGenesisPairTest{
         ))assertTrue(runCatching{parseLower(lowering().apply(change))}.isFailure)
     }
 
+    @Test fun productionBoundSoundIsPairOnlyAndDoesNotDisableWriting(){
+        val pair=parseLower(lowering())
+        assertFalse(NexusGenesisJobs.singleJob(pair.target.profile))
+        assertTrue(NexusGenesisJobs.singleJob(pair.resolver.profile))
+        assertFalse(NexusGenesisJobs.singleJob("K05"))
+        assertEquals("E05",pair.target.profile)
+    }
+
     @Test fun bothReturnedJournalPinsAndExactLoweringScopeAreMandatory(){
         val scope=lowering()
         val grant=parseLower(scope)

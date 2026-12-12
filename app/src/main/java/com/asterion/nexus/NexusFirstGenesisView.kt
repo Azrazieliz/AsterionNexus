@@ -161,7 +161,7 @@ private fun AttachedEdition(profile: String, protect: (Uri) -> Unit, roles: () -
             val available = NexusGenesisJobs.available()
             val sources = if (available) NexusFirstGenesis.choices(profile, NexusGenesisJobs.candidates(app, profile, signal))
                 else emptyList()
-            val operator = if (available) NexusGenesisJobs.operator(app, false) else null
+            val operator = if (available && NexusGenesisJobs.singleJob(profile)) NexusGenesisJobs.operator(app, false) else null
             val writing = profile == "E07" && available && NexusCreatorTraining.fullWritingAvailable()
             Roster(available, missing, rows.count { it.optBoolean("incomplete") }, sources, operator, writing)
         }) { roster = it }
@@ -277,6 +277,7 @@ private fun AttachedEdition(profile: String, protect: (Uri) -> Unit, roles: () -
                     item {
                         Text("Full acquisition", style = type.titleMedium)
                         Text(when {
+                            !NexusGenesisJobs.singleJob(profile) -> "Sound needs an E05 audio run and a separately approved E07 run to interpret requests. This screen can’t create Sound from one run. You can still open saved files in First editions."
                             !current.available -> "This runtime lacks native first-edition preparation or verification. It cannot turn a study into an Executable."
                             current.sources.isEmpty() -> "No complete $profile acquisition could be verified on this device. A component study or a signed plan alone is not enough."
                             current.missing.isNotEmpty() -> "Saved runs are listed below. The private prerequisites must be restored before you can continue."
