@@ -140,10 +140,17 @@ def check():
     assert "if(rows.length()==0)return null" in proof and "if(rows.length()!=1)throw" in proof
     assert "Existing cloud path lacks the required hash proof" in uploader
     assert "cloud.moveFileChecked(staged.path,folder,name,plan.bytes,staged.fsId,plan.md5)" in publication
-    # The current navigation contract restores controls after actual
-    # consumed scroll motion, without intercepting system/reader gestures.
-    assert "NestedScrollSource.UserInput" in shell and "lastMovement.set(android.os.SystemClock.elapsedRealtime())" in shell
-    assert "LaunchedEffect(chromeVisible,section)" in shell and "chromeVisible=true" in shell
+    # A settled scroll must not reveal immersive controls. Returning to a
+    # section, an explicit inward gesture and accessibility can restore them.
+    scroll=shell.split("val scrollObserver=remember{",1)[1].split("LaunchedEffect(section)",1)[0]
+    assert "override fun onPostScroll(consumed:Offset,available:Offset,source:NestedScrollSource):Offset" in scroll
+    assert "!searchOpen" in scroll and "abs(consumed.y)>1f||kotlin.math.abs(consumed.x)>1f" in scroll
+    assert "source==NestedScrollSource.UserInput||afterMovement" in scroll and "afterMovement=true" in scroll
+    assert "chromeVisible=false" in scroll and "return Offset.Zero" in scroll and "requestChrome()" not in scroll
+    assert "afterMovement=false;chromeVisible=true;interaction++" in shell and "LaunchedEffect(section){requestChrome()" in shell
+    gesture=shell.split(".pointerInput(showSearch){",1)[1].split(".semantics{customActions=",1)[0]
+    assert "edge<24.dp.toPx()||edge>56.dp.toPx()" in gesture and "event.changes.singleOrNull()?:break" in gesture
+    assert "point.isConsumed)break" in gesture and "direction*delta.x>=48.dp.toPx()){requestChrome();break}" in gesture
     assert 'CustomAccessibilityAction("Open navigation")' in shell and 'else->if(!onReturn())' in shell, "Navigation must be reachable by accessibility and Back"
     assert all(x in shell for x in ['"Home"','"Folders"','"Activity"','"Taxonomy"','"Review"','"Search"','"Transfers"'])
     assert 'NexusWorkspace(section=section' in shell, "Section routing must stay in the same Activity"
@@ -245,9 +252,12 @@ def check():
     assert 'fun select(target:String,choice:String,resume:Boolean=false)' in shell and 'onRoute("Cloud")' in shell and 'onRoute("CloudConnect")' in shell and '"CloudConnect","Review:files"->onRoute(target)' in shell, "Source workflows must remain reachable"
     assert shell.count('AnimatedVisibility(visible=!showSearch&&chromeVisible') >= 2
     assert 'nestedScroll(scrollObserver)' in shell and 'chromeVisible=false;showMore=false;showTools=false;toolGroup=""' in shell
-    assert 'override fun onPostScroll(consumed:Offset,available:Offset,source:NestedScrollSource):Offset' in shell and 'lastMovement.set(android.os.SystemClock.elapsedRealtime())' in shell and 'android.os.SystemClock.elapsedRealtime()-lastMovement.get()>=400L' in shell
+    idle=shell.split('LaunchedEffect(section,chromeVisible,showMore,showTools,showSearch,focused,interaction,timeout){',1)[1].split('@Composable fun ContextActions()',1)[0]
+    assert 'calculateRecommendedTimeoutMillis(4000L,containsIcons=true,containsText=true,containsControls=true)' in shell
+    assert 'chromeVisible&&!showMore&&!showTools&&!showSearch&&focused' in idle
+    assert idle.index('delay(timeout)') < idle.index('chromeVisible=false') and 'requestChrome()' not in idle
     assert 'safeDrawingPadding().nestedScroll(scrollObserver)' in shell and 'padding(bottom=transientBottom)' in shell
-    assert 'showSearch||!chromeVisible->0.dp' in shell and 'snapshotFlow{afterMovement}.first{it}' in shell, "No permanent idle or scrolling reservation"
+    assert 'showSearch||!chromeVisible->0.dp' in shell and 'lastMovement.get()' not in shell, "No permanent idle reservation or scroll-stop reveal"
     assert 'direction*delta.x>=48.dp.toPx()' in shell and 'CustomAccessibilityAction("Open navigation")' in shell
     assert 'val destination=NexusNavigationFrame.destination(section)' in shell and 'visible=!showSearch&&chromeVisible&&destination!="Astra"' in shell
     assert 'padding(top=if(folderTools)64.dp else 0.dp)' in cloud_media
@@ -257,7 +267,10 @@ def check():
     home=(APP/"java/com/asterion/nexus/NexusLibraryHome.kt").read_text(encoding="utf-8")
     assert 'registry.searchDevicePage("",0,48,category)' in home, "Never surface publication staging on Home"
     # D008/D013: null is not success, and retry is scoped to the displayed original.
-    assert 'homePreview(NexusContentThumbnail.identity(entry),null)' in home
+    registered=home.split("internal fun registeredPreview(",1)[1].split("private fun HomeRegistryMediaTile(",1)[0]
+    assert 'NexusLibraryProvider.uriForItem(context,entry)' in registered and 'revision=NexusPreviewRestoration.version(uri)' in registered
+    assert 'homePreview(NexusContentThumbnail.identity(entry)+":restore:"+revision,null)' in registered
+    assert 'NexusContentThumbnail.loadChecked(context,entry)}?.let(publish)' in registered
     assert 'if(image==null&&!loading){loading=true;attempt++}' in home
     assert 'NexusLibraryProvider.selectedOriginal(context,uri)' in home
     assert 'NexusRegistry(context).find(uri.lastPathSegment)' not in home
@@ -265,9 +278,11 @@ def check():
     assert 'val state=registeredPreview(item)' in grid and 'poster=NexusPosterControls(phase,state.retry)' in grid
     card=shell.split("private fun NexusContentCard(",1)[1].split("// File labels",1)[0]
     recovery=shell.split("internal fun NexusPreviewRecovery(",1)[1].split("private fun NexusContentCard(",1)[0]
-    assert 'val state=registeredPreview(item)' in card and 'NexusPreviewRecovery(item.displayName,state)' in card
+    assert 'NexusAnimatedTile.isGif(item.mime,item.displayName)' in card and 'NexusAnimatedTile.Render(uri,item.displayName' in card
+    assert 'val state=if(!animate)registeredPreview(item) else null' in card and 'val thumbnail=state?.image' in card
+    assert 'val visual=image||video' in card and card.index('else if(thumbnail!=null)') < card.index('else if(visual&&!selected&&state!=null)') < card.index('NexusPreviewRecovery(item.displayName,state)')
     assert 'TextButton(onClick=state.retry' in recovery
-    assert 'if(video&&thumbnail!=null)' in card, "Play glyph must not cover the poster retry"
+    assert not any(token in card for token in ('▶', 'PlayArrow', 'PlayCircle', 'NexusActionMark("Play"')), "No play glyph over the poster retry"
     assert 'NexusContentThumbnail.loadChecked(context,entry)' in home
     assert 'catch(_:AbsentArtwork){null}' in shell and 'if(completed==null&&image==null)failed=true' in home
     assert 'NexusVideoHandoff.phase(state.image!=null,!state.loading,state.failed)' in grid
@@ -373,7 +388,9 @@ def check():
     assert 'NexusOriginalImage.decode(context,item.uri,decodeViewport,originalPin)' in shared
     assert 'ImageDecoder.createSource(context.contentResolver,uri)' in shared
     progressive=(ROOT/"app/src/main/java/com/asterion/nexus/NexusMediaPreviews.kt").read_text(encoding="utf-8")
-    assert "current=attempt(false)" in progressive and "current?.let(onPreview)" in progressive
+    observed=progressive.split('suspend fun observePreview(',1)[1].split('fun load(',1)[0]
+    assert observed.index("if(current==null)") < observed.index("current=kotlinx.coroutines.withTimeoutOrNull(5_000L){attempt(false)}") < observed.index("current?.let(onPreview)")
+    assert observed.index('current?.let(onPreview)') < observed.index('if(!allowOriginal||') < observed.index('if(cloudStill&&warm!=null)return') < observed.index('val upgraded=attempt(true)') < observed.index('onPreview(upgraded)')
     assert "originalDispatcher=Dispatchers.IO.limitedParallelism(1)" in progressive
     pane=(ROOT/"app/src/main/java/com/asterion/nexus/NexusCloudMediaPane.kt").read_text(encoding="utf-8")
     assert "NexusMediaPreviews.observePreview(context,item.uri,item.version,item.size,item.modified," in pane
