@@ -108,10 +108,10 @@ internal class NexusCreatorCurriculum(
     }
     /**
      * Exact Files NativeSequence path, including native memory attention.
-     * E07 is its ordinary sequence entry. E09 uses program logits, not
-     * unobserved family/resource/obligation heads. E03 appends only measured
-     * geometry heads. Storage slots keep the names of the corresponding
-     * Files lowering and remain independent for each owner.
+     * E07 is its ordinary sequence entry. E09 adds the extra heads only
+     * for separately consented operator studies; E03 appends only measured
+     * geometry heads. Storage slots preserve the matching Files lowering
+     * names and remain independent for each owner.
      */
     private fun sequenceSpec(): JSONObject = JSONObject().put("profile", profile)
         .put("width", SEQUENCE_WIDTH).put("depth", 1).put("heads", 2).put("latent_channels", 32)
@@ -329,5 +329,12 @@ internal class NexusCreatorCurriculum(
         return JSONObject().put("schema", "asterion.initial-native-acquisition/1").put("job", job)
             .put("profile", profile).put("authority", authority).put("samples", samples)
             .put("proposal", JSONObject().put("architecture", architecture()).put("acquisition", acquisition()))
+    }
+
+    /** Shared owned program for the separately admitted E09 creator heads.
+     * No sample, initialized parameter or external plan is supplied here. */
+    internal fun creatorProgram(): JSONObject {
+        require(profile == "E09" && originals == 1 && nodes.length() == 0 && samples.length() == 0)
+        return JSONObject().put("architecture",architecture()).put("acquisition",acquisition())
     }
 }

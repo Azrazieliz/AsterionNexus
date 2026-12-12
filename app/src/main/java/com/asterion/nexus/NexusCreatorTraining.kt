@@ -284,6 +284,8 @@ internal object NexusCreatorTraining {
         state?.put("historical", historical)?.put("requestSha256", requestSha)
             ?.put("continuationSupported", !historical && step == STEPS && stored &&
                 NexusCreatorSequence.eligible(request, request.getString("profile")) && continuationAvailable())
+        state?.put("inductionSupported", !historical && step == STEPS && stored &&
+            NexusCreatorOperator.eligible(request) && continuationAvailable())
         return Head(approved, previous, state)
     }
 
@@ -317,7 +319,66 @@ internal object NexusCreatorTraining {
         val inspectStep = if (pending) step + SLICE else step
         return open(journal, inspectStep, id, inspectOnly = true).summary?.apply {
             put("staged", pending)
-            if (pending) put("continuationSupported", false)
+            if (pending) put("continuationSupported", false).put("inductionSupported", false)
+        }
+    }
+
+    /** Operator induction is separately consented. The selected source is
+     * a prior signed construction, never E09 itself or an external package.
+     * Always take the parent lock first. Distinct leaf IDs cannot recurse. */
+    fun induction(c: Context, id: String, profile: String, approvalBinding: String, digest: String,
+                  signal: CancellationSignal, progress: ((String) -> Unit)?): JSONObject? {
+        signal.throwIfCanceled()
+        require(continuationAvailable() && p.uuid.matches(id) && profile in (1..8).map { "E0" + it } &&
+            p.sha.matches(approvalBinding) && p.sha.matches(digest))
+        val journal = Journal(c,id)
+        require(journal.head() == STEPS)
+        val head = open(journal,STEPS,id)
+        val current = checkNotNull(head.summary)
+        val result = checkNotNull(head.previous)
+        require(current.getBoolean("inductionSupported") && current.getString("profile") == profile &&
+            current.getString("approvalBinding") == approvalBinding && current.getString("digest") == digest)
+        val parent = NexusCreatorOperator.Source(id,profile,approvalBinding,digest,sha(head.request.raw))
+        val child = parent.child
+        if (progress == null && !File(c.noBackupFilesDir,"nexus-creator-components/" + child).isDirectory) {
+            // A missing disk snapshot must not turn a committed study into
+            // an apparently fresh enrollment or create files on inspection.
+            val keys = store()
+            require((0..STEPS step SLICE).none { keys.containsAlias(KEY + "." + child + "." + it) }) {
+                "The selected operator checkpoint is missing from this device"
+            }
+            return null
+        }
+        return NexusCreatorDrafts(c,child).exclusive {
+            fun recheck() {
+                signal.throwIfCanceled()
+                require(journal.head() == STEPS && sha(journal.read(STEPS).raw) == digest &&
+                    sha(journal.read(0).raw) == parent.requestSha)
+            }
+            recheck()
+            val enrollment = Journal(c,child)
+            enrollment.staged(0)?.let { require(NexusCreatorOperator.matches(parent,it.json())) }
+            if (progress != null) {
+                val prior = inspect(c,child)
+                require(prior == null || (!prior.getBoolean("historical") &&
+                    prior.getString("approvalBinding") == parent.approval && prior.getString("profile") == "E09"))
+                if (prior == null || !prior.getBoolean("complete") || prior.getBoolean("staged")) {
+                    progress("Reading the selected construction and optimizer trace")
+                    val request = NexusCreatorOperator.author(parent,head.request.raw,result.raw,
+                        journal.spans,signal::throwIfCanceled)
+                    recheck()
+                    run(c,request,signal,::recheck,progress)
+                }
+            }
+            val receipt = inspect(c,child) ?: return@exclusive null
+            val signed = enrollment.read(0)
+            require(NexusCreatorOperator.matches(parent,signed.json()) && sha(signed.raw) == receipt.getString("requestSha256") &&
+                receipt.getString("approvalBinding") == parent.approval && receipt.getString("profile") == "E09" &&
+                receipt.getInt("originalCount") == 1 && receipt.getJSONArray("originalDigests").getString(0) == digest)
+            recheck()
+            receipt.put("job",child).put("component",NexusCreatorOperator.COMPONENT)
+                .put("parentJob",id).put("parentProfile",profile).put("parentDigest",digest)
+                .put("parentApprovalBinding",approvalBinding)
         }
     }
 

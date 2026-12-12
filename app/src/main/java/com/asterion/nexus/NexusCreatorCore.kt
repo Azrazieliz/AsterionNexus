@@ -45,6 +45,24 @@ internal object NexusCreatorCore {
         }
     }
 
+    fun inductionAvailable(): Boolean = NexusCreatorTraining.continuationAvailable()
+
+    /** Inspecting never authorizes or advances a second study. */
+    fun induction(c: Context, id: String, profile: String, approvalBinding: String, digest: String,
+                  signal: CancellationSignal): JSONObject? = NexusCreatorDrafts(c,id).exclusive {
+        NexusCreatorTraining.induction(c,id,profile,approvalBinding,digest,signal,null)
+    }
+
+    /** Only the separate owner confirmation invokes the native optimizer. */
+    fun induce(c: Context, id: String, profile: String, approvalBinding: String, digest: String,
+               signal: CancellationSignal, progress: (String) -> Unit): JSONObject {
+        signal.throwIfCanceled()
+        NexusNativeHost.initialize(c)
+        return NexusCreatorDrafts(c,id).exclusive {
+            checkNotNull(NexusCreatorTraining.induction(c,id,profile,approvalBinding,digest,signal,progress))
+        }
+    }
+
     fun acquisition(c: Context, id: String): JSONObject? {
         val drafts = NexusCreatorDrafts(c, id)
         return drafts.exclusive { NexusCreatorTraining.inspect(c, id) }
