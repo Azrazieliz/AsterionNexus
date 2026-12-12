@@ -57,7 +57,7 @@ internal class NexusGenesisJournal(private val base:File) {
     class Material(val plan:ByteArray,val signature:ByteArray,val lineage:ByteArray,val lineageSignature:ByteArray)
     class Ready(val pack:File,val material:Material,val resumed:Boolean)
 
-    private class Bounded(private val out:FileOutputStream,private val ceiling:Long,private val check:()->Unit):OutputStream(){
+    internal class Bounded(private val out:OutputStream,private val ceiling:Long,private val check:()->Unit):OutputStream(){
         private var size=0L
         override fun write(b:Int){write(byteArrayOf(b.toByte()),0,1)}
         override fun write(b:ByteArray,off:Int,len:Int){

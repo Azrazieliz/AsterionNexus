@@ -109,6 +109,19 @@ native verification. Existing manual authoring is separate and does not
 gain this proof. Publication, original acquisition, empirical quality and
 device acceptance remain distinct.
 
+## Unpublished Sound lowering
+
+`NexusGenesisJobs.lowerPair` takes only the reviewed scope digest, exact
+`asterion.initial-native-genesis-pair-lowering/1` bytes and detached
+signature. The enrolled Genesis operator must sign this purpose separately.
+Both E05 and E07 need complete production-bound journals. The sorted leases
+stay held while Files reopens both sources and writes the E05 pack, then
+Nexus checks both model pins, the six originals, learned paths and every
+ordered chunk's raw and type-specific hash. The empty scratch file is
+unlinked before the first byte is written. Only scope and plan digests,
+byte count and chunk count return; this does not create a durable file,
+sign a plan or supply independent verification for issuance.
+
 ## Paired resolver inspection is not issuance
 
 `NexusGenesisJobs.inspectPair` is an internal, read-only consumer of a

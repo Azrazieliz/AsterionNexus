@@ -5,6 +5,8 @@ import org.json.JSONObject
 import java.io.File
 import java.io.OutputStream
 import java.lang.reflect.Modifier
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.security.MessageDigest
 import java.security.PublicKey
 
@@ -26,10 +28,23 @@ internal class NexusGenesisInput(private val request:ByteArray,private val reque
         private fun lowerMethod()=bridge("lowerFirstStored",String::class.java,long,long,String::class.java,OutputStream::class.java)
         private fun verifyMethod()=bridge("verifyFirstStored",bytes,bytes,bytes,bytes,PublicKey::class.java,
             bytes,bytes,PublicKey::class.java)
+        private fun pairMethod(name:String,vararg tail:Class<*>)=
+            Class.forName("org.asterion.runtime.InitialResolverBinding",false,NexusGenesisInput::class.java.classLoader)
+                .getMethod(name,*common,*common,bytes,bytes,PublicKey::class.java,*tail)
+                .also{require(Modifier.isStatic(it.modifiers)&&it.returnType==bytes)}
         fun available()=try{
             inspectMethod();lowerMethod();verifyMethod();true
         }catch(_:ReflectiveOperationException){false}catch(_:LinkageError){false}catch(_:IllegalArgumentException){false}
         fun sha(raw:ByteArray)=p.hex(MessageDigest.getInstance("SHA-256").digest(raw))
+        /** Files neutral::Digest::chunk(ChunkKind::NATIVE, bytes), not a bare SHA. */
+        fun nativeDigest(size:Long):MessageDigest{
+            val domain=p.utf8("chunk/v1/\u0006\u0000")
+            fun length(n:Long)=ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).putLong(n).array()
+            return MessageDigest.getInstance("SHA-256").apply{
+                update(p.utf8("ASTERION\u0000SHA256\u0000"))
+                update(length(domain.size.toLong()));update(domain);update(length(size))
+            }
+        }
         fun exact(raw:ByteArray,maximum:Int):String{
             require(raw.size in 1..maximum)
             return raw.toString(Charsets.UTF_8).also{require(p.utf8(it).contentEquals(raw))}
@@ -98,12 +113,14 @@ internal class NexusGenesisInput(private val request:ByteArray,private val reque
     fun inspect():JSONObject=JSONObject(exact(inspectMethod().invoke(null,*args()) as ByteArray,2 shl 20))
     /** Proof only. No fallback to inspecting one model when the paired ABI is absent. */
     fun inspectPair(resolver:NexusGenesisInput,scope:ByteArray,signature:ByteArray,operator:PublicKey):JSONObject{
-        val method=Class.forName("org.asterion.runtime.InitialResolverBinding",false,javaClass.classLoader)
-            .getMethod("inspectPairedStored",*common,*common,bytes,bytes,PublicKey::class.java)
-        require(Modifier.isStatic(method.modifiers)&&method.returnType==bytes)
+        val method=pairMethod("inspectPairedStored")
         val raw=method.invoke(null,*args(),*resolver.args(),scope,signature,operator) as ByteArray
         return JSONObject(exact(raw,256*1024))
     }
+    /** Distinct signed lowering purpose. Never dispatch to single-job lowering or inspection. */
+    fun lowerPair(resolver:NexusGenesisInput,scope:ByteArray,signature:ByteArray,operator:PublicKey,pack:OutputStream):ByteArray=
+        pairMethod("lowerPairedStored",OutputStream::class.java)
+            .invoke(null,*args(),*resolver.args(),scope,signature,operator,pack) as ByteArray
     fun lower(namespace:String,epoch:Long,maximum:Long,seed:String?,pack:OutputStream):ByteArray=
         lowerMethod().invoke(null,*args(),namespace,epoch,maximum,seed,pack) as ByteArray
     fun verify(material:NexusGenesisJournal.Material,operator:PublicKey,checker:ByteArray?,

@@ -140,6 +140,43 @@ class NexusGenesisJournalTest {
         assertThrows(CancellationException::class.java){NexusGenesisJobs.verifyPack(pack,6,chunks){throw CancellationException()}}
     }
 
+    @Test fun pairedTemporaryStreamIsUnlinkedBeforeWritingAndRehashedAsNativeBytes(){
+        val directory=temporary.newFolder("paired").canonicalFile
+        val row=JSONObject().put("kind",6).put("offset",0).put("length",6)
+            .put("expectedSha256",NexusCorpusProtocol.digest("abcdef"))
+            .put("expectedDigest","84fac84229bc58c73a8ef96946f43ca12284e1adc943de50e069a196484a9b86")
+        fun verify(bytes:ByteArray,span:JSONObject)=NexusGenesisSound.disposable(directory,7,{}){out,input->
+            assertEquals(0,directory.list()!!.size)
+            out.write(bytes)
+            NexusGenesisJobs.verifyStream(input,6,JSONArray().put(span),true){}
+        }
+        verify(chunk,row)
+        for(bytes in listOf(chunk.copyOf(5),chunk+0.toByte(),"abcdeg".toByteArray()))
+            assertThrows(IllegalArgumentException::class.java){verify(bytes,row)}
+        for(field in listOf("expectedDigest","expectedSha256","kind","offset"))
+            assertThrows(IllegalArgumentException::class.java){verify(chunk,NexusCorpusProtocol.copy(row).put(field,"0"))}
+        assertEquals(0,directory.list()!!.size)
+    }
+
+    @Test fun abortedPairNeverLeavesAnUnsignedPackOrTouchesExistingJobs(){
+        val directory=temporary.newFolder("paired").canonicalFile
+        val original=File(directory,"request.json").apply{writeText("preserve")}
+        assertThrows(IllegalArgumentException::class.java){
+            NexusGenesisSound.disposable(directory,5,{}){out,_->out.write(chunk)}
+        }
+        assertThrows(IOException::class.java){
+            NexusGenesisSound.disposable(directory,6,{}){out,_->out.write(chunk);throw IOException("native refusal")}
+        }
+        var stopped=false
+        assertThrows(CancellationException::class.java){
+            NexusGenesisSound.disposable(directory,6,{if(stopped)throw CancellationException()}){out,_->
+                out.write(chunk);stopped=true
+            }
+        }
+        assertEquals(listOf("request.json"),directory.list()!!.toList())
+        assertEquals("preserve",original.readText())
+    }
+
     @Test fun stageCursorIsNotTheDistinctRoleCountOrTheComponentCadence(){
         val stages=JSONArray()
         val descriptors=JSONArray()

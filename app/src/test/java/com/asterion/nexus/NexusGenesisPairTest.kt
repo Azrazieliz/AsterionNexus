@@ -1,5 +1,6 @@
 package com.asterion.nexus
 
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
@@ -21,6 +22,57 @@ class NexusGenesisPairTest{
     private fun parse(row:JSONObject,now:Long=250):NexusGenesisPair{
         val raw=p.canonical(row)
         return NexusGenesisPair.parse(raw,p.digest(raw),now)
+    }
+    private val namespace="b0000000-0000-4000-8000-000000000003"
+    private fun lowering()=selection().put("schema","asterion.initial-native-genesis-pair-lowering/1")
+        .put("namespace",namespace).put("authorityEpoch",0).put("maximumSourceBytes",8L shl 30)
+        .put("heldOutSha256",JSONArray().put("1".repeat(64)).put("2".repeat(64)))
+    private fun parseLower(row:JSONObject,now:Long=250):NexusGenesisPair{
+        val raw=p.canonical(row)
+        return NexusGenesisPair.parseLowering(raw,p.digest(raw),now)
+    }
+
+    @Test fun inspectionAndLoweringCannotSubstituteForOneAnother(){
+        val grant=parseLower(lowering(),200)
+        assertEquals(listOf(resolver,target),grant.lockOrder)
+        assertEquals(8L shl 30,grant.lowering!!.maximum)
+        assertTrue(runCatching{parseLower(selection())}.isFailure)
+        assertTrue(runCatching{parse(lowering())}.isFailure)
+        assertTrue(runCatching{parseLower(lowering(),500)}.isFailure)
+        val raw=p.canonical(lowering())
+        assertTrue(runCatching{NexusGenesisPair.parseLowering(raw,p.digest(raw+" "),250)}.isFailure)
+        for(change in listOf<(JSONObject)->Unit>(
+            {it.put("schema","asterion.initial-native-resolver-pair/1")},
+            {it.put("namespace",resolver)},{it.put("namespace",target)},
+            {it.put("authorityEpoch",-1)},{it.put("authorityEpoch","0")},
+            {it.put("maximumSourceBytes",0)},{it.put("maximumSourceBytes",(8L shl 30)+1)},
+            {it.put("heldOutSha256",JSONArray().put("0".repeat(64)))},
+            {it.getJSONArray("heldOutSha256").put("2".repeat(64))},
+            {it.getJSONArray("heldOutSha256").put("1".repeat(64))},
+            {it.getJSONObject("target").put("profile","E06")},
+            {it.put("operatorSpkiPin",it.get("hostSpkiPin"))},
+            {it.put("writePrivate",true)},{it.put("chunks",JSONArray())}
+        ))assertTrue(runCatching{parseLower(lowering().apply(change))}.isFailure)
+    }
+
+    @Test fun bothReturnedJournalPinsAndExactLoweringScopeAreMandatory(){
+        val scope=lowering()
+        val grant=parseLower(scope)
+        val left=scope.getJSONObject("target")
+        val right=scope.getJSONObject("resolver").put("scopeSha256",grant.digest).put("tokenizerRevision",p.digest("tokens"))
+        val plan=JSONObject().put("schema","nexus.first-file-plan/1").put("profile","E05")
+            .put("namespace",namespace).put("authorityEpoch",0).put("dependencies",JSONArray())
+            .put("discovery",JSONObject().put("initialOwnedRegistry",left).put("requestResolver",right))
+        NexusGenesisSound.binding(plan,grant)
+        for(role in listOf("initialOwnedRegistry","requestResolver")){
+            for(field in listOf("requestSha256","checkpointSha256","modelRevision","selectorDigest")){
+                val changed=p.copy(plan)
+                changed.getJSONObject("discovery").getJSONObject(role).put(field,p.digest("stale"))
+                assertThrows(IllegalArgumentException::class.java){NexusGenesisSound.binding(changed,grant)}
+            }
+        }
+        right.put("scopeSha256",parse(selection()).digest)
+        assertThrows(IllegalArgumentException::class.java){NexusGenesisSound.binding(plan,grant)}
     }
     @Test fun leaseOrderDoesNotReplaceTheSelectedDirection(){
         val scope=parse(selection(),200)

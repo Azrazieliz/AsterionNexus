@@ -2,9 +2,6 @@ package com.asterion.nexus
 
 import org.json.JSONArray
 import org.json.JSONObject
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
-import java.security.MessageDigest
 
 /** Private E07 Genesis only. The enrollment pins raw UTF-8 SHA-256 values;
  * the signed file pins type-separated chunk IDs. Neither is the other.
@@ -21,16 +18,7 @@ internal object NexusGenesisWritingEvidence {
 
     // Files neutral::Digest::chunk(ChunkKind::NATIVE, original), independently
     // calculated here from the retained text, not from its declared digest.
-    private fun nativeChunk(raw: ByteArray): String {
-        val domain = p.utf8("chunk/v1/\u0006\u0000")
-        fun length(n: Int) = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).putLong(n.toLong()).array()
-        val h = MessageDigest.getInstance("SHA-256")
-        h.update(p.utf8("ASTERION\u0000SHA256\u0000"))
-        h.update(length(domain.size))
-        h.update(domain)
-        h.update(length(raw.size))
-        return p.hex(h.digest(raw))
-    }
+    private fun nativeChunk(raw: ByteArray) = p.hex(NexusGenesisInput.nativeDigest(raw.size.toLong()).digest(raw))
 
     /** Called under the source lease after the independent native replay.
      * verifyPack additionally rehashes the actual ordered source stream. */

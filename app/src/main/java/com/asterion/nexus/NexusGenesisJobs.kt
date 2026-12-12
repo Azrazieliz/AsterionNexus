@@ -9,6 +9,7 @@ import android.security.keystore.KeyProperties
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.InputStream
 import java.io.OutputStream
 import java.security.KeyFactory
 import java.security.KeyPairGenerator
@@ -110,12 +111,31 @@ internal object NexusGenesisJobs {
      * resolver implicitly, persists an answer, lowers a model or authorizes
      * execution. Both enrollment leases are held until native readback. */
     fun inspectPair(c:Context,scopeUtf8:ByteArray,signatureDer:ByteArray,approvedScopeSha256:String,
-                    s:CancellationSignal):JSONObject{
-        require(scopeUtf8.size in 1..4096&&signatureDer.size in 1..128)
+                    s:CancellationSignal):JSONObject=
+        paired(c,scopeUtf8,signatureDer,approvedScopeSha256,s,lowering=false){grant,target,resolver,raw,signature,key,_->
+            grant.receipt(target.inspectPair(resolver,raw,signature,key),System.currentTimeMillis())
+        }
+
+    /** Foreground private E05 transport. The result is not an issuance Review.
+     * No unsigned plan, pack, signing key or journal path leaves the leases. */
+    fun lowerPair(c:Context,scopeUtf8:ByteArray,signatureDer:ByteArray,approvedScopeSha256:String,
+                  s:CancellationSignal):NexusGenesisSound.Summary=
+        paired(c,scopeUtf8,signatureDer,approvedScopeSha256,s,lowering=true){grant,target,resolver,raw,signature,key,check->
+            NexusGenesisSound.lower(job(c,target.job),grant,target,resolver,raw,signature,key,check)
+        }
+
+    private fun <T> paired(c:Context,scopeUtf8:ByteArray,signatureDer:ByteArray,approvedScopeSha256:String,
+                           s:CancellationSignal,lowering:Boolean,
+                           action:(NexusGenesisPair,NexusGenesisInput,NexusGenesisInput,ByteArray,ByteArray,PublicKey,()->Unit)->T):T{
+        s.throwIfCanceled()
+        val maximum=if(lowering)NexusGenesisPair.MAX_LOWERING else 4096
+        require(scopeUtf8.size in 1..maximum&&signatureDer.size in 1..128)
         val raw=scopeUtf8.clone()
         val signature=signatureDer.clone()
-        val text=NexusGenesisInput.exact(raw,4096)
-        val grant=NexusGenesisPair.parse(text,approvedScopeSha256,System.currentTimeMillis())
+        val text=NexusGenesisInput.exact(raw,maximum)
+        val now=System.currentTimeMillis()
+        val grant=if(lowering)NexusGenesisPair.parseLowering(text,approvedScopeSha256,now)
+            else NexusGenesisPair.parse(text,approvedScopeSha256,now)
         val key=publicKey()
         require(NexusFirstPlan.verify(p.hex(key.encoded),p.hex(signature),text)==grant.operator)
         fun checkTime(){s.throwIfCanceled();grant.requireCurrent(System.currentTimeMillis())}
@@ -123,12 +143,13 @@ internal object NexusGenesisJobs {
             checkTime()
             val input=checkNotNull(NexusCreatorTraining.fullTerminal(c,member.job,member.profile,s))
             require(input.signer==grant.host&&input.requestSha==member.request&&input.checkpointSha==member.checkpoint&&
-                input.approval==member.approval)
+                input.approval==member.approval&&input.job==member.job&&input.profile==member.profile)
+            grant.lowering?.let{policy->require(input.originals.none{it in policy.heldOut})}
             checkTime()
             val row=input.inspect()
             checkTime()
             require(row.get("schema")=="asterion.initial-native-model-registry/1"&&
-                (member!=grant.resolver||row.opt("productionSourceBound")==true))
+                ((!lowering&&member!=grant.resolver)||row.opt("productionSourceBound")==true))
             val bound=requireRegistry(row,input)
             require(bound.model==member.model&&bound.selector==member.selector)
             return input
@@ -141,9 +162,7 @@ internal object NexusGenesisJobs {
                 val target=read(grant.target)
                 val resolver=read(grant.resolver)
                 checkTime()
-                val receipt=target.inspectPair(resolver,raw,signature,key)
-                checkTime()
-                grant.receipt(receipt,System.currentTimeMillis())
+                action(grant,target,resolver,raw,signature,key,::checkTime).also{checkTime()}
             }
         }
     }
@@ -296,27 +315,35 @@ internal object NexusGenesisJobs {
     /** Reopen exact private payload before every single admission. The native
      * writer independently verifies typed chunk digests and complete closure. */
     internal fun verifyPack(pack:File,size:Long,chunks:JSONArray,check:()->Unit){
-        require(pack.canonicalFile==pack&&pack.isFile&&size>0&&pack.length()==size&&chunks.length() in 1..100000)
+        require(pack.canonicalFile==pack&&pack.isFile&&pack.length()==size)
+        pack.inputStream().use{verifyStream(it,size,chunks,false,check)}
+    }
+
+    internal fun verifyStream(stream:InputStream,size:Long,chunks:JSONArray,nativeOnly:Boolean,check:()->Unit){
+        require(size>0&&chunks.length() in 1..100000)
         val buffer=ByteArray(128*1024)
-        pack.inputStream().use{stream->
-            var cursor=0L
-            for(i in 0 until chunks.length()){
-                val row=chunks.getJSONObject(i)
-                require(row.getLong("offset")==cursor)
-                var left=NexusNativeTaskOptions.positiveInteger(row,"length")
-                require(left<=size-cursor)
-                val digest=MessageDigest.getInstance("SHA-256")
-                while(left>0){
-                    check()
-                    val n=stream.read(buffer,0,minOf(left,buffer.size.toLong()).toInt())
-                    require(n>0)
-                    digest.update(buffer,0,n)
-                    left-=n;cursor+=n
-                }
-                require(p.hex(digest.digest())==row.get("expectedSha256")){"Private acquired payload changed."}
+        var cursor=0L
+        for(i in 0 until chunks.length()){
+            val row=chunks.getJSONObject(i)
+            require(row.getLong("offset")==cursor)
+            var left=NexusNativeTaskOptions.positiveInteger(row,"length")
+            require(left<=size-cursor)
+            val digest=MessageDigest.getInstance("SHA-256")
+            val typed=if(nativeOnly){
+                require(row.get("kind")==6&&(row.get("offset") is Int||row.get("offset") is Long))
+                NexusGenesisInput.nativeDigest(left)
+            }else null
+            while(left>0){
+                check()
+                val n=stream.read(buffer,0,minOf(left,buffer.size.toLong()).toInt())
+                require(n>0)
+                digest.update(buffer,0,n);typed?.update(buffer,0,n)
+                left-=n;cursor+=n
             }
-            require(cursor==size&&stream.read()==-1)
+            require(p.hex(digest.digest())==row.get("expectedSha256")){"Private acquired payload changed."}
+            if(typed!=null)require(p.hex(typed.digest())==row.get("expectedDigest"))
         }
+        require(cursor==size&&stream.read()==-1)
     }
 
     private fun <T> handle(c:Context,candidate:Candidate,grant:Uri,s:CancellationSignal,digest:String,stage:Boolean,
