@@ -59,6 +59,20 @@ if (sourceVerification) {
     require(preparedNativeRuntime == null) { "Source verification must not admit a runtime artifact" }
 }
 
+// External owner-only release inputs, never a package-supplied trust root.
+// With no explicit pair the ordinary app and every debug variant stay unbundled.
+val executableAssets = providers.environmentVariable("NEXUS_EXECUTABLE_ASSET_DIR").orNull
+val executablePackPin = providers.environmentVariable("NEXUS_EXECUTABLE_PACK_SHA256").orNull
+val executableGrantPin = providers.environmentVariable("NEXUS_EXECUTABLE_GRANT_SHA256").orNull
+if (listOf(executableAssets, executablePackPin, executableGrantPin).any { it != null }) {
+    val digest = Regex("[0-9a-f]{64}")
+    require(!executableAssets.isNullOrBlank() && File(executableAssets!!).isAbsolute &&
+        digest.matches(executablePackPin.orEmpty()) && digest.matches(executableGrantPin.orEmpty()) &&
+        executablePackPin != executableGrantPin) {
+        "Supply a private Executable asset root and both independent SHA-256 approvals"
+    }
+}
+
 android {
     namespace = "com.azrael.pixivdumpsync"
     compileSdk = 36
@@ -70,6 +84,8 @@ android {
 
     defaultConfig {
         applicationId = "com.asterion.nexus"
+        buildConfigField("String", "NEXUS_EXECUTABLE_PACK_SHA256", "\"\"")
+        buildConfigField("String", "NEXUS_EXECUTABLE_GRANT_SHA256", "\"\"")
         if (nativeRuntimeProfile == "phone") ndk { abiFilters += "arm64-v8a" }
         if (!sourceVerification) externalNativeBuild { cmake { targets += listOf("asterioncwd", "nexus_first_files", "nexus_sentencepiece").filter { it != "nexus_sentencepiece" || file("src/main/cpp/third_party/sentencepiece/CMakeLists.txt").isFile } } }
         minSdk = 30
@@ -173,13 +189,18 @@ android {
             matchingFallbacks += listOf("debug")
         }
         release {
+            if (executableAssets != null) {
+                buildConfigField("String", "NEXUS_EXECUTABLE_PACK_SHA256", "\"$executablePackPin\"")
+                buildConfigField("String", "NEXUS_EXECUTABLE_GRANT_SHA256", "\"$executableGrantPin\"")
+            }
             isMinifyEnabled = false
             // Nexus must never ship with the original Downloader signing certificate.
             // A stable, private Nexus signer is supplied only by the owner's release pipeline.
         }
     }
 
-    buildFeatures { compose = true }
+    executableAssets?.let { sourceSets.getByName("release").assets.srcDir(it) }
+    buildFeatures { compose = true; buildConfig = true }
     packaging {
         jniLibs {
             useLegacyPackaging = true
@@ -190,11 +211,23 @@ android {
         }
     }
     // These are already bundled binary models or archives; avoid duplicate deflation and its large heap allocations.
-    androidResources { noCompress += listOf("zip", "onnx", "spm", "whl") }
+    androidResources { noCompress += listOf("zip", "onnx", "spm", "whl", "nexexec") }
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
+    }
+}
+
+if (executableAssets != null) {
+    // No outputs: recheck the independent pins and private pair on every
+    // release, even if a previous asset merge was up to date.
+    val verifyExecutableBundle by tasks.registering(Exec::class) {
+        commandLine(providers.environmentVariable("ASTERION_PYTHON").orElse("python3").get(),
+            rootProject.file("scripts/nexus_executable_bundle.py"))
+    }
+    tasks.matching { it.name == "mergeReleaseAssets" }.configureEach {
+        dependsOn(verifyExecutableBundle)
     }
 }
 
