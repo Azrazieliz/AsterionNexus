@@ -43,9 +43,12 @@ internal class NexusNativeDocumentSession private constructor(
                 else if(grant==null)JSONObject().put("inspectUntrusted",true)
                 else JSONObject(grant.trust.toString()).put("compute",true)
             if(expectedRevision!=null)options.put("revision",expectedRevision)
-            if(inspectionTrust!=null){
+            if(uri.authority==context.packageName+".native-review"){
                 val b=NexusPrivateReviewSource.parse(context,uri)
-                if(b.kind=="first"){
+                require(inspectionTrust!=null || (b.kind=="pack" && grant!=null && !durable)) {
+                    "Private documents require explicit inspection or a separate pack computation grant"
+                }
+                if(b.kind=="first" || b.kind=="pack"){
                     require(expectedRevision==b.revision)
                     options.put("preservedBaselineSha256",b.sha)
                 }
@@ -82,7 +85,11 @@ internal class NexusNativeDocumentSession private constructor(
                         throw IOException("The original changed. Reopen it before enabling computation.")
                     if(grant!=null&&(!capabilities.optBoolean("compute")||capabilities.optString("authority")!="Authorized"))
                         throw IOException("Native runtime did not grant independently trusted computation")
-                    if(inspectionTrust!=null&&(capabilities.optString("authority")!="Authorized"||
+                    if(options.has("preservedBaselineSha256"))require(
+                    capabilities.get("preservedBaselineSha256")==options.get("preservedBaselineSha256")&&
+                    !capabilities.getBoolean("tasks")&&!capabilities.getBoolean("edit")
+                ){"Preserved original was not opened read-only"}
+                if(inspectionTrust!=null&&(capabilities.optString("authority")!="Authorized"||
                         capabilities.optBoolean("edit")||capabilities.optBoolean("compute")))
                         throw IOException("Private review requires exact trusted read-only native inspection")
                     signal.throwIfCanceled()

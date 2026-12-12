@@ -78,6 +78,7 @@ internal class NexusNativeSurface(
     private var retainedState:Bundle?=null
     private var privateReview:NexusPrivateReviewSource.Binding?=null
     private var privateTrust:JSONObject?=null
+    private val packedExecutable get()=privateReview?.kind=="pack"
     private var busy=false
     private var compute=false
     private var productionTrust:NexusNativeOpeningSettings.Saved?=null
@@ -123,7 +124,7 @@ internal class NexusNativeSurface(
                     if(pickerPending())return@setOnClickListener
                     if(dependencyIssue!=null){status.text=dependencyIssue;return@setOnClickListener}
                     val choice=TrustChoice(surface,checkNotNull(displayedRevision),dependencyUris.toList())
-                    val saved=NexusNativeOpeningSettings.read(this@NexusNativeSurface,source,choice.revision,choice.dependencies,productionProject)
+                    val saved=if(packedExecutable)null else NexusNativeOpeningSettings.read(this@NexusNativeSurface,source,choice.revision,choice.dependencies,productionProject)
                     if(saved!=null)loadTrust(choice,saved.uri,saved)
                     else selectTrust(choice)
                 }else open(null,retainedRevision())
@@ -161,7 +162,7 @@ internal class NexusNativeSurface(
             }
         }
         header.addView(back);header.addView(title,LinearLayout.LayoutParams(0,-2,1f));header.addView(dependencyAction);header.addView(action)
-        if(privateReview!=null){dependencyAction.visibility=android.view.View.GONE;action.visibility=android.view.View.GONE}
+        if(privateReview!=null&&!packedExecutable){dependencyAction.visibility=android.view.View.GONE;action.visibility=android.view.View.GONE}
         status=TextView(this).apply{
             setTextColor(NocturneDesign.white)
             setPadding(12,4,12,4)
@@ -266,7 +267,7 @@ internal class NexusNativeSurface(
     private fun open(grant:NexusNativeTaskOptions.Admission?,expected:String?,durable:Boolean=false,
                      publicTrust:NexusNativeOpeningSettings.Saved?=null){
         if(busy||disposed.get()||pickerPending()||recognitionReview!=null)return
-        if(privateReview!=null&&(grant!=null||durable))return
+        if(privateReview!=null&&(durable||(!packedExecutable&&grant!=null)))return
         val dependencies=if(grant!=null)dependencyUris.toList()else emptyList()
         busy=true;action.isEnabled=false;dependencyAction.isEnabled=false
         val drained=releaseView()
@@ -283,7 +284,7 @@ internal class NexusNativeSurface(
                 val previous=active;active=null
                 previous?.close()
                 cancellation.throwIfCanceled()
-                val next=NexusNativeDocumentSession.open(applicationContext,source,grant,expected,cancellation,durable,dependencies,privateTrust,productionProject)
+                val next=NexusNativeDocumentSession.open(applicationContext,source,grant,expected,cancellation,durable,dependencies,if(grant==null)privateTrust else null,productionProject)
                 val binding=privateReview
                 if(binding!=null&&(next.inspection.optString("namespace")!=binding.namespace||
                     next.inspection.optString("profile")!=binding.profile||next.revision!=binding.revision)){
@@ -325,6 +326,7 @@ internal class NexusNativeSurface(
                 dependencyAction.isEnabled=!compute
                 action.text=if(compute)"Disable computation" else if(session==null)"Retry" else "Enable computation"
                 status.text=failure?.message?:when{
+                    packedExecutable->if(compute)"Executable · trusted computation · read-only original" else "Executable · inspection only · computation disabled"
                     privateReview?.kind=="first"->"Private first edition · inspection only · benchmark not implied"
                     privateReview?.kind=="candidate"->"Private signed candidate · independent acceptance pending"
                     privateReview?.kind=="published"->"Independently reviewed published revision · inspection only"
@@ -358,7 +360,7 @@ internal class NexusNativeSurface(
                 false
             }
         }
-        if(privateReview!=null){
+        if(privateReview!=null&&(!packedExecutable||!session.compute)){
             view=surface
             panel.addView(surface,LinearLayout.LayoutParams(-1,-1))
             return
@@ -557,9 +559,18 @@ internal class NexusNativeSurface(
                 parsed.fold(onSuccess={(grant,digest)->
                     fun admit(durable:Boolean){
                         if(choice.surface!==view||expected!=displayedRevision||choice.dependencies!=dependencyUris||pickerPending())return
-                        if(remembered==null)runCatching{NexusNativeOpeningSettings.remember(this,source,expected,choice.dependencies,
+                        if(remembered==null&&!packedExecutable)runCatching{NexusNativeOpeningSettings.remember(this,source,expected,choice.dependencies,
                             NexusNativeOpeningSettings.Saved(trustUri,digest,durable),productionProject)}
                         open(grant,expected,durable,NexusNativeOpeningSettings.Saved(trustUri,digest,durable))
+                    }
+                    if(packedExecutable){
+                        AlertDialog.Builder(this).setTitle("Run this Executable?")
+                            .setMessage("Use the selected public trust and "+dependencyUris.size+
+                                " cooperating file(s) for this session only, with inherited Library read access. "+
+                                "The original remains read-only. No background tasks, signing or learning.")
+                            .setNegativeButton("Cancel",null)
+                            .setPositiveButton("Enable computation"){_,_->admit(false)}.show()
+                        return@fold
                     }
                     if(remembered!=null){admit(remembered.durable);return@fold}
                     AlertDialog.Builder(this).setTitle("Authorize exact native computation?")

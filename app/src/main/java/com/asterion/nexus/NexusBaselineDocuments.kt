@@ -22,7 +22,7 @@ import org.json.JSONObject
  * path in a document, or signed export is interpreted as a receiver grant. */
 internal object NexusBaselineDocuments {
     private val P = NexusCorpusProtocol
-    private fun <T> reading(c: Context, uri: Uri, signal: CancellationSignal, block: (InputStream) -> T): T {
+    internal fun <T> reading(c: Context, uri: Uri, signal: CancellationSignal, block: (InputStream) -> T): T {
         require(uri.scheme == "content")
         signal.throwIfCanceled()
         val fd = requireNotNull(c.contentResolver.openFileDescriptor(uri, "r", signal))

@@ -36,13 +36,15 @@ internal object NexusPrivateReviewSource {
             uri.getQueryParameter("profile")?:error("Missing profile"),p[2],p[3],p[4].toLong()).also(::validate)
     }
     fun validate(b:Binding){
-        require(b.kind in setOf("candidate","published","first")&&P.sha.matches(b.key)&&P.sha.matches(b.sha)&&P.sha.matches(b.revision)&&
+        require(b.kind in setOf("candidate","published","first","pack")&&P.sha.matches(b.key)&&P.sha.matches(b.sha)&&P.sha.matches(b.revision)&&
             b.namespace.isNotBlank()&&b.namespace.length<=256&&b.profile.matches(Regex("[KE][0-9]{2}"))&&(b.kind=="first"||b.profile!="K07")&&b.bytes>0)
         if(b.kind=="first")require(b.profile in NexusFirstPlan.profiles&&b.key==P.digest(b.namespace))
+        if(b.kind=="pack")require(b.profile in NexusExecutableStream.roles&&P.uuid.matches(b.namespace)&&b.bytes>=200)
         if(b.kind=="published")require(b.key==P.digest(b.namespace))
     }
     fun file(c:Context,b:Binding):File{
         validate(b)
+        if(b.kind=="pack")return NexusExecutablePack.file(c,b)
         if(b.kind=="first")return checkNotNull(NexusFirstFiles.baseline(c,b.profile,b.namespace,b.revision,b.sha,b.bytes))
         val directory=if(b.kind=="candidate")File(c.noBackupFilesDir,"nexus-e09-private-candidates")
             else File(c.noBackupFilesDir,"nexus-native-creator/targets")
@@ -51,13 +53,16 @@ internal object NexusPrivateReviewSource {
         require(dir.canonicalFile==dir&&file.canonicalFile==file&&file.isFile){"Private review file is unavailable"}
         return file
     }
-    fun launch(c:Context,b:Binding,trust:JSONObject){
+    fun intent(c:Context,b:Binding,trust:JSONObject):Intent{
         val publicTrust=NexusNativeDocumentSession.validatedTrust(trust.toString())
         require(publicTrust.getJSONObject("trustedKeys").has(b.namespace))
         require(publicTrust.toString().toByteArray(Charsets.UTF_8).size<=256*1024)
-        val intent=Intent(c,NexusNativeAsterionActivity::class.java).setData(uri(c,b))
+        return Intent(c,NexusNativeAsterionActivity::class.java).setData(uri(c,b))
             .putExtra("reviewPublicTrust",publicTrust.toString())
-            .putExtra("title",when(b.kind){"first"->"First edition · "; "candidate"->"Candidate · "; else->"Published file · "}+b.profile)
+            .putExtra("title",when(b.kind){"pack"->"Executable · "; "first"->"First edition · "; "candidate"->"Candidate · "; else->"Published file · "}+b.profile)
+    }
+    fun launch(c:Context,b:Binding,trust:JSONObject){
+        val intent=intent(c,b,trust)
         if(c !is android.app.Activity)intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         c.startActivity(intent)
     }

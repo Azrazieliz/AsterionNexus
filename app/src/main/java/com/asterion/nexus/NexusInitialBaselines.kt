@@ -210,6 +210,7 @@ internal object NexusInitialBaselines {
             progress(name + " · Reopening " + (index + 1) + " of " + roster.size)
             val file = NexusFirstFiles.baseline(c, name, row.getString("namespace"), row.getString("revision"), sha,
                 minOf(plan.ceiling, remaining)) ?: target(sha).takeIf { !plan.producing && it.exists() }
+                ?: if (!plan.producing) NexusExecutablePack.baseline(c, plan.expected, row) else null
             requireNotNull(file) { "Choose the exact $name original. Earlier verified copies are kept." }
             require(file.isFile && file.canonicalFile == file && paths.add(file) &&
                 file.length() in 200L..minOf(plan.ceiling, remaining)) { "$name is aliased, incomplete or over budget." }
