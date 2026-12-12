@@ -171,6 +171,42 @@ internal object NexusCreatorTraining {
         }
     }
 
+    /**
+     * In a streamed receipt, last.sample may report an internal graph
+     * traversal count rather than the selected observation. It is not
+     * authority for a read or a claim. Bind the sole Nexus stage to its
+     * signed cursor, actual ordered sample index and exact source evidence.
+     * Keep the original receipt unchanged, including inconsistent telemetry.
+     */
+    internal fun observation(request: JSONObject, result: JSONObject, step: Int): JSONObject {
+        require(request.getString("schema") == NexusCreatorSpans.SCHEMA)
+        val plan = request.getJSONObject("proposal").getJSONObject("acquisition")
+        val stages = plan.getJSONArray("stages")
+        val samples = request.getJSONArray("samples")
+        require(stages.length() == 1 && samples.length() == STEPS && step in SLICE..STEPS && step % SLICE == 0)
+        p.integer(stages.getJSONObject(0), "weight", 1, 1)
+        p.integer(plan, "steps", STEPS.toLong(), STEPS.toLong())
+        val last = result.getJSONObject("last")
+        val checkpoint = result.getJSONObject("checkpoint")
+        val cursors = checkpoint.getJSONObject("cursors")
+        val stage = "stage-0"
+        require(last.getString("stage") == stage && cursors.length() == 1)
+        p.integer(last, "step", step.toLong(), step.toLong())
+        p.integer(checkpoint, "step", step.toLong(), step.toLong())
+        val cursor = p.integer(cursors, stage, 1, STEPS.toLong()).toInt()
+        require(cursor == step)
+        val ordinal = cursor - 1
+        val row = samples.getJSONObject(ordinal)
+        val sha = row.getString("sampleSha256")
+        require((0 until samples.length()).all { samples.getJSONObject(it).getString("stage") == stage } &&
+            p.sha.matches(sha) && row.getJSONArray("evidence").length() == 1 &&
+            p.sha.matches(row.getJSONArray("evidence").getString(0)) &&
+            p.canonical(row.getJSONArray("evidence")) == p.canonical(last.getJSONArray("evidence")))
+        val reported = last.opt("sample")
+        return JSONObject().put("ordinal", ordinal).put("sampleSha256", sha)
+            .put("reportedOrdinalMatches", reported is Number && reported.toDouble() == ordinal.toDouble())
+    }
+
     internal fun checkProgress(request: JSONObject, result: JSONObject, requestSha: String, keySha: String,
                                previousSha: String?, step: Int): JSONObject {
         require(step in SLICE..STEPS && step % SLICE == 0)
@@ -213,6 +249,7 @@ internal object NexusCreatorTraining {
             .put("profile", profile).put("objective", objective).put("loss", latest.getDouble("loss"))
             .put("originalCount", roots.length()).put("originalDigests", roots)
             .put("parameterCount", p.integer(result, "parameterElements", 1, 1_000_000))
+            .apply { if (stored) put("lastObservation", observation(request, result, step)) }
     }
 
     private data class Head(val request: Signed, val previous: Signed?, val summary: JSONObject?)
