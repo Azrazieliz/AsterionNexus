@@ -225,6 +225,9 @@ class NexusFirstFilesActivity:ComponentActivity(){
                     item{
                         Text("Private originals, before further learning. A benchmark needs its own independent inputs and authorization.")
                         Button(enabled=!busy,onClick={selected=null;editing=true;message=""}){Text("Create from signed plan")}
+                        OutlinedButton(enabled=!busy,onClick={
+                            startActivity(Intent(this@NexusFirstFilesActivity,NexusExecutablePackActivity::class.java))
+                        }){Text("Import or open an Executable pack")}
                     }
                     items(entries,key={it.getString("key")}){row->
                         val incomplete=row.optBoolean("incomplete")

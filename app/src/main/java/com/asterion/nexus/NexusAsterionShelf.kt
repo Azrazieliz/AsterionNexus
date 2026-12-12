@@ -65,6 +65,9 @@ internal class NexusAsterionShelf(
             },LinearLayout.LayoutParams(0,-2,1.65f).apply{marginStart=UI.px(host,6);marginEnd=UI.px(host,6)})
             addView(more)
         })
+        addView(UI.action(host,"Executable packs"){
+            host.startActivity(Intent(host,NexusExecutablePackActivity::class.java))
+        },UI.lp(host,8))
         addView(UI.space(host,12))
         addView(HorizontalScrollView(host).apply{isHorizontalScrollBarEnabled=false;addView(tabs)})
         addView(commands)

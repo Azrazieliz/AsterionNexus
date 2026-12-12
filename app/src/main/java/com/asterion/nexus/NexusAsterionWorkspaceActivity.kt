@@ -44,6 +44,9 @@ class NexusAsterionWorkspaceActivity : org.asterion.runtime.DocumentWorkspaceAct
         val panel=documentScroll?.getChildAt(0) as? LinearLayout
         if(panel==null){
             super.home()
+            action("Executable packs"){
+                startActivity(android.content.Intent(this,NexusExecutablePackActivity::class.java))
+            }
             action("Embedded data and migration source"){
                 startActivity(android.content.Intent(this,NexusEmbeddedDataActivity::class.java))
             }
