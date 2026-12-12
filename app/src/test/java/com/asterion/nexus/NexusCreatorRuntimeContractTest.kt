@@ -14,12 +14,13 @@ import org.junit.Test
  * binds the gitlink/tree and checks mapped native exports on every ABI.
  */
 class NexusCreatorRuntimeContractTest {
-    private enum class Bridge { LEGACY, COMPONENT, INSPECTION, PAIRED_LOWERING }
+    private enum class Bridge { LEGACY, COMPONENT, INSPECTION, PAIRED_LOWERING, PAIRED_VERIFICATION }
     private val reviewed = mapOf(
         ("1b1bc80aaef70f090361bf777487633ce5cd329c" to "957ac73d06690d3ccc4216603e45945fb3dd8559") to Bridge.LEGACY,
         ("5d55f9d6ea209f86c79f02e1fb850a63b0b9e57f" to "2f927d18352254cc930af9dec2729ab6fcb3e7e1") to Bridge.COMPONENT,
         ("fc9c48111ad2250a236328895324066dec75eabe" to "02af4b9c6e5cfb15279409c94daf755737b7ce07") to Bridge.INSPECTION,
-        ("cbcf3d475343b51b66a98a69fbadc7737a369359" to "ac0faddcc0a7a14f4ad97bbd455b51ab32d56bb2") to Bridge.PAIRED_LOWERING
+        ("cbcf3d475343b51b66a98a69fbadc7737a369359" to "ac0faddcc0a7a14f4ad97bbd455b51ab32d56bb2") to Bridge.PAIRED_LOWERING,
+        ("ba039b4037f60803c65c69dd0629d32ed22ffdc5" to "5e2162f2b67ae5ee5c7cd97fc503c4a058cddfaa") to Bridge.PAIRED_VERIFICATION
     )
     private fun contract(commit: String, tree: String) = checkNotNull(reviewed[commit to tree]) {
         "Review the standalone bridge on this exact Files successor."
@@ -41,8 +42,9 @@ class NexusCreatorRuntimeContractTest {
         val consumer = JSONObject(spec.readText()).getJSONObject("reviewedConsumer")
         val bridge = contract(consumer.getString("nexusPinnedRuntime"), consumer.getString("nexusPinnedRuntimeTree"))
         val component = bridge != Bridge.LEGACY
-        val genesis = bridge == Bridge.INSPECTION || bridge == Bridge.PAIRED_LOWERING
-        val lowering = bridge == Bridge.PAIRED_LOWERING
+        val verification = bridge == Bridge.PAIRED_VERIFICATION
+        val lowering = verification || bridge == Bridge.PAIRED_LOWERING
+        val genesis = lowering || bridge == Bridge.INSPECTION
         val acquisition = runtime("InitialAcquisition")
         val pair = runtime("InitialResolverBinding")
         assertEquals(component, acquisition != null)
@@ -84,8 +86,13 @@ class NexusCreatorRuntimeContractTest {
             assertEquals(name, lowering, pair.declaredMethods.any { it.name == name })
         method(acquisition, "checked", if (lowering) Modifier.STATIC else Modifier.STATIC or Modifier.PRIVATE,
             bytes, bytes, Integer.TYPE, key)
+        for (name in listOf("verifyPairedStored", "verify0"))
+            assertEquals(name, verification, pair.declaredMethods.any { it.name == name })
         if (!lowering) return
         method(pair, "lowerPairedStored", publicFlags, *journal, *journal, bytes, bytes, key, output)
         method(pair, "lower0", nativeFlags, bytes, bytes, bytes, long, bytes, bytes, bytes, long, bytes, bytes, bytes, output)
+        if (!verification) return
+        method(pair, "verifyPairedStored", publicFlags, *journal, *journal, bytes, bytes, key, bytes, bytes, bytes, bytes)
+        method(pair, "verify0", nativeFlags, bytes, bytes, bytes, long, bytes, bytes, bytes, long, bytes, bytes, bytes, bytes, bytes)
     }
 }

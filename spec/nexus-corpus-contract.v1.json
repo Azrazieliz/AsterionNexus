@@ -5,14 +5,14 @@
   "reviewedConsumer": {
     "repository": "Azrazieliz/.asterion",
     "branch": "dot/wp09-native-bootstrap-proof-20261212",
-    "latestInspected": "cbcf3d475343b51b66a98a69fbadc7737a369359",
+    "latestInspected": "ba039b4037f60803c65c69dd0629d32ed22ffdc5",
     "firstContractInspected": "f5a66222c04f5e8526db542a8b15c7dee50e6efb",
     "readOnly": true,
-    "nexusPinnedRuntime": "cbcf3d475343b51b66a98a69fbadc7737a369359",
-    "nexusPinnedRuntimeTree": "ac0faddcc0a7a14f4ad97bbd455b51ab32d56bb2",
+    "nexusPinnedRuntime": "ba039b4037f60803c65c69dd0629d32ed22ffdc5",
+    "nexusPinnedRuntimeTree": "5e2162f2b67ae5ee5c7cd97fc503c4a058cddfaa",
     "architectureReconciliationIssue": "https://github.com/Azrazieliz/.asterion/issues/2",
     "previousNexusPinnedRuntime": "1b1bc80aaef70f090361bf777487633ce5cd329c",
-    "runtimeStatus": "Isolated paired source candidate only for separately signed E05 lowering. Exact Linux JNI and retained-pack verification passed on generated neutral journals only. No AAR, Android delivery, production acquisition or device acceptance is established."
+    "runtimeStatus": "Isolated paired source candidate for separately signed E05 lowering and independent verification. Exact Linux JNI replay verified signed lineage and plan on generated neutral journals only. No AAR, Android delivery, production acquisition or device acceptance is established."
   },
   "authority": {
     "endpoint": "content://${applicationId}.corpus",

@@ -8,16 +8,16 @@ provider, storage, application, authorization and file-effect operations.
 Existing Fusion records and functions remain recoverable until their qualified
 replacement; they are not the final taxonomy authority.
 
-This isolated Nexus branch consumes the [native paired Genesis source proof](https://github.com/Azrazieliz/.asterion/commit/cbcf3d475343b51b66a98a69fbadc7737a369359)
+This isolated Nexus branch consumes the [native paired Genesis source proof](https://github.com/Azrazieliz/.asterion/commit/ba039b4037f60803c65c69dd0629d32ed22ffdc5)
 through the committed `vendor/asterion-format` gitlink. The immutable [original WP09 checkpoint](https://github.com/Azrazieliz/.asterion/commit/0fdb60ae13975f1c1f4b2d9d5e711a82123082fe) is preserved as its ancestor through the approved Android build corrections. The source gate checks
-commit `cbcf3d475343b51b66a98a69fbadc7737a369359`,
-tree `ac0faddcc0a7a14f4ad97bbd455b51ab32d56bb2` and the unchanged exact Cargo lock.
+commit `ba039b4037f60803c65c69dd0629d32ed22ffdc5`,
+tree `5e2162f2b67ae5ee5c7cd97fc503c4a058cddfaa` and the unchanged exact Cargo lock.
 A production AAR must bind that clean checkpoint in its embedded build receipt;
 the local Android 36 platform, Java bridge, native ABI libraries and V81 assets
 are checked on private admission and before packaging. Retain the separate
 `nexus.native-runtime-handoff/1` record, including `sourceRevision`,
 `sourceGitTree`, `aarSha256` and the exact `receiptSha256` for D29.
-These are build inputs and integrity checks, not device or product approval. The previous AAR does not match this successor. The Linux proof does not authorize an official dependency change or Android delivery. Native bootstrap component progress is not a signed Executable or full profile acquisition result.
+These are build inputs and integrity checks, not device or product approval. The previous AAR does not match this successor. The Linux proof does not authorize an official dependency change or Android delivery. This candidate adds exact paired replay against independently signed lineage and plan. The Linux proof used generated neutral journals and does not issue a production Executable or qualify full profile acquisition.
 
 ## Actual host
 
