@@ -306,10 +306,10 @@ class MainActivity:Activity() {
                 when(v.status){
                     "done"->openSaved(v)
                     "error","full_only_hold","retry_wait"->{
-                        db.retry(v.id);requestTransfer(false);draw()
+                        VideoEngine.retrySelectedVideo(this,v);draw()
                     }
-                    "running"->{VideoEngine.pauseVideo(this,v.id);draw()}
-                    "paused"->{VideoEngine.resumeVideo(this,v.id);draw()}
+                    "running"->{VideoEngine.pauseVideo(this,v);draw()}
+                    "paused"->{VideoEngine.resumeVideo(this,v);draw()}
                     else->requestTransfer(false)
                 }
             },LinearLayout.LayoutParams(0,-2,1f))
@@ -322,9 +322,10 @@ class MainActivity:Activity() {
                         // Revoke its claim and interrupt its actual process
                         // before hiding the row; never leave an invisible
                         // download running after the user removes it.
-                        if(v.status=="running")
-                            VideoEngine.cancelVideo(this,v.id)
-                        else db.delete(v.id)
+                        if(v.status=="done")
+                            db.changeDisplayed(v){delete(v.id);true}
+                        else if(!VideoEngine.cancelVideo(this,v))
+                            toast("Transfer changed or awaiting publication. Refresh to review.")
                         draw()
                     }
                     .show()

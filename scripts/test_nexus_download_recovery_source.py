@@ -41,6 +41,42 @@ class NexusDownloadRecoverySource(unittest.TestCase):
         self.assertEqual(db.execute("SELECT state,progress,attempts,retry_after,error,updated,url FROM videos").fetchone(),
                          ("retry_wait",0,1,20100,"timeout",100,original))
 
+    def test_displayed_attempt_and_original_gate_user_actions(self):
+        src = (VIDEO / "VideoDb.kt").read_text()
+        body = src.split("internal fun changeDisplayed(",1)[1].split("fun pause(",1)[0]
+        exact = re.search(r'db.rawQuery\("(SELECT 1 FROM videos WHERE id=.*?)"',body).group(1)
+        self.assertLess(body.index("beginTransactionNonExclusive"),body.index("!action()"))
+        self.assertLess(body.index("!action()"),body.index("setTransactionSuccessful"))
+        self.assertIn("watch_id,updated,lease",src)
+        schema = re.search(r'db.execSQL\("(CREATE TABLE videos.*?)"\)',src).group(1)
+        db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        db.execute(schema)
+        original = "https://neutral.invalid/asset-a"
+        db.execute("INSERT INTO videos(id,url,title,state,lease) VALUES(7,?,'Neutral','running',1)",(original,))
+        def same():
+            return db.execute(exact,(7,original,1,"running","")).fetchone() is not None
+        self.assertTrue(same())
+        for state,url,lease in [("paused",original,2),("done",original,1),
+                ("running",original,3),("running","https://neutral.invalid/asset-b",1)]:
+            db.execute("UPDATE videos SET state=?,url=?,lease=?",(state,url,lease))
+            self.assertFalse(same())
+        # A receipt is compared again after checking its original, outside
+        # of any SQL write lock.
+        receipt = next(line.split('"')[1] for line in src.splitlines()
+                       if "AND state='done' AND COALESCE(saved_uri," in line and 'AND lease=?' in line)
+        db.execute("UPDATE videos SET state='done',url=?,lease=3,saved_uri='content://neutral/new'",(original,))
+        for uri,count in [("content://neutral/old",0),("content://neutral/new",1)]:
+            self.assertEqual(len(db.execute(exact,(7,original,3,"done",uri)).fetchall()),count)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM videos WHERE "+receipt,
+                             (7,original,3,uri)).fetchone()[0],count)
+        worker=(VIDEO / "TransferService.kt").read_text()
+        self.assertIn(".putExtra(EXTRA_VIDEO_LEASE,key.lease)",worker)
+        self.assertIn(".putExtra(EXTRA_VIDEO_IDENTITY,key.identity)",worker)
+        self.assertNotIn("stopRequests",worker)
+        self.assertNotIn("db.pause(next.id)",worker)
+        self.assertIn("claimSignals.release(key,attempt)",worker)
+
     def test_selected_retry_preserves_other_and_live_claims(self):
         src = (VIDEO / "VideoDb.kt").read_text()
         body = src.split("private fun recoverStale(", 1)[1]
@@ -88,11 +124,12 @@ class NexusDownloadRecoverySource(unittest.TestCase):
             [(1, "queued", 11, None), (2, "running", 10, "old"),
              (3, "done", 10, "old"), (4, "retry_wait", 10, "old")])
         row = (BASE / "com/azrael/pixivdumpsync/UnifiedDownloadsUi.kt").read_text()
-        self.assertIn("when(VideoEngine.retrySelectedVideo(a,item.id))", row)
+        self.assertIn("when(VideoEngine.retrySelectedVideo(a,item))", row)
         worker = (VIDEO / "TransferService.kt").read_text()
         retry = worker.split("internal fun retrySelectedVideo(", 1)[1].split("const val CHANNEL", 1)[0]
         self.assertLess(retry.index("if(!changed)return RetryResult.UNCHANGED"),
                         retry.index("launch(context,false)"))
+        self.assertIn("db.changeDisplayed(item)", retry)
         self.assertIn("db.recoverExpired(id)", retry)
 
     def test_row_network_settings_do_not_trigger_a_probe_or_restart(self):

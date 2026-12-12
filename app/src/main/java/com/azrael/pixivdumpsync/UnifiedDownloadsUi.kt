@@ -122,10 +122,10 @@ object UnifiedDownloadsUi {
         if(filter==Filter.ALL)state!=State.DONE else state.name==filter.name
     private fun clearFailedJob(a:Activity,job:Row){
         if(job.source=="Video"){
-            job.key?.removePrefix("video:")?.toLongOrNull()?.let{id->
+            job.video?.let{item->
                 VideoDb(a).use{db->
-                    if(!db.clearTerminalFailure(id))
-                        db.acknowledgeMissingSaved(id)
+                    if(item.status=="done")db.acknowledgeMissingSaved(item.id,item)
+                    else db.changeDisplayed(item){clearTerminalFailure(item.id)}
                 }
             }
         }else{
@@ -150,7 +150,8 @@ object UnifiedDownloadsUi {
         val posterPage:String?=null,
         val reportedProgress:Int?=null,
         val receivingOriginal:Boolean=false,
-        val routeSite:String?=null
+        val routeSite:String?=null,
+        val video:com.asterion.videoflow.Video?=null
     )
     private fun open(a:Activity,uri:String,mime:String,title:String){
         runCatching{
@@ -240,6 +241,7 @@ object UnifiedDownloadsUi {
                     else->State.QUEUED
                 }
                 val retired=ProviderRetirement.isRetired(item.url)
+                val publishing=item.status=="publication_pending"||item.status=="cloud_pending"
                 val verifySelectedHoster=
                     com.asterion.videoflow.NetworkRoute.siteKey(item.url)=="mp4hentai.com" &&
                     item.error.orEmpty().let{reason->
@@ -269,7 +271,7 @@ object UnifiedDownloadsUi {
                         else "Video · Paused by user; "+
                             if(bytes>0L)"$received original retained"
                             else "progress retained"
-                    State.QUEUED->if(item.status=="publication_pending")"Video · Awaiting TeraBox verification"
+                    State.QUEUED->if(publishing)"Video · Awaiting TeraBox verification"
                         else if(journal?.stage in setOf("worker_interrupted","resume_pending")||item.error?.startsWith("Source worker stopped")==true)
                             "Video · Waiting to resume original"+(if(bytes>0)" · $received previously verified" else "")
                         else "Video · Waiting for transfer worker"
@@ -298,7 +300,7 @@ object UnifiedDownloadsUi {
                                     // retry only accepts error rows, so this
                                     // must explicitly requeue a missing receipt.
                                     val accepted=VideoDb(a).use{
-                                        it.retryMissingSaved(item.id)
+                                        it.retryMissingSaved(item)
                                     }
                                     if(!accepted)Toast.makeText(a,
                                         "Saved file changed; recheck before retry",
@@ -321,7 +323,7 @@ object UnifiedDownloadsUi {
                                             com.azrael.galleryflow.SiteLoginActivity.EXTRA_RETRY_VIDEO_ID,
                                             item.id))
                                 }else{
-                                    when(VideoEngine.retrySelectedVideo(a,item.id)){
+                                    when(VideoEngine.retrySelectedVideo(a,item)){
                                         VideoEngine.RetryResult.UNCHANGED->Toast.makeText(a,
                                             "No retry started. The job changed or is still active.",
                                             Toast.LENGTH_LONG).show()
@@ -332,20 +334,20 @@ object UnifiedDownloadsUi {
                                     }
                                 }
                             }
-                            State.ACTIVE,State.QUEUED->VideoEngine.pauseVideo(a,item.id)
-                            State.PAUSED->VideoEngine.resumeVideo(a,item.id)
+                            State.ACTIVE,State.QUEUED->if(!publishing)VideoEngine.pauseVideo(a,item)
+                            State.PAUSED->VideoEngine.resumeVideo(a,item)
                         }
                     },if(present)item.savedUri else null,mime="video/*",
-                    receivedBytes=bytes,
+                    receivedBytes=bytes,video=item,
                     actionText=when(state){
                         State.ACTIVE->"PAUSE"
-                        State.QUEUED->"HOLD"
+                        State.QUEUED->if(publishing)null else "HOLD"
                         State.PAUSED->"RESUME"
                         State.HELD->if(verifySelectedHoster)"VERIFY FILE HOST" else "RETRY"
                         State.FAILED->if(verifySelectedHoster)"VERIFY FILE HOST" else "RETRY"
                         else->null
                     },
-                    onRemove=if(state==State.DONE) ({
+                    onRemove=if(publishing)null else if(state==State.DONE) ({
                         android.app.AlertDialog.Builder(a)
                             .setTitle("Saved video")
                             .setItems(arrayOf(
@@ -355,7 +357,7 @@ object UnifiedDownloadsUi {
                                     "Video",item.title,"",State.DONE,null,0L,{},key=
                                     "video:"+item.id))
                                 else VideoDb(a).use{db->
-                                    if(db.flagWrongOriginal(item.id))
+                                    if(db.changeDisplayed(item){flagWrongOriginal(item.id)})
                                         VideoTransferJournal.record(a,item.id,
                                             "wrong_media",
                                             "Owner reported incorrect selected video")
@@ -363,9 +365,9 @@ object UnifiedDownloadsUi {
                             }.show()
                     }) else ({
                         if(item.status=="done" && !present)
-                            VideoDb(a).use{it.acknowledgeMissingSaved(item.id)}
-                        else VideoEngine.cancelVideo(a.applicationContext,item.id)
-                    }),hasPrimaryAction=!retired || state==State.DONE,
+                            VideoDb(a).use{it.acknowledgeMissingSaved(item.id,item)}
+                        else VideoEngine.cancelVideo(a.applicationContext,item)
+                    }),hasPrimaryAction=!publishing&&(!retired || state==State.DONE),
                     key="video:"+item.id,
                     transferStage=journal?.stage,
                     transferUpdated=journal?.updated?:0L,
@@ -2276,13 +2278,12 @@ object UnifiedDownloadsUi {
                     if(bulkResumable)
                         actions.addView(ui.action(a,"RESUME",true){
                             if(source=="Video"){
-                                VideoDb(a).use{db->
-                                    resumable.forEach{row->
-                                        row.key?.removePrefix("video:")
-                                            ?.toLongOrNull()?.let{db.retry(it)}
+                                val resumed=VideoDb(a).use{db->
+                                    resumable.mapNotNull{it.video}.count{item->
+                                        db.changeDisplayed(item){retry(item.id)}
                                     }
                                 }
-                                VideoEngine.launch(a.applicationContext,false)
+                                if(resumed>0)VideoEngine.launch(a.applicationContext,false)
                                 refresh()
                             }else applyModuleActions(
                                 a,resumable.map{it.action},refresh)

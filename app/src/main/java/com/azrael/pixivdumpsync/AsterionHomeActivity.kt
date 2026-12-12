@@ -955,8 +955,7 @@ class AsterionHomeActivity:Activity(){
             put(c,text(v.title.take(120),13f))
             if(v.error!=null)put(c,text(v.error.take(150),11f,theme.danger))
             if(v.status=="error")put(c,button("RETRY"){
-                VideoDb(this).use{it.retry(v.id)}
-                VideoEngine.launch(this,false);render()
+                VideoEngine.retrySelectedVideo(this,v);render()
             })
             if(v.savedUri!=null)put(c,button("OPEN"){
                 openFile(v.savedUri,"video/*")

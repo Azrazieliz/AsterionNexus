@@ -479,8 +479,8 @@ class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", n
     }
     fun listVideos(limit: Int = 100): List<Video> {
         val out=ArrayList<Video>()
-        readableDatabase.rawQuery("SELECT id,url,title,state,progress,saved_uri,error,watch_id,updated FROM videos ORDER BY CASE state WHEN 'running' THEN 0 WHEN 'queued' THEN 1 ELSE 2 END, updated DESC LIMIT ${limit.coerceIn(1,1000)}", null).use { c ->
-            while(c.moveToNext()) out += Video(c.getLong(0),c.getString(1),c.getString(2),c.getString(3),c.getInt(4),c.getString(5),c.getString(6),c.getLong(7),c.getLong(8))
+        readableDatabase.rawQuery("SELECT id,url,title,state,progress,saved_uri,error,watch_id,updated,lease FROM videos ORDER BY CASE state WHEN 'running' THEN 0 WHEN 'queued' THEN 1 ELSE 2 END, updated DESC LIMIT ${limit.coerceIn(1,1000)}", null).use { c ->
+            while(c.moveToNext()) out += Video(c.getLong(0),c.getString(1),c.getString(2),c.getString(3),c.getInt(4),c.getString(5),c.getString(6),c.getLong(7),c.getLong(8),c.getLong(9))
         }
         return out
     }
@@ -501,7 +501,7 @@ class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", n
     fun listVideosForTab(tab:String,limit:Int=300):List<Video>{
         val where=when(tab){
             "Active"->" WHERE state='running'"
-            "Queued"->" WHERE state IN ('queued','publication_pending')"
+            "Queued"->" WHERE state IN ('queued','publication_pending','cloud_pending')"
             "Saved"->" WHERE state='done'"
             "Held"->" WHERE state IN ('full_only_hold','retry_wait')"
             "Paused"->" WHERE state='paused'"
@@ -509,14 +509,14 @@ class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", n
             else->" WHERE state!='dismissed'"
         }
         val out=ArrayList<Video>()
-        val query="SELECT id,url,title,state,progress,saved_uri,error,watch_id,updated "+
+        val query="SELECT id,url,title,state,progress,saved_uri,error,watch_id,updated,lease "+
             "FROM videos"+where+
             " ORDER BY CASE state WHEN 'running' THEN 0 WHEN 'queued' THEN 1 "+
             "ELSE 2 END, updated DESC LIMIT "+limit.coerceIn(1,1000)
         readableDatabase.rawQuery(query,null).use { c->
             while(c.moveToNext())out+=Video(c.getLong(0),c.getString(1),
                 c.getString(2),c.getString(3),c.getInt(4),c.getString(5),
-                c.getString(6),c.getLong(7),c.getLong(8))
+                c.getString(6),c.getLong(7),c.getLong(8),c.getLong(9))
         }
         return out
     }
@@ -584,6 +584,22 @@ class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", n
             ContentValues().apply { put("progress", percent.coerceIn(0,99)) },
             "id=? AND state='running'", arrayOf(id.toString()))
     }
+    /** Read the exact displayed attempt and mutate it in the same writer
+     * transaction. Stale screens, including old bulk actions, cannot revoke
+     * a replacement selection or a freshly resumed attempt. */
+    internal fun changeDisplayed(item:Video,action:VideoDb.()->Boolean):Boolean {
+        val db=writableDatabase
+        db.beginTransactionNonExclusive()
+        try{
+            val same=db.rawQuery("SELECT 1 FROM videos WHERE id=? AND url=? AND lease=? AND state=? AND COALESCE(saved_uri,'')=?",
+                arrayOf(item.id.toString(),item.url,item.lease.toString(),item.status,
+                    item.savedUri.orEmpty())).use{it.moveToFirst()}
+            if(!same||!action())return false
+            db.setTransactionSuccessful()
+            return true
+        }finally{db.endTransaction()}
+    }
+
     /** Pause is an atomic lease-revocation, not a blind state rewrite.
      * An in-flight success, dismissed row or saved original must not be
      * converted to Paused by a delayed UI event from an older screen.
@@ -700,15 +716,9 @@ class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", n
     /** Manual retry of one missing saved original. A genuine existing file
      * is always protected. The former URI and job identity remain for audit
      * until a replacement selected original is genuinely completed. */
-    fun retryMissingSaved(id:Long):Boolean{
-        val source=readableDatabase.rawQuery(
-            "SELECT url,saved_uri FROM videos WHERE id=? AND state='done'",
-            arrayOf(id.toString())).use{c->
-            if(c.moveToFirst())c.getString(0) to c.getString(1)
-            else null
-        }?:return false
-        if(savedFileReadable(source.second) ||
-            com.azrael.pixivdumpsync.ProviderRetirement.isRetired(source.first))
+    fun retryMissingSaved(item:Video):Boolean{
+        if(item.status!="done" || savedFileReadable(item.savedUri) ||
+            com.azrael.pixivdumpsync.ProviderRetirement.isRetired(item.url))
             return false
         val cv=ContentValues().apply{
             put("state","queued");put("progress",0);put("attempts",0)
@@ -717,18 +727,21 @@ class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", n
             put("updated",System.currentTimeMillis())
         }
         return writableDatabase.update("videos",cv,
-            "id=? AND state='done'",arrayOf(id.toString()))==1
+            "id=? AND url=? AND lease=? AND state='done' AND COALESCE(saved_uri,'')=?",
+            arrayOf(item.id.toString(),item.url,item.lease.toString(),item.savedUri.orEmpty()))==1
     }
 
     /** Acknowledge a broken saved receipt without touching its original
      * URL, media URI, private staging or filesystem. Dismissal prevents
      * automatic reacquisition until the owner explicitly selects Retry. */
-    fun acknowledgeMissingSaved(id:Long):Boolean {
-        val uri=readableDatabase.rawQuery(
-            "SELECT saved_uri FROM videos WHERE id=? AND state='done'",
+    fun acknowledgeMissingSaved(id:Long,expected:Video?=null):Boolean {
+        val (uri,url,lease)=readableDatabase.rawQuery(
+            "SELECT saved_uri,url,lease FROM videos WHERE id=? AND state='done'",
             arrayOf(id.toString())).use{c->
-            if(c.moveToFirst())c.getString(0) else return false
+            if(c.moveToFirst())Triple(c.getString(0),c.getString(1),c.getLong(2)) else return false
         }
+        if(expected!=null&&(expected.id!=id||expected.status!="done"||expected.lease!=lease||
+                expected.url!=url||expected.savedUri!=uri))return false
         if(savedFileReadable(uri))return false
         val cv=ContentValues().apply{
             put("state","dismissed");put("progress",0)
@@ -737,7 +750,8 @@ class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", n
             put("error","Missing saved original acknowledged by user")
         }
         return writableDatabase.update("videos",cv,
-            "id=? AND state='done'",arrayOf(id.toString()))==1
+            "id=? AND url=? AND lease=? AND state='done' AND COALESCE(saved_uri,'')=?",
+            arrayOf(id.toString(),url,lease.toString(),uri.orEmpty()))==1
     }
 
     fun acknowledgeAllMissingSaved():Int {
@@ -918,7 +932,7 @@ class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", n
             put("lease",System.currentTimeMillis())
         }
         return writableDatabase.update("videos",cv,
-            "id=? AND state NOT IN ('done','dismissed')",
+            "id=? AND state NOT IN ('done','dismissed','publication_pending','cloud_pending')",
             arrayOf(id.toString()))==1
     }
     /** Acknowledge and remove terminal error cards without erasing the
@@ -951,13 +965,20 @@ class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", n
             arrayOf(id.toString()))==1
     }
 
-    fun runningIds():List<Long>{
-        val ids=ArrayList<Long>()
-        readableDatabase.rawQuery(
-            "SELECT id FROM videos WHERE state='running'",null).use{rows->
-            while(rows.moveToNext())ids+=rows.getLong(0)
-        }
-        return ids
+    /** Capture exactly the running claims revoked by the bulk transition,
+     * not the set of IDs that happened to be running one snapshot earlier. */
+    internal fun dismissWithClaims():Pair<Int,List<VideoClaimKey>>{
+        val db=writableDatabase
+        db.beginTransactionNonExclusive()
+        try{
+            val keys=ArrayList<VideoClaimKey>()
+            db.rawQuery("SELECT id,lease,url FROM videos WHERE state='running'",null).use{c->
+                while(c.moveToNext())keys+=VideoClaimKey.from(c.getLong(0),c.getLong(1),c.getString(2))
+            }
+            val changed=dismissUnfinished()
+            db.setTransactionSuccessful()
+            return changed to keys
+        }finally{db.endTransaction()}
     }
     /** Clear all unfinished video queue rows atomically; retain saved files.
      * Dismissed URLs remain in SQLite so a site scan cannot re-add them
@@ -968,7 +989,7 @@ class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", n
         writableDatabase.compileStatement(
             "UPDATE videos SET state='dismissed',progress=0,retry_after=0,"+
             "error='Removed from downloads by user',lease=lease+1,updated=? "+
-            "WHERE state NOT IN ('done','dismissed')"
+            "WHERE state NOT IN ('done','dismissed','publication_pending','cloud_pending')"
         ).use{statement->
             statement.bindLong(1,now)
             return statement.executeUpdateDelete()

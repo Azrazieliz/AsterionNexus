@@ -12,16 +12,12 @@ import android.content.Intent
  */
 class VideoCancelPrimaryReceiver:BroadcastReceiver(){
     override fun onReceive(context:Context,intent:Intent){
-        if(intent.action!=VideoEngine.ACTION_CANCEL_LOCAL)return
-        val id=intent.getLongExtra(VideoEngine.EXTRA_VIDEO_ID,-1L)
-        if(id>0L)VideoEngine.cancelInThisProcess(id)
+        VideoEngine.cancelInThisProcess(intent)
     }
 }
 
 class VideoCancelSecondaryReceiver:BroadcastReceiver(){
     override fun onReceive(context:Context,intent:Intent){
-        if(intent.action!=VideoEngine.ACTION_CANCEL_LOCAL)return
-        val id=intent.getLongExtra(VideoEngine.EXTRA_VIDEO_ID,-1L)
-        if(id>0L)VideoEngine.cancelInThisProcess(id)
+        VideoEngine.cancelInThisProcess(intent)
     }
 }

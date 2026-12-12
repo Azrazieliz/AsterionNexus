@@ -20,9 +20,7 @@ class FullVersionUnavailable(message:String):Exception(message)
 object VideoEngine {
     private val busy=AtomicBoolean(false)
     private val executor=Executors.newSingleThreadExecutor()
-    private val stopRequests=java.util.concurrent.ConcurrentHashMap.newKeySet<Long>()
-    private val extractionJobs=java.util.concurrent.ConcurrentHashMap<Long,
-        java.util.concurrent.Future<*>>()
+    private val claimSignals=VideoClaimSignals()
     // Each selected video runs independently; stale tasks left by earlier
     // timed-out publisher extractors must not reject the next selection.
     // Separate pools retain the native transfer lane when Python is stuck.
@@ -55,26 +53,38 @@ object VideoEngine {
     const val ACTION_CANCEL_LOCAL="com.azrael.pixivdumpsync.action.VIDEO_CANCEL_LOCAL"
     const val EXTRA_VIDEO_ID="video_id"
 
-    /** Stop extraction in the same process as the owning Future. */
-    fun cancelInThisProcess(id:Long){
-        val active=extractionJobs[id]?:return
-        stopRequests.add(id)
-        active.cancel(true)
+    const val EXTRA_VIDEO_LEASE="video_lease"
+    const val EXTRA_VIDEO_IDENTITY="video_identity"
+
+    /** A late or old-format broadcast cannot cancel a different attempt. */
+    internal fun cancelInThisProcess(intent:Intent){
+        if(intent.action!=ACTION_CANCEL_LOCAL)return
+        val id=intent.getLongExtra(EXTRA_VIDEO_ID,-1L)
+        val lease=intent.getLongExtra(EXTRA_VIDEO_LEASE,-1L)
+        val identity=intent.getStringExtra(EXTRA_VIDEO_IDENTITY)?:return
+        if(id>0L&&lease>=0L&&identity.length==64)claimSignals.cancel(VideoClaimKey(id,lease,identity))
     }
-    private fun signalCancellation(context:Context,id:Long){
-        cancelInThisProcess(id)
+    private fun signalCancellation(context:Context,key:VideoClaimKey){
+        claimSignals.cancel(key)
         for(type in listOf(VideoCancelPrimaryReceiver::class.java,
                 VideoCancelSecondaryReceiver::class.java)){
             context.sendBroadcast(Intent(context,type).setAction(ACTION_CANCEL_LOCAL)
-                .putExtra(EXTRA_VIDEO_ID,id))
+                .putExtra(EXTRA_VIDEO_ID,key.id)
+                .putExtra(EXTRA_VIDEO_LEASE,key.lease)
+                .putExtra(EXTRA_VIDEO_IDENTITY,key.identity))
         }
     }
-    fun pauseVideo(context:Context,id:Long){
-        // Only cancel if an eligible active/queued row was actually paused.
-        // A stale button must not interrupt a completed or dismissed video.
-        val changed=VideoDb(context).use{it.pause(id)}
-        if(changed)signalCancellation(context,id)
+    private fun revoke(context:Context,item:Video,pauseOnly:Boolean):Boolean {
+        val changed=VideoDb(context).use{db->db.changeDisplayed(item){
+            if(pauseOnly)pause(item.id)else dismiss(item.id)
+        }}
+        if(changed){
+            if(item.status=="running")signalCancellation(context,VideoClaimKey.from(item.id,item.lease,item.url))
+            com.azrael.pixivdumpsync.DownloadStateSignals.changed(context)
+        }
+        return changed
     }
+    fun pauseVideo(context:Context,item:Video)=revoke(context,item,pauseOnly=true)
     private fun stageRoots(context:Context):List<File>{
         val storage=context.getExternalFilesDir(Environment.DIRECTORY_MOVIES)
             ?:context.filesDir
@@ -83,11 +93,6 @@ object VideoEngine {
             File(storage,"videoflow-staging"))
             .distinctBy{it.absolutePath}
     }
-
-    private fun discardCancelledStage(context:Context,id:Long):Long=
-        stageRoots(context).sumOf{root->
-            VideoStaging.discardCancelled(root,id)
-        }
 
     /** Reclaim exact, explicitly cancelled staging only after both isolated
      * worker processes have had ample time to stop. A pause, retry failure,
@@ -113,37 +118,28 @@ object VideoEngine {
         }
     }
 
-    fun cancelVideo(context:Context,id:Long):Boolean{
-        val prior=VideoDb(context).use{it.stateAndUpdated(id)?.first}
-        val changed=VideoDb(context).use{it.dismiss(id)}
-        if(changed){
-            signalCancellation(context,id)
-            // Non-running jobs have no live writer. Running transfers are
-            // cleaned later after their cancelled worker exits, not while it
-            // is still receiving fragments in another process.
-            if(prior!=null && prior!="running")
-                runCatching{discardCancelledStage(context,id)}
-        }
-        return changed
-    }
+    // Never delete a stage on the strength of a pre-cancellation snapshot.
+    // The existing idle tombstone sweep owns eventual cancelled-stage cleanup.
+    fun cancelVideo(context:Context,item:Video)=revoke(context,item,pauseOnly=false)
     fun clearUnfinished(context:Context):Int{
-        val ids=VideoDb(context).use{it.runningIds()}
-        val result=VideoDb(context).use{it.dismissUnfinished()}
-        ids.forEach{signalCancellation(context,it)}
+        val (result,claims)=VideoDb(context).use{it.dismissWithClaims()}
+        claims.forEach{signalCancellation(context,it)}
+        if(result>0)com.azrael.pixivdumpsync.DownloadStateSignals.changed(context)
         return result
     }
-    fun resumeVideo(context:Context,id:Long){
-        retrySelectedVideo(context,id)
+    fun resumeVideo(context:Context,item:Video){
+        retrySelectedVideo(context,item)
     }
 
     internal enum class RetryResult { UNCHANGED, QUEUED, REQUESTED }
 
     /** Downloads must not wake unrelated workers on a rejected transition.
      * A launch request (including a scheduler fallback) is not completion. */
-    internal fun retrySelectedVideo(context:Context,id:Long):RetryResult {
+    internal fun retrySelectedVideo(context:Context,item:Video):RetryResult {
+        val id=item.id
         // A tap on Running/Saved is NOT a retry: do not clear a live
         // worker's stop signal, steal its lease or start a second writer.
-        val changed=VideoDb(context).use{db->
+        val changed=VideoDb(context).use{db->db.changeDisplayed(item){
             if(db.retry(id))true
             else if(db.recoverExpired(id)){
                 // The selected lease was stale, not live. An expired first
@@ -151,9 +147,8 @@ object VideoEngine {
                 // only because the owner explicitly pressed Retry on this row.
                 db.stateAndUpdated(id)?.first=="queued"||db.retry(id)
             }else false
-        }
+        }}
         if(!changed)return RetryResult.UNCHANGED
-        stopRequests.remove(id)
         com.azrael.pixivdumpsync.DownloadStateSignals.changed(context)
         return if(launch(context,false))RetryResult.REQUESTED else RetryResult.QUEUED
     }
@@ -268,12 +263,15 @@ object VideoEngine {
                 onStatus("Downloading ${next.title}")
                 // Atomic claim was already persisted by VideoDb; repeating a
                 // blind state update could steal a paused or replaced job.
-                VideoTransferJournal.record(context,next.id,"preparing")
+                val key=VideoClaimKey.from(next.id,next.lease,next.url)
+                val attempt=claimSignals.begin(key)
                 try {
-                    val uri=downloadOne(context,db,next,nativeOnly=nativeOnly) { percent ->
+                    if(!db.ownsClaim(next.id,next.lease))continue
+                    VideoTransferJournal.record(context,next.id,"preparing")
+                    val uri=downloadOne(context,db,next,attempt,nativeOnly=nativeOnly) { percent ->
                         onStatus("${next.title}: $percent%")
                     }
-                    if(stopRequests.contains(next.id))
+                    if(attempt.stopped)
                         throw java.util.concurrent.CancellationException("Paused")
                     if(!db.completePublicationClaim(next.id,next.lease,uri))
                         throw java.util.concurrent.CancellationException(
@@ -292,15 +290,13 @@ object VideoEngine {
                     if(!db.ownsClaim(next.id,next.lease)){
                         // Another process, pause or restart owns the current
                         // state. Do not overwrite that state from this worker.
-                        stopRequests.remove(next.id)
                         onStatus("Transfer claim released: "+next.title)
                         continue
                     }
-                    if(stopRequests.remove(next.id)){
-                        db.pause(next.id)
-                        VideoTransferJournal.record(context,next.id,"paused")
-                        onStatus("Paused video: "+next.title)
-                    }else if(VideoErrorDetail.workerInterrupted(t) ||
+                    // Pause/cancel was committed by the owner before the
+                    // signal. Never repeat an unscoped write from a callback.
+                    if(attempt.stopped)continue
+                    if(VideoErrorDetail.workerInterrupted(t) ||
                         Thread.currentThread().isInterrupted){
                         if(db.workerInterrupted(next.id,next.lease)){
                             VideoTransferJournal.record(context,next.id,"worker_interrupted")
@@ -332,7 +328,7 @@ object VideoEngine {
                             failedAt+"/"+category+": "+reason)
                         onStatus(if(waiting)"Retry scheduled: ${next.title}" else "Failed ${next.title}")
                     }
-                }
+                }finally{claimSignals.release(key,attempt)}
             }
             }
 
@@ -579,7 +575,7 @@ object VideoEngine {
                onStatus: (String)->Unit = {}) =
         executor.submit { work(context,scan,onStatus,targetHost) }
     private fun downloadOne(context: Context, db: VideoDb, item: Video,
-                            nativeOnly:Boolean=false,status:(Int)->Unit): String {
+                            attempt:VideoClaimSignals.Attempt,nativeOnly:Boolean=false,status:(Int)->Unit): String {
         // Native yt-dlp may run in a read-only working directory on Android.
         // Force every output and .part file into a writable private staging area.
         val previous=File(context.cacheDir,"videoflow-staging/${item.id}")
@@ -656,10 +652,10 @@ object VideoEngine {
             val executionPool=if(NetworkRoute.siteKey(item.url)=="javideo.net")
                 javideoPlayerExecutor else publisherExecutor
             val future=executionPool.submit<T>{inspect()}
-            extractionJobs[item.id]=future
+            attempt.attach(future)
             try {
                 while(true){
-                    if(stopRequests.contains(item.id) || Thread.currentThread().isInterrupted ||
+                    if(attempt.stopped || Thread.currentThread().isInterrupted ||
                         !db.touchClaim(item.id,item.lease))
                         throw java.util.concurrent.CancellationException("Transfer paused or superseded")
                     val now=android.os.SystemClock.elapsedRealtime()
@@ -693,7 +689,7 @@ object VideoEngine {
                 throw java.util.concurrent.CancellationException("Publisher inspection interrupted")
             }finally{
                 future.cancel(true)
-                extractionJobs.remove(item.id,future)
+                attempt.detach(future)
                 VideoExecutionPools.discardCancelled(executionPool)
             }
         }
@@ -710,7 +706,7 @@ object VideoEngine {
         var signedRuntimePrimed=false
         fun executeControlled(link:String,referer:String?=null,
                               verifiedFirstPartyMp4:Boolean=false) {
-            if(stopRequests.contains(item.id))
+            if(attempt.stopped)
                 throw java.util.concurrent.CancellationException("Video paused")
             checkSourceConnectionBudget()
             // A user can connect the selected external video host (VOE,
@@ -796,7 +792,7 @@ object VideoEngine {
                             status(percent)
                         },
                         cancelled={
-                            stopRequests.contains(item.id) ||
+                            attempt.stopped ||
                             Thread.currentThread().isInterrupted ||
                             !db.ownsClaim(item.id,item.lease)
                         })
@@ -818,7 +814,7 @@ object VideoEngine {
                             status(percent)
                         },
                         cancelled={
-                            stopRequests.contains(item.id) ||
+                            attempt.stopped ||
                             Thread.currentThread().isInterrupted ||
                             !db.ownsClaim(item.id,item.lease)
                         },
@@ -837,7 +833,7 @@ object VideoEngine {
                         VideoTransferJournal.record(context,item.id,"original_engine")
                         val exit=LegacyYtDlpTransfer.download(context,link,referer,
                             selected,proxy,parent,template,quality){percent->
-                            if(stopRequests.contains(item.id) ||
+                            if(attempt.stopped ||
                                 Thread.currentThread().isInterrupted ||
                                 !db.ownsClaim(item.id,item.lease))
                                 throw java.util.concurrent.CancellationException(
@@ -862,7 +858,7 @@ object VideoEngine {
                     try {
                         if(manifest)typed() else legacy()
                     }catch(primary:Exception){
-                        if(stopRequests.contains(item.id) ||
+                        if(attempt.stopped ||
                             Thread.currentThread().isInterrupted)
                             throw java.util.concurrent.CancellationException("Video paused")
                         // A partially received original is resumable by the
@@ -893,7 +889,7 @@ object VideoEngine {
                     }
                 }
             }
-            extractionJobs[item.id]=future
+            attempt.attach(future)
             val start=android.os.SystemClock.elapsedRealtime()
             val attemptWallStart=System.currentTimeMillis()
             var lastAssemblyTick=attemptWallStart-1L
@@ -904,7 +900,7 @@ object VideoEngine {
             VideoTransferJournal.record(context,item.id,"transfer")
             try{
                 while(true){
-                    if(stopRequests.contains(item.id) ||
+                    if(attempt.stopped ||
                         Thread.currentThread().isInterrupted)
                         throw java.util.concurrent.CancellationException("Video paused")
                     val now=android.os.SystemClock.elapsedRealtime()
@@ -990,7 +986,7 @@ object VideoEngine {
                 future.cancel(true)
                 throw t
             }finally{
-                extractionJobs.remove(item.id,future)
+                attempt.detach(future)
                 // Interrupted yt-dlp operations may never stop immediately.
                 // Do not retain cancelled pending FutureTasks forever.
                 VideoExecutionPools.discardCancelled(
@@ -1014,11 +1010,11 @@ object VideoEngine {
                 ensureExtractor(context)
                 EmbeddedYtDlpMetadata.inspect(link,referer,selected,proxy)
             }
-            extractionJobs[item.id]=future
+            attempt.attach(future)
             lateinit var json:JSONObject
             try{
                 while(true){
-                    if(stopRequests.contains(item.id) ||
+                    if(attempt.stopped ||
                         Thread.currentThread().isInterrupted)
                         throw java.util.concurrent.CancellationException("Video paused")
                     if(!db.touchClaim(item.id,item.lease))
@@ -1048,7 +1044,7 @@ object VideoEngine {
                 future.cancel(true)
                 throw t
             }finally{
-                extractionJobs.remove(item.id,future)
+                attempt.detach(future)
                 VideoExecutionPools.discardCancelled(metadataExecutor)
             }
             val duration=json.optDouble("duration",0.0)
@@ -1308,7 +1304,7 @@ object VideoEngine {
             // never accepted as a downloaded original.
             if(!downloaded)for(source in publisherOriginals.getOrDefault(emptyList())){
                 checkSourceConnectionBudget()
-                if(stopRequests.contains(item.id))
+                if(attempt.stopped)
                     throw java.util.concurrent.CancellationException("Video paused")
                 if(FullLengthVideoPolicy.isExplicitPreview(item.title,source.url))
                     continue
@@ -1552,7 +1548,7 @@ object VideoEngine {
                     throw java.util.concurrent.TimeoutException(
                         "Selected publisher exhausted its total original "+
                         "resolution budget")
-                if(stopRequests.contains(item.id))
+                if(attempt.stopped)
                     throw java.util.concurrent.CancellationException("Video paused")
                 if(ArchivebateSelectedMedia.isSelectedEmbed(item.url,candidate)){
                     // This selected /watch/<id> points to an actual Mixdrop
@@ -1687,7 +1683,7 @@ object VideoEngine {
                     }
                 }
             }
-        if(stopRequests.contains(item.id))
+        if(attempt.stopped)
             throw java.util.concurrent.CancellationException("Video paused")
         if(!downloaded){
             checkSourceConnectionBudget()
@@ -1811,7 +1807,7 @@ object VideoEngine {
             "opus"->"audio/ogg"
             else->"application/octet-stream"
         }
-        check(!stopRequests.contains(item.id)&&db.ownsClaim(item.id,item.lease)){"Transfer claim released"}
+        check(!attempt.stopped&&db.ownsClaim(item.id,item.lease)){"Transfer claim released"}
         val original=file.inputStream().buffered().use{input->
             com.asterion.nexus.NexusRegistry(context).ingestForPublication(
                 input,name,mime,"downloader/videos","device",item.url,file.length(),null)
