@@ -36,7 +36,12 @@ internal class NexusCreatorCurriculum(
     private val mesh = profile == "E03"
     private val geometryWindows = JSONArray()
     private val token = mesh || profile == "E07" || profile == "E09"
-    private val predictionPort = if (token) "logits" else "prediction"
+    private var subject: NexusCreatorSubject? = null
+    private val predictionPort: String get() = when {
+        subject != null -> "mask_logits"
+        token -> "logits"
+        else -> "prediction"
+    }
     private val spatial = profile in setOf("E01", "E02", "E08")
     private val length = when {
         spatial -> 64
@@ -63,7 +68,7 @@ internal class NexusCreatorCurriculum(
         profile == "E08" -> "binary_cross_entropy"
         else -> "mse"
     }
-    private val task = when (profile) {
+    private val task: String get() = when (profile) {
         "E01" -> "drawing.srgb-flow"
         "E02" -> "scene.linear-radiance-flow"
         // Preserve the signed study key so an old normal-only job resumes
@@ -73,7 +78,7 @@ internal class NexusCreatorCurriculum(
         "E05" -> "audio.stereo-continuation"
         "E06" -> "voice.waveform-continuation"
         "E07" -> "writing.next-literal"
-        "E08" -> "perception.spatial-correspondence"
+        "E08" -> if (subject != null) "perception.subject-mask" else "perception.spatial-correspondence"
         "E09" -> "creator.structure-continuation"
         else -> error("Unknown execution profile")
     }
@@ -203,10 +208,15 @@ internal class NexusCreatorCurriculum(
                 JSONObject().put("tokens", contract("literal-tokens")).put("native", contract("preceding-bytes"))
                 else JSONObject().put("x", contract("source")))
             .put("outputs", JSONObject().put(predictionPort, contract("prediction")))
-        val graph = program()
+        val graph = if (subject == null) program() else NexusCreatorPerception.graph(declarations,nodes)
         val source = JSONObject().put("author", "asterion-developed").put("task", task)
             .put("approvalBinding", approvalBinding).put("purpose", "private-component-study")
             .put("preparation", "nexus-direct-originals/1")
+        subject?.let {
+            it.describe(source,samples)
+            boundary.put("inputs",JSONObject().put("image",contract("image")).put("native",contract("image-context")))
+            boundary.put("outputs",JSONObject().put("mask_logits",contract("subject-mask")))
+        }
         codec?.let { coder ->
             coder.append(graph, declarations)
             source.put("ownedArchitecture", coder.architecture()).put("mediaRoot", coder.member)
@@ -254,6 +264,7 @@ internal class NexusCreatorCurriculum(
         val stage = JSONObject().put("entry", task).put("corpus", "local").put("weight", 1)
             .put("inputs", if (token) JSONObject().put("tokens","input").put("native","native") else JSONObject().put("x", "input"))
             .put("objectives", JSONArray().put(objective))
+        if (subject != null) stage.put("inputs",JSONObject().put("image","input").put("native","native"))
         if (mesh) {
             NexusCreatorGeometry.inputs.forEach { stage.getJSONObject("inputs").put(it, it) }
             NexusCreatorGeometry.objectives(stage.getJSONArray("objectives"))
@@ -271,6 +282,23 @@ internal class NexusCreatorCurriculum(
             .put("learning_rate", .001).put("weight_decay", .001).put("gradient_clip", 1.0)
             .put("checkpoint_every", CHECKPOINT).put("device", "cpu").put("maximum_sample_bytes", 262144)
             .put("stages", JSONArray().put(stage))
+    }
+
+    /** The archive is an explicit opt-in to a different study. Existing
+     * plain-image studies keep their original task, source and graph. */
+    fun perception(sha: String, data: ByteArray, count: Int,
+                   image: (ByteArray) -> NexusCreatorExamples.Pixels,
+                   frame: (ByteArray,Int,Int) -> IntArray, check: () -> Unit,
+                   emit: (List<Number>,List<Number>) -> Unit) {
+        require(profile == "E08")
+        if (data.size >= 4 && data[0] == 80.toByte() && data[1] == 75.toByte() &&
+            data[2] == 3.toByte() && data[3] == 4.toByte()) {
+            val pairs = subject ?: NexusCreatorSubject().also { subject = it }
+            pairs.add(data,sha,count,samples.length(),frame,check,emit)
+        } else {
+            require(subject == null)
+            NexusCreatorExamples.image(image(data),profile,sha,count,emit)
+        }
     }
 
     fun geometry(sha: String, data: ByteArray, count: Int, check: () -> Unit,
@@ -312,8 +340,14 @@ internal class NexusCreatorCurriculum(
         prepare(count) { x, y ->
             require(samples.length() - before < count)
             val fields = JSONObject()
-            if (!mesh) fields.put("target", tensor(targetShape, y))
-            if (mesh) {
+            if (!mesh && subject == null) fields.put("target", tensor(targetShape, y))
+            if (subject != null) {
+                val model = NexusCreatorPerception
+                val countImage = model.imageShape.fold(1, Int::times)
+                fields.put("input", tensor(model.imageShape, x.take(countImage)))
+                    .put("native", tensor(model.contextShape, x.drop(countImage)))
+                    .put("target", tensor(model.targetShape, y))
+            } else if (mesh) {
                 NexusCreatorGeometry.bind(fields, x, y, geometryWindows.getJSONObject(samples.length()))
             } else if (token) {
                 require(x.size == length + MEMORY && (x + y).all {

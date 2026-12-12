@@ -57,7 +57,7 @@ class NexusCreatorCoreTest {
     // test compiler does not expose java.desktop; real Android bitmap decode
     // remains covered by the separate instrumented Creator fixture.
     private val pngSig = byteArrayOf(137.toByte(), 80, 78, 71, 13, 10, 26, 10)
-    private fun fixturePng(pixels: IntArray, w: Int, h: Int): ByteArray {
+    internal fun fixturePng(pixels: IntArray, w: Int, h: Int): ByteArray {
         val result = ByteArrayOutputStream()
         val out = DataOutputStream(result)
         out.write(pngSig)

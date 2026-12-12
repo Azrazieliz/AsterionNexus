@@ -130,7 +130,9 @@ internal object NexusCreatorCore {
                 try {
                     training.add(sha) { count, emit ->
                         when (profile) {
-                            "E01", "E02", "E08" -> NexusCreatorExamples.image(NexusCreatorEvidence.image(data), profile, sha, count, emit)
+                            "E08" -> training.perception(sha, data, count, NexusCreatorEvidence::image,
+                                NexusCreatorEvidence::frame, signal::throwIfCanceled, emit)
+                            "E01", "E02" -> NexusCreatorExamples.image(NexusCreatorEvidence.image(data), profile, sha, count, emit)
                             "E03" -> training.geometry(sha, data, count, signal::throwIfCanceled, emit)
                             "E04" -> training.motion(sha, data, count, NexusCreatorEvidence::frame,
                                 signal::throwIfCanceled, progress, emit)

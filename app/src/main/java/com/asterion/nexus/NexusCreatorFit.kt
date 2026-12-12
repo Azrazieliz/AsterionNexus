@@ -66,14 +66,17 @@ internal data class NexusCreatorFit(
             "E06" -> if (currentPlan) "Voice · waveform continuation, next-block acoustics"
                 else "Voice · waveform continuation"
             "E07" -> "Writing · next text unit"
-            "E08" -> "Perception · matching spatial positions"
+            "E08" -> if (currentPlan) "Perception · match image regions or learn a subject mask"
+                else "Perception · retained signed study"
             "E09" -> "File Creator · structure continuation"
             else -> error("Unknown learning component")
         } + if (currentPlan && profile in NexusCreatorCodec.supported) " and codec reconstruction" else ""
 
         fun needs(profile: String): String = when (profile) {
             "E01", "E02" -> "Opaque PNG, JPEG or WebP images, at least 8 × 8 pixels"
-            "E08" -> "Opaque PNG, JPEG or WebP images with spatial colour variation, at least 8 × 8 pixels"
+            "E08" -> "Opaque PNG, JPEG or WebP images with spatial colour variation (8 × 8 or larger), " +
+                "or construction ZIPs with image.png, a matching black-and-white subject-mask.png " +
+                "(16–1024 pixels per side) and construction.txt. One input type per study. No review labels."
             "E03" -> "Wavefront OBJ meshes, at least 16 triangular faces"
             "E04" -> "Calibrated two-hinge ZIP: at least 17 RGB frames, rig, camera, clock and SHA-256 manifest"
             "E05", "E06" -> "PCM16 WAV, mono or stereo, 8–192 kHz, at least 32 sample frames. Use one sample rate for all files"

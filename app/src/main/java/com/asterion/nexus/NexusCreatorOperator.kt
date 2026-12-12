@@ -42,6 +42,13 @@ internal object NexusCreatorOperator {
         "contraction" to listOf("batch_matmul"), "join" to listOf("concat"))
     private val classIndex = families.values.flatMapIndexed { index, ops -> ops.map { it to index } }.toMap()
 
+    // Keep every previous signed trace's operator inventory unchanged.
+    // These are layout transformations in the owned multiscale mask path.
+    private fun classes(graph: JSONObject): Map<String,Int> =
+        if (graph.optString("entry") == "perception" && graph.getJSONObject("outputs").has("mask_logits"))
+            classIndex + mapOf("expand" to classIndex.getValue("reshape"),"bilinear" to classIndex.getValue("reshape"))
+        else classIndex
+
     data class Source(val job: String, val profile: String, val binding: String,
                       val digest: String, val requestSha: String) {
         init {
@@ -72,6 +79,12 @@ internal object NexusCreatorOperator {
         val src = arch.getJSONObject("source")
         val programs = arch.getJSONObject("programs")
         val graph = programs.optJSONObject(src.optString("task")) ?: return false
+        if (graph.optString("entry") == "perception" &&
+            (request.getString("profile") != "E08" || src.optString("task") != "perception.subject-mask" ||
+                src.optString("partition") != "construction" || src.optString("imageScope") != "image" ||
+                src.optString("maskScope") != "subject" ||
+                !p.same(graph,NexusCreatorPerception.graph(JSONObject(),JSONArray())))) return false
+        val admitted = classes(graph)
         val nodes = graph.getJSONArray("nodes")
         return src.optString("author") == "asterion-developed" &&
             src.optString("purpose") == "private-component-study" &&
@@ -79,7 +92,7 @@ internal object NexusCreatorOperator {
             arch.getString("profile") == request.getString("profile") &&
             programs.length() == 1 && graph.getString("origin") == "asterion-developed" &&
             nodes.length() in 1..64 && (0 until nodes.length()).all {
-                nodes.getJSONObject(it).getString("op") in classIndex
+                nodes.getJSONObject(it).getString("op") in admitted
             }
     }
 
@@ -151,6 +164,7 @@ internal object NexusCreatorOperator {
     }
 
     private fun events(graph: JSONObject, progress: JSONObject, root: File, check: () -> Unit): List<Event> {
+        val admitted = classes(graph)
         val rows = progress.getJSONObject("checkpoint").getJSONObject("parameters")
         val params = graph.getJSONObject("parameters")
         val inputs = graph.getJSONObject("inputs")
@@ -175,7 +189,7 @@ internal object NexusCreatorOperator {
             check()
             val node = nodes.getJSONObject(i)
             val op = node.getString("op")
-            val family = classIndex.getValue(op)
+            val family = admitted.getValue(op)
             val id = node.getString("id")
             val shape = node.getJSONArray("shape")
             val edges = node.getJSONArray("inputs")
@@ -308,6 +322,7 @@ internal object NexusCreatorOperator {
         val trace = events(actual,result,root,check)
         val proposal = proposal(parent)
         val source = proposal.getJSONObject("architecture").getJSONObject("source")
+        source.put("opClasses",JSONObject(classes(actual)))
         val samples = examples(trace,parent.digest,source)
         val authority = JSONObject().put("partition","construction").put("learningAllowed",true)
             .put("sealedTruth",false).put("originals",JSONArray().put(parent.digest))
