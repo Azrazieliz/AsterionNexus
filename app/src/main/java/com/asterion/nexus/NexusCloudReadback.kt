@@ -23,7 +23,8 @@ internal object NexusCloudReadback {
         fun active(){if(stop()||Thread.currentThread().isInterrupted)throw Stopped()}
         active()
         try{return attempt(false)}catch(first:IOException){
-            if(!allowed||(first !is Incomplete&&first !is ChecksumMismatch))throw first
+            if(!allowed||(first !is Incomplete&&first !is ChecksumMismatch&&
+                first !is com.openlocal.office.core.FgCloudRevision.IncompleteInitialRange))throw first
             active()
             confirm()
             active()

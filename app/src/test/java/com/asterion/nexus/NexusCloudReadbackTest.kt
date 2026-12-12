@@ -63,6 +63,38 @@ class NexusCloudReadbackTest {
         }
     }
 
+    @Test fun exactInitialPrefixNeedsIndependentWholeBodyNotAResume() {
+        val n=source.size.toLong()
+        val pin=com.openlocal.office.core.FgCloudRevision.Selection("/selected.jpg",44L,n,1760000000000L)
+        val events=mutableListOf<String>()
+        val proof=NexusCloudReadback.retryFresh(true,{false},{events+="confirm"}){complete->
+            events+=if(complete)"whole" else "ranged"
+            if(!complete)pin.rejectInitialPrefix(0L,0L,1L,n,2L)
+            read(ByteArrayInputStream(source))
+        }
+        assertEquals(digest("SHA-256"),proof)
+        assertEquals(listOf("ranged","confirm","whole"),events)
+        // These malformed headers and non-initial requests must NOT be
+        // classified as retryable prefixes by the provider's special case.
+        for(total in listOf(-1L,n-1L,n+1L))pin.rejectInitialPrefix(0L,0L,1L,total,2L)
+        pin.rejectInitialPrefix(4L,4L,5L,n,2L)
+        pin.rejectInitialPrefix(0L,2L,3L,n,2L)
+        pin.rejectInitialPrefix(0L,0L,n-1L,n,n)
+        pin.rejectInitialPrefix(0L,0L,1L,n,3L)
+        assertThrows(IOException::class.java){
+            NexusCloudReadback.retryFresh(false,{false},{error("No retry permitted")}){complete->
+                assertFalse(complete)
+                pin.rejectInitialPrefix(0L,0L,1L,n,-1L)
+            }
+        }
+        assertThrows(IOException::class.java){
+            NexusCloudReadback.retryFresh(true,{false},{error("No retry on a different revision")}){complete->
+                assertFalse(complete)
+                throw IOException("Cloud media range does not match the selected original")
+            }
+        }
+    }
+
     @Test fun noRetryAcrossSinkSelectionOrCancellationAndNoThirdRead() {
         for (mode in listOf("sink","replaced","cancelled","badAgain")) {
             var calls=0

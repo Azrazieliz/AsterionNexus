@@ -9,6 +9,12 @@ public final class FgCloudRevision {
 
     /** Provider revision evidence, not a byte digest or immutable CDN lease.
      * Retain both the object identity and the precise observed metadata. */
+    public static final class IncompleteInitialRange extends java.io.IOException {
+        private IncompleteInitialRange(){
+            super("Provider returned only a prefix of the selected original");
+        }
+    }
+
     public static final class Selection {
         public final String path;
         public final long objectId,size,modified;
@@ -26,6 +32,15 @@ public final class FgCloudRevision {
                 !matches(details.optString("path"),details.optLong("fs_id",-1),
                     details.optLong("size",-1),details.optLong("server_mtime",-1)))
                 throw new java.io.IOException("Selected cloud original changed or cannot be verified; reopen the folder");
+        }
+        /** Some CDNs cap an open-ended range. A correctly described prefix
+         * still cannot be used as an original. Only this narrow case is a
+         * candidate for a fresh whole-body read after revalidating the pin.
+         * All other range checks remain mandatory in the caller. */
+        public void rejectInitialPrefix(long offset,long first,long last,long total,long declared)
+                throws IncompleteInitialRange{
+            if(offset==0L&&first==0L&&last>=0L&&size>0L&&total==size&&last<size-1L&&
+               (declared<0L||declared==last+1L))throw new IncompleteInitialRange();
         }
         public String suffix(){return size+"~"+objectId+"~"+modified;}
     }

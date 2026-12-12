@@ -1329,6 +1329,8 @@ public final class FgTeraboxClient {
                         if(!range.matches())throw new IOException("Cloud media byte-range mismatch");
                         long first=Long.parseLong(range.group(1)),last=Long.parseLong(range.group(2));
                         long total=range.group(3).equals("*")?-1L:Long.parseLong(range.group(3));
+                        if(revision!=null&&expectedLength==revision.size)
+                            revision.rejectInitialPrefix(offset,first,last,total,c.getContentLengthLong());
                         if(first!=offset||last<first||(total>=0&&last!=total-1L)||
                            (expectedLength>=0&&total!=expectedLength))
                             throw new IOException("Cloud media range does not match the selected original");
