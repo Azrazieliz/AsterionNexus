@@ -754,11 +754,13 @@ internal fun NexusCloudMediaPane(
                     contentPadding=PaddingValues(8.dp),horizontalArrangement=Arrangement.spacedBy(8.dp),
                     verticalArrangement=Arrangement.spacedBy(10.dp)){
                     items(rows,key={it.version}){item->
-                        val bitmap=cloudPreview(item,clients,previewDispatcher,true)
+                        val state=cloudPreviewState(item,clients,previewDispatcher,true)
+                        val bitmap=state.image
                         Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
                             .combinedClickable(onClick={open(item)},onLongClick={toggle(item)})){
                             Box(Modifier.fillMaxWidth().aspectRatio(.70f).background(NexusVisual.panel),contentAlignment=Alignment.Center){
                                 if(bitmap!=null)Image(bitmap.asImageBitmap(),item.name,Modifier.fillMaxSize(),contentScale=ContentScale.Fit)
+                                else if(item.version !in selectedKeys)NexusPreviewRecovery(item.name,state)
                                 else NexusMediaGlyph("book",NexusVisual.muted,Modifier.size(34.dp))
                                 if(item.version in selectedKeys)Surface(Modifier.align(Alignment.TopStart).padding(6.dp),shape=RoundedCornerShape(20.dp),color=NexusVisual.panel){Text("Selected",Modifier.padding(6.dp),color=NexusVisual.silver,fontSize=11.sp)}
                             }
@@ -794,7 +796,8 @@ internal fun NexusCloudMediaPane(
                     restoreCanPage=hasMore&&!busy,onMissingAnchor={requestMore()}){item,cellSize,onRatio->
                         val book=NexusFolderPolicy.visible("Books",item.path,item.mime,false)
                         val visual=book||item.mime.startsWith("image/")||item.mime.startsWith("video/")
-                        val bitmap=if(visual)cloudPreview(item,clients,previewDispatcher,book) else null
+                        val state=if(visual)cloudPreviewState(item,clients,previewDispatcher,book) else null
+                        val bitmap=state?.image
                         bitmap?.let{image->SideEffect{onRatio(image.width.toFloat()/image.height.coerceAtLeast(1))}}
                         val chosen=item.version in selectedKeys
                         Box(cellSize
@@ -803,6 +806,8 @@ internal fun NexusCloudMediaPane(
                             contentAlignment=Alignment.Center){
                             if(bitmap!=null){
                                 Image(bitmap.asImageBitmap(),item.name,Modifier.fillMaxSize(),contentScale=ContentScale.Fit)
+                            }else if(state!=null&&!chosen){
+                                NexusPreviewRecovery(item.name,state)
                             }else{
                                 Column(Modifier.padding(9.dp),horizontalAlignment=Alignment.CenterHorizontally){
                                     if(visual)NexusMediaGlyph("image",NexusVisual.muted,Modifier.size(16.dp))
@@ -1107,29 +1112,35 @@ private fun cloudPreview(
     book: Boolean,
     onCard: (() -> Unit)? = null,
     allowOriginal:Boolean=true
-): Bitmap? {
+): Bitmap? = cloudPreviewState(item,clients,dispatcher,book,onCard,allowOriginal).image
+
+@Composable
+private fun cloudPreviewState(
+    item: CloudMedia,
+    clients: ConcurrentHashMap<String, FgTeraboxClient>,
+    dispatcher: kotlinx.coroutines.CoroutineDispatcher,
+    book: Boolean,
+    onCard: (() -> Unit)? = null,
+    allowOriginal:Boolean=true
+): HomePreview {
     val context = LocalContext.current
     val classifyPng = onCard != null && item.mime == "image/png"
     val warm=remember(item.version,book,classifyPng){
         if(classifyPng&&cloudCardTypes.get(item.version)==true)null
         else NexusMediaPreviews.cachedCloud(context,item.scope,item.path,item.size,item.modified,item.objectId,book)
     }
-    val bitmap by key(item.version,book,classifyPng,allowOriginal){produceState<Bitmap?>(warm,item.version,book,classifyPng,allowOriginal){
+    val state=homePreview("cloud:$book:$classifyPng:$allowOriginal:${item.version}",warm){publish,onFailure->
         if(book){
-            if(warm==null)value=try{
-                runInterruptible(dispatcher){
-                    NexusBookCovers.load(context,item.uri,item.name,item.size,item.modified,item.objectId)
-                }
-            }catch(cancelled:CancellationException){throw cancelled}catch(_:Exception){null}
-            catch(_:OutOfMemoryError){null}
+            if(warm==null)publish(runInterruptible(dispatcher){
+                NexusBookCovers.load(context,item.uri,item.name,item.size,item.modified,item.objectId)
+            })
         }else{
-            // The costly PNG original-tail test must not block first pixels
-            // for ordinary artwork. Run it in the existing bounded lane
-            // independently and remove only a positively identified card.
-            NexusMediaPreviews.progressive(context,item.uri,item.version,item.size,item.modified,
-                item.parent,item.listingPage,item.objectId,warm,allowOriginal){value=it}
+            // The same bounded quick/original workers deliver pixels first.
+            // A later upgrade failure must not discard an existing preview.
+            NexusMediaPreviews.observePreview(context,item.uri,item.version,item.size,item.modified,
+                item.parent,item.listingPage,item.objectId,warm,allowOriginal,onFailure,publish)
         }
-    }}
+    }
     LaunchedEffect(item.version,classifyPng){
         if(classifyPng){
             kotlinx.coroutines.delay(750L)
@@ -1143,7 +1154,7 @@ private fun cloudPreview(
             if(known==true)onCard?.invoke()
         }
     }
-    return bitmap
+    return state
 }
 
 private val cloudCardTypes = LruCache<String, Boolean>(8192)

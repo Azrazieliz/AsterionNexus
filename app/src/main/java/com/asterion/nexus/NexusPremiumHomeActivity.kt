@@ -1382,6 +1382,24 @@ private fun NexusBookCoverFlow(
     }
 }
 
+@Composable
+internal fun NexusPreviewRecovery(name:String,state:HomePreview){
+    BoxWithConstraints(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){
+        val showTitle=maxHeight>=72.dp
+        val status=if(state.failed)"Failed" else "Unavailable"
+        val retryLabel=if(maxWidth>=142.dp)"$status · Retry" else "Retry"
+        Column(horizontalAlignment=Alignment.CenterHorizontally){
+            if(showTitle)Text(name,color=SilverColor,fontSize=12.sp,
+                maxLines=1,overflow=TextOverflow.Ellipsis,modifier=Modifier.padding(horizontal=4.dp))
+            if(state.loading)LinearProgressIndicator(Modifier.fillMaxWidth(.6f).height(2.dp))
+            else TextButton(onClick=state.retry,contentPadding=PaddingValues(horizontal=4.dp),
+                modifier=Modifier.semantics{contentDescription="Preview $status. Retry: "+name}){
+                Text(retryLabel,maxLines=1,fontSize=12.sp)
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun NexusContentCard(
@@ -1416,20 +1434,7 @@ private fun NexusContentCard(
                         modifier=Modifier.fillMaxSize(),
                         contentScale=ContentScale.Fit)
                 }else if(visual&&!selected){
-                    BoxWithConstraints(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){
-                        val showTitle=maxHeight>=72.dp
-                        val status=if(state.failed)"Failed" else "Unavailable"
-                        val retryLabel=if(maxWidth>=142.dp)"$status · Retry" else "Retry"
-                        Column(horizontalAlignment=Alignment.CenterHorizontally){
-                            if(showTitle)Text(item.displayName,color=SilverColor,fontSize=12.sp,
-                                maxLines=1,overflow=TextOverflow.Ellipsis,modifier=Modifier.padding(horizontal=4.dp))
-                            if(state.loading)LinearProgressIndicator(Modifier.fillMaxWidth(.6f).height(2.dp))
-                            else TextButton(onClick=state.retry,contentPadding=PaddingValues(horizontal=4.dp),
-                                modifier=Modifier.semantics{contentDescription="Preview $status. Retry: "+item.displayName}){
-                                Text(retryLabel,maxLines=1,fontSize=12.sp)
-                            }
-                        }
-                    }
+                    NexusPreviewRecovery(item.displayName,state)
                 }else{
                     Text(item.displayName,color=SilverColor,fontSize=12.sp,maxLines=3,
                         overflow=TextOverflow.Ellipsis,modifier=Modifier.padding(6.dp))

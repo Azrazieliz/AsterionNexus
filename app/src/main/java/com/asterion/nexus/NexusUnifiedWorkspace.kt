@@ -2127,18 +2127,17 @@ private fun NexusCloudContentTile(
             NexusMediaPreviews.cachedCloud(ctx,accountScope,it,entry.size,entry.modified,entry.objectId,book)
         }
     }
-    val preview by produceState<Bitmap?>(warm,revisionKey,book){
-        if(!entry.folder&&visual&&uri!=null){
+    val state=if(!entry.folder&&visual&&uri!=null){
+        homePreview("$uri:$book:$revisionKey",warm){publish,onFailure->
             if(book){
-                if(value==null)value=try{
-                    kotlinx.coroutines.runInterruptible(Dispatchers.IO){
-                        NexusBookCovers.load(ctx,uri,entry.title,entry.size,entry.modified,entry.objectId)
-                    }
-                }catch(cancelled:CancellationException){throw cancelled}catch(_:Exception){null}
-            }else NexusMediaPreviews.progressive(ctx,uri,revisionKey,entry.size,entry.modified,
-                folder,entry.listingPage.takeIf{it>0}?:page,entry.objectId,warm,true){value=it}
+                if(warm==null)publish(kotlinx.coroutines.runInterruptible(Dispatchers.IO){
+                    NexusBookCovers.load(ctx,uri,entry.title,entry.size,entry.modified,entry.objectId)
+                })
+            }else NexusMediaPreviews.observePreview(ctx,uri,revisionKey,entry.size,entry.modified,
+                folder,entry.listingPage.takeIf{it>0}?:page,entry.objectId,warm,true,onFailure,publish)
         }
-    }
+    }else null
+    val preview=state?.image
     // Never reflow a visible grid when pixels arrive. Use previously learned
     // ratios on the next entry, and retain measurements for later sessions.
     val ratio=remember(revisionKey,visual){
@@ -2152,8 +2151,9 @@ private fun NexusCloudContentTile(
         .background(if(entry.folder)C_CARD else NexusVisual.imageBackdrop)
         .combinedClickable(onClick=onOpen,onLongClick=if(entry.folder)null else onDetails)){
         Box(Modifier.fillMaxWidth().aspectRatio(ratio),contentAlignment=Alignment.Center){
-            if(preview!=null)Image(preview!!.asImageBitmap(),entry.title,
+            if(preview!=null)Image(preview.asImageBitmap(),entry.title,
                 Modifier.fillMaxSize(),contentScale=ContentScale.Fit)
+            else if(state!=null)NexusPreviewRecovery(entry.title,state)
             else Text(when{
                 entry.folder->"▱"
                 mime.startsWith("video/")->"▶"

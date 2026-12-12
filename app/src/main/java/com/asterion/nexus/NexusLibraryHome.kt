@@ -772,7 +772,7 @@ internal data class HomePreview(val image:Bitmap?,val loading:Boolean,val failed
 /** A failed card owns its retry. Recomposition or retrying a neighbour must
  * not restart a successful observer or clear its warm source-bound preview. */
 @Composable
-private fun homePreview(revision:String,warm:Bitmap?,load:suspend ((Bitmap)->Unit)->Unit):HomePreview{
+internal fun homePreview(revision:String,warm:Bitmap?,load:suspend ((Bitmap)->Unit,()->Unit)->Unit):HomePreview{
     var attempt by remember(revision){mutableIntStateOf(0)}
     var image by remember(revision){mutableStateOf(warm)}
     var loading by remember(revision){mutableStateOf(warm==null)}
@@ -781,7 +781,7 @@ private fun homePreview(revision:String,warm:Bitmap?,load:suspend ((Bitmap)->Uni
         failed=false
         try{
             val completed=kotlinx.coroutines.withTimeoutOrNull(15_000L){
-                load{pixels->image=pixels;loading=false}
+                load({pixels->image=pixels;loading=false;failed=false},{if(image==null)failed=true})
                 true
             }
             if(completed==null&&image==null)failed=true
@@ -816,13 +816,13 @@ private fun HomeCloudMediaTile(entry:FgTeraboxSearchIndex.HomeMedia,onRead:(Uri,
         NexusMediaPreviews.cachedCloud(context,entry.scope,entry.path,entry.size,entry.modified,
             entry.objectId,entry.kind in setOf("book","comic","pdf"))
     }
-    val state=homePreview(homeMediaKey(entry),warm){publish->
+    val state=homePreview(homeMediaKey(entry),warm){publish,onFailure->
         if(entry.kind in setOf("book","comic","pdf")){
             if(warm==null)publish(kotlinx.coroutines.runInterruptible(Dispatchers.IO){
                 NexusBookCovers.load(context,uri,entry.name,entry.size,entry.modified,entry.objectId)
             })
-        }else NexusMediaPreviews.progressive(context,uri,homeMediaKey(entry),entry.size,entry.modified,
-            entry.parent,entry.page,entry.objectId,warm,onPreview=publish)
+        }else NexusMediaPreviews.observePreview(context,uri,homeMediaKey(entry),entry.size,entry.modified,
+            entry.parent,entry.page,entry.objectId,warm,true,onFailure,publish)
     }
     val preview=state.image
     val image=entry.kind=="image"
@@ -840,7 +840,7 @@ private fun HomeCloudMediaTile(entry:FgTeraboxSearchIndex.HomeMedia,onRead:(Uri,
     Column(Modifier.width(cardWidth).clip(RoundedCornerShape(8.dp)).combinedClickable(
         onClick={onRead(uri,mime,entry.name,-1)},
         onLongClick={NexusFileDetails.show(context as Activity,uri,mime,entry.name)})){
-        HomeMediaFrame(preview,entry.name,entry.kind,state.loading,frame,state.retry)
+        HomeMediaFrame(preview,entry.name,entry.kind,state.loading,frame,state.retry,state.failed)
         if(entry.kind!="image")HomeMediaTitle(entry.name)
     }
 }
@@ -850,7 +850,7 @@ private fun HomeCloudMediaTile(entry:FgTeraboxSearchIndex.HomeMedia,onRead:(Uri,
 @Composable
 internal fun registeredPreview(entry:NexusRegistry.Item):HomePreview{
     val context=LocalContext.current.applicationContext
-    return homePreview(NexusContentThumbnail.identity(entry),null){publish->
+    return homePreview(NexusContentThumbnail.identity(entry),null){publish,_->
         kotlinx.coroutines.runInterruptible(Dispatchers.IO){NexusContentThumbnail.loadChecked(context,entry)}?.let(publish)
     }
 }
@@ -960,10 +960,10 @@ private fun ContinuationPreview(entry:NexusRegistry.Continuation,video:Boolean,e
     val warm=remember(entry.identity(),uri){
         cloudFile?.let{NexusMediaPreviews.cachedCloud(context,it.scope,it.path,it.size,modified,objectId,!video)}
     }
-    val state=homePreview(entry.identity()+":"+uri,warm){publish->
+    val state=homePreview(entry.identity()+":"+uri,warm){publish,onFailure->
         if(cloudFile!=null&&video){
-            NexusMediaPreviews.progressive(context,uri,entry.identity(),cloudFile.size,modified,
-                cloudFile.path.substringBeforeLast('/').ifEmpty{"/"},-1,objectId,warm,onPreview=publish)
+            NexusMediaPreviews.observePreview(context,uri,entry.identity(),cloudFile.size,modified,
+                cloudFile.path.substringBeforeLast('/').ifEmpty{"/"},-1,objectId,warm,true,onFailure,publish)
         }else if(warm==null){
             kotlinx.coroutines.runInterruptible(Dispatchers.IO){
                 if(cloudFile!=null)NexusBookCovers.load(context,uri,entry.name(),cloudFile.size,modified,objectId)

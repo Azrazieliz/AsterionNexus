@@ -260,12 +260,14 @@ def check():
     grid=shell.split("NexusTwoColumnVideoGrid(visible,",1)[1].split("}else Box(Modifier.fillMaxSize())",1)[0]
     assert 'val state=registeredPreview(item)' in grid and 'poster=NexusPosterControls(phase,state.retry)' in grid
     card=shell.split("private fun NexusContentCard(",1)[1].split("// File labels",1)[0]
-    assert 'val state=registeredPreview(item)' in card and 'TextButton(onClick=state.retry' in card
+    recovery=shell.split("internal fun NexusPreviewRecovery(",1)[1].split("private fun NexusContentCard(",1)[0]
+    assert 'val state=registeredPreview(item)' in card and 'NexusPreviewRecovery(item.displayName,state)' in card
+    assert 'TextButton(onClick=state.retry' in recovery
     assert 'if(video&&thumbnail!=null)' in card, "Play glyph must not cover the poster retry"
     assert 'NexusContentThumbnail.loadChecked(context,entry)' in home
     assert 'catch(_:AbsentArtwork){null}' in shell and 'if(completed==null&&image==null)failed=true' in home
     assert 'NexusVideoHandoff.phase(state.image!=null,!state.loading,state.failed)' in grid
-    assert 'if(state.failed)"Failed" else "Unavailable"' in card
+    assert 'if(state.failed)"Failed" else "Unavailable"' in recovery
     history=home.split("private fun homeHistory(",1)[1].split("private fun homeShelf(",1)[0]
     assert 'if(!enabled||!refresh)return HomeHistory()' in history and 'key(registry,watching,resume,retry)' in history
     assert 'HomeHistory(loading=true)' in history and 'if(rows==null)HomeHistory(failed=true)' in history
@@ -360,7 +362,10 @@ def check():
     progressive=(ROOT/"app/src/main/java/com/asterion/nexus/NexusMediaPreviews.kt").read_text(encoding="utf-8")
     assert "current=attempt(false)" in progressive and "current?.let(onPreview)" in progressive
     assert "originalDispatcher=Dispatchers.IO.limitedParallelism(1)" in progressive
-    assert "NexusMediaPreviews.progressive" in (ROOT/"app/src/main/java/com/asterion/nexus/NexusCloudMediaPane.kt").read_text(encoding="utf-8")
+    pane=(ROOT/"app/src/main/java/com/asterion/nexus/NexusCloudMediaPane.kt").read_text(encoding="utf-8")
+    assert "NexusMediaPreviews.observePreview(context,item.uri,item.version,item.size,item.modified," in pane
+    assert "item.parent,item.listingPage,item.objectId,warm,allowOriginal,onFailure,publish)" in pane
+    assert pane.count("NexusPreviewRecovery(item.name,state)")>=2, "Cloud book and mixed grids need scoped retry"
     original_previews=(ROOT/"rounder/src/main/java/com/openlocal/office/core/FgRounderOriginalPreviews.java").read_text(encoding="utf-8")
     viewer_pin=(APP/"java/com/asterion/nexus/NexusViewerOriginalPin.kt").read_text(encoding="utf-8")
     assert 'client.openRangeStream(path,0L,revision.size,revision)' in shared and 'stageOriginal(context,checked,revision.size)' in shared, "Cloud staging must use a pinned original and the common bounded source lease"
@@ -382,7 +387,8 @@ def check():
     assert "VerticalPager(state=pager" in shell and "setVolume(0f,0f)" in shell
     assert "!pager.isScrollInProgress" in shell and "previewEnabled=false" in shell
     assert "nexus_position_ms" in router and "openAt(" in router
-    assert "NexusCloudContentTile(" in workspace and "NexusMediaPreviews.progressive(ctx,uri,revisionKey,entry.size,entry.modified," in workspace
+    assert "NexusCloudContentTile(" in workspace and "NexusMediaPreviews.observePreview(ctx,uri,revisionKey,entry.size,entry.modified," in workspace
+    assert "entry.objectId,warm,true,onFailure,publish)" in workspace and "NexusPreviewRecovery(entry.title,state)" in workspace
     assert "FgTeraboxDocumentsProvider.uriForAccount(accountScope,it,entry.size)" in workspace
     assert "FgTeraboxDocumentsProvider.clientForUri(context, uri)" in progressive and "cloud.requireScope(scope)" in progressive
     assert "NexusFileDetails.show(" in shared and "file_ratings" in registry
