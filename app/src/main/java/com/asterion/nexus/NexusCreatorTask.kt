@@ -17,7 +17,8 @@ internal data class NexusCreatorTask(
     val stage: Stage = Stage.QUEUED,
     val message: String = QUEUE_MESSAGE,
     val revision: String? = null,
-    val sha256: String? = null
+    val sha256: String? = null,
+    val acquire: Boolean = false
 ) {
     enum class Stage(val label: String) {
         QUEUED("Queued"), RUNNING("In progress"), STOPPING("Stopping"),
@@ -60,6 +61,8 @@ internal data class NexusCreatorTask(
     init {
         require(validId(id) && updated >= 0 && attempt in 1 until Long.MAX_VALUE)
         require(profile in NexusInitialBaselines.profiles && message.isNotBlank() && message.length <= 2048)
+        require(!acquire || (setup == null && profile.startsWith("E") &&
+            stage != Stage.REVIEW && stage != Stage.COMPLETED))
         if (setup == null) {
             require(objective == objective.trim() && objective.length in 2..2000)
             require(originals.size in 1..16 && originals.map { it.uri }.distinct().size == originals.size)
@@ -130,7 +133,18 @@ internal data class NexusCreatorTask(
             revision = result.optionalText("revision"), sha256 = result.optionalText("sha256"))
     }
 
-    fun encode(): JSONObject = JSONObject().put("version", 1).put("id", id).put("profile", profile)
+    /** Reinspection may only confirm a previously reviewed, identical candidate.
+     * A stale review isn't authority for a different file at that namespace. */
+    fun inspected(receipt: JSONObject): NexusCreatorTask {
+        require(stage == Stage.REVIEW && setup != null && revision != null)
+        val checked = copy(stage = Stage.RUNNING, revision = null, sha256 = null).resolve(receipt)
+        require(checked.stage == Stage.REVIEW || checked.stage == Stage.COMPLETED)
+        require(checked.revision == revision && checked.sha256 == sha256)
+        return checked
+    }
+
+    fun encode(): JSONObject = JSONObject().put("version", 2).put("id", id).put("profile", profile)
+        .put("acquire", acquire).put("approvalBinding", if (acquire) NexusCreatorFit.binding(this) else null)
         .put("objective", objective).put("setup", setup?.encode() ?: JSONObject.NULL)
         .put("originals", JSONArray().apply {
             originals.forEach { put(JSONObject().put("uri", it.uri).put("label", it.label)) }
@@ -144,7 +158,12 @@ internal data class NexusCreatorTask(
         private fun JSONObject.optionalText(name: String) = if (isNull(name)) null else getString(name)
 
         fun read(id: String, row: JSONObject): NexusCreatorTask {
-            require(row.getInt("version") == 1 && row.getString("id") == id && row.has("setup"))
+            require(row.getString("id") == id && row.has("setup"))
+            val acquire = when (row.getInt("version")) {
+                1 -> { require(!row.has("acquire")); false }
+                2 -> row.get("acquire") as? Boolean ?: error("Missing explicit learning selection")
+                else -> error("Unknown Creator receipt")
+            }
             val items = row.getJSONArray("originals")
             require(items.length() <= 16)
             return NexusCreatorTask(id, row.getString("profile"), row.getString("objective"),
@@ -153,7 +172,10 @@ internal data class NexusCreatorTask(
                     Original(original.getString("uri"), original.getString("label"))
                 }, if (row.isNull("setup")) null else Setup.read(row.getJSONObject("setup")),
                 row.getLong("updated"), row.getLong("attempt"), Stage.valueOf(row.getString("stage")),
-                row.getString("message"), row.optionalText("revision"), row.optionalText("sha256"))
+                row.getString("message"), row.optionalText("revision"), row.optionalText("sha256"), acquire).also {
+                if (acquire) require(row.getString("approvalBinding") == NexusCreatorFit.binding(it))
+                else require(!row.has("approvalBinding"))
+            }
         }
     }
 }

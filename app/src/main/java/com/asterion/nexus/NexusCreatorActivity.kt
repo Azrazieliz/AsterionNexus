@@ -2,6 +2,7 @@ package com.asterion.nexus
 
 import android.content.Intent
 import android.os.Bundle
+import android.os.CancellationSignal
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -12,6 +13,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -77,6 +79,10 @@ class NexusCreatorActivity : ComponentActivity() {
         var choosing by remember { mutableStateOf(false) }
         var pickingRole by remember { mutableStateOf(false) }
         var confirming by remember { mutableStateOf(false) }
+        var learning by remember { mutableStateOf(false) }
+        var fitAvailable by remember { mutableStateOf<Boolean?>(null) }
+        var inspection by remember { mutableStateOf<CancellationSignal?>(null) }
+        DisposableEffect(Unit) { onDispose { inspection?.cancel() } }
         var existing by remember { mutableStateOf<Setup?>(null) }
         var resume by remember { mutableStateOf<NexusCreatorTask?>(null) }
         var busy by remember { mutableStateOf(false) }
@@ -86,6 +92,11 @@ class NexusCreatorActivity : ComponentActivity() {
         val now = history
         val active = now?.tasks?.singleOrNull { it.id == selected }
 
+        LaunchedEffect(draft.profile, selected, active?.acquire, foreground) {
+            fitAvailable = null
+            if ((selected == null && draft.profile.startsWith("E")) || active?.acquire == true)
+                fitAvailable = withContext(Dispatchers.IO) { NexusCreatorJobs.acquisitionAvailable() }
+        }
         LaunchedEffect(changes, foreground) {
             try {
                 history = withContext(Dispatchers.IO) { NexusCreatorJobs.history(app) }
@@ -120,7 +131,7 @@ class NexusCreatorActivity : ComponentActivity() {
             pane = "Jobs"
             error = ""
         }
-        fun leaveDetail() { selected = null; error = "" }
+        fun leaveDetail() { inspection?.cancel(); selected = null; error = "" }
         val documents = rememberLauncherForActivityResult(NexusCreatorDocuments()) { result ->
             val previous = draft.repair
             val adding = draft.adding
@@ -129,7 +140,7 @@ class NexusCreatorActivity : ComponentActivity() {
             if (result.isNotEmpty()) {
                 when {
                     previous != null -> work("Choose only the exact original documents. Their read permissions must be persistent.",
-                        { NexusCreatorJobs.restore(app, previous, result) }) { resume = previous }
+                        { NexusCreatorJobs.restore(app, previous, result) }) { foreground++ }
                     !adding -> error = "Selection expired. Choose the documents again."
                     result.size > draft.limit - draft.originals.size -> error = "Choose up to " + draft.limit + " originals in total."
                     else -> work("Choose local, readable documents from a persistent Android provider.",
@@ -166,7 +177,9 @@ class NexusCreatorActivity : ComponentActivity() {
             val profile = previous?.profile ?: setup?.profile ?: draft.profile
             val objective = previous?.objective ?: setup?.identity ?: draft.objective.trim()
             val originals = previous?.originals ?: if (setup == null) draft.originals else emptyList()
-            fun dismiss() { confirming = false; existing = null; resume = null }
+            val acquire = previous?.acquire ?: learning
+            var permission by remember { mutableStateOf(false) }
+            fun dismiss() { confirming = false; existing = null; resume = null; learning = false }
             AlertDialog(onDismissRequest = ::dismiss, title = {
                 Text(if (previous == null) "Start on this device?" else "Resume this run?")
             }, text = {
@@ -178,24 +191,36 @@ class NexusCreatorActivity : ComponentActivity() {
                         Text("Use only this signed run’s fixed evidence and limits. It can fit parameters and advance native construction. Publication needs separate approval.")
                     } else {
                         originals.forEach { Text(it.label, style = type.bodyMedium) }
-                        Text("Retain read access to these originals for recovery. " + capability(profile))
+                        Text("Retain read access to these originals for recovery.")
+                        if (acquire) {
+                            Text(NexusCreatorFit.component(profile), style = type.titleMedium)
+                            Text("Fit one component to only these originals. This saves private parameters, not a signed Executable, a benchmark or a publication.")
+                            Text(NexusCreatorFit.needs(profile), style = type.bodySmall)
+                            Row(Modifier.fillMaxWidth().toggleable(permission) { permission = it }.heightIn(min = 48.dp),
+                                verticalAlignment = Alignment.CenterVertically) {
+                                Checkbox(checked = permission, onCheckedChange = null)
+                                Text("Allow this private learning step", Modifier.padding(start = 10.dp))
+                            }
+                        } else if (profile.startsWith("E"))
+                            Text("Only bind and inspect the originals. No model fitting, publication or signed file creation.")
+                        else Text(capability(profile))
                     }
                     Text("Work continues if you leave. You can stop or inspect it in Jobs.", style = type.bodyMedium)
                 }
             }, confirmButton = {
-                TextButton(enabled = !busy, onClick = {
+                TextButton(enabled = !busy && (!acquire || permission && fitAvailable == true), onClick = {
                     dismiss()
                     work(if (setup == null) "Couldn’t open the exact originals. Check read access and available storage."
                         else "The retained run or its access changed. Reopen Acquisition.", {
                         if (previous != null) {
                             NexusCreatorJobs.resume(app, previous)
                             previous.id
-                        } else NexusCreatorJobs.submit(app, profile, objective, originals, setup)
+                        } else NexusCreatorJobs.submit(app, profile, objective, originals, setup, acquire)
                     }) { id ->
                         if (previous == null && setup == null) draft.clear()
                         focus(id)
                     }
-                }) { Text(if (previous == null) "Start" else "Resume") }
+                }) { Text(if (acquire) "Allow and run" else if (previous == null) "Start" else "Resume") }
             }, dismissButton = { TextButton(onClick = ::dismiss) { Text("Back") } })
         }
         BackHandler(enabled = selected != null) { leaveDetail() }
@@ -224,19 +249,29 @@ class NexusCreatorActivity : ComponentActivity() {
                 active != null -> Detail(active, busy || readError,
                     cancel = { work("Couldn’t record cancellation. Check storage and retry.", { NexusCreatorJobs.cancel(app, active) }) },
                     resume = { resume = active },
-                    repair = { choose(active) })
+                    repair = { choose(active) }, fitAvailable = fitAvailable,
+                    inspect = {
+                        val signal = CancellationSignal()
+                        inspection = signal
+                        work("Couldn’t confirm publication of this exact revision. The previous receipt was kept.", {
+                            NexusCreatorJobs.inspect(app, active, signal)
+                        }) { inspection = null }
+                    })
                 pane == "Jobs" -> History(now, ::focus)
                 pane == "Signed runs" -> SignedRuns(setups, setupError, now, ::focus) { setup ->
                     existing = setup
                     confirming = true
                 }
-                else -> NewFile(draft, busy, { pickingRole = true }, { choosing = true }, { choose() }, { confirming = true })
+                else -> NewFile(draft, busy, fitAvailable, { pickingRole = true }, { choosing = true }, { choose() }) {
+                    learning = it
+                    confirming = true
+                }
             }
         }
     }
 
-    @Composable private fun NewFile(draft: NexusCreatorDraft, busy: Boolean, roles: () -> Unit,
-                                    library: () -> Unit, documents: () -> Unit, start: () -> Unit) {
+    @Composable private fun NewFile(draft: NexusCreatorDraft, busy: Boolean, fitAvailable: Boolean?, roles: () -> Unit,
+                                    library: () -> Unit, documents: () -> Unit, start: (Boolean) -> Unit) {
         val selected = draft.profile.isNotEmpty()
         val eligible = selected && draft.objective.trim().length in 2..2000 && draft.originals.size in 1..draft.limit
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -261,7 +296,24 @@ class NexusCreatorActivity : ComponentActivity() {
                 OutlinedButton(onClick = documents, enabled = !busy && draft.originals.size < draft.limit,
                     modifier = Modifier.weight(1f)) { Text("Device files") }
             }
-            Button(onClick = start, enabled = eligible && !busy, modifier = Modifier.fillMaxWidth()) {
+            if (draft.profile.startsWith("E")) {
+                when (fitAvailable) {
+                    true -> {
+                        Text(NexusCreatorFit.component(draft.profile), style = MaterialTheme.typography.titleMedium)
+                        Text(NexusCreatorFit.needs(draft.profile), style = MaterialTheme.typography.bodyMedium)
+                        Text("Experimental fit · " + NexusCreatorCurriculum.STEPS + " steps. This trains one component, not a finished file.", style = MaterialTheme.typography.bodyMedium)
+                        Button(onClick = { start(true) }, enabled = eligible && !busy, modifier = Modifier.fillMaxWidth()) {
+                            Text("Review private learning")
+                        }
+                    }
+                    false -> Text("Initial learning is unavailable in this embedded runtime. Evidence intake is still available.",
+                        style = MaterialTheme.typography.bodyMedium)
+                    null -> LinearProgressIndicator(Modifier.fillMaxWidth())
+                }
+                OutlinedButton(onClick = { start(false) }, enabled = eligible && !busy, modifier = Modifier.fillMaxWidth()) {
+                    Text("Review evidence only")
+                }
+            } else Button(onClick = { start(false) }, enabled = eligible && !busy, modifier = Modifier.fillMaxWidth()) {
                 Text(if (draft.profile == "K06") "Review motion draft request" else "Review evidence request")
             }
             HorizontalDivider()
@@ -300,7 +352,8 @@ class NexusCreatorActivity : ComponentActivity() {
         }
     }
 
-    @Composable private fun Detail(task: NexusCreatorTask, busy: Boolean, cancel: () -> Unit, resume: () -> Unit, repair: () -> Unit) {
+    @Composable private fun Detail(task: NexusCreatorTask, busy: Boolean, cancel: () -> Unit, resume: () -> Unit,
+                                   repair: () -> Unit, fitAvailable: Boolean?, inspect: () -> Unit) {
         val type = MaterialTheme.typography
         val colors = MaterialTheme.colorScheme
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -313,8 +366,12 @@ class NexusCreatorActivity : ComponentActivity() {
             Text(task.message, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
             Text("Attempt " + task.attempt + " · " + timestamp(task.updated), style = type.bodySmall, color = colors.onSurfaceVariant)
             if (task.canCancel) OutlinedButton(onClick = cancel, enabled = !busy) { Text("Cancel work") }
+            if (task.acquire && !task.inFlight) {
+                CreatorFitStatus(task, !busy && fitAvailable == true, resume)
+                if (fitAvailable == false) Text("This runtime cannot resume private learning.")
+            }
             if (task.canResume && !(task.profile == "K06" && task.setup == null && task.stage == Stage.PREPARED)) {
-                Button(onClick = resume, enabled = !busy) { Text("Review and resume") }
+                if (!task.acquire) Button(onClick = resume, enabled = !busy) { Text("Review and resume") }
                 if (task.originals.any { !it.uri.startsWith("content://" + packageName + ".library/") })
                     TextButton(onClick = repair, enabled = !busy) { Text("Restore document access") }
             }
@@ -325,6 +382,8 @@ class NexusCreatorActivity : ComponentActivity() {
             }
             if (task.setup != null) {
                 SetupIdentity(task.setup)
+                if (task.stage == Stage.REVIEW && task.revision != null)
+                    Button(onClick = inspect, enabled = !busy) { Text("Check publication receipt") }
                 OutlinedButton(onClick = { acquisition(task.setup.jobId) }) { Text("Inspect run and review") }
             } else {
                 if (task.profile == "K06" && !task.inFlight) CreatorMotionDraft(task)
@@ -343,8 +402,9 @@ private fun roleTitle(code: String) = code + "  " + NexusInitialBaselines.profil
 private fun capability(profile: String) = when (profile) {
     "K06" -> "Build an editable two-link motion draft from one calibrated ZIP (frames, rig, camera, clock and manifest; up to 16 MiB). This is not a signed Motion file."
     "K07" -> "Prepare local evidence. Canonical taxonomy changes require their own migration authority."
-    "E09" -> "Prepare local evidence only. A qualified File Creator still requires independent pre-Creator Motion evidence and the predecessor chain."
-    else -> "Bind local originals to this objective. This step prepares evidence, not a signed file. Native fitting and construction require a compatible signed run."
+    "E09" -> "A qualified File Creator still requires independent pre-Creator Motion evidence and the predecessor chain."
+    "E01", "E02", "E03", "E04", "E05", "E06", "E07", "E08" -> "Prepare local evidence. Signing and publication are separate from initial learning."
+    else -> "Bind local originals to this objective. This step prepares evidence, not a signed file. Native construction requires a compatible signed run."
 }
 
 @Composable private fun History(history: NexusCreatorJobs.History?, focus: (String) -> Unit) {

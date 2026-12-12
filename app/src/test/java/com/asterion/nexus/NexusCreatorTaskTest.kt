@@ -2,6 +2,7 @@ package com.asterion.nexus
 
 import com.asterion.nexus.NexusCreatorTask.Stage
 import org.json.JSONObject
+import org.json.JSONArray
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -114,7 +115,57 @@ class NexusCreatorTaskTest {
         rejects { NexusCreatorTask.read(request.id, request.encode().put("id", "../elsewhere")) }
         rejects { request.copy(id = "00000000-0000-0000-0000-00000000000/") }
         rejects { request.copy(attempt = 0) }
-        rejects { NexusCreatorTask.read(request.id, request.encode().put("version", 2)) }
+        rejects { NexusCreatorTask.read(request.id, request.encode().put("version", 3)) }
         rejects { NexusCreatorTask.read(request.id, request.encode().put("stage", "COMPLETED")) }
+    }
+
+    @Test fun onlyExplicitLocalExecutableConsentCanFitParameters() {
+        val executable = request.copy(profile = "E01")
+        val versionOne = executable.encode().put("version", 1).apply { remove("acquire") }
+        assertFalse(NexusCreatorTask.read(executable.id, versionOne).acquire)
+        rejects { NexusCreatorTask.read(executable.id, versionOne.put("acquire", true)) }
+        rejects { NexusCreatorTask.read(executable.id, executable.encode().put("acquire", "true")) }
+        rejects { request.copy(acquire = true) }
+        val run = setup.copy(profile = "E08")
+        rejects { request.copy(profile = run.profile, setup = run, objective = run.identity,
+            originals = emptyList(), acquire = true) }
+        val fit = executable.copy(acquire = true)
+        assertTrue(roundTrip(fit).acquire)
+        rejects { NexusCreatorTask.read(fit.id, fit.encode().put("objective", "retargeted")) }
+        rejects { NexusCreatorTask.read(fit.id, executable.encode().put("acquire", true)) }
+        rejects { fit.start()!!.resolve(complete()) }
+        assertTrue(fit.start()!!.interrupted().resume().acquire)
+        for (i in 1..9) assertTrue(NexusCreatorFit.needs("E0$i").isNotEmpty())
+        rejects { NexusCreatorFit.needs("K06") }
+    }
+
+    @Test fun reviewedPublicationMustReopenSameRevisionAndByteIdentity() {
+        val signed = request.copy(setup = setup, originals = emptyList(), profile = setup.profile, objective = setup.identity)
+        val candidate = signed.start()!!.resolve(complete().put("state", "review"))
+        val published = candidate.inspected(complete())
+        assertEquals(candidate.sha256, published.sha256)
+        assertEquals(Stage.COMPLETED, published.stage)
+        rejects { candidate.inspected(complete().put("sha256", "9".repeat(64))) }
+        rejects { candidate.inspected(complete().put("revision", "3".repeat(64))) }
+        rejects { published.inspected(complete()) }
+    }
+
+    @Test fun privateCheckpointIsNotAFileAndCannotCrossObjectiveOrOriginalOrder() {
+        val task = request.copy(profile = "E04", acquire = true,
+            originals = request.originals + NexusCreatorTask.Original("content://device/two", "Second"))
+        val row = JSONObject().put("profile", task.profile).put("approvalBinding", NexusCreatorFit.binding(task))
+            .put("originalCount", 2).put("originalDigests", JSONArray(listOf("a".repeat(64), "b".repeat(64))))
+            .put("step", NexusCreatorCurriculum.STEPS).put("steps", NexusCreatorCurriculum.STEPS).put("parameterCount", 12L).put("loss", 0.125).put("complete", true)
+            .put("objective", "test loss").put("digest", "c".repeat(64))
+        assertTrue(NexusCreatorFit.read(task, row).complete)
+        assertNull(task.start()!!.resolve(outcome("prepared")).revision)
+        rejects { NexusCreatorFit.read(task.copy(originals = task.originals.reversed()), row) }
+        rejects { NexusCreatorFit.read(task.copy(objective = "Other"), row) }
+        rejects { NexusCreatorFit.read(task.copy(profile = "E06"), row) }
+        rejects { NexusCreatorFit.read(task.copy(acquire = false), row) }
+        rejects { NexusCreatorFit.read(task, row.put("step", 3)) }
+        rejects { NexusCreatorFit.read(task, row.put("complete", false)) }
+        assertFalse(NexusCreatorFit.read(task, row.put("step", NexusCreatorCurriculum.CHECKPOINT)).complete)
+        rejects { NexusCreatorFit.read(task, row.put("originalCount", 1)) }
     }
 }

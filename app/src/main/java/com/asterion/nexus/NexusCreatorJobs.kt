@@ -93,7 +93,13 @@ internal object NexusCreatorJobs {
     fun setups(c: Context): List<NexusCreatorTask.Setup> =
         NexusCreatorCore.setups(c).map(NexusCreatorTask.Setup::read)
 
+    fun acquisitionAvailable(): Boolean = try {
+        NexusCreatorCore.initialAcquisitionAvailable()
+    } catch (_: LinkageError) { false }
+      catch (_: Exception) { false }
+
     private fun requireInputs(c: Context, task: NexusCreatorTask, retain: Boolean) {
+        if (task.acquire && !acquisitionAvailable()) throw UnsupportedOperationException()
         if (task.setup != null && setups(c).singleOrNull { it.id == task.setup.id } != task.setup)
             throw SecurityException("The selected setup changed. Check its exact signed grant in Acquisition.")
         task.originals.forEachIndexed { index, original ->
@@ -116,9 +122,9 @@ internal object NexusCreatorJobs {
     }
 
     fun submit(c: Context, profile: String, objective: String, originals: List<NexusCreatorTask.Original>,
-               setup: NexusCreatorTask.Setup?): String {
+               setup: NexusCreatorTask.Setup?, acquire: Boolean = false): String {
         val task = NexusCreatorTask(UUID.randomUUID().toString(), profile, objective, originals.toList(), setup,
-            System.currentTimeMillis())
+            System.currentTimeMillis(), acquire = acquire)
         requireInputs(c, task, retain = true)
         val saved = synchronized(this) {
             if (setup != null) {
@@ -145,6 +151,20 @@ internal object NexusCreatorJobs {
         enqueue(c, saved)
     }
 
+    fun inspect(c: Context, task: NexusCreatorTask, signal: CancellationSignal) {
+        val setup = checkNotNull(task.setup)
+        synchronized(this) { check(task.stage == Stage.REVIEW && read(c, task.id) == task) }
+        signal.throwIfCanceled()
+        val actual = NexusCreatorCore.inspectReviewed(c, setup.jobId, setup.id, task.profile, task.objective,
+            checkNotNull(task.revision), checkNotNull(task.sha256), signal)
+        signal.throwIfCanceled()
+        val checked = task.inspected(actual)
+        synchronized(this) {
+            check(read(c, task.id) == task)
+            save(c, checked)
+        }
+    }
+
     fun cancel(c: Context, task: NexusCreatorTask) {
         val signal = synchronized(this) {
             val current = read(c, task.id) ?: return
@@ -160,8 +180,9 @@ internal object NexusCreatorJobs {
 
     private fun enqueue(c: Context, task: NexusCreatorTask) {
         try {
+            val approval = if (task.acquire) NexusCreatorFit.binding(task) else ""
             val work = OneTimeWorkRequestBuilder<NexusCreatorWorker>()
-                .setInputData(workDataOf("id" to task.id, "attempt" to task.attempt))
+                .setInputData(workDataOf("id" to task.id, "attempt" to task.attempt, "approval" to approval))
                 .setConstraints(Constraints.Builder().setRequiresStorageNotLow(true).build())
                 .build()
             WorkManager.getInstance(c).enqueueUniqueWork(task.workName, ExistingWorkPolicy.KEEP, work)
@@ -187,10 +208,16 @@ internal object NexusCreatorJobs {
         }
     }
 
-    fun execute(c: Context, id: String, attempt: Long, signal: CancellationSignal) {
+    fun execute(c: Context, id: String, attempt: Long, signal: CancellationSignal, approval: String) {
         val task = synchronized(this) {
             val current = read(c, id) ?: return
             if (current.attempt != attempt || current.workName in signals) return
+            val expected = if (current.acquire) NexusCreatorFit.binding(current) else ""
+            if (expected != approval) {
+                if (current.stage == Stage.QUEUED)
+                    save(c, current.failed("The saved request differs from the submitted selection. Review it again.", blocked = true))
+                return
+            }
             val start = current.start()
             if (start == null) {
                 if (current.inFlight) save(c, current.interrupted())
@@ -210,13 +237,15 @@ internal object NexusCreatorJobs {
             requireInputs(c, task, retain = false)
             signal.throwIfCanceled()
             val receipt = NexusCreatorCore.run(c, id, task.profile, task.objective,
-                task.originals.map { Uri.parse(it.uri) }, signal, task.setup?.id) { message ->
+                task.originals.map { Uri.parse(it.uri) }, signal, task.setup?.id, task.acquire) { message ->
                 signal.throwIfCanceled()
                 update { it.progress(message) }
             }
             update { it.resolve(receipt) }
         } catch (_: OperationCanceledException) {
             update { it.interrupted() }
+        } catch (_: UnsupportedOperationException) {
+            update { it.failed("The embedded runtime doesn’t support this acquisition. No fallback was used.", blocked = true) }
         } catch (_: SecurityException) {
             update { it.failed(if (task.setup == null) "Restore the exact original documents before resuming."
                 else "The retained setup or its access changed. Check the original grant in Acquisition.", blocked = true) }
@@ -233,14 +262,14 @@ internal object NexusCreatorJobs {
 
 class NexusCreatorWorker(context: Context, parameters: WorkerParameters) : Worker(context, parameters) {
     private val signal = CancellationSignal()
-    override fun onStopped() { signal.cancel() }
+    override fun onStopped() { signal.cancel(); super.onStopped() }
     override fun doWork(): Result {
         val id = inputData.getString("id") ?: return Result.failure()
         val attempt = inputData.getLong("attempt", 0)
         if (!NexusCreatorTask.validId(id) || attempt < 1) return Result.failure()
         return try {
             if (isStopped) signal.cancel()
-            NexusCreatorJobs.execute(applicationContext, id, attempt, signal)
+            NexusCreatorJobs.execute(applicationContext, id, attempt, signal, inputData.getString("approval").orEmpty())
             // This disposition is about the handoff only. The actual user-
             // visible outcome comes exclusively from the persisted receipt.
             Result.success()
