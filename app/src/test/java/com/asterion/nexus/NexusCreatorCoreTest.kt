@@ -4,12 +4,15 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
-import java.awt.image.BufferedImage
 import java.io.ByteArrayOutputStream
+import java.io.DataInputStream
+import java.io.DataOutputStream
 import java.security.MessageDigest
+import java.util.zip.CRC32
+import java.util.zip.DeflaterOutputStream
+import java.util.zip.InflaterInputStream
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
-import javax.imageio.ImageIO
 import kotlin.math.*
 
 class NexusCreatorCoreTest {
@@ -50,6 +53,68 @@ class NexusCreatorCoreTest {
     }
 
     private fun sha(bytes: ByteArray) = NexusCorpusProtocol.hex(MessageDigest.getInstance("SHA-256").digest(bytes))
+    // Lossless RGB PNG fixture, deliberately filter-zero only. Android's unit
+    // test compiler does not expose java.desktop; real Android bitmap decode
+    // remains covered by the separate instrumented Creator fixture.
+    private val pngSig = byteArrayOf(137.toByte(), 80, 78, 71, 13, 10, 26, 10)
+    private fun fixturePng(pixels: IntArray, w: Int, h: Int): ByteArray {
+        val result = ByteArrayOutputStream()
+        val out = DataOutputStream(result)
+        out.write(pngSig)
+        fun chunk(name: String, data: ByteArray) {
+            val tag = name.toByteArray(Charsets.US_ASCII)
+            val crc = CRC32().apply { update(tag); update(data) }
+            out.writeInt(data.size); out.write(tag); out.write(data); out.writeInt(crc.value.toInt())
+        }
+        val header = ByteArrayOutputStream()
+        DataOutputStream(header).apply {
+            writeInt(w); writeInt(h); write(byteArrayOf(8, 2, 0, 0, 0))
+        }
+        chunk("IHDR", header.toByteArray())
+        val encoded = ByteArrayOutputStream()
+        DeflaterOutputStream(encoded).use { stream ->
+            for (y in 0 until h) {
+                stream.write(0)
+                for (x in 0 until w) {
+                    val rgb = pixels[y * w + x]
+                    stream.write(rgb ushr 16); stream.write(rgb ushr 8); stream.write(rgb)
+                }
+            }
+        }
+        chunk("IDAT", encoded.toByteArray()); chunk("IEND", ByteArray(0))
+        return result.toByteArray()
+    }
+
+    private fun decodeFixturePng(raw: ByteArray, w: Int, h: Int): IntArray {
+        val input = DataInputStream(raw.inputStream())
+        require(ByteArray(8).also(input::readFully).contentEquals(pngSig))
+        fun chunk(name: String): ByteArray {
+            val size = input.readInt()
+            require(size in 0..raw.size)
+            val tag = ByteArray(4).also(input::readFully)
+            require(String(tag, Charsets.US_ASCII) == name)
+            val data = ByteArray(size).also(input::readFully)
+            val crc = CRC32().apply { update(tag); update(data) }
+            require(crc.value.toInt() == input.readInt())
+            return data
+        }
+        val header = DataInputStream(chunk("IHDR").inputStream())
+        require(header.readInt() == w && header.readInt() == h)
+        require(ByteArray(5).also(header::readFully).contentEquals(byteArrayOf(8, 2, 0, 0, 0)))
+        val pixels = IntArray(w * h)
+        val compressed = chunk("IDAT")
+        require(chunk("IEND").isEmpty() && input.read() == -1)
+        DataInputStream(InflaterInputStream(compressed.inputStream())).use { decoded ->
+            for (y in 0 until h) {
+                require(decoded.readUnsignedByte() == 0)
+                for (x in 0 until w) pixels[y * w + x] = (decoded.readUnsignedByte() shl 16) or
+                    (decoded.readUnsignedByte() shl 8) or decoded.readUnsignedByte()
+            }
+            require(decoded.read() == -1)
+        }
+        return pixels
+    }
+
     private fun archive(fault: String = ""): ByteArray {
         val files = linkedMapOf<String, ByteArray>()
         val rig = JSONObject().put("units", "m").put("duration_s", 1).put("frame_count", 8).put("fps", 8)
@@ -72,9 +137,9 @@ class NexusCreatorCoreTest {
         val clock = StringBuilder("frame_index,file,time_numerator,time_denominator,time_s,png_sha256\n")
         for (i in 0 until 8) {
             val path = "frames/frame_" + i.toString().padStart(4, '0') + ".png"
-            val image = BufferedImage(192, 192, BufferedImage.TYPE_INT_RGB)
+            val image = IntArray(192 * 192)
             fun disk(x: Int, y: Int, rgb: Int) {
-                for (u in -4..4) for (v in -4..4) if (u*u + v*v <= 16) image.setRGB(x+u, y+v, rgb)
+                for (u in -4..4) for (v in -4..4) if (u*u + v*v <= 16) image[(y+v)*192+x+u] = rgb
             }
             disk(96, 96, 0xff0000)
             disk(136, 96, 0x00ff00)
@@ -82,7 +147,7 @@ class NexusCreatorCoreTest {
                 val angle = PI / 4 * sin(i * PI / 4)
                 disk(136 + (30 * cos(angle)).roundToInt(), 96 - (30 * sin(angle)).roundToInt(), 0x0000ff)
             }
-            val raw = ByteArrayOutputStream().also { ImageIO.write(image, "png", it) }.toByteArray()
+            val raw = fixturePng(image, 192, 192)
             files[path] = raw
             val time = if (fault == "clock" && i == 2) 1 else i
             clock.append(listOf(i, path, time, 8, i / 8.0, sha(raw)).joinToString(",")).append('\n')
@@ -101,7 +166,7 @@ class NexusCreatorCoreTest {
     }
 
     private fun solve(input: ByteArray) = NexusCreatorMotion.author(input, { bytes, w, h ->
-        ImageIO.read(bytes.inputStream()).getRGB(0, 0, w, h, null, 0, w)
+        decodeFixturePng(bytes, w, h)
     }, {}, {})
 
     @Test fun digitalRigProducesNewContinuousControlsWithoutAStoredTrack() {
