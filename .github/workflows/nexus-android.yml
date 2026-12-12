@@ -30,6 +30,7 @@ jobs:
           # The owner delivery gate consumes head_sha. Test that same source,
           # including for PR runs, instead of GitHub's synthetic merge commit.
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          submodules: recursive
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -41,6 +42,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          for pin in vendor/astra vendor/asterion-format; do
+            test "$(git -C "$pin" rev-parse HEAD)" = "$(git rev-parse "HEAD:$pin")"
+          done
+          for module in sound-core foundry-core; do
+            test -s "vendor/astra/$module/build.gradle.kts" || test -s "vendor/astra/$module/build.gradle"
+          done
           grep -Fq 'applicationId = "com.asterion.nexus"' app/build.gradle.kts
           grep -Fq 'namespace = "com.ailm.android"' fusion/build.gradle.kts
           grep -Fq 'namespace = "com.openlocal.office"' rounder/build.gradle.kts
