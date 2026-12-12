@@ -205,6 +205,9 @@ def check():
     legacy_following=(APP/"java/com/azrael/pixivdumpsync/AsterionUnifiedFollowing.kt").read_text(encoding="utf-8")
     assert 'if(creatorsOnly && followed.isEmpty()){' in legacy_following and '"No followed gallery creators.' in legacy_following
 
+    assert 'if(activeSection!="Transfers")focusedDirectDownload=null' in shell
+    assert 'downloadOpenVersion=savedInstanceState.getLong("nexus_download_open",0L)\n            if(activeSection=="Transfers")' in shell
+    assert 'downloadOpenVersion=0L' not in shell, "Leaving Transfers must not reuse a consumed open version"
     assert 'fun select(target:String,choice:String,resume:Boolean=false)' in shell and 'onRoute("Cloud")' in shell and 'onRoute("CloudConnect")' in shell and '"CloudConnect","Review:files"->onRoute(target)' in shell, "Source workflows must remain reachable"
     assert shell.count('AnimatedVisibility(visible=!showSearch&&chromeVisible') >= 2
     assert 'nestedScroll(scrollObserver)' in shell and 'chromeVisible=false;showMore=false;showTools=false;toolGroup=""' in shell

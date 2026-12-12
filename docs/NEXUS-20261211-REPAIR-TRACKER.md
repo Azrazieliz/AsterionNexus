@@ -89,9 +89,9 @@ Executed: 12 offline Python/source-SQLite checks for runtime archive/pin admissi
 | NX11-D077 | Source corrected; device unverified | `b43341e2` | Recreate missing category rows under historical receipt; preserve existing owner tags and block edits before registry readiness. |
 | NX11-D078 | Source corrected; device unverified | `dd382cf0` | Confirm internal donor bridges are not duplicate approval targets; retain established independent KK and existing revocation. |
 | NX11-D079 | Partial source correction | `ffe7bc3c` / `a45404d1` | Attempt selected direct request with authorized VPN, selected supported proxy and unavailable route; only independent device check proves reachability. |
-| NX11-D080 | Source corrected; device unverified | `ffe7bc3c` / `581ad731` / `a45404d1` / `f533e4c5` | Submit direct HTTPS original or unsupported page. Check exact durable job quickly, after rotate, from notification or on explicit retry; no old job substituted. |
+| NX11-D080 | Source corrected; device unverified | `ffe7bc3c` / `581ad731` / `a45404d1` / `f533e4c5` | Submit direct HTTPS original or unsupported page. Check exact durable job quickly, after rotate, from notification or on explicit retry; no old job substituted. Keep the open token monotonic across leaving Transfers and restoring another screen, so a later exact job cannot inherit the prior filter. |
 | NX11-D081 | Partial source correction | `fdbc58c0` | Compare retained Home personalization and Continue with real stored state in the original sequence. |
-| NX11-D082 | Partial source correction | `7043add8` / `46128e5f` / `f533e4c5` | Nexus-owned progress notices open actual Downloads without enqueue. Recorded notification package/channel still needs local attribution. |
+| NX11-D082 | Partial source correction | `7043add8` / `46128e5f` / `f533e4c5` | Nexus-owned progress notices open actual Downloads without enqueue. A repeated direct or notification open now carries a fresh routing token after leaving Transfers. Recorded notification package/channel still needs local attribution. |
 
 ## Owner annotation crosswalk
 

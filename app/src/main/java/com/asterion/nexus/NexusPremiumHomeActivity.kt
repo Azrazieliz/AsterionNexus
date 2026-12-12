@@ -124,7 +124,8 @@ class NexusPremiumHomeActivity : ComponentActivity() {
     private fun restore(target:NexusNavigationFrame){
         val refresh=category!=target.category || query!=target.query || activeSection!=target.section
         activeSection=target.section
-        if(activeSection!="Transfers"){focusedDirectDownload=null;downloadOpenVersion=0L}
+        // The Transfers pane retains its last consumed token outside this route.
+        if(activeSection!="Transfers")focusedDirectDownload=null
         category=target.category
         query=target.query
         // Restore the owner's single cloud library, not the obsolete local
@@ -236,9 +237,9 @@ class NexusPremiumHomeActivity : ComponentActivity() {
         if(savedInstanceState!=null){
             // The launch Intent might still describe a previous job. Do
             // not replay it over a later retry or deliberate navigation.
+            downloadOpenVersion=savedInstanceState.getLong("nexus_download_open",0L)
             if(activeSection=="Transfers"){
                 focusedDirectDownload=savedInstanceState.getString("nexus_direct_focus")
-                downloadOpenVersion=savedInstanceState.getLong("nexus_download_open",0L)
             }
         }else if(intent?.action==NexusDownloadNotice.ACTION_OPEN){
             if(activeSection!="Transfers")recordFrame()
