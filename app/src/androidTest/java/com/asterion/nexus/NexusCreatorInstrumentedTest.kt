@@ -100,6 +100,14 @@ internal object NexusCreatorInstrumentedTest {
             check(selection.component == ComponentName(app, activityClass) &&
                 selection.getStringExtra("nexus.creator.initial-type") == code && selection.extras?.size() == 1)
         }
+        for (role in NexusExecutableStream.roles) {
+            val edition = NexusFirstFilesActivity.forExecutable(app, role)
+            check(edition.component == ComponentName(app, NexusFirstFilesActivity::class.java))
+            check(!app.packageManager.getActivityInfo(checkNotNull(edition.component), 0).exported)
+            check(edition.getStringExtra("nexus.first-edition.role") == role && edition.extras?.size() == 1 &&
+                edition.data == null && edition.clipData == null && edition.flags == 0)
+        }
+        check(runCatching { NexusFirstFilesActivity.forExecutable(app, "K07") }.isFailure)
         val registry = NexusRegistry(app)
         val bytes = observation()
         val item = registry.ingest(bytes.inputStream(), "Neutral rig.zip", "application/zip", "fixture", "isolated",

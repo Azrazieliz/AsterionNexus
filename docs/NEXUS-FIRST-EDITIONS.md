@@ -7,7 +7,41 @@ write it calls is the same APK's ABI 1 `ast_stage_candidate`, with a new
 private destination and **no** expected parent. It does not publish, replace
 the Library original, edit canonical K07, run a curriculum or grant a benchmark.
 
-## Inputs and authority
+## From a retained full acquisition
+
+Choose **Astra → Executables → an E01–E09 specialist → First edition**, or
+**Asterion files → First editions → Create from a full acquisition**. The
+specialist passes just a role. Nexus lists only complete, signed private
+acquisitions verified for that role. A component study cannot be promoted,
+and this screen does not start training. Without the matching native
+inspect, prepare and verify methods, or without a full run, it reports the
+missing prerequisite instead of asking for a model, plan or binary pack.
+
+The seven Knowledge types are not a bundle of user content. The private
+first-edition roster still requires distinct K01–K07 receipts, then E01–E09.
+Before first E09 the independent D23 / G11 observation must name the exact
+K06 Motion edition. The list is only an index; authorization reopens the
+signed predecessor chain.
+
+1. Select the exact run. Check the request, checkpoint and local operator
+   fingerprints. If needed, explicitly enroll a non-exportable Android
+   Keystore operator. Enrollment signs no package and grants no permissions.
+2. Select the independent owner authorization for that run and operator.
+   Review the namespace, trust, held-out count, predecessor and limits.
+   **Prepare privately** lets the native runtime derive and verify the plan
+   from the retained work. No external lowering, source pack or lineage
+   document is used in this route.
+3. Review the resulting components, model revision, byte count and plan.
+   Only new or resumed construction needs the independent package signer.
+   Recovery and reopening never request a signer. Re-select the same run
+   and grant after interruption. Return to the exact private receipt only
+   after the ordinary first-file preservation checks.
+
+See [Genesis handoff](NEXUS-GENESIS-HANDOFF.md) for the authority contract.
+The existing **Create from signed plan** route below remains a separate
+operator workflow, not an input requirement for the attached route.
+
+## Inputs and authority for a signed plan
 
 * Prepare the real original WorkItem, explicit private OwnedNeutralMaterializer,
   pinned FileEvidenceResolver, original evidence, public trust and finite host

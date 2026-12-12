@@ -30,6 +30,15 @@ import org.json.JSONObject
 /** A private shelf of signed physical editions. No incoming Intent, saved
  * instance state or selected package can restore a write or evaluation grant. */
 class NexusFirstFilesActivity:ComponentActivity(){
+    companion object {
+        private const val ROLE = "nexus.first-edition.role"
+        /** Selection only. Never transfer a source URI, key or authorization. */
+        fun forExecutable(c: android.content.Context, profile: String): Intent {
+            require(profile in NexusExecutableStream.roles)
+            return Intent(c, NexusFirstFilesActivity::class.java).putExtra(ROLE, profile)
+        }
+    }
+
     private var running:CancellationSignal?=null
     // Same role names and order as the pinned Files derivatives schema.
     private val roles=listOf("Character","Methodology","Theme","Art Style","Artist","Motion","Identification Taxonomy",
@@ -46,6 +55,10 @@ class NexusFirstFilesActivity:ComponentActivity(){
     @Composable private fun Editions(){
         val scope=rememberCoroutineScope()
         var entries by remember{mutableStateOf<List<JSONObject>>(emptyList())}
+        var loaded by remember{mutableStateOf(false)}
+        var generation by remember{mutableLongStateOf(0L)}
+        var genesis by remember{mutableStateOf(intent.getStringExtra(ROLE)?.takeIf { it in NexusExecutableStream.roles })}
+        var exact by remember{mutableStateOf<NexusPrivateReviewSource.Binding?>(null)}
         var selected by remember{mutableStateOf<String?>(null)}
         var editing by remember{mutableStateOf(false)}
         var busy by remember{mutableStateOf(false)}
@@ -63,8 +76,25 @@ class NexusFirstFilesActivity:ComponentActivity(){
             editing=false;grant=null;lowering=null;plan=null;chunks=null;signer=null;confirm=false;recovery=false
         }
         fun refresh()=scope.launch{
-            try{entries=withContext(Dispatchers.IO){NexusFirstFiles.entries(applicationContext)}}
-            catch(e:Exception){message=e.message?:"Private first editions unavailable"}
+            val version=++generation
+            try {
+                val rows=withContext(Dispatchers.IO){NexusFirstFiles.entries(applicationContext)}
+                if(version==generation){entries=rows;loaded=true}
+            } catch(e:CancellationException){throw e}
+            catch(_:Exception){if(version==generation)message="Private first editions unavailable"}
+        }
+        val attached = genesis
+        if (attached != null) {
+            NexusFirstGenesisPage(attached.takeIf { it.isNotEmpty() }, protect = { inputs.add(it) }) { pin ->
+                genesis = null
+                exact = pin
+                selected = pin?.key
+                message = ""
+                generation++
+                loaded = false
+                entries = emptyList()
+            }
+            return
         }
         LaunchedEffect(Unit){refresh()}
         fun work(action:suspend(CancellationSignal)->Unit){
@@ -122,11 +152,12 @@ class NexusFirstFilesActivity:ComponentActivity(){
         fun back(){
             if(busy)running?.cancel()
             else if(editing){closePlan();message=""}
-            else if(selected!=null){selected=null;message=""}
+            else if(selected!=null){selected=null;exact=null;message=""}
             else finish()
         }
         BackHandler{back()}
-        val current=entries.firstOrNull{it.optString("key")==selected&&!it.optBoolean("incomplete")}
+        val current=entries.firstOrNull{it.optString("key")==selected&&!it.optBoolean("incomplete") &&
+            (exact == null || NexusFirstFiles.binding(it) == exact)}
         val any=arrayOf("*/*")
         val position=rememberLazyListState()
         LaunchedEffect(editing,selected){position.scrollToItem(0)}
@@ -214,6 +245,8 @@ class NexusFirstFilesActivity:ComponentActivity(){
                                 current.optJSONObject("seedObservation")?.let{proof->Pin("Independent pre-Creator observation",proof.toString(2))}
                                 Pin("Closure",current.getString("closureDigest"))
                                 Pin("Signed operator plan",binding.getString("planSha256"))
+                                if (binding.has("genesisSha256"))
+                                    Pin("Attached acquisition binding", binding.getString("genesisSha256"))
                                 Pin("Authority",binding.getString("publicTrustSha256"))
                                 if(current.optBoolean("nativeReceiptObserved")&&!current.isNull("budget"))
                                     Pin("Construction budget receipt",current.getJSONObject("budget").toString(2))
@@ -223,8 +256,12 @@ class NexusFirstFilesActivity:ComponentActivity(){
                     }
                 }else{
                     item{
+                        if (exact != null && loaded) Text("This exact first edition is no longer indexed. No other revision was opened.")
                         Text("Private originals, before further learning. A benchmark needs its own independent inputs and authorization.")
-                        Button(enabled=!busy,onClick={selected=null;editing=true;message=""}){Text("Create from signed plan")}
+                        Button(enabled=!busy,onClick={generation++;selected=null;exact=null;genesis="";message=""}){
+                            Text("Create from a full acquisition")
+                        }
+                        OutlinedButton(enabled=!busy,onClick={selected=null;exact=null;editing=true;message=""}){Text("Create from signed plan")}
                         OutlinedButton(enabled=!busy,onClick={
                             startActivity(Intent(this@NexusFirstFilesActivity,NexusExecutablePackActivity::class.java))
                         }){Text("Import or open an Executable pack")}
@@ -233,12 +270,13 @@ class NexusFirstFilesActivity:ComponentActivity(){
                         val incomplete=row.optBoolean("incomplete")
                         Card(Modifier.fillMaxWidth().clickable(enabled=!busy){
                             message=""
+                            exact=null
                             if(incomplete){selected=null;editing=true}else selected=row.getString("key")
                         }){
                             Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(4.dp)){
                                 if(incomplete){
                                     Text("Receipt unavailable · "+row.getString("key").take(12))
-                                    Text("Reselect the exact grant and plan to recover. The file is untouched.")
+                                    Text("For a full acquisition, reopen that run above. For a signed plan, tap here and reselect the exact grant and plan. The file is untouched.")
                                 }else{
                                     val profile=row.getString("profile")
                                     Text(label(profile),style=MaterialTheme.typography.titleMedium)
