@@ -1643,7 +1643,7 @@ public final class FgTeraboxClient {
         final String oldKey=cacheId(scope+":"+safe+(version.isEmpty()?"":":"+version));
         InputStream result=FgProviderThumbnailStore.open(app,key,oldKey,!version.isEmpty(),destination->{
             ThumbnailHint hint=known!=null?known:thumbnailHint(scope,safe,folder,page,version);
-            if(hint.url.isEmpty())throw new IOException("No server thumbnail");
+            if(hint.url.isEmpty())throw new FgProviderThumbnailStore.Rejected("No server thumbnail");
             fetchThumbnail(scope,safe,version,hint.url,destination);
             requireScope(scope);
         });
@@ -1699,12 +1699,8 @@ public final class FgTeraboxClient {
                 }
                 if(response==429)throw FgProviderRateGate.throttle(app,request.getHeaderField("Retry-After"));
                 if(response!=200)throw new IOException("Incomplete thumbnail HTTP "+response);
-                String type=request.getContentType();
-                if(type!=null&&(type.toLowerCase(Locale.ROOT).contains("text/html")||type.toLowerCase(Locale.ROOT).contains("application/json")))
-                    throw new IOException("Thumbnail response was not image media");
-                final long max=16L*1024*1024;
                 long length=request.getContentLengthLong(),total=0;
-                if(length>max)throw new IOException("Server thumbnail too large");
+                FgProviderThumbnailStore.requireRepresentation(request.getContentType(),length);
                 try(InputStream in=request.getInputStream();
                     FileOutputStream out=new FileOutputStream(destination)){
                     byte[] buffer=new byte[16384];int n;
@@ -1712,7 +1708,8 @@ public final class FgTeraboxClient {
                         if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("Thumbnail cancelled");
                         if(n==0)continue;
                         total+=n;
-                        if(total>max||length>=0&&total>length)throw new IOException("Server thumbnail length exceeded");
+                        FgProviderThumbnailStore.requireLength(total);
+                        if(length>=0&&total>length)throw new IOException("Server thumbnail length exceeded");
                         out.write(buffer,0,n);
                     }
                     if(total<=0||length>=0&&total!=length)throw new IOException("Incomplete server thumbnail");

@@ -18,6 +18,25 @@ final class FgProviderThumbnailStore {
     private static final java.util.concurrent.Semaphore decoders=new java.util.concurrent.Semaphore(2,true);
     static{for(int i=0;i<locks.length;i++)locks[i]=new ReentrantLock(true);}
     private FgProviderThumbnailStore(){}
+
+    /** Positive evidence of an unusable poster, before a decoder ever sees it.
+     * Transport, auth, storage and cancellation failures must remain distinct. */
+    static final class Rejected extends IOException {
+        Rejected(String message){super(message);}
+    }
+    static void requireRepresentation(String type,long length)throws Rejected{
+        String mime=type==null?"":type.toLowerCase(java.util.Locale.ROOT);
+        if(mime.contains("text/html")||mime.contains("application/json"))
+            throw new Rejected("Thumbnail response was not image media");
+        requireLength(length);
+    }
+    static void requireLength(long length)throws Rejected{
+        if(length==0)throw new Rejected("Empty server thumbnail");
+        if(length>MAX)throw new Rejected("Server thumbnail too large");
+    }
+    static void requireDownloaded(File raw)throws Rejected{
+        if(!valid(raw,false))throw new Rejected("Server thumbnail payload invalid");
+    }
     interface Fetch {void receive(File destination)throws Exception;}
     interface Work<T>{T run(File bucket)throws Exception;}
 
@@ -106,7 +125,7 @@ final class FgProviderThumbnailStore {
             File stage=null;
             try{
                 fetch.receive(raw);
-                if(!valid(raw,false))throw new IOException("Server thumbnail payload invalid");
+                requireDownloaded(raw);
                 stage=encode(raw,bucket,key);
                 if(durable){
                     if(!stage.renameTo(target)||!valid(target,true))

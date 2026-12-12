@@ -202,6 +202,11 @@ public final class FgRounderOriginalPreviews {
         }catch(Exception changed){bitmap.recycle();throw changed;}
     }
 
+    static boolean deferRejectedThumbnail(boolean versioned,Exception failure){
+        return versioned&&(failure instanceof FgProviderThumbnailStore.Rejected||
+            failure instanceof android.graphics.ImageDecoder.DecodeException);
+    }
+
     private FgDerivedPreviewCache.Produced produce(String path,long size,long modified,String objectId,
             String parent,int page,boolean allowOriginal,Bitmap retainedQuick)throws Exception{
         String scope=cloud.metadataScope();cloud.requireScope(scope);
@@ -235,13 +240,13 @@ public final class FgRounderOriginalPreviews {
                     break;
                 }catch(InterruptedIOException interrupted){throw interrupted;}
                 catch(FgProviderRateGate.RateLimitedException throttle){throw throttle;}
-                catch(android.graphics.ImageDecoder.DecodeException invalid){
+                catch(Exception unavailable){
                     cloud.requireScope(scope);
-                    cloud.invalidateVersionedThumbnail(path,revision);
-                    previewFailure=invalid;FgDerivedPreviewCache.recordPreviewFailure(invalid);
-                    if(versioned)recordUpgrade(serverIdentity,0);
-                }catch(Exception unavailable){
-                    cloud.requireScope(scope);
+                    // The raw store can reject a response before decodePreview.
+                    // Defer this exact server poster only, not the native source.
+                    if(deferRejectedThumbnail(versioned,unavailable))recordUpgrade(serverIdentity,0);
+                    if(unavailable instanceof android.graphics.ImageDecoder.DecodeException)
+                        cloud.invalidateVersionedThumbnail(path,revision);
                     previewFailure=unavailable;
                     FgDerivedPreviewCache.recordPreviewFailure(unavailable);
                     break;
