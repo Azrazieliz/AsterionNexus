@@ -11,15 +11,26 @@ import java.security.MessageDigest
 
 /** Host-produced sample pages, distinct from native tensor/optimizer pages.
  * No document URI, caller path or path supplied by a sample crosses JNI. */
-internal class NexusCreatorSpans(private val root: File) {
+internal class NexusCreatorSpans(private val root: File, create: Boolean = true) {
     companion object {
         const val MAX_BYTES = 128L * 1024 * 1024
         const val SCHEMA = "asterion.initial-native-acquisition/2"
         private const val PAGE = 1024 * 1024
+
+        /** Only the caller's verified native observation names a sample.
+         * No directory creation, discovery, tensor read or provider access. */
+        fun observed(base: File, job: String, sha: String): ByteArray {
+            require(NexusCorpusProtocol.uuid.matches(job))
+            val folder = File(base.canonicalFile, "nexus-creator-components/$job/spans")
+            val spans = NexusCreatorSpans(folder, create = false)
+            val extent = spans.path(sha).length()
+            require(extent in 1..PAGE.toLong())
+            return spans.verify(sha, extent.toInt())
+        }
     }
     private val p = NexusCorpusProtocol
     init {
-        require(root.canonicalFile == root && (root.isDirectory || root.mkdir()))
+        require(root.canonicalFile == root && (root.isDirectory || (create && root.mkdir())))
     }
 
     private fun digest(bytes: ByteArray) = p.hex(MessageDigest.getInstance("SHA-256").digest(bytes))
@@ -27,7 +38,7 @@ internal class NexusCreatorSpans(private val root: File) {
         require(p.sha.matches(sha))
         return File(root, "sample-" + sha + ".json").also { require(it.canonicalFile == it) }
     }
-    private fun verify(sha: String, size: Int) {
+    private fun verify(sha: String, size: Int): ByteArray {
         val page = path(sha)
         require(size in 1..PAGE && Files.isRegularFile(page.toPath(), LinkOption.NOFOLLOW_LINKS) && page.length() == size.toLong())
         val bytes = ByteArray(size)
@@ -36,6 +47,7 @@ internal class NexusCreatorSpans(private val root: File) {
             require(it.read() == -1)
         }
         require(digest(bytes) == sha) { "A retained original sample page changed" }
+        return bytes
     }
     private fun retain(bytes: ByteArray): String {
         require(bytes.size in 1..PAGE)

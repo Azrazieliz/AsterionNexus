@@ -90,16 +90,21 @@ internal object NexusCreatorJobs {
         return History(rows.sortedByDescending { it.updated }, damaged)
     }
 
+    // A profile filter never enables a continuation, inference or fitting.
+    val studyProfiles = NexusCreatorContinuation.profiles + "E03"
+    fun study(task: NexusCreatorTask, profile: String) =
+        profile in studyProfiles && task.profile == profile && task.acquire && task.setup == null
+
     /** Workspace shortcut only. Stop at the first matching local receipt.
      * Do not open parameters, originals or provider sessions for the menu. */
     fun hasStudy(c: Context, profile: String): Boolean {
-        require(profile in NexusCreatorContinuation.profiles)
+        require(profile in studyProfiles)
         return hasReadableStudy(ids(c), profile) { id -> synchronized(this) { read(c, id) } }
     }
 
     internal fun hasReadableStudy(ids: Iterable<String>, profile: String,
                                   readOne: (String) -> NexusCreatorTask?): Boolean {
-        require(profile in NexusCreatorContinuation.profiles)
+        require(profile in studyProfiles)
         return ids.any { id ->
             // History still exposes damaged rows. One unreadable sibling
             // must not hide a different, usable retained study.
@@ -108,7 +113,7 @@ internal object NexusCreatorJobs {
             } catch (_: Exception) {
                 null
             }
-            task != null && NexusCreatorContinuation.study(task, profile)
+            task != null && study(task, profile)
         }
     }
 
@@ -199,6 +204,22 @@ internal object NexusCreatorJobs {
         signal.throwIfCanceled()
         synchronized(this) { check(read(c, task.id) == task) }
         return NexusCreatorContinuation.read(task, fit, prompt, row)
+    }
+
+    /** Inspect only the last committed E03 observation, not a reconstruction.
+     * Hold the normal draft lock across native revalidation and the bounded
+     * read. No original, grant, key or path comes from the screen. */
+    fun observedMesh(c: Context, task: NexusCreatorTask, fit: NexusCreatorFit): NexusCreatorMesh {
+        require(task.profile == "E03" && fit.mesh != null)
+        synchronized(this) { check(read(c, task.id) == task) }
+        val value = NexusCreatorDrafts(c, task.id).exclusive {
+            val current = NexusCreatorFit.read(task, checkNotNull(NexusCreatorTraining.inspect(c, task.id)))
+            require(current == fit)
+            val bytes = NexusCreatorSpans.observed(c.noBackupFilesDir, task.id, fit.mesh.sample)
+            NexusCreatorMesh.read(task, current, bytes)
+        }
+        synchronized(this) { check(read(c, task.id) == task) }
+        return value
     }
 
     fun cancel(c: Context, task: NexusCreatorTask) {

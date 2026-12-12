@@ -68,9 +68,9 @@ class NexusCreatorActivity : ComponentActivity() {
         fun forConstructions(context: android.content.Context) =
             forType(context, "E09").putExtra(EXTRA_CONSTRUCTIONS, true)
 
-        /** A filter only. The user must choose a study, then explicitly submit text. */
+        /** A filter only. No observation or continuation is requested. */
         fun forStudies(context: android.content.Context, profile: String): Intent {
-            require(profile in NexusCreatorContinuation.profiles)
+            require(profile in NexusCreatorJobs.studyProfiles)
             return forType(context, profile).putExtra(EXTRA_STUDIES, true)
         }
     }
@@ -84,7 +84,7 @@ class NexusCreatorActivity : ComponentActivity() {
         if (savedInstanceState == null) draft.profile = profile
         val studies = if (profile == "E09" && intent.getBooleanExtra(EXTRA_CONSTRUCTIONS, false))
             NexusCreatorOperator.COMPONENT else profile.takeIf {
-                it in NexusCreatorContinuation.profiles && intent.getBooleanExtra(EXTRA_STUDIES, false)
+                it in NexusCreatorJobs.studyProfiles && intent.getBooleanExtra(EXTRA_STUDIES, false)
             }
         setContent { NexusSkin { Creator(draft, studies) } }
     }
@@ -461,13 +461,14 @@ private fun NexusCreatorTask.jobMessage() = if (acquire && stage == Stage.PREPAR
     val jobs = when {
         filter == null -> history.tasks
         construction -> history.tasks.filter(NexusCreatorInduction::candidate)
-        else -> history.tasks.filter { NexusCreatorContinuation.study(it, filter) }
+        else -> history.tasks.filter { NexusCreatorJobs.study(it, filter) }
     }
     LazyColumn {
         if (filter != null) item {
             Text(if (construction) "File Creator · construction studies" else "Private studies · " + roleTitle(filter),
                 style = MaterialTheme.typography.titleMedium)
             Text(if (construction) "Choose a source to inspect its saved checkpoint. Only a verified, complete construction can supply an E09 study. Learning requires separate confirmation."
+                else if (filter == "E03") "Inspect a retained mesh observation from a completed study. This shows the source, not a generated model."
                 else "Open a saved study to inspect its exact checkpoint. A text continuation requires a compatible completed fit.",
                 style = MaterialTheme.typography.bodyMedium)
             TextButton(onClick = showAll) { Text("Show all jobs") }

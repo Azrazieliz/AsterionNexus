@@ -19,7 +19,7 @@ internal data class NexusCreatorFit(
     val step: Int, val steps: Int, val complete: Boolean, val digest: String,
     val objective: String, val loss: Double, val parameterCount: Long, val originals: List<String>,
     val approvalBinding: String, val continuationRequest: String?, val inductionRequest: String?,
-    val historical: Boolean, val staged: Boolean
+    val historical: Boolean, val staged: Boolean, val mesh: NexusCreatorMesh.Observation? = null
 ) {
     val resumable get() = !historical && (!complete || staged)
 
@@ -53,7 +53,8 @@ internal data class NexusCreatorFit(
                 value.step % NexusCreatorCurriculum.CHECKPOINT == 0 && value.complete == (value.step == value.steps))
             require(p.sha.matches(value.digest) && value.loss.isFinite() && value.parameterCount > 0)
             require(value.objective.isNotBlank() && value.objective.length <= 256)
-            return value
+            return if (task.profile == "E03") value.copy(mesh = NexusCreatorMesh.observation(task, value, row))
+                else value
         }
 
         fun component(profile: String, currentPlan: Boolean = true): String = when (profile) {
@@ -152,6 +153,10 @@ internal fun CreatorFitStatus(task: NexusCreatorTask, enabled: Boolean, resume: 
                     else "This checkpoint and runtime don’t support a verified text continuation.",
                     style = MaterialTheme.typography.bodyMedium)
             }
+            if (checkpoint.mesh != null)
+                key(task.workName, checkpoint.digest) {
+                    CreatorMeshPreview(task, checkpoint, enabled && !learning) { reading = it }
+                }
             val source = remember(task, checkpoint) { NexusCreatorInduction.source(task, checkpoint) }
             if (source != null) key(source.child) { CreatorInduction(source, task, enabled && !reading) { learning = it } }
             else if (checkpoint.complete && NexusCreatorInduction.candidate(task))

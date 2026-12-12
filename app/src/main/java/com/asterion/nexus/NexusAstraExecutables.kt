@@ -47,7 +47,7 @@ internal object NexusAstraExecutables {
             if (row.optBoolean("incomplete")) { unavailable++; continue }
             if (row.optString("profile") == profile) files.add(NexusFirstFiles.binding(row))
         }
-        val hasStudy = if (profile !in NexusCreatorContinuation.profiles) false
+        val hasStudy = if (profile !in NexusCreatorJobs.studyProfiles) false
             else try { NexusCreatorJobs.hasStudy(c, profile) } catch (_: Exception) { null }
         val constructions = try {
             profile == "E09" && NexusCreatorCore.inductionAvailable() &&
@@ -265,7 +265,7 @@ internal fun NexusExecutableCommands(mode: NexusAstraProfiles.Mode, project: Str
             TextButton(enabled = ready, onClick = {
                 activity.startActivity(NexusCreatorActivity.forConstructions(activity))
             }) { Text("Inspect construction studies") }
-        if (matches != null && profile in NexusCreatorContinuation.profiles && matches.hasStudy != false)
+        if (matches != null && profile in NexusCreatorJobs.studyProfiles && matches.hasStudy != false)
             TextButton(enabled = ready, onClick = {
                 activity.startActivity(NexusCreatorActivity.forStudies(activity, profile))
             }) { Text(if (matches.hasStudy == true) "Inspect " + profile + " private studies"
