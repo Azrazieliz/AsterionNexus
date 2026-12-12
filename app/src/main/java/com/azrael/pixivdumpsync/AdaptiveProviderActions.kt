@@ -127,6 +127,7 @@ internal object AdaptiveProviderActions {
     fun statusLabel(message:String?):String {
         val reason=message.orEmpty().trim()
         return when {
+            reason==PendingAdaptation.STOPPED->"Adaptation stopped · Retry to resume"
             reason in setOf("Adaptation pending","Discovering publisher structure",
                 "Checking saved provider procedure","Testing publisher media",
                 "Saving verified download procedure","Website already registered; use its existing provider controls",
@@ -149,13 +150,26 @@ internal object AdaptiveProviderActions {
 
     internal class AdaptationBusyException:IllegalStateException("This website is already being adapted")
 
-    private val repairing=java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
-    private val cancelled=java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
-    internal fun adaptationRunning(url:String)=url in repairing
-    internal fun cancelAdaptation(url:String):Boolean{
-        if(url !in repairing)return false
-        cancelled.add(url)
-        return true
+    private class Attempt(val epoch:Long){ @Volatile var cancelled=false }
+    private val repairing=java.util.concurrent.ConcurrentHashMap<String,Attempt>()
+    private fun claim(site:IndexedSource):Attempt {
+        val token=Attempt(site.historyEpoch)
+        if(repairing.putIfAbsent(site.url,token)!=null)throw AdaptationBusyException()
+        return token
+    }
+    private fun release(context:Context,url:String,token:Attempt){
+        repairing.remove(url,token)
+        // The last progress write can be observed before this lease is
+        // released. Re-read state after release so no spinner survives it.
+        DownloadStateSignals.catalogChanged(context)
+    }
+    internal fun adaptationRunning(site:IndexedSource):Boolean =
+        repairing[site.url]?.let{!it.cancelled && it.epoch==site.historyEpoch}==true
+    internal fun pendingLabel(site:IndexedSource,enabled:Boolean):String =
+        PendingAdaptation.label(site,adaptationRunning(site),enabled,::statusLabel)
+    internal fun stopPending(context:Context,site:IndexedSource) {
+        SourceIndexDb(context).use{it.changePendingHold(site,stop=true)}
+        repairing[site.url]?.takeIf{it.epoch==site.historyEpoch}?.cancelled=true
     }
 
     /**
@@ -168,13 +182,19 @@ internal object AdaptiveProviderActions {
     fun repairExisting(context:Context,site:IndexedSource,progress:(String)->Unit={},
                        checkpoint:()->Boolean={!Thread.currentThread().isInterrupted&&AppPower.enabled(context)}):Enrollment {
         if(site.adapter==PENDING){
-            SourceIndex.retainAdaptationRequest(context,site.url)
-            return resumePending(context,site,stop={!checkpoint()},progress=progress)
+            // Only the explicit Retry action can release an owner stop.
+            check(checkpoint()){"Website registered; resume downloads to continue adaptation"}
+            if(repairing.containsKey(site.url))throw AdaptationBusyException()
+            val retry=if(PendingAdaptation.stopped(site))
+                SourceIndexDb(context).use{it.changePendingHold(site,stop=false)}
+            else site
+            SourceIndex.retainAdaptationRequest(context,retry.url)
+            return resumePending(context,retry,stop={!checkpoint()},progress=progress)
         }
         check(AppPower.enabled(context)){"Resume downloads first"}
         require(canRepair(site)){"This provider is not eligible for automatic original adaptation"}
-        if(!repairing.add(site.url))throw AdaptationBusyException()
-        val active={checkpoint()&&site.url !in cancelled}
+        val attempt=claim(site)
+        val active={checkpoint()&&!attempt.cancelled}
         try {
             val current=SourceIndexDb(context).use{db->db.sources().singleOrNull{it.url==site.url}}
                 ?:error("The website is no longer registered")
@@ -203,10 +223,7 @@ internal object AdaptiveProviderActions {
             // schedule the superseded site-level native acquisition route.
             SiteControls.applyToEngines(context,current.url)
             return Enrollment(entries,catalog.version,catalog.samples,catalog.next,current.area,current.url)
-        }finally{
-            cancelled.remove(site.url)
-            repairing.remove(site.url)
-        }
+        }finally{release(context,site.url,attempt)}
     }
 
     /** A file-namespaced document can describe an original while being HTML itself. */
@@ -239,7 +256,8 @@ internal object AdaptiveProviderActions {
         }
         // Keep both the journal and the original pending row as fallback.
         // An existing verified source never re-enrolls or reactivates Sync.
-        if(site.adapter==PENDING)SourceIndex.retainAdaptationRequest(context,site.url)
+        if(site.adapter==PENDING&&!PendingAdaptation.stopped(site))
+            SourceIndex.retainAdaptationRequest(context,site.url)
         return site
     }
 
@@ -252,7 +270,7 @@ internal object AdaptiveProviderActions {
             ?:error("The registered website is no longer available")
         check(current.moduleArea==site.moduleArea&&current.area==site.area&&
             !ProviderRetirement.isRetired(current.url)){"Website assignment changed; reopen its controls"}
-        if(current.adapter==ADAPTER)return null
+        if(current.adapter==ADAPTER || PendingAdaptation.stopped(current))return null
         check(current.adapter==PENDING&&site.adapter==PENDING&&current.historyEpoch==site.historyEpoch){
             "Website registration changed; reopen its controls"
         }
@@ -275,17 +293,20 @@ internal object AdaptiveProviderActions {
     internal fun resumePending(context:Context,site:IndexedSource,stop:()->Boolean={false},
                                progress:(String)->Unit={}):Enrollment{
         require(site.adapter==PENDING && canRepair(site))
-        fun active()=!stop()&&!Thread.currentThread().isInterrupted&&AppPower.enabled(context)&&site.url !in cancelled
-        check(active()){"Website registered; resume downloads to continue adaptation"}
-        if(!repairing.add(site.url))throw AdaptationBusyException()
+        check(!PendingAdaptation.stopped(site)){PendingAdaptation.STOPPED}
+        val attempt=claim(site)
+        fun active()=!stop()&&!Thread.currentThread().isInterrupted&&AppPower.enabled(context)&&!attempt.cancelled
         try{
+            check(active()){"Website registered; resume downloads to continue adaptation"}
             val current=SourceIndexDb(context).use{db->db.sources().singleOrNull{it.url==site.url}}
                 ?:error("The website is no longer registered")
-            check(current.adapter==PENDING&&current.area==site.area&&current.historyEpoch==site.historyEpoch){
+            check(current.adapter==PENDING&&!PendingAdaptation.stopped(current)&&
+                current.area==site.area&&current.historyEpoch==site.historyEpoch){
                 "Website registration changed; reopen its controls"
             }
             fun report(message:String){
-                SourceIndexDb(context).use{it.recordPendingAdaptation(current,message)}
+                if(!active() || !SourceIndexDb(context).use{it.recordPendingAdaptation(current,message)})
+                    throw InterruptedException("Adaptation interrupted")
                 progress(message)
             }
             try{
@@ -310,7 +331,7 @@ internal object AdaptiveProviderActions {
                     else failure.message?:"Adaptation unavailable; registration retained")}
                 throw failure
             }
-        }finally{cancelled.remove(site.url);repairing.remove(site.url)}
+        }finally{release(context,site.url,attempt)}
     }
 
     fun continueCatalogue(context:Context,source:String):Enrollment {

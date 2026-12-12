@@ -1500,8 +1500,15 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
                     DropdownMenuItem(text={Text("Move this registration")},onClick={
                         providerOptions=false;assignProvider=provider
                     })
-                    if(AdaptiveProviderActions.canRepair(provider)){
-                        DropdownMenuItem(text={Text(if(provider.adapter==AdaptiveProviderActions.PENDING)"Retry adaptation" else "Adapt download procedure")},onClick={
+                    val pending=provider.adapter==AdaptiveProviderActions.PENDING
+                    if(pending&&!com.azrael.pixivdumpsync.PendingAdaptation.stopped(provider)){
+                        DropdownMenuItem(text={Text("Stop adaptation")},onClick={
+                            providerOptions=false
+                            com.azrael.pixivdumpsync.SourceIndexPanel.stopRegistered(ctx,provider){refresh++}
+                        })
+                    }
+                    if(AdaptiveProviderActions.canRepair(provider)&&!AdaptiveProviderActions.adaptationRunning(provider)){
+                        DropdownMenuItem(text={Text(if(pending)"Retry adaptation" else "Adapt download procedure")},onClick={
                             providerOptions=false
                             com.azrael.pixivdumpsync.SourceIndexPanel.adaptRegistered(ctx,provider){
                                 catalogPage=0;refresh++
@@ -1511,7 +1518,6 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
                     DropdownMenuItem(text={Text("Account")},onClick={
                         providerOptions=false;ctx.startActivity(Intent(ctx,com.azrael.galleryflow.SiteLoginActivity::class.java).putExtra(com.azrael.galleryflow.SiteLoginActivity.EXTRA_URL,provider.url))
                     })
-                    val pending=provider.adapter==AdaptiveProviderActions.PENDING
                     DropdownMenuItem(text={Text(if(liveSync?.value==true)"Pause live sync for host" else "Enable live sync for host")},enabled=!pending,onClick={
                         providerOptions=false
                         val enabled=liveSync?.value!=true
@@ -1532,7 +1538,8 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
                             }}.onSuccess{message=it}.onFailure{message="Source request failed"}
                         }
                     })
-                    val summary=provider.error?.let{
+                    val summary=if(pending)AdaptiveProviderActions.pendingLabel(provider,com.azrael.pixivdumpsync.AppPower.enabled(ctx))
+                    else provider.error?.let{
                         if(AdaptiveProviderActions.isRegistration(provider.adapter))AdaptiveProviderActions.statusLabel(it)
                         else "Check source status"
                     }?:if(provider.historyComplete)"History complete" else "History not complete"

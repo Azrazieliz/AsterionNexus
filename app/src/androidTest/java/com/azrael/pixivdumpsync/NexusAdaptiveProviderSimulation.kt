@@ -307,8 +307,22 @@ internal object NexusAdaptiveProviderSimulation {
             SourceIndexDb(context).use{db->
                 val item=IndexedItem(original,"Verified fixture",null,seed,"BOOKS","provider_file",
                     System.currentTimeMillis(),false)
-                check(db.commitAdaptivePage(seed,"Verified fixture","BOOKS",listOf(item),register=true,
+                val hold=db.changePendingHold(reopened,stop=true)
+                check(PendingAdaptation.stopped(hold)&&!hold.enabled)
+                check(!db.recordPendingAdaptation(reopened,"Stale worker progress"))
+                check(!db.commitAdaptivePage(seed,"Verified fixture","BOOKS",listOf(item),register=true,
                     rootObserved=true,repairExpected=reopened))
+                db.failure(seed,"Unrelated old worker")
+                db.reset(seed)
+                val held=SourceIndexDb(context).use{it.sources().single{site->site.url==seed}}
+                check(PendingAdaptation.stopped(held)&&held.historyEpoch==reopened.historyEpoch+1L)
+                check(AdaptiveProviderActions.resumeWebsite(context,held)==null)
+                check(runCatching{db.changePendingHold(reopened,stop=true)}.isFailure)
+                val retry=db.changePendingHold(held,stop=false)
+                check(!PendingAdaptation.stopped(retry)&&!retry.enabled&&retry.historyEpoch==held.historyEpoch+1L)
+                check(!db.recordPendingAdaptation(held,"Stale worker progress"))
+                check(db.commitAdaptivePage(seed,"Verified fixture","BOOKS",listOf(item),register=true,
+                    rootObserved=true,repairExpected=retry))
                 val verified=db.sources().single{it.url==seed}
                 check(verified.adapter==AdaptiveProviderActions.ADAPTER&&verified.area=="BOOKS"&&verified.historyComplete)
                 check(db.admittedAdaptiveItems(seed,listOf(original)).size==1)
@@ -321,7 +335,7 @@ internal object NexusAdaptiveProviderSimulation {
                 check(AdaptiveProviderActions.resumeWebsite(context,existing)==null)
                 check(AdaptiveProviderActions.resumeWebsite(context,reopened)==null)
                 check(runCatching{AdaptiveProviderActions.prepareWebsite(context,seed,"VIDEOS")}.isFailure)
-                check(db.assignWebsiteModule(seed,"AUDIO")==1)
+                check(db.moveRegisteredWebsite(seed,"AUDIO")==1)
                 val moved=db.sources().single{it.url==seed}
                 check(moved.moduleArea=="AUDIO"&&moved.area=="BOOKS"&&moved.historyEpoch==existing.historyEpoch)
                 check("AUDIO" in SourceIndex.adaptiveAreas(context))

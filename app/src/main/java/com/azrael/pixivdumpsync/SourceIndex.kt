@@ -263,11 +263,36 @@ class SourceIndexDb(context:Context):
         return site
     }
 
+    /** Stop and Retry each invalidate the prior admission proof. The
+     * per-registration epoch and hold change atomically, independent of
+     * in-memory workers and the recoverable catch-up journal. */
+    internal fun changePendingHold(site:IndexedSource,stop:Boolean):IndexedSource{
+        require(site.adapter==AdaptiveProviderActions.PENDING && PendingAdaptation.stopped(site)!=stop)
+        val epoch=Math.addExact(site.historyEpoch,1L)
+        val phase=if(stop)PendingAdaptation.STOPPED else "Adaptation pending"
+        val updated=writableDatabase.compileStatement(
+            "UPDATE sources SET error=?,history_epoch=? WHERE url=? AND adapter='adaptive_pending' AND area=? AND history_epoch=? AND (COALESCE(error,'')=?)=?"
+        ).use{stmt->
+            stmt.bindString(1,phase)
+            stmt.bindLong(2,epoch)
+            stmt.bindString(3,site.url)
+            stmt.bindString(4,site.area)
+            stmt.bindLong(5,site.historyEpoch)
+            stmt.bindString(6,PendingAdaptation.STOPPED)
+            stmt.bindLong(7,if(stop)0L else 1L)
+            stmt.executeUpdateDelete()
+        }
+        check(updated==1){"Website registration changed; reopen its controls"}
+        DownloadStateSignals.catalogChanged(signalContext)
+        return site.copy(historyEpoch=epoch,error=phase)
+    }
+
     internal fun recordPendingAdaptation(site:IndexedSource,message:String):Boolean{
+        if(PendingAdaptation.stopped(site)||message==PendingAdaptation.STOPPED)return false
         val changed=writableDatabase.update("sources",ContentValues().apply{
             put("error",message.take(280));put("last_check",System.currentTimeMillis())
-        },"url=? AND adapter=? AND area=? AND history_epoch=?",arrayOf(site.url,
-            AdaptiveProviderActions.PENDING,site.area,site.historyEpoch.toString()))==1
+        },"url=? AND adapter=? AND area=? AND history_epoch=? AND COALESCE(error,'')<>?",arrayOf(site.url,
+            AdaptiveProviderActions.PENDING,site.area,site.historyEpoch.toString(),PendingAdaptation.STOPPED))==1
         if(changed)DownloadStateSignals.catalogChanged(signalContext)
         return changed
     }
@@ -389,7 +414,7 @@ class SourceIndexDb(context:Context):
         db.beginTransactionNonExclusive()
         try{
             db.execSQL("""UPDATE sources SET cursor=NULL,error=NULL,history_complete=0,
-                history_epoch=history_epoch+1 WHERE url=?""",arrayOf(url))
+                history_epoch=history_epoch+1 WHERE url=? AND adapter<>'adaptive_pending'""",arrayOf(url))
             db.delete("adaptive_history_pages","source=?",arrayOf(url))
             db.setTransactionSuccessful()
         }finally{db.endTransaction()}
@@ -424,6 +449,7 @@ class SourceIndexDb(context:Context):
             (allowAdditionalAreas||it.area==area)&&
             it.kind in setOf("provider_album","provider_video","provider_file")})
         if(ProviderRetirement.isRetired(url))return false
+        if(repairExpected!=null && PendingAdaptation.stopped(repairExpected))return false
         val db=writableDatabase
         db.beginTransactionNonExclusive()
         try{
@@ -436,7 +462,8 @@ class SourceIndexDb(context:Context):
             data class State(val adapter:String,val area:String,val cursor:String?,
                 val complete:Boolean,val epoch:Long,val enabled:Boolean)
             val state=db.rawQuery("""SELECT adapter,area,cursor,history_complete,history_epoch,enabled
-                FROM sources WHERE url=?""",arrayOf(url)).use{c->
+                FROM sources WHERE url=? AND NOT (adapter='adaptive_pending' AND COALESCE(error,'')=?)""",
+                arrayOf(url,PendingAdaptation.STOPPED)).use{c->
                 if(c.moveToFirst())State(c.getString(0),c.getString(1),c.getString(2),
                     c.getInt(3)==1,c.getLong(4),c.getInt(5)==1)else null
             }?:return false
@@ -688,7 +715,7 @@ class SourceIndexDb(context:Context):
             put("discovered",count)
             if(historyComplete!=null)put("history_complete",if(historyComplete)1 else 0)
         }
-        writableDatabase.update("sources",v,"url=?",arrayOf(url))
+        writableDatabase.update("sources",v,"url=? AND adapter<>'adaptive_pending'",arrayOf(url))
         DownloadStateSignals.changed(signalContext)
         DownloadStateSignals.catalogChanged(signalContext)
     }
@@ -716,7 +743,7 @@ class SourceIndexDb(context:Context):
             put("error",reason.take(280))
             put("last_check",System.currentTimeMillis())
         }
-        writableDatabase.update("sources",v,"url=?",arrayOf(url))
+        writableDatabase.update("sources",v,"url=? AND adapter<>'adaptive_pending'",arrayOf(url))
         DownloadStateSignals.changed(signalContext)
         DownloadStateSignals.catalogChanged(signalContext)
     }
@@ -745,7 +772,7 @@ class SourceIndexDb(context:Context):
                 stmt.bindString(1,module)
                 stmt.bindString(2,nextArea)
                 stmt.bindLong(3,epoch)
-                stmt.bindLong(4,if(changeRecipe)1L else 0L)
+                stmt.bindLong(4,if(changeRecipe&&!PendingAdaptation.stopped(site))1L else 0L)
                 stmt.bindString(5,site.url)
                 stmt.bindString(6,site.adapter)
                 stmt.bindString(7,site.area)
@@ -1630,18 +1657,19 @@ object SourceIndex {
         val now=System.currentTimeMillis()
         // Recover an interrupted first enrollment even if it never reached
         // the request journal. Do not reset a retained retry due time.
-        val pending=SourceIndexDb(context).use{db->db.sources().filter{
+        val registrations=SourceIndexDb(context).use{db->db.sources().filter{
             it.adapter==AdaptiveProviderActions.PENDING&&!ProviderRetirement.isRetired(it.url)
-        }.map{it.url}}
+        }}
+        val stopped=registrations.filter(PendingAdaptation::stopped).map{it.url}.toSet()
         return synchronized(prefs){
-            val missing=pending.filterNot{prefs.contains(it)}
+            val missing=registrations.map{it.url}.filterNot{it in stopped||prefs.contains(it)}
             if(missing.isNotEmpty()){
                 val edit=prefs.edit()
                 missing.forEach{edit.putLong(it,now).putLong("adaptation:"+it,now)}
                 check(edit.commit()){"Unable to retain adaptation continuation"}
             }
             prefs.all.mapNotNull{(address,value)->
-                if(!address.startsWith("https://")&&!address.startsWith("http://"))null
+                if(address in stopped || (!address.startsWith("https://")&&!address.startsWith("http://")))null
                 else (value as? Long)?.let{address to it}
             }.filter{(address,stamp)->!dueOnly||checkDue(context,address,stamp)<=now}
                 .sortedWith(compareBy<Pair<String,Long>>{checkDue(context,it.first,it.second)}
@@ -2023,6 +2051,7 @@ object SourceIndex {
                     if(source==null||ProviderRetirement.isRetired(address)){
                         finishCheck(context,address,stamp);continue
                     }
+                    if(PendingAdaptation.stopped(source))continue
                     // A first-page adaptation may have committed while this request was waiting.
                     // Finish that initial request without fetching the same root again.
                     if(source.adapter==AdaptiveProviderActions.ADAPTER&&source.historyComplete&&
@@ -2392,6 +2421,7 @@ object SourceIndex {
         if(!AdultGalleryActions.automaticCatalogAllowed(source.url))
             throw IllegalStateException(AdultGalleryActions.AUTOMATION_RESTRICTED)
         if(source.adapter==AdaptiveProviderActions.PENDING){
+            if(PendingAdaptation.stopped(source))return
             if(!stop()&&!Thread.currentThread().isInterrupted&&AppPower.enabled(context))
                 AdaptiveProviderActions.resumePending(context,source,stop=stop)
             return

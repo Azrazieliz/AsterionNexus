@@ -25,6 +25,35 @@ class ExactWebsiteModuleTest(unittest.TestCase):
     def state(self, suffix):
         return self.db.execute("SELECT module_area,area,history_epoch,error,enabled,cursor FROM sources WHERE url=?", ("https://catalog.example/"+suffix,)).fetchone()
 
+    def test_stop_and_retry_invalidate_exact_work_without_reactivation(self):
+        module = (ROOT / "app/src/main/java/com/azrael/pixivdumpsync/PendingAdaptation.kt").read_text()
+        stopped = re.search(r'const val STOPPED = "([^"]+)"', module).group(1)
+        change = re.search(r'"(UPDATE sources SET error=\?,history_epoch=\? WHERE [^"]+)"', SOURCE).group(1)
+        progress = re.search(r'"(url=\? AND adapter=\? AND area=\? AND history_epoch=\? AND COALESCE[^"]+)"', SOURCE).group(1)
+        admission = re.search(r'"""(SELECT adapter,area,cursor,history_complete,history_epoch,enabled[^"]+?)"""', SOURCE).group(1)
+        def hold(path, epoch, stop):
+            return self.db.execute(change,(stopped if stop else "Adaptation pending",epoch+1,
+                "https://catalog.example/"+path,"VIDEOS",epoch,stopped,int(not stop))).rowcount
+        address = "https://catalog.example/a"
+        self.assertEqual(hold("a",4,True),1)
+        self.assertEqual(hold("a",4,True),0)
+        self.assertEqual(hold("b",7,False),0)
+        self.assertEqual(hold("c",9,True),0)
+        self.assertEqual(self.state("a"),("VIDEOS","VIDEOS",5,stopped,0,None))
+        self.assertEqual(self.state("b"),("VIDEOS","VIDEOS",7,"other",0,None))
+        self.assertEqual(self.state("c"),("VIDEOS","VIDEOS",9,"index warning",1,"p2"))
+        for epoch in (4,5):
+            self.assertEqual(self.db.execute("UPDATE sources SET error='late' WHERE "+progress,
+                (address,"adaptive_pending","VIDEOS",epoch,stopped)).rowcount,0)
+        self.assertIsNone(self.db.execute(admission,(address,stopped)).fetchone())
+        self.assertEqual(hold("a",5,False),1)
+        self.assertEqual(hold("a",5,False),0)
+        self.assertEqual(self.db.execute(admission,(address,stopped)).fetchone(),
+                         ("adaptive_pending","VIDEOS",None,0,6,0))
+        pending = SOURCE.split("private fun pendingChecks(",1)[1].split("private fun deferCheck(",1)[0]
+        self.assertIn("it in stopped||prefs.contains(it)",pending)
+        self.assertIn("address in stopped",pending)
+
     def test_move_pending_only_invalidates_the_selected_site(self):
         self.assertIn("it.url==address", METHOD)
         self.assertIn("Math.addExact(site.historyEpoch,1L)", METHOD)

@@ -171,16 +171,9 @@ object SourceIndexPanel {
             if(site.adapter==AdaptiveProviderActions.PENDING){
                 val card=ui.card(a)
                 card.addView(ui.text(a,labels.getValue(site.url),15f,ui.white,true))
-                val running=AdaptiveProviderActions.adaptationRunning(site.url)
-                val phase=AdaptiveProviderActions.statusLabel(site.error?:"Adaptation pending")
-                card.addView(ui.text(a,if(running)"Adapting · "+phase else "Registered · "+phase,12f,ui.secondary),ui.lp(a,4))
-                if(running){
-                    card.addView(android.widget.ProgressBar(a,null,android.R.attr.progressBarStyleHorizontal).apply{isIndeterminate=true},ui.lp(a,2))
-                    card.addView(ui.action(a,"Stop adaptation",false){
-                        AdaptiveProviderActions.cancelAdaptation(site.url)
-                        refresh()
-                    },ui.lp(a,5))
-                }else card.addView(ui.action(a,"Retry adaptation",false){adaptRegistered(a,site,refresh)},ui.lp(a,5))
+                val phase=AdaptiveProviderActions.pendingLabel(site,AppPower.enabled(a))
+                card.addView(ui.text(a,"Registered · "+phase,12f,ui.secondary),ui.lp(a,4))
+                pendingControls(a,card,site,refresh)
                 surface.addView(card,ui.lp(a,6))
                 return@renderLive
             }
@@ -301,6 +294,30 @@ object SourceIndexPanel {
                 }
                 continuationErrors[site.url]?.let{card.addView(ui.text(a,it,12f,ui.secondary),ui.lp(a,4))}
                 surface.addView(card,ui.lp(a,7))
+            }
+        }
+    }
+
+    private fun pendingControls(a:Activity,card:LinearLayout,site:IndexedSource,refresh:()->Unit){
+        if(AdaptiveProviderActions.adaptationRunning(site)){
+            card.addView(android.widget.ProgressBar(a,null,android.R.attr.progressBarStyleHorizontal).apply{
+                isIndeterminate=true
+            },ui.lp(a,2))
+        }else card.addView(ui.action(a,"Retry adaptation",false){adaptRegistered(a,site,refresh)},ui.lp(a,5))
+        if(!PendingAdaptation.stopped(site))
+            card.addView(ui.action(a,"Stop adaptation",false){stopRegistered(a,site,refresh)},ui.lp(a,5))
+    }
+
+    internal fun stopRegistered(a:Activity,site:IndexedSource,refresh:()->Unit){
+        val app=a.applicationContext
+        thread(name="nexus-stop-pending-adaptation"){
+            val result=runCatching{AdaptiveProviderActions.stopPending(app,site)}
+            a.runOnUiThread{
+                if(!a.isFinishing&&!a.isDestroyed){
+                    if(result.isFailure)Toast.makeText(a,
+                        "Stop not confirmed. Check the latest registration.",Toast.LENGTH_LONG).show()
+                    refresh()
+                }
             }
         }
     }
@@ -824,6 +841,8 @@ object SourceIndexPanel {
                 val checked=group.filter{it.adapter in SourceIndex.catalogAdapters && it.lastCheck>0}
                 val progress=when{
                     !AdultGalleryActions.automaticCatalogAllowed(site.url)->AdultGalleryActions.AUTOMATION_RESTRICTED
+                    site.adapter==AdaptiveProviderActions.PENDING->
+                        AdaptiveProviderActions.pendingLabel(site,AppPower.enabled(a))
                     issues.isNotEmpty()&&AdaptiveProviderActions.isRegistration(site.adapter)->
                         AdaptiveProviderActions.statusLabel(issues.first())
                     issues.isNotEmpty()->"ERROR · "+issues.first().take(110)
@@ -839,9 +858,9 @@ object SourceIndexPanel {
                     if(issues.isNotEmpty())ui.danger else ui.secondary),
                     ui.lp(a,3))
                 if(site.adapter==AdaptiveProviderActions.PENDING){
-                    root.addView(ui.action(a,"Retry adaptation",false){adaptRegistered(a,site){
+                    pendingControls(a,root,site){
                         if(statusDialog.isShowing){statusDialog.dismiss();showStatus(a,areas,label)}
-                    }},ui.lp(a,5))
+                    }
                     return root
                 }
                 val flags=ui.row(a)
