@@ -405,7 +405,7 @@ object NexusFileDetails {
         }
         NexusDeviceOrganization.treeFor(activity,uri)?.let{tree->
             body.addView(android.widget.Button(activity).apply{
-                text=if(NexusDeviceOrganization.hasWrite(activity,tree))"Move, rename or copy" else "Copy to connected folder"
+                text=if(NexusDeviceOrganization.hasWrite(activity,tree))"Move, rename, copy or delete" else "Copy to connected folder"
                 setOnClickListener{closeSheet();NexusDeviceOrganizationActions.showDocument(activity,tree,uri)}
             })
         }

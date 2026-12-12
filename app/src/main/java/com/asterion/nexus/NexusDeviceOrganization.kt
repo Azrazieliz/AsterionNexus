@@ -335,6 +335,48 @@ internal object NexusDeviceOrganization {
             DocumentsContract.createDocument(c.contentResolver,uri(tree,parent),Document.MIME_TYPE_DIR,name)
         }
     }
+    /** Delete only an explicitly selected, writable, non-directory original.
+     * A lost provider response is journaled and is never automatically replayed.
+     * Ratings, collections, other locations and immutable catalogue records are untouched. */
+    @Synchronized fun deleteSelected(c:Context,tree:Uri,parent:String,picks:List<Pick>,cancel:AtomicBoolean):Int{
+        access(c,tree);checkpoint(cancel)
+        require(picks.isNotEmpty()&&picks.size<=256&&picks.map{it.id}.distinct().size==picks.size)
+        val admitted=picks.map{pick->
+            val doc=exact(c,tree,parent,pick)
+            check(!doc.folder&&pick.size>=0&&pick.modified>0&&doc.flags and Document.FLAG_SUPPORTS_DELETE!=0){
+                "The provider does not expose a stable deletable file identity"
+            }
+            pending(c,tree,parent,parent,pick.id)
+            pick to proof(c,tree,doc,cancel)
+        }
+        var completed=0
+        for((pick,verified) in admitted){
+            checkpoint(cancel);access(c,tree);pending(c,tree,parent,parent,pick.id)
+            val doc=exact(c,tree,parent,pick)
+            check(!doc.folder&&doc.flags and Document.FLAG_SUPPORTS_DELETE!=0&&proof(c,tree,doc,cancel)==verified){
+                "The selected original changed; deletion was not submitted"
+            }
+            exact(c,tree,parent,pick);checkpoint(cancel);access(c,tree)
+            val j=JSONObject().put("id",UUID.randomUUID().toString()).put("tree",tree.toString())
+                .put("created",System.currentTimeMillis()).put("state","PENDING").put("kind","DELETE")
+                .put("from",parent).put("to",parent).put("originalId",pick.id).put("oldName",pick.name)
+                .put("newName","Deleted original").put("proof",verified.hash)
+                .put("sourceIds",org.json.JSONArray(verified.ids.sorted()))
+            write(c,j)
+            try{
+                check(DocumentsContract.deleteDocument(c.contentResolver,uri(tree,pick.id))){"Provider did not confirm deletion"}
+                j.put("deleteAccepted",true).put("state","RETURNED");write(c,j)
+                check(readChildren(c,tree,parent).none{it.pick.id==pick.id}){"Provider still lists the selected original"}
+                j.put("state","COMPLETED");write(c,j)
+                completed++
+            }catch(e:Exception){
+                j.put("state","UNCERTAIN").put("error",e.message?:"Provider deletion unconfirmed")
+                runCatching{write(c,j)}
+                throw IllegalStateException("$completed original(s) verified deleted; one outcome needs reconciliation. No further deletion submitted.",e)
+            }
+        }
+        return completed
+    }
     @Synchronized fun reconcile(c:Context,tree:Uri,id:String,cancel:AtomicBoolean):JSONObject{
         readAccess(c,tree)
         val j=read(c,id)
@@ -342,6 +384,14 @@ internal object NexusDeviceOrganization {
         check(j.getString("state") in setOf("PENDING","RETURNED","UNCERTAIN"))
         if(j.optString("kind")=="STREAM_COPY")return NexusDeviceTreeCopy.resume(c,j,cancel)
         access(c,tree)
+        if(j.optString("kind")=="DELETE"){
+            checkpoint(cancel)
+            val original=readChildren(c,tree,j.getString("from")).singleOrNull{it.pick.id==j.getString("originalId")}
+            if(original==null)j.put("state",if(j.optBoolean("deleteAccepted"))"COMPLETED" else "ABSENT_UNCONFIRMED")
+            else if(!j.optBoolean("deleteAccepted")&&proof(c,tree,original,cancel).hash==j.getString("proof"))j.put("state","NOT_APPLIED")
+            else error("Deletion outcome remains uncertain. No request was repeated.")
+            write(c,j);return j
+        }
         if(j.optString("kind") in setOf("COPY","CREATE_FOLDER")){
             // A missing returned identity is not evidence that a provider
             // request did not execute. Never replay a lost create/copy request.
@@ -407,7 +457,11 @@ internal object NexusDeviceOrganizationActions{
     fun show(a:Activity,tree:Uri,parent:String,picks:List<NexusDeviceOrganization.Pick>,changed:()->Unit){
         if(picks.isEmpty())return
         val options=buildList{
-            if(NexusDeviceOrganization.hasWrite(a,tree)){if(picks.size==1)add("Rename");add("Move to folder")}
+            if(NexusDeviceOrganization.hasWrite(a,tree)){
+                if(picks.size==1)add("Rename")
+                add("Move to folder")
+                if(picks.all{it.mime!=Document.MIME_TYPE_DIR}&&picks.size<=256)add("Delete selected originals")
+            }
             add("Copy to folder");add("Copy to cloud")
         }.toTypedArray()
         AlertDialog.Builder(a).setTitle("Organize "+picks.size+" selected").setItems(options){_,which->
@@ -417,6 +471,20 @@ internal object NexusDeviceOrganizationActions{
                     .setPositiveButton("Rename"){_,_->
                         val next=name.text.toString()
                         task(a,"Renaming",{cancel->NexusDeviceOrganization.perform(a,tree,parent,pick,parent,next,cancel)},changed){}
+                    }.show()
+            }else if(options[which]=="Delete selected originals"){
+                val names=picks.take(8).joinToString("\n"){it.name}+
+                    (if(picks.size>8)"\n…and "+(picks.size-8)+" more" else "")
+                AlertDialog.Builder(a).setTitle("Permanently delete "+picks.size+" selected original(s)?")
+                    .setMessage(names+"\n\nOnly these exact files in this connected device folder will be submitted for deletion. This cannot be undone. Ratings and other originals are retained.")
+                    .setNegativeButton("Cancel",null).setPositiveButton("Delete"){_,_->
+                        task(a,"Deleting selected originals",{cancel->
+                            NexusDeviceOrganization.deleteSelected(a,tree,parent,picks,cancel)
+                        },changed){count->
+                            AlertDialog.Builder(a).setTitle("Deletion verified")
+                                .setMessage("$count selected original(s) removed from the provider. Other locations were not changed.")
+                                .setPositiveButton("Close",null).show()
+                        }
                     }.show()
             }else if(options[which]=="Copy to folder")chooseCopy(a,tree,parent,picks,changed)
             else if(options[which]=="Copy to cloud")NexusMixedStorageActions.chooseCloud(a,tree,parent,picks,changed)
@@ -494,6 +562,7 @@ internal object NexusDeviceOrganizationActions{
                         (when(j.optString("kind")){
                             "COPY","STREAM_COPY"->"\nCopy; original retained"+(if(j.has("destinationTree"))"\nDestination: "+j.getString("destinationTree") else "")
                             "CREATE_FOLDER"->"\nCreate folder"
+                            "DELETE"->"\nExplicit deletion of one selected original; no undo or automatic replay."
                             else->if(j.optString("from")!=j.optString("to"))"\nMove between device folders" else "\nRename in original folder"
                         })+
                         (if(j.has("error"))"\nProvider response: "+j.getString("error") else "")
