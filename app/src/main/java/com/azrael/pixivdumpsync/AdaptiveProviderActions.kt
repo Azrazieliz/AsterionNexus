@@ -78,19 +78,24 @@ internal object AdaptiveProviderActions {
     /** Resolve an existing registration without treating individual
      * media/detail URLs as a website root. Exact registered paths take
      * precedence; only a root URL may select an existing host registration. */
-    fun registeredWebsite(context:Context,address:String):IndexedSource?{
-        val candidate=AdaptiveProviderUrl.parse(address)?:return null
-        if(candidate.query!=null||candidate.fragment!=null)return null
+    internal const val AMBIGUOUS_REGISTRATION="This host has several registrations. Enter the exact registered site URL."
+    fun registeredWebsite(context:Context,address:String):IndexedSource? =
+        registeredChoices(context,address).singleOrNull()
+
+    private fun registeredChoices(context:Context,address:String):List<IndexedSource>{
+        val candidate=AdaptiveProviderUrl.parse(address)?:return emptyList()
+        if(candidate.query!=null||candidate.fragment!=null)return emptyList()
         val normalized=candidate.toString().trimEnd('/')
         val host=SiteControls.key(normalized)
         val sites=SourceIndex.status(context,"ALL").filter{SiteControls.key(it.url)==host}
+        sites.singleOrNull{it.url==candidate.toString()}?.let{return listOf(it)}
         val exact=sites.filter{
             AdaptiveProviderUrl.parse(it.url)?.toString()?.trimEnd('/')==normalized
         }
         val choices=if(exact.isNotEmpty())exact
             else if(candidate.encodedPath=="/"||candidate.encodedPath.isEmpty())sites
             else emptyList()
-        return choices.firstOrNull{it.adapter==ADAPTER}?:choices.firstOrNull{it.adapter==PENDING}?:choices.firstOrNull()
+        return choices
     }
 
     /** Adding and repairing are deliberately different owner commands. */
@@ -113,7 +118,7 @@ internal object AdaptiveProviderActions {
                 "Website is already registered in another module","This website is already being adapted",
                 "Website registration changed; reopen its controls","Website assignment changed; reopen its controls",
                 "The registered website is no longer available","Enter a supported HTTPS website",
-                "Select the provider's content module","Use this website's existing Nexus module",
+                "Select the provider's content module","Use this website's existing Nexus module",AMBIGUOUS_REGISTRATION,
                 "Choose a website, not a file or restricted address")->reason
             reason.contains("resume downloads",true)->"Downloads paused · resume to continue indexing"
             reason.contains("account",true)||reason.contains("verification in its own browser",true)||
@@ -196,7 +201,9 @@ internal object AdaptiveProviderActions {
         val parsed=requireNotNull(AdaptiveProviderUrl.parse(address)){"Enter a supported HTTPS website"}
         val seed=parsed.toString()
         require(inspectable(seed)){"Choose a website, not a file or restricted address"}
-        val existing=registeredWebsite(context,seed)
+        val choices=registeredChoices(context,seed)
+        check(choices.size<=1){AMBIGUOUS_REGISTRATION}
+        val existing=choices.singleOrNull()
             ?:SourceIndexDb(context).use{db->db.sources().singleOrNull{it.url==seed}}
         val site=if(existing!=null){
             check(isRegistration(existing.adapter)){"Website already registered; use its existing provider controls"}

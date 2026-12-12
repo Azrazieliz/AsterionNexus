@@ -39,6 +39,14 @@ class ExactWebsiteModuleTest(unittest.TestCase):
         self.assertLess(scope.index("return listOf(exact.url)"), scope.index("SiteControls.key(source)"))
         self.assertEqual(SOURCE.count("val addresses=nexusRegistrationAddresses(source)"), 2)
 
+    def test_ambiguous_host_never_selects_or_registers_an_arbitrary_path(self):
+        actions = (ROOT / "app/src/main/java/com/azrael/pixivdumpsync/AdaptiveProviderActions.kt").read_text()
+        discovery = actions.split("fun registeredWebsite(", 1)[1].split("fun supports(", 1)[0]
+        self.assertIn("registeredChoices(context,address).singleOrNull()", discovery)
+        self.assertIn("if(exact.isNotEmpty())exact", discovery)
+        prepare = actions.split("fun prepareWebsite(", 1)[1].split("fun resumeWebsite(", 1)[0]
+        self.assertLess(prepare.index("check(choices.size<=1)"), prepare.index("registerPendingAdaptive("))
+
     def test_move_verified_keeps_recipe_authority_and_cursor(self):
         self.assertEqual(self.db.execute(MOVE, ("HENTAI","VIDEOS",9,0,"https://catalog.example/c","adaptive","VIDEOS",9)).rowcount,1)
         self.assertEqual(self.state("c"), ("HENTAI","VIDEOS",9,"index warning",1,"p2"))

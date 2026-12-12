@@ -194,7 +194,7 @@ def check():
     assert 'groups.getValue("Needs action").add(item)' in board, "Keep storage recovery and pending cleanup"
     assert 'if(filter=="Board"&&!fresh) emptyList()' in board, "Stale rows must not claim to be downloading now"
     assert '"Recent records"' in recent and '"Source ledger counts"' in recent
-    fixed_feedback,scrolling_lane=downloads.split('        LazyColumn(modifier=Modifier.weight(1f)',1)
+    fixed_feedback,scrolling_lane=re.split(r'        LazyColumn\((?:state=transferList,)?modifier=Modifier\.weight\(1f\)', downloads, maxsplit=1)
     assert 'actionError?.let{error->' in fixed_feedback and 'actionError?.let{error->' not in scrolling_lane, (
         "Download action failures must stay visible outside a scrolled history"
     )

@@ -1601,9 +1601,12 @@ private fun NexusAcquireDialog(onCancel:()->Unit,onDownloads:(String)->Unit,
                     }catch(e:kotlinx.coroutines.CancellationException){throw e}
                     catch(e:Exception){
                         checkingKey=null;checkingArea=null
-                        submitProblem=if(e is IllegalArgumentException||e is IllegalStateException)
-                            "Cannot add this website to the chosen module. Check existing registrations or choose its saved module."
-                            else "Could not confirm website registration. Check the module before retrying."
+                        submitProblem=when{
+                            e.message==AdaptiveProviderActions.AMBIGUOUS_REGISTRATION->AdaptiveProviderActions.AMBIGUOUS_REGISTRATION
+                            e is IllegalArgumentException||e is IllegalStateException->
+                                "Cannot add this website to the chosen module. Check existing registrations or choose its saved module."
+                            else->"Could not confirm website registration. Check the module before retrying."
+                        }
                     }finally{submitting=false}
                 }
             }){Text("Index website")}
