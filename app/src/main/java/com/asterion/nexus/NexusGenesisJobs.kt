@@ -258,6 +258,14 @@ internal object NexusGenesisJobs {
         require(plan.profile==auth.grant.getString("profile")&&plan.operator==q.operatorSpkiPin&&plan.namespace==q.namespace)
         return plan
     }
+    /** A previous successful registry lookup is not authority for a
+     * lowering whose independent readback no longer binds source assets. */
+    internal fun checkVerification(report:JSONObject,namespace:String,operator:String,lineage:String,plan:String){
+        require(report.get("schema")=="asterion.initial-native-genesis-verification/1"&&
+            report.opt("productionSourceBound")==true&&
+            report.get("namespace")==namespace&&report.get("operatorSpkiPin")==operator&&
+            report.get("lineageSha256")==lineage&&report.get("planSha256")==plan)
+    }
     private fun verified(run:Bound,auth:Authority,ready:NexusGenesisJournal.Ready,
                          s:CancellationSignal):Pair<NexusFirstPlan.Plan,String>{
         val material=ready.material
@@ -272,10 +280,8 @@ internal object NexusGenesisJobs {
         val report=run.input.verify(material,auth.operator,checker?.let{p.utf8(it.getString("signed"))},
             checker?.let{unhex(it.getString("signatureDerHex"))},checkerKey)
         val lineageSha=NexusGenesisInput.sha(material.lineage)
-        require(report.get("schema")=="asterion.initial-native-genesis-verification/1"&&
-            report.get("namespace")==q.namespace&&report.get("operatorSpkiPin")==q.operatorSpkiPin&&
-            report.get("lineageSha256")==lineageSha&&report.get("planSha256")==plan.planSha&&
-            requireRegistry(report,run.input)==run)
+        checkVerification(report,q.namespace,q.operatorSpkiPin,lineageSha,plan.planSha)
+        require(requireRegistry(report,run.input)==run)
         val records=plan.payload.getJSONObject("records").getJSONObject("objects")
         val acquisition=records.getJSONObject(plan.objectId).getJSONObject("payload").getJSONObject("data")
             .getJSONObject("initialOwnedAcquisition")

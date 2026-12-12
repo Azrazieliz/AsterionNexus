@@ -35,6 +35,27 @@ class NexusGenesisJournalTest {
         return row.resumed
     }
 
+    @Test fun aPreviouslyAvailableSourceCannotOverrideAReopenedVerificationDenial(){
+        val p=NexusCorpusProtocol
+        val namespace="5147efc9-3d25-479e-aab9-50b70f0933f5"
+        val operator=p.digest("operator")
+        val plan=p.digest("plan")
+        val lineage=p.digest("lineage")
+        val row=JSONObject().put("schema","asterion.initial-native-genesis-verification/1")
+            .put("namespace",namespace).put("operatorSpkiPin",operator)
+            .put("lineageSha256",lineage).put("planSha256",plan)
+        for(flag in listOf(null,false,"true",1,JSONObject.NULL)){
+            row.put("productionSourceBound",flag)
+            assertThrows(IllegalArgumentException::class.java){
+                NexusGenesisJobs.checkVerification(row,namespace,operator,lineage,plan)
+            }
+        }
+        row.put("productionSourceBound",true)
+        assertThrows(IllegalArgumentException::class.java){
+            NexusGenesisJobs.checkVerification(row,namespace,operator,lineage,p.digest("other plan"))
+        }
+    }
+
     @Test fun processRestartReopensOnlyTheExactAssignmentAndNeverReplaysTheProducer(){
         assertFalse(journal.use(assignment,6,{},::payload,::verify))
         assertTrue(journal.use(assignment,6,{},::payload,::verify))
