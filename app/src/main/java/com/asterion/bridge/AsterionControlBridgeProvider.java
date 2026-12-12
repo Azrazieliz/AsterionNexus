@@ -131,12 +131,19 @@ public final class AsterionControlBridgeProvider extends ContentProvider {
         }
     }
 
-    private static boolean exitTraceAvailable(ApplicationExitInfo exit) {
+    private static void recordExitTrace(ApplicationExitInfo exit, JSONObject entry, boolean summarize)
+        throws org.json.JSONException {
+        boolean available = false;
         try (InputStream trace = exit.getTraceInputStream()) {
-            return trace != null;
+            available = trace != null;
+            if (available && summarize && Build.VERSION.SDK_INT >= 31) {
+                List<String> frames = NexusExitTraceSignature.read(trace);
+                if (!frames.isEmpty()) entry.put("native_code_offsets", new JSONArray(frames));
+            }
         } catch (IOException | RuntimeException unavailable) {
-            return false;
+            // Inaccessible or truncated tombstones add no evidence.
         }
+        entry.put("trace_available", available);
     }
 
     private static boolean requestIdValid(String id) {
@@ -334,13 +341,16 @@ public final class AsterionControlBridgeProvider extends ContentProvider {
             if (manager != null) {
                 List<ApplicationExitInfo> historic =
                     manager.getHistoricalProcessExitReasons(ownPackage, 0, MAX_EXITS);
+                boolean nativeTraceChecked = false;
                 for (ApplicationExitInfo exit : historic) {
                     JSONObject entry = new JSONObject()
                         .put("reason_code", exit.getReason())
                         .put("timestamp_ms", exit.getTimestamp())
                         .put("pss_kb", Math.max(0L, exit.getPss()))
-                        .put("rss_kb", Math.max(0L, exit.getRss()))
-                        .put("trace_available", exitTraceAvailable(exit));
+                        .put("rss_kb", Math.max(0L, exit.getRss()));
+                    boolean inspect = !nativeTraceChecked && exit.getReason() == ApplicationExitInfo.REASON_CRASH_NATIVE;
+                    recordExitTrace(exit, entry, inspect);
+                    nativeTraceChecked |= inspect;
                     if (exit.getReason() == ApplicationExitInfo.REASON_SIGNALED ||
                         exit.getReason() == ApplicationExitInfo.REASON_EXIT_SELF) {
                         entry.put("status_code", exit.getStatus());
@@ -384,6 +394,9 @@ public final class AsterionControlBridgeProvider extends ContentProvider {
                     failures.remove(failures.length() - 1);
                 video.put("failure_details_bounded", true);
             }
+        }
+        if (evidence.toString().length() > 7300) {
+            for (int i = 0; i < exits.length(); i++) exits.getJSONObject(i).remove("native_code_offsets");
         }
         return evidence;
     }
