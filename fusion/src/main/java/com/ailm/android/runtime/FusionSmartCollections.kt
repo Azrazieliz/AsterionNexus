@@ -80,6 +80,39 @@ class FusionSmartCollections(private val database:LocalDatabase){
         })
         return id
     }
+    /** Never substitute a user folder with a similar name. The ID is
+     * derived from the Nexus-approved project and Control certificate.
+     * Only the definition lives here; bytes, membership and the receipt
+     * commit together in NexusRegistry. No Fusion image rows are added. */
+    fun <T> controlProject(id:String, project:String, create:Boolean, action:()->T):T {
+        require(id.matches(Regex("nexus-control-v1-[0-9a-f]{64}")) &&
+            project.matches(Regex("[A-Za-z0-9][A-Za-z0-9_-]{0,63}")))
+        val title="Control · "+project
+        val metadata=JSONObject().put("origin","nexus-control/1").put("project",project).toString()
+        val db=if(create) database.writableDatabase else database.readableDatabase
+        fun requireProject(){
+            db.rawQuery("SELECT collection_name,collection_kind,parent_collection_id,smart_filter_json,metadata_json FROM fusion_collections WHERE collection_id=?",
+                arrayOf(id)).use { row ->
+                check(row.moveToFirst() && row.getString(0)==title && row.getString(1)=="manual" &&
+                    row.isNull(2) && row.getString(3)=="{}" && row.getString(4)==metadata)
+            }
+        }
+        if(!create){requireProject();return action()}
+        // Commit the dedicated (possibly empty) definition first. A crash
+        // must never leave a successful Nexus receipt for a rolled-back ID.
+        val now=System.currentTimeMillis()
+        db.execSQL("INSERT INTO fusion_collections(collection_id,collection_name,collection_kind,metadata_json,created_at_ms,updated_at_ms) "+
+            "SELECT ?,?,'manual',?,?,? WHERE NOT EXISTS (SELECT 1 FROM fusion_collections WHERE collection_id=?)",
+            arrayOf(id,title,metadata,now,now,id))
+        // Pin it against rename/removal only over the short registry commit.
+        db.beginTransactionNonExclusive()
+        try {
+            requireProject()
+            val result=action()
+            db.setTransactionSuccessful()
+            return result
+        } finally {db.endTransaction()}
+    }
     private fun get(db:SQLiteDatabase,id:String):Collection{
         return db.rawQuery("SELECT collection_name,collection_kind,smart_filter_json FROM fusion_collections WHERE collection_id=?",arrayOf(id)).use{c->
             check(c.moveToFirst()){"Collection no longer exists"}

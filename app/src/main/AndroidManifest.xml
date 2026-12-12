@@ -67,6 +67,16 @@
             android:authorities="${applicationId}.asterion.bridge"
             android:exported="true"
             android:grantUriPermissions="false"/>
+        <!-- Versioned Control Library access. Every operation independently
+             checks the owner Control UID/signer and a separate live scope. -->
+        <provider android:name="com.asterion.nexus.NexusControlLibraryProvider"
+            android:authorities="${applicationId}.control-library"
+            android:exported="true"
+            android:grantUriPermissions="false"/>
+        <activity android:name="com.asterion.nexus.NexusControlLibraryConsentActivity"
+            android:exported="true" android:excludeFromRecents="true"/>
+        <activity android:name="com.asterion.nexus.NexusControlLibraryManageActivity"
+            android:exported="false"/>
         <!-- Runtime asset capability owns a distinct authority. The matching
              final WP09 producer resolves this exact declared provider, not
              the existing Control v1 endpoint. Standalone Asterion hosts keep

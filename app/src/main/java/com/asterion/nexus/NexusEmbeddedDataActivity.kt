@@ -126,6 +126,9 @@ class NexusEmbeddedDataActivity:ComponentActivity(){
                 TextButton(onClick={finish()}){Text("Done")}
             }
             Text("Asterion has read access to the entire connected Nexus Library, including original content, metadata and personal ratings. Fusion remains a migration source.")
+                OutlinedButton(onClick={
+                    startActivity(android.content.Intent(this@NexusEmbeddedDataActivity,NexusControlLibraryManageActivity::class.java))
+                }){Text("Control Library access")}
             Row(Modifier.fillMaxWidth()){
                 TextButton(modifier=Modifier.weight(1f),onClick={work{}},enabled=!busy){Text("Refresh")}
                 TextButton(modifier=Modifier.weight(1f),enabled=!busy&&!importingEvidence,onClick={selectEvidence.launch(arrayOf("application/json","application/octet-stream","text/*"))}){Text("Import source evidence")}

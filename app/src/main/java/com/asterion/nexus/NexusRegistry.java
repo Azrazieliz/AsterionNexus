@@ -356,6 +356,11 @@ public final class NexusRegistry {
         }finally{helper.close();}
     }
 
+    // Control intake must not use the ordinary deduplicating ingest: that
+    // path can adopt another origin or remove its pending publication marker.
+    // The local Control writer uses the same schema and triggers but inserts
+    // the original, location, collection member and receipt in one transaction.
+    SQLiteOpenHelper controlArtifactWriter(){return new Database(app);}
     private static String label(String input,String fallback){
         if(input==null)return fallback;
         String clean=input.replaceAll("[\\p{Cntrl}]+"," ").trim();
