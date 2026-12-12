@@ -97,3 +97,44 @@ public trust and workload authority must come from the appropriate receiver.
 First-edition receipts and generated sidecars cannot self-authorize evaluation.
 Source availability does not establish package creation, execution, quality,
 training, device qualification or acceptance.
+
+## Install an offline Executable pack
+
+A pack transports already-created Executable first editions. Neither the APK
+nor the pack exporter creates models, approves their quality, publishes them,
+or grants new authority. The pack carries only the nine signed packages
+E01–E09. Its manifest also pins K01–K07 so their exact first-edition lineage
+can be checked. It does not carry the Knowledge files themselves, and it
+cannot supply missing Knowledge to a task.
+
+1. Independently reopen and preserve the original sixteen-edition cohort.
+   Keep the signed pre-Creator K06 measurement with its original receipt.
+   Select the exact nine exported Executable files, not a new edit or a
+   trained successor. Run `scripts/nexus_executable_pack.py` with
+   `--manifest cohort.json`, one `--file E01=PATH` through
+   `--file E09=PATH`, the approved `--maximum-bytes` ceiling, and
+   `--output first-edition-executables.nexexec`. Exporting the archive
+   verifies raw SHA-256 against the existing manifest, not runtime quality
+   or authority. Keep the originals and prior benchmark records unchanged.
+2. On the independent receiver-authority route, pin the approved pack and
+   manifest SHA-256 and supply public, exact package trust with finite
+   opening budgets. The separate JSON grant schema is
+   `nexus.executable-pack-grant/1`, with exactly `schema`,
+   `packSha256`, `manifestSha256`, `opening`, and `preCreator`.
+   `preCreator` is the separately admitted, unchanged checker envelope
+   defined above. Nexus verifies it against the E09 signed lineage and the
+   exact K06 row before installing; this does not repeat the measurement.
+   Do not take this grant or its keys from a pack or its exporter. No
+   private key or protected truth belongs in either file.
+3. In **Asterion files → Executable packs**, select the separate owner grant
+   and the local pack, review the exact pins, and install it. Verify every
+   package before making the pack available, with no overwrite of a prior
+   baseline or pack and no automatic execution. A successful install is
+   distinct from an authorized compute session, measured quality,
+   acquisition, training, or publication.
+
+The transport is an eight-byte `NEXEXE01` header, a four-byte big-endian
+canonical manifest length, that manifest's UTF-8 bytes, then nine
+big-endian eight-byte lengths and the corresponding uncompressed signed
+bytes in E01–E09 order. There are no embedded paths, executable scripts,
+private keys, or trailing members.

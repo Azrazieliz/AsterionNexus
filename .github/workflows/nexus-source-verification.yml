@@ -46,6 +46,8 @@ jobs:
         run: python3 scripts/test_nexus_collection_order.py
       - name: Exercise actual reading and watching history SQL
         run: python3 scripts/test_nexus_continuation_order.py
+      - name: Exercise the offline Executable pack exporter
+        run: python3 scripts/test_nexus_executable_pack.py
       - name: Compile real Android Java and Kotlin sources only
         run: gradle --no-daemon --max-workers=2 -PnexusSourceVerification=true :app:compileDebugKotlin :app:compileDebugJavaWithJavac --stacktrace
       - name: Run existing and new JVM source regressions
