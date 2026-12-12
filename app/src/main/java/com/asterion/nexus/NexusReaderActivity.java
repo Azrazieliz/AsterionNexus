@@ -75,7 +75,8 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
     private int requestedPage=-1;
     private String expectedHtmlUrl;
     private int htmlIndex=-1,htmlGeneration=-1;
-    private boolean ready=false,initializing=false,renderFailed=false;
+    private volatile boolean ready;
+    private boolean initializing=false,renderFailed=false;
     private boolean fixedChapter=false;
     private int textScale=100;
     private volatile BookArchive book;
@@ -442,6 +443,14 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
             }
         }else if(action==android.view.MotionEvent.ACTION_UP)metadataCandidate=false;
         return super.dispatchTouchEvent(event);
+    }
+    /** The reader's original selection, not a new snapshot when Rate is tapped.
+     * Invoked only by the off-main rating worker. A separately opened output
+     * is not the book held by this reader. */
+    NexusDeviceRevision openedRatingRevision(Uri selected)throws IOException{
+        if(!selected.equals(source))return null;
+        if(!ready||readerClosed)throw new IOException("Open the current document before rating.");
+        return deviceRevision;
     }
     private void showReaderMetadata(){
         if(readerClosed||metadataPane!=null||readerRoot==null||source==null)return;

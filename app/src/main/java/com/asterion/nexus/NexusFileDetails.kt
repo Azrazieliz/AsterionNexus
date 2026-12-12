@@ -11,7 +11,6 @@ import android.widget.SeekBar
 import android.widget.TextView
 import com.ailm.android.runtime.StandaloneRuntime
 import com.openlocal.office.core.FgTeraboxDocumentsProvider
-import java.security.MessageDigest
 import java.util.concurrent.Executors
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -120,26 +119,10 @@ object NexusFileDetails {
         }else if(!metadataOnly&&uri.authority in setOf("com.android.externalstorage.documents",
                 "com.android.providers.media.documents","media")){
             // Local authorized content only: no whole-cloud-file downloads for ratings.
-            val digest=MessageDigest.getInstance("SHA-256")
-            activity.contentResolver.openInputStream(uri)?.use{input->
-                val buf=ByteArray(131072)
-                var total=0L
-                var emptyReads=0
-                while(true){
-                    if(Thread.currentThread().isInterrupted)throw java.io.InterruptedIOException("Rating read cancelled")
-                    val n=input.read(buf)
-                    if(n<0)break
-                    if(n==0){
-                        check(++emptyReads<=8){"Rating source stopped responding. Retry."}
-                        continue
-                    }
-                    emptyReads=0
-                    total+=n
-                    digest.update(buf,0,n)
-                }
-                check(total>0){"Empty original"}
-            }?:throw IllegalStateException("File cannot be read")
-            digest.digest().joinToString(""){ "%02x".format(it.toInt() and 255) }
+            val opened=(activity as? NexusReaderActivity)?.openedRatingRevision(uri)
+            NexusLocalRatingSource.digest(opened,{NexusDeviceRevision.read(activity.applicationContext,uri)}){
+                activity.contentResolver.openInputStream(uri)
+            }
         }else null
         if(stored!=null)return Target(sha,stored.imageId,remote,true,stored.uri,stored.manual)
         var bound=false
