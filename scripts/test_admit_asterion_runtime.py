@@ -253,6 +253,7 @@ class NativeHandoffTests(unittest.TestCase):
         self.assertIn(apk_guard.WRITING_GRAPH, graphs)
         self.assertIn(apk_guard.SOUND_GRAPH, graphs)
         self.assertIn(apk_guard.VOICE_GRAPH, graphs)
+        self.assertIn(apk_guard.CREATOR_GRAPH, graphs)
         self.assertIn(apk_guard.IMAGE_GRAPH, graphs)
         self.assertIn(apk_guard.RADIOMETRIC_GRAPH, graphs)
         self.assertIn(apk_guard.GEOMETRY_GRAPH, graphs)

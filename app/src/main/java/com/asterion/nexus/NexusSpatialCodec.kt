@@ -18,6 +18,11 @@ internal object NexusSpatialCodec {
     private const val W = NexusSpatialIntake.SIZE
     private const val AREA = W * W
 
+    // Geometry's native still projector rounds at both f32 operations.
+    // Animation verifies a single final rounding of the f64 expression.
+    private fun signedUnit(code: Int, animation: Boolean): Float =
+        if (animation) (code / 127.5 - 1.0).toFloat() else code / 127.5f - 1f
+
     private fun inflate(data: ByteArray): ByteArray {
         val width = W * 4
         val raw = ByteArray((width + 1) * W + 1)
@@ -126,7 +131,7 @@ internal object NexusSpatialCodec {
                     require(frames.size == count && (count == 1 || frames.drop(1).any { !it.contentEquals(frames.first()) }))
                     return FloatArray(4*count*AREA) { i ->
                         val code = frames[(i / AREA) % count][4*(i % AREA) + i/(count*AREA)].toInt() and 255
-                        (code / 127.5 - 1.0).toFloat()
+                        signedUnit(code, notes != null)
                     }
                 }
                 else -> error("Unsupported spatial image metadata")

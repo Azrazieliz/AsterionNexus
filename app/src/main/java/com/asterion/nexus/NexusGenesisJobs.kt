@@ -114,6 +114,15 @@ internal object NexusGenesisJobs {
         return registry(input,s)!=null
     }
 
+    /** Receipt for the exact newly acquired study only. No ordinary E09
+     * candidate, no issuance authority, no substitute for the K06 gate. */
+    data class CreatorStudy(val revision:String,val parameters:Int)
+    internal fun creatorStudy(input:NexusGenesisInput,s:CancellationSignal):CreatorStudy {
+        require(input.profile=="E09"&&input.step==16&&input.components==NexusCreatorIntake.roles)
+        val state=checkNotNull(registry(input,s))
+        return CreatorStudy(state.model,state.parameters)
+    }
+
     data class SoundPairSource(val member:NexusGenesisPair.Member,val evidenceSigner:String)
     class SignedPairReview(raw:ByteArray,signature:ByteArray,val sha256:String){
         private val document=raw.clone()

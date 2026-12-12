@@ -23,7 +23,8 @@ internal object NexusFullAcquisition {
         route("E05",16,4,"sound-structure","long-form-sound","audio-codec","audio-flow","audio-continuation","native-conditioning"),
         route("E06",16,4,"phonology","singing-score","singing-alignment","vocal-identity-construction",
             "speech-transcription","acoustic-alignment","performance","waveform-codec","waveform-flow"),
-        route("E08",16,4,"perception","native-observation","native-conditioning","observation-correction")
+        route("E08",16,4,"perception","native-observation","native-conditioning","observation-correction"),
+        route("E09",16,4,*NexusCreatorIntake.roles.toTypedArray())
     ).associateBy { it.profile }
     fun route(profile: String): Route? = routes[profile]
     private fun keys(obj: JSONObject) = obj.keys().asSequence().toSet()
@@ -74,6 +75,13 @@ internal object NexusFullAcquisition {
         val samples = request.getJSONArray("samples")
         require(stages.length() == route.roles.size && components.length() == stages.length() &&
             samples.length() == stages.length())
+        val creator = if (route.profile == "E09") {
+            val owned = source.getJSONObject("ownedAssets")
+            require(originals.size == 13 && owned.getJSONObject("tokenizer").getJSONArray("merges").length() == 0)
+            owned.getJSONObject("initialCreator").getJSONObject("lessons").also {
+                require(keys(it) == route.roles.toSet())
+            }
+        } else null
         val observed = mutableSetOf<String>()
         for ((i, role) in route.roles.withIndex()) {
             val stage = stages.getJSONObject(i)
@@ -83,6 +91,24 @@ internal object NexusFullAcquisition {
             integer(stage,"weight",1)
             val evidence = row.getJSONArray("evidence").texts()
             require(evidence.isNotEmpty() && evidence == evidence.distinct() && originals.containsAll(evidence))
+            if (creator != null) {
+                val lesson = creator.get(role) as String
+                require(evidence.size == (if (i in 2..6) 2 else 1) &&
+                    evidence[if (i == 6) 1 else 0] == p.digest(lesson))
+                val original = NexusCreatorApproval.document(lesson)
+                require(original.get("role") == role && original.get("schema") == "asterion.creator-lesson/1")
+                when (i) {
+                    in 2..4 -> require(original.getJSONObject("source").get("sha256") == evidence.last())
+                    5 -> require(p.digest(original.get("source") as String) == evidence.last())
+                    6 -> require(p.digest(original.get("brief") as String) == evidence.first())
+                }
+                if (!stored) {
+                    require(keys(row) == setOf("stage","evidence","fields") +
+                        if (i == 6) setOf("creatorText") else emptySet())
+                    if (i == 6) require(row.get("creatorText") == original.get("brief") &&
+                        keys(row.getJSONObject("fields")) == setOf("tokens","targets"))
+                }
+            }
             observed.addAll(evidence)
             if (stored) {
                 require(keys(row) == setOf("stage","evidence","sampleBytes","sampleSha256"))

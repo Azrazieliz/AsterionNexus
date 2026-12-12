@@ -6,6 +6,7 @@ set -euo pipefail
 
 compiler=(--max-workers=2)
 if [[ "${GITHUB_REF_NAME:-}" == dot/nexus-native-genesis-pair-20261212 ||
+      "${GITHUB_REF_NAME:-}" == dot/nexus-native-foreground-20261212 ||
       "${GITHUB_REF_NAME:-}" == dot/nexus-control-library-issue19-20261212 ]]; then
     total_kib="$(awk '$1 == "MemTotal:" {print $2; exit}' /proc/meminfo)"
     [[ "$total_kib" =~ ^[0-9]+$ ]]

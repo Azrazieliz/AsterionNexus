@@ -493,6 +493,7 @@ internal object NexusCreatorTraining {
      * verifier alone must never expose or enroll a projected learning job. */
     fun fullAvailable(profile: String): Boolean {
         if (NexusFullAcquisition.route(profile) == null || !fullAvailable()) return false
+        if (profile == "E09") return NexusGenesisInput.creatorAvailable()
         if (profile != "E01" && profile != "E02") return true
         return try {
             val api = Class.forName("org.asterion.runtime.InitialAcquisition", false, javaClass.classLoader)

@@ -1,5 +1,6 @@
 package com.asterion.nexus
 
+import android.net.Uri
 import android.os.CancellationSignal
 import android.os.OperationCanceledException
 import androidx.compose.foundation.layout.Arrangement
@@ -41,16 +42,16 @@ import kotlinx.coroutines.withContext
 internal fun NexusFirstSoundPairEntry()=NexusFirstPairedEntry("E05")
 
 @Composable
-internal fun NexusFirstPairedEntry(profile:String){
+internal fun NexusFirstPairedEntry(profile:String,protect:((Uri)->Unit)?=null,onIssued:()->Unit={}){
     if(!NexusGenesisPair.canPreview(profile)||!NexusGenesisJobs.pairAvailable(true))return
     val name=NexusInitialBaselines.profiles.getValue(profile)
     var show by remember(profile){mutableStateOf(false)}
     OutlinedButton(onClick={show=true},modifier=Modifier.fillMaxWidth()){Text("Pair $name with Writing")}
-    if(show)NexusFirstPairedPreview(profile,name){show=false}
+    if(show)NexusFirstPairedPreview(profile,name,protect,onIssued){show=false}
 }
 
 @Composable
-private fun NexusFirstPairedPreview(profile:String,name:String,close:()->Unit){
+private fun NexusFirstPairedPreview(profile:String,name:String,protect:((Uri)->Unit)?,onIssued:()->Unit,close:()->Unit){
     val app=LocalContext.current.applicationContext
     val owner=LocalLifecycleOwner.current
     val scope=rememberCoroutineScope()
@@ -63,6 +64,7 @@ private fun NexusFirstPairedPreview(profile:String,name:String,close:()->Unit){
     var inFlight by remember{mutableStateOf<CancellationSignal?>(null)}
     var review by remember{mutableStateOf<String?>(null)}
     var preview by remember{mutableStateOf<NexusGenesisSound.Summary?>(null)}
+    var signedScope by remember{mutableStateOf<NexusGenesisJobs.SignedPairReview?>(null)}
     val p=NexusCorpusProtocol
 
     DisposableEffect(owner){
@@ -71,7 +73,7 @@ private fun NexusFirstPairedPreview(profile:String,name:String,close:()->Unit){
         onDispose{owner.lifecycle.removeObserver(observer);inFlight?.cancel()}
     }
 
-    fun clear(){review=null;preview=null;status=""}
+    fun clear(){review=null;preview=null;signedScope=null;status=""}
     fun <T> work(label:String,error:String,action:(CancellationSignal)->T,done:(T)->Unit){
         if(inFlight!=null)return
         val signal=CancellationSignal()
@@ -136,6 +138,10 @@ private fun NexusFirstPairedPreview(profile:String,name:String,close:()->Unit){
                     Text("Native preview derived from both selected runs. No file was retained or issued.")
                     Text("${result.chunks} chunks · ${result.sourceBytes} bytes")
                     Text("Plan SHA-256: "+result.planSha256,style=MaterialTheme.typography.bodySmall)
+                    val exact=signedScope
+                    if(profile=="E05"&&exact!=null&&protect!=null&&exact.sha256==result.scopeSha256){
+                        NexusFirstSoundEditionEntry(exact,result,protect){onIssued();close()}
+                    }
                 }
                 if(status.isNotBlank())Text(status)
             }
@@ -146,8 +152,8 @@ private fun NexusFirstPairedPreview(profile:String,name:String,close:()->Unit){
                     work("Running the native paired preview…","Preview refused. Check the two selections and scope expiry.",{signal->
                         val approved=p.digest(raw)
                         val signed=NexusGenesisJobs.signPreviewReview(app,p.utf8(raw),approved,signal)
-                        NexusGenesisJobs.previewPair(app,signed.bytes(),signed.signature(),signed.sha256,signal)
-                    }){preview=it}
+                        signed to NexusGenesisJobs.previewPair(app,signed.bytes(),signed.signature(),signed.sha256,signal)
+                    }){(signed,summary)->signedScope=if(profile=="E05")signed else null;preview=summary}
                 }else{
                     val target=checkNotNull(sound)
                     val resolver=checkNotNull(writing)

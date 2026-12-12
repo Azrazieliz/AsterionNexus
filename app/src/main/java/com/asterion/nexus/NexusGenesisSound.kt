@@ -108,6 +108,33 @@ internal object NexusGenesisSound {
             decoder.getJSONObject("parameters")){spans.getValue(it.getString("chunk"))}.isNotEmpty())
     }
 
+    /** Files streams a row for each referenced tensor. Distinct slots can
+     * have byte-identical values, even after learning. As in NexusFirstPlan,
+     * index these by their authenticated content, not by their pack offset.
+     * Evidence stays unique. verifyStream still checks every physical copy. */
+    internal fun previewSpans(chunks:JSONArray,evidence:Set<String>,originals:Set<String>,
+                              resolverOriginals:Set<String>,excluded:Set<String>):Map<String,JSONObject>{
+        require(chunks.length() in 1..100000&&evidence.isNotEmpty()&&originals.isNotEmpty())
+        val spans=mutableMapOf<String,JSONObject>()
+        val seen=mutableSetOf<String>()
+        var cursor=0L
+        for(i in 0 until chunks.length()){
+            val row=chunks.getJSONObject(i)
+            val digest=NexusGenesisInput.hash(row.get("expectedDigest") as String)
+            val sha=NexusGenesisInput.hash(row.get("expectedSha256") as String)
+            require(digest !in excluded&&sha !in excluded&&sha !in resolverOriginals)
+            val offset=row.get("offset")
+            require(row.get("kind")==6&&(offset is Int||offset is Long)&&(offset as Number).toLong()==cursor)
+            cursor=Math.addExact(cursor,NexusNativeTaskOptions.positiveInteger(row,"length"))
+            require(cursor<=(8L shl 30))
+            val prior=spans.put(digest,row)
+            if(prior!=null)require(listOf("kind","length","expectedSha256").all{prior.get(it)==row.get(it)})
+            if(digest in evidence)require(sha in originals&&seen.add(sha)) else require(sha !in originals)
+        }
+        require(seen==originals&&evidence.all{it in spans})
+        return spans
+    }
+
     /** All non-Sound roles end at a disposable preview. Check target
      * profile, both model pins, private export policy and complete original
      * closure without promoting role-specific results to issuance evidence. */
@@ -116,18 +143,8 @@ internal object NexusGenesisSound {
         val excluded=requireNotNull(pair.lowering).heldOut
         val evidence=plan.getJSONArray("evidenceRoots").roots()
         require(evidence.isNotEmpty()&&originals.isNotEmpty())
-        val spans=mutableMapOf<String,JSONObject>()
-        val seen=mutableSetOf<String>()
-        val chunks=plan.getJSONArray("chunks")
-        require(chunks.length() in 1..100000)
-        for(i in 0 until chunks.length()){
-            val row=chunks.getJSONObject(i)
-            val digest=NexusGenesisInput.hash(row.get("expectedDigest") as String)
-            val sha=NexusGenesisInput.hash(row.get("expectedSha256") as String)
-            require(digest !in excluded&&sha !in excluded&&sha !in resolverOriginals&&spans.put(digest,row)==null)
-            if(digest in evidence)require(sha in originals&&seen.add(sha)) else require(sha !in originals)
-        }
-        require(seen==originals&&evidence.all{it in spans}&&plan.getJSONArray("ownedRoots").roots()==spans.keys)
+        val spans=previewSpans(plan.getJSONArray("chunks"),evidence,originals,resolverOriginals,excluded)
+        require(plan.getJSONArray("ownedRoots").roots()==spans.keys)
         val exports=plan.getJSONObject("exports")
         for(name in exports.keys()){
             val policy=exports.getJSONObject(name).getJSONObject("policy")

@@ -278,6 +278,8 @@ private fun AttachedEdition(profile: String, protect: (Uri) -> Unit, roles: () -
                         Text("Full acquisition", style = type.titleMedium)
                         Text(when {
                             profile == "E05" -> "Sound needs an E05 audio run and a separately approved E07 Writing run. This screen can’t create Sound from one run. You can still open saved files in First editions."
+                            profile == "E09" && !NexusCreatorTraining.fullAvailable(profile) -> "This runtime lacks the private Creator interface. No new E09 run can start here."
+                            profile == "E09" -> "Learn from approved originals now. Issuing File Creator is separate: it needs the signed chain of 15 earlier roles, an E07 resolver and independent Motion evidence."
                             !NexusGenesisJobs.singleJob(profile) -> "This screen can’t create this Executable from one run. You can still open saved files in First editions."
                             !current.available -> "This runtime lacks native first-edition preparation or verification. It cannot turn a study into an Executable."
                             current.sources.isEmpty() -> "No complete $profile acquisition could be verified on this device. A component study or a signed plan alone is not enough."
@@ -305,13 +307,14 @@ private fun AttachedEdition(profile: String, protect: (Uri) -> Unit, roles: () -
                                 "E05" -> item { NexusSoundIntakeUi(protect, ::refresh) }
                                 "E06" -> item { NexusVoiceIntakeUi(protect, ::refresh) }
                                 "E08" -> item { NexusRecognitionIntakeUi(protect, ::refresh) }
+                                "E09" -> item { NexusCreatorIntakeUi(protect) }
                             }
                         } else if (profile == "E01" || profile == "E02") item {
                             Text("This runtime cannot learn visual flow from the acquired codec. No new visual run can start here.",
                                 style = type.bodyMedium)
                         }
                         if (profile in setOf("E01", "E02", "E03", "E04", "E05", "E06", "E08")) {
-                            item { NexusFirstPairedEntry(profile) }
+                            item { NexusFirstPairedEntry(profile, protect, ::refresh) }
                         }
                     }
                     item {
@@ -320,7 +323,7 @@ private fun AttachedEdition(profile: String, protect: (Uri) -> Unit, roles: () -
                         Text(if (current.missing.isEmpty()) "Preceding roles indexed: " + before.size + ". Their exact signed chain must still be verified."
                             else "Not indexed: " + current.missing.joinToString(" · "), style = type.bodyMedium)
                         if (current.damaged > 0) Text("Unreadable receipts: " + current.damaged + ". Recover the original editions before continuing.")
-                        if (profile == "E09") Text("File Creator also needs the independent K06 Motion observation from D23 / G11, measured before E09.")
+                        if (profile == "E09") Text("Signing E09 requires the independently verified K06 Motion observation (D23 / G11). It is not a learning input.")
                         Text("The seven Knowledge roles are private prerequisites, not personal content bundled in an app.", style = type.bodySmall)
                         TextButton(onClick = { exit(null) }, enabled = idle) { Text("View first editions") }
                     }

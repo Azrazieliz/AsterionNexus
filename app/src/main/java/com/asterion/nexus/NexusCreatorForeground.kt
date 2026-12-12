@@ -1,0 +1,112 @@
+package com.asterion.nexus
+
+import android.content.Context
+import android.net.Uri
+import android.os.CancellationSignal
+import org.json.JSONObject
+import java.io.DataInputStream
+
+/** No acquisition by picker or grant alone. Reopen current authority
+ * before reading any of the three separate local originals. */
+internal class NexusCreatorForeground private constructor(
+    private val reviewed: Review, private val active: CancellationSignal
+) : NexusForegroundIntake {
+    override val profile = "E09"
+    override val job = reviewed.pin.job
+    override val binding = reviewed.pin.binding
+
+    class Review internal constructor(
+        val owner: String, val sheet: Uri, val media: List<Uri>,
+        val approval: NexusCreatorApproval, val pin: NexusCreatorIntake.Pin
+    ) {
+        fun start(signal: CancellationSignal): NexusCreatorForeground {
+            signal.throwIfCanceled()
+            require(approval.current(System.currentTimeMillis()))
+            return NexusCreatorForeground(this, signal)
+        }
+    }
+
+    companion object {
+        private fun bytes(c: Context, uri: Uri, signal: CancellationSignal, limit: Int): ByteArray {
+            signal.throwIfCanceled()
+            require(NexusCreatorWriting.local(c, uri) && NexusRetainedRead.has(c, uri))
+            val source = NexusCreatorEvidence.read(c, uri, signal, motion = false, remaining = limit.toLong(), acquire = true)
+            return checkNotNull(source.sample).also {
+                require(source.evidence.getLong("length") == it.size.toLong() && NexusRetainedRead.has(c, uri))
+                signal.throwIfCanceled()
+            }
+        }
+
+        private fun permit(c: Context, sheet: Uri, owner: String, signal: CancellationSignal) =
+            NexusCreatorApproval.read(bytes(c, sheet, signal, NexusCreatorApproval.MAX_BYTES), owner, System.currentTimeMillis())
+
+        private fun read(c: Context, media: List<Uri>, permission: NexusCreatorApproval, signal: CancellationSignal) =
+            media.mapIndexed { i, uri ->
+                require(permission.current(System.currentTimeMillis()))
+                val limit = NexusCreatorIntake.bytes(i)
+                val raw = bytes(c, uri, signal, limit)
+                require(raw.size == limit &&
+                    NexusCreatorIntake.hash(raw) == permission.roots.getValue(NexusCreatorIntake.media[i]))
+                NexusCreatorIntake.Source(uri.toString(), raw)
+            }
+
+        fun inspect(c: Context, files: List<Uri>, owner: String, signal: CancellationSignal): Review {
+            require(files.size == 4 && files.distinct().size == 4 && files.all { NexusCreatorWriting.local(c, it) })
+            signal.throwIfCanceled()
+            val sheet = files.first()
+            val media = files.drop(1)
+            NexusRetainedRead.retain(c, sheet)
+            val permission = permit(c, sheet, owner, signal)
+            for (uri in media) {
+                signal.throwIfCanceled()
+                NexusRetainedRead.retain(c, uri)
+            }
+            val sources = read(c, media, permission, signal)
+            val pin = NexusCreatorIntake.inspect(sources, permission)
+            signal.throwIfCanceled()
+            require(permission.current(System.currentTimeMillis()))
+            return Review(owner, sheet, media, permission, pin)
+        }
+    }
+
+    /** Reacquire the draft lease only after runFull has released it. The
+     * terminal registry must bind the same bytes reviewed and learned here. */
+    fun retained(c: Context, result: JSONObject, signal: CancellationSignal): NexusGenesisJobs.CreatorStudy {
+        recheck(c, signal)
+        val study = NexusCreatorDrafts(c, job).exclusive {
+            val input = checkNotNull(NexusCreatorTraining.fullTerminal(c, job, profile, signal))
+            require(input.approval == binding && input.originals == reviewed.approval.roots.values.toSet() &&
+                input.requestSha == result.get("requestSha256") && input.checkpointSha == result.get("checkpointSha256"))
+            NexusGenesisJobs.creatorStudy(input, signal)
+        }
+        recheck(c, signal)
+        return study
+    }
+
+    private fun reopen(c: Context, signal: CancellationSignal): Pair<NexusCreatorApproval, List<NexusCreatorIntake.Source>> {
+        require(signal === active && reviewed.approval.current(System.currentTimeMillis()))
+        val current = permit(c, reviewed.sheet, reviewed.owner, signal)
+        require(current.scopeSha == reviewed.approval.scopeSha && current.sheetSha == reviewed.approval.sheetSha)
+        val inputs = read(c, reviewed.media, current, signal)
+        require(current.current(System.currentTimeMillis()))
+        signal.throwIfCanceled()
+        return current to inputs
+    }
+
+    override fun recheck(c: Context, signal: CancellationSignal) {
+        reopen(c, signal)
+    }
+
+    override fun prepare(c: Context, signal: CancellationSignal): JSONObject {
+        val (current, sources) = reopen(c, signal)
+        val graphs = ByteArray(NexusCreatorIntake.GRAPH_BYTES)
+        DataInputStream(c.assets.open(NexusCreatorIntake.ASSET)).use {
+            it.readFully(graphs)
+            require(it.read() == -1)
+        }
+        return NexusCreatorIntake.request(graphs, sources, current, reviewed.pin).also {
+            signal.throwIfCanceled()
+            require(current.current(System.currentTimeMillis()))
+        }
+    }
+}

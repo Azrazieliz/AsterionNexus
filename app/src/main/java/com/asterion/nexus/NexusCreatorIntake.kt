@@ -1,0 +1,180 @@
+package com.asterion.nexus
+
+import org.json.JSONArray
+import org.json.JSONObject
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.security.MessageDigest
+import java.util.UUID
+
+/** Select one complete, signed observation per Creator stage. Only this
+ * pinned graph and native initializers may supply operators or parameters.
+ * No generated lessons, image features, pre-tokenized answers or K06 truth. */
+internal object NexusCreatorIntake {
+    const val ASSET = "asterion/creator-graphs-v1.json"
+    const val TEMPLATE = "517aa099d78380aaa24d63c65fb755a0704d37dc810104224fca23514d832409"
+    const val GRAPH_BYTES = 239330
+    private const val CONTEXT = 96
+    private const val CAPACITY = 256
+    private val p = NexusCorpusProtocol
+    val roles = listOf("native-construction", "operator-induction", "source-image", "source-audio",
+        "source-video", "source-geometry", "source-text", "architecture-synthesis")
+    val media = listOf("image", "audio", "video")
+    private val shapes = listOf(listOf(1,4,8,8), listOf(1,2,256), listOf(1,4,4,8,8))
+    private fun size(shape: List<Int>) = shape.fold(1) { n, d -> n * d }
+    fun bytes(i: Int) = 4 * size(shapes[i])
+    fun hash(raw: ByteArray) = p.hex(MessageDigest.getInstance("SHA-256").digest(raw))
+    data class Source(val reference: String, val raw: ByteArray)
+    data class Pin(val job: String, val binding: String, val derivative: String)
+    private data class Bank(val pin: Pin, val pages: JSONArray, val assets: JSONObject, val roots: JSONArray)
+
+    private fun JSONObject.exact(vararg names: String) = require(keys().asSequence().toSet() == names.toSet())
+    private fun tensor(shape: List<Int>, values: JSONArray, token: Boolean = false): JSONObject {
+        require(values.length() == size(shape))
+        for (i in 0 until values.length()) {
+            val x = values.get(i)
+            require(if (token) x is Int && x in 0..263 else x is Number && x.toFloat().isFinite())
+        }
+        return JSONObject().put("shape", JSONArray(shape)).put("dtype", if (token) "int32" else "f32le")
+            .put("values", values)
+    }
+    private fun tokens(text: String): List<Int> {
+        require(text.isNotBlank() && p.utf8(text).toString(Charsets.UTF_8) == text)
+        return p.utf8(text).map { (it.toInt() and 255) + 8 }
+    }
+    private fun padded(ids: List<Int>, n: Int, label: Boolean = false): JSONObject {
+        require(ids.size <= n)
+        val values = JSONArray(ids + List(n - ids.size) { if (label) -100 else 0 })
+        return tensor(listOf(1, n), values, !label)
+    }
+    private fun construction(tree: JSONObject, brief: String): String {
+        tree.exact("derivative", "root", "nodes")
+        val type = tree.get("derivative") as String
+        require(type.matches(Regex("K0[1-7]")) && brief.startsWith("$type:") && brief.drop(4).isNotBlank())
+        val nodes = tree.getJSONArray("nodes")
+        require(tree.get("root") == 0 && nodes.length() in 3..1024)
+        val root = nodes.getJSONObject(0)
+        require(root.get("kind") == "object" && root.get("id") == 0)
+        val entries = root.getJSONArray("entries")
+        require(entries.length() >= 2)
+        val reference = (0 until entries.length()).map(entries::getJSONObject).single { it.get("key") == "derivative" }
+        val index = reference.get("value") as Int
+        val node = nodes.getJSONObject(index)
+        require(node.get("id") == index && node.get("kind") == "string" && node.get("value") == type)
+        // Files independently checks the entire ordered, typed, connected tree.
+        return type
+    }
+    private fun scene(raw: String, fields: JSONObject) {
+        val scene = NexusCreatorApproval.document(raw)
+        scene.exact("labels","fields","adjacency","valid")
+        val valid = scene.getJSONArray("valid")
+        val mask = (0 until valid.length()).map { (valid.get(it) as Number).toDouble() }
+        require(mask.any { it == 1.0 } && mask.all { it == 1.0 || it == 0.0 })
+        fields.put("labels", tensor(listOf(1,4,16), scene.getJSONArray("labels"), true))
+            .put("fields", tensor(listOf(1,4,16), scene.getJSONArray("fields")))
+            .put("adjacency", tensor(listOf(1,4,4), scene.getJSONArray("adjacency")))
+            .put("valid", tensor(listOf(1,4), valid))
+    }
+    private fun induction(raw: JSONObject, count: Int, fields: JSONObject) {
+        raw.exact("family","obligations","parameters","resource_prediction")
+        for ((key, width) in listOf("family" to 0, "obligations" to 4, "parameters" to 8, "resource_prediction" to 3)) {
+            val shape = if (width == 0) listOf(1,CAPACITY) else listOf(1,CAPACITY,width)
+            val values = raw.getJSONArray(key)
+            fields.put(key, tensor(shape, values))
+            if (key == "family") for (i in 0 until CAPACITY) {
+                val n = values.get(i) as Int
+                require(if (i < count) n in 0..15 else n == -100)
+            }
+            if (key == "resource_prediction") for (i in 0 until values.length())
+                require((values.get(i) as Number).toDouble() >= 0.0)
+        }
+    }
+
+    private fun open(inputs: List<Source>, approval: NexusCreatorApproval): Bank {
+        require(inputs.size == media.size && inputs.all { it.reference.isNotBlank() } &&
+            inputs.map { it.reference }.distinct().size == media.size)
+        val pages = JSONArray()
+        var derivative = ""
+        for ((i, role) in roles.withIndex()) {
+            val lesson = NexusCreatorApproval.document(approval.lessons.getValue(role))
+            val keys = listOf("schema", "role", "brief", "answer") + when (i) {
+                1 -> listOf("induction")
+                in 2..5 -> listOf("source")
+                else -> emptyList()
+            }
+            lesson.exact(*keys.toTypedArray())
+            val brief = lesson.get("brief") as String
+            val answer = lesson.get("answer") as String
+            val target = NexusCreatorApproval.document(answer)
+            require(target.length() > 0)
+            val context = listOf(1) + tokens(brief) + 2
+            val ids = tokens(answer)
+            require(context.size <= CONTEXT && ids.size < CAPACITY)
+            val fields = JSONObject().put(if (i == 1) "terms" else "tokens", padded(listOf(1) + ids, CAPACITY))
+                .put("targets", padded(ids + 2, CAPACITY, true))
+            val evidence = JSONArray()
+            val page = JSONObject().put("stage", "stage-$i").put("fields", fields).put("evidence", evidence)
+            if (role == "source-text") {
+                page.put("creatorText", brief)
+                evidence.put(approval.roots.getValue("text"))
+            } else fields.put(if (i == 7) "architecture_brief" else "brief_tokens", padded(context, CONTEXT))
+            evidence.put(approval.roots.getValue(role))
+            when (i) {
+                0 -> derivative = construction(target, brief)
+                1 -> induction(lesson.getJSONObject("induction"), ids.size + 1, fields)
+                in 2..4 -> {
+                    val j = i - 2
+                    val raw = inputs[j].raw
+                    val digest = approval.roots.getValue(media[j])
+                    val source = lesson.getJSONObject("source")
+                    source.exact("dtype","shape","sha256")
+                    require(raw.size == bytes(j) && hash(raw) == digest && source.get("sha256") == digest &&
+                        source.get("dtype") == "f32le" && source.getJSONArray("shape").toString() == JSONArray(shapes[j]).toString())
+                    val buffer = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN)
+                    val values = JSONArray()
+                    while (buffer.hasRemaining()) {
+                        val value = buffer.float
+                        require(value in -1f..1f)
+                        values.put(value.toDouble())
+                    }
+                    fields.put("media", tensor(shapes[j], values))
+                    evidence.put(digest)
+                }
+                5 -> {
+                    scene(lesson.get("source") as String, fields)
+                    evidence.put(approval.roots.getValue("geometry"))
+                }
+            }
+            pages.put(page)
+        }
+        val retained = JSONObject().put("lessons", JSONObject(approval.lessons))
+            .put("declaredBoundaries", JSONArray(listOf(approval.limits)))
+        val assets = JSONObject().put("tokenizer", JSONObject().put("merges", JSONArray())).put("initialCreator", retained)
+        val roots = JSONArray(approval.roots.values.sorted())
+        val binding = p.digest(JSONObject().put("schema","nexus.creator.local-evidence/1").put("profile","E09")
+            .put("scope",approval.scopeSha).put("template",TEMPLATE)
+            .put("references",JSONArray(inputs.map { p.digest(it.reference) })).put("originals",roots))
+        val id = ByteArray(16) { i -> binding.substring(2 * i, 2 * i + 2).toInt(16).toByte() }
+        id[6] = ((id[6].toInt() and 15) or 64).toByte()
+        id[8] = ((id[8].toInt() and 63) or 128).toByte()
+        return Bank(Pin(ByteBuffer.wrap(id).run { UUID(long, long) }.toString(), binding, derivative), pages, assets, roots)
+    }
+    fun inspect(inputs: List<Source>, approval: NexusCreatorApproval) = open(inputs, approval).pin
+    fun request(asset: ByteArray, inputs: List<Source>, approval: NexusCreatorApproval, approved: Pin): JSONObject {
+        require(asset.size == GRAPH_BYTES && hash(asset) == TEMPLATE)
+        val bank = open(inputs, approval)
+        require(approved == bank.pin)
+        val template = JSONObject(asset.toString(Charsets.UTF_8))
+        val architecture = template.getJSONObject("architecture")
+        architecture.getJSONObject("source").put("ownedAssets", bank.assets).put("approvalBinding", approved.binding)
+        val plan = JSONObject().put("steps", 16).put("checkpoint_every", 4)
+            .put("seed", approved.binding.take(12).toLong(16)).put("learning_rate", 0.001)
+            .put("weight_decay", 0.01).put("gradient_clip", 1.0).put("maximum_sample_bytes", 1 shl 20)
+            .put("device", "cpu").put("stages", template.getJSONArray("stages"))
+        return JSONObject().put("schema", "asterion.initial-native-acquisition/1").put("profile", "E09")
+            .put("job", approved.job).put("samples", bank.pages)
+            .put("authority", JSONObject().put("partition", "construction").put("learningAllowed", true)
+                .put("sealedTruth", false).put("originals", bank.roots))
+            .put("proposal", JSONObject().put("architecture", architecture).put("acquisition", plan))
+    }
+}

@@ -190,4 +190,53 @@ class NexusGenesisSoundPermitTest {
             reject{NexusGenesisSoundIssue.stage(action,true,true)}
         }
     }
+    @Test fun editionTransportBindsAnIndependentPinExactPreviewAndSecondDecision(){
+        val decision=NexusFirstSoundDecision
+        fun envelope(row:JSONObject,signer:KeyPair=owner):String{
+            val text=p.canonical(row)
+            val proof=Signature.getInstance("SHA256withECDSA").run{
+                initSign(signer.private);update(p.utf8(text));sign()
+            }
+            return p.canonical(JSONObject().put("signed",text).put("signatureDerHex",p.hex(proof))
+                .put("ownerSpkiHex",p.hex(signer.public.encoded)))
+        }
+        val text=envelope(grant())
+        val permit=decision.approval(text,pin(owner))
+        val scopeBytes=p.utf8(p.canonical(scope))
+        val operatorProof=Signature.getInstance("SHA256withECDSA").run{
+            initSign(operator.private);update(scopeBytes);sign()
+        }
+        val signed=NexusGenesisJobs.SignedPairReview(scopeBytes,operatorProof,pair.digest)
+        val preview=NexusGenesisSound.Summary(pair.digest,p.digest("preview"),900,25)
+        val checked=decision.prepare(signed,preview,permit,300)
+        val committed=prepared(checked)
+        decision.verify(committed,preview,checked)
+        reject{decision.approval(text,pin(operator))}
+        reject{decision.approval(envelope(grant(),operator),pin(owner))}
+        reject{decision.prepare(signed,preview.copy(planSha256=p.digest("other")),permit,300)}
+        reject{decision.prepare(signed,preview.copy(sourceBytes=951),permit,300)}
+        reject{decision.prepare(signed,preview,permit,601)}
+        reject{decision.verify(committed.copy(chunks=24),preview,checked)}
+        val other=decision.approval(envelope(this.decision(committed)),pin(owner))
+        val approved=NexusGenesisSoundIssue.approve(checked,committed,other,300)
+        val review=NexusGenesisJobs.SoundReview(committed,pin(owner),approved.grantSha256,packageKey,approved.maximum,
+            p.digest("binding"),"new")
+        decision.checkReview(committed,pin(owner),other.approvedSha256,review)
+        reject{decision.checkReview(committed,pin(owner),permit.approvedSha256,review)}
+        reject{decision.checkReview(committed,pin(owner),other.approvedSha256,review.copy(stage="resume"))}
+        val trust=JSONObject().put("trustedKeys",JSONObject().put(namespace,JSONArray().put(packageKey)))
+        val binding=JSONObject().put("planSha256",committed.planSha256).put("genesisSha256",review.genesisSha256)
+            .put("publicTrustSha256",p.digest(trust)).put("sourceBytes",committed.sourceBytes)
+        val receipt=JSONObject().put("schema","nexus.first-file-receipt/1").put("profile","E05")
+            .put("key",p.digest(namespace)).put("namespace",namespace).put("published",false)
+            .put("qualityAccepted",false).put("binding",binding).put("trust",trust).put("bytes",512)
+            .put("operations",15)
+        for(field in listOf("revision","sha256","manifestChunk","closureDigest"))receipt.put(field,p.digest(field))
+        decision.arrival(review,receipt)
+        reject{decision.arrival(review.copy(packagePublicKey=p.digest("other key")),receipt)}
+        reject{decision.arrival(review.copy(genesisSha256=p.digest("other genesis")),receipt)}
+        reject{decision.arrival(review,p.copy(receipt).put("published",true))}
+        reject{decision.arrival(review,p.copy(receipt).put("qualityAccepted",true))}
+        reject{decision.arrival(review,p.copy(receipt).put("profile","E07"))}
+    }
 }

@@ -164,9 +164,35 @@ The writer independently opens the signed first revision, compares its
 manifest and exact evidence records, then streams and hashes all six
 retained WAVE originals. Publication, execution and evaluation are not
 performed by issuance. The app's single-acquisition chooser is E07-only;
-these E05 methods are internal until the separately reviewed owner handoff
-is wired into the foreground. An eligible registry alone does not put any
-other profile into the chooser.
+the separate E05 action requires a successful Sound + Writing preview, the
+paired verification ABI and an independently authorized owner handoff. An
+eligible registry alone does not put any other profile into the chooser.
+
+### Foreground Sound handoff
+
+Under the exact E05 preview, choose **Prepare or reopen Sound**. The public
+scope details contain the selected journal pins, namespace and expiry.
+Preparing requires the full K01–K07, E01–E04 predecessor chain. It does
+not sign a file. The owner fingerprint is the lowercase SHA-256 of the DER
+P-256 public SubjectPublicKeyInfo obtained independently. A public key in an
+untrusted document is never sufficient. No owner private key is requested.
+
+Each owner decision is a separate local compact UTF-8 JSON object, without
+a byte-order mark or trailing newline, containing exactly these strings:
+
+* `signed`: the exact canonical ASCII preparation or issuance document above;
+* `ownerSpkiHex`: the lowercase public SubjectPublicKeyInfo DER hex;
+* `signatureDerHex`: a lowercase DER SHA256withECDSA signature over the
+  literal bytes of the `signed` string, not an outer object or digest.
+
+The signed preparation is at most 288 KiB, the signed issuance at most
+128 KiB and each complete transport at most 600 KiB. The foreground
+reopens each selected decision and compares both complete-file and signed
+digests before acting. A new file requires a distinct local Ed25519
+signing capability and final approval. Readback verifies the signed
+revision, retained source and public trust; recovery never requests a key.
+Reopen an existing preparation under the same live preview. Starting a new
+review creates a different namespace and does not restore an old grant.
 
 ## Paired resolver inspection is not issuance
 

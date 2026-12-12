@@ -26,6 +26,11 @@ internal object NexusSymbolicRequest {
      * on those pages, both at staging and during independent resume replay. */
     fun sampleBytes(request: JSONObject, row: JSONObject): ByteArray {
         val fields = row.optJSONObject("fields")
+        // Creator binds typed observations and the raw little-endian media
+        // bytes. Neither integral floats nor signed zero may change on resume.
+        if (request.opt("profile") == "E09" && fields != null &&
+            request.optJSONObject("proposal")?.optJSONObject("architecture")?.optJSONObject("source")
+                ?.optJSONObject("ownedAssets")?.optJSONObject("initialCreator") != null) return exact(row)
         if (request.opt("profile") == "E04" && fields != null &&
             (fields.has("adjacency") || fields.has("editable")) &&
             request.optJSONObject("proposal")?.optJSONObject("architecture")?.optJSONObject("source")

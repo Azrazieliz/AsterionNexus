@@ -63,7 +63,7 @@ class NexusFullAcquisitionTest {
     }
 
     @Test fun cursorChecksCoverEveryApprovedSliceAndRejectGlobalIndicesOrBrokenPrior() {
-        for (profile in listOf("E01","E02","E03","E04","E05","E06","E08")) {
+        for (profile in listOf("E01","E02","E03","E04","E05","E06","E08","E09")) {
             val route = checkNotNull(host.route(profile))
             val roots = route.roles.indices.map { NexusCorpusProtocol.digest("original-$it") }
             val selection = JSONObject().put("job","synthetic")
@@ -105,6 +105,6 @@ class NexusFullAcquisitionTest {
             }
         }
         assertNull(host.route("E07"))
-        assertNull(host.route("E09"))
+        assertEquals(NexusCreatorIntake.roles, checkNotNull(host.route("E09")).roles)
     }
 }
