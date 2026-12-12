@@ -96,6 +96,8 @@ internal object NexusAstraProfiles {
     }
     var resume by remember(workspace){mutableStateOf<NexusAstraRecents.Entry?>(null)}
     var chooseMode by remember{mutableStateOf(false)}
+    var newKnowledge by remember(workspace){mutableStateOf(false)}
+    if(newKnowledge)NexusKnowledgeChoices(activity){newKnowledge=false}
     var chooseProject by remember{mutableStateOf(false)}
     var showProjectFiles by remember{mutableStateOf(false)}
     var projectFileQuery by remember(projectId){mutableStateOf("")}
@@ -235,6 +237,9 @@ internal object NexusAstraProfiles {
                     projects.forEach{project->DropdownMenuItem(text={Text(project.name)},onClick={projectId=project.id;chooseProject=false})}
                     DropdownMenuItem(text={Text("New project")},onClick={chooseProject=false;creatingProject=true})
                 }
+            }
+            if(mode.profile=="E09")TextButton(onClick={newKnowledge=true},enabled=pendingWorkspace==null){
+                Text("New Knowledge")
             }
             if(projectId.isNotBlank())TextButton(onClick={showProjectFiles=true}){Text("Files")}
             if(selectedUri.isNotEmpty())TextButton(onClick={chooseFile()}){Text("Change file")}

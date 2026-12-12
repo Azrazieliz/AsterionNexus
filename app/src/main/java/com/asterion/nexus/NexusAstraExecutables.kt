@@ -96,7 +96,7 @@ internal fun NexusExecutableChooser(modes: List<NexusAstraProfiles.Mode>, modifi
 }
 
 @Composable
-private fun KnowledgeChoices(activity: Activity, close: () -> Unit) {
+internal fun NexusKnowledgeChoices(activity: Activity, close: () -> Unit) {
     AlertDialog(onDismissRequest = close, title = { Text("New Knowledge") }, text = {
         LazyColumn(Modifier.heightIn(max = 440.dp)) {
             item {
@@ -172,7 +172,7 @@ internal fun NexusExecutableCommands(mode: NexusAstraProfiles.Mode, project: Str
         }
     }
 
-    if (creating) KnowledgeChoices(activity) { creating = false }
+    if (creating) NexusKnowledgeChoices(activity) { creating = false }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         TextButton(onClick = all, enabled = ready) { Text("‹  All Executables") }
         Text(profile + "  /  " + mode.title, style = type.titleLarge)
@@ -181,6 +181,11 @@ internal fun NexusExecutableCommands(mode: NexusAstraProfiles.Mode, project: Str
             Button(onClick = { creating = true }, enabled = ready, modifier = Modifier.fillMaxWidth()) { Text("New Knowledge") }
             Text("Local evidence can be prepared without E09. Construction through E09 needs a matching signed run.",
                 style = type.bodyMedium)
+        }
+        if (profile == "E08") {
+            TextButton(onClick = {
+                activity.startActivity(Intent(activity, NexusNativeReferenceActivity::class.java))
+            }, enabled = ready) { Text("Review retained reference pairs") }
         }
         OutlinedButton(onClick = pick, enabled = ready, modifier = Modifier.fillMaxWidth()) {
             Text("Open " + profile + " .asterion file")

@@ -271,7 +271,7 @@ class NexusCreatorActivity : ComponentActivity() {
                         }) { inspection = null }
                     })
                 pane == "Jobs" -> History(now, ::focus)
-                pane == "Signed runs" -> SignedRuns(setups, setupError, now, ::focus) { setup ->
+                pane == "Signed runs" -> SignedRuns(draft.profile, setups, setupError, now, ::focus) { setup ->
                     existing = setup
                     confirming = true
                 }
@@ -342,17 +342,25 @@ class NexusCreatorActivity : ComponentActivity() {
         }
     }
 
-    @Composable private fun SignedRuns(rows: List<Setup>?, failed: Boolean, history: NexusCreatorJobs.History?,
+    @Composable private fun SignedRuns(profile: String, rows: List<Setup>?, failed: Boolean, history: NexusCreatorJobs.History?,
                                         focus: (String) -> Unit, choose: (Setup) -> Unit) {
+        // A selected type is a filter, never permission to use a signed run.
+        val requested = profile.takeIf { it in NexusInitialBaselines.profiles && it != "K07" }
+        var filter by remember(requested) { mutableStateOf(requested != null) }
+        val visible = if (filter) rows?.filter { it.profile == requested } else rows
         LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             item {
                 Text("Continue an approved E09 acquisition and construction run. Each signed setup fixes its own objective and evidence.",
                     style = MaterialTheme.typography.bodyMedium)
             }
+            if (requested != null) item {
+                FilterChip(filter, onClick = { filter = !filter }, label = { Text(roleTitle(requested) + " only") })
+            }
             if (failed) item { TextButton(onClick = { foreground++ }) { Text("Couldn’t read retained setups. Retry") } }
-            else if (rows == null) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
-            else if (rows.isEmpty()) item { Text("No eligible signed run is retained.") }
-            else items(rows, key = { it.id }) { row ->
+            else if (visible == null) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+            else if (visible.isEmpty()) item { Text(if (filter) "No eligible $requested run is retained."
+                else "No eligible signed run is retained.") }
+            else items(visible, key = { it.id }) { row ->
                 val job = history?.tasks?.find { it.setup == row }
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     HorizontalDivider()
