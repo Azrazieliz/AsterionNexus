@@ -61,6 +61,14 @@ internal object NexusOnlineFederationPolicy{
         stopped:Boolean,problem:Boolean,ready:Boolean):Boolean =
         matches>0||busy||more||stopped||problem||!ready
 
+    // Stopping local receipt replay is not a failed online request. Restore
+    // the local journal first, never initiate a provider search on retry.
+    fun needsReceiptRetry(restored:Boolean,busy:Boolean,stopped:Boolean,error:String):Boolean =
+        !restored&&!busy&&(stopped||error.isNotBlank())
+
+    fun coverageInterrupted(stopped:Boolean,problem:String,failedPages:Boolean=false):Boolean =
+        stopped||problem.isNotBlank()||failedPages
+
     fun video(row:NexusUnifiedEntry)=row.area in setOf("VIDEOS","ADULT","HENTAI")||
         row.kind=="video"||row.kind=="provider_video"
     // Provider labels may themselves be a URL; never put userinfo, request
@@ -157,8 +165,8 @@ private class OnlinePages(val mode:Int,private val activity:Activity,private val
                 restored=true
                 start=autoStart&&records.isEmpty()
                 stopped=records.any{it.state=="PENDING"}
-            }catch(e:CancellationException){throw e}
-            catch(e:Exception){if(token==epoch)restoreError=e.message?:"Retained search unavailable"}
+            }catch(e:CancellationException){if(token==epoch)stopped=true;throw e}
+            catch(e:Exception){if(token==epoch)restoreError="Retained search unavailable"}
             finally{if(token==epoch)busy=false}
             if(start&&token==epoch)load(0)
         }
@@ -175,8 +183,8 @@ private class OnlinePages(val mode:Int,private val activity:Activity,private val
                 }
                 if(token!=epoch)return@launch
                 accept(result,page)
-            }catch(e:CancellationException){throw e}
-            catch(e:Exception){if(token==epoch)errors=errors+(page to listOf(e.message?:"Provider search unavailable"))}
+            }catch(e:CancellationException){if(token==epoch)stopped=true;throw e}
+            catch(e:Exception){if(token==epoch)errors=errors+(page to listOf("Provider search unavailable"))}
             finally{if(token==epoch)busy=false}
         }
     }
@@ -216,8 +224,8 @@ private class RetainedWebsitePages(private val activity:Activity,private val que
                 rows=NexusOnlineFederationPolicy.merge(if(reset)emptyList()else rows,incoming)
                 scanned=(if(reset)0 else scanned)+slice.scanned
                 cursor=slice.next;more=cursor!=null
-            }catch(e:CancellationException){throw e}
-            catch(e:Exception){if(token==epoch)problem=e.message?:"Retained website catalogue unavailable"}
+            }catch(e:CancellationException){if(token==epoch)stopped=true;throw e}
+            catch(e:Exception){if(token==epoch)problem="Retained website catalogue unavailable"}
             finally{if(token==epoch)busy=false}
         }
     }
@@ -249,7 +257,11 @@ internal fun NexusOnlineFederation(query:String,mode:Int,session:String,startNew
     val scopedPublic=public.filter{filter=="All sources"||filter==NexusOnlineFederationPolicy.label(it.mode)}
     val includesRetained=filter=="All sources"||filter=="Connected websites"
     val resultCount=scopedPublic.sumOf{it.hits.size}+(if(includesRetained)websites.rows.size else 0)
-    val coverageFailures=scopedPublic.count{it.errors.isNotEmpty()||it.restoreError.isNotBlank()}
+    val retainedInterrupted=includesRetained&&NexusOnlineFederationPolicy.coverageInterrupted(
+        websites.stopped,websites.problem)
+    val coverageFailures=scopedPublic.count{
+        NexusOnlineFederationPolicy.coverageInterrupted(it.stopped,it.restoreError,it.errors.isNotEmpty())
+    }+(if(retainedInterrupted)1 else 0)
     DisposableEffect(websites,public){
         websites.load();public.forEach{it.initialize(startNew)}
         consumeLaunch()
@@ -300,7 +312,7 @@ internal fun NexusOnlineFederation(query:String,mode:Int,session:String,startNew
                         if(websites.busy)Text("Searching retained catalogue",fontSize=12.sp,color=NexusVisual.muted)
                         if(websites.stopped)Text("Search stopped; matches retained",fontSize=12.sp,color=NexusVisual.muted)
                         if(websites.problem.isNotBlank())Text(websites.problem,color=MaterialTheme.colorScheme.error,fontSize=12.sp)
-                        if(!websites.busy&&websites.rows.isEmpty()&&!websites.more&&websites.problem.isBlank())Text("No matching indexed items",fontSize=12.sp,color=NexusVisual.muted)
+                        if(!showWebsiteOverview)Text("No matching indexed items",fontSize=12.sp,color=NexusVisual.muted)
                         TextButton(enabled=!websites.busy,onClick={websites.load(true)}){Text("Refresh catalogue search")}
                     }
                 }
@@ -335,7 +347,8 @@ internal fun NexusOnlineFederation(query:String,mode:Int,session:String,startNew
                         }
                         else if(group.stopped)Text("Search stopped; matches retained",color=NexusVisual.muted,fontSize=12.sp)
                         else if(group.hits.isEmpty()&&!group.more)Text("No matching candidates",color=NexusVisual.muted,fontSize=12.sp)
-                        if(group.restoreError.isNotBlank())TextButton(enabled=!group.busy,onClick={group.initialize()}){Text("Retry retained search")}
+                        if(NexusOnlineFederationPolicy.needsReceiptRetry(group.restored,group.busy,group.stopped,group.restoreError))
+                            TextButton(onClick={group.initialize(autoStart=false)}){Text("Retry retained search")}
                         else if(group.errors.isNotEmpty())TextButton(enabled=!group.busy,onClick={group.retry()}){Text("Retry incomplete source page")}
                     }
                 }

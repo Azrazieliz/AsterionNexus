@@ -2,6 +2,21 @@ package com.asterion.nexus
 
 /** Catalogue categories and actual following stores are not interchangeable. */
 internal object NexusCatalogScope {
+    // A soft reread of the same view keeps visible rows; a module, query,
+    // source or data revision change must never inherit them or their cursor.
+    data class FeedKey(val area:String,val query:String,val source:String?,
+                       val discovery:Boolean,val suggestions:Boolean,val revision:Int)
+
+    fun emptyHeading(failed:Boolean,updating:Boolean,more:Boolean,hasSources:Boolean,
+                     filtered:Boolean,hasQuery:Boolean):String=when{
+        updating->"Updating search…"
+        failed->"Catalogue read failed"
+        more->"No matches in the scanned portion; more indexed records remain"
+        !hasSources&&!filtered->"No registered sources in this scope"
+        hasQuery->"No files in the indexed catalogue match this query"
+        else->"No indexed files in this scope"
+    }
+
     fun followingArea(area:String):String?=when(area){
         "ALL","ARTWORK","X","COSPLAY","CREATORS","COMICS","PERFORMERS","KOIKATSU"->area
         "BOOKS"->"COMICS"

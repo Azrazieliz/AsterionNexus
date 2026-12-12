@@ -4,6 +4,28 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class NexusCatalogScopeTest {
+    @Test fun failedOrPartialCatalogueIsNotEvidenceOfAnEmptyRegistrationList() {
+        fun title(failed:Boolean=false,updating:Boolean=false,more:Boolean=false,
+                  hasSources:Boolean=false,filtered:Boolean=false,hasQuery:Boolean=false)=
+            NexusCatalogScope.emptyHeading(failed,updating,more,hasSources,filtered,hasQuery)
+        assertEquals("Catalogue read failed",title(failed=true))
+        assertEquals("Catalogue read failed",title(failed=true,more=true,filtered=true))
+        assertEquals("Updating search…",title(updating=true,failed=true))
+        assertTrue(title(more=true).contains("more indexed records remain"))
+        assertEquals("No registered sources in this scope",title())
+        assertEquals("No indexed files in this scope",title(filtered=true))
+        assertTrue(title(hasSources=true,hasQuery=true).contains("match this query"))
+    }
+
+    @Test fun retainedRowsAndContinuationBelongOnlyToTheExactSameView() {
+        val scope=NexusCatalogScope.FeedKey("VIDEOS","", "https://example.org/a",true,false,0)
+        assertEquals(scope,scope.copy())
+        listOf(scope.copy(area="ALL"),scope.copy(query="next"),
+            scope.copy(source="https://example.org/b"),scope.copy(source=null),
+            scope.copy(discovery=false),scope.copy(suggestions=true),scope.copy(revision=1)
+        ).forEach{assertFalse(it==scope)}
+    }
+
     @Test fun onlyActualFollowingStoresAreRoutable() {
         assertEquals("ALL",NexusCatalogScope.followingArea("ALL"))
         assertEquals("COMICS",NexusCatalogScope.followingArea("BOOKS"))

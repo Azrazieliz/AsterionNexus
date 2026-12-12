@@ -15,6 +15,23 @@ class NexusOnlineOverviewPolicyTest {
         assertTrue(policy.video(hit.copy(area="HENTAI",kind="")))
         assertFalse(policy.video(hit.copy(area="BOOKS",kind="book")))
     }
+    @Test fun interruptedReceiptRestoreCanRetryWithoutStartingOnlineWork() {
+        val policy=NexusOnlineFederationPolicy
+        assertTrue(policy.needsReceiptRetry(false,false,true,""))
+        assertTrue(policy.needsReceiptRetry(false,false,false,"Unavailable"))
+        assertFalse(policy.needsReceiptRetry(false,true,true,"Unavailable"))
+        assertFalse(policy.needsReceiptRetry(true,false,true,""))
+        assertFalse(policy.needsReceiptRetry(false,false,false,""))
+    }
+    @Test fun interruptedRefreshOfAPreviouslyEmptyCatalogueIsNotACompletedEmptyResult() {
+        val policy=NexusOnlineFederationPolicy
+        for(stopped in listOf(false,true))for(problem in listOf("","Unavailable")){
+            val interrupted=policy.coverageInterrupted(stopped,problem)
+            assertEquals(stopped||problem.isNotBlank(),interrupted)
+            assertEquals(interrupted,policy.showInOverview(0,false,false,stopped,problem.isNotBlank(),true))
+            assertTrue(policy.coverageInterrupted(stopped,problem,failedPages=true))
+        }
+    }
     @Test fun onlySuccessfulCompletedEmptyCategoriesAreCompact() {
         fun shown(matches:Int=0,busy:Boolean=false,more:Boolean=false,stopped:Boolean=false,
                   problem:Boolean=false,ready:Boolean=true)=
