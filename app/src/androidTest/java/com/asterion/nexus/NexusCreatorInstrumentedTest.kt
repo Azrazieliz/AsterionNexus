@@ -108,6 +108,10 @@ internal object NexusCreatorInstrumentedTest {
                 edition.data == null && edition.clipData == null && edition.flags == 0)
         }
         check(runCatching { NexusFirstFilesActivity.forExecutable(app, "K07") }.isFailure)
+        val local = NexusGenesisDocument().createIntent(app, arrayOf("text/*", "application/octet-stream"))
+        check(local.action == Intent.ACTION_OPEN_DOCUMENT && local.getBooleanExtra(Intent.EXTRA_LOCAL_ONLY, false))
+        check(local.flags and Intent.FLAG_GRANT_WRITE_URI_PERMISSION == 0 &&
+            !local.getBooleanExtra(Intent.EXTRA_ALLOW_MULTIPLE, false) && local.data == null && local.clipData == null)
         val registry = NexusRegistry(app)
         val bytes = observation()
         val item = registry.ingest(bytes.inputStream(), "Neutral rig.zip", "application/zip", "fixture", "isolated",

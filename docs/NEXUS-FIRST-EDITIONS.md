@@ -2,20 +2,21 @@
 
 Open **Asterion files → First editions**. This is distinct from creating an
 indexed document, applying a working edit or using an existing E09 Creator.
-The first-edition host never needs an already-open .asterion. The only native
-write it calls is the same APK's ABI 1 `ast_stage_candidate`, with a new
-private destination and **no** expected parent. It does not publish, replace
-the Library original, edit canonical K07, run a curriculum or grant a benchmark.
+The first-edition writer never needs an already-open .asterion. Its only
+package write is the same APK's ABI 1 `ast_stage_candidate`, with a new
+private destination and **no** expected parent. Issuance does not publish,
+replace the Library original, edit canonical K07, start a curriculum or
+grant a benchmark. Writing acquisition has a separate confirmation below.
 
 ## From a retained full acquisition
 
 Choose **Astra → Executables → an E01–E09 specialist → First edition**, or
 **Asterion files → First editions → Create from a full acquisition**. The
 specialist passes just a role. Nexus lists only complete, signed private
-acquisitions verified for that role. A component study cannot be promoted,
-and this screen does not start training. Without the matching native
-inspect, prepare and verify methods, or without a full run, it reports the
-missing prerequisite instead of asking for a model, plan or binary pack.
+acquisitions verified for that role. A component study cannot be promoted.
+Opening this screen never starts training. Without the matching native
+methods or a full run, it reports the missing prerequisite instead of asking
+for a model, plan or binary pack. E07 has a separate local intake below.
 
 The seven Knowledge types are not a bundle of user content. The private
 first-edition roster still requires distinct K01–K07 receipts, then E01–E09.
@@ -40,6 +41,41 @@ signed predecessor chain.
 See [Genesis handoff](NEXUS-GENESIS-HANDOFF.md) for the authority contract.
 The existing **Create from signed plan** route below remains a separate
 operator workflow, not an input requirement for the attached route.
+
+## E07 · Writing acquisition
+
+Choose **Astra → Executables → E07 → Writing acquisition & first edition →
+Prepare or resume writing acquisition**. This option requires the full native
+stored-acquisition and first-edition methods. General learning can start
+without earlier private editions; signing E07 still requires the complete
+K01–K07 and E01–E06 chain. This is not the 16-step component study.
+
+Choose four different **local UTF-8 text files** with the same 1–4 examples
+in the same order. Each field below occupies one nonblank line, with no
+header, byte-order mark or blank separator. Use at most 254 UTF-8 bytes per
+line. Do not copy the desired answer into its input.
+
+* **Language:** brief, finished text.
+* **Narrative:** brief, draft plan, revised plan.
+* **Continuity:** premise, statement, then exactly `entailed`, `contradicted`
+  or `unknown`.
+* **Revision:** draft text, edited text, repair addressing the premise.
+
+Enter one line describing the limits of these examples. Only use originals
+you may retain. No evaluation material or secrets. Confirm inspection to
+retain read access and check the exact files. Inspection does not grant
+training. Review the four hashes and run identity before confirming learning.
+The signed private request retains the original texts and limitations. A
+later authorized edition includes them. No JSON, model, approval or package
+is taken from these documents.
+
+One learning confirmation permits the remaining groups of four up to 28
+steps across seven programs, with a 128 MiB native store. The learning loop
+checks its three-minute budget before each group. To recover, pick
+the same files in the same roles and state the same limits. Rechecking an
+already-complete run does not retrain it. A checkpoint is not a file or a
+quality assessment. **Check saved E07 runs** independently reopens the exact
+candidate before offering the separate first-edition workflow.
 
 ## Inputs and authority for a signed plan
 

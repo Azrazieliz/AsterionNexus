@@ -1,0 +1,289 @@
+package com.asterion.nexus
+
+import android.net.Uri
+import android.os.CancellationSignal
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.asterion.nexus.NexusFirstWriting.Progress
+import com.asterion.nexus.NexusFirstWriting.Role
+import com.asterion.nexus.NexusFirstWriting.Source
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+private enum class WritingConsent { INSPECT, TRAIN }
+private data class WritingReview(val selection: NexusCreatorWriting.Selection, val source: Source,
+                                 val progress: Progress?)
+
+/** Only the document picked for each named role may be read. No work starts
+ * on entry, rotation, picker return, status refresh or on a previous consent.
+ * A fresh inspection of the same four originals deterministically finds the
+ * same enrolled job without a UI copy of the receipt, text or permissions. */
+@Composable
+internal fun NexusFirstWritingPage(protect: (Uri) -> Unit, exit: (NexusGenesisJobs.Candidate?) -> Unit) {
+    val app = LocalContext.current.applicationContext
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val scope = rememberCoroutineScope()
+    val list = rememberLazyListState()
+    val type = MaterialTheme.typography
+    var documents by remember { mutableStateOf(List<Uri?>(Role.entries.size) { null }) }
+    var limits by remember { mutableStateOf("") }
+    var picking by remember { mutableStateOf<Role?>(null) }
+    var consent by remember { mutableStateOf<WritingConsent?>(null) }
+    var checked by remember { mutableStateOf<WritingReview?>(null) }
+    var active by remember { mutableStateOf<CancellationSignal?>(null) }
+    var status by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf("") }
+
+    fun stop() {
+        consent = null
+        active?.cancel()
+    }
+    DisposableEffect(lifecycle) {
+        val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_STOP) stop() }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer); stop() }
+    }
+
+    val picker = rememberLauncherForActivityResult(NexusGenesisDocument()) { uri ->
+        val role = picking
+        picking = null
+        if (uri != null && role != null && active == null && checked == null && consent == null) {
+            when {
+                uri.scheme != "content" || uri.authority != "com.android.externalstorage.documents" ->
+                    error = "Choose a text file from internal storage or a local volume."
+                documents.withIndex().any { it.index != role.ordinal && it.value == uri } ->
+                    error = "Choose a different file for each writing task."
+                else -> {
+                    documents = documents.toMutableList().apply { set(role.ordinal, uri) }
+                    protect(uri)
+                    error = ""
+                }
+            }
+        }
+    }
+
+    fun statusOf(source: Source, signal: CancellationSignal): Progress? =
+        NexusCreatorTraining.fullWritingStatus(app, source.job, signal)?.let { NexusFirstWriting.read(source, it) }
+
+    fun confirm(action: WritingConsent) {
+        if (active != null || picking != null || consent != action ||
+            !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
+        consent = null
+        val reviewed = checked
+        val inspecting = action == WritingConsent.INSPECT
+        if (inspecting != (reviewed == null) || reviewed?.progress?.complete == true) return
+        val originals = documents.filterNotNull()
+        val boundaries = limits.trim()
+        if (originals.distinct().size != Role.entries.size || !NexusFirstWriting.validLimits(boundaries)) return
+        val signal = CancellationSignal()
+        active = signal
+        status = if (inspecting) "Checking four local originals…" else "Rechecking the approved writing run…"
+        error = ""
+        scope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    signal.throwIfCanceled()
+                    require(NexusGenesisJobs.available() && NexusCreatorTraining.fullWritingAvailable())
+                    if (reviewed == null) {
+                        if (originals.any { !NexusCreatorWriting.local(app, it) })
+                            throw NexusCreatorWriting.Invalid("Choose files directly from device storage, not a cloud provider or folder shortcut.")
+                        for (uri in originals) {
+                            signal.throwIfCanceled()
+                            NexusRetainedRead.retain(app, uri)
+                        }
+                        val selection = NexusCreatorWriting.inspect(app, originals, boundaries, signal)
+                        require(selection.originals == originals && selection.boundaries == boundaries)
+                        val source = Source(selection.job, selection.hashes.toList(), selection.records, selection.binding)
+                        WritingReview(selection, source, statusOf(source, signal))
+                    } else {
+                        val selection = reviewed.selection
+                        require(selection.originals == originals && selection.boundaries == boundaries &&
+                            reviewed.source == Source(selection.job, selection.hashes, selection.records, selection.binding))
+                        require(statusOf(reviewed.source, signal) == reviewed.progress)
+                        signal.throwIfCanceled()
+                        val receipt = NexusCreatorWriting.run(app, selection, signal) { label ->
+                            scope.launch {
+                                if (active === signal && !signal.isCanceled) status = label
+                            }
+                        }
+                        signal.throwIfCanceled()
+                        val current = NexusFirstWriting.read(reviewed.source, receipt, reviewed.progress)
+                        require(statusOf(reviewed.source, signal) == current)
+                        reviewed.copy(progress = current)
+                    }
+                }
+                signal.throwIfCanceled()
+                checked = result
+            } catch (e: CancellationException) { throw e }
+            catch (e: NexusCreatorWriting.Invalid) { error = e.message ?: "Check the four writing records." }
+            catch (_: LinkageError) { error = "The native writing runtime could not load." }
+            catch (_: Exception) {
+                error = when {
+                    signal.isCanceled -> "Stopped. Inspect the same originals and limits again to check the last saved step."
+                    inspecting -> "Could not verify the local documents or retained run. Check read access, file roles and record alignment."
+                    else -> "This exact run could not be confirmed. Reinspect the same four originals and limits before resuming."
+                }
+            } finally {
+                if (active === signal) {
+                    if (error.isNotBlank()) checked = null
+                    active = null
+                    status = ""
+                }
+            }
+        }
+    }
+
+    fun back() {
+        when {
+            active != null -> stop()
+            checked != null -> { checked = null; error = "" }
+            else -> exit(null)
+        }
+    }
+    BackHandler { back() }
+    LaunchedEffect(checked, error) { list.scrollToItem(0) }
+
+    val idle = active == null && picking == null
+    val viewed = checked
+    val progress = viewed?.progress
+    val allowed = documents.all { it != null } && NexusFirstWriting.validLimits(limits)
+    Surface(Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding().padding(horizontal = 18.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("E07   /   WRITING", Modifier.weight(1f), color = MaterialTheme.colorScheme.primary,
+                    style = type.labelLarge)
+                TextButton(onClick = ::back) {
+                    Text(if (active != null) "Stop at boundary" else if (viewed == null) "Saved runs" else "Edit inputs")
+                }
+            }
+            Text(when {
+                progress?.complete == true -> "Writing run retained"
+                viewed != null -> "Review writing run"
+                else -> "Full writing acquisition"
+            }, style = type.headlineSmall)
+            if (active != null) {
+                LinearProgressIndicator(Modifier.fillMaxWidth())
+                Text(status, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, style = type.bodyMedium)
+            }
+            LazyColumn(Modifier.weight(1f), state = list, contentPadding = PaddingValues(vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                if (error.isNotBlank()) item {
+                    Text(error, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = MaterialTheme.colorScheme.error)
+                }
+                if (viewed == null) {
+                    item {
+                        Text("Use four different local UTF-8 text files, not a component study. Put 1 to 4 examples in each file, in the same order.", style = type.bodyMedium)
+                        Text("Each bullet separates lines. Use 1–254 UTF-8 bytes per line. No headings, blank lines, byte-order mark or extra fields. Keep answers distinct from inputs.",
+                            Modifier.padding(top = 6.dp), style = type.bodySmall)
+                    }
+                    items(Role.entries, key = { it.name }) { role ->
+                        val uri = documents[role.ordinal]
+                        HorizontalDivider()
+                        Text("0" + (role.ordinal + 1) + "   " + role.title, Modifier.padding(top = 10.dp), style = type.titleMedium)
+                        Text(role.lines, style = type.bodyMedium)
+                        if (uri != null) {
+                            // A label from the picker only. Do not query or open
+                            // the original before explicit inspection consent.
+                            val leaf = uri.lastPathSegment?.substringAfterLast('/')?.substringAfterLast(':')
+                            Text(leaf?.takeIf(NexusFirstWriting::validLimits)?.take(96)
+                                ?: "Document selected", style = type.bodySmall)
+                        }
+                        OutlinedButton(enabled = idle, onClick = {
+                            picking = role
+                            try { picker.launch(arrayOf("text/*", "application/octet-stream")) }
+                            catch (_: Exception) { picking = null; error = "The local document picker is unavailable." }
+                        }) { Text((if (uri == null) "Choose " else "Replace ") + role.title.lowercase() + " file") }
+                    }
+                    item {
+                        OutlinedTextField(value = limits, onValueChange = { if (it.length <= NexusFirstWriting.BOUNDARY_BYTES) limits = it },
+                            modifier = Modifier.fillMaxWidth(), enabled = idle, singleLine = true,
+                            label = { Text("Known limits of these examples") },
+                            supportingText = { Text("One line · " + NexusCorpusProtocol.utf8(limits.trim()).size + " / 2048 UTF-8 bytes") },
+                            isError = limits.isNotEmpty() && !NexusFirstWriting.validLimits(limits))
+                        Text("To find a previous run, reselect the same files in the same roles and enter the same limits. No automatic resume.",
+                            style = type.bodySmall)
+                    }
+                    item {
+                        Button(enabled = idle && allowed, onClick = { consent = WritingConsent.INSPECT }) {
+                            Text("Review inspection")
+                        }
+                    }
+                } else {
+                    item {
+                        Text(if (progress == null) "No enrolled training step yet." else "Saved step " + progress.step + " of 28",
+                            style = type.titleMedium)
+                        Text(when {
+                            progress?.complete != true -> "Seven stages: plan, revise a plan, write, edit, repair, recover a plan from text and check continuity. This does not issue a file."
+                            progress.candidate() == null -> "Training ended without a verified production source. This run cannot supply a first edition."
+                            else -> "Training finished. No file was issued or evaluated. First-edition creation needs an independent run check, predecessor chain and owner authorization."
+                        }, style = type.bodyMedium)
+                        if (progress?.complete == true)
+                            Button(enabled = idle, onClick = { exit(progress.candidate()) }) { Text("Check saved E07 runs") }
+                    }
+                    item {
+                        Text("Aligned examples per task · " + viewed.source.records, style = type.titleMedium)
+                        Text(viewed.selection.boundaries, style = type.bodyMedium)
+                        Text("Run · " + viewed.source.job, style = type.bodySmall)
+                        CreatorPin("Selection", viewed.source.binding)
+                        if (progress != null) {
+                            CreatorPin("Signed request", progress.request)
+                            CreatorPin("Retained checkpoint", progress.checkpoint)
+                        }
+                    }
+                    items(Role.entries, key = { it.name }) { role ->
+                        CreatorPin(role.title + " · original SHA-256", viewed.source.hashes[role.ordinal])
+                    }
+                    if (progress?.complete != true) item {
+                        Button(enabled = idle, onClick = { consent = WritingConsent.TRAIN }) {
+                            Text(if (progress == null) "Review private learning" else "Review resume")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    consent?.let { action ->
+        val inspecting = action == WritingConsent.INSPECT
+        AlertDialog(onDismissRequest = { consent = null },
+            title = { Text(if (inspecting) "Inspect these four originals?" else "Authorize private writing acquisition?") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (inspecting) {
+                        Text("Only choose local examples you may use and retain. Exclude sealed tests, evaluation material and secrets.")
+                        Text("Nexus will retain read access to these four documents, check their complete text and look for this exact run. This does not start learning.")
+                    } else {
+                        Text("Authorize up to " + (NexusFirstWriting.STEPS - (progress?.step ?: 0)) +
+                            " remaining steps in groups of four. Stop at a checkpoint on request or after about three minutes of learning.")
+                        Text("Nexus retains the original texts, stated limits and signed learning records privately. A later authorized first edition includes these originals. Native storage limit: 128 MiB.")
+                        Text("This consent covers only this run. No automatic retry, first-edition creation, publication or evaluation.")
+                        CreatorPin("Exact selection", checkNotNull(viewed).source.binding)
+                    }
+                }
+            }, confirmButton = {
+                Button(enabled = idle, onClick = { confirm(action) }) {
+                    Text(if (inspecting) "Confirm rights & inspect" else if (progress == null) "Learn privately" else "Resume privately")
+                }
+            }, dismissButton = { TextButton(onClick = { consent = null }) { Text("Cancel") } })
+    }
+}

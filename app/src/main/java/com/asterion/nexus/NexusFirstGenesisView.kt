@@ -35,13 +35,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-private class LocalAuthority : ActivityResultContracts.OpenDocument() {
+internal class NexusGenesisDocument : ActivityResultContracts.OpenDocument() {
     override fun createIntent(context: Context, input: Array<String>): Intent =
         super.createIntent(context, input).putExtra(Intent.EXTRA_LOCAL_ONLY, true)
 }
 
 private data class Roster(val available: Boolean, val missing: List<String>, val damaged: Int,
-                          val sources: List<Candidate>, val operator: String?)
+                          val sources: List<Candidate>, val operator: String?, val writing: Boolean)
 private data class Permission(val uri: Uri, val grant: Permit)
 private enum class Consent { ENROLL, PREPARE, ISSUE }
 
@@ -53,8 +53,14 @@ internal fun NexusFirstGenesisPage(initial: String?, protect: (Uri) -> Unit,
                                     exit: (NexusPrivateReviewSource.Binding?) -> Unit) {
     var profile by remember { mutableStateOf(initial) }
     val chosen = profile
+    var writing by remember { mutableStateOf(false) }
+    var finished by remember(chosen) { mutableStateOf<Candidate?>(null) }
+    if (chosen == "E07" && writing) {
+        NexusFirstWritingPage(protect) { finished = it; writing = false }
+        return
+    }
     if (chosen != null) {
-        key(chosen) { AttachedEdition(chosen, protect, { profile = null }, exit) }
+        key(chosen) { AttachedEdition(chosen, protect, { profile = null }, { writing = true }, finished, exit) }
         return
     }
     BackHandler { exit(null) }
@@ -82,7 +88,7 @@ internal fun NexusFirstGenesisPage(initial: String?, protect: (Uri) -> Unit,
 
 @Composable
 private fun AttachedEdition(profile: String, protect: (Uri) -> Unit, roles: () -> Unit,
-                            exit: (NexusPrivateReviewSource.Binding?) -> Unit) {
+                            acquireWriting: () -> Unit, finished: Candidate?, exit: (NexusPrivateReviewSource.Binding?) -> Unit) {
     val app = LocalContext.current.applicationContext
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val scope = rememberCoroutineScope()
@@ -156,11 +162,12 @@ private fun AttachedEdition(profile: String, protect: (Uri) -> Unit, roles: () -
             val sources = if (available) NexusFirstGenesis.choices(profile, NexusGenesisJobs.candidates(app, profile, signal))
                 else emptyList()
             val operator = if (available) NexusGenesisJobs.operator(app, false) else null
-            Roster(available, missing, rows.count { it.optBoolean("incomplete") }, sources, operator)
+            val writing = profile == "E07" && available && NexusCreatorTraining.fullWritingAvailable()
+            Roster(available, missing, rows.count { it.optBoolean("incomplete") }, sources, operator, writing)
         }) { roster = it }
     }
 
-    val grantPicker = rememberLauncherForActivityResult(LocalAuthority()) { uri ->
+    val grantPicker = rememberLauncherForActivityResult(NexusGenesisDocument()) { uri ->
         val requested = choosingGrant
         choosingGrant = null
         val pin = roster?.operator
@@ -173,7 +180,7 @@ private fun AttachedEdition(profile: String, protect: (Uri) -> Unit, roles: () -
             }) { permission = Permission(uri, it) }
         }
     }
-    val signerPicker = rememberLauncherForActivityResult(LocalAuthority()) { uri ->
+    val signerPicker = rememberLauncherForActivityResult(NexusGenesisDocument()) { uri ->
         val expected = choosingSigner
         choosingSigner = null
         if (uri != null && expected != null && verified == expected && running == null && Stage.read(expected.stage).needsSigner) {
@@ -276,6 +283,18 @@ private fun AttachedEdition(profile: String, protect: (Uri) -> Unit, roles: () -
                             else -> "Choose a retained run. This list does not authorize creation or establish quality."
                         }, style = type.bodyMedium)
                     }
+                    if (finished != null) item {
+                        Text(if (finished in current.sources) "Your exact writing checkpoint is marked in the list below."
+                            else "The selected writing checkpoint could not be independently reopened. No other run was selected.",
+                            style = type.bodyMedium)
+                    }
+                    if (profile == "E07" && current.available) item {
+                        if (current.writing) {
+                            Button(enabled = idle, onClick = acquireWriting) { Text("Prepare or resume writing acquisition") }
+                            Text("Start with four local text documents. This is separate from component studies. Earlier editions are required for signing, not for learning.",
+                                style = type.bodySmall)
+                        } else Text("This runtime cannot acquire the complete writing role.", style = type.bodyMedium)
+                    }
                     item {
                         HorizontalDivider()
                         Text("Private prerequisites", style = type.titleMedium, modifier = Modifier.padding(top = 12.dp))
@@ -290,7 +309,8 @@ private fun AttachedEdition(profile: String, protect: (Uri) -> Unit, roles: () -
                     items(current.sources, key = { it.job }) { candidate ->
                         OutlinedButton(onClick = { selected = candidate; failure = "" }, enabled = idle && current.missing.isEmpty(),
                             modifier = Modifier.fillMaxWidth()) {
-                            Text("Run " + candidate.job.take(12) + " · step " + candidate.step + " · " + candidate.checkpointSha256.take(12))
+                            Text((if (candidate == finished) "Just checked · " else "Run ") + candidate.job.take(12) +
+                                " · step " + candidate.step + " · " + candidate.checkpointSha256.take(12))
                         }
                     }
                     item { TextButton(onClick = ::refresh, enabled = idle) { Text("Refresh") } }

@@ -258,7 +258,8 @@ internal fun NexusExecutableCommands(mode: NexusAstraProfiles.Mode, project: Str
         }
         TextButton(enabled = ready, onClick = {
             activity.startActivity(NexusFirstFilesActivity.forExecutable(activity, profile))
-        }) { Text("First edition · check saved " + profile + " runs") }
+        }) { Text(if (profile == "E07") "Writing acquisition & first edition"
+            else "First edition · check saved " + profile + " runs") }
         if (matches != null) {
             if (matches.componentStudy)
                 Text("Private study · " + NexusCreatorFit.component(profile), style = type.bodyMedium)
