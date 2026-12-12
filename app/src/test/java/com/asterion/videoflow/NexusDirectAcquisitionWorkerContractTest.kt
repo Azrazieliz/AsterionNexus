@@ -22,6 +22,13 @@ class NexusDirectAcquisitionWorkerContractTest {
         assertEquals("selected.mp4",NexusDirectAcquisitionWorker.title(url))
     }
 
+    @Test fun retryRequiresExactFailedAttemptAndSealedLocator(){
+        assertTrue(NexusDirectAcquisitionWorker.retryable(WorkInfo.State.FAILED,"opaque","opaque"))
+        assertFalse(NexusDirectAcquisitionWorker.retryable(WorkInfo.State.FAILED,"old","new"))
+        assertFalse(NexusDirectAcquisitionWorker.retryable(WorkInfo.State.FAILED,null,"opaque"))
+        assertFalse(NexusDirectAcquisitionWorker.retryable(WorkInfo.State.RUNNING,"opaque","opaque"))
+        assertFalse(NexusDirectAcquisitionWorker.retryable(WorkInfo.State.SUCCEEDED,"opaque","opaque"))
+    }
     @Test fun blockedAndTerminalAreNotActiveOrSaved() {
         assertEquals("QUEUED",NexusDirectAcquisitionWorker.state(WorkInfo.State.ENQUEUED))
         assertEquals("ACTIVE",NexusDirectAcquisitionWorker.state(WorkInfo.State.RUNNING))

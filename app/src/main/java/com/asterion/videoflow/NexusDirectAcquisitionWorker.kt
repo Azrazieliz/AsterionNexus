@@ -6,6 +6,7 @@ import android.app.NotificationManager
 import android.content.Context
 import android.content.pm.ServiceInfo
 import androidx.work.Constraints
+import androidx.work.ExistingWorkPolicy
 import androidx.work.ForegroundInfo
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
@@ -33,6 +34,8 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
         val address=try{DirectRetryVault.reveal(sealed)}catch(e:Exception){
             return Result.failure(workDataOf("problem" to "Direct request credentials are unavailable. Submit the selected original again."))
         }
+        val root=try{inputData.getString("originalJob")?.let(UUID::fromString)?:id}
+        catch(e:IllegalArgumentException){return Result.failure(workDataOf("problem" to "Direct request identity is invalid."))}
         val admission=NexusDirectAcquisition.admissionProblem(address)
         if(admission!=null)return Result.failure(workDataOf("problem" to admission))
         if(!com.azrael.pixivdumpsync.AppPower.enabled(app))return Result.retry()
@@ -47,7 +50,7 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
             setForegroundAsync(ForegroundInfo(0x40000000 or (id.hashCode() and 0x3fffffff),
                 notification,ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)).get(15,TimeUnit.SECONDS)
             val registry=NexusRegistry(app)
-            val origin=origin(id,address)
+            val origin=origin(root,address)
             var last=-10
             val existing=registry.findSourceIdentity("downloader-direct","owner",origin)
             val item=if(existing!=null){
@@ -80,6 +83,11 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
                 NexusCloudPublication.status(app,item)
             }.getOrDefault("Original verified; storage publication status unavailable.")
             Result.success(workDataOf("uri" to location,"mime" to item.mime,"bytes" to item.length,"publication" to publication.take(200)))
+        }catch(e:java.util.concurrent.CancellationException){
+            // WorkManager owns the cancelled state. Do not misreport a
+            // stopped request as a provider or integrity failure.
+            if(isStopped)Result.retry()
+            else Result.failure(workDataOf("problem" to "Transfer interrupted; retry the selected original.","retrySealedAddress" to sealed))
         }catch(e:InterruptedException){
             Thread.currentThread().interrupt()
             Result.retry()
@@ -97,6 +105,14 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
         private const val CHANNEL="nexus-direct-original-progress"
         private const val NAME="nexus-direct-name:"
         private const val TIME="nexus-direct-at:"
+        private const val ROOT="nexus-direct-root:"
+        internal fun logicalId(info:WorkInfo):UUID =
+            info.tags.singleOrNull{it.startsWith(ROOT)}?.removePrefix(ROOT)?.let{
+                runCatching{UUID.fromString(it)}.getOrNull()
+            }?:info.id
+        private fun uniqueName(root:UUID)="nexus-direct-original:"+root
+        internal fun retryable(state:WorkInfo.State,recorded:String?,expected:String)=
+            state==WorkInfo.State.FAILED&&!recorded.isNullOrEmpty()&&recorded==expected
         internal fun origin(id:UUID,address:String)="nexus-direct-job:"+id+"\n"+address
         internal fun title(address:String):String=URI(address).path.substringAfterLast('/')
             .filterNot { it.isISOControl() }.trim().take(100).ifBlank{"Direct original"}
@@ -115,22 +131,55 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
         internal fun submit(context:Context,address:String,job:UUID=UUID.randomUUID()):UUID{
             NexusDirectAcquisition.admissionProblem(address)?.let{throw IllegalArgumentException(it)}
             val sealed=DirectRetryVault.protect(address)
-            return enqueue(context,address,sealed,job)
+            return enqueue(context,address,sealed,job,job)
         }
-        internal fun retry(context:Context,sealed:String):UUID{
+        /** Retry the exact failed logical request, not a new original. Keep
+         * every attempt's WorkManager receipt, but reuse the registry origin.
+         * Revalidate the failure and its sealed locator before admission. */
+        @Synchronized internal fun retry(context:Context,previous:UUID,sealed:String):UUID{
+            val work=WorkManager.getInstance(context)
+            val prior=work.getWorkInfoById(previous).get(5,TimeUnit.SECONDS)
+                ?:throw IllegalStateException("Selected failed request no longer exists")
+            check(retryable(prior.state,prior.outputData.getString("retrySealedAddress"),sealed)){
+                "The selected failed request changed"
+            }
+            val root=logicalId(prior)
+            val newer=history(context).firstOrNull{logicalId(it)==root&&it.id!=previous&&order(it)>=order(prior)}
+            if(newer!=null){
+                check(!newer.state.isFinished||newer.state==WorkInfo.State.SUCCEEDED){
+                    "Select the latest failed attempt"
+                }
+                return newer.id
+            }
             val address=DirectRetryVault.reveal(sealed)
             NexusDirectAcquisition.admissionProblem(address)?.let{throw IllegalArgumentException(it)}
-            return enqueue(context,address,sealed)
+            return enqueue(context,address,sealed,UUID.randomUUID(),root)
         }
-        private fun enqueue(context:Context,address:String,sealed:String,job:UUID=UUID.randomUUID()):UUID{
+        internal fun cancel(context:Context,job:UUID){
+            val work=WorkManager.getInstance(context)
+            val info=work.getWorkInfoById(job).get(5,TimeUnit.SECONDS)
+                ?:throw IllegalStateException("Selected request no longer exists")
+            check(TAG in info.tags&&!info.state.isFinished){"Selected request is no longer active"}
+            try{work.cancelWorkById(job).result.get(8,TimeUnit.SECONDS)}
+            finally{DownloadStateSignals.changed(context)}
+        }
+        private fun enqueue(context:Context,address:String,sealed:String,job:UUID,root:UUID):UUID{
             val request=OneTimeWorkRequestBuilder<NexusDirectAcquisitionWorker>().setId(job)
-                .setInputData(workDataOf("sealedAddress" to sealed))
+                .setInputData(workDataOf("sealedAddress" to sealed,"originalJob" to root.toString()))
                 .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
                 .addTag(TAG).addTag(NAME+title(address)).addTag(TIME+System.currentTimeMillis())
+                .addTag(ROOT+root)
                 .keepResultsForAtLeast(30,TimeUnit.DAYS).build()
             val work=WorkManager.getInstance(context)
             try{
-                work.enqueue(request).result.get(8,TimeUnit.SECONDS)
+                work.enqueueUniqueWork(uniqueName(root),ExistingWorkPolicy.KEEP,request).result.get(8,TimeUnit.SECONDS)
+                // KEEP may have retained an existing active attempt. Never
+                // report the proposed UUID unless WorkManager actually owns it.
+                if(work.getWorkInfoById(request.id).get(5,TimeUnit.SECONDS)==null){
+                    val retained=work.getWorkInfosForUniqueWork(uniqueName(root)).get(5,TimeUnit.SECONDS)
+                        .firstOrNull{logicalId(it)==root&&!it.state.isFinished}
+                    return retained?.id?:throw Unconfirmed(request.id)
+                }
             }catch(e:Exception){
                 if(e is InterruptedException)Thread.currentThread().interrupt()
                 // Insertion may finish after a timeout; never silently enqueue a duplicate.

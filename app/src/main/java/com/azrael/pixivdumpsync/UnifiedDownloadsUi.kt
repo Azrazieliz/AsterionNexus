@@ -1365,12 +1365,12 @@ object UnifiedDownloadsUi {
                 detail+" · Job "+job.id,phase,
                 if(phase=="DONE")100 else job.progress.getInt("percent",-1).takeIf{it>=0},
                 out.getLong("bytes",0),out.getLong("bytes",0),
-                if(retry!=null)"Retry as new job" else null,
+                if(retry!=null)"Retry selected original" else if(phase in setOf("ACTIVE","QUEUED"))"Cancel" else null,
                 retry?.let{sealed->
                     {
                         kotlin.concurrent.thread(name="nexus-direct-retry"){
                             val (jobId,note)=try{
-                                val id=com.asterion.videoflow.NexusDirectAcquisitionWorker.retry(activity.applicationContext,sealed)
+                                val id=com.asterion.videoflow.NexusDirectAcquisitionWorker.retry(activity.applicationContext,job.id,sealed)
                                 id.toString() to ("Accepted retry job "+id)
                             }catch(e:com.asterion.videoflow.NexusDirectAcquisitionWorker.Unconfirmed){
                                 e.job.toString() to ("Admission unconfirmed for job "+e.job)
@@ -1384,7 +1384,19 @@ object UnifiedDownloadsUi {
                         }
                         Unit
                     }
-                },null,out.getString("uri"),out.getString("mime")?:"video/*",phase=="ACTIVE"&&job.progress.getBoolean("receiving",false),
+                }?:if(phase in setOf("ACTIVE","QUEUED"))({
+                    kotlin.concurrent.thread(name="nexus-direct-cancel"){
+                        val note=runCatching{
+                            com.asterion.videoflow.NexusDirectAcquisitionWorker.cancel(activity.applicationContext,job.id)
+                            "Cancellation submitted; check the retained job state."
+                        }.getOrElse{"Cancellation could not be confirmed."}
+                        activity.runOnUiThread{
+                            if(!activity.isFinishing&&!activity.isDestroyed)
+                                android.widget.Toast.makeText(activity,note,android.widget.Toast.LENGTH_LONG).show()
+                        }
+                    }
+                    Unit
+                })else null,null,out.getString("uri"),out.getString("mime")?:"video/*",phase=="ACTIVE"&&job.progress.getBoolean("receiving",false),
                 // Do not unseal a private request to render the board.
                 routeBlocked=phase=="HELD"&&out.getBoolean("routeBlocked",false))
         }
