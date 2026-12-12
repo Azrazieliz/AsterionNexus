@@ -102,6 +102,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
     private boolean matchFocusPending;
     private boolean scopedCloud;
     private volatile NexusDeviceRevision deviceRevision;
+    private final NexusReaderRevisionGate deviceGate=new NexusReaderRevisionGate();
     private volatile String cloudRevision;
     private String restoredRevision;
     // A password challenge belongs to this selected original revision.
@@ -281,6 +282,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                 try{
                     BookArchive currentBook=book;
                     if(currentBook==null)return denied();
+                    verifyDeviceRevision();
                     WebResourceResponse asset=currentBook.response(uri.getEncodedPath());
                     return asset==null?denied():asset;
                 }catch(Exception e){return denied();}
@@ -702,11 +704,10 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                 var binding=NexusPlaybackHistory.bind(getApplicationContext(),item,restoredRevision);
                 cloudRevision=binding==null?null:binding.identity();
             }else if(canonicalSha==null){
-                deviceRevision=NexusDeviceRevision.read(getApplicationContext(),source);
-                if((selected!=null&&selected.startsWith("device-revision:")&&
-                    (deviceRevision==null||!selected.equals(deviceRevision.identity())))||
-                    (restoredRevision!=null&&(deviceRevision==null||!restoredRevision.equals(deviceRevision.identity()))))
-                    throw new IOException("Selected document revision changed");
+                NexusDeviceRevision observed=NexusDeviceRevision.read(getApplicationContext(),source);
+                deviceGate.admit(observed==null?null:observed.identity(),
+                    selected!=null&&selected.startsWith("device-revision:")?selected:null,restoredRevision);
+                deviceRevision=observed;
             }else if((restoredRevision!=null&&!canonicalSha.equals(restoredRevision))||
                 (selected!=null&&!canonicalSha.equals(selected)&&!source.toString().equals(selected)))
                 throw new IOException("Selected original changed");
@@ -800,6 +801,8 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                         "Reader",cloudRevision),cloudRevision);
                 if(currentBinding==null)throw new IOException("Cloud original changed during opening");
             }
+            // The archive or PDF may have changed while its index opened.
+            verifyDeviceRevision();
             final NexusRegistry.Bookmark initialBookmark=bookmark;
             final boolean useBookmark=requested<0&&canonical<0&&initialBookmark!=null&&initialBookmark.chapter<count;
             final int initial=Math.max(0,Math.min(count-1,requested>=0?requested:useBookmark?initialBookmark.chapter:saved));
@@ -854,7 +857,8 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                 if(!readerClosed&&!isDestroyed()){
                     initializing=false;renderFailed=true;opening.setVisibility(View.INVISIBLE);
                     boolean passwordRequired=e instanceof NexusPdfSession.PasswordRequired;
-                    position.setText(passwordRequired?"Protected PDF · Reader menu to retry":"Original unavailable · Reader menu to retry");
+                    position.setText(deviceGate.replaced()?"Original changed · Reopen the document":
+                        passwordRequired?"Protected PDF · Reader menu to retry":"Original unavailable · Reader menu to retry");
                     setReaderChrome(true);
                     if(passwordRequired)requestPdfPassword(password!=null);
                 }
@@ -960,25 +964,42 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
     private void renderError(int index,int generation,String message){
         if(readerClosed||isDestroyed()||requestedPage!=index||renderGeneration!=generation)return;
         renderFailed=true;opening.setVisibility(View.INVISIBLE);setReaderChrome(true);
-        position.setText(message+" · "+(index+1)+" / "+count+" · Reader menu to retry");
+        position.setText(deviceGate.replaced()?"Original changed · Reopen the document":
+            message+" · "+(index+1)+" / "+count+" · Reader menu to retry");
         syncReadingSeek();
     }
     private static String pageKey(int index,int viewportPixels,boolean horizontal){
         return index+":"+NexusReaderPagePolicy.viewportBucket(viewportPixels)+":"+horizontal;
     }
 
+    /** Worker-only: never query a document provider from a frame or Compose cache lookup. */
+    private void verifyDeviceRevision()throws IOException{
+        deviceGate.verify(()->{
+            NexusDeviceRevision actual=NexusDeviceRevision.read(getApplicationContext(),source);
+            return actual==null?null:actual.identity();
+        });
+    }
+
     private void verifyPageScope()throws IOException{
         if(readerClosed)throw new IOException("Reader closed");
+        deviceGate.requireUnchanged();
         if(scopedCloud){
             com.openlocal.office.core.FgTeraboxDocumentsProvider.clientForUri(this,source);
         }
     }
 
+    private Bitmap peekPage(int index,int viewportPixels,boolean horizontal){
+        Bitmap bitmap=decodedPages.get(pageKey(index,viewportPixels,horizontal));
+        return bitmap!=null&&!bitmap.isRecycled()?bitmap:null;
+    }
+
     private Bitmap cachedPage(int index,int viewportPixels,boolean horizontal){
+        // A retained SAF page is still reusable, but only on the decoder
+        // worker after the grant and the open revision have been rechecked.
+        if(!deviceGate.allowsImmediateCache())return null;
         try{
             verifyPageScope();
-            Bitmap bitmap=decodedPages.get(pageKey(index,viewportPixels,horizontal));
-            return bitmap!=null&&!bitmap.isRecycled()?bitmap:null;
+            return peekPage(index,viewportPixels,horizontal);
         }catch(IOException unavailable){return null;}
     }
 
@@ -986,15 +1007,18 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
         boolean acquired=false;
         try{
             verifyPageScope();
-            Bitmap ready=cachedPage(index,viewportPixels,horizontal);
-            if(ready!=null)return ready;
+            Bitmap ready=peekPage(index,viewportPixels,horizontal);
+            if(ready!=null){verifyDeviceRevision();return ready;}
             pageDecode.lockInterruptibly();acquired=true;
-            ready=cachedPage(index,viewportPixels,horizontal);
+            verifyPageScope();
+            verifyDeviceRevision();
+            ready=peekPage(index,viewportPixels,horizontal);
             if(ready!=null)return ready;
             Bitmap bitmap=decodeOriginalPage(index,NexusReaderPagePolicy.viewportBucket(viewportPixels),horizontal);
             boolean retained=false;
             try{
                 verifyPageScope();
+                verifyDeviceRevision();
                 if(Thread.currentThread().isInterrupted())throw new InterruptedException("Page cancelled");
                 pageAspects.putIfAbsent(index,bitmap.getWidth()/(float)Math.max(1,bitmap.getHeight()));
                 decodedPages.put(pageKey(index,viewportPixels,horizontal),bitmap);
@@ -1144,7 +1168,10 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                 if(mode==1||mode==2||mode==6){
                     Bitmap bmp=decodePage(index,viewport,false);
                     runOnUiThread(()->showDecodedPage(bmp,index,generation,viewport));
-                } else if(mode==5){
+                    return;
+                }
+                verifyDeviceRevision();
+                if(mode==5){
                     StringBuilder listing=new StringBuilder("<html><meta name='viewport' content='width=device-width, initial-scale=1'><body style='padding:14px;font:16px sans-serif;overflow-wrap:anywhere'><h2>Archive contents</h2>");
                     if(archiveEntries.length()==0)listing.append("<p>This archive is empty.</p>");
                     int end=Math.min(archiveEntries.length(),(index+1)*100);
@@ -1236,10 +1263,11 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
         }
         return html.outerHtml();
     }
-    private void showHtml(String html,String base,int index,int generation){
+    private void showHtml(String html,String base,int index,int generation)throws IOException{
         showHtml(html,base,index,generation,false);
     }
-    private void showHtml(String html,String base,int index,int generation,boolean fixed){
+    private void showHtml(String html,String base,int index,int generation,boolean fixed)throws IOException{
+        verifyDeviceRevision();
         runOnUiThread(()->{
             if(readerClosed||isDestroyed()||requestedPage!=index||renderGeneration!=generation||rasterContinuous())return;
             image.setVisibility(View.GONE);web.setVisibility(View.VISIBLE);
