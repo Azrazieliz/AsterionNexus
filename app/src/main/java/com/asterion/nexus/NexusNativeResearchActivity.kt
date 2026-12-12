@@ -22,6 +22,7 @@ import org.asterion.runtime.PackageView
 import org.json.JSONArray
 import java.io.File
 import java.util.concurrent.Executors
+import com.asterion.nexus.NexusNativeResearchContinuation.ConstructionRequest
 
 /** Owner entry to the upstream native research pane, with a bounded opening
  * and distinct source authorization. Explicit Start schedules the existing
@@ -34,7 +35,7 @@ class NexusNativeResearchActivity:ComponentActivity(){
         private const val EXTRA_COLLECTION="nexus.research.collection-parent"
     }
     private var setupId:String?=null
-    private var pendingCollectionParent:String?=null
+    private var pendingCollectionParent:ConstructionRequest?=null
     private var advancedSetup=false
     private var grant:NexusNativeResearch.Grant?=null
     private var grantUri:Uri?=null
@@ -51,7 +52,10 @@ class NexusNativeResearchActivity:ComponentActivity(){
     private var status:TextView?=null
     private val collectionPicker=registerForActivityResult(ActivityResultContracts.OpenDocument()){uri->
         val parent=pendingCollectionParent;pendingCollectionParent=null
-        if(uri!=null&&parent!=null)confirmCollection(parent,uri)
+        if(uri!=null){
+            if(parent!=null)confirmCollection(parent,uri)
+            else showForm("Reopen the signed admission and select the construction policy again.")
+        }
     }
     private val grantPicker=registerForActivityResult(ActivityResultContracts.OpenDocument()){uri->
         if(uri!=null)runOwner("Read owner research opening",{signal->
@@ -82,7 +86,9 @@ class NexusNativeResearchActivity:ComponentActivity(){
         }){calibration=it;calibrationUri=uri;setupId=null;showForm("Calibration rights selected; native verification still required")}
     }
     override fun onCreate(savedInstanceState:Bundle?){
-        super.onCreate(savedInstanceState);pendingCollectionParent=savedInstanceState?.getString(EXTRA_COLLECTION);showForm()
+        super.onCreate(savedInstanceState)
+        pendingCollectionParent=savedInstanceState?.getString(EXTRA_COLLECTION)?.let{ConstructionRequest.restore(it)}
+        showForm()
         val id=savedInstanceState?.getString(EXTRA_JOB)?:intent.getStringExtra(EXTRA_JOB)
         val setup=savedInstanceState?.getString(EXTRA_SETUP)
         if(id!=null)restoreJob(id)
@@ -92,7 +98,7 @@ class NexusNativeResearchActivity:ComponentActivity(){
     override fun onSaveInstanceState(outState:Bundle){
         retainedJob?.optString("id")?.let{outState.putString(EXTRA_JOB,it)}
         setupId?.let{outState.putString(EXTRA_SETUP,it)}
-        pendingCollectionParent?.let{outState.putString(EXTRA_COLLECTION,it)}
+        pendingCollectionParent?.let{outState.putString(EXTRA_COLLECTION,it.save())}
         super.onSaveInstanceState(outState)
     }
     private fun showJobs(){
@@ -111,30 +117,30 @@ class NexusNativeResearchActivity:ComponentActivity(){
             showForm("Exact retained opening recovered. Current signed state is verified on opening.")
         }
     }
-    private fun confirmCollection(id:String,uri:Uri){
+    private fun confirmCollection(choice:ConstructionRequest,uri:Uri){
         AlertDialog.Builder(this).setTitle("Construct the approved Characters?")
-            .setMessage("Use the exact signed roster and separately granted native Creator, independent review, publication and canonical association. Missing original evidence remains incomplete. Existing identities are preserved.")
+            .setMessage("Checkpoint "+choice.sequence+" · queue "+choice.queuePin.take(12)+"\n\nUse the exact signed roster and separately granted native Creator, independent review, publication and canonical association. Missing original evidence remains incomplete. Existing identities are preserved.")
             .setNegativeButton("Cancel",null).setPositiveButton("Start"){_,_->
                 runOwner("Schedule approved Character construction",{signal->
-                    signal.throwIfCanceled();NexusNativeAcquisitionJobs.enqueueCharacterCollection(this,id,uri)
+                    signal.throwIfCanceled();NexusNativeAcquisitionJobs.enqueueCharacterCollection(this,choice,uri)
                 }){child->showForm("Character construction retained: "+child.take(12));showJobs()}
             }.show()
     }
-    private fun selectCollectionPolicy(id:String){
-        pendingCollectionParent=id
+    private fun selectCollectionPolicy(choice:ConstructionRequest){
+        pendingCollectionParent=choice
         collectionPicker.launch(arrayOf("application/json","text/*","application/octet-stream"))
     }
-    private fun startCollection(id:String){
+    private fun startCollection(choice:ConstructionRequest){
         runOwner("Recover retained construction authority",{signal->
-            signal.throwIfCanceled();NexusNativeAcquisitionJobs.collectionAuthorities(this,id)
+            signal.throwIfCanceled();NexusNativeAcquisitionJobs.collectionAuthorities(this,choice.id)
         }){choices->
             showForm()
             when(choices.size){
-                0->selectCollectionPolicy(id)
-                1->confirmCollection(id,choices.single())
+                0->selectCollectionPolicy(choice)
+                1->confirmCollection(choice,choices.single())
                 else->AlertDialog.Builder(this).setTitle("Select existing construction authority")
-                    .setItems(choices.map{it.lastPathSegment?:it.toString()}.toTypedArray()){_,index->confirmCollection(id,choices[index])}
-                    .setNeutralButton("Select another authorized policy"){_,_->selectCollectionPolicy(id)}
+                    .setItems(choices.map{it.lastPathSegment?:it.toString()}.toTypedArray()){_,index->confirmCollection(choice,choices[index])}
+                    .setNeutralButton("Select another authorized policy"){_,_->selectCollectionPolicy(choice)}
                     .setNegativeButton("Cancel",null).show()
             }
         }
@@ -252,8 +258,11 @@ class NexusNativeResearchActivity:ComponentActivity(){
             matched?.let{receipt->
                 text(root,"Last observed native phase: "+receipt.optString("phase")+" · checkpoint "+receipt.optLong("sequence"))
                 if(receipt.has("candidateCount"))text(root,receipt.optInt("candidateCount").toString()+" proposed identities; review the actual originals.")
-                if(receipt.optString("phase")=="admitted"&&receipt.optBoolean("constructionQueueRetained"))
-                    button(root,"Construct approved Characters"){startCollection(restored.getString("id"))}
+                if(receipt.optString("phase")=="admitted"&&receipt.optBoolean("constructionQueueRetained")){
+                    val choice=NexusNativeResearchContinuation.constructionRequest(restored)
+                    if(choice==null)text(root,"Reopen the signed admission to recover the exact construction queue.")
+                    else button(root,"Construct approved Characters"){startCollection(choice)}
+                }
             }
             button(root,"New independent investigation from this opening"){
                 setupId=restored.getString("id");retainedJob=null;advancedSetup=false;intent.removeExtra(EXTRA_JOB);showForm("Choose a new target. Retained research is unchanged.")

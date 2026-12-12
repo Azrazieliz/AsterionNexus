@@ -73,6 +73,31 @@ class NexusNativeResearchContinuationTest {
         receipt.put("submissionPin","c".repeat(64))
         rejects(job) // mutating the old JSONObject cannot mutate the owner's frozen request
     }
+    @Test fun policyPickerCannotRebindConstructionToAnotherAdmittedQueue(){
+        val run="research-00000000-0000-4000-8000-000000000001"
+        val grant="b".repeat(64)
+        val family=NexusCorpusProtocol.digest("research:"+grant)
+        val signed=submitted("admitted",7).put("run",run).put("canonicalWrite",true)
+            .put("admission",JSONObject().put("constructionQueue",JSONObject().put("proof","retained")))
+        signed.getJSONObject("submission").getJSONObject("body").put("run",run)
+        val job=JSONObject().put("kind","research").put("state","boundary").put("job",run)
+            .put("grantPin",grant).put("family",family).put("id",NexusCorpusProtocol.digest(family+":"+run))
+            .put("namespace",scope.namespace).put("revision",scope.revision).put("researchObjective",objective.json())
+            .put("generation",1L).put("receipt",NexusNativeResearchContinuation.summary(signed))
+        val selected=checkNotNull(NexusNativeResearchContinuation.constructionRequest(job))
+        val restored=checkNotNull(NexusNativeResearchContinuation.ConstructionRequest.restore(selected.save()))
+        assertNull(NexusNativeResearchContinuation.ConstructionRequest.restore(selected.id))
+        fun copy()=JSONObject(job.toString())
+        restored.requireCurrent(copy())
+        assertThrows(IllegalArgumentException::class.java){restored.requireCurrent(copy().put("generation",2))}
+        for((field,value) in listOf("constructionQueuePin" to "a".repeat(64),"submissionPin" to "d".repeat(64),
+            "sequence" to 8,"constructionQueueRetained" to false,"phase" to "admitting")){
+            val changed=copy();changed.getJSONObject("receipt").put(field,value)
+            assertThrows(IllegalArgumentException::class.java){restored.requireCurrent(changed)}
+        }
+        job.getJSONObject("receipt").remove("constructionQueuePin")
+        assertNull(NexusNativeResearchContinuation.constructionRequest(job))
+    }
     @Test fun reviewNoticeNeedsRealRosterAndNoPriorSubmissionOrWrite(){
         assertFalse(NexusNativeResearchContinuation.reviewReady(report("review",4).put("proposal",JSONObject())))
         assertFalse(NexusNativeResearchContinuation.reviewReady(report("review",4).put("canonicalWrite",true)))

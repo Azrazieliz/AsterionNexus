@@ -154,11 +154,40 @@ internal object NexusNativeResearchContinuation {
             }
         }
     }
-    fun reviewRequest(job:JSONObject):ReviewedRequest?{
+    private fun boundary(job:JSONObject):JSONObject?{
         if(job.opt("state")!="boundary")return null
         val generation=job.opt("generation")
         if((generation !is Int&&generation !is Long)||job.getLong("generation")<=0L)return null
-        val row=retainedSummary(job)?:return null
+        return retainedSummary(job)
+    }
+    /** Only identifiers survive the policy picker. The signed queue and
+     * independent construction authority still have to reopen at execution. */
+    data class ConstructionRequest(val id:String,val sequence:Long,val queuePin:String,val stamp:String){
+        init{
+            require(sequence>=0&&listOf(id,queuePin,stamp).all{NexusCorpusProtocol.sha.matches(it)})
+        }
+        fun save()="$id:$sequence:$queuePin:$stamp"
+        companion object {
+            fun restore(saved:String):ConstructionRequest?=runCatching{
+                val fields=saved.split(':',limit=5)
+                require(fields.size==4)
+                ConstructionRequest(fields[0],fields[1].toLong(),fields[2],fields[3])
+            }.getOrNull()
+        }
+        fun requireCurrent(job:JSONObject){
+            require(constructionRequest(job)==this){"The approved queue changed. Reopen the signed admission before construction."}
+        }
+    }
+    fun constructionRequest(job:JSONObject):ConstructionRequest?{
+        val row=boundary(job)?:return null
+        if(row.opt("phase")!="admitted"||row.opt("constructionQueueRetained")!=true)return null
+        val pin=row.opt("constructionQueuePin") as? String?:return null
+        if(!NexusCorpusProtocol.sha.matches(pin))return null
+        val stamp=NexusCorpusProtocol.digest(job.getLong("generation").toString()+":"+NexusCorpusProtocol.digest(row))
+        return ConstructionRequest(job.getString("id"),row.getLong("sequence"),pin,stamp)
+    }
+    fun reviewRequest(job:JSONObject):ReviewedRequest?{
+        val row=boundary(job)?:return null
         val action=reviewedAction(row)?:return null
         val scope=Scope(job.getString("job"),job.getString("namespace"),job.getString("revision"),
             Objective.parse(job.getJSONObject("researchObjective")))

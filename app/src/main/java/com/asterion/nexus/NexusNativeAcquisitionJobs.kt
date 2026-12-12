@@ -293,11 +293,10 @@ internal object NexusNativeAcquisitionJobs {
     /** Separate owner-authorized construction policy is retained once and
      * reused for exact compatible research openings. No roster or signer is
      * manufactured by a host job. */
-    @Synchronized fun enqueueCharacterCollection(c:Context,parentId:String,authorityUri:Uri):String{
+    @Synchronized fun enqueueCharacterCollection(c:Context,choice:NexusNativeResearchContinuation.ConstructionRequest,authorityUri:Uri):String{
+        val parentId=choice.id
         val parent=checkNotNull(read(c,parentId)){"Retained research unavailable"}
-        require(parent.optString("kind")=="research"&&parent.optString("state")=="boundary")
-        val receipt=checkNotNull(NexusNativeResearchContinuation.retainedSummary(parent)){"Reopen the signed investigation before construction"}
-        require(receipt.optString("phase")=="admitted"&&receipt.opt("constructionQueueRetained")==true)
+        choice.requireCurrent(parent)
         val source=researchOpening(c,parent,CancellationSignal())
         val policy=NexusNativeCharacterCollection.authority(c,authorityUri,source.grant,CancellationSignal())
         val retained=records(c).filter{it.optString("kind")=="collection"&&it.optString("grantPin")==source.grant.identity&&
@@ -313,6 +312,9 @@ internal object NexusNativeAcquisitionJobs {
         val id=P.digest(family+":"+run)
         val prior=read(c,id)
         if(prior!=null){
+            require(prior.opt("parentResearchId")==parentId&&prior.opt("constructionQueuePin")==choice.queuePin){
+                "Existing construction belongs to a different or unverified queue. Reopen the retained job."
+            }
             require(prior.getString("collectionAuthorityPin")==policy.pin&&prior.getString("collectionAuthorityUri")==authorityUri.toString()){
                 "The retained construction policy changed; preserve its original authority"
             }
@@ -321,7 +323,7 @@ internal object NexusNativeAcquisitionJobs {
         val row=P.copy(parent).put("id",id).put("kind","collection").put("job",run)
             .put("parentResearchId",parentId).put("targetDerivative","Approved Character construction")
             .put("collectionAuthorityUri",authorityUri.toString()).put("collectionAuthorityPin",policy.pin)
-            .put("constructionQueuePin",receipt.optString("constructionQueuePin"))
+            .put("constructionQueuePin",choice.queuePin)
             .put("generation",1L).put("mode","start").put("startAttempted",false)
             .put("state","queued").put("updated",System.currentTimeMillis())
         for(key in listOf("receipt","error","researchReviewedAction","researchSubmissionPin"))row.remove(key)
