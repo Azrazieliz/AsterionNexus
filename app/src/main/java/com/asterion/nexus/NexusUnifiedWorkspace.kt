@@ -1142,7 +1142,9 @@ internal suspend fun acquireNexusEntry(activity:Activity,item:NexusUnifiedEntry)
 @Composable
 private fun NexusDonorModules(onRoute: (String) -> Unit){
     val context=LocalContext.current
-    var adaptiveAreas by remember{mutableStateOf(emptySet<String>())}
+    var registeredAreas by remember{mutableStateOf(emptySet<String>())}
+    var monitoredVideo by remember{mutableStateOf<Boolean?>(null)}
+    val adaptiveAreas=AcquisitionModule.directoryAreas(registeredAreas,monitoredVideo==true)
     var catalogueUnavailable by remember{mutableStateOf(false)}
     val changes=remember{Channel<Unit>(Channel.CONFLATED)}
     DisposableEffect(context){
@@ -1157,11 +1159,22 @@ private fun NexusDonorModules(onRoute: (String) -> Unit){
     }
     LaunchedEffect(context){
         for(event in changes){
+            // Read the two stores independently. Never hide a known route
+            // just because the other local catalogue is unavailable.
+            var failed=false
             try{
-                adaptiveAreas=withContext(Dispatchers.IO){SourceIndex.adaptiveAreas(context)}
-                catalogueUnavailable=false
+                registeredAreas=withContext(Dispatchers.IO){SourceIndex.adaptiveAreas(context)}
             }catch(cancelled:kotlinx.coroutines.CancellationException){throw cancelled}
-            catch(_:Exception){catalogueUnavailable=true} // Keep previously observed routes.
+            catch(_:Exception){failed=true}
+            try{
+                monitoredVideo=withContext(Dispatchers.IO){
+                    val app=context.applicationContext
+                    app.getDatabasePath("videoflow.sqlite").isFile&&
+                        com.asterion.videoflow.VideoDb(app).use{it.watchPage(0L,1).isNotEmpty()}
+                }
+            }catch(cancelled:kotlinx.coroutines.CancellationException){throw cancelled}
+            catch(_:Exception){failed=true}
+            catalogueUnavailable=failed
         }
     }
     LazyVerticalGrid(columns=GridCells.Fixed(2),contentPadding=PaddingValues(start=14.dp,end=14.dp,top=8.dp,bottom=12.dp),
@@ -1174,7 +1187,11 @@ private fun NexusDonorModules(onRoute: (String) -> Unit){
             var open by remember{mutableStateOf(false)}
             Box(Modifier.wrapContentSize(Alignment.CenterStart)){
                 TextButton(onClick={open=true}){
-                    Text(if(AcquisitionModule.Video in setup)"Video links & website setup" else "Add websites")
+                    Text(when{
+                        AcquisitionModule.Video !in setup->"Add websites"
+                        monitoredVideo==null||catalogueUnavailable->"Video links & websites"
+                        else->"Video links & website setup"
+                    })
                 }
                 DropdownMenu(expanded=open,onDismissRequest={open=false}){
                     setup.forEach{module->

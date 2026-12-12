@@ -76,6 +76,10 @@ internal enum class AcquisitionModule(val title:String, val symbol:Int) {
         // Account workflows (especially Pixiv) are always distinct from
         // owner-added websites. Show each additional route exactly once.
         private val additional get()=listOf(Video,Artwork,Audio)
+        // A monitored page is already configured, even if its automatic
+        // checks are paused. It is not an adaptive provider registration.
+        fun directoryAreas(adaptiveAreas:Set<String>,monitoredVideo:Boolean):Set<String> =
+            if(monitoredVideo)adaptiveAreas+requireNotNull(Video.indexedArea) else adaptiveAreas
         fun visible(adaptiveAreas:Set<String>):List<AcquisitionModule> =
             primary+additional.filter{module->module.indexedArea?.let{it in adaptiveAreas}==true}
         fun setup(adaptiveAreas:Set<String>):List<AcquisitionModule> =
