@@ -3059,7 +3059,7 @@ class AppViewModel : ViewModel() {
                     scanStatus = state,
                     scanProgress = progress,
                     scanDiscoveredImages = discovered,
-                    errorMessage = status["error"]?.toString(),
+                    errorMessage = status["error"]?.toString()?.takeIf(String::isNotBlank),
                 )
             }
 

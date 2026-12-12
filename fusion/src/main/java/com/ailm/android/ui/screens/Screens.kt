@@ -1592,7 +1592,10 @@ private fun LibraryBrowserScreen(
                     .padding(top = 2.dp),
             )
         }
-        state.searchPagingError?.let { error ->
+        state.searchPagingError?.let { rawError ->
+            // A failed page stays failed until a deliberate retry. Do not normalize
+            // this to null: the auto-pagination effect uses null as its start gate.
+            val error = rawError.ifBlank { "Artwork search failed. Retry this page." }
             Surface(
                 modifier = Modifier.align(Alignment.BottomCenter)
                     .padding(bottom = 70.dp, start = 8.dp, end = 8.dp),

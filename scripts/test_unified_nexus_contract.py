@@ -254,6 +254,15 @@ def check():
     assert 'if(section=="Review"&&screen==AppDestination.ReviewQueue) "CoreGallery" else "Core:LibraryBrowser"' in pane
     assert '"CoreGallery"->select("Library","Folders")' in shell
     assert 'val activeError = state.errorMessage?.takeIf(String::isNotBlank)' in core, "A blank Core error must not draw a floating red pill or eclipse real cloud feedback"
+    scan_vm=(ROOT/"fusion/src/main/java/com/ailm/android/ui/viewmodel/AppViewModel.kt").read_text(encoding="utf-8")
+    scan=scan_vm.split("private suspend fun updateScanState()",1)[1].split("private fun Any?.asDoubleOrZero",1)[0]
+    assert 'errorMessage = status["error"]?.toString()?.takeIf(String::isNotBlank),' in scan
+    gallery=core.split("private fun LibraryBrowserScreen(",1)[1].split("private fun LegacyLibraryBrowserScreen(",1)[0]
+    assert '?: cloudOpenFeedback.takeIf(String::isNotBlank)' in gallery
+    assert 'state.searchPagingError == null' in gallery.split("snapshotFlow",1)[0]
+    page_notice=gallery.split('state.searchPagingError?.let { rawError ->',1)[1].split('val activeError =',1)[0]
+    assert 'val error = rawError.ifBlank {' in page_notice and 'Text("Retry")' in page_notice
+    assert 'onAdvancedSearch(request)' in page_notice and '"append" to images.isNotEmpty()' in page_notice
     assert "ArtworkPreferenceSuggestions(" in core
     source=ROOT/"fusion/src/main/assets/nexus_reference_knowledge/series_1623_entries.json"
     records=json.loads(source.read_text(encoding="utf-8"))
