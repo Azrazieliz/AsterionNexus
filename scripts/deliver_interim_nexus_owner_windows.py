@@ -15,8 +15,11 @@ import verify_nexus_apk_models as verifier
 
 GATES = ("Nexus source-only compilation and regression",
          "Nexus specification validation", "Nexus one-app UI contract")
-BRANCH = "work/nexus-production-correction-20261206"
-RUNTIME = "ebb84bf9d9830455f5f4ec3054606c775cc53f84"
+BRANCH = delivery.BRANCH
+APPROVED_RUNTIME = {
+    "work/nexus-production-correction-20261206": "ebb84bf9d9830455f5f4ec3054606c775cc53f84",
+    delivery.INTERIM_INTEGRATION_BRANCH: "0fdb60ae13975f1c1f4b2d9d5e711a82123082fe",
+}
 CERT = "2469e78c998067cbf4346edc8acb771e3f7f993097fc569897f187899e70938a"
 
 def git(root, *args):
@@ -24,19 +27,24 @@ def git(root, *args):
                                    text=True, timeout=90).strip()
 
 def main():
-    assert os.name == "nt" and delivery.BRANCH == BRANCH
+    assert os.name == "nt" and BRANCH in APPROVED_RUNTIME
+    runtime = APPROVED_RUNTIME[BRANCH]
     root = Path(__file__).resolve().parents[1]
     head = delivery.HEAD
     assert git(root, "rev-parse", "HEAD") == head
     assert not git(root, "diff", "--name-only", "HEAD")
-    assert git(root, "rev-parse", "HEAD:vendor/asterion-format") == RUNTIME
-    assert git(root / "vendor/asterion-format", "rev-parse", "HEAD") == RUNTIME
+    assert git(root, "rev-parse", "HEAD:vendor/asterion-format") == runtime
+    assert git(root / "vendor/asterion-format", "rev-parse", "HEAD") == runtime
+    astra = git(root, "rev-parse", "HEAD:vendor/astra")
+    assert git(root / "vendor/astra", "rev-parse", "HEAD") == astra
+    for submodule in ("vendor/asterion-format", "vendor/astra"):
+        assert not git(root / submodule, "diff", "--name-only", "HEAD")
     unsigned = root / "app/build/outputs/apk/release/app-release-unsigned.apk"
     receipt = json.loads((root / "nexus-release-receipt.json").read_text())
     assert receipt["commit"] == head and receipt["sha256"] == delivery.sha(unsigned)
     assert receipt["bytes"] == unsigned.stat().st_size
     assert receipt["signing"] == "unsigned_private_owner_signing_required"
-    assert receipt["native_runtime_handoff"]["sourceRevision"] == RUNTIME
+    assert receipt["native_runtime_handoff"]["sourceRevision"] == runtime
     assert receipt["native_runtime_handoff"]["qualificationFixtures"] is False
     assert receipt["component_sha256"] == verifier.verify_apk(unsigned, verifier.source_assets())
     auth = delivery.auth()
@@ -72,7 +80,7 @@ def main():
     signed = delivery.sign(unsigned)
     # Transfer is owner-authorized for manual testing. No uninstall/install action.
     result = delivery.transfer(signed)
-    result.update({"interimTest": True, "finalWP09": False, "runtime": RUNTIME,
+    result.update({"interimTest": True, "finalWP09": False, "runtime": runtime,
                    "physicalAcceptance": False, "ownerAccepted": False, "sourceGates": state})
     assert result["cert_sha256"].lower() == CERT
     (delivery.ROOT / "interim-verified-phone-transfer.json").write_text(json.dumps(result, indent=2))

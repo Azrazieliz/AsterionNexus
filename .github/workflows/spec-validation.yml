@@ -2,7 +2,7 @@ name: Nexus specification validation
 
 on:
   push:
-    branches: [main, work/nexus-production-correction-20261206]
+    branches: [main, work/nexus-production-correction-20261206, dot/nexus-wp09-defects-integration-20261212]
   pull_request:
   workflow_dispatch:
 

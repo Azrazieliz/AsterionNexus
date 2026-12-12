@@ -26,9 +26,13 @@ import zipfile
 REPO = "Azrazieliz/AsterionNexus"
 FIRST_RELEASE_BRANCH = "work/nexus-completion-20261128b"
 BRANCH = os.environ.get("NEXUS_DELIVERY_BRANCH", FIRST_RELEASE_BRANCH)
-assert BRANCH in (FIRST_RELEASE_BRANCH, "work/nexus-functional-parity-recovery-20261129",
+FINAL_BRANCHES = (FIRST_RELEASE_BRANCH, "work/nexus-functional-parity-recovery-20261129",
                   "work/nexus-provider-repair-forwardport-20261203",
                   "work/nexus-production-correction-20261206")
+INTERIM_INTEGRATION_BRANCH = "dot/nexus-wp09-defects-integration-20261212"
+assert BRANCH in FINAL_BRANCHES or (
+    BRANCH == INTERIM_INTEGRATION_BRANCH and __name__ != "__main__"
+), "The WP09 integration branch is only eligible for the guarded interim delivery helper"
 HEAD = os.environ["NEXUS_DELIVERY_SHA"]
 assert re.fullmatch(r"[a-f0-9]{40}", HEAD)
 BASE = Path("D:/AsterionNexusBuild")
@@ -344,7 +348,7 @@ def transfer(signed):
     raise TimeoutError("Native transfer deadline reached; no verified receipt")
 
 def main():
-    assert os.name=="nt"
+    assert os.name=="nt" and BRANCH in FINAL_BRANCHES
     ROOT.mkdir(parents=True,exist_ok=True)
     authorization=auth()
     run_id,gates=gate(authorization)

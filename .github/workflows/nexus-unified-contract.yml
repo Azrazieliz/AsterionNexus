@@ -1,7 +1,7 @@
 name: Nexus one-app UI contract
 on:
   push:
-    branches: [work/nexus-harmonization-20261126, work/nexus-completion-20261128b, work/nexus-functional-parity-recovery-20261129, work/nexus-production-correction-20261206]
+    branches: [work/nexus-harmonization-20261126, work/nexus-completion-20261128b, work/nexus-functional-parity-recovery-20261129, work/nexus-production-correction-20261206, dot/nexus-wp09-defects-integration-20261212]
 permissions:
   contents: read
 jobs:
