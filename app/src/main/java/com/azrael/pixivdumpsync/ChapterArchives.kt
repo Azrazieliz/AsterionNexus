@@ -55,11 +55,10 @@ object ChapterArchives {
     fun notification(context:Context,message:String):Notification{
         context.getSystemService(NotificationManager::class.java).createNotificationChannel(
             NotificationChannel(CHANNEL,"Chapter downloads",NotificationManager.IMPORTANCE_LOW))
-        val open=PendingIntent.getActivity(context,0,
-            Intent(context,com.asterion.nexus.NexusPremiumHomeActivity::class.java),
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val open = com.asterion.nexus.NexusDownloadNotice.open(context)
         return Notification.Builder(context,CHANNEL)
             .setContentTitle("Nexus · Comics")
+            .setVisibility(Notification.VISIBILITY_PRIVATE)
             .setContentText(message.take(95))
             .setSmallIcon(android.R.drawable.stat_sys_download)
             .setContentIntent(open).setOngoing(true)

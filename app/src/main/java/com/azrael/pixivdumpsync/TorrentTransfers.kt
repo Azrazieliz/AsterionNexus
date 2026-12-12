@@ -5,7 +5,6 @@ import android.app.AlertDialog
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
-import android.app.PendingIntent
 import android.app.Service
 import android.content.ContentValues
 import android.content.Context
@@ -499,10 +498,9 @@ class TorrentTransferService : Service() {
             getSystemService(NotificationManager::class.java).createNotificationChannel(
                 NotificationChannel(CHANNEL, "Torrent transfers", NotificationManager.IMPORTANCE_LOW))
         }
-        val open = PendingIntent.getActivity(this, 0,
-            Intent(this, AsterionHomeActivity::class.java),
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        return Notification.Builder(this, CHANNEL).setContentTitle("Asterion BitTorrent")
+        val open = com.asterion.nexus.NexusDownloadNotice.open(this)
+        return Notification.Builder(this, CHANNEL).setContentTitle("Nexus · Torrent transfers")
+            .setVisibility(Notification.VISIBILITY_PRIVATE)
             .setContentText(message.take(100)).setSmallIcon(android.R.drawable.stat_sys_download)
             .setContentIntent(open).setOnlyAlertOnce(true)
             .setProgress(100, percent.coerceIn(0, 100), false).build()

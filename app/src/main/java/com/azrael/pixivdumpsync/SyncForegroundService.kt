@@ -64,7 +64,7 @@ class SyncForegroundService : Service() {
         getSystemService(NotificationManager::class.java).createNotificationChannel(
             NotificationChannel(
                 CHANNEL_ID,
-                "Kuroha sync",
+                "Nexus Pixiv sync",
                 NotificationManager.IMPORTANCE_LOW
             )
         )
@@ -316,13 +316,7 @@ class SyncForegroundService : Service() {
     private fun notification(): Notification {
         val snapshot = SyncControl.snapshot()
 
-        val open = PendingIntent.getActivity(
-            this,
-            0,
-            Intent(this, AsterionHomeActivity::class.java)
-                .putExtra("asterion_page","Pixiv"),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
+        val open = com.asterion.nexus.NexusDownloadNotice.open(this)
 
         val toggleAction = if (snapshot.paused) ACTION_RESUME else ACTION_PAUSE
         val toggleLabel = if (snapshot.paused) "Resume" else "Pause"
@@ -337,7 +331,8 @@ class SyncForegroundService : Service() {
 
         return Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_sys_download)
-            .setContentTitle("Asterion · Kuroha")
+            .setContentTitle("Nexus · Pixiv sync")
+            .setVisibility(Notification.VISIBILITY_PRIVATE)
             .setContentText(snapshot.message.take(180))
             .setContentIntent(open)
             .setOngoing(snapshot.running)

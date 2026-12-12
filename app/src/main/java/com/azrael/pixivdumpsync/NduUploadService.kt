@@ -3,7 +3,6 @@ package com.azrael.pixivdumpsync
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
-import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
 import android.net.Uri
@@ -111,13 +110,12 @@ class NduUploadService : Service() {
         return START_NOT_STICKY
     }
     private fun notification(text:String):Notification {
-        val open=PendingIntent.getActivity(this,0,
-            Intent(this,com.asterion.nexus.NexusPremiumHomeActivity::class.java),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        val open = com.asterion.nexus.NexusDownloadNotice.open(this)
         val halt=EmergencyBackfillStopReceiver.action(this)
         return Notification.Builder(this,CHANNEL)
             .setSmallIcon(android.R.drawable.stat_sys_upload)
-            .setContentTitle("Nexus / TeraBox")
+            .setContentTitle("Nexus · TeraBox uploads")
+            .setVisibility(Notification.VISIBILITY_PRIVATE)
             .setContentText(text.take(110))
             .setContentIntent(open)
             .setOngoing(true)

@@ -57,7 +57,7 @@ class SyncForegroundService : Service() {
     override fun onCreate() {
         super.onCreate()
         getSystemService(NotificationManager::class.java).createNotificationChannel(
-            NotificationChannel(CHANNEL_ID, "GalleryFlow sync", NotificationManager.IMPORTANCE_LOW)
+            NotificationChannel(CHANNEL_ID, "Nexus gallery sync", NotificationManager.IMPORTANCE_LOW)
         )
     }
 
@@ -221,12 +221,7 @@ class SyncForegroundService : Service() {
 
     private fun notification(): Notification {
         val s = SyncControl.snapshot()
-        val open = PendingIntent.getActivity(
-            this, 0, Intent(this,
-                com.azrael.pixivdumpsync.AsterionHomeActivity::class.java)
-                .putExtra("asterion_page","Site"),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
+        val open = com.asterion.nexus.NexusDownloadNotice.open(this)
         val toggleAction = if (s.paused) ACTION_RESUME else ACTION_PAUSE
         val toggleLabel = if (s.paused) "Resume" else "Pause"
         val toggle = PendingIntent.getService(
@@ -235,7 +230,8 @@ class SyncForegroundService : Service() {
         val stop = com.azrael.pixivdumpsync.EmergencyBackfillStopReceiver.action(this)
         return Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_sys_download)
-            .setContentTitle("Asterion · Kyora")
+            .setContentTitle("Nexus · Gallery sync")
+            .setVisibility(Notification.VISIBILITY_PRIVATE)
             .setContentText(s.message.take(180))
             .setContentIntent(open)
             .setOngoing(s.running)

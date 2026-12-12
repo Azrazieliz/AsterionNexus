@@ -178,13 +178,12 @@ object XPhotoEngine {
     fun notice(context:Context,description:String):Notification {
         context.getSystemService(NotificationManager::class.java)
             .createNotificationChannel(NotificationChannel(
-                CHANNEL,"Asterion X photo downloads",NotificationManager.IMPORTANCE_LOW))
-        val open=PendingIntent.getActivity(context,0,
-            Intent(context,AsterionHomeActivity::class.java),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+                CHANNEL,"Nexus X photo downloads",NotificationManager.IMPORTANCE_LOW))
+        val open = com.asterion.nexus.NexusDownloadNotice.open(context)
         return Notification.Builder(context,CHANNEL)
             .setSmallIcon(android.R.drawable.stat_sys_download)
-            .setContentTitle("Asterion · X Images")
+            .setContentTitle("Nexus · X images")
+            .setVisibility(Notification.VISIBILITY_PRIVATE)
             .setContentText(description.take(100)).setContentIntent(open)
             .setOngoing(true).build()
     }
