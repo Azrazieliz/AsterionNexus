@@ -54,6 +54,11 @@ internal class NexusGenesisInput(private val request:ByteArray,private val reque
                     bytes,bytes,bytes,OutputStream::class.java)
             }
         }
+        fun pairVerificationAvailable()=pairAvailable(true)&&supports{
+            pairMethod("verifyPairedStored",bytes,bytes,bytes,bytes)
+            declared("InitialResolverBinding","verify0",privateNative,bytes,bytes,bytes,long,bytes,bytes,bytes,long,
+                bytes,bytes,bytes,bytes,bytes)
+        }
         fun sha(raw:ByteArray)=p.hex(MessageDigest.getInstance("SHA-256").digest(raw))
         /** Files neutral::Digest::chunk(ChunkKind::NATIVE, bytes), not a bare SHA. */
         fun nativeDigest(size:Long):MessageDigest{
@@ -124,6 +129,9 @@ internal class NexusGenesisInput(private val request:ByteArray,private val reque
             require(row.get(flag)==false)
     }
     fun checkEvidence(plan:JSONObject,heldOut:JSONArray){
+        if(profile=="E05")NexusGenesisSoundEvidence.check(plan,
+            source.getJSONObject("ownedAssets").getJSONObject("initialSound").getJSONObject("studies"),
+            authority.getJSONArray("originals"),heldOut)
         if(profile=="E07")NexusGenesisWritingEvidence.check(plan,
             source.getJSONObject("ownedAssets").getJSONObject("initialWriting").getJSONObject("studies"),
             authority.getJSONArray("originals"),heldOut)
@@ -140,6 +148,13 @@ internal class NexusGenesisInput(private val request:ByteArray,private val reque
     fun lowerPair(resolver:NexusGenesisInput,scope:ByteArray,signature:ByteArray,operator:PublicKey,pack:OutputStream):ByteArray=
         pairMethod("lowerPairedStored",OutputStream::class.java)
             .invoke(null,*args(),*resolver.args(),scope,signature,operator,pack) as ByteArray
+    fun verifyPair(resolver:NexusGenesisInput,scope:ByteArray,signature:ByteArray,operator:PublicKey,
+                   material:NexusGenesisJournal.Material):JSONObject{
+        val raw=pairMethod("verifyPairedStored",bytes,bytes,bytes,bytes)
+            .invoke(null,*args(),*resolver.args(),scope,signature,operator,material.lineage,material.lineageSignature,
+                material.plan,material.signature) as ByteArray
+        return JSONObject(exact(raw,256 shl 10))
+    }
     fun lower(namespace:String,epoch:Long,maximum:Long,seed:String?,pack:OutputStream):ByteArray=
         lowerMethod().invoke(null,*args(),namespace,epoch,maximum,seed,pack) as ByteArray
     fun verify(material:NexusGenesisJournal.Material,operator:PublicKey,checker:ByteArray?,

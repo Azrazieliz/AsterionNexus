@@ -21,6 +21,7 @@ import java.security.Signature
 import java.security.spec.ECGenParameterSpec
 import java.security.spec.X509EncodedKeySpec
 import java.util.UUID
+import javax.crypto.KeyGenerator
 
 /** Explicit foreground handoff only. The owner selects a policy and a
  * committed run, never an externally authored plan or tensor store. No input
@@ -42,9 +43,11 @@ internal object NexusGenesisJobs {
 
     fun available()=NexusGenesisInput.available()
     fun pairAvailable(lowering:Boolean)=NexusGenesisInput.pairAvailable(lowering)
-    // A production-bound Sound source can be paired, not lowered by the
-    // single-journal writer. Existing editions use the separate shelf path.
-    fun singleJob(profile:String)=profile.matches(Regex("E0[1-9]"))&&profile!="E05"
+    fun pairPreparationAvailable()=NexusGenesisInput.pairVerificationAvailable()
+    // Files only lowers E07 through lowerFirstStored. A verified model
+    // registry does not imply the writer supports that role. The paired
+    // Sound workflow and the shelf are separate.
+    fun singleJob(profile:String)=profile=="E07"
     private fun store()=KeyStore.getInstance("AndroidKeyStore").apply{load(null)}
     private fun publicKey()=checkNotNull(store().getCertificate(KEY)){"Enroll the separate Genesis operator first."}.publicKey
     @Synchronized fun operator(c:Context,enroll:Boolean):String?{
@@ -111,6 +114,58 @@ internal object NexusGenesisJobs {
         return registry(input,s)!=null
     }
 
+    data class SoundPairSource(val member:NexusGenesisPair.Member,val evidenceSigner:String)
+    class SignedPairReview(raw:ByteArray,signature:ByteArray,val sha256:String){
+        private val document=raw.clone()
+        private val detached=signature.clone()
+        fun bytes()=document.clone()
+        fun signature()=detached.clone()
+    }
+
+    /** Inspect this explicitly selected source under its own lease. No
+     * automatic default or fallback to another Writing registry. */
+    fun soundPairSource(c:Context,profile:String,id:String,s:CancellationSignal):SoundPairSource?{
+        require(profile=="E05"||profile=="E07")
+        if(!pairAvailable(true))return null
+        s.throwIfCanceled()
+        job(c,id)
+        return NexusCreatorDrafts(c,id).exclusive{
+            val bound=open(c,id,profile,s)?:return@exclusive null
+            val v=bound.input
+            SoundPairSource(NexusGenesisPair.Member(id,profile,v.requestSha,v.checkpointSha,
+                v.approval,bound.model,bound.selector),v.signer)
+        }
+    }
+
+    /** Sign only a reviewed exact digest with the already-enrolled operator.
+     * Both live, production-source-bound journals are checked before the
+     * non-exportable key signs and before the signature leaves the leases. */
+    fun signSoundReview(c:Context,reviewedRaw:ByteArray,reviewedSha256:String,s:CancellationSignal):SignedPairReview{
+        s.throwIfCanceled()
+        check(pairAvailable(true))
+        val raw=reviewedRaw.clone()
+        val policy=NexusGenesisPair.parseLowering(NexusGenesisInput.exact(raw,NexusGenesisPair.MAX_LOWERING),
+            reviewedSha256,System.currentTimeMillis())
+        val key=publicKey()
+        val policyKey=NexusGenesisInput.sha(key.encoded)
+        require(policyKey==policy.operator)
+        val (first,second)=policy.lockOrder
+        job(c,first);job(c,second)
+        return NexusCreatorDrafts(c,first).exclusive{
+            NexusCreatorDrafts(c,second).exclusive{
+                fun current(){s.throwIfCanceled();policy.requireCurrent(System.currentTimeMillis())}
+                current()
+                pairedMember(c,policy,policy.target,true,s,::current)
+                pairedMember(c,policy,policy.resolver,true,s,::current)
+                current()
+                val proof=sign(raw)
+                require(NexusFirstPlan.verify(p.hex(key.encoded),p.hex(proof),NexusGenesisInput.exact(raw,NexusGenesisPair.MAX_LOWERING))==policyKey)
+                current()
+                SignedPairReview(raw,proof,reviewedSha256)
+            }
+        }
+    }
+
     /** Explicit pre-signed pairing only. Never creates a key, selects a
      * resolver implicitly, persists an answer, lowers a model or authorizes
      * execution. Both enrollment leases are held until native readback. */
@@ -128,6 +183,146 @@ internal object NexusGenesisJobs {
             NexusGenesisSound.lower(job(c,target.job),grant,target,resolver,raw,signature,key,check)
         }
 
+    /** A private preparation is never a first-edition Review. It carries no
+     * package signing capability, file path, mutable plan or execution grant. */
+    data class PreparedSound(val namespace:String,val scopeSha256:String,val approvalSha256:String,
+                             val planSha256:String,val lineageSha256:String,val verificationSha256:String,
+                             val sourceBytes:Long,val chunks:Int)
+
+    fun preparePair(c:Context,scopeUtf8:ByteArray,signatureDer:ByteArray,approvedScopeSha256:String,
+                    approval:NexusGenesisSoundPermit.Approval,s:CancellationSignal):PreparedSound=
+        preparation(c,scopeUtf8,signatureDer,approvedScopeSha256,approval,s,true){result,_,_,_,_->result}
+
+    fun reopenPair(c:Context,scopeUtf8:ByteArray,signatureDer:ByteArray,approvedScopeSha256:String,
+                   approval:NexusGenesisSoundPermit.Approval,s:CancellationSignal):PreparedSound=
+        preparation(c,scopeUtf8,signatureDer,approvedScopeSha256,approval,s,false){result,_,_,_,_->result}
+
+    private fun spend(marker:String){
+        check(!store().containsAlias(marker))
+        val spec=KeyGenParameterSpec.Builder(marker,KeyProperties.PURPOSE_SIGN or KeyProperties.PURPOSE_VERIFY)
+            .setDigests(KeyProperties.DIGEST_SHA256).build()
+        KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_HMAC_SHA256,"AndroidKeyStore").apply{
+            init(spec);generateKey()
+        }
+        check(store().containsAlias(marker))
+    }
+
+    private fun <T> preparation(c:Context,scopeUtf8:ByteArray,signatureDer:ByteArray,approvedScopeSha256:String,
+                               approval:NexusGenesisSoundPermit.Approval,s:CancellationSignal,create:Boolean,
+                               use:(PreparedSound,NexusGenesisSoundPermit,NexusGenesisJournal.Ready,PublicKey,()->Unit)->T):T{
+        s.throwIfCanceled()
+        check(pairPreparationAvailable()){"Independent paired verification is absent. No Sound preparation was stored."}
+        return paired(c,scopeUtf8,signatureDer,approvedScopeSha256,s,lowering=true){pair,target,resolver,raw,signature,key,live->
+            val permit=NexusGenesisSoundPermit.approve(pair,approval,System.currentTimeMillis())
+            fun current(){live();permit.requireCurrent(System.currentTimeMillis())}
+            current()
+            val marker=KEY+".sound-preparation."+permit.approvalSha256
+            check(store().containsAlias(marker)!=create){"A consumed Sound preparation cannot be regenerated."}
+            permit.verifyOrder(c,s)
+            current()
+            val lineage=permit.lineage()
+            val directory=job(c,target.job)
+            val base=File(directory,"sound-preparation-"+permit.approvalSha256)
+            val journal=NexusGenesisJournal(base)
+            val maximum=permit.maximumSourceBytes
+            fun proof(material:NexusGenesisJournal.Material):JSONObject{
+                current()
+                require(material.lineage.contentEquals(lineage)&&NexusGenesisInput.sha(material.plan)==permit.planSha256)
+                fun authentic(data:ByteArray,der:ByteArray)=Signature.getInstance("SHA256withECDSA").run{
+                    initVerify(key);update(data);verify(der)
+                }
+                require(authentic(material.plan,material.signature)&&authentic(lineage,material.lineageSignature))
+                val receipt=target.verifyPair(resolver,raw,signature,key,material)
+                current()
+                permit.verifyReceipt(receipt)
+                return receipt
+            }
+            fun checkSource(bytes:ByteArray,input:InputStream,size:Long):Int{
+                current()
+                require(size in 1..maximum&&NexusGenesisInput.sha(bytes)==permit.planSha256)
+                val plan=JSONObject(NexusGenesisInput.exact(bytes,6 shl 20))
+                NexusGenesisSound.checkPayload(plan,pair,target.originals,resolver.originals)
+                target.checkEvidence(plan,JSONArray(permit.policy.heldOut.sorted()))
+                val chunks=plan.getJSONArray("chunks")
+                verifyStream(input,size,chunks,true,::current)
+                return chunks.length()
+            }
+            val build:((OutputStream)->NexusGenesisJournal.Material)?=if(!create)null else({sink->
+                require(maximum<=directory.usableSpace/4){"Insufficient private space for verification and retention."}
+                NexusGenesisSound.disposable(directory,maximum,::current){out,input->
+                    val bytes=target.lowerPair(resolver,raw,signature,key,out)
+                    checkSource(bytes,input,input.channel.size())
+                    current()
+                    val signed=NexusGenesisJournal.Material(bytes,sign(bytes),lineage,sign(lineage))
+                    proof(signed)
+                    // Burn the exact one-use permit outside the restorable
+                    // filesystem before any verified private byte is retained.
+                    spend(marker)
+                    current()
+                    input.channel.position(0)
+                    require(input.copyTo(sink,128 shl 10)==input.channel.size())
+                    signed
+                }
+            })
+            journal.prepareOnce(permit.approvalSha256,maximum,::current,build){ready->
+                check(store().containsAlias(marker))
+                val size=ready.pack.length()
+                val chunks=ready.pack.inputStream().use{checkSource(ready.material.plan,it,size)}
+                val verification=proof(ready.material)
+                val prepared=PreparedSound(permit.policy.namespace,pair.digest,permit.approvalSha256,permit.planSha256,
+                    NexusGenesisInput.sha(lineage),p.digest(verification),size,chunks)
+                use(prepared,permit,ready,key,::current)
+            }
+        }
+    }
+
+    /** A separate, package-specific decision. No key, plan or pack escapes
+     * the two Creator leases or the retained preparation transaction. */
+    data class SoundReview(val prepared:PreparedSound,val ownerSpkiPin:String,val grantSha256:String,
+                           val packagePublicKey:String,val maximumBytes:Long,val genesisSha256:String,val stage:String)
+
+    fun reviewSound(c:Context,scopeUtf8:ByteArray,signatureDer:ByteArray,approvedScopeSha256:String,
+                    preparation:NexusGenesisSoundPermit.Approval,issuance:NexusGenesisSoundPermit.Approval,
+                    s:CancellationSignal):SoundReview=
+        soundEdition(c,scopeUtf8,signatureDer,approvedScopeSha256,preparation,issuance,s){review,_,_,_,_->review}
+
+    private fun <T> soundEdition(c:Context,scopeUtf8:ByteArray,signatureDer:ByteArray,approvedScopeSha256:String,
+                                 approval:NexusGenesisSoundPermit.Approval,issuance:NexusGenesisSoundPermit.Approval,
+                                 s:CancellationSignal,action:(SoundReview,NexusFirstPlan.Plan,File,String,()->Unit)->T):T=
+        preparation(c,scopeUtf8,signatureDer,approvedScopeSha256,approval,s,false){prepared,permit,ready,key,live->
+            val auth=NexusGenesisSoundIssue.approve(permit,prepared,issuance,System.currentTimeMillis())
+            fun current(){live();auth.requireCurrent(System.currentTimeMillis())}
+            val plan=auth.plan(ready.material,key)
+            current()
+            val stage=NexusFirstFiles.genesisStage(c,plan)
+            val marker=KEY+".sound-issued."+permit.approvalSha256
+            NexusGenesisSoundIssue.stage(stage,store().containsAlias(marker))
+            val review=SoundReview(prepared,permit.ownerPin,auth.grantSha256,auth.packagePublicKey,auth.maximum,
+                checkNotNull(plan.genesisSha256),stage)
+            current()
+            action(review,plan,ready.pack,marker,::current)
+        }
+
+    fun createSound(c:Context,scopeUtf8:ByteArray,signatureDer:ByteArray,approvedScopeSha256:String,
+                    preparation:NexusGenesisSoundPermit.Approval,issuance:NexusGenesisSoundPermit.Approval,
+                    reviewed:SoundReview,signer:Uri?,s:CancellationSignal):JSONObject{
+        require(signer==null||signer.scheme=="content")
+        return soundEdition(c,scopeUtf8,signatureDer,approvedScopeSha256,preparation,issuance,s){now,plan,pack,marker,live->
+            require(now==reviewed){"The verified Sound preparation, owner, signer or output changed. Review it again."}
+            NexusGenesisSoundIssue.stage(now.stage,store().containsAlias(marker),signer!=null)
+            val consume:(()->Unit)?=if(now.stage!="new")null else ({
+                live()
+                spend(marker)
+                live()
+            })
+            NexusFirstFiles.genesis(c,plan,pack,signer,now.stage,s,live,consume).also{receipt->
+                require(receipt.get("profile")=="E05"&&receipt.get("namespace")==now.prepared.namespace&&
+                    receipt.get("published")==false&&receipt.get("qualityAccepted")==false&&
+                    receipt.getJSONObject("binding").get("genesisSha256")==now.genesisSha256)
+            }
+        }
+    }
+
     private fun <T> paired(c:Context,scopeUtf8:ByteArray,signatureDer:ByteArray,approvedScopeSha256:String,
                            s:CancellationSignal,lowering:Boolean,
                            action:(NexusGenesisPair,NexusGenesisInput,NexusGenesisInput,ByteArray,ByteArray,PublicKey,()->Unit)->T):T{
@@ -144,32 +339,36 @@ internal object NexusGenesisJobs {
         val key=publicKey()
         require(NexusFirstPlan.verify(p.hex(key.encoded),p.hex(signature),text)==grant.operator)
         fun checkTime(){s.throwIfCanceled();grant.requireCurrent(System.currentTimeMillis())}
-        fun read(member:NexusGenesisPair.Member):NexusGenesisInput{
-            checkTime()
-            val input=checkNotNull(NexusCreatorTraining.fullTerminal(c,member.job,member.profile,s))
-            require(input.signer==grant.host&&input.requestSha==member.request&&input.checkpointSha==member.checkpoint&&
-                input.approval==member.approval&&input.job==member.job&&input.profile==member.profile)
-            grant.lowering?.let{policy->require(input.originals.none{it in policy.heldOut})}
-            checkTime()
-            val row=input.inspect()
-            checkTime()
-            require(row.get("schema")=="asterion.initial-native-model-registry/1"&&
-                ((!lowering&&member!=grant.resolver)||row.opt("productionSourceBound")==true))
-            val bound=requireRegistry(row,input)
-            require(bound.model==member.model&&bound.selector==member.selector)
-            return input
-        }
         checkTime()
         val (first,second)=grant.lockOrder
         job(c,first);job(c,second)
         return NexusCreatorDrafts(c,first).exclusive{
             NexusCreatorDrafts(c,second).exclusive{
-                val target=read(grant.target)
-                val resolver=read(grant.resolver)
+                val target=pairedMember(c,grant,grant.target,lowering,s,::checkTime)
+                val resolver=pairedMember(c,grant,grant.resolver,lowering,s,::checkTime)
                 checkTime()
                 action(grant,target,resolver,raw,signature,key,::checkTime).also{checkTime()}
             }
         }
+    }
+
+    /** Call under both draft leases. The shared validator prevents local
+     * signing and consuming an external envelope from diverging. */
+    private fun pairedMember(c:Context,grant:NexusGenesisPair,member:NexusGenesisPair.Member,lowering:Boolean,
+                             s:CancellationSignal,current:()->Unit):NexusGenesisInput{
+        current()
+        val input=checkNotNull(NexusCreatorTraining.fullTerminal(c,member.job,member.profile,s))
+        require(input.signer==grant.host&&input.requestSha==member.request&&input.checkpointSha==member.checkpoint&&
+            input.approval==member.approval&&input.job==member.job&&input.profile==member.profile)
+        grant.lowering?.let{policy->require(input.originals.none{it in policy.heldOut})}
+        current()
+        val row=input.inspect()
+        current()
+        require(row.get("schema")=="asterion.initial-native-model-registry/1"&&
+            ((!lowering&&member!=grant.resolver)||row.opt("productionSourceBound")==true))
+        val bound=requireRegistry(row,input)
+        require(bound.model==member.model&&bound.selector==member.selector)
+        return input
     }
 
     /** A component with a reassuring progress label is not an eligible model.
@@ -240,7 +439,7 @@ internal object NexusGenesisJobs {
     }
     private fun <T> checked(c:Context,candidate:Candidate,uri:Uri,s:CancellationSignal,expected:String?,
                             block:(Bound,Authority)->T):T{
-        check(singleJob(candidate.profile)){"Sound requires separate E05 and E07 journals."}
+        check(singleJob(candidate.profile)){"Only Writing can be created from one acquisition in this runtime."}
         check(available()){"This runtime cannot lower and verify a native full model."}
         s.throwIfCanceled()
         job(c,candidate.job)

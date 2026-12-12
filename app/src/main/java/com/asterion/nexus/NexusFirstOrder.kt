@@ -90,7 +90,16 @@ internal object NexusFirstOrder {
      * chain before authorizing any writes. External authoring is unchanged. */
     internal fun chain(c:Context,profile:String,namespace:String,previousPin:JSONObject?,priorLimit:Long,
                        admission:NexusNativeTaskOptions.Admission,proof:JSONObject?,s:CancellationSignal,
-                       all:Boolean=false):List<JSONObject>{
+                       all:Boolean=false):List<JSONObject> =
+        readChain(c,profile,namespace,previousPin,priorLimit,NexusNativeTaskOptions.sessionBudget(admission),proof,s,all)
+
+    /** Preparation only: no synthetic trust, package signing or execution grant. */
+    internal fun soundChain(c:Context,namespace:String,previousPin:JSONObject,priorLimit:Long,resources:JSONObject,
+                            s:CancellationSignal)=readChain(c,"E05",namespace,previousPin,priorLimit,
+        NexusNativeTaskOptions.readBudget(resources),null,s,true)
+
+    private fun readChain(c:Context,profile:String,namespace:String,previousPin:JSONObject?,priorLimit:Long,
+                          budget:JSONObject,proof:JSONObject?,s:CancellationSignal,all:Boolean):List<JSONObject>{
         val verified=mutableListOf<JSONObject>()
         val role=order.indexOf(profile)
         val owners=mutableSetOf(namespace)
@@ -111,7 +120,7 @@ internal object NexusFirstOrder {
             if(all||i==role-1||profile=="E09"){
                 val options=NexusNativeDocumentSession.validatedTrust(previous.getJSONObject("trust").toString())
                     .put("revision",pin.getString("revision")).put("preservedBaselineSha256",pin.getString("candidateSha256"))
-                    .put("edit",false).put("compute",false).put("budget",NexusNativeTaskOptions.sessionBudget(admission))
+                    .put("edit",false).put("compute",false).put("budget",budget)
                 NativePackage.openEmbedded(file,options.toString(),NexusNativeHost.workspaceLibrary(c)).use{runtime->
                     val actual=NexusFirstRevision.verify(file,runtime,order[i],namespace,pin.getString("revision"),
                         pin.getString("candidateSha256"),priorLimit)

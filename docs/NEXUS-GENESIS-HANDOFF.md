@@ -125,6 +125,49 @@ For E05, `productionSourceBound` proves that original evidence is attached,
 not that the single-job writer can issue Sound. The single-job picker and
 its action guard exclude E05. Existing files remain available on the shelf.
 
+## Private Sound preparation is separate from preview and issuance
+
+`NexusGenesisJobs.preparePair` additionally requires an independently
+pinned P-256 owner key (neither evidence host nor operator), an exact
+reviewed permit SHA-256 and detached SHA256withECDSA signature. The
+canonical compact ASCII `nexus.initial-sound-private-preparation/1` permit
+binds `scopeSha256`, the preview's `planSha256`, `ownerSpkiPin`, `namespace`,
+`authorityEpoch`, `notBeforeUtcMs`, `expiresAtUtcMs`, `maximumSourceBytes`,
+`maximumPriorBytes`, `resources`, sorted `heldOutSha256` and the eleven
+ordered portable `predecessors` (K01 through E04). It cannot broaden the
+operator's window or source limit. Nexus reopens every signed baseline,
+checks the exact order, re-lowers both live journals to anonymous scratch
+and validates each chunk. Only the exact plan and lineage are signed by
+the operator. Files must independently reconstruct and verify them through
+`verifyPairedStored`; the lowering-only ABI does not suffice.
+
+Before retaining verified bytes, Nexus consumes the permit digest in
+Android Keystore. A crash after consumption cannot authorize a second
+creation. `reopenPair` rechecks the same live approvals, sources, signatures,
+bytes and independent receipt without a producer. A lost or corrupt
+preparation cannot be regenerated under the same permit. Preparation
+returns only digests, counts and namespace; it does not issue a package.
+
+## Private Sound issuance requires another signed decision
+
+`reviewSound` accepts a separate `nexus.initial-sound-private-issuance/1`
+envelope signed by the same independently pinned owner as the preparation.
+It binds the exact scope, preparation, plan, signed lineage and independent
+verification receipt. Its trust and resource limits cannot exceed the
+reviewed preparation. `createSound` must reproduce the exact review and
+requires a separately selected Ed25519 signer for a new file. The
+preparation can fund only one private edition: its distinct issuance marker
+is consumed before native construction. Recover/reopen require the marker
+and never accept another signer or start a replacement write.
+
+The writer independently opens the signed first revision, compares its
+manifest and exact evidence records, then streams and hashes all six
+retained WAVE originals. Publication, execution and evaluation are not
+performed by issuance. The app's single-acquisition chooser is E07-only;
+these E05 methods are internal until the separately reviewed owner handoff
+is wired into the foreground. An eligible registry alone does not put any
+other profile into the chooser.
+
 ## Paired resolver inspection is not issuance
 
 `NexusGenesisJobs.inspectPair` is an internal, read-only consumer of a

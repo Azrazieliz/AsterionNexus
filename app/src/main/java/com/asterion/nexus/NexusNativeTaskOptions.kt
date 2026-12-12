@@ -43,8 +43,9 @@ internal object NexusNativeTaskOptions {
     /** Map the four shared resource dimensions to the native opening ABI.
      * Depth and branch ceilings are the actual upstream Limits defaults;
      * wall/cpu limits remain in the native durable task policy. */
-    fun sessionBudget(admission:Admission):JSONObject{
-        val r=validateResources(admission.resources)
+    fun sessionBudget(admission:Admission)=readBudget(admission.resources)
+    internal fun readBudget(resources:JSONObject):JSONObject{
+        val r=validateResources(resources)
         return JSONObject().put("work",r.getLong("work")).put("read_bytes",r.getLong("read_bytes"))
             .put("output_bytes",r.getLong("output_bytes")).put("memory_bytes",r.getLong("memory_bytes"))
             .put("depth",128).put("branches",100_000L)

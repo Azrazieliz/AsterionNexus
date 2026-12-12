@@ -56,6 +56,8 @@ class NexusCreatorRuntimeContractTest {
         assertEquals(genesis, pair != null)
         assertEquals(genesis, NexusGenesisJobs.pairAvailable(lowering = false))
         assertEquals(lowering, NexusGenesisJobs.pairAvailable(lowering = true))
+        // Pre-verification pins cannot prepare Sound.
+        assertEquals(verification, NexusGenesisJobs.pairPreparationAvailable())
         if (!component) return
         val bytes = ByteArray::class.java
         val long = java.lang.Long.TYPE

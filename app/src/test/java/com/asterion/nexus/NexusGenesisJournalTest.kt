@@ -66,6 +66,35 @@ class NexusGenesisJournalTest {
         assertEquals(1,generations)
     }
 
+    @Test fun preparationRequiresOneCreateAndNeverRegeneratesOnReadOrDamage(){
+        assertThrows(IllegalArgumentException::class.java){journal.prepareOnce(assignment,6,{},null,::verify)}
+        assertFalse(journal.prepareOnce(assignment,6,{},::payload,::verify))
+        assertThrows(IllegalArgumentException::class.java){journal.prepareOnce(assignment,6,{},::payload,::verify)}
+        assertTrue(journal.prepareOnce(assignment,6,{},null,::verify))
+        assertThrows(IllegalArgumentException::class.java){
+            journal.prepareOnce(NexusCorpusProtocol.digest("swapped owner"),6,{},null,::verify)
+        }
+        assertTrue(File(root,"ready/lineage.sig").delete())
+        assertThrows(IllegalArgumentException::class.java){journal.prepareOnce(assignment,6,{},null,::verify)}
+        assertEquals(1,generations)
+    }
+
+    @Test fun failedPreparationOrCancellationRetainsNoPackOrPlan(){
+        assertThrows(SecurityException::class.java){
+            journal.prepareOnce(assignment,6,{},::payload){throw SecurityException("independent readback rejected")}
+        }
+        assertFalse(File(root,"writing").exists())
+        assertFalse(File(root,"ready").exists())
+        var revoked=false
+        assertThrows(CancellationException::class.java){
+            journal.prepareOnce(assignment,6,{if(revoked)throw CancellationException()},::payload){
+                verify(it);revoked=true
+            }
+        }
+        assertFalse(File(root,"writing").exists())
+        assertFalse(File(root,"ready").exists())
+    }
+
     @Test fun racingWriterCannotEnterForegroundLease(){
         journal.use(assignment,6,{},{
             assertThrows(IllegalStateException::class.java){journal.use(assignment,6,{},::payload,::verify)}

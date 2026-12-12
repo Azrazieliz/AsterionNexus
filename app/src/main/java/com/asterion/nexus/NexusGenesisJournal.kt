@@ -97,7 +97,14 @@ internal class NexusGenesisJournal(private val base:File) {
     /** The caller also holds the exact Creator source lock. Creation must
      * only reopen an existing approved lowering; it may never invoke lower. */
     fun <T> use(assignment:String,maximum:Long,check:()->Unit,lower:((OutputStream)->Material)?,
-                verify:(Ready)->T):T {
+                verify:(Ready)->T):T = transaction(assignment,maximum,check,lower,false,verify)
+
+    /** A retained pair is created once. Reopening must supply no producer. */
+    fun <T> prepareOnce(assignment:String,maximum:Long,check:()->Unit,lower:((OutputStream)->Material)?,
+                        verify:(Ready)->T):T = transaction(assignment,maximum,check,lower,true,verify)
+
+    private fun <T> transaction(assignment:String,maximum:Long,check:()->Unit,lower:((OutputStream)->Material)?,
+                                once:Boolean,verify:(Ready)->T):T {
         require(assignment.matches(Regex("[a-f0-9]{64}"))&&maximum>0)
         check()
         if(!present(base)){require(lower!=null);check(base.mkdir()||base.isDirectory)}
@@ -116,15 +123,23 @@ internal class NexusGenesisJournal(private val base:File) {
                     check(tmp.renameTo(pin))
                 }
                 require(MessageDigest.isEqual(bytes(pin,64),expected)){"Original grant, job or predecessor changed."}
-                if(present(ready))return@locked verify(reopen(ready,maximum,true))
+                if(present(ready)){
+                    require(!once||lower==null){"Already prepared. Reopen the exact signed preparation."}
+                    return@locked verify(reopen(ready,maximum,true)).also{check()}
+                }
                 requireNotNull(lower){"Recheck the private lowering before creating a first edition."}
                 val resumed=present(pending)
-                stage(maximum,check,lower)
-                // Never promote unverified bytes, even after an interrupted run.
-                val verified=verify(reopen(pending,maximum,resumed))
-                check()
-                check(!present(ready)&&pending.renameTo(ready))
-                verified
+                try {
+                    stage(maximum,check,lower)
+                    // Never promote unverified bytes, even after an interrupted run.
+                    val verified=verify(reopen(pending,maximum,resumed))
+                    check()
+                    check(!present(ready)&&pending.renameTo(ready))
+                    verified
+                } catch(failure:Throwable) {
+                    if(once)try{cleanPartial()}catch(cleanup:Throwable){failure.addSuppressed(cleanup)}
+                    throw failure
+                }
             }
         }
     }

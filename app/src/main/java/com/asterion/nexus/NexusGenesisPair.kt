@@ -28,6 +28,23 @@ internal class NexusGenesisPair private constructor(
             return Member(uuid(row.get("job") as String),row.get("profile") as String,row.pin("requestSha256"),row.pin("checkpointSha256"),
                 row.pin("approvalBinding"),row.pin("modelRevision"),row.pin("selectorDigest"))
         }
+        /** Assemble an unsigned review from exact, observed members. This
+         * does not enroll an operator, sign or inspect any job. */
+        fun soundReview(target:Member,resolver:Member,host:String,operator:String,namespace:String,
+                        epoch:Long,maximum:Long,heldOut:Set<String>,notBefore:Long,expires:Long,now:Long):String{
+            require(heldOut.size<=4096)
+            fun wire(m:Member)=JSONObject().put("job",m.job).put("profile",m.profile)
+                .put("requestSha256",m.request).put("checkpointSha256",m.checkpoint)
+                .put("approvalBinding",m.approval).put("modelRevision",m.model).put("selectorDigest",m.selector)
+            val row=JSONObject().put("schema","asterion.initial-native-genesis-pair-lowering/1")
+                .put("target",wire(target)).put("resolver",wire(resolver)).put("hostSpkiPin",host)
+                .put("operatorSpkiPin",operator).put("namespace",namespace).put("authorityEpoch",epoch)
+                .put("maximumSourceBytes",maximum).put("heldOutSha256",org.json.JSONArray(heldOut.sorted()))
+                .put("notBeforeUtcMs",notBefore).put("expiresAtUtcMs",expires)
+            val raw=p.canonical(row).replace("\\/","/")
+            parseLowering(raw,p.digest(raw),now)
+            return raw
+        }
         fun parse(raw:String,expected:String,now:Long)=scope(raw,expected,now,false)
         fun parseLowering(raw:String,expected:String,now:Long)=scope(raw,expected,now,true)
         private fun scope(raw:String,expected:String,now:Long,lower:Boolean):NexusGenesisPair{

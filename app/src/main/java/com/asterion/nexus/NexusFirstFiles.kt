@@ -105,7 +105,8 @@ internal object NexusFirstFiles {
             ("nexusFirstFile" to Json.parseToJsonElement(binding(plan).toString())))
         return JsonObject(fields).toString()
     }
-    private fun commit(c:Context,plan:NexusFirstPlan.Plan,stage:File,target:File,selected:File,signer:Uri,s:CancellationSignal):JSONObject{
+    private fun commit(c:Context,plan:NexusFirstPlan.Plan,stage:File,target:File,selected:File,signer:Uri,s:CancellationSignal,
+                       consumePair:(()->Unit)?=null):JSONObject{
         require(plan.maximum<=stage.parentFile!!.usableSpace/2){"Insufficient separately granted private storage"}
         NexusNativeHost.initialize(c)
         try{
@@ -120,6 +121,9 @@ internal object NexusFirstFiles {
                 // Only file descriptors cross this boundary, never key
                 // material. Cancellation after native entry is observed
                 // at the next safe boundary; a committed file survives.
+                // Only a new paired edition consumes its distinct one-use
+                // authorization, after key descriptor and JNI admission.
+                consumePair?.invoke()
                 JSONObject(construct0(wire).toString(Charsets.UTF_8))
             }
         }catch(e:LinkageError){throw IOException("This build lacks the admitted first-file runtime",e)}
@@ -159,6 +163,13 @@ internal object NexusFirstFiles {
             require(inspection.getString("revision")==revision&&p.same(inspection.getJSONObject("discovery")
                 .getJSONObject("nexusFirstFile"),binding(plan))){"The retained first edition belongs to another exact lowering or owner"}
             s.throwIfCanceled()
+            if(plan.profile=="E05"&&plan.genesisSha256!=null){
+                NexusGenesisSoundEvidence.reopen(plan.payload,revision,result.getString("manifestChunk")){request->
+                    s.throwIfCanceled()
+                    runtime.request(request)
+                }
+                s.throwIfCanceled()
+            }
             if(plan.profile=="E07"&&plan.genesisSha256!=null){
                 NexusGenesisWritingEvidence.reopen(plan.payload,revision,result.getString("manifestChunk")){request->
                     s.throwIfCanceled()
@@ -220,16 +231,19 @@ internal object NexusFirstFiles {
         return if(stage.exists())"recover" else "new"
     }
 
-    internal fun genesis(c:Context,plan:NexusFirstPlan.Plan,pack:File,signer:Uri?,action:String,s:CancellationSignal):JSONObject{
+    internal fun genesis(c:Context,plan:NexusFirstPlan.Plan,pack:File,signer:Uri?,action:String,s:CancellationSignal,
+                         livePair:(()->Unit)?=null,consumePair:(()->Unit)?=null):JSONObject{
+        require((livePair!=null)==(plan.profile=="E05")&&(consumePair!=null)==(plan.profile=="E05"&&action=="new"))
+        if(plan.profile=="E05")require(action!="resume"&&plan.genesisSha256!=null)
         require(action in setOf("new","resume","recover","reopen")&&
             ((signer!=null)==(action=="new"||action=="resume")))
-        return issue(c,plan,s,if(action=="resume")"new" else action){stage,target->
+        return issue(c,plan,s,if(action=="resume")"new" else action,livePair){stage,target->
             require(pack.canonicalFile==pack&&pack.isFile)
-            commit(c,plan,stage,target,pack,checkNotNull(signer),s)
+            commit(c,plan,stage,target,pack,checkNotNull(signer),s,consumePair)
         }
     }
 
-    private fun issue(c:Context,plan:NexusFirstPlan.Plan,s:CancellationSignal,action:String?,
+    private fun issue(c:Context,plan:NexusFirstPlan.Plan,s:CancellationSignal,action:String?,livePair:(()->Unit)?=null,
                       construct:(File,File)->JSONObject):JSONObject{
         val id=p.digest(plan.namespace)
         val stage=file(c,id)
@@ -244,18 +258,21 @@ internal object NexusFirstFiles {
                 }else require(action==genesisStage(c,plan)){"First edition changed. Review the current receipt."}
                 NexusFirstOrder.verify(c,plan,s)
                 s.throwIfCanceled()
+                livePair?.invoke()
                 if(action=="reopen"){
                     val saved=receipt(c,id)
                     val actual=inspect(c,plan,stage,null,s)
                     for(field in listOf("key","namespace","profile","revision","manifestChunk","closureDigest",
                         "sha256","bytes","operations","binding","trust","seedObservation","preCreator"))
                         require(p.canonical(saved.get(field))==p.canonical(actual.get(field))){"First edition readback differs: "+field}
+                    livePair?.invoke()
                     return saved
                 }
                 val native=if(stage.exists())null else construct(stage,target)
                 if(native!=null)require(native.getString("targetPath")==target.path)
                 check(stage.setReadOnly())
                 val result=inspect(c,plan,stage,native,s)
+                livePair?.invoke()
                 val stream=ledger.startWrite()
                 try{stream.write(p.utf8(result.toString()));ledger.finishWrite(stream)}
                 catch(t:Throwable){ledger.failWrite(stream);throw t}

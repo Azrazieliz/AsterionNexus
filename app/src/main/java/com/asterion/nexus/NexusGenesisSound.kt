@@ -54,7 +54,7 @@ internal object NexusGenesisSound {
         NexusGenesisInput.hash(resolver.get("tokenizerRevision") as String)
     }
 
-    private fun checkPayload(plan:JSONObject,pair:NexusGenesisPair,originals:Set<String>,resolverOriginals:Set<String>){
+    internal fun checkPayload(plan:JSONObject,pair:NexusGenesisPair,originals:Set<String>,resolverOriginals:Set<String>){
         binding(plan,pair)
         val excluded=requireNotNull(pair.lowering).heldOut
         val spans=mutableMapOf<String,JSONObject>()

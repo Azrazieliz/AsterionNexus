@@ -277,7 +277,8 @@ private fun AttachedEdition(profile: String, protect: (Uri) -> Unit, roles: () -
                     item {
                         Text("Full acquisition", style = type.titleMedium)
                         Text(when {
-                            !NexusGenesisJobs.singleJob(profile) -> "Sound needs an E05 audio run and a separately approved E07 run to interpret requests. This screen can’t create Sound from one run. You can still open saved files in First editions."
+                            profile == "E05" -> "Sound needs an E05 audio run and a separately approved E07 Writing run. This screen can’t create Sound from one run. You can still open saved files in First editions."
+                            !NexusGenesisJobs.singleJob(profile) -> "This screen can’t create this Executable from one run. You can still open saved files in First editions."
                             !current.available -> "This runtime lacks native first-edition preparation or verification. It cannot turn a study into an Executable."
                             current.sources.isEmpty() -> "No complete $profile acquisition could be verified on this device. A component study or a signed plan alone is not enough."
                             current.missing.isNotEmpty() -> "Saved runs are listed below. The private prerequisites must be restored before you can continue."

@@ -55,12 +55,41 @@ class NexusGenesisPairTest{
         ))assertTrue(runCatching{parseLower(lowering().apply(change))}.isFailure)
     }
 
-    @Test fun productionBoundSoundIsPairOnlyAndDoesNotDisableWriting(){
+    @Test fun localReviewUsesTheExactCanonicalWireAndCannotSwitchMembers(){
+        val scope=lowering()
+        val pair=parseLower(scope,300)
+        val policy=checkNotNull(pair.lowering)
+        fun review(target:NexusGenesisPair.Member=pair.target,resolver:NexusGenesisPair.Member=pair.resolver,
+                   maximum:Long=policy.maximum,now:Long=300)=NexusGenesisPair.soundReview(target,resolver,
+            pair.host,pair.operator,policy.namespace,policy.epoch,maximum,policy.heldOut,pair.notBefore,pair.expires,now)
+        val raw=review()
+        assertEquals(p.canonical(scope).replace("\\/","/"),raw)
+        assertEquals(pair.digest,p.digest(raw))
+        assertThrows(IllegalArgumentException::class.java){review(pair.resolver,pair.target)}
+        assertThrows(IllegalArgumentException::class.java){review(now=pair.expires)}
+        val changed=review(maximum=policy.maximum-1)
+        assertThrows(IllegalArgumentException::class.java){NexusGenesisPair.parseLowering(changed,pair.digest,300)}
+    }
+
+    @Test fun signedReviewBytesCannotBeAliasedByCaller(){
+        val body=byteArrayOf(1,2)
+        val signature=byteArrayOf(3,4)
+        val signed=NexusGenesisJobs.SignedPairReview(body,signature,p.digest("scope"))
+        body[0]=0
+        signature[0]=0
+        signed.bytes()[1]=0
+        signed.signature()[1]=0
+        assertArrayEquals(byteArrayOf(1,2),signed.bytes())
+        assertArrayEquals(byteArrayOf(3,4),signed.signature())
+    }
+
+    @Test fun onlyWritingIsAdmittedToTheSingleJournalWriter(){
+        assertEquals((1..9).map { it == 7 }, (1..9).map { NexusGenesisJobs.singleJob("E0$it") })
+        for(profile in listOf("", "e07", "E007", "K05", "E07 ")) assertFalse(NexusGenesisJobs.singleJob(profile))
         val pair=parseLower(lowering())
+        assertEquals("E05",pair.target.profile)
         assertFalse(NexusGenesisJobs.singleJob(pair.target.profile))
         assertTrue(NexusGenesisJobs.singleJob(pair.resolver.profile))
-        assertFalse(NexusGenesisJobs.singleJob("K05"))
-        assertEquals("E05",pair.target.profile)
     }
 
     @Test fun bothReturnedJournalPinsAndExactLoweringScopeAreMandatory(){
