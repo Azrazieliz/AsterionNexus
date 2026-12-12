@@ -236,18 +236,36 @@ def record(repo, directory, profile):
     info = validate(repo, directory, profile)
     (directory / FILES[3]).write_text(json.dumps(info, sort_keys=True, indent=2) + "\n", encoding="utf-8")
 
+def verify_prepared_record(repo, source, profile, initialize=False):
+    require(profile in {"phone", "ndk"}, "Unknown prepared native build profile")
+    if profile == "ndk":
+        require(os.environ.get("ASTERION_ANDROID_HOST") == "ndk",
+                "NDK reuse requires the explicit NDK packaging host")
+        aar_pin = os.environ.get("ASTERION_PREPARED_RUNTIME_AAR_SHA256", "")
+        receipt_pin = os.environ.get("ASTERION_PREPARED_RUNTIME_RECEIPT_SHA256", "")
+        require(HEX.fullmatch(aar_pin) and HEX.fullmatch(receipt_pin),
+                "NDK reuse requires independently retained exact AAR and receipt pins")
+        require(sha(source / FILES[0]) == aar_pin and sha(source / FILES[1]) == receipt_pin,
+                "Prepared NDK runtime does not match the retained artifact pins")
+    actual = verify_record(repo, source, profile, initialize=initialize)
+    if profile == "ndk":
+        require(actual["aarSha256"] == aar_pin and actual["receiptSha256"] == receipt_pin,
+                "Validated NDK runtime differs from the independent pins")
+    return actual
+
 def admit(repo, source, output):
     require(source.resolve() != output.resolve(), "Private input and generated Gradle output must differ")
     require(os.environ.get("ASTERION_QAIRT_LOCAL_LICENSE_ACK") == "1",
             "Local QAIRT packaging acknowledgement required on the packaging host")
-    actual = verify_record(repo, source, "phone", initialize=True)
+    profile = os.environ.get("ASTERION_PREPARED_RUNTIME_PROFILE", "phone") or "phone"
+    actual = verify_prepared_record(repo, source, profile, initialize=True)
     output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="native-admission-", dir=output) as temp:
         staged = Path(temp)
         for name in FILES:
             shutil.copyfile(source / name, staged / name)
         # Recheck copied bytes before committing generated Gradle inputs.
-        require(verify_record(repo, staged, "phone") == actual,
+        require(verify_prepared_record(repo, staged, profile) == actual,
                 "Native handoff changed during copy")
         for name in FILES:
             os.replace(staged / name, output / name)

@@ -36,12 +36,19 @@ val nativeRuntimeHost = providers.environmentVariable("ASTERION_ANDROID_HOST").o
     file("/system/bin").isDirectory
 ) "phone" else "ndk"
 require(nativeRuntimeHost in setOf("phone", "ndk")) { "Unsupported Asterion native runtime host" }
-// A genuine phone-built AAR may be moved privately to the existing owner
-// Windows build host. The verifier below admits only the pinned source,
-// exact ABI, local Android platform and complete recorded native bytes.
+// A genuine prebuilt runtime may be moved privately between authorized
+// build directories. Preserve the existing phone profile by default; an
+// explicit NDK reuse also requires independent AAR and receipt digest pins.
+// Both routes validate the full source, ABI, platform and component closure.
 val preparedNativeRuntime = providers.environmentVariable("ASTERION_PREPARED_RUNTIME_DIR").orNull
     ?.takeIf { it.isNotBlank() }?.let { file(it) }
-val nativeRuntimeProfile = if (preparedNativeRuntime != null) "phone" else nativeRuntimeHost
+val preparedRuntimeProfile = providers.environmentVariable("ASTERION_PREPARED_RUNTIME_PROFILE")
+    .orNull?.takeIf { it.isNotBlank() } ?: "phone"
+require(preparedRuntimeProfile in setOf("phone", "ndk")) { "Unsupported prepared runtime profile" }
+val nativeRuntimeProfile = if (preparedNativeRuntime != null) preparedRuntimeProfile else nativeRuntimeHost
+require(preparedNativeRuntime == null || preparedRuntimeProfile != "ndk" || nativeRuntimeHost == "ndk") {
+    "An NDK handoff must be admitted by an NDK packaging host"
+}
 
 // An explicitly selected source-verification invocation compiles the
 // actual pinned upstream Java API, without licensing, building or packaging
@@ -223,7 +230,8 @@ val buildAsterionSdk by tasks.registering(Exec::class) {
             "ANDROID_NDK_HOST","JAVA_HOME","PREFIX","QNN_SDK_ROOT","QNN_ANDROID_LIB_DIR","QNN_DSP_LIB_DIR",
             "QNN_SDK_ARCHIVE","ASTERION_QAIRT_LOCAL_LICENSE_ACK","ASTERION_ANDROID_API",
             "ASTERION_COOPERATIVE_SHADERS","ASTERION_PHONE_QUALIFICATION_FIXTURES","GLSLC","ASTERION_GLSLANG",
-            "ASTERION_PYTHON","ASTERION_EXPECTED_SOURCE_REVISION","ASTERION_VULKAN_HEADERS","CARGO_HOME","RUSTUP_HOME","RUSTFLAGS")) {
+            "ASTERION_PYTHON","ASTERION_EXPECTED_SOURCE_REVISION","ASTERION_VULKAN_HEADERS","CARGO_HOME","RUSTUP_HOME","RUSTFLAGS",
+            "ASTERION_PREPARED_RUNTIME_PROFILE","ASTERION_PREPARED_RUNTIME_AAR_SHA256","ASTERION_PREPARED_RUNTIME_RECEIPT_SHA256")) {
         inputs.property(name, providers.environmentVariable(name).orElse(""))
     }
     for (name in listOf("QNN_SDK_ROOT","QNN_ANDROID_LIB_DIR","QNN_DSP_LIB_DIR")) {
@@ -249,6 +257,7 @@ val buildAsterionSdk by tasks.registering(Exec::class) {
         // Recheck the installed platform and pinned submodule even when a
         // previous identical AAR has already been copied into app/build.
         outputs.upToDateWhen { false }
+        environment("ASTERION_PREPARED_RUNTIME_PROFILE", preparedRuntimeProfile)
         commandLine(providers.environmentVariable("ASTERION_PYTHON").orElse("python3").get(),
             verifier.asFile, "admit", root.asFile, preparedNativeRuntime, asterionSdk.get().asFile)
     } else {

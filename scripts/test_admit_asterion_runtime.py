@@ -111,6 +111,29 @@ class NativeHandoffTests(unittest.TestCase):
                 with mock.patch.object(a, "git", side_effect=rows), self.assertRaises(ValueError):
                     a.pin(Path("."))
 
+    def test_ndk_prepared_admission_requires_independent_pins(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / a.FILES[0]).write_bytes(b"synthetic AAR")
+            (root / a.FILES[1]).write_bytes(b"synthetic receipt")
+            record = {"aarSha256": a.sha(root / a.FILES[0]), "receiptSha256": a.sha(root / a.FILES[1])}
+            pins = {"ASTERION_ANDROID_HOST": "ndk",
+                    "ASTERION_PREPARED_RUNTIME_AAR_SHA256": record["aarSha256"],
+                    "ASTERION_PREPARED_RUNTIME_RECEIPT_SHA256": record["receiptSha256"]}
+            with mock.patch.dict(a.os.environ, pins, clear=True), mock.patch.object(
+                    a, "verify_record", return_value=record) as verify:
+                self.assertEqual(a.verify_prepared_record(root, root, "ndk", initialize=True), record)
+                verify.assert_called_once_with(root, root, "ndk", initialize=True)
+                for key in pins:
+                    with mock.patch.dict(a.os.environ, {key: ""}), self.assertRaises(ValueError):
+                        a.verify_prepared_record(root, root, "ndk")
+                (root / a.FILES[1]).write_bytes(b"changed receipt")
+                with self.assertRaises(ValueError):
+                    a.verify_prepared_record(root, root, "ndk")
+            with mock.patch.object(a, "verify_record", return_value=record) as verify:
+                self.assertEqual(a.verify_prepared_record(root, root, "phone"), record)
+                verify.assert_called_once_with(root, root, "phone", initialize=False)
+
     def test_receipt_must_be_same_as_packaged(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
