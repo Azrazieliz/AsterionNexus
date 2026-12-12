@@ -81,5 +81,7 @@ final class NexusReaderPagePolicy {
     static boolean transformOwnsMotion(boolean alreadyOwned,int pressed,float scale){
         return alreadyOwned||pressed>=2||(pressed==1&&Float.isFinite(scale)&&scale>1.01f);
     }
+    /** Exact 1-based user page selection. Invalid input must not silently jump. */
+    static int pageIndex(int number,int count){return number>0&&number<=count?number-1:-1;}
     private NexusReaderPagePolicy(){}
 }

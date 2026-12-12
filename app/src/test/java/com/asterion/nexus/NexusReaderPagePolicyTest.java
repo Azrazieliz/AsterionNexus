@@ -4,6 +4,15 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public class NexusReaderPagePolicyTest {
+    @Test public void directPageSelectionRejectsInvalidAndOverflowInputs(){
+        assertEquals(0,NexusReaderPagePolicy.pageIndex(1,27000));
+        assertEquals(19999,NexusReaderPagePolicy.pageIndex(20000,27000));
+        assertEquals(26999,NexusReaderPagePolicy.pageIndex(27000,27000));
+        assertEquals(-1,NexusReaderPagePolicy.pageIndex(27001,27000));
+        assertEquals(-1,NexusReaderPagePolicy.pageIndex(Integer.MIN_VALUE,27000));
+        assertEquals(-1,NexusReaderPagePolicy.pageIndex(0,27000));
+        assertEquals(-1,NexusReaderPagePolicy.pageIndex(1,0));
+    }
     @Test public void smallViewportChangesReuseOneDecodedSize(){
         assertEquals(NexusReaderPagePolicy.viewportBucket(1080),NexusReaderPagePolicy.viewportBucket(1100));
         assertEquals(1152,NexusReaderPagePolicy.viewportBucket(1080));

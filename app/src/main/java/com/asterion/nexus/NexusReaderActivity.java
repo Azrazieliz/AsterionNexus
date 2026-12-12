@@ -67,7 +67,10 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
     private double restoredTextFraction=-1;
     private boolean boundaryGesture,boundaryStart,boundaryEnd;
     private float boundaryX,boundaryY;
-    private TextView heading,position,readerMenu;
+    private TextView heading,position,readerMenu,seekPage;
+    private LinearLayout readingSeekRow;
+    private SeekBar readingSeek;
+    private boolean seekDragging,seekCancelled;
     private android.widget.ProgressBar opening;
     private int requestedPage=-1;
     private String expectedHtmlUrl;
@@ -215,6 +218,41 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
         readerChrome.setBackgroundColor(0xed17191f);
         readerChrome.setPadding(dp(10),dp(4),dp(8),dp(4));
         readerChrome.addView(metadataHeading,new LinearLayout.LayoutParams(-1,-2));
+        // A direct seek is part of temporary reader chrome, never permanent
+        // reading space. Scrubbing changes only the proposed target; release
+        // requests exactly one page through the existing checked reader path.
+        readingSeekRow=new LinearLayout(this);
+        readingSeekRow.setGravity(Gravity.CENTER_VERTICAL);
+        readingSeekRow.setVisibility(View.GONE);
+        readingSeek=new SeekBar(this);
+        readingSeek.setMinHeight(dp(44));
+        readingSeek.setProgressTintList(android.content.res.ColorStateList.valueOf(ACCENT));
+        readingSeek.setThumbTintList(android.content.res.ColorStateList.valueOf(ACCENT));
+        readingSeek.setProgressBackgroundTintList(android.content.res.ColorStateList.valueOf(0xff414550));
+        readingSeek.setContentDescription("Reading progression");
+        readingSeekRow.addView(readingSeek,new LinearLayout.LayoutParams(0,dp(44),1));
+        seekPage=button("Go to",this::showJump);
+        seekPage.setTextSize(12);seekPage.setMinHeight(dp(44));
+        seekPage.setPadding(dp(9),dp(4),dp(9),dp(4));
+        readingSeekRow.addView(seekPage,new LinearLayout.LayoutParams(-2,-2));
+        readingSeek.setOnTouchListener((v,event)->{
+            if(event.getActionMasked()==android.view.MotionEvent.ACTION_CANCEL)seekCancelled=true;
+            return false;
+        });
+        readingSeek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
+            @Override public void onStartTrackingTouch(SeekBar bar){seekDragging=true;seekCancelled=false;}
+            @Override public void onProgressChanged(SeekBar bar,int value,boolean fromUser){
+                if(!fromUser)return;
+                bar.setContentDescription("Go to "+(mode==0?"chapter ":"page ")+(value+1)+" of "+count);
+                if(seekDragging)seekPage.setText((value+1)+" / "+count);
+                else seekTo(value);
+            }
+            @Override public void onStopTrackingTouch(SeekBar bar){
+                int target=bar.getProgress();seekDragging=false;
+                if(!seekCancelled)seekTo(target);else syncReadingSeek();
+            }
+        });
+        readerChrome.addView(readingSeekRow,new LinearLayout.LayoutParams(-1,-2));
         root.addView(readerChrome,new FrameLayout.LayoutParams(-1,-2,Gravity.TOP));
         opening=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);
         opening.setIndeterminate(true);
@@ -533,6 +571,21 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
             if(current>=0)list.setSelection(current);
         }else showJump();
     }
+    private void syncReadingSeek(){
+        if(readingSeekRow==null)return;
+        readingSeekRow.setVisibility(ready&&current>=0&&count>1?View.VISIBLE:View.GONE);
+        if(seekDragging||current<0||count<=0)return;
+        readingSeek.setMax(count-1);
+        readingSeek.setProgress(current);
+        readingSeek.setContentDescription((mode==0?"Chapter ":"Page ")+(current+1)+" of "+count);
+        seekPage.setText("Go to");
+        seekPage.setContentDescription(mode==0?"Enter chapter number":"Enter page number");
+    }
+    private void seekTo(int index){
+        if(!ready||readerClosed||index<0||index>=count)return;
+        syncReadingSeek();
+        if(index!=requestedPage||renderFailed)display(index);
+    }
     private void showJump(){
         if(!ready||count<=0)return;
         EditText field=new EditText(this);field.setSingleLine(true);
@@ -543,9 +596,9 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
             .setNegativeButton("Close",null).setPositiveButton("Go",null).create();
         dialog.setOnShowListener(v->dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener(button->{
             try{
-                int page=Integer.parseInt(field.getText().toString())-1;
-                if(page<0||page>=count){field.setError("Enter a number from 1 to "+count);return;}
-                dialog.dismiss();display(page);
+                int page=NexusReaderPagePolicy.pageIndex(Integer.parseInt(field.getText().toString().trim()),count);
+                if(page<0){field.setError("Enter a number from 1 to "+count);return;}
+                dialog.dismiss();seekTo(page);
             }catch(NumberFormatException e){field.setError("Enter a valid number");}
         }));
         dialog.show();
@@ -871,6 +924,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
         String label=mode==0&&book!=null?book.chapterTitle(index):
             mode==7&&spreadsheet!=null?spreadsheet.label(index):"";
         position.setText((index+1)+" / "+count+(label.isBlank()?"":" · "+label));
+        syncReadingSeek();
         if(canonicalSha!=null||cloudRevision!=null||deviceRevision!=null)
             getPreferences(Context.MODE_PRIVATE).edit().putInt(sourceKey,current).apply();
         if(pendingProgress!=null)progressHandler.removeCallbacks(pendingProgress);
@@ -898,6 +952,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
         if(readerClosed||isDestroyed()||requestedPage!=index||renderGeneration!=generation)return;
         renderFailed=true;opening.setVisibility(View.INVISIBLE);setReaderChrome(true);
         position.setText(message+" · "+(index+1)+" / "+count+" · Reader menu to retry");
+        syncReadingSeek();
     }
     private static String pageKey(int index,int viewportPixels,boolean horizontal){
         return index+":"+NexusReaderPagePolicy.viewportBucket(viewportPixels)+":"+horizontal;

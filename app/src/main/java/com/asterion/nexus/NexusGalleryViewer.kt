@@ -118,12 +118,13 @@ internal fun NexusGalleryDialog(
     var zoomed by remember { mutableStateOf<String?>(null) }
     var showLayouts by remember { mutableStateOf(false) }
     var scrolling by remember { mutableStateOf(false) }
-    var restoreChrome by remember { mutableStateOf(false) }
     var metadataKey by rememberSaveable { mutableStateOf<String?>(null) }
+    var metadataUri by rememberSaveable { mutableStateOf<String?>(null) }
     var pane by rememberSaveable{mutableStateOf(NexusViewerPane.Details)}
     fun inspect(item:NexusGalleryItem,section:NexusViewerPane){
         if(scrolling)return
-        selectedKey=item.key;metadataKey=item.key;pane=section;chrome=false;showLayouts=false
+        selectedKey=item.key;metadataKey=item.key;metadataUri=item.uri.toString()
+        pane=section;chrome=false;showLayouts=false
     }
     val horizontalContinuous=LocalConfiguration.current.orientation==android.content.res.Configuration.ORIENTATION_LANDSCAPE
     val navigationScope=rememberCoroutineScope()
@@ -134,8 +135,10 @@ internal fun NexusGalleryDialog(
     }
     val current=items.getOrNull(at)
     val latestItems by rememberUpdatedState(items)
-    LaunchedEffect(items,metadataKey){
-        if(metadataKey!=null&&items.none{it.key==metadataKey})metadataKey=null
+    LaunchedEffect(items,metadataKey,metadataUri){
+        if(metadataKey!=null&&items.none{it.key==metadataKey&&it.uri.toString()==metadataUri}){
+            metadataKey=null;metadataUri=null
+        }
     }
     LaunchedEffect(at,items.size,hasMore,loading,failed){
         if(!loading&&!failed&&hasMore&&at>=items.lastIndex-3)onMore()
@@ -147,9 +150,9 @@ internal fun NexusGalleryDialog(
             viewerWindow?.let(::configureNexusViewerWindow)
             onDispose{}
         }
-        // Always derive both highlight and sheet from the current selection,
-        // including a restored orientation or a late settled-page callback.
-        val metadataItem=current?.takeIf{metadataKey!=null}
+        // A viewport callback or refresh cannot redirect an open action pane
+        // to a different file. Require both the inspected key and scoped URI.
+        val metadataItem=items.firstOrNull{it.key==metadataKey&&it.uri.toString()==metadataUri}
         val horizontal=mode=="Pages"||horizontalContinuous
         BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black).safeDrawingPadding()){
             val wide=maxWidth>=600.dp&&maxWidth>maxHeight
@@ -170,15 +173,15 @@ internal fun NexusGalleryDialog(
                 }){
             if(mode=="Pages"){
                 val pager=rememberPagerState(initialPage=at.coerceIn(items.indices),pageCount={items.size})
-                LaunchedEffect(pager){
+                LaunchedEffect(pager,metadataKey){
+                    if(metadataKey!=null)return@LaunchedEffect
                     snapshotFlow{
                         pager.layoutInfo.visiblePagesInfo.firstOrNull{it.index==pager.settledPage}?.key as? String
                     }.collect{key->if(key!=null&&latestItems.any{it.key==key})selectedKey=key}
                 }
                 LaunchedEffect(pager.isScrollInProgress){
                     scrolling=pager.isScrollInProgress
-                    if(scrolling){restoreChrome=chrome;chrome=false;showLayouts=false}
-                    else if(restoreChrome){restoreChrome=false;if(metadataKey==null)chrome=true}
+                    if(scrolling){chrome=false;showLayouts=false}
                 }
                 HorizontalPager(state=pager,modifier=Modifier.fillMaxSize(),
                     userScrollEnabled=NexusReaderPagePolicy.galleryPagingAllowed(zoomed!=null,metadataKey!=null),key={items[it].key}){index->
@@ -231,8 +234,7 @@ internal fun NexusGalleryDialog(
                 }
                 LaunchedEffect(list.isScrollInProgress){
                     scrolling=list.isScrollInProgress
-                    if(scrolling){restoreChrome=chrome;chrome=false;showLayouts=false}
-                    else if(restoreChrome){restoreChrome=false;if(metadataKey==null)chrome=true}
+                    if(scrolling){chrome=false;showLayouts=false}
                 }
                 // During a continuous fling do not repeatedly open complete
                 // originals for every image that briefly crosses the viewport.
@@ -303,7 +305,7 @@ internal fun NexusGalleryDialog(
                 NexusViewerMetadata(activity,metadataItem,
                     if(bottom)Modifier.align(Alignment.BottomCenter).fillMaxWidth().heightIn(max=panelHeight)
                     else Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(width),
-                    bottom,"${at+1} / ${items.size}"+if(hasMore)"+" else "",
+                    bottom,"${items.indexOfFirst{it.key==metadataItem.key}+1} / ${items.size}"+if(hasMore)"+" else "",
                     pane=pane,onPane={pane=it}){metadataKey=null}
             }
             if(chrome&&(loading||failed)&&at>=items.lastIndex-1){
@@ -535,8 +537,9 @@ private fun NexusImageSurfaceContent(item:NexusGalleryItem,modifier:Modifier,vie
     val drawable=decoded?.drawable
     val moving=drawable as? AnimatedImageDrawable
     val bitmap=(drawable as? BitmapDrawable)?.bitmap
+    val expectsAnimation=item.mime.equals("image/gif",ignoreCase=true)||item.title.endsWith(".gif",ignoreCase=true)
     DisposableEffect(moving,lifecycle){
-        moving?.repeatCount=AnimatedImageDrawable.REPEAT_INFINITE
+        // ImageDecoder supplies the original loop count; never overwrite it.
         val observer=LifecycleEventObserver{_,event->
             when(event){
                 Lifecycle.Event.ON_START,Lifecycle.Event.ON_RESUME->moving?.start()
@@ -611,7 +614,7 @@ private fun NexusImageSurfaceContent(item:NexusGalleryItem,modifier:Modifier,vie
         when{
             moving!=null->Box(gestures){
                 AndroidView(factory={ctx->android.widget.ImageView(ctx).apply{scaleType=android.widget.ImageView.ScaleType.FIT_CENTER}},
-                    update={it.setImageDrawable(moving)},modifier=imageModifier)
+                    update={if(it.drawable!==moving)it.setImageDrawable(moving)},modifier=imageModifier)
             }
             bitmap!=null&&decoded!=null->Box(gestures){
                 Image(bitmap.asImageBitmap(),item.title,imageModifier,contentScale=ContentScale.Fit)
@@ -678,7 +681,9 @@ private fun NexusImageSurfaceContent(item:NexusGalleryItem,modifier:Modifier,vie
                 }
             }
             else->Box(gestures,contentAlignment=Alignment.Center){
-                if(preview!=null){
+                // Opening an animated original must not masquerade as a
+                // successfully opened static PNG. Loading/failure remain distinct.
+                if(preview!=null&&!expectsAnimation){
                     Image(preview.asImageBitmap(),item.title,imageModifier,contentScale=ContentScale.Fit)
                     if(feedbackVisible)Surface(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(12.dp),
                         color=NexusVisual.panel,shape=RoundedCornerShape(20.dp)){
@@ -689,7 +694,7 @@ private fun NexusImageSurfaceContent(item:NexusGalleryItem,modifier:Modifier,vie
                     Column(Modifier.padding(16.dp),horizontalAlignment=Alignment.CenterHorizontally,
                         verticalArrangement=Arrangement.spacedBy(8.dp)){
                         CircularProgressIndicator(Modifier.size(28.dp),color=NexusVisual.silver,strokeWidth=2.dp)
-                        Text("Opening original",color=NexusVisual.text,fontSize=14.sp)
+                        Text(if(expectsAnimation)"Opening animation" else "Opening original",color=NexusVisual.text,fontSize=14.sp)
                         Text(item.title,color=NexusVisual.muted,fontSize=12.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
                     }
                 }

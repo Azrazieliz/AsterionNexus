@@ -2,7 +2,7 @@ name: Nexus source-only compilation and regression
 
 on:
   push:
-    branches: [work/nexus-production-correction-20261206, work/nexus-pre-wp09-continuation-20261211, dot/nexus-wp09-defects-integration-20261212, dot/nexus-wp09-compile-proof-20261212]
+    branches: [work/nexus-production-correction-20261206, work/nexus-pre-wp09-continuation-20261211, dot/nexus-wp09-defects-integration-20261212, dot/nexus-wp09-compile-proof-20261212, work/nexus-physical-acceptance-corrections-20261212]
   workflow_dispatch:
 
 permissions:
