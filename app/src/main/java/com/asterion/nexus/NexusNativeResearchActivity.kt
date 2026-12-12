@@ -335,6 +335,7 @@ class NexusNativeResearchActivity:ComponentActivity(){
                 AlertDialog.Builder(this).setTitle("Open exact E09 revision?")
                     .setMessage("This authorizes the selected native research opening. Native actions remain owner-controlled in the research pane.")
                     .setNegativeButton("Cancel",null).setPositiveButton("Open"){_,_->
+                        var atOpening:String?=null
                         runOwner("Open signed native research workspace",{s->
                             if(restored!=null){
                                 val latest=checkNotNull(NexusNativeAcquisitionJobs.read(this,restored.getString("id")))
@@ -347,11 +348,13 @@ class NexusNativeResearchActivity:ComponentActivity(){
                                     val exact=researchScope(restored,g)
                                     val report=JSONObject(session.runtime.request(exact.request("inspect").toString()))
                                     exact.check(report)
+                                    atOpening=NexusNativeResearchContinuation.reviewAtOpening(report,
+                                        g.research.opt("ownerSubmissionGrant")==true)
                                     NexusNativeAcquisitionJobs.observeResearch(this,restored,report)
                                 }
                                 s.throwIfCanceled();session
                             }catch(problem:Throwable){session.close();throw problem}
-                        }){opened->showNative(opened)}
+                        }){opened->showNative(opened,atOpening)}
                     }.show()
             }
         }
@@ -385,13 +388,14 @@ class NexusNativeResearchActivity:ComponentActivity(){
     }
     private fun researchScope(record:JSONObject,g:NexusNativeResearch.Grant)=NexusNativeResearchContinuation.Scope(
         record.getString("job"),g.namespace,g.revision,NexusNativeResearchContinuation.Objective.parse(record.getJSONObject("researchObjective")))
-    private fun showNative(opened:NexusNativeResearch.Session){
+    private fun showNative(opened:NexusNativeResearch.Session,atOpening:String?){
         session=opened
         val root=column()
         val view=PackageView(this,opened.runtime);nativeView=view
         val job=retainedJob
         if(job!=null){
             text(root,"Exact retained run: "+job.getString("job"))
+            atOpening?.let{text(root,it)}
             button(root,"Copy run ID and open native review"){
                 checkNotNull(getSystemService(ClipboardManager::class.java)).setPrimaryClip(ClipData.newPlainText("Research run ID",job.getString("job")))
                 view.openResearch()

@@ -83,7 +83,41 @@ internal object NexusNativeResearchContinuation {
     fun continues(value:JSONObject):Boolean=value.optString("phase") in setOf("investigating","awaiting-host")&&
         value.optBoolean("canonicalWrite")==false&&value.optBoolean("externalCanonicalWrite")==false&&value.isNull("submission")
     fun reviewReady(value:JSONObject):Boolean=value.optString("phase")=="review"&&
-        value.optJSONObject("proposal")!=null&&!value.optBoolean("recoveryRequiresReplan")
+        value.optJSONObject("proposal")!=null&&!value.optBoolean("recoveryRequiresReplan")&&
+        value.optJSONArray("sourceRecovery")?.length()==0
+
+    /** Only for a freshly inspected and scope-checked signed run. Do not count
+     * historical candidates as undecided, or treat a missing decision as a
+     * rejection. Stale choices can refer to removed candidates, so stay separate. */
+    fun reviewAtOpening(report:JSONObject,ownerSubmission:Boolean):String{
+        val header="At opening · signed checkpoint "+report.getLong("sequence")+" · "+report.getString("phase")
+        if(report.getString("phase")!="review")return header
+        val unknown=header+"\nReview counts unavailable. Inspect the native roster."
+        val recovery=report.optJSONArray("sourceRecovery")?:return unknown
+        val candidates=report.optJSONObject("proposal")?.optJSONArray("candidates")?:return unknown
+        val decisions=report.optJSONObject("decisions")?:return unknown
+        val stale=report.optJSONArray("staleSelections")?:return unknown
+        if(!report.has("placementDecision"))return unknown
+        var undecided=0
+        val seen=HashSet<String>()
+        for(i in 0 until candidates.length()){
+            val key=candidates.optJSONObject(i)?.opt("key") as? String?:return unknown
+            if(key.isBlank()||!seen.add(key))return unknown
+            when(decisions.opt(key)){
+                null,"undecided"->undecided++
+                "include","exclude"->Unit
+                else->return unknown
+            }
+        }
+        return buildString{
+            append(header)
+            append("\n"+undecided+" of "+candidates.length()+" undecided · "+stale.length()+" stale choices")
+            if(report.isNull("placementDecision"))append(" · placement pending")
+            if(recovery.length()>0)append("\nRestore originals before review: "+recovery.length())
+            if(report.optBoolean("recoveryRequiresReplan"))append("\nOriginal evidence needs replanning.")
+            if(!ownerSubmission)append("\nInspection only. Owner submission not granted.")
+        }
+    }
     fun submissionPin(value:JSONObject):String?{
         val submission=value.optJSONObject("submission")?:return null
         val body=submission.getJSONObject("body")

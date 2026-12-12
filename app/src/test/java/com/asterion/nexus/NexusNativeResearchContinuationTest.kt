@@ -13,6 +13,7 @@ class NexusNativeResearchContinuationTest {
         .put("protocol","asterion.native-research/1").put("run",scope.run).put("producer",scope.namespace)
         .put("producerRevision",scope.revision).put("phase",phase).put("sequence",sequence)
         .put("objective",objective.json()).put("submission",JSONObject.NULL).put("researchComplete",false)
+        .put("sourceRecovery",JSONArray())
         .put("canonicalWrite",false).put("externalCanonicalWrite",false).put("proposal",JSONObject().put("candidates",JSONArray()))
     @Test fun retainedReviewMustMatchItsRunGrantObjectiveAndProducer(){
         val run="research-00000000-0000-4000-8000-000000000001"
@@ -59,6 +60,26 @@ class NexusNativeResearchContinuationTest {
         assertFalse(result.receipt.getBoolean("researchComplete"))
         assertFalse(result.receipt.getBoolean("authoritativeLiveState"))
         assertEquals(3,receipts.size)
+    }
+    @Test fun signedOpeningCountsOnlyCurrentUndecidedAndBlocksMissingOriginals(){
+        val live=report("review",9)
+            .put("proposal",JSONObject().put("candidates",JSONArray().put(JSONObject().put("key","a"))
+                .put(JSONObject().put("key","b")).put(JSONObject().put("key","c")).put(JSONObject().put("key","d"))))
+            .put("decisions",JSONObject().put("a","include").put("b","exclude").put("c","undecided").put("old","include"))
+            .put("staleSelections",JSONArray().put("old"))
+            .put("placementDecision",JSONObject.NULL)
+        scope.check(live)
+        assertTrue(NexusNativeResearchContinuation.reviewReady(live))
+        val shown=NexusNativeResearchContinuation.reviewAtOpening(live,false)
+        assertTrue(shown.contains("2 of 4 undecided · 1 stale choices"))
+        assertTrue(shown.contains("placement pending"))
+        assertTrue(shown.contains("Inspection only"))
+        live.getJSONArray("sourceRecovery").put("missing-original")
+        assertFalse(NexusNativeResearchContinuation.summary(live).getBoolean("reviewReady"))
+        assertTrue(NexusNativeResearchContinuation.reviewAtOpening(live,true).contains("Restore originals before review: 1"))
+        live.remove("sourceRecovery")
+        assertFalse(NexusNativeResearchContinuation.reviewReady(live))
+        assertTrue(NexusNativeResearchContinuation.reviewAtOpening(live,true).contains("counts unavailable"))
     }
     @Test fun alreadySubmittedOrApprovedJournalNeverAdvancesAutomatically(){
         for(phase in listOf("review","submitted","approved","admitting","admitted","complete","cancelled")){
