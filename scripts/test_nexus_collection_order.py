@@ -64,7 +64,11 @@ class CollectionOrderTest(unittest.TestCase):
     def setUpClass(cls):
         def installer(path,name):
             s=path.read_text();start=s.index("    static void install(SQLiteDatabase db){");end=s.index("    static String stamp",start)
-            return s[start:end].replace("static void install(","static void "+name+"(",1)
+            # Copy the production installer's declared constants as well as
+            # its SQL. Do not duplicate trigger tables or event names here.
+            declarations = "\n".join(line for line in s[:start].splitlines()
+                                     if line.strip().startswith("private static final String[] "))
+            return declarations+"\n"+s[start:end].replace("static void install(","static void "+name+"(",1)
         code=HARNESS.replace("/* CORE_REVISION */",installer(FUSION/"FusionCollectionRevision.java","installCore"))
         code=code.replace("/* REGISTRY_REVISION */",installer(APP/"NexusCollectionRevision.java","installRegistry"))
         registry=(APP/"NexusRegistry.java").read_text();start=registry.index('    public List<Item> collectionPage(String kind,String value,long after,int limit,')
