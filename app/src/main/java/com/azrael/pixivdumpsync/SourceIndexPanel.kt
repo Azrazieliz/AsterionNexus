@@ -10,6 +10,31 @@ import com.asterion.videoflow.VideoDb
 import com.asterion.videoflow.VideoEngine
 import kotlin.concurrent.thread
 
+
+/** One immutable selection per read. Module assignment only decides which
+ * sources appear; each original remains bound to its verified recipe area. */
+internal data class AdaptivePanelPage(val sources:List<IndexedSource>,val site:IndexedSource?,
+                                     val page:Int,val query:String,val rows:List<IndexedItem>){
+    companion object {
+        fun read(registered:List<IndexedSource>,modules:Set<String>,focus:String?,selected:String?,
+                 pages:Map<String,Int>,queries:Map<String,String>,
+                 fetch:(IndexedSource,Int,String)->List<IndexedItem>):AdaptivePanelPage{
+            val sources=registered.filter{it.moduleArea in modules&&AdaptiveProviderActions.isRegistration(it.adapter)}
+                .distinctBy{it.url}
+            val site=when{
+                focus!=null->sources.singleOrNull{com.asterion.nexus.NexusWebsiteOpen.key(it.url)==focus}
+                selected!=null->sources.singleOrNull{it.url==selected}
+                else->sources.firstOrNull()
+            }?:return AdaptivePanelPage(sources,null,0,"",emptyList())
+            val page=pages[site.url]?:0
+            val query=queries[site.url].orEmpty()
+            val rows=if(site.adapter==AdaptiveProviderActions.PENDING)emptyList()
+                else fetch(site,Math.multiplyExact(page,24),query)
+            return AdaptivePanelPage(sources,site,page,query,rows)
+        }
+    }
+}
+
 /** Kuroha-style thumbnails and one set of controls per content module, never per web site. */
 object SourceIndexPanel {
     private val ui=NocturneDesign
@@ -22,7 +47,9 @@ object SourceIndexPanel {
      * layout or repeatedly load thumbnails on every source record.
      */
     fun render(a:Activity,parent:LinearLayout,areas:List<String>,label:String){
-        renderLive(a,parent){surface,refresh->renderSnapshot(a,surface,areas,label,refresh)}
+        renderLive<Unit>(a,parent,{_,_,done->done(Result.success(Unit))}){surface,refresh,_->
+            renderSnapshot(a,surface,areas,label,refresh)
+        }
     }
 
     /** The verified provider list lives in its specialist module, not a
@@ -94,31 +121,34 @@ object SourceIndexPanel {
                 .setItems(areas.map{AdaptiveProviderRouting.modules[it]?:it}.toTypedArray()){_,which->enter(areas[which])}
                 .setNegativeButton("Cancel",null).show()
         }
-        renderLive(a,parent){surface,refresh->
+        val app=a.applicationContext
+        val modules=areas.toSet()
+        renderLive<AdaptivePanelPage>(a,parent,{loading,refresh,done->
             redrawAdaptive=refresh
-            val sources=areas.flatMap{SourceIndex.status(a,it)}
-                .filter{AdaptiveProviderActions.isRegistration(it.adapter)}.distinctBy{it.url}
             val requested=focusKey
-            if(requested!=null){
-                val focused=sources.singleOrNull{com.asterion.nexus.NexusWebsiteOpen.key(it.url)==requested}
-                if(focused!=null){
-                    selectedSite=focused.url
-                    focusKey=null
+            val chosen=selectedSite
+            val positions=pages.toMap()
+            val terms=queries.toMap()
+            AsterionAccountPanels.readWhileAttached(loading,{
+                AdaptivePanelPage.read(SourceIndex.status(app,"ALL"),modules,requested,chosen,positions,terms){site,offset,query->
+                    SourceIndexDb(app).use{it.adaptiveBrowsePage(site.url,site.area,offset,25,query)}
                 }
-            }
-            if(focusKey!=null||selectedSite!=null&&sources.none{it.url==selectedSite}){
+            },done)
+        }){surface,refresh,snapshot->
+            val sources=snapshot.sources
+            val site=snapshot.site
+            if(site==null&&(focusKey!=null||selectedSite!=null)){
                 surface.addView(ui.text(a,"The selected website is no longer available",13f,ui.secondary),ui.lp(a,4))
                 surface.addView(ui.action(a,"Show module websites",false){
                     selectedSite=null;focusKey=null;refresh()
                 },ui.lp(a,6))
                 return@renderLive
             }
-            if(sources.isEmpty()){
+            if(site==null){
                 surface.addView(ui.text(a,"No added websites in this module",12f,ui.secondary),ui.lp(a,4))
                 return@renderLive
             }
-            val site=sources.firstOrNull{it.url==selectedSite}?:sources.first()
-            selectedSite=site.url
+            selectedSite=site.url;focusKey=null
             if(sources.size>1)surface.addView(ui.action(a,label(site,sources)+" · Select website",false){
                 AlertDialog.Builder(a).setTitle("Website catalogue")
                     .setItems(sources.map{label(it,sources)+" · "+it.moduleArea}.toTypedArray()){_,which->
@@ -140,7 +170,7 @@ object SourceIndexPanel {
                     (site.error?.let(AdaptiveProviderActions::statusLabel)?:if(site.historyComplete)"History indexed" else "History pending"),
                     12f,ui.secondary),ui.lp(a,4))
                 val commands=ui.row(a)
-                val page=pages[site.url]?:0
+                val page=snapshot.page
                 commands.addView(ui.action(a,"Backfill site",false){
                     thread(name="nexus-registered-provider"){
                         val result=runCatching{AdaptiveProviderActions.backfill(a.applicationContext,site.url)}
@@ -187,11 +217,11 @@ object SourceIndexPanel {
                     if(action==android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH){searchNow();true}else false
                 }
                 card.addView(search,ui.lp(a,6))
-                val query=queries[site.url].orEmpty()
+                val query=snapshot.query
                 if(query.isNotEmpty())card.addView(ui.action(a,"Clear search",false){
                     queries.remove(site.url);drafts.remove(site.url);pages[site.url]=0;refresh()
                 },ui.lp(a,4))
-                val rows=SourceIndexDb(a).use{it.adaptiveBrowsePage(site.url,site.area,page*24,25,query)}
+                val rows=snapshot.rows
                 for(item in rows.take(24)){
                     val row=ui.row(a)
                     val title=ui.action(a,item.title,false){details(a,item)}
@@ -281,18 +311,43 @@ object SourceIndexPanel {
             }.show()
     }
 
-    private fun renderLive(a:Activity,parent:LinearLayout,
-                           content:(LinearLayout,()->Unit)->Unit){
+    private fun <T> renderLive(a:Activity,parent:LinearLayout,
+                               request:(TextView,()->Unit,(Result<T>)->Unit)->Unit,
+                               content:(LinearLayout,()->Unit,T)->Unit){
         val surface=LinearLayout(a).apply{orientation=LinearLayout.VERTICAL}
         parent.addView(surface)
-        fun redraw(){
+        var loading:TextView?=null
+        fun redraw():Unit{
             if(a.isFinishing||a.isDestroyed||surface.parent!==parent)return
-            val scroll=generateSequence(surface.parent as? android.view.View){it.parent as? android.view.View}
-                .filterIsInstance<ScrollView>().firstOrNull()
-            val scrollY=scroll?.scrollY
-            surface.removeAllViews()
-            content(surface,::redraw)
-            if(scroll!=null&&scrollY!=null)surface.post{if(surface.isAttachedToWindow)scroll.scrollTo(scroll.scrollX,scrollY)}
+            loading?.let{surface.removeView(it)}
+            val marker=ui.text(a,"Reading saved catalogue…",12f,ui.secondary)
+            loading=marker
+            surface.addView(marker,0,ui.lp(a,4))
+            fun complete(result:Result<T>):Unit{
+                if(loading!==marker||a.isFinishing||a.isDestroyed||surface.parent!==parent)return
+                val scroll=generateSequence(surface.parent as? android.view.View){it.parent as? android.view.View}
+                    .filterIsInstance<ScrollView>().firstOrNull()
+                val position=scroll?.scrollY
+                val next=LinearLayout(a).apply{orientation=LinearLayout.VERTICAL}
+                // The observer and Retry do not run inside the module's
+                // initial render guard. A failed read must remain actionable.
+                try{
+                    content(next,::redraw,result.getOrThrow())
+                }catch(failure:Exception){
+                    android.util.Log.w("AsterionSources","catalogue_read_failed type="+failure.javaClass.simpleName)
+                    next.removeAllViews()
+                    next.addView(ui.text(a,"Saved catalogue unavailable",14f,ui.white,true),ui.lp(a,4))
+                    next.addView(ui.action(a,"Retry catalogue",false){redraw()},ui.lp(a,4))
+                }
+                if(loading!==marker)return
+                loading=null
+                surface.removeAllViews()
+                surface.addView(next)
+                if(scroll!=null&&position!=null)surface.post{
+                    if(next.isAttachedToWindow&&next.parent===surface)scroll.scrollTo(scroll.scrollX,position)
+                }
+            }
+            try{request(marker,::redraw,::complete)}catch(failure:Exception){complete(Result.failure(failure))}
         }
         redraw()
         val pending=java.util.concurrent.atomic.AtomicBoolean(false)
@@ -305,6 +360,8 @@ object SourceIndexPanel {
                     pending.set(false)
                     return
                 }
+                // An event burst cannot starve the active local snapshot.
+                if(loading!=null){surface.postDelayed(this,450L);return}
                 val now=android.os.SystemClock.elapsedRealtime()
                 val remaining=2500L-(now-lastRefresh)
                 if(remaining>0L){
