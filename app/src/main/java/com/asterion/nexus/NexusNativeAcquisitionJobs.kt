@@ -274,11 +274,10 @@ internal object NexusNativeAcquisitionJobs {
         return ResearchOpening(file,g,grantUri,Uri.parse(j.getString("keyUri")),Uri.parse(j.getString("researchHostKeyUri")),
             deps,calibrationUri,calibration,NexusNativeResearchContinuation.Objective.parse(j.getJSONObject("researchObjective")),run)
     }
-    @Synchronized fun continueReviewedResearch(c:Context,id:String,action:String){
-        val row=read(c,id)?:error("Retained investigation unavailable")
-        require(row.optString("kind")=="research"&&row.optString("state")=="boundary")
-        val receipt=checkNotNull(NexusNativeResearchContinuation.retainedSummary(row)){"Reopen the signed research journal before continuing"}
-        require(NexusNativeResearchContinuation.reviewedAction(receipt)==action){"Inspect the current signed research boundary first"}
+    @Synchronized fun continueReviewedResearch(c:Context,choice:NexusNativeResearchContinuation.ReviewedRequest){
+        val row=read(c,choice.id)?:error("Retained investigation unavailable")
+        choice.requireCurrent(row)
+        val action=choice.action
         val opening=researchOpening(c,row,CancellationSignal())
         require(opening.grant.research.optBoolean("ownerSubmissionGrant")){"Owner submission authority required"}
         if(action=="admit")NexusNativeResearch.requireCanonicalAdmissionOpening(c,opening.grant)
@@ -286,7 +285,7 @@ internal object NexusNativeAcquisitionJobs {
             "Pause the active investigation for this exact opening first"
         }
         val old=P.copy(row)
-        row.put("researchReviewedAction",action).put("researchSubmissionPin",receipt.getString("submissionPin"))
+        row.put("researchReviewedAction",action).put("researchSubmissionPin",choice.submissionPin)
             .put("mode","advance").put("state","queued").put("generation",Math.addExact(row.getLong("generation"),1L))
             .put("updated",System.currentTimeMillis()).remove("error")
         write(c,row);cancelActivation(c,old);schedule(c,row)
@@ -543,8 +542,10 @@ internal object NexusNativeAcquisitionJobs {
     }
     /** Refresh a historical host observation after the native owner pane
      * has inspected its signed run. Do not overwrite active generations. */
-    fun observeResearch(c:Context,previous:JSONObject,report:JSONObject){
-        if(saveResearchObservation(c,previous,report))runCatching{NexusResearchReviewNotice.changed(c)}
+    fun observeResearch(c:Context,previous:JSONObject,report:JSONObject):Boolean{
+        if(!saveResearchObservation(c,previous,report))return false
+        runCatching{NexusResearchReviewNotice.changed(c)}
+        return true
     }
     @Synchronized private fun saveResearchObservation(c:Context,previous:JSONObject,report:JSONObject):Boolean{
         val id=previous.getString("id")

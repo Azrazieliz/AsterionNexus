@@ -42,6 +42,44 @@ class NexusNativeResearchContinuationTest {
         update.getJSONObject("receipt").getJSONObject("objective").put("seriesScope","SE0042")
         assertFalse(NexusResearchReviewNotice.ready(update))
     }
+    @Test fun confirmationCannotBeRetargetedWithinTheSameJobOrAction(){
+        val run="research-00000000-0000-4000-8000-000000000001"
+        val grant="b".repeat(64)
+        val family=NexusCorpusProtocol.digest("research:"+grant)
+        val signed=submitted("approved",4).put("run",run)
+        signed.getJSONObject("submission").getJSONObject("body").put("run",run)
+        val job=JSONObject().put("kind","research").put("state","boundary").put("job",run)
+            .put("grantPin",grant).put("family",family).put("id",NexusCorpusProtocol.digest(family+":"+run))
+            .put("namespace",scope.namespace).put("revision",scope.revision).put("researchObjective",objective.json())
+            .put("generation",1L).put("receipt",NexusNativeResearchContinuation.summary(signed))
+        val choice=checkNotNull(NexusNativeResearchContinuation.reviewRequest(job))
+        fun copy()=JSONObject(job.toString())
+        choice.requireCurrent(copy())
+        assertEquals("admit",choice.action)
+        fun rejects(changed:JSONObject)=assertThrows(IllegalArgumentException::class.java){choice.requireCurrent(changed)}
+        rejects(copy().put("state","running"))
+        rejects(copy().put("generation",2))
+        rejects(copy().put("generation","1"))
+        for((field,value) in listOf("submissionPin" to "c".repeat(64),"phase" to "admitting","sequence" to 5)){
+            val other=copy();other.getJSONObject("receipt").put(field,value)
+            assertEquals(choice.action,NexusNativeResearchContinuation.reviewRequest(other)?.action)
+            rejects(other)
+        }
+        val other=copy()
+        other.getJSONObject("receipt").getJSONObject("objective").put("reference","Other")
+        other.getJSONObject("researchObjective").put("reference","Other")
+        rejects(other)
+        val receipt=job.getJSONObject("receipt")
+        receipt.put("submissionPin","c".repeat(64))
+        rejects(job) // mutating the old JSONObject cannot mutate the owner's frozen request
+    }
+    @Test fun reviewNoticeNeedsRealRosterAndNoPriorSubmissionOrWrite(){
+        assertFalse(NexusNativeResearchContinuation.reviewReady(report("review",4).put("proposal",JSONObject())))
+        assertFalse(NexusNativeResearchContinuation.reviewReady(report("review",4).put("canonicalWrite",true)))
+        assertFalse(NexusNativeResearchContinuation.reviewReady(report("review",4).put("externalCanonicalWrite",true)))
+        assertFalse(NexusNativeResearchContinuation.reviewReady(submitted("review",4)))
+        assertFalse(NexusNativeResearchContinuation.reviewReady(report("review",4).put("recoveryRequiresReplan","false")))
+    }
     @Test fun investigationStopsAtActualOwnerReviewAndNeverSubmits(){
         val calls=mutableListOf<String>()
         val receipts=mutableListOf<JSONObject>()

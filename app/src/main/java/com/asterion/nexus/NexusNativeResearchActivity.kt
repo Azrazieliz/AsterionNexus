@@ -418,15 +418,26 @@ class NexusNativeResearchActivity:ComponentActivity(){
                     val exact=researchScope(job,g)
                     val report=JSONObject(opened.runtime.request(exact.request("inspect").toString()))
                     exact.check(report)
-                    NexusNativeAcquisitionJobs.observeResearch(applicationContext,job,report)
+                    val saved=NexusNativeAcquisitionJobs.observeResearch(applicationContext,job,report)
                     val fresh=NexusNativeAcquisitionJobs.read(applicationContext,job.getString("id"))
                     runOnUiThread{
-                        if(!isFinishing&&!isDestroyed&&operation==null&&nativeView==null&&retainedJob?.optString("id")==job.getString("id")){
-                            retainedJob=fresh;showForm("Current signed research observation retained.")
+                        if(!isFinishing&&!isDestroyed&&operation==null&&nativeView==null&&retainedJob===job){
+                            retainedJob=fresh
+                            showForm(when{
+                                fresh==null->"Retained investigation unavailable. Reopen research jobs."
+                                !saved->"The retained job changed. Reopen the current checkpoint before continuing."
+                                else->"Signed observation retained at checkpoint "+report.getLong("sequence")+"."
+                            })
                         }
                     }
                 }
-            }catch(e:Exception){android.util.Log.w("NexusNativeResearch","Signed review observation deferred",e)}
+            }catch(e:Exception){
+                android.util.Log.w("NexusNativeResearch","Signed review observation deferred",e)
+                runOnUiThread{
+                    if(!isFinishing&&!isDestroyed&&operation==null&&nativeView==null&&job!=null&&retainedJob===job)
+                        showForm("Could not refresh the signed observation. Reopen the retained investigation to retry.")
+                }
+            }
             finally{runCatching{opened?.close()}.onFailure{
                 android.util.Log.w("NexusNativeResearch","Native research resources could not all close",it)
             }}

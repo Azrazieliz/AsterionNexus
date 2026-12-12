@@ -79,7 +79,7 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
         var jobFilter by rememberSaveable{mutableStateOf(NexusNativeJobPresentation.CURRENT)}
         var jobLimit by rememberSaveable{mutableIntStateOf(12)}
         var stopJobId by remember{mutableStateOf<String?>(null)}
-        var reviewedResearch by remember{mutableStateOf<Pair<String,String>?>(null)}
+        var reviewedResearch by remember{mutableStateOf<NexusNativeResearchContinuation.ReviewedRequest?>(null)}
         var accessRepair by remember{mutableStateOf<NexusNativeAcquisitionJobs.AccessRepair?>(null)}
         var pendingRepairId by rememberSaveable{mutableStateOf<String?>(null)}
         var pendingRepairGeneration by rememberSaveable{mutableLongStateOf(-1L)}
@@ -435,13 +435,16 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                     }
                 },confirmButton={TextButton(onClick={accessRepair=null}){Text("Close")}})
         }
-        reviewedResearch?.let{(id,operation)->
+        reviewedResearch?.let{choice->
+            val operation=choice.action
+            val checkpoint=choice.scope.objective.reference.take(70)+" · "+choice.phase+" · checkpoint "+
+                choice.sequence+" · submission "+choice.submissionPin.take(12)+"\n\n"
             AlertDialog(onDismissRequest={reviewedResearch=null},title={Text(if(operation=="learn")"Learn the signed owner submission?" else "Admit the reviewed identities through K07?")},
-                text={Text(if(operation=="learn")
+                text={Text(checkpoint+if(operation=="learn")
                     "Continue the exact frozen owner-reviewed roster. The native runtime verifies its signed submission and learns only that selection. No canonical write or Character construction is authorized."
                     else "Continue the actual signed roster's native K07 admission. This requires the existing separate canonical admission grant and actual K07 owner signer. Canonical identities may be allocated; no new roster decision or construction authority is inferred.")},
                 confirmButton={TextButton(enabled=!batchBusy&&!foregroundBusy,onClick={
-                    reviewedResearch=null;changeJob{NexusNativeAcquisitionJobs.continueReviewedResearch(applicationContext,id,operation)}
+                    reviewedResearch=null;changeJob{NexusNativeAcquisitionJobs.continueReviewedResearch(applicationContext,choice)}
                 }){Text("Continue")}},dismissButton={TextButton(onClick={reviewedResearch=null}){Text("Cancel")}})
         }
         stopJobId?.let{id->
@@ -617,10 +620,11 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                                 TextButton(enabled=!foregroundBusy&&!batchBusy,onClick={inspectAccess(id)}){Text("Repair document access")}
                             if(!job.optBoolean("unreadable")){
                                 if(job.optString("kind")=="research"){
-                                    val next=observations[job]?.let(NexusNativeResearchContinuation::reviewedAction)
-                                    if(state=="boundary"&&next!=null){
+                                    val choice=remember(job){NexusNativeResearchContinuation.reviewRequest(job)}
+                                    if(choice!=null){
+                                        val next=choice.action
                                         TextButton(enabled=!foregroundBusy&&!batchBusy&&(next!="admit"||job.optBoolean("canonicalAdmissionGranted")),onClick={
-                                            reviewedResearch=id to next
+                                            reviewedResearch=choice
                                         }){Text(if(next=="learn")"Continue signed submission" else "Continue authorized K07 admission")}
                                         if(next=="admit"&&!job.optBoolean("canonicalAdmissionGranted"))
                                             Text("Separate canonical admission authority required.")

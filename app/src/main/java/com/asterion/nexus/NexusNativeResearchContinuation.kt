@@ -76,14 +76,22 @@ internal object NexusNativeResearchContinuation {
             require(scope.namespace.isNotBlank()&&NexusCorpusProtocol.sha.matches(scope.revision))
             scope.checkOrigin(row)
             require(row.get("authoritativeLiveState")==false&&row.get("reviewReady") is Boolean)
-            if(row.get("reviewReady")==true)require(row.getString("phase")=="review"&&!row.has("submissionPin"))
+            if(row.get("reviewReady")==true){
+                val count=row.opt("candidateCount")
+                require(row.getString("phase")=="review"&&!row.has("submissionPin")&&
+                    row.get("canonicalWrite")==false&&row.get("externalCanonicalWrite")==false&&
+                    (count is Int||count is Long)&&row.getLong("candidateCount")>=0L)
+            }
             row
         }catch(_:Exception){null}
     }
     fun continues(value:JSONObject):Boolean=value.optString("phase") in setOf("investigating","awaiting-host")&&
         value.optBoolean("canonicalWrite")==false&&value.optBoolean("externalCanonicalWrite")==false&&value.isNull("submission")
     fun reviewReady(value:JSONObject):Boolean=value.optString("phase")=="review"&&
-        value.optJSONObject("proposal")!=null&&!value.optBoolean("recoveryRequiresReplan")&&
+        value.optJSONObject("proposal")?.optJSONArray("candidates")!=null&&
+        value.has("submission")&&value.isNull("submission")&&
+        value.opt("canonicalWrite")==false&&value.opt("externalCanonicalWrite")==false&&
+        (value.opt("recoveryRequiresReplan")?:false)==false&&
         value.optJSONArray("sourceRecovery")?.length()==0
 
     /** Only for a freshly inspected and scope-checked signed run. Do not count
@@ -134,7 +142,29 @@ internal object NexusNativeResearchContinuation {
         "submitted"->"learn"
         "approved","admitting"->"admit"
         else->null
-    }?.takeIf{value.optString("submissionPin").matches(Regex("[0-9a-f]{64}"))}
+    }?.takeIf{(value.opt("submissionPin") as? String)?.matches(NexusCorpusProtocol.sha)==true}
+
+    /** Freeze exactly what the owner saw. A new valid receipt can replace the
+     * previous one under the same job ID, even without changing the action. */
+    data class ReviewedRequest(val id:String,val generation:Long,val scope:Scope,val sequence:Long,
+                               val phase:String,val action:String,val submissionPin:String){
+        fun requireCurrent(job:JSONObject){
+            require(reviewRequest(job)==this){
+                "The signed submission or checkpoint changed. Reopen review and confirm the current roster."
+            }
+        }
+    }
+    fun reviewRequest(job:JSONObject):ReviewedRequest?{
+        if(job.opt("state")!="boundary")return null
+        val generation=job.opt("generation")
+        if((generation !is Int&&generation !is Long)||job.getLong("generation")<=0L)return null
+        val row=retainedSummary(job)?:return null
+        val action=reviewedAction(row)?:return null
+        val scope=Scope(job.getString("job"),job.getString("namespace"),job.getString("revision"),
+            Objective.parse(job.getJSONObject("researchObjective")))
+        return ReviewedRequest(job.getString("id"),job.getLong("generation"),scope,row.getLong("sequence"),
+            row.getString("phase"),action,row.getString("submissionPin"))
+    }
     fun summary(value:JSONObject):JSONObject{
         val result=JSONObject().put("protocol",value.getString("protocol")).put("run",value.getString("run"))
             .put("producer",value.getString("producer")).put("producerRevision",value.getString("producerRevision"))
