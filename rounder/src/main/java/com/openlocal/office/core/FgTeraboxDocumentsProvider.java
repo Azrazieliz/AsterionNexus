@@ -138,6 +138,7 @@ public final class FgTeraboxDocumentsProvider extends DocumentsProvider {
     public static FgCloudRevision.Selection revisionForUri(Uri uri)throws IOException{
         if(uri==null||!AUTHORITY.equals(uri.getAuthority()))throw new IOException("Not a TeraBox document");
         String id=DocumentsContract.getDocumentId(uri);
+        if(FgIndexedDocument.isExact(id))throw new IOException("Indexed files require an exact descriptor");
         return revisionForDocument(id,path(id));
     }
     private static FgCloudRevision.Selection revisionForDocument(String id,String path)throws IOException{
@@ -157,6 +158,7 @@ public final class FgTeraboxDocumentsProvider extends DocumentsProvider {
     }
     private static String scopeOf(String documentId)throws IOException{
         if(documentId==null)return null;
+        if(FgIndexedDocument.isExact(documentId))return FgIndexedDocument.parse(documentId).scope;
         int start=documentId.startsWith("tb3:")?4:documentId.startsWith("tbmore3:")?8:-1;
         if(start<0)return null;
         int split=documentId.indexOf(':',start);
@@ -178,21 +180,28 @@ public final class FgTeraboxDocumentsProvider extends DocumentsProvider {
         return new ScopedFile(scope,path(id),size);
     }
     public static FgTeraboxClient clientForUri(Context context,Uri uri)throws IOException{
-        String scope=scopeOf(DocumentsContract.getDocumentId(uri));
-        return scope==null?legacyClient(context):FgTeraboxClient.forScope(context,scope);
+        String id=DocumentsContract.getDocumentId(uri);
+        if(FgIndexedDocument.isExact(id))throw new IOException("Indexed files require an exact descriptor");
+        String scope=scopeOf(id);
+        return scope==null?legacyClient(context,id):FgTeraboxClient.forScope(context,scope);
     }
-    private static synchronized FgTeraboxClient legacyClient(Context context)throws IOException{
-        FgTeraboxClient primary=new FgTeraboxClient(context);
-        String current=primary.metadataScope();primary.requireScope(current);
+    private static boolean indexedTree(String folder){
+        return folder.equals(FgIndexedDocument.ROOT)||folder.startsWith(FgIndexedDocument.ROOT+"/");
+    }
+    private static synchronized FgTeraboxClient legacyClient(Context context,String documentId)throws IOException{
         android.content.SharedPreferences prefs=context.getSharedPreferences("nexus_legacy_cloud_grants",Context.MODE_PRIVATE);
         String pinned=prefs.getString("scope",null);
+        // Neither the file nor its legacy tree/folder checks can manufacture a KK account binding.
+        if(pinned==null&&indexedTree(path(documentId)))throw new IOException("Existing legacy grant required");
+        FgTeraboxClient primary=new FgTeraboxClient(context);
+        String current=primary.metadataScope();primary.requireScope(current);
         if(pinned==null){if(!prefs.edit().putString("scope",current).commit())throw new IOException("Cannot bind legacy cloud grants");pinned=current;}
         primary.requireScope(pinned);
         return FgTeraboxClient.forScope(context,pinned);
     }
     private FgTeraboxClient clientForDocument(String documentId)throws IOException{
         String scope=scopeOf(documentId);
-        return scope==null?legacyClient(getContext()):FgTeraboxClient.forScope(getContext(),scope);
+        return scope==null?legacyClient(getContext(),documentId):FgTeraboxClient.forScope(getContext(),scope);
     }
     private static boolean isContinuation(String documentId){
         return documentId!=null&&(documentId.startsWith("tbmore:")||documentId.startsWith("tbmore3:"));
@@ -219,6 +228,7 @@ public final class FgTeraboxDocumentsProvider extends DocumentsProvider {
     }
     private static String path(String docId) throws IOException {
         if(docId==null)throw new IOException("Missing TeraBox document ID");
+        if(FgIndexedDocument.isExact(docId))return FgIndexedDocument.parse(docId).path;
         String p;
         if(isContinuation(docId)){
             firstPage(docId);
@@ -256,7 +266,9 @@ public final class FgTeraboxDocumentsProvider extends DocumentsProvider {
     public static String cloudPath(Uri uri)throws IOException{
         if(uri==null||!AUTHORITY.equals(uri.getAuthority()))
             throw new IOException("Not an Asterion TeraBox document");
-        return path(DocumentsContract.getDocumentId(uri));
+        String id=DocumentsContract.getDocumentId(uri);
+        if(FgIndexedDocument.isExact(id))throw new IOException("Indexed files require an exact descriptor");
+        return path(id);
     }
     public static long sizeHint(Uri uri){
         if(uri==null||!AUTHORITY.equals(uri.getAuthority()))return -1;
@@ -264,6 +276,9 @@ public final class FgTeraboxDocumentsProvider extends DocumentsProvider {
         catch(Exception ignored){return -1;}
     }
     private static long hintedLength(String docId){
+        if(FgIndexedDocument.isExact(docId)){
+            try{return FgIndexedDocument.parse(docId).size;}catch(IOException malformed){return -1;}
+        }
         if(docId==null||!(docId.startsWith("tb2:")||docId.startsWith("tb3:")))return -1;
         try{return FgCloudRevision.parseLength(docId.substring(docId.lastIndexOf('.')+1));}
         catch(Exception ignored){return -1;}
@@ -276,6 +291,7 @@ public final class FgTeraboxDocumentsProvider extends DocumentsProvider {
             String documentId,android.graphics.Point sizeHint,CancellationSignal signal)
             throws java.io.FileNotFoundException {
         try{
+            if(FgIndexedDocument.isExact(documentId))throw new IOException("Indexed originals have no path-only preview");
             if(isContinuation(documentId))
                 throw new IOException("Pagination folders have no preview");
             String cloud=path(documentId);
@@ -353,6 +369,10 @@ public final class FgTeraboxDocumentsProvider extends DocumentsProvider {
         add(row, rows, DocumentsContract.Document.COLUMN_MIME_TYPE,
             dir ? DocumentsContract.Document.MIME_TYPE_DIR : FgTeraboxClient.mime(name));
         if (!dir) add(row, rows, DocumentsContract.Document.COLUMN_SIZE, item.optLong("size", -1));
+        if(!dir&&rows.getColumnIndex("md5")>=0&&cloudPath.startsWith(FgIndexedDocument.ROOT+"/")){
+            String digest=item.optString("md5","").toLowerCase(Locale.ROOT);
+            if(digest.matches("[0-9a-f]{32}"))add(row,rows,"md5",digest);
+        }
         add(row, rows, DocumentsContract.Document.COLUMN_LAST_MODIFIED,
             item.optLong("server_mtime", 0) * 1000L);
         add(row, rows, DocumentsContract.Document.COLUMN_FLAGS,
@@ -380,7 +400,7 @@ public final class FgTeraboxDocumentsProvider extends DocumentsProvider {
                 addContinuation(rows,p,firstPage(documentId),scopeOf(documentId));
                 return rows;
             }
-            if(scopeOf(documentId)!=null){
+            if(scopeOf(documentId)!=null||FgIndexedDocument.isExact(documentId)){
                 clientForDocument(documentId);
                 MatrixCursor.RowBuilder row=rows.newRow();
                 add(row,rows,DocumentsContract.Document.COLUMN_DOCUMENT_ID,documentId);
@@ -388,7 +408,7 @@ public final class FgTeraboxDocumentsProvider extends DocumentsProvider {
                 add(row,rows,DocumentsContract.Document.COLUMN_DISPLAY_NAME,"/".equals(p)?"TeraBox":p.substring(p.lastIndexOf('/')+1));
                 add(row,rows,DocumentsContract.Document.COLUMN_MIME_TYPE,dir?DocumentsContract.Document.MIME_TYPE_DIR:FgTeraboxClient.mime(p));
                 if(!dir)add(row,rows,DocumentsContract.Document.COLUMN_SIZE,hintedLength(documentId));
-                add(row,rows,DocumentsContract.Document.COLUMN_FLAGS,!dir&&FgTeraboxClient.image(p)?DocumentsContract.Document.FLAG_SUPPORTS_THUMBNAIL:0);
+                add(row,rows,DocumentsContract.Document.COLUMN_FLAGS,!dir&&!FgIndexedDocument.isExact(documentId)&&FgTeraboxClient.image(p)?DocumentsContract.Document.FLAG_SUPPORTS_THUMBNAIL:0);
                 return rows;
             }
             if ("/".equals(p)) {
@@ -423,12 +443,18 @@ public final class FgTeraboxDocumentsProvider extends DocumentsProvider {
             throws java.io.FileNotFoundException {
         if(args==null||!args.containsKey(PAGE_OFFSET))
             return queryChildDocuments(documentId,projection,(String)null);
-        final MatrixCursor rows=new MatrixCursor(projection==null?DOC_COLUMNS:projection);
+        MatrixCursor rows=new MatrixCursor(projection==null?DOC_COLUMNS:projection);
         try{
+            if(FgIndexedDocument.isExact(documentId))throw new IOException("Indexed file is not a folder");
+            final String folder=path(documentId);
+            final boolean exactPage=args.getBoolean("asterion.page.require_fresh",false)&&indexedTree(folder);
+            if(exactPage&&!documentId.equals(scopeOf(documentId)==null?"tb:"+folder:scopedId(scopeOf(documentId),folder,-1)))
+                throw new IOException("Invalid indexed folder");
             final FgTeraboxClient selected=clientForDocument(documentId);
             final String scope=selected.metadataScope();
             selected.requireScope(scope);
-            final String folder=path(documentId);
+            // Old page snapshots omitted digests and can wrap an older browsing cache.
+            final String prefix=exactPage?"kk-v1-":"";
             final int offset=args.getInt(PAGE_OFFSET,-1);
             final int limit=args.getInt(PAGE_LIMIT,INDEX_PAGE_SIZE);
             // 400 rows fit comfortably in an Android Binder cursor, so
@@ -442,32 +468,41 @@ public final class FgTeraboxDocumentsProvider extends DocumentsProvider {
             boolean terminal=false;
             for(int i=0;i<limit/INDEX_PAGE_SIZE;i++){
                 int page=firstPage+i;
-                String key=pageKey(scope,folder,page);
+                String key=prefix+pageKey(scope,folder,page);
                 File cache=pageFile(key);
+                long stamp=cache.lastModified();
                 JSONArray cached=readMetadataPage(cache);
-                boolean stale=cache.isFile()&&
-                    System.currentTimeMillis()-cache.lastModified()>METADATA_FRESH_MS;
-                if(cached==null||stale)queuePage(selected,scope,documentId,folder,page,key,cache);
-                if(cached==null){ready=false;continue;}
+                boolean stale=exactPage?!FgIndexedDocument.fresh(stamp,System.currentTimeMillis(),METADATA_FRESH_MS):
+                    cache.isFile()&&System.currentTimeMillis()-cache.lastModified()>METADATA_FRESH_MS;
+                if(cached==null||stale)queuePage(selected,scope,documentId,folder,page,key,cache,exactPage);
+                if(cached==null||(stale&&exactPage)){ready=false;continue;}
+                if(exactPage&&cached.length()>INDEX_PAGE_SIZE)throw new IOException("Invalid indexed page");
                 for(int j=0;j<cached.length();j++){
                     JSONObject item=cached.optJSONObject(j);
+                    if(exactPage&&(item==null||!indexChild(folder,item.optString("path",""))))
+                        throw new IOException("Invalid cached child path");
                     if(item==null)continue;
                     String cloudPath=item.optString("path","");
                     if(cloudPath.startsWith("/"))addDocument(rows,item,cloudPath,scopeOf(documentId));
                 }
                 if(cached.length()<INDEX_PAGE_SIZE){terminal=true;break;}
             }
-            if(!terminal && firstPage+limit/INDEX_PAGE_SIZE<99998){
+            if(!terminal && (!exactPage||ready) && firstPage+limit/INDEX_PAGE_SIZE<99998){
                 for(int lookahead=0;lookahead<2;lookahead++){
                     int next=firstPage+limit/INDEX_PAGE_SIZE+lookahead;
-                    String key=pageKey(scope,folder,next),name=key;
+                    String key=prefix+pageKey(scope,folder,next),name=key;
                     File file=pageFile(name);
                     if(!file.isFile()||
                        System.currentTimeMillis()-file.lastModified()>METADATA_FRESH_MS)
-                        queuePage(selected,scope,documentId,folder,next,key,file);
+                        queuePage(selected,scope,documentId,folder,next,key,file,exactPage);
                 }
             }
             Bundle result=new Bundle();
+            if(exactPage){
+                selected.requireScope(scope);
+                result.putBoolean("asterion.page.fresh",ready);
+                if(!ready)rows=new MatrixCursor(projection==null?DOC_COLUMNS:projection);
+            }
             result.putBoolean(DocumentsContract.EXTRA_LOADING,!ready);
             result.putBoolean("asterion.page.ready",ready);
             result.putInt("asterion.page.number",firstPage);
@@ -477,6 +512,13 @@ public final class FgTeraboxDocumentsProvider extends DocumentsProvider {
                 DocumentsContract.buildChildDocumentsUri(AUTHORITY,documentId));
             return rows;
         }catch(Exception e){throw unavailable(e);}
+    }
+    private static boolean indexChild(String folder,String child){
+        String prefix=folder.equals("/")?"/":folder+"/";
+        if(!child.startsWith(prefix))return false;
+        String name=child.substring(prefix.length());
+        return !name.isEmpty()&&!name.equals(".")&&!name.equals("..")&&name.indexOf('/')<0&&
+            name.indexOf('\\')<0&&name.indexOf(0)<0&&name.indexOf('\r')<0&&name.indexOf('\n')<0;
     }
     private String pageKey(String scope,String folder,int page)throws Exception{
         if(scope==null||scope.isEmpty())throw new IOException("No TeraBox session scope");
@@ -509,18 +551,21 @@ public final class FgTeraboxDocumentsProvider extends DocumentsProvider {
             return null;
         }
     }
-    private void queuePage(FgTeraboxClient selected,String scope,String documentId,String folder,int page,String key,File file){
+    private void queuePage(FgTeraboxClient selected,String scope,String documentId,String folder,int page,String key,File file,boolean exactPage){
         long now=android.os.SystemClock.elapsedRealtime();
         if(now<failedPages.getOrDefault(key,0L)||!pageFlights.add(key))return;
         pageWorkers.execute(()->{
             try{
-                // Reuse the SAME native TeraBox metadata cache as Rounder browsing.
+                // Never restamp a stale browsing snapshot as a fresh KK index page.
                 selected.requireScope(scope);
-                JSONArray cloud=selected.listPageCached(folder,page);
+                JSONArray cloud=exactPage?selected.listPage(folder,page):selected.listPageCached(folder,page);
                 selected.requireScope(scope);
+                if(exactPage&&cloud.length()>INDEX_PAGE_SIZE)throw new IOException("Invalid indexed page");
                 JSONArray minimal=new JSONArray();
                 for(int i=0;i<cloud.length();i++){
                     JSONObject item=cloud.optJSONObject(i);
+                    if(exactPage&&(item==null||!indexChild(folder,item.optString("path",""))))
+                        throw new IOException("Invalid indexed child path");
                     if(item==null)continue;
                     String full=item.optString("path","");
                     if(!full.startsWith("/"))continue;
@@ -530,6 +575,7 @@ public final class FgTeraboxDocumentsProvider extends DocumentsProvider {
                     kept.put("isdir",item.optInt("isdir",0));
                     kept.put("size",item.optLong("size",-1L));
                     kept.put("server_mtime",item.optLong("server_mtime",0L));
+                    if(exactPage)kept.put("md5",item.optString("md5",""));
                     minimal.put(kept);
                 }
                 // Write metadata only (no thumbnails/original bytes), atomically.
@@ -563,6 +609,7 @@ public final class FgTeraboxDocumentsProvider extends DocumentsProvider {
             throws java.io.FileNotFoundException {
         MatrixCursor rows=new MatrixCursor(projection==null?DOC_COLUMNS:projection);
         try{
+            if(FgIndexedDocument.isExact(parentDocumentId))throw new IOException("Indexed file is not a folder");
             FgTeraboxClient selected=clientForDocument(parentDocumentId);
             String scope=selected.metadataScope();selected.requireScope(scope);
             String folder=path(parentDocumentId);
@@ -644,18 +691,26 @@ public final class FgTeraboxDocumentsProvider extends DocumentsProvider {
     }
     @Override public boolean isChildDocument(String parentDocumentId, String documentId) {
         try {
+            if(FgIndexedDocument.isExact(parentDocumentId))return false;
+            if(FgIndexedDocument.isExact(documentId)){
+                if(!FgIndexedDocument.parse(documentId).matchesTree(parentDocumentId))return false;
+                clientForDocument(documentId);
+                return true; // Android still enforces the caller's existing tree grant.
+            }
             if(!java.util.Objects.equals(scopeOf(parentDocumentId),scopeOf(documentId)))return false;
-            clientForDocument(parentDocumentId);clientForDocument(documentId);
             String parent = path(parentDocumentId), child = path(documentId);
-            if(isContinuation(documentId))
-                return parent.equals(child)&&firstPage(documentId)>firstPage(parentDocumentId);
-            return child.startsWith(parent.equals("/") ? "/" : parent + "/") && !child.equals(parent);
+            boolean descendant=isContinuation(documentId)?
+                parent.equals(child)&&firstPage(documentId)>firstPage(parentDocumentId):
+                child.startsWith(parent.equals("/") ? "/" : parent + "/") && !child.equals(parent);
+            if(!descendant)return false;
+            clientForDocument(documentId);clientForDocument(parentDocumentId);
+            return true;
         } catch (IOException ignored) { return false; }
     }
     @Override public String getDocumentType(String documentId) throws java.io.FileNotFoundException {
         try{
             String p=path(documentId);
-            if(scopeOf(documentId)!=null){clientForDocument(documentId);return hintedLength(documentId)<0?DocumentsContract.Document.MIME_TYPE_DIR:FgTeraboxClient.mime(p);}
+            if(scopeOf(documentId)!=null||FgIndexedDocument.isExact(documentId)){clientForDocument(documentId);return hintedLength(documentId)<0?DocumentsContract.Document.MIME_TYPE_DIR:FgTeraboxClient.mime(p);}
             if("/".equals(p)||isContinuation(documentId))
                 return DocumentsContract.Document.MIME_TYPE_DIR;
             JSONObject item;
@@ -684,6 +739,8 @@ public final class FgTeraboxDocumentsProvider extends DocumentsProvider {
             if(size<0)throw new IOException("TeraBox did not supply a valid file length");
             final long fileSize=size;
             final FgCloudRevision.Selection revision=revisionForDocument(documentId,cloudPath);
+            final FgTeraboxClient.IndexedRange indexed=FgIndexedDocument.isExact(documentId)?
+                selected.new IndexedRange(FgIndexedDocument.parse(documentId),openedScope):null;
             StorageManager storage = (StorageManager)getContext().getSystemService(Context.STORAGE_SERVICE);
             return storage.openProxyFileDescriptor(ParcelFileDescriptor.MODE_READ_ONLY,
                 new ProxyFileDescriptorCallback() {
@@ -709,7 +766,9 @@ public final class FgTeraboxDocumentsProvider extends DocumentsProvider {
                                     long blockSize=cloudPath.toLowerCase(java.util.Locale.ROOT)
                                         .matches(".*\\.(zip|cbz|epub)$")?2L*1024*1024:512L*1024;
                                     int fetch = (int)Math.min(blockSize, fileSize - position);
-                                    byte[] verified=selected.readRange(cloudPath,position,fetch,fileSize,revision);
+                                    byte[] verified=indexed==null?selected.readRange(cloudPath,position,fetch,fileSize,revision):
+                                        indexed.read(position,fetch);
+                                    if(indexed!=null&&signal!=null&&signal.isCanceled())throw new IOException("Read cancelled");
                                     // Publish a cached block only after the actual fetch
                                     // succeeds. Failure must not mislabel the prior bytes.
                                     block=verified;blockOffset=position;
