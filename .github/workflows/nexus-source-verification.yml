@@ -49,7 +49,7 @@ jobs:
       - name: Compile real Android Java and Kotlin sources only
         run: gradle --no-daemon --max-workers=2 -PnexusSourceVerification=true :app:compileDebugKotlin :app:compileDebugJavaWithJavac --stacktrace
       - name: Run existing and new JVM source regressions
-        run: gradle --no-daemon --max-workers=2 -PnexusSourceVerification=true :rounder:testDebugUnitTest :fusion:testDebugUnitTest :app:testDebugUnitTest :creation:test :sound-core:test :writer-core:test :foundry-core:test --stacktrace
+        run: gradle --continue --no-daemon --max-workers=2 -PnexusSourceVerification=true :rounder:testDebugUnitTest :fusion:testDebugUnitTest :app:testDebugUnitTest :creation:test :sound-core:test :writer-core:test :foundry-core:test --stacktrace
       - name: Summarize actual module regression receipts
         if: always()
         shell: bash

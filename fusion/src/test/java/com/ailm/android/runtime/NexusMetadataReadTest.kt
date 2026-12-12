@@ -31,7 +31,12 @@ class NexusMetadataReadTest {
             }
         }.exceptionOrNull()
         assertTrue(problem is IOException)
-        assertTrue(problem?.cause is java.util.concurrent.CancellationException)
+        assertEquals("Metadata request cancelled by the source. Retry.",problem?.message)
+        // Debug coroutine stack recovery can insert a copy of the
+        // IOException before its original source-side cancellation.
+        assertTrue(generateSequence(problem){it.cause}.any{
+            it is java.util.concurrent.CancellationException && it.message=="source closed"
+        })
         assertEquals(42,NexusMetadataRead.read(1000L){42})
     }
 
