@@ -1372,16 +1372,51 @@ public final class FgTeraboxClient {
         return readRange(path,offset,requested,expectedLength,null);
     }
     public byte[] readRange(String path,long offset,int requested,long expectedLength,FgCloudRevision.Selection revision) throws Exception{
+        return readRange(path,offset,requested,expectedLength,revision,null);
+    }
+
+    /** Per-descriptor link: never reuse a path-only or unpinned cache entry. */
+    final class IndexedRange {
+        private final FgIndexedDocument id;
+        private final String scope;
+        private Link current;
+        IndexedRange(FgIndexedDocument id,String scope)throws IOException{
+            requireScope(scope);
+            if(id.scope!=null&&!id.scope.equals(scope))throw new IOException("Indexed account changed");
+            this.id=id;this.scope=scope;
+        }
+        private String live(boolean renew)throws Exception{
+            requireScope(scope);
+            long now=android.os.SystemClock.elapsedRealtime();
+            if(!renew&&current!=null&&now-current.timestamp<180000L)return current.url;
+            current=null;
+            JSONObject details=fileDetails(id.path);
+            requireScope(scope);
+            if(!"0".equals(details.optString("isdir","")))throw new IOException("Indexed file required");
+            id.requireMatching(scope,details.optString("path",""),details.optString("fs_id",""),
+                details.optString("size",""),details.optString("server_mtime",""),details.optString("md5",""));
+            String url=details.optString("dlink","");
+            if(!url.startsWith("https://"))throw new IOException("Indexed stream unavailable");
+            current=new Link(url,now);
+            return url;
+        }
+        byte[] read(long offset,int requested)throws Exception{
+            return readRange(id.path,offset,requested,id.size,null,this);
+        }
+    }
+
+    private byte[] readRange(String path,long offset,int requested,long expectedLength,
+                             FgCloudRevision.Selection revision,IndexedRange indexed)throws Exception{
         if(offset<0||requested<1||requested>2*1024*1024||offset>Long.MAX_VALUE-requested||
             expectedLength< -1L||(expectedLength>=0&&offset+requested>expectedLength)||
             (revision!=null&&expectedLength!=revision.size))
             throw new IllegalArgumentException("Invalid byte range");
         String safe=safePath(path);
-        String scope=metadataScope();
+        String scope=indexed==null?metadataScope():indexed.scope;
         long requestedEnd=offset+requested-1L;
         for(int attempt=0;attempt<2;attempt++){
             if(!scope.isEmpty())requireScope(scope);
-            URL url=new URL(liveLink(safe,revision,false));
+            URL url=new URL(indexed==null?liveLink(safe,revision,false):indexed.live(attempt>0));
             for(int redirect=0;redirect<7;redirect++){
                 if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("Original range interrupted");
                 if(!"https".equalsIgnoreCase(url.getProtocol()))
@@ -1389,6 +1424,10 @@ public final class FgTeraboxClient {
                 if(!scope.isEmpty())requireScope(scope);
                 FgProviderRateGate.admit(app);
                 HttpURLConnection c=(HttpURLConnection)url.openConnection();
+                if(indexed!=null){
+                    c.setUseCaches(false);
+                    c.setRequestProperty("Cache-Control","no-cache, no-transform");
+                }
                 c.setInstanceFollowRedirects(false);
                 c.setConnectTimeout(9000);c.setReadTimeout(30000);
                 c.setRequestProperty("User-Agent","Mozilla/5.0 (Linux; Android) AppleWebKit/537.36");
@@ -1410,9 +1449,12 @@ public final class FgTeraboxClient {
                         continue;
                     }
                     if(expiredLinkStatus(status)&&attempt==0){
-                        synchronized(linkCache){linkCache.remove(linkKey(safe,revision));}
+                        if(indexed==null){synchronized(linkCache){linkCache.remove(linkKey(safe,revision));}}
+                        else indexed.current=null;
                         break;
                     }
+                    if(indexed!=null&&status==200&&(requested!=expectedLength||c.getContentLengthLong()!=expectedLength))
+                        throw new IOException("Indexed range was not honored");
                     if(status!=206 && !(status==200&&offset==0))
                         throw new IOException("TeraBox range unsupported (HTTP "+status+")");
                     String encoding=c.getHeaderField("Content-Encoding");
