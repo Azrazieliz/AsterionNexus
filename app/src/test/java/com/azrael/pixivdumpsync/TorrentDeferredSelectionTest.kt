@@ -21,6 +21,26 @@ class TorrentDeferredSelectionTest {
             put("job_indices_$id","0,-1")
         }).contains(id))
     }
+    @Test fun consumingWaitSlotPreventsStaleQueueReplayButKeepsExactResume(){
+        val values=state()
+        val chosen=TorrentDeferredSelection.Selection("Videos","0,2,19")
+        assertEquals(chosen,TorrentDeferredSelection.read(id,values,deferred=true))
+        values.remove("job_deferred_$id")
+        assertNull(TorrentDeferredSelection.read(id,values,deferred=true))
+        assertEquals(chosen,TorrentDeferredSelection.read(id,values,deferred=false))
+        values["job_cancelled_$id"]=true
+        assertNull(TorrentDeferredSelection.read(id,values,deferred=false))
+    }
+    @Test fun neitherRecoveryNorResumeGuessesFolderOrNormalizesDamagedIndices(){
+        val values=state()
+        values.remove("job_folder_$id")
+        assertNull(TorrentDeferredSelection.read(id,values,deferred=false))
+        for(raw in listOf("1,1","2,1","0,","-1","1,+2","01","20000")){
+            val damaged=state().apply{put("job_indices_$id",raw)}
+            assertNull(TorrentDeferredSelection.read(id,damaged,deferred=false))
+            assertTrue(TorrentDeferredSelection.recover(damaged).isEmpty())
+        }
+    }
     @Test fun pausedCancelledAndUnselectedJobsNeverAutoRestart(){
         assertTrue(TorrentDeferredSelection.recover(state().apply{
             put("job_paused_$id",true)

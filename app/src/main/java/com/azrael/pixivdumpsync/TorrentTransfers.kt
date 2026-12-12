@@ -530,9 +530,17 @@ class TorrentTransferService : Service() {
             update(id,"QUEUED · waiting for native metadata or current transfer to finish")
             return false
         }
+        // A direct Resume can win the main-thread race with the previous
+        // worker's settlement callback. Consume BOTH queue representations
+        // before granting native ownership; never run on a failed commit.
+        deferredJobs.remove(id)
+        val prefs=getSharedPreferences("torrent_transfers",MODE_PRIVATE)
+        if(prefs.contains("job_deferred_$id") &&
+            !prefs.edit().remove("job_deferred_$id").commit()){
+            update(id,"FAILED: Could not claim the queued selection. Resume to retry.")
+            return false
+        }
         if(!inFlight.add(id))return false
-        getSharedPreferences("torrent_transfers",MODE_PRIVATE)
-            .edit().remove("job_deferred_$id").commit()
         stopRequests.remove(id)
         val worker=thread(start=false,name="asterion-torrent-$id"){
             var admittedNative=false
@@ -611,14 +619,15 @@ class TorrentTransferService : Service() {
                 prefs.edit().remove("job_deferred_$id").commit()
                 continue
             }
-            val indices=prefs.getString("job_indices_$id","").orEmpty()
-            if(indices.isBlank()){
+            val snapshot=prefs.all
+            if(snapshot["job_deferred_$id"]!=true)continue
+            val selected=TorrentDeferredSelection.read(id,snapshot,deferred=true)
+            if(selected==null){
                 prefs.edit().remove("job_deferred_$id").commit()
-                update(id,"FAILED: Previously selected files are unavailable")
+                update(id,"FAILED: Review the saved file selection and destination")
                 continue
             }
-            val folder=prefs.getString("job_folder_$id","Videos")?:"Videos"
-            if(startJob(id,folder,indices))return true
+            if(startJob(id,selected.folder,selected.indices))return true
             // A concurrent explicit selection may have taken the native
             // engine first. startJob re-enqueues our exact selection.
             if(inFlight.isNotEmpty() || metadataWorkers.isNotEmpty())return true
@@ -815,12 +824,16 @@ class TorrentTransferService : Service() {
                     stopIfIdle(startId)
                     return START_NOT_STICKY
                 }
-                paused.remove(id)
-                prefs.edit().putBoolean("job_paused_$id",false).apply()
-                val folder=prefs.getString("job_folder_$id","Videos")?:"Videos"
-                val indices=prefs.getString("job_indices_$id","").orEmpty()
-                if(!inFlight.contains(id))startJob(id,folder,indices)
-                else update(id,"Resuming")
+                val selected=TorrentDeferredSelection.read(id,prefs.all,deferred=false)
+                if(selected==null){
+                    update(id,"FAILED: Review the saved file selection and destination")
+                }else if(!prefs.edit().putBoolean("job_paused_$id",false).commit()){
+                    update(id,"Paused · Could not persist resume; try again")
+                }else{
+                    paused.remove(id)
+                    if(!inFlight.contains(id))startJob(id,selected.folder,selected.indices)
+                    else update(id,"Resuming")
+                }
                 stopIfIdle(startId)
                 return START_NOT_STICKY
             }
@@ -835,9 +848,8 @@ class TorrentTransferService : Service() {
                         TorrentTransfers.cancellationStamp(this,id),
                         id in inFlight || id in deferredJobs || exportWorkers.isNotEmpty() ||
                             prefs.getBoolean("job_deferred_$id",false))
-                    check(TorrentTransfers.clearCancellationForExplicitSelection(this,choice)){
-                        "Cancellation changed; review the selection again"
-                    }
+                    // Keep the durable discard marker in place until the
+                    // exact replacement selection has actually committed.
                     check(prefs.edit()
                         .putString("job_folder_$id",choice.folder)
                         .putString("job_indices_$id",choice.indices)
@@ -846,8 +858,12 @@ class TorrentTransferService : Service() {
                         .commit() &&
                         prefs.getString("job_folder_$id",null)==choice.folder &&
                         prefs.getString("job_indices_$id",null)==choice.indices &&
-                        !TorrentTransfers.isMarkedCancelled(this,id)){
+                        !prefs.getBoolean("job_paused_$id",true)){
                         "No worker started. Could not retain this file choice."
+                    }
+                    check(TorrentTransfers.clearCancellationForExplicitSelection(this,choice) &&
+                        !TorrentTransfers.isMarkedCancelled(this,id)){
+                        "Cancellation changed; review the selection again"
                     }
                     stopRequests.remove(id)
                     paused.remove(id)
