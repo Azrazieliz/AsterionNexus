@@ -13,6 +13,7 @@ from pathlib import Path
 import re
 import shutil
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -126,6 +127,147 @@ def member_bytes(z, name, maximum=MAX_META):
     require(0 < info.file_size <= maximum, "Missing or oversized embedded member: " + name)
     return z.read(info)
 
+# The host reflects public methods and JNI resolves the exact short native
+# names. Neither a Java class filename nor a string somewhere in an ELF is
+# evidence of a usable binding. Inspect metadata only; never load the AAR.
+INITIAL_CLASS = b"org/asterion/runtime/InitialAcquisition"
+INITIAL_KEY = b"[B[B[B[BLjava/security/PublicKey;"
+INITIAL_DIR = INITIAL_KEY + b"Ljava/io/File;J"
+INITIAL_PUBLIC = {
+    b"advance": b"(" + INITIAL_KEY + b")[B",
+    b"advanceStored": b"(" + INITIAL_DIR + b")[B",
+    b"verifyStored": b"(" + INITIAL_DIR + b")V",
+    b"continueStored": b"(" + INITIAL_DIR + b"[B)[B",
+}
+INITIAL_NATIVE = {
+    b"advance0": b"([B[B[B)[B",
+    b"stored0": b"([B[B[B[BJZ)[B",
+    b"sequence0": b"([B[B[B[BJ[B)[B",
+}
+INITIAL_JNI = b"Java_" + INITIAL_CLASS.replace(b"/", b"_") + b"_"
+
+
+def verify_initial_class(data):
+    """Read the Java 8 method table, not references or string constants."""
+    source = io.BytesIO(data)
+
+    def take(n):
+        require(n <= len(data) - source.tell(), "Truncated InitialAcquisition class")
+        return source.read(n)
+
+    def u2():
+        return int.from_bytes(take(2), "big")
+
+    def attributes():
+        for _ in range(u2()):
+            take(2)
+            take(int.from_bytes(take(4), "big"))
+
+    require(take(8) == bytes.fromhex("cafebabe00000034"), "Expected Java 8 InitialAcquisition")
+    strings, classes = {}, {}
+    widths = {3: 4, 4: 4, 5: 8, 6: 8, 8: 2, 9: 4, 10: 4, 11: 4, 12: 4, 15: 3, 16: 2, 18: 4}
+    count = u2()
+    i = 1
+    while i < count:
+        tag = take(1)[0]
+        if tag == 1:
+            strings[i] = take(u2())
+        elif tag == 7:
+            classes[i] = u2()
+        else:
+            require(tag in widths, "Unknown Java 8 constant type")
+            take(widths[tag])
+            i += int(tag in (5, 6))
+        i += 1
+    flags, owner = u2(), u2()
+    require(i == count and flags & 0x601 == 1 and strings.get(classes.get(owner)) == INITIAL_CLASS,
+            "Unexpected InitialAcquisition class identity")
+    take(2)  # super_class
+    take(2 * u2())
+    for _ in range(u2()):  # field_info
+        take(6)
+        attributes()
+    methods = {}
+    for _ in range(u2()):
+        flags, name, descriptor = u2(), strings.get(u2()), strings.get(u2())
+        if name in INITIAL_NATIVE or name in INITIAL_PUBLIC or flags & 0x100:
+            require(name not in methods, "Ambiguous InitialAcquisition method")
+            methods[name] = (flags, descriptor)
+        attributes()
+    attributes()
+    expected = {name: (0x0009, desc) for name, desc in INITIAL_PUBLIC.items()}  # public static
+    expected.update({name: (0x010a, desc) for name, desc in INITIAL_NATIVE.items()})  # private static native
+    require(source.tell() == len(data) and methods == expected, "InitialAcquisition method descriptors differ")
+
+
+def verify_initial_exports(source, size, machine):
+    """Check linked ELF64 loader tables for this ABI, including stripped builds.
+
+    Only bounded headers, dynamic symbols and names need to be resident.
+    This is a linkage gate, not evidence that any operation ran on Android.
+    """
+    def read_at(offset, length, limit):
+        require(0 < length <= limit and 0 <= offset <= size - length, "Invalid runtime ELF extent")
+        source.seek(offset)
+        data = source.read(length)
+        require(len(data) == length, "Truncated runtime ELF")
+        return data
+
+    def unique(rows, index, tag):
+        rows = [r for r in rows if r[index] == tag]
+        require(len(rows) == 1, "Missing or ambiguous runtime ELF table")
+        return rows[0]
+
+    header = struct.unpack("<16sHHIQQQIHHHHHH", read_at(0, 64, 64))
+    require(header[0][:7] == b"\x7fELF\x02\x01\x01" and header[1:4] == (3, machine, 1)
+            and header[8:10] == (64, 56) and header[11] == 64, "Invalid runtime ELF64 header")
+    programs = list(struct.iter_unpack("<IIQQQQQQ", read_at(header[5], 56 * header[10], 56 * 1024)))
+
+    def mapped(address, offset, length, executable=False):
+        return any(p[0] == 1 and (not executable or p[1] & 1)
+                   and 0 <= offset - p[2] == address - p[3] <= p[5] - length
+                   and p[2] + p[5] <= size and p[5] <= p[6] for p in programs)
+
+    dynamic = unique(programs, 0, 2)  # PT_DYNAMIC
+    require(dynamic[5] % 16 == 0 and mapped(dynamic[3], dynamic[2], dynamic[5]),
+            "Invalid runtime ELF dynamic segment")
+    tags = {}
+    for tag, value in struct.iter_unpack("<QQ", read_at(dynamic[2], dynamic[5], 1 << 20)):
+        if tag == 0:
+            break
+        if tag in (5, 6, 10, 11):
+            require(tag not in tags, "Ambiguous runtime ELF dynamic tag")
+            tags[tag] = value
+    else:
+        raise ValueError("Unterminated runtime ELF dynamic segment")
+    sections = list(struct.iter_unpack("<IIQQQQIIQQ", read_at(header[6], 64 * header[12], 1 << 20)))
+    symbols = unique(sections, 1, 11)  # SHT_DYNSYM
+    require(0 < symbols[6] < len(sections) and symbols[9] == 24 and symbols[5] % 24 == 0,
+            "Malformed runtime ELF dynamic symbols")
+    names = sections[symbols[6]]
+    require(names[1] == 3 and tags == {5: names[3], 6: symbols[3], 10: names[5], 11: 24}
+            and all(s[2] & 2 and mapped(s[3], s[4], s[5]) for s in (symbols, names)),
+            "Runtime ELF symbols are not the loader's mapped tables")
+    table = read_at(symbols[4], symbols[5], 16 << 20)
+    strings = read_at(names[4], names[5], 16 << 20)
+    found = set()
+    for start, info, other, index, address, length in struct.iter_unpack("<IBBHQQ", table):
+        if not strings.startswith(INITIAL_JNI, start):
+            continue
+        end = strings.find(b"\0", start, start + 256)
+        require(end >= 0 and info == 0x12 and other & 3 == 0 and 0 < index < len(sections),
+                "InitialAcquisition requires defined global, visible JNI functions")
+        name = strings[start + len(INITIAL_JNI):end]
+        section = sections[index]
+        require(name in INITIAL_NATIVE and name not in found and length > 0
+                and section[1] == 1 and section[2] & 6 == 6
+                and 0 <= address - section[3] <= section[5] - length
+                and mapped(address, section[4] + address - section[3], length, executable=True),
+                "Ambiguous or non-executable InitialAcquisition JNI export")
+        found.add(name)
+    require(found == INITIAL_NATIVE.keys(), "Missing linked InitialAcquisition JNI exports")
+
+
 def verify_bridge(z):
     manifest = member_bytes(z, "AndroidManifest.xml")
     require(hashlib.sha256(manifest).hexdigest() == MANIFEST_SHA, "AAR Android manifest differs from Files")
@@ -138,6 +280,9 @@ def verify_bridge(z):
                     "Missing or invalid Asterion Java bridge: " + name)
             with classes.open(path) as f:
                 require(f.read(8) == bytes.fromhex("cafebabe00000034"), "Expected upstream Java 8 binding: " + name)
+
+        verify_initial_class(member_bytes(classes, INITIAL_CLASS.decode("ascii") + ".class", 256 << 10))
+
 
 def verify_member(z, name, size, digest):
     require(type(size) is int and size > 0 and isinstance(digest, str) and HEX.fullmatch(digest),
@@ -158,6 +303,12 @@ def verify_aar(directory, receipt, profile):
             and receipt.get("sdkLicenseLocalPackagingAcknowledged") is True
             and type(receipt.get("nativeApi")) is int and 26 <= receipt["nativeApi"] <= 37,
             "Unrecognized native build or missing local packaging acknowledgement")
+    require(receipt.get("cargoLockSha256") == LOCK_SHA
+            and all(isinstance(receipt.get(k), str) and HEX.fullmatch(receipt[k])
+                    for k in ("androidJavaPlatformSha256", "driverSourceDigest"))
+            and receipt.get("apkSigningIdentity") == "host-owned; not changed by this AAR build"
+            and receipt.get("qualification") == "artifact identity and ELF closure only; no runtime competence established",
+            "Inconsistent Files build provenance")
     with zipfile.ZipFile(aar) as z:
         names = set()
         for row in z.infolist():
@@ -185,6 +336,9 @@ def verify_aar(directory, receipt, profile):
             require(header[:7] == b"\x7fELF\x02\x01\x01" and header[16:20] == bytes((3, 0, machine, 0)),
                     "Expected a linked shared ELF for " + abi + ": " + name)
             verify_member(z, path, row["bytes"], row["sha256"])
+            if name == "libasterion_store.so":
+                with z.open(path) as stream:
+                    verify_initial_exports(stream, row["bytes"], machine)
             seen.add(path)
         actual = {name for name in names if name.startswith("jni/") and name.endswith(".so")}
         required = {"jni/" + abi + "/" + lib for abi in expected_abis for lib in RUNTIME}
