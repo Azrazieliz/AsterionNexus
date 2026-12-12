@@ -86,13 +86,14 @@ internal object NexusCreatorTraining {
         return Signed(bytes, proof)
     }
 
-    private class Journal(c: Context, private val id: String, fullWriting: Boolean = false) {
+    private class Journal(c: Context, private val id: String, fullWriting: Boolean = false,
+                          full: NexusFullAcquisition.Route? = null) {
         private val base = File(c.noBackupFilesDir.canonicalFile, "nexus-creator-components")
         private val dir = File(base, id)
         private val prefix = KEY + "." + id + "."
         val spans = File(dir, "spans")
-        private val cadence = if (fullWriting) NexusGenesisWriting.SLICE else SLICE
-        private val steps = 0..(if (fullWriting) NexusGenesisWriting.STEPS else STEPS) step cadence
+        private val cadence = full?.slice ?: if (fullWriting) NexusGenesisWriting.SLICE else SLICE
+        private val steps = 0..(full?.steps ?: if (fullWriting) NexusGenesisWriting.STEPS else STEPS) step cadence
         init {
             require(p.uuid.matches(id) && dir.canonicalFile == dir && (dir.isDirectory || dir.mkdirs() || dir.isDirectory))
         }
@@ -324,6 +325,15 @@ internal object NexusCreatorTraining {
             require(signed.raw.contentEquals(state.approved.raw))
             return writingInput(writing, state)
         }
+        val full = NexusFullAcquisition.route(profile)
+        if (full != null) {
+            val selected = Journal(c, id, full = full)
+            if (step != full.steps || selected.head() != step) return null
+            val state = fullHead(selected, full, id, signal, signed.raw)
+            val latest = checkNotNull(state.previous)
+            return NexusGenesisInput(signed.raw, signed.proof, latest.raw, latest.proof,
+                selected.publicKey(), selected.spans).also { it.requireTerminal(id,profile,step) }
+        }
         val latest = journal.enrolledTerminal(step)
         return NexusGenesisInput(signed.raw, signed.proof, latest.raw, latest.proof,
             journal.publicKey(), journal.spans).also { it.requireTerminal(id,profile,step) }
@@ -472,6 +482,128 @@ internal object NexusCreatorTraining {
             step = next
         }
         return writingResult(journal, head.copy(step = step, previous = previous), signal)
+    }
+
+    /** Separate from the prior one-stage sandbox; no broad profile fallback.
+     * Implementations are closed, source-owned and must recheck originals,
+     * permissions and partition pins before and after each native operation. */
+    fun fullAvailable(): Boolean = NexusGenesisInput.available() && storedAvailable()
+
+    /** The stored acquisition ABI predates live codec projection. A checkpoint
+     * verifier alone must never expose or enroll a projected learning job. */
+    fun fullAvailable(profile: String): Boolean {
+        if (NexusFullAcquisition.route(profile) == null || !fullAvailable()) return false
+        if (profile != "E01" && profile != "E02") return true
+        return try {
+            val api = Class.forName("org.asterion.runtime.InitialAcquisition", false, javaClass.classLoader)
+            val marker = api.getDeclaredMethod("initialImageProjectionSchema")
+            java.lang.reflect.Modifier.isStatic(marker.modifiers) &&
+                java.lang.reflect.Modifier.isPublic(marker.modifiers) && marker.returnType == String::class.java &&
+                marker.invoke(null) == NexusVisualIntake.FLOW
+        } catch (_: ReflectiveOperationException) { false }
+          catch (_: SecurityException) { false }
+          catch (_: LinkageError) { false }
+    }
+
+    private fun fullHead(journal: Journal, route: NexusFullAcquisition.Route, id: String,
+                         signal: CancellationSignal, expected: ByteArray? = null): WritingHead {
+        signal.throwIfCanceled()
+        val latest = checkNotNull(journal.head())
+        val approved = journal.read(0)
+        if (expected != null) require(expected.contentEquals(approved.raw)) { "Selection or approved program changed" }
+        val request = approved.json()
+        NexusFullAcquisition.admit(request, route, id, true)
+        NexusCreatorSpans(journal.spans, create = false).recheck(request)
+        val requestSha = sha(approved.raw)
+        val signer = sha(journal.publicKey().encoded)
+        var previous: Signed? = null
+        for (step in route.slice..latest step route.slice) {
+            signal.throwIfCanceled()
+            val signed = journal.read(step)
+            NexusFullAcquisition.checkpoint(route, request, signed.json(), step, requestSha, signer, previous?.let { sha(it.raw) })
+            previous = signed
+        }
+        if (previous != null) verifyStored(journal, approved, previous)
+        signal.throwIfCanceled()
+        return WritingHead(approved, request, latest, previous)
+    }
+
+    fun runFull(c: Context, intake: NexusForegroundIntake, signal: CancellationSignal,
+                progress: (String) -> Unit): JSONObject {
+        signal.throwIfCanceled()
+        val route = requireNotNull(NexusFullAcquisition.route(intake.profile))
+        check(fullAvailable(route.profile))
+        val id = intake.job
+        val binding = NexusGenesisInput.hash(intake.binding)
+        fun authorize() {
+            signal.throwIfCanceled()
+            require(intake.profile == route.profile && intake.job == id && intake.binding == binding)
+            intake.recheck(c, signal)
+            signal.throwIfCanceled()
+        }
+        authorize()
+        val drafts = NexusCreatorDrafts(c, id)
+        return drafts.exclusive {
+            val reviewed = intake.prepare(c, signal)
+            NexusFullAcquisition.admit(reviewed, route, id, false, binding)
+            val expected = NexusFullAcquisition.manifest(reviewed)
+            authorize()
+            NexusNativeHost.initialize(c)
+            drafts.open(binding)
+            val journal = Journal(c, id, full = route)
+            if (journal.head() == null) {
+                val staged = journal.staged(0)
+                if (staged != null) {
+                    require(expected.contentEquals(staged.raw))
+                    NexusCreatorSpans(journal.spans, create = false).recheck(staged.json())
+                    authorize()
+                    journal.commit(0, staged)
+                } else {
+                    val stored = NexusCreatorSpans(journal.spans).stage(reviewed, signal::throwIfCanceled)
+                    val raw = NexusSymbolicRequest.encode(stored)
+                    require(expected.contentEquals(raw))
+                    NexusFullAcquisition.admit(stored, route, id, true, binding)
+                    authorize()
+                    enroll()
+                    journal.commit(0, sign(raw))
+                }
+            }
+            val head = fullHead(journal, route, id, signal, expected)
+            val signer = journal.publicKey()
+            val signerSha = sha(signer.encoded)
+            val requestSha = sha(head.approved.raw)
+            val method = storedBridge("advanceStored")
+            val deadline = android.os.SystemClock.elapsedRealtime() + 180000L
+            var previous = head.previous
+            var step = head.step
+            while (step < route.steps && android.os.SystemClock.elapsedRealtime() < deadline) {
+                val next = step + route.slice
+                progress(route.profile + " · step " + next + "/" + route.steps + " · " +
+                    route.roles[(next - 1) % route.roles.size].replace('-', ' '))
+                authorize()
+                val pending = journal.staged(next)
+                val bytes = pending?.raw ?: method.invoke(null, head.approved.raw, head.approved.proof,
+                    previous?.raw, previous?.proof, signer, journal.spans, NexusCreatorSpans.MAX_BYTES) as ByteArray
+                signal.throwIfCanceled()
+                NexusFullAcquisition.checkpoint(route, head.request, JSONObject(NexusGenesisInput.exact(bytes, RESULT)),
+                    next, requestSha, signerSha, previous?.let { sha(it.raw) })
+                authorize()
+                val signed = pending ?: sign(bytes)
+                verifyStored(journal, head.approved, signed)
+                authorize()
+                journal.commit(next, signed)
+                previous = signed
+                step = next
+            }
+            authorize()
+            val checked = fullHead(journal, route, id, signal, expected)
+            require(checked.step == step && checkNotNull(checked.previous).raw.contentEquals(checkNotNull(previous).raw))
+            authorize()
+            JSONObject().put("job",id).put("profile",route.profile).put("approvalBinding",binding)
+                .put("step",step).put("steps",route.steps).put("complete",step == route.steps)
+                .put("requestSha256",requestSha).put("checkpointSha256",sha(checkNotNull(previous).raw))
+                .put("packageCreated",false).put("qualityVerified",false).put("accepted",false)
+        }
     }
 
     /** Re-check the independent admission, not merely a job label. Even if

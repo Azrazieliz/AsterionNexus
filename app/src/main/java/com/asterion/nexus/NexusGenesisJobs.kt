@@ -125,7 +125,7 @@ internal object NexusGenesisJobs {
     /** Inspect this explicitly selected source under its own lease. No
      * automatic default or fallback to another Writing registry. */
     fun soundPairSource(c:Context,profile:String,id:String,s:CancellationSignal):SoundPairSource?{
-        require(profile=="E05"||profile=="E07")
+        require(profile=="E07"||NexusGenesisPair.canPreview(profile))
         if(!pairAvailable(true))return null
         s.throwIfCanceled()
         job(c,id)
@@ -137,15 +137,50 @@ internal object NexusGenesisJobs {
         }
     }
 
+    /** A bounded roster of recent private journals only. Every returned
+     * source still undergoes native admission under its own exact lease. */
+    fun pairCandidates(c:Context,targetProfile:String,s:CancellationSignal):List<SoundPairSource>{
+        require(NexusGenesisPair.canPreview(targetProfile))
+        if(!pairAvailable(true))return emptyList()
+        val directory=root(c)
+        if(!directory.isDirectory)return emptyList()
+        val recent=java.util.TreeSet(compareBy<Pair<Long,String>>({it.first},{it.second}))
+        java.nio.file.Files.newDirectoryStream(directory.toPath()).use{paths->
+            for(entry in paths){
+                s.throwIfCanceled()
+                val id=entry.fileName.toString()
+                if(!p.uuid.matches(id)||!java.nio.file.Files.isDirectory(entry,java.nio.file.LinkOption.NOFOLLOW_LINKS))continue
+                recent.add(entry.toFile().lastModified() to id)
+                if(recent.size>32)recent.pollFirst()
+            }
+        }
+        return recent.descendingSet().flatMap{(_,id)->
+            listOfNotNull(readRecentPair(c,targetProfile,id,s),readRecentPair(c,"E07",id,s))
+        }
+    }
+
+    private fun readRecentPair(c:Context,profile:String,id:String,s:CancellationSignal):SoundPairSource?=try{
+        soundPairSource(c,profile,id,s)
+    }catch(cancel:OperationCanceledException){throw cancel}
+    catch(_:Exception){s.throwIfCanceled();null}
+    catch(_:LinkageError){null}
+
     /** Sign only a reviewed exact digest with the already-enrolled operator.
      * Both live, production-source-bound journals are checked before the
      * non-exportable key signs and before the signature leaves the leases. */
-    fun signSoundReview(c:Context,reviewedRaw:ByteArray,reviewedSha256:String,s:CancellationSignal):SignedPairReview{
+    fun signSoundReview(c:Context,reviewedRaw:ByteArray,reviewedSha256:String,s:CancellationSignal):SignedPairReview=
+        signPairReview(c,reviewedRaw,reviewedSha256,s,false)
+    fun signPreviewReview(c:Context,reviewedRaw:ByteArray,reviewedSha256:String,s:CancellationSignal):SignedPairReview=
+        signPairReview(c,reviewedRaw,reviewedSha256,s,true)
+    private fun signPairReview(c:Context,reviewedRaw:ByteArray,reviewedSha256:String,s:CancellationSignal,
+                               preview:Boolean):SignedPairReview{
         s.throwIfCanceled()
         check(pairAvailable(true))
         val raw=reviewedRaw.clone()
-        val policy=NexusGenesisPair.parseLowering(NexusGenesisInput.exact(raw,NexusGenesisPair.MAX_LOWERING),
-            reviewedSha256,System.currentTimeMillis())
+        val text=NexusGenesisInput.exact(raw,NexusGenesisPair.MAX_LOWERING)
+        val now=System.currentTimeMillis()
+        val policy=if(preview)NexusGenesisPair.parsePreview(text,reviewedSha256,now)
+            else NexusGenesisPair.parseLowering(text,reviewedSha256,now)
         val key=publicKey()
         val policyKey=NexusGenesisInput.sha(key.encoded)
         require(policyKey==policy.operator)
@@ -181,6 +216,26 @@ internal object NexusGenesisJobs {
                   s:CancellationSignal):NexusGenesisSound.Summary=
         paired(c,scopeUtf8,signatureDer,approvedScopeSha256,s,lowering=true){grant,target,resolver,raw,signature,key,check->
             NexusGenesisSound.lower(job(c,target.job),grant,target,resolver,raw,signature,key,check)
+        }
+
+    /** Other roles can verify and discard an exact local preview, but
+     * only E05 has the separate preparation/issuance contract. */
+    fun previewPair(c:Context,scopeUtf8:ByteArray,signatureDer:ByteArray,approvedScopeSha256:String,
+                    s:CancellationSignal):NexusGenesisSound.Summary=
+        paired(c,scopeUtf8,signatureDer,approvedScopeSha256,s,lowering=true,preview=true){grant,target,resolver,raw,signature,key,check->
+            NexusGenesisSound.lower(job(c,target.job),grant,target,resolver,raw,signature,key,check,true)
+        }
+
+    /** Private E09 adapter only. A replay uses an existing signed material;
+     * a preview streams to an unlinked file and never signs, issues or installs. */
+    fun creatorPair(c:Context,scopeUtf8:ByteArray,signatureDer:ByteArray,approvedScopeSha256:String,
+                    gateUtf8:ByteArray,enrolledChecker:PublicKey,maximumPriorBytes:Long,resources:JSONObject,
+                    material:NexusGenesisJournal.Material?,s:CancellationSignal):NexusGenesisCreator.Summary =
+        paired(c,scopeUtf8,signatureDer,approvedScopeSha256,s,lowering=true,creator=true){
+                pair,target,resolver,raw,signature,key,live->
+            val gate=NexusGenesisCreator.authorize(c,pair,gateUtf8,enrolledChecker,maximumPriorBytes,resources,s)
+            live()
+            gate.observe(job(c,target.job),target,resolver,raw,signature,key,material,live)
         }
 
     /** A private preparation is never a first-edition Review. It carries no
@@ -324,7 +379,7 @@ internal object NexusGenesisJobs {
     }
 
     private fun <T> paired(c:Context,scopeUtf8:ByteArray,signatureDer:ByteArray,approvedScopeSha256:String,
-                           s:CancellationSignal,lowering:Boolean,
+                           s:CancellationSignal,lowering:Boolean,preview:Boolean=false,creator:Boolean=false,
                            action:(NexusGenesisPair,NexusGenesisInput,NexusGenesisInput,ByteArray,ByteArray,PublicKey,()->Unit)->T):T{
         s.throwIfCanceled()
         val maximum=if(lowering)NexusGenesisPair.MAX_LOWERING else 4096
@@ -333,9 +388,14 @@ internal object NexusGenesisJobs {
         val signature=signatureDer.clone()
         val text=NexusGenesisInput.exact(raw,maximum)
         val now=System.currentTimeMillis()
-        val grant=if(lowering)NexusGenesisPair.parseLowering(text,approvedScopeSha256,now)
+        require(!(preview&&creator)&&(!(preview||creator)||lowering))
+        val grant=if(creator)NexusGenesisPair.parseCreator(text,approvedScopeSha256,now)
+            else if(preview)NexusGenesisPair.parsePreview(text,approvedScopeSha256,now)
+            else if(lowering)NexusGenesisPair.parseLowering(text,approvedScopeSha256,now)
             else NexusGenesisPair.parse(text,approvedScopeSha256,now)
-        check(pairAvailable(lowering)){"This exact runtime lacks the requested paired operation."}
+        check(if(creator)lowering&&NexusGenesisInput.creatorAvailable() else pairAvailable(lowering)){
+            "This exact runtime lacks the requested paired operation."
+        }
         val key=publicKey()
         require(NexusFirstPlan.verify(p.hex(key.encoded),p.hex(signature),text)==grant.operator)
         fun checkTime(){s.throwIfCanceled();grant.requireCurrent(System.currentTimeMillis())}

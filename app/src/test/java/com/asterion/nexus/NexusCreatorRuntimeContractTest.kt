@@ -14,7 +14,7 @@ import org.junit.Test
  * binds the gitlink/tree and checks mapped native exports on every ABI.
  */
 class NexusCreatorRuntimeContractTest {
-    private enum class Bridge { LEGACY, COMPONENT, INSPECTION, PAIRED_LOWERING, PAIRED_VERIFICATION }
+    private enum class Bridge { LEGACY, COMPONENT, INSPECTION, PAIRED_LOWERING, PAIRED_VERIFICATION, CREATOR_VERIFICATION }
     private val reviewed = mapOf(
         ("1b1bc80aaef70f090361bf777487633ce5cd329c" to "957ac73d06690d3ccc4216603e45945fb3dd8559") to Bridge.LEGACY,
         ("5d55f9d6ea209f86c79f02e1fb850a63b0b9e57f" to "2f927d18352254cc930af9dec2729ab6fcb3e7e1") to Bridge.COMPONENT,
@@ -43,7 +43,8 @@ class NexusCreatorRuntimeContractTest {
         val consumer = JSONObject(spec.readText()).getJSONObject("reviewedConsumer")
         val bridge = contract(consumer.getString("nexusPinnedRuntime"), consumer.getString("nexusPinnedRuntimeTree"))
         val component = bridge != Bridge.LEGACY
-        val verification = bridge == Bridge.PAIRED_VERIFICATION
+        val creator = bridge == Bridge.CREATOR_VERIFICATION
+        val verification = creator || bridge == Bridge.PAIRED_VERIFICATION
         val lowering = verification || bridge == Bridge.PAIRED_LOWERING
         val genesis = lowering || bridge == Bridge.INSPECTION
         val acquisition = runtime("InitialAcquisition")
@@ -59,6 +60,7 @@ class NexusCreatorRuntimeContractTest {
         assertEquals(lowering, NexusGenesisJobs.pairAvailable(lowering = true))
         // Pre-verification pins cannot prepare Sound.
         assertEquals(verification, NexusGenesisJobs.pairPreparationAvailable())
+        assertEquals(creator, NexusGenesisInput.creatorAvailable())
         if (!component) return
         val bytes = ByteArray::class.java
         val long = java.lang.Long.TYPE
@@ -94,6 +96,15 @@ class NexusCreatorRuntimeContractTest {
         if (!lowering) return
         method(pair, "lowerPairedStored", publicFlags, *journal, *journal, bytes, bytes, key, output)
         method(pair, "lower0", nativeFlags, bytes, bytes, bytes, long, bytes, bytes, bytes, long, bytes, bytes, bytes, output)
+        for (name in listOf("lowerCreatorStored", "verifyCreatorStored", "creator0"))
+            assertEquals(name, creator, pair.declaredMethods.any { it.name == name })
+        if (creator) {
+            val prefix = arrayOf(*journal, *journal, bytes, bytes, key, bytes, bytes, bytes, key)
+            method(pair, "lowerCreatorStored", publicFlags, *prefix, output)
+            method(pair, "verifyCreatorStored", publicFlags, *prefix, bytes, bytes, bytes, bytes)
+            method(pair, "creator0", nativeFlags, bytes, bytes, bytes, long, bytes, bytes, bytes, long,
+                bytes, bytes, bytes, output, bytes, bytes, Array<ByteArray>::class.java)
+        }
         if (!verification) return
         method(pair, "verifyPairedStored", publicFlags, *journal, *journal, bytes, bytes, key, bytes, bytes, bytes, bytes)
         method(pair, "verify0", nativeFlags, bytes, bytes, bytes, long, bytes, bytes, bytes, long, bytes, bytes, bytes, bytes, bytes)

@@ -13,7 +13,7 @@ import admit_asterion_runtime as a
 import verify_nexus_apk_models as apk_guard
 
 
-def initial_class(resolver=False, *, paired=None, verified=None):
+def initial_class(resolver=False, *, paired=None, verified=None, creator=None):
     """Java 8 fixture for method-table admission. No real implementation."""
     if paired is None:
         paired = a.paired_lowering_required()
@@ -63,6 +63,13 @@ def initial_class(resolver=False, *, paired=None, verified=None):
                 b"[B[B[B[BLjava/security/PublicKey;Ljava/io/File;J"
                 b"[B[BLjava/security/PublicKey;[B[B[B[B)[B")
             methods[b"verify0"] = b"([B[B[BJ[B[B[BJ[B[B[B[B[B)[B"
+        if creator if creator is not None else a.creator_required():
+            args = (b"([B[B[B[BLjava/security/PublicKey;Ljava/io/File;J"
+                    b"[B[B[B[BLjava/security/PublicKey;Ljava/io/File;J"
+                    b"[B[BLjava/security/PublicKey;[B[B[BLjava/security/PublicKey;")
+            methods[b"lowerCreatorStored"] = args + b"Ljava/io/OutputStream;)[B"
+            methods[b"verifyCreatorStored"] = args + b"[B[B[B[B)[B"
+            methods[b"creator0"] = b"([B[B[BJ[B[B[BJ[B[B[BLjava/io/OutputStream;[B[B[[B)[B"
     rows = []
     for name, desc in methods.items():
         native = name.endswith(b"0")
@@ -243,6 +250,11 @@ class NativeHandoffTests(unittest.TestCase):
         graphs = apk_guard.NEXUS_GRAPHS
         self.assertIn(apk_guard.WRITING_GRAPH, graphs)
         self.assertIn(apk_guard.SOUND_GRAPH, graphs)
+        self.assertIn(apk_guard.IMAGE_GRAPH, graphs)
+        self.assertIn(apk_guard.RADIOMETRIC_GRAPH, graphs)
+        self.assertIn(apk_guard.GEOMETRY_GRAPH, graphs)
+        self.assertIn(apk_guard.ANIMATION_GRAPH, graphs)
+        self.assertIn(apk_guard.RECOGNITION_GRAPH, graphs)
         self.assertEqual(len({pin for _, pin in graphs.values()}), len(graphs))
         sources = {name: apk_guard.APP / name.removeprefix("assets/") for name in graphs}
         for name, (title, pin) in graphs.items():
@@ -421,6 +433,34 @@ class NativeHandoffTests(unittest.TestCase):
                          {"store": tiny_store(resolver_exports=("lower0", "verify0"))}):
                 with self.assertRaises(ValueError):
                     a.verify_aar(root, self.make(root, **args), "phone")
+
+    def test_creator_is_bound_to_both_pins_and_requires_exact_java_and_mapped_native(self):
+        new = ("1"*40, "2"*40)
+        with mock.patch.object(a, "CREATOR_PAIR", new), tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            for pins in ((new[0], "3"*40), ("4"*40, new[1])):
+                with self.select_test_pin(*pins):
+                    self.assertFalse(a.creator_required())
+                    with self.assertRaises(ValueError):
+                        a.verify_aar(root, self.make(root, resolver=initial_class(True, creator=True)), "phone")
+                    with self.assertRaises(ValueError):
+                        a.verify_aar(root, self.make(root, store=tiny_store(
+                            resolver_exports=("lower0", "verify0", "creator0"))), "phone")
+            with self.select_test_pin(*new):
+                self.assertTrue(a.creator_required())
+                cls = initial_class(True)
+                self.assertEqual(a.verify_aar(root, self.make(root, x86_store=tiny_store(62)), "ndk"),
+                                 a.sha(root / a.FILES[0]))
+                old = ("lower0", "verify0")
+                for args in ({"resolver": initial_class(True, creator=False)},
+                             {"resolver": cls.replace(b"lowerCreatorStored", b"lowerCreatorStoreX")},
+                             {"resolver": cls.replace(b"verifyCreatorStored", b"verifyCreatorStoreX")},
+                             {"resolver": cls.replace(b"[B[B[[B)[B", b"[B[B[[J)[B")},
+                             {"store": tiny_store(resolver_exports=old)},
+                             {"x86_store": tiny_store(62, resolver_exports=old)},
+                             {"store": tiny_store(resolver_exports=old+("creator0", "creator0"))}):
+                    with self.subTest(case=tuple(args)), self.assertRaises(ValueError):
+                        a.verify_aar(root, self.make(root, **args), "ndk" if "x86_store" in args else "phone")
 
     def test_exact_record_reopens_and_old_retained_pins_fail(self):
         # Only the local checkout/SDK are substituted. Run the entire record

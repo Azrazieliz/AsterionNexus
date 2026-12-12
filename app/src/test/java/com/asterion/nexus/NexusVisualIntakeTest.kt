@@ -37,7 +37,8 @@ class NexusVisualIntakeTest {
     private fun sha(bytes: ByteArray) = p.hex(MessageDigest.getInstance("SHA-256").digest(bytes))
     private fun resource(name: String) = listOf(File("src/test/resources"), File("app/src/test/resources"))
         .map { File(it, "asterion/$name.json") }.first { it.isFile }.readBytes()
-    private fun asset(profile: Profile) = resource(if (profile == Profile.IMAGE) "image-graphs-v1" else "radiometric-graphs-v1")
+    private fun asset(profile: Profile) = listOf(File("src/main/assets"), File("app/src/main/assets"))
+        .map { File(it, profile.asset) }.first { it.isFile }.readBytes()
 
     private fun png(code: (Int, Int) -> IntArray): ByteArray {
         val out = ByteArrayOutputStream()
@@ -136,7 +137,7 @@ class NexusVisualIntakeTest {
             val v2 = spans.stage(draft) {}
             spans.recheck(v2)
             assertEquals("asterion.initial-native-acquisition/2",v2.get("schema"))
-            assertTrue(p.utf8(p.canonical(v2)).size < 1 shl 20)
+            assertTrue(NexusSymbolicRequest.encode(v2).size < 1 shl 20)
         }
     }
 

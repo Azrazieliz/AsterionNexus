@@ -56,6 +56,45 @@ class NexusExecutableAdmissionTest {
         }
         val checker = JSONObject().put("signed", signed).put("signatureDerHex", p.hex(signature))
             .put("checkerSpkiHex", p.hex(key.public.encoded)).put("frozen", frozen)
+        // This is the same ephemeral denial fixture, not a second witness
+        // or a substitute for reopening 15 real signed predecessor files.
+        val gate=JSONObject().put("schema","asterion.initial-native-pre-creator-gate/1")
+            .put("predecessors",JSONArray(roster.dropLast(1))).put("preCreator",checker)
+        fun member(job:String,role:String)=JSONObject().put("job",job).put("profile",role)
+            .put("requestSha256",p.digest("R"+role)).put("checkpointSha256",p.digest("C"+role))
+            .put("approvalBinding",p.digest("A"+role)).put("modelRevision",p.digest("M"+role))
+            .put("selectorDigest",p.digest("S"+role))
+        fun authorized(doc:JSONObject,host:String=p.digest("host")):NexusGenesisPair{
+            val scope=JSONObject().put("schema","asterion.initial-native-genesis-creator-lowering/1")
+                .put("creatorGateSha256",p.digest(doc.toString())).put("namespace",roster.last().get("namespace"))
+                .put("authorityEpoch",1).put("maximumSourceBytes",2048).put("heldOutSha256",JSONArray())
+                .put("hostSpkiPin",host).put("operatorSpkiPin",p.digest("operator"))
+                .put("notBeforeUtcMs",200).put("expiresAtUtcMs",500)
+                .put("target",member("f0000000-0000-4000-8000-000000000001","E09"))
+                .put("resolver",member("10000000-0000-4000-8000-000000000002","E07"))
+            val text=p.canonical(scope).replace("\\/","/")
+            return NexusGenesisPair.parseCreator(text,p.digest(text),300)
+        }
+        val selection=authorized(gate)
+        val raw=p.utf8(gate.toString())
+        assertTrue(p.same(gate,NexusGenesisCreator.checkGate(selection,raw,key.public)))
+        val other=KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec("secp256r1")) }.generateKeyPair()
+        assertTrue(runCatching{NexusGenesisCreator.checkGate(selection,raw,other.public)}.isFailure)
+        assertTrue(runCatching{NexusGenesisCreator.checkGate(selection,raw+32.toByte(),key.public)}.isFailure)
+        val alias=authorized(gate,NexusGenesisInput.sha(key.public.encoded))
+        assertTrue(runCatching{NexusGenesisCreator.checkGate(alias,raw,key.public)}.isFailure)
+        for(change in listOf<(JSONObject)->Unit>(
+            {it.getJSONArray("predecessors").remove(14)},
+            {it.getJSONArray("predecessors").put(0,roster[2])},
+            {it.getJSONArray("predecessors").getJSONObject(5).put("closureDigest",p.digest("altered"))},
+            {it.getJSONObject("preCreator").put("signed",signed+" ")},
+            {it.put("accepted",true)}
+        )){
+            val changed=p.copy(gate).apply(change)
+            assertTrue(runCatching{
+                NexusGenesisCreator.checkGate(authorized(changed),p.utf8(changed.toString()),key.public)
+            }.isFailure)
+        }
         val binding = binding("E09").put("checkerPin", p.digest(checker)).put("seedObservationSha256", p.digest(signed))
         importer.checkBinding("E09", binding, roster, checker)
         val forgedRoster = roster.toMutableList().apply { set(5, p.copy(get(5)).put("closureDigest", p.digest("substitute"))) }

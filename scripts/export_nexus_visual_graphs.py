@@ -1,7 +1,7 @@
-"""Generate/check host-only, unsigned visual operators from an isolated Files tree.
+"""Generate/check unsigned visual operators from an isolated Files tree.
 
 There are no models, samples, original bytes, tokenizer, approval, or
-instructions to train in these fixtures. No APK asset is installed.
+instructions to train in these fixtures. Only symbolic operator assets are compared.
 """
 import argparse
 from hashlib import sha256
@@ -37,12 +37,12 @@ def main():
                 'author', 'purpose', 'ownedArchitecture', 'acquisitionComponents', 'parameterNames', 'imageProfile'}:
             raise SystemExit('Not a bare architecture template')
         data = canonical(obj) + b'\n'
-        dest = root / 'app/src/test/resources/asterion' / (name + '-graphs-v1.json')
+        dest = root / 'app/src/main/assets/asterion' / (name + '-graphs-v1.json')
         if args.write:
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_bytes(data)
         if dest.read_bytes() != data:
-            raise SystemExit(f'{role} host operators differ from the selected Files lowering')
+            raise SystemExit(f'{role} operators differ from the selected Files lowering')
         print(role, sha256(data).hexdigest(), len(data))
 
 

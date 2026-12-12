@@ -98,6 +98,10 @@ internal object NexusFirstOrder {
                             s:CancellationSignal)=readChain(c,"E05",namespace,previousPin,priorLimit,
         NexusNativeTaskOptions.readBudget(resources),null,s,true)
 
+    internal fun creatorChain(c:Context,namespace:String,previousPin:JSONObject,priorLimit:Long,
+                              resources:JSONObject,proof:JSONObject,s:CancellationSignal)=
+        readChain(c,"E09",namespace,previousPin,priorLimit,NexusNativeTaskOptions.readBudget(resources),proof,s,true)
+
     private fun readChain(c:Context,profile:String,namespace:String,previousPin:JSONObject?,priorLimit:Long,
                           budget:JSONObject,proof:JSONObject?,s:CancellationSignal,all:Boolean):List<JSONObject>{
         val verified=mutableListOf<JSONObject>()

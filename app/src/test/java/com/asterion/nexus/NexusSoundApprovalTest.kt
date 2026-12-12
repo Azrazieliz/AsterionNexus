@@ -1,0 +1,92 @@
+package com.asterion.nexus
+
+import kotlinx.serialization.json.Json
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+import java.security.KeyPairGenerator
+import java.security.MessageDigest
+import java.security.Signature
+import java.security.spec.ECGenParameterSpec
+
+/** Anonymous test keys and generated windows only. No signing entry in the app. */
+class NexusSoundApprovalTest {
+    private val p = NexusCorpusProtocol
+    private val fixture = NexusSoundIntakeTest().inputs
+    private val sources = fixture.map { NexusSoundApproval.Source(it.reference, it.wave) }
+    private val owner = KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec("secp256r1")) }.generateKeyPair()
+    private val pin = p.hex(MessageDigest.getInstance("SHA-256").digest(owner.public.encoded))
+    private fun provenance(i: Int) = JSONObject().put("source", p.digest("source:$i"))
+        .put("identity", p.digest("identity:$i")).put("work", p.digest("work:$i"))
+        .put("sha256", p.digest("sha:$i")).put("lineage", JSONArray(listOf(p.digest("lineage:$i"))))
+        .put("rightsReceipt", p.digest("rights:$i"))
+
+    private fun compact(row: JSONObject) = Json.parseToJsonElement(row.toString()).toString()
+    private fun sheet(change: (JSONObject) -> Unit = {}): ByteArray {
+        val records = JSONArray()
+        for ((i, row) in fixture.withIndex()) {
+            val item = provenance(i).put("role", row.role.title).put("sha256", row.waveSha256)
+                .put("rightsReceipt", row.rightsReceiptSha256)
+            row.guide?.let { item.put("brief", it.brief).put("scoreOrForm", it.scoreOrForm) }
+            row.event?.let { item.put("nativeConstruction", JSONObject().put("name",it.name)
+                .put("onsetFrame",it.onsetFrame).put("endFrameExclusive",it.endFrameExclusive)) }
+            records.put(item)
+        }
+        val selection = JSONObject().put("schema","nexus.initial-sound-selection/1").put("profile","E05")
+            .put("ownerSpkiPin",pin).put("template",NexusSoundIntake.TEMPLATE)
+            .put("scope","unsealed-private-construction-and-study-retention")
+            .put("selection",records).put("heldOut",JSONArray().put(provenance(9)))
+            .put("boundaries","Generated fixture only").put("notBeforeUtcMs",1000).put("expiresAtUtcMs",2000)
+            .put("steps",16).put("checkpoint",4).put("maximumStorageBytes",NexusCreatorSpans.MAX_BYTES)
+        change(selection)
+        val raw = compact(selection)
+        val der = Signature.getInstance("SHA256withECDSA").run {
+            initSign(owner.private); update(p.utf8(raw)); sign()
+        }
+        return p.utf8(compact(JSONObject().put("schema","nexus.initial-sound-approval/1")
+            .put("signed",raw).put("ownerSpkiHex",p.hex(owner.public.encoded)).put("signatureDerHex",p.hex(der))))
+    }
+    private fun rejected(block: () -> Unit) {
+        try { block(); fail("Expected the Sound approval to be refused") }
+        catch (_: IllegalArgumentException) { }
+    }
+
+    @Test fun exactSignatureAndRoleHashesBindIndependentOfPickerOrder() {
+        val permission = NexusSoundApproval.read(sheet(),pin,1000)
+        val roles = permission.ordered(sources.reversed())
+        assertEquals(fixture,roles)
+        val selection = NexusSoundIntake.inspect(roles,permission.boundaries,permission.heldOut,permission.scopeSha)
+        assertNotEquals(selection, NexusSoundIntake.inspect(roles,permission.boundaries,permission.heldOut,p.digest("other")))
+        rejected { permission.ordered(sources.drop(1)) }
+        rejected { permission.ordered(sources.drop(1) + sources.last()) }
+        rejected { permission.ordered(sources.drop(1) + sources.first().copy(bytes = ByteArray(8236))) }
+    }
+
+    @Test fun refuseWrongOrExpiredOwnerTamperedLabelsAndIndependentlySignedOverreach() {
+        val raw = sheet()
+        rejected { NexusSoundApproval.read(raw,p.digest("untrusted"),1500) }
+        rejected { NexusSoundApproval.read(raw,pin,999) }
+        rejected { NexusSoundApproval.read(raw,pin,2000) }
+        val tampered = raw.toString(Charsets.UTF_8).replace("Generated fixture", "Edited fixture")
+        rejected { NexusSoundApproval.read(p.utf8(tampered),pin,1500) }
+        for ((key, value) in listOf("scope" to "issuance", "profile" to "E06", "steps" to 15,
+            "maximumStorageBytes" to (512L shl 20), "model" to "import", "template" to p.digest("foreign"))) {
+            rejected { NexusSoundApproval.read(sheet { it.put(key,value) },pin,1500) }
+        }
+        for (field in listOf("source","identity","work","lineage","sha256")) {
+            rejected {
+                NexusSoundApproval.read(sheet {
+                    val fit = it.getJSONArray("selection").getJSONObject(0)
+                    it.getJSONArray("heldOut").getJSONObject(0).put(field,fit.get(field))
+                },pin,1500)
+            }
+        }
+        rejected { NexusSoundApproval.read(sheet {
+            it.getJSONArray("heldOut").getJSONObject(0).put("lineage",JSONArray(listOf(fixture[4].waveSha256)))
+        },pin,1500) }
+        rejected { NexusSoundApproval.read(sheet {
+            it.getJSONArray("selection").getJSONObject(2).put("brief","injected")
+        },pin,1500) }
+    }
+}

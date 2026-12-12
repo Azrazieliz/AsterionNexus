@@ -159,6 +159,23 @@ RESOLVER_NATIVE = {b"lower0": b"([B[B[BJ[B[B[BJ[B[B[BLjava/io/OutputStream;)[B"}
 RESOLVER_VERIFY = {b"verifyPairedStored": PAIR_INPUTS + b"[B[B[B[B)[B"}
 RESOLVER_VERIFY_NATIVE = {b"verify0": b"([B[B[BJ[B[B[BJ[B[B[B[B[B)[B"}
 
+# Deliberately unavailable until an exact, independently reviewed Files
+# commit AND tree enable the Creator bridge. Never infer it from input bytes.
+CREATOR_PAIR = None
+CREATOR_INPUTS = PAIR_INPUTS + b"[B[B[BLjava/security/PublicKey;"
+RESOLVER_CREATOR = {
+    b"lowerCreatorStored": CREATOR_INPUTS + b"Ljava/io/OutputStream;)[B",
+    b"verifyCreatorStored": CREATOR_INPUTS + b"[B[B[B[B)[B",
+}
+RESOLVER_CREATOR_NATIVE = {
+    b"creator0": b"([B[B[BJ[B[B[BJ[B[B[BLjava/io/OutputStream;[B[B[[B)[B",
+}
+
+
+def creator_required():
+    return CREATOR_PAIR is not None and (FILES_COMMIT, FILES_TREE) == CREATOR_PAIR
+
+
 # Keep this historical pair fixed when advancing FILES_COMMIT / FILES_TREE.
 # Only this exact inspection-only Genesis source predates the separate
 # operator-signed private E05 lowering. Neither an AAR claim nor a missing
@@ -188,6 +205,10 @@ def resolver_contract():
     if paired_verification_required():
         public.update(RESOLVER_VERIFY)
         native.update(RESOLVER_VERIFY_NATIVE)
+    if creator_required():
+        require(paired_verification_required(), "Creator requires the paired verifier")
+        public.update(RESOLVER_CREATOR)
+        native.update(RESOLVER_CREATOR_NATIVE)
     return public, native
 
 
@@ -241,7 +262,8 @@ def verify_initial_class(data, owner_name=INITIAL_CLASS, public=INITIAL_PUBLIC, 
     for _ in range(u2()):
         flags, name, descriptor = u2(), strings.get(u2()), strings.get(u2())
         if (name in expected or flags & 0x100 or
-                (owner_name == RESOLVER_CLASS and (name in RESOLVER_LOWER or name in RESOLVER_VERIFY))):
+                (owner_name == RESOLVER_CLASS and (name in RESOLVER_LOWER or name in RESOLVER_VERIFY
+                                                    or name in RESOLVER_CREATOR))):
             require(name not in methods, "Ambiguous InitialAcquisition method")
             methods[name] = (flags, descriptor)
         attributes()

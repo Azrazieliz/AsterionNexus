@@ -41,8 +41,14 @@ internal object NexusGenesisSound {
         (0 until length()).map{NexusGenesisInput.hash(get(it) as String)}.toSet().also{require(it.size==length())}
 
     internal fun binding(plan:JSONObject,pair:NexusGenesisPair){
+        require(pair.target.profile=="E05")
+        previewBinding(plan,pair)
+    }
+
+    private fun previewBinding(plan:JSONObject,pair:NexusGenesisPair){
         val policy=requireNotNull(pair.lowering)
-        require(plan.get("schema")=="nexus.first-file-plan/1"&&plan.get("profile")=="E05"&&
+        require(NexusGenesisPair.canPreview(pair.target.profile))
+        require(plan.get("schema")=="nexus.first-file-plan/1"&&plan.get("profile")==pair.target.profile&&
             plan.get("namespace")==policy.namespace&&plan.getJSONArray("dependencies").length()==0)
         val epoch=plan.get("authorityEpoch")
         require((epoch is Int||epoch is Long)&&(epoch as Number).toLong()==policy.epoch)
@@ -102,10 +108,49 @@ internal object NexusGenesisSound {
             decoder.getJSONObject("parameters")){spans.getValue(it.getString("chunk"))}.isNotEmpty())
     }
 
+    /** All non-Sound roles end at a disposable preview. Check target
+     * profile, both model pins, private export policy and complete original
+     * closure without promoting role-specific results to issuance evidence. */
+    internal fun checkPreview(plan:JSONObject,pair:NexusGenesisPair,originals:Set<String>,resolverOriginals:Set<String>){
+        previewBinding(plan,pair)
+        val excluded=requireNotNull(pair.lowering).heldOut
+        val evidence=plan.getJSONArray("evidenceRoots").roots()
+        require(evidence.isNotEmpty()&&originals.isNotEmpty())
+        val spans=mutableMapOf<String,JSONObject>()
+        val seen=mutableSetOf<String>()
+        val chunks=plan.getJSONArray("chunks")
+        require(chunks.length() in 1..100000)
+        for(i in 0 until chunks.length()){
+            val row=chunks.getJSONObject(i)
+            val digest=NexusGenesisInput.hash(row.get("expectedDigest") as String)
+            val sha=NexusGenesisInput.hash(row.get("expectedSha256") as String)
+            require(digest !in excluded&&sha !in excluded&&sha !in resolverOriginals&&spans.put(digest,row)==null)
+            if(digest in evidence)require(sha in originals&&seen.add(sha)) else require(sha !in originals)
+        }
+        require(seen==originals&&evidence.all{it in spans}&&plan.getJSONArray("ownedRoots").roots()==spans.keys)
+        val exports=plan.getJSONObject("exports")
+        for(name in exports.keys()){
+            val policy=exports.getJSONObject(name).getJSONObject("policy")
+            require(policy.get("scope")=="private"&&policy.get("publication")==false)
+        }
+        val id=exports.getJSONObject("asterion.profile").getString("object")
+        val records=plan.getJSONObject("records")
+        val acquired=records.getJSONObject("objects").getJSONObject(id).getJSONObject("payload")
+            .getJSONObject("data").getJSONObject("initialOwnedAcquisition")
+        require(acquired.get("modelRevision")==pair.target.model&&acquired.get("selectorDigest")==pair.target.selector&&
+            p.same(acquired.getJSONObject("requestResolver"),plan.getJSONObject("discovery").getJSONObject("requestResolver")))
+        NexusFirstPlan.admitOwned(pair.target.profile,id,records,exports,spans)
+    }
+
     /** Caller holds both ordered source leases and pins the enrolled operator.
      * Files independently authenticates both terminal pairs and the exact scope. */
     fun lower(dir:File,pair:NexusGenesisPair,target:NexusGenesisInput,resolver:NexusGenesisInput,
-              raw:ByteArray,signature:ByteArray,operator:PublicKey,check:()->Unit):Summary{
+              raw:ByteArray,signature:ByteArray,operator:PublicKey,check:()->Unit):Summary=
+        lower(dir,pair,target,resolver,raw,signature,operator,check,false)
+
+    fun lower(dir:File,pair:NexusGenesisPair,target:NexusGenesisInput,resolver:NexusGenesisInput,
+              raw:ByteArray,signature:ByteArray,operator:PublicKey,check:()->Unit,preview:Boolean):Summary{
+        require(if(preview)NexusGenesisPair.canPreview(pair.target.profile) else pair.target.profile=="E05")
         val policy=requireNotNull(pair.lowering)
         require(NexusGenesisInput.sha(raw)==pair.digest&&target.job==pair.target.job&&resolver.job==pair.resolver.job)
         return disposable(dir,policy.maximum,check){out,input->
@@ -114,7 +159,8 @@ internal object NexusGenesisSound {
             val size=input.channel.size()
             require(size in 1..policy.maximum)
             val plan=JSONObject(NexusGenesisInput.exact(bytes,6 shl 20))
-            checkPayload(plan,pair,target.originals,resolver.originals)
+            if(preview&&pair.target.profile!="E05")checkPreview(plan,pair,target.originals,resolver.originals)
+            else checkPayload(plan,pair,target.originals,resolver.originals)
             val chunks=plan.getJSONArray("chunks")
             NexusGenesisJobs.verifyStream(input,size,chunks,true,check)
             Summary(pair.digest,NexusGenesisInput.sha(bytes),size,chunks.length())

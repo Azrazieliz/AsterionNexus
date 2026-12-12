@@ -59,6 +59,14 @@ internal class NexusGenesisInput(private val request:ByteArray,private val reque
             declared("InitialResolverBinding","verify0",privateNative,bytes,bytes,bytes,long,bytes,bytes,bytes,long,
                 bytes,bytes,bytes,bytes,bytes)
         }
+        private fun creatorMethod(name:String,vararg tail:Class<*>)=
+            pairMethod(name,bytes,bytes,bytes,PublicKey::class.java,*tail)
+        fun creatorAvailable()=pairVerificationAvailable()&&supports{
+            creatorMethod("lowerCreatorStored",OutputStream::class.java)
+            creatorMethod("verifyCreatorStored",bytes,bytes,bytes,bytes)
+            declared("InitialResolverBinding","creator0",privateNative,bytes,bytes,bytes,long,bytes,bytes,bytes,long,
+                bytes,bytes,bytes,OutputStream::class.java,bytes,bytes,Array<ByteArray>::class.java)
+        }
         fun sha(raw:ByteArray)=p.hex(MessageDigest.getInstance("SHA-256").digest(raw))
         /** Files neutral::Digest::chunk(ChunkKind::NATIVE, bytes), not a bare SHA. */
         fun nativeDigest(size:Long):MessageDigest{
@@ -153,6 +161,21 @@ internal class NexusGenesisInput(private val request:ByteArray,private val reque
         val raw=pairMethod("verifyPairedStored",bytes,bytes,bytes,bytes)
             .invoke(null,*args(),*resolver.args(),scope,signature,operator,material.lineage,material.lineageSignature,
                 material.plan,material.signature) as ByteArray
+        return JSONObject(exact(raw,256 shl 10))
+    }
+    /** E09 has no fallback to either ordinary pair lowering or single-job Genesis. */
+    fun lowerCreator(resolver:NexusGenesisInput,scope:ByteArray,signature:ByteArray,operator:PublicKey,
+                     gate:NexusGenesisCreator,pack:OutputStream):ByteArray {
+        require(profile=="E09"&&resolver.profile=="E07"&&creatorAvailable())
+        return creatorMethod("lowerCreatorStored",OutputStream::class.java)
+            .invoke(null,*args(),*resolver.args(),scope,signature,operator,*gate.witness(),pack) as ByteArray
+    }
+    fun verifyCreator(resolver:NexusGenesisInput,scope:ByteArray,signature:ByteArray,operator:PublicKey,
+                      gate:NexusGenesisCreator,material:NexusGenesisJournal.Material):JSONObject {
+        require(profile=="E09"&&resolver.profile=="E07"&&creatorAvailable())
+        val raw=creatorMethod("verifyCreatorStored",bytes,bytes,bytes,bytes)
+            .invoke(null,*args(),*resolver.args(),scope,signature,operator,*gate.witness(),material.lineage,
+                material.lineageSignature,material.plan,material.signature) as ByteArray
         return JSONObject(exact(raw,256 shl 10))
     }
     fun lower(namespace:String,epoch:Long,maximum:Long,seed:String?,pack:OutputStream):ByteArray=

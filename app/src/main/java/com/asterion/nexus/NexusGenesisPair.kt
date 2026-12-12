@@ -11,9 +11,12 @@ internal class NexusGenesisPair private constructor(
 ){
     data class Member(val job:String,val profile:String,val request:String,val checkpoint:String,
                       val approval:String,val model:String,val selector:String)
-    class Lowering(val namespace:String,val epoch:Long,val maximum:Long,val heldOut:Set<String>)
+    class Lowering(val namespace:String,val epoch:Long,val maximum:Long,val heldOut:Set<String>,
+                   val creatorGateSha256:String?=null)
     companion object{
         const val MAX_LOWERING=288*1024
+        private val previewRoles=setOf("E01","E02","E03","E04","E05","E06","E08")
+        fun canPreview(profile:String)=profile in previewRoles
         private val p=NexusCorpusProtocol
         private val memberKeys=setOf("job","profile","requestSha256","checkpointSha256","approvalBinding","modelRevision","selectorDigest")
         private val fields=setOf("schema","target","resolver","hostSpkiPin","operatorSpkiPin","notBeforeUtcMs","expiresAtUtcMs")
@@ -32,6 +35,11 @@ internal class NexusGenesisPair private constructor(
          * does not enroll an operator, sign or inspect any job. */
         fun soundReview(target:Member,resolver:Member,host:String,operator:String,namespace:String,
                         epoch:Long,maximum:Long,heldOut:Set<String>,notBefore:Long,expires:Long,now:Long):String{
+            require(target.profile=="E05")
+            return previewReview(target,resolver,host,operator,namespace,epoch,maximum,heldOut,notBefore,expires,now)
+        }
+        fun previewReview(target:Member,resolver:Member,host:String,operator:String,namespace:String,
+                          epoch:Long,maximum:Long,heldOut:Set<String>,notBefore:Long,expires:Long,now:Long):String{
             require(heldOut.size<=4096)
             fun wire(m:Member)=JSONObject().put("job",m.job).put("profile",m.profile)
                 .put("requestSha256",m.request).put("checkpointSha256",m.checkpoint)
@@ -42,12 +50,15 @@ internal class NexusGenesisPair private constructor(
                 .put("maximumSourceBytes",maximum).put("heldOutSha256",org.json.JSONArray(heldOut.sorted()))
                 .put("notBeforeUtcMs",notBefore).put("expiresAtUtcMs",expires)
             val raw=p.canonical(row).replace("\\/","/")
-            parseLowering(raw,p.digest(raw),now)
+            parsePreview(raw,p.digest(raw),now)
             return raw
         }
         fun parse(raw:String,expected:String,now:Long)=scope(raw,expected,now,false)
         fun parseLowering(raw:String,expected:String,now:Long)=scope(raw,expected,now,true)
-        private fun scope(raw:String,expected:String,now:Long,lower:Boolean):NexusGenesisPair{
+        fun parsePreview(raw:String,expected:String,now:Long)=scope(raw,expected,now,true,preview=true)
+        fun parseCreator(raw:String,expected:String,now:Long)=scope(raw,expected,now,true,creator=true)
+        private fun scope(raw:String,expected:String,now:Long,lower:Boolean,preview:Boolean=false,creator:Boolean=false):NexusGenesisPair{
+            require(!(preview&&creator)&&(!(preview||creator)||lower))
             val maximum=if(lower)MAX_LOWERING else 4096
             require(raw.length in 1..maximum&&p.digest(raw)==expected)
             // Bound nesting before Android's recursive JSON parser sees untrusted bytes.
@@ -56,8 +67,10 @@ internal class NexusGenesisPair private constructor(
             val q=JSONObject(raw)
             // Android's JSONObject.quote escapes '/' unlike desktop org.json.
             // Every authorized string has a strict ASCII grammar.
-            val schema=if(lower)"asterion.initial-native-genesis-pair-lowering/1" else "asterion.initial-native-resolver-pair/1"
-            val required=if(lower)fields+setOf("namespace","authorityEpoch","maximumSourceBytes","heldOutSha256") else fields
+            val schema=if(creator)"asterion.initial-native-genesis-creator-lowering/1"
+                else if(lower)"asterion.initial-native-genesis-pair-lowering/1" else "asterion.initial-native-resolver-pair/1"
+            val required=if(lower)fields+setOf("namespace","authorityEpoch","maximumSourceBytes","heldOutSha256")+
+                (if(creator)setOf("creatorGateSha256") else emptySet()) else fields
             require(q.keys().asSequence().toSet()==required&&q.get("schema")==schema&&
                 raw==p.canonical(q).replace("\\/","/"))
             val target=member(q.getJSONObject("target"))
@@ -70,7 +83,12 @@ internal class NexusGenesisPair private constructor(
             fun timestamp(key:String)=NexusNativeTaskOptions.positiveInteger(q,key).also{require(it<=9_007_199_254_740_991L)}
             val policy=if(!lower)null else{
                 val namespace=uuid(q.get("namespace") as String)
-                require(target.profile=="E05"&&namespace!=target.job&&namespace!=resolver.job)
+                val roleAllowed=when {
+                    creator->target.profile=="E09"
+                    preview->canPreview(target.profile)
+                    else->target.profile=="E05"
+                }
+                require(roleAllowed&&namespace!=target.job&&namespace!=resolver.job)
                 val epoch=q.get("authorityEpoch")
                 require(epoch is Int||epoch is Long)
                 val amount=NexusNativeTaskOptions.positiveInteger(q,"maximumSourceBytes")
@@ -79,7 +97,7 @@ internal class NexusGenesisPair private constructor(
                 require(held.length()<=4096)
                 val pins=(0 until held.length()).map{NexusGenesisInput.hash(held.get(it) as String)}
                 require(pins.zipWithNext().all{(a,b)->a<b})
-                Lowering(namespace,epoch.toLong(),amount,pins.toSet())
+                Lowering(namespace,epoch.toLong(),amount,pins.toSet(),if(creator)q.pin("creatorGateSha256") else null)
             }
             return NexusGenesisPair(target,resolver,host,operator,timestamp("notBeforeUtcMs"),timestamp("expiresAtUtcMs"),
                 expected,policy).also{it.requireCurrent(now)}

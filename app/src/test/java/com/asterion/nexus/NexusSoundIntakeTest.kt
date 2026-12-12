@@ -33,7 +33,7 @@ class NexusSoundIntakeTest {
         }
         return b.array()
     }
-    private val inputs = Role.entries.map { role ->
+    internal val inputs = Role.entries.map { role ->
         val raw = wave(role.ordinal)
         val sha = hash(raw)
         Study(role, "private-ref:${role.ordinal}", raw, sha, p.digest("test receipt ${role.ordinal}"),

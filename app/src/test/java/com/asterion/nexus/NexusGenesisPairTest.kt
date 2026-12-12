@@ -32,6 +32,27 @@ class NexusGenesisPairTest{
         return NexusGenesisPair.parseLowering(raw,p.digest(raw),now)
     }
 
+    @Test fun creatorRequiresASeparateLiveCanonicalScopeAndNeverFallsThrough(){
+        fun scope()=lowering().put("schema","asterion.initial-native-genesis-creator-lowering/1")
+            .put("target",member(target,"E09")).put("creatorGateSha256",p.digest("gate"))
+        fun parseCreator(row:JSONObject,now:Long=250):NexusGenesisPair{
+            val raw=p.canonical(row).replace("\\/","/")
+            return NexusGenesisPair.parseCreator(raw,p.digest(raw),now)
+        }
+        val q=parseCreator(scope())
+        assertEquals("E09",q.target.profile)
+        assertEquals("E07",q.resolver.profile)
+        assertEquals(p.digest("gate"),requireNotNull(q.lowering).creatorGateSha256)
+        assertTrue(runCatching{parseLower(scope())}.isFailure)
+        assertTrue(runCatching{parseCreator(lowering())}.isFailure)
+        assertTrue(runCatching{parseCreator(scope(),500)}.isFailure)
+        for(change in listOf<(JSONObject)->Unit>(
+            {it.remove("creatorGateSha256")},{it.put("creatorGateSha256","0".repeat(64))},
+            {it.getJSONObject("target").put("profile","E05")},{it.getJSONObject("resolver").put("profile","E09")},
+            {it.put("writePrivate",true)},{it.put("checkerSpkiHex","untrusted")}
+        ))assertTrue(runCatching{parseCreator(scope().apply(change))}.isFailure)
+    }
+
     @Test fun inspectionAndLoweringCannotSubstituteForOneAnother(){
         val grant=parseLower(lowering(),200)
         assertEquals(listOf(resolver,target),grant.lockOrder)
@@ -81,6 +102,18 @@ class NexusGenesisPairTest{
         signed.signature()[1]=0
         assertArrayEquals(byteArrayOf(1,2),signed.bytes())
         assertArrayEquals(byteArrayOf(3,4),signed.signature())
+    }
+
+    @Test fun additionalNativeRolesOnlyEnterTheDisposablePreviewRoute(){
+        for(role in (1..9).map{"E0$it"}){
+            val q=lowering().apply{getJSONObject("target").put("profile",role)}
+            val raw=p.canonical(q).replace("\\/","/")
+            val sha=p.digest(raw)
+            val allowed=role !in setOf("E07","E09")
+            assertEquals(allowed,NexusGenesisPair.canPreview(role))
+            assertEquals(allowed,runCatching{NexusGenesisPair.parsePreview(raw,sha,300)}.isSuccess)
+            assertEquals(role=="E05",runCatching{NexusGenesisPair.parseLowering(raw,sha,300)}.isSuccess)
+        }
     }
 
     @Test fun onlyWritingIsAdmittedToTheSingleJournalWriter(){

@@ -69,7 +69,7 @@ internal fun NexusFirstGenesisPage(initial: String?, protect: (Uri) -> Unit,
             item {
                 TextButton(onClick = { exit(null) }) { Text("‹  First editions") }
                 Text("Create an Executable", style = MaterialTheme.typography.headlineSmall)
-                Text("Choose the role of a complete acquisition saved on this device. A private component study cannot supply a whole file.",
+                Text("Choose a role to acquire from local originals or reopen a complete saved run. Component studies cannot supply a whole file.",
                     Modifier.padding(vertical = 12.dp), style = MaterialTheme.typography.bodyMedium)
             }
             items(NexusExecutableStream.roles, key = { it }) { role ->
@@ -296,6 +296,22 @@ private fun AttachedEdition(profile: String, protect: (Uri) -> Unit, roles: () -
                             Text("Start with four local text documents. This is separate from component studies. Earlier editions are required for signing, not for learning.",
                                 style = type.bodySmall)
                         } else Text("This runtime cannot acquire the complete writing role.", style = type.bodyMedium)
+                    }
+                    if (current.available && idle) {
+                        if (NexusCreatorTraining.fullAvailable(profile)) {
+                            when (profile) {
+                                "E01", "E02" -> item { NexusVisualIntakeUi(profile, protect, ::refresh) }
+                                "E03", "E04" -> item { NexusSpatialIntakeUi(profile, protect, ::refresh) }
+                                "E05" -> item { NexusSoundIntakeUi(protect, ::refresh) }
+                                "E08" -> item { NexusRecognitionIntakeUi(protect, ::refresh) }
+                            }
+                        } else if (profile == "E01" || profile == "E02") item {
+                            Text("This runtime cannot learn visual flow from the acquired codec. No new visual run can start here.",
+                                style = type.bodyMedium)
+                        }
+                        if (profile in setOf("E01", "E02", "E03", "E04", "E05", "E06", "E08")) {
+                            item { NexusFirstPairedEntry(profile) }
+                        }
                     }
                     item {
                         HorizontalDivider()

@@ -1,0 +1,151 @@
+package com.asterion.nexus
+
+import org.json.JSONArray
+import org.json.JSONObject
+import java.security.MessageDigest
+import java.util.UUID
+
+/** Exact foreground routes only. Writing and the historical single-component
+ * study keep their own schedules and verification. No document can select
+ * the cadence, substitute an objective, or reinterpret an earlier journal. */
+internal object NexusFullAcquisition {
+    private val p = NexusCorpusProtocol
+    data class Route(val profile: String, val steps: Int, val slice: Int, val roles: List<String>)
+    private fun route(id: String, steps: Int, slice: Int, vararg roles: String) = Route(id, steps, slice, roles.toList())
+    private val routes = listOf(
+        route("E01",12,1,"codec","image-flow","analytic-drawing","native-conditioning","edit-localization"),
+        route("E02",12,1,"codec","realistic-image-flow","native-conditioning","radiometric-construction",
+            "radiometric-inverse","edit-localization"),
+        route("E03",16,4,"geometry","reference-reconstruction","native-surface","solid-depth-construction",
+            "reference-correspondence","native-conditioning","surface-codec","surface-flow"),
+        route("E04",16,4,"temporal-codec","temporal-flow","native-conditioning","spatial-motion","spatial-construction",
+            "artwork-correspondence","edit-localization"),
+        route("E05",16,4,"sound-structure","long-form-sound","audio-codec","audio-flow","audio-continuation","native-conditioning"),
+        route("E08",16,4,"perception","native-observation","native-conditioning","observation-correction")
+    ).associateBy { it.profile }
+    fun route(profile: String): Route? = routes[profile]
+    private fun keys(obj: JSONObject) = obj.keys().asSequence().toSet()
+    private fun JSONArray.texts() = (0 until length()).map { get(it) as String }
+    private fun hash(id: String) = id.also { require(p.sha.matches(id) && id.any { c -> c != '0' }) }
+    private fun digest(raw: ByteArray) = p.hex(MessageDigest.getInstance("SHA-256").digest(raw))
+    private fun integer(obj: JSONObject, field: String, n: Int) = p.integer(obj, field, n.toLong(), n.toLong())
+
+    fun admit(request: JSONObject, route: Route, job: String, stored: Boolean, binding: String? = null) {
+        require(routes[route.profile] == route && request.get("job") == job && request.get("profile") == route.profile)
+        val uuid = UUID.fromString(job)
+        require(uuid.toString() == job && uuid.version() == 4 && uuid.variant() == 2)
+        require(keys(request) == setOf("schema","job","profile","proposal","authority","samples") &&
+            request.get("schema") == if (stored) NexusCreatorSpans.SCHEMA else "asterion.initial-native-acquisition/1")
+        val auth = request.getJSONObject("authority")
+        require(keys(auth) == setOf("partition","learningAllowed","sealedTruth","originals") +
+            if (stored) setOf("maximumStorageBytes") else emptySet())
+        require(auth.get("partition") == "construction" && auth.get("sealedTruth") == false && auth.get("learningAllowed") == true)
+        if (stored) p.integer(auth,"maximumStorageBytes",NexusCreatorSpans.MAX_BYTES,NexusCreatorSpans.MAX_BYTES)
+        val originals = auth.getJSONArray("originals").texts()
+        require(originals.size in 1..16 && originals.distinct() == originals)
+        originals.forEach { hash(it) }
+        val proposal = request.getJSONObject("proposal")
+        val architecture = proposal.getJSONObject("architecture")
+        val source = architecture.getJSONObject("source")
+        val selected = hash(source.get("approvalBinding") as String)
+        require(binding == null || selected == binding)
+        val exact = job.replace("-","")
+        require(exact.indices.all { i -> when(i) {
+            12 -> true
+            16 -> (exact[i].digitToInt(16) and 3) == (selected[i].digitToInt(16) and 3)
+            else -> exact[i] == selected[i]
+        } })
+        require(architecture.get("profile") == route.profile && source.get("author") == "asterion-developed" &&
+            source.get("purpose") == "initial-owned-acquisition" &&
+            source.getJSONObject("ownedArchitecture").get("profile") == route.profile)
+        if (route.profile == "E01" || route.profile == "E02") {
+            val visual = source.getJSONObject("imageProfile")
+            require(visual.get("originalProjection") == "asterion.initial-image-originals/1" &&
+                visual.get("flowProjection") == NexusVisualIntake.FLOW &&
+                p.digest(source.getJSONObject("ownedAssets").get("initialImageSupervision") as String) in originals)
+        }
+        val plan = proposal.getJSONObject("acquisition")
+        integer(plan,"steps",route.steps)
+        integer(plan,"checkpoint_every",route.slice)
+        val stages = plan.getJSONArray("stages")
+        val components = source.getJSONArray("acquisitionComponents")
+        val samples = request.getJSONArray("samples")
+        require(stages.length() == route.roles.size && components.length() == stages.length() &&
+            samples.length() == stages.length())
+        val observed = mutableSetOf<String>()
+        for ((i, role) in route.roles.withIndex()) {
+            val stage = stages.getJSONObject(i)
+            val row = samples.getJSONObject(i)
+            require(stage.get("entry") == role && stage.get("corpus") == role &&
+                components.getJSONObject(i).get("component") == role && row.get("stage") == "stage-$i")
+            integer(stage,"weight",1)
+            val evidence = row.getJSONArray("evidence").texts()
+            require(evidence.isNotEmpty() && evidence == evidence.distinct() && originals.containsAll(evidence))
+            observed.addAll(evidence)
+            if (stored) {
+                require(keys(row) == setOf("stage","evidence","sampleBytes","sampleSha256"))
+                hash(row.getString("sampleSha256"))
+                p.integer(row,"sampleBytes",1,1L shl 20)
+            } else row.getJSONObject("fields")
+        }
+        require(observed == originals.toSet())
+    }
+
+    /** Rebuild the exact signed manifest without creating a missing sample or
+     * replacing a changed one on resume. Never copy a graph via JSONObject.toString:
+     * that loses integral floats from operator attributes. */
+    fun manifest(reviewed: JSONObject): ByteArray {
+        val refs = JSONArray()
+        val rows = reviewed.getJSONArray("samples")
+        var remaining = NexusCreatorSpans.MAX_BYTES
+        for (i in 0 until rows.length()) {
+            val row = rows.getJSONObject(i)
+            val data = p.utf8(p.canonical(row))
+            require(data.size in 1..(1 shl 20) && data.size <= remaining)
+            remaining -= data.size
+            refs.put(JSONObject().put("stage",row.get("stage")).put("evidence",row.getJSONArray("evidence"))
+                .put("sampleSha256",digest(data)).put("sampleBytes",data.size))
+        }
+        return NexusSymbolicRequest.encode(JSONObject().put("schema",NexusCreatorSpans.SCHEMA)
+            .put("profile",reviewed.get("profile")).put("job",reviewed.get("job"))
+            .put("authority",p.copy(reviewed.getJSONObject("authority")).put("maximumStorageBytes",NexusCreatorSpans.MAX_BYTES))
+            .put("proposal",reviewed.getJSONObject("proposal")).put("samples",refs))
+    }
+
+    /** Every port has one ordered observation. A global optimizer step or a
+     * graph-node traversal counter cannot substitute for its local ordinal. */
+    fun checkpoint(route: Route, request: JSONObject, row: JSONObject, step: Int,
+                   requestSha: String, signer: String, previous: String?) {
+        require(step in route.slice..route.steps && step % route.slice == 0)
+        require(row.get("schema") == "asterion.initial-native-progress/2" && row.get("storage") == "native-spans" &&
+            row.get("phase") == "private-component-acquisition" && row.get("job") == request.get("job") &&
+            row.get("profile") == route.profile && row.get("signerSha256") == signer &&
+            row.get("requestSha256") == requestSha && row.get("sourceRevision") == requestSha &&
+            row.get("previousSha256") == (previous ?: JSONObject.NULL) && row.get("complete") == (step == route.steps) &&
+            row.get("acquisitionPerformed") == true)
+        p.integer(row,"maximumStorageBytes",NexusCreatorSpans.MAX_BYTES,NexusCreatorSpans.MAX_BYTES)
+        for (flag in listOf("qualityVerified","packageCreated","accepted","canonicalWrite","sealedTruthConsumed"))
+            require(row.get(flag) == false)
+        val checked = row.getJSONObject("checkpoint")
+        val last = row.getJSONObject("last")
+        integer(checked,"step",step)
+        integer(last,"step",step)
+        integer(last,"sample",0)
+        val index = (step - 1) % route.roles.size
+        val expected = request.getJSONArray("samples").getJSONObject(index)
+        require(checked.get("sourceRevision") == requestSha && last.get("stage") == expected.get("stage") &&
+            last.getJSONArray("evidence").texts() == expected.getJSONArray("evidence").texts() &&
+            (last.get("loss") as Number).toDouble().isFinite() && (last.get("gradientNorm") as Number).toDouble().isFinite())
+        val cursors = checked.getJSONObject("cursors")
+        require(cursors.length() == route.roles.size)
+        for (i in route.roles.indices) integer(cursors,"stage-$i",(step + route.roles.lastIndex - i) / route.roles.size)
+        val names = keys(request.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("parameters"))
+        val moved = row.getJSONArray("movedParameters").texts()
+        val changed = row.getJSONArray("changedParameters").texts()
+        val tensor = row.getJSONObject("tensorSha256")
+        require(names.isNotEmpty() && keys(checked.getJSONObject("parameters")) == names && keys(tensor) == names &&
+            names.all { p.sha.matches(tensor.getString(it)) } && moved.distinct() == moved && changed.distinct() == changed &&
+            names.containsAll(moved) && names.containsAll(changed) && row.get("gradientMovement") == moved.isNotEmpty())
+        if (step == route.steps) require(moved.isNotEmpty() && changed.toSet() == names)
+    }
+}

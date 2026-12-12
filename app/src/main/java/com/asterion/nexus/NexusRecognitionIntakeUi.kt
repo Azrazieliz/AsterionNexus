@@ -1,0 +1,142 @@
+package com.asterion.nexus
+
+import android.net.Uri
+import android.os.CancellationSignal
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.compose.foundation.layout.Column
+import androidx.compose.material3.Button
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.runtime.*
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/** Entry by deliberate foreground action only. Leaving cancels the current
+ * authorization; no URI, consent or model is reconstructed from saved UI. */
+@Composable
+internal fun NexusRecognitionIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit) {
+    val app = LocalContext.current.applicationContext
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val scope = rememberCoroutineScope()
+    var image by remember { mutableStateOf<Uri?>(null) }
+    var sheet by remember { mutableStateOf<Uri?>(null) }
+    var choosing by remember { mutableStateOf<String?>(null) }
+    var limits by remember { mutableStateOf("") }
+    var review by remember { mutableStateOf<NexusRecognitionForeground.Review?>(null) }
+    var active by remember { mutableStateOf<CancellationSignal?>(null) }
+    var message by remember { mutableStateOf("") }
+
+    DisposableEffect(lifecycle) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) { active?.cancel(); review = null }
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer); active?.cancel() }
+    }
+
+    val picker = rememberLauncherForActivityResult(NexusGenesisDocument()) { uri ->
+        val role = choosing
+        choosing = null
+        if (uri != null && role != null && active == null && review == null) {
+            if (uri.scheme != "content" || uri.authority != "com.android.externalstorage.documents" ||
+                uri == (if (role == "image") sheet else image)) {
+                message = "Choose two different files from device storage."
+            } else {
+                if (role == "image") image = uri else sheet = uri
+                protect(uri)
+                message = ""
+            }
+        }
+    }
+
+    fun run(approved: NexusRecognitionForeground.Review?) {
+        val original = image ?: return
+        val annotations = sheet ?: return
+        val boundary = limits
+        if (approved !== review || active != null || choosing != null ||
+            !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
+        val signal = CancellationSignal()
+        active = signal
+        review = null
+        message = if (approved == null) "Checking both originals…" else "Reopening the approved pair…"
+        scope.launch {
+            try {
+                if (approved == null) {
+                    val checked = withContext(Dispatchers.IO) {
+                        NexusRecognitionForeground.inspect(app, original, annotations, boundary, signal)
+                    }
+                    signal.throwIfCanceled()
+                    review = checked
+                    message = ""
+                } else {
+                    val result = withContext(Dispatchers.IO) {
+                        require(approved.image == original && approved.observations == annotations && approved.limits == boundary)
+                        NexusCreatorTraining.runFull(app, NexusRecognitionForeground.approve(approved, signal), signal) { label ->
+                            scope.launch { if (active === signal && !signal.isCanceled) message = label }
+                        }
+                    }
+                    signal.throwIfCanceled()
+                    require(result.get("profile") == "E08" && result.get("job") == approved.pin.job &&
+                        result.get("approvalBinding") == approved.pin.binding && result.get("packageCreated") == false &&
+                        result.get("qualityVerified") == false && result.get("accepted") == false)
+                    if (result.get("complete") == true) {
+                        message = "16 steps retained. This is a private checkpoint, not a signed Executable."
+                        onAcquired()
+                    } else {
+                        message = "Paused at step " + result.getInt("step") + " of 16. Review the same inputs to resume."
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                message = when {
+                    signal.isCanceled -> "Stopped. Review the same pair to resume from a verified checkpoint."
+                    approved == null -> "Check local access, image hash, observation shapes and permission scope."
+                    else -> "Could not verify or advance this pair. Recheck both originals before resuming."
+                }
+            } finally {
+                signal.cancel()
+                if (active === signal) active = null
+            }
+        }
+    }
+
+    val current = review
+    val free = active == null && choosing == null
+    Column {
+        Text("Identification · One original and its measured observations")
+        if (active != null) {
+            OutlinedButton(onClick = { active?.cancel() }) { Text("Stop") }
+        } else if (current == null) {
+            Text("Select a local PNG, JPEG or WebP up to 480 KiB and its nexus.initial-recognition-observations/1 JSON up to 32 KiB. No held-out material.")
+            OutlinedButton(enabled = free, onClick = {
+                choosing = "image"
+                picker.launch(arrayOf("image/png", "image/jpeg", "image/webp"))
+            }) { Text(if (image == null) "Choose original" else "Change original") }
+            OutlinedButton(enabled = free, onClick = {
+                choosing = "sheet"
+                picker.launch(arrayOf("application/json", "text/plain"))
+            }) { Text(if (sheet == null) "Choose observations" else "Change observations") }
+            OutlinedTextField(value = limits, onValueChange = { limits = it }, enabled = free, singleLine = true,
+                label = { Text("Permission and retention limits") })
+            Button(enabled = free && image != null && sheet != null && limits.isNotBlank(), onClick = { run(null) }) {
+                Text("Inspect both files")
+            }
+        } else {
+            Text("Original SHA-256: " + current.pin.original)
+            Text("Observation sheet SHA-256: " + current.pin.labels)
+            Text("Your limits: " + current.limits)
+            Text("Approve local learning and private retention for 16 steps, including masks, shape, cue and correction labels. No identity assignment or publication.")
+            Button(onClick = { run(current) }) { Text("Approve and acquire E08") }
+            OutlinedButton(onClick = { review = null }) { Text("Edit inputs") }
+        }
+        if (message.isNotBlank()) Text(message)
+    }
+}

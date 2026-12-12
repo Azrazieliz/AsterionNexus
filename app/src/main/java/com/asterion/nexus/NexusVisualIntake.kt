@@ -20,16 +20,16 @@ import java.util.zip.CRC32
  */
 internal object NexusVisualIntake {
     private val p = NexusCorpusProtocol
-    private const val FLOW = "asterion.initial-owned-codec-flow/1"
+    const val FLOW = "asterion.initial-owned-codec-flow/1"
     private const val STUDY = "asterion.initial-visual-supervision/1"
     private const val MAX_IMAGE = 128 * 1024
     private const val SIZE = 16
-    private const val STEPS = 12
+    const val STEPS = 12
 
-    enum class Profile(val code: String, val template: String, val bytes: Int, val direct: String) {
-        IMAGE("E01", "a3e7364a4a1f7c109a01e2c87c0c237f18500ac8f2ce9a73d6092a0bef054667",
+    enum class Profile(val code: String, val template: String, val asset: String, val bytes: Int, val direct: String) {
+        IMAGE("E01", NexusImageIntake.TEMPLATE, NexusImageIntake.ASSET,
             188085, "analytic-drawing"),
-        RADIOMETRIC("E02", "6f1744f5e108b375f0040cd7cb73f40a557c74d0c6499bfd16d5230195aedd0a",
+        RADIOMETRIC("E02", NexusRadiometricIntake.TEMPLATE, NexusRadiometricIntake.ASSET,
             223337, "radiometric-construction")
     }
 
@@ -62,7 +62,7 @@ internal object NexusVisualIntake {
 
     /** Bound syntax before handing any nesting to a recursive parser.
      * Compact JSON is an input contract: never rewrite the stored original. */
-    private fun document(raw: ByteArray): JSONObject {
+    internal fun document(raw: ByteArray): JSONObject {
         val value = text(raw)
         var depth = 0
         var quoted = false

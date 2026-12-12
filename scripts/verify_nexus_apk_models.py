@@ -22,7 +22,25 @@ WRITING_GRAPH = "assets/asterion/writing-graphs-v1.json"
 WRITING_SHA = "120e63bf467416d753f183e6a82e13186396c00f5b4bf358a3bbaa372275cf1d"
 SOUND_GRAPH = "assets/asterion/sound-graphs-v1.json"
 SOUND_SHA = "ca21b783a8073d94d17256f3f1a7a7eea6720eb0cb02a6003391a6251df1f46c"
-NEXUS_GRAPHS = {WRITING_GRAPH: ("Writing", WRITING_SHA), SOUND_GRAPH: ("Sound", SOUND_SHA)}
+IMAGE_GRAPH = "assets/asterion/image-graphs-v1.json"
+IMAGE_SHA = "a3e7364a4a1f7c109a01e2c87c0c237f18500ac8f2ce9a73d6092a0bef054667"
+RADIOMETRIC_GRAPH = "assets/asterion/radiometric-graphs-v1.json"
+RADIOMETRIC_SHA = "6f1744f5e108b375f0040cd7cb73f40a557c74d0c6499bfd16d5230195aedd0a"
+GEOMETRY_GRAPH = "assets/asterion/geometry-graphs-v1.json"
+GEOMETRY_SHA = "259889a99abf5bfe87221a18ea8534d2172d07717cfef6d942d661d3203b6eda"
+ANIMATION_GRAPH = "assets/asterion/animation-graphs-v1.json"
+ANIMATION_SHA = "bc86f8019f246a3c2daf622035621b2be0b028718ee415843303e0aac1192295"
+RECOGNITION_GRAPH = "assets/asterion/recognition-graphs-v1.json"
+RECOGNITION_SHA = "fa93624061a58e29ed275ae53c6e625b30ebd54e3a12031348e92ca11caed3f6"
+NEXUS_GRAPHS = {
+    WRITING_GRAPH: ("Writing", WRITING_SHA),
+    SOUND_GRAPH: ("Sound", SOUND_SHA),
+    IMAGE_GRAPH: ("Image", IMAGE_SHA),
+    RADIOMETRIC_GRAPH: ("Radiometric", RADIOMETRIC_SHA),
+    GEOMETRY_GRAPH: ("Geometry", GEOMETRY_SHA),
+    ANIMATION_GRAPH: ("Animation", ANIMATION_SHA),
+    RECOGNITION_GRAPH: ("Recognition", RECOGNITION_SHA),
+}
 
 
 def file_hash(path):

@@ -16,16 +16,17 @@ import java.util.UUID
 internal object NexusSoundIntake {
     private val p = NexusCorpusProtocol
     const val ASSET = "asterion/sound-graphs-v1.json"
-    private const val TEMPLATE = "ca21b783a8073d94d17256f3f1a7a7eea6720eb0cb02a6003391a6251df1f46c"
+    const val TEMPLATE = "ca21b783a8073d94d17256f3f1a7a7eea6720eb0cb02a6003391a6251df1f46c"
     // Shared by projection and the exact native initializer, independent
     // of labels, private identities, permissions and evaluation material.
     private val seed = TEMPLATE.take(12).toLong(16)
     const val FRAMES = 2048
     const val RATE = 16000
+    const val GRAPH_BYTES = 255278
     const val WAVE_BYTES = 44 + FRAMES * 4
     private const val PREFIX = 512
-    private const val STEPS = 16
-    private const val SLICE = 4
+    const val STEPS = 16
+    const val SLICE = 4
     private const val BRIEF = 96
     private const val SCORE = 128
     private const val FORM = 96
@@ -181,7 +182,7 @@ internal object NexusSoundIntake {
 
     private data class Bank(val pin: Pin, val sources: JSONObject, val provenance: JSONObject, val pages: JSONArray)
 
-    private fun open(inputs: List<Study>, boundaries: String, heldOut: Set<String>): Bank {
+    private fun open(inputs: List<Study>, boundaries: String, heldOut: Set<String>, approvalScopeSha256: String?): Bank {
         text(boundaries, 2048)
         require(inputs.size == Role.entries.size && inputs.map { it.role } == Role.entries)
         require(inputs.map { it.reference }.distinct().size == inputs.size &&
@@ -213,6 +214,10 @@ internal object NexusSoundIntake {
             .put("boundaries", boundaries).put("steps", STEPS).put("checkpoint", SLICE)
             .put("maximumStorageBytes", NexusCreatorSpans.MAX_BYTES)
             .put("scope", "unsealed-private-construction-and-study-retention")
+        if (approvalScopeSha256 != null) {
+            require(p.sha.matches(approvalScopeSha256) && approvalScopeSha256.any { it != '0' })
+            provenance.put("approvalScopeSha256", approvalScopeSha256)
+        }
         val binding = p.digest(provenance)
         val id = ByteArray(16) { i -> binding.substring(2 * i, 2 * i + 2).toInt(16).toByte() }
         id[6] = ((id[6].toInt() and 15) or 64).toByte()
@@ -222,20 +227,20 @@ internal object NexusSoundIntake {
         return Bank(pin, sources, provenance, pages)
     }
 
-    fun inspect(inputs: List<Study>, boundaries: String, heldOut: Set<String>): Pin =
-        open(inputs.toList(), boundaries, heldOut).pin
+    fun inspect(inputs: List<Study>, boundaries: String, heldOut: Set<String>, approvalScopeSha256: String? = null): Pin =
+        open(inputs.toList(), boundaries, heldOut, approvalScopeSha256).pin
 
     /** Inspecting bytes alone grants nothing. The caller must enforce live
      * rights, disjoint source/identity/work groups and approval of this exact
      * assignment for private retained construction, not evaluation or release.
      * The in-memory V1 container must pass through NexusCreatorSpans before JNI. */
     fun request(asset: ByteArray, inputs: List<Study>, boundaries: String, heldOut: Set<String>, approved: Pin,
-                permits: (Pin) -> Boolean): JSONObject {
+                approvalScopeSha256: String? = null, permits: (Pin) -> Boolean): JSONObject {
         require(permits(approved))
-        require(asset.size == 255278)
+        require(asset.size == GRAPH_BYTES)
         val graph = asset.copyOf()
         require(hash(graph) == TEMPLATE)
-        val bank = open(inputs.toList(), boundaries, heldOut)
+        val bank = open(inputs.toList(), boundaries, heldOut, approvalScopeSha256)
         require(bank.pin == approved && permits(bank.pin)) { "Selection or authorization changed." }
         val template = JSONObject(graph.toString(Charsets.UTF_8))
         val architecture = template.getJSONObject("architecture")
