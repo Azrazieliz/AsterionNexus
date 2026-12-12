@@ -37,7 +37,7 @@ internal object NexusOnlineFederationPolicy{
         return if(mode==ALL)listOf(0,3,4,AsterionSearchHub.COMICS,AsterionSearchHub.MODELS)else listOf(mode)
     }
     fun label(mode:Int)=when(mode){
-        0->"Videos";1->"Adult videos";2->"Animation videos";3->"Games";4->"Books"
+        0->"Videos";1->"Porn";2->"Animation videos";3->"Games";4->"Books"
         AsterionSearchHub.COMICS->"Comics";AsterionSearchHub.MODELS->"3D assets";else->"All content"
     }
     fun area(mode:Int)=when(mode){
@@ -82,8 +82,15 @@ internal object NexusOnlineFederationPolicy{
     fun coverageInterrupted(stopped:Boolean,problem:String,failedPages:Boolean=false):Boolean =
         stopped||problem.isNotBlank()||failedPages
 
-    fun video(row:NexusUnifiedEntry)=row.area in setOf("VIDEOS","ADULT","HENTAI")||
-        row.kind=="video"||row.kind=="provider_video"
+    fun video(row:NexusUnifiedEntry):Boolean {
+        // A module is not a MIME type. Keep gallery cards out of video
+        // presentation, including retained rows with the old ADULT area.
+        if(row.kind in setOf("image","gallery","album","provider_album"))return false
+        if(row.kind=="video"||row.kind=="provider_video")return true
+        return row.area in setOf("VIDEOS","ADULT","HENTAI")&&
+            !com.azrael.pixivdumpsync.RegistrationMedia.photoPublisher(row.origin)&&
+            !com.azrael.pixivdumpsync.RegistrationMedia.photoPublisher(row.web.orEmpty())
+    }
     // Provider labels may themselves be a URL; never put userinfo, request
     // arguments, magnet payloads or signed paths on the result surface.
     private val requestField=Regex("""(?i)(?:[?&][^\s=?&]+|(?:^|\s)(?:token|access_token|sig|signature|x-amz-[\w-]+))=""")

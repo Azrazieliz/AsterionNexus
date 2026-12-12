@@ -13,10 +13,16 @@ import com.azrael.galleryflow.SyncMode
 
 /** Route only verified media kinds, not provider names or URL guesses. */
 internal object AdaptiveProviderRouting {
-    val modules=linkedMapOf("VIDEOS" to "Videos","ADULT" to "Adult videos","HENTAI" to "Animation",
+    val modules=linkedMapOf("VIDEOS" to "Videos","ADULT" to "Porn","HENTAI" to "Animation",
         "COSPLAY" to "Cosplay","ARTWORK" to "Artwork","BOOKS" to "Books","COMICS" to "Comics",
         "ASSETS" to "3D assets","GAMES" to "Games","AUDIO" to "Audio")
     val areas=modules.keys
+    /** The shelf can be reassigned independently of the registered format. */
+    fun registrationLabel(site:IndexedSource):String {
+        val module=modules[site.moduleArea]?:site.moduleArea
+        val media=RegistrationMedia.label(RegistrationMedia.kind(site.url,site.area))
+        return if(media==null || module==media+"s")module else "$module · $media"
+    }
     /** Selection is the owner's decision; evidence only validates originals. */
     fun accepts(area:String,kind:MediaKind,fileArea:String?):Boolean=when(area){
         "VIDEOS","ADULT","HENTAI"->kind==MediaKind.VIDEO

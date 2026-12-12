@@ -13,9 +13,9 @@ object AsterionVideoAccounts {
             it.area==AlohaArea.ADULT || it.area==AlohaArea.HENTAI
         }.distinctBy{it.host}.sortedBy{it.name.lowercase()}
         if(providers.isEmpty())return
-        p.addView(NocturneDesign.action(a,"CONNECT A VIDEO WEBSITE ACCOUNT",false){
-            AlertDialog.Builder(a).setTitle("Select a video website to sign in")
-                .setItems(providers.map{it.name}.toTypedArray()){_,choice->
+        p.addView(NocturneDesign.action(a,"CONNECT A WEBSITE ACCOUNT",false){
+            AlertDialog.Builder(a).setTitle("Select a website to sign in")
+                .setItems(providers.map{it.name+" · "+RegistrationMedia.label(it.mediaKind)}.toTypedArray()){_,choice->
                     a.startActivity(Intent(a,SiteLoginActivity::class.java)
                         .putExtra(SiteLoginActivity.EXTRA_URL,providers[choice].url))
                 }.setNegativeButton("Cancel",null).show()

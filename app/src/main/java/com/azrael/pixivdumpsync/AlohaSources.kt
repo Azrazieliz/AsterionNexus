@@ -8,6 +8,7 @@ import android.text.Editable
 import android.text.TextWatcher
 import com.azrael.galleryflow.AdapterRegistry
 import com.azrael.galleryflow.GalleryDb
+import com.azrael.galleryflow.MediaKind
 import com.azrael.galleryflow.ProviderWebActivity
 import com.azrael.galleryflow.SyncForegroundService
 import com.azrael.galleryflow.SyncMode
@@ -21,6 +22,9 @@ import kotlin.concurrent.thread
  */
 enum class AlohaArea { ARTWORK, COSPLAY, VIDEOS, ADULT, HENTAI, COMICS, BOOKS, GAMES, TORRENTS, ASSETS, REFERENCE, STUDY }
 data class AlohaSite(val name:String,val url:String,val area:AlohaArea){
+    internal val mediaKind:MediaKind? get()=RegistrationMedia.kind(url,area.name)
+    internal val videoDefault:Boolean get()=host=="notfans.com" ||
+        (mediaKind==MediaKind.VIDEO && (area==AlohaArea.ADULT || area==AlohaArea.HENTAI))
     val host:String get()=runCatching{java.net.URI(url).host.orEmpty().removePrefix("www.")}.getOrDefault("")
 }
 object AlohaSources {
@@ -100,7 +104,7 @@ BepisDB Koikatsu|https://db.bepis.moe/koikatsu|ASSETS""".trimIndent()
             AlohaArea.ARTWORK->"Artwork"
             AlohaArea.COSPLAY->"Cosplay"
             AlohaArea.VIDEOS->"Videos"
-            AlohaArea.ADULT,AlohaArea.HENTAI->"Videos"
+            AlohaArea.ADULT,AlohaArea.HENTAI->if(site.mediaKind==MediaKind.IMAGE)"Artwork" else "Videos"
             AlohaArea.COMICS->"Comics"
             AlohaArea.BOOKS->"Books"
             AlohaArea.GAMES->"Games"

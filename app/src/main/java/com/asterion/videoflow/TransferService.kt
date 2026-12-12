@@ -490,6 +490,9 @@ object VideoEngine {
      * unrequested download jobs. Download only when the user selects an item.
      */
     fun scanSite(context:Context,address:String,area:String,stop:()->Boolean){
+        require(!com.azrael.pixivdumpsync.RegistrationMedia.legacyPhotoWatch(address)){
+            "This is an Image registration, not a video watch"
+        }
         val host=com.azrael.pixivdumpsync.SiteControls.key(address)
         val db=VideoDb(context)
         try{

@@ -407,6 +407,8 @@ class MainActivity:Activity() {
             .setPositiveButton("ADD PAGE"){_,_->
                 val link=address.text.toString().trim()
                 if(!WebDiscovery.isUrl(link))toast("Enter a valid public HTTP(S) URL")
+                else if(com.azrael.pixivdumpsync.RegistrationMedia.legacyPhotoWatch(link))
+                    toast("Already registered as Image. Open Porn or Manage sources.")
                 else if(db.addWatch(link,Uri.parse(link).host?:link)){toast("Source added");draw()}
                 else toast("This page is already saved")
             }.show()

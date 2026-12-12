@@ -1701,10 +1701,11 @@ object SourceIndex {
                 "https://novelbuddy.com/home","https://novelbuddy.me/home")
             for(site in AlohaSources.all){
                 val ownsFeed=site.host in setOf("onejav.com","sukebei.nyaa.si","xxxclub.to")
-                db.add(site.url,site.name,site.area.name,
-                    if(ownsFeed ||
-                        site.host in AlohaSources.alreadyIntegratedHosts)
-                        "native" else "generic")
+                db.add(site.url,site.name,site.area.name,when {
+                    AdultGalleryActions.owns(site.url) -> AdultGalleryActions.INDEX_ADAPTER
+                    ownsFeed || site.host in AlohaSources.alreadyIntegratedHosts -> "native"
+                    else -> "generic"
+                })
                 if(ownsFeed)db.setAdapter(site.url,"native")
                 // Preserve old selected torrent records, pagination and
                 // include/exclude flags when migrating all three torrent

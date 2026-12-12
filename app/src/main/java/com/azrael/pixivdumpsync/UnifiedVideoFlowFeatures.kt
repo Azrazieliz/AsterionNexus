@@ -106,6 +106,10 @@ internal object UnifiedVideoFlowFeatures {
                 dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener{
                     val url=address.text.toString().trim()
                     if(!WebDiscovery.isUrl(url)){address.error="Enter a valid website URL";return@setOnClickListener}
+                    if(RegistrationMedia.legacyPhotoWatch(url)){
+                        address.error="Already registered as Image. Open Porn or Manage sources."
+                        return@setOnClickListener
+                    }
                     editSource({it.addWatch(url,Uri.parse(url).host?:url)}){added->
                         if(added){dialog.dismiss();notice(a,"Monitored page added");refresh()}
                         else address.error="Page already tracked or invalid"

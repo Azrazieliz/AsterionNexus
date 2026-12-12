@@ -22,6 +22,8 @@ object AsterionAdultHub {
     private val ui by lazy { NocturneDesign }
     private data class Site(val name:String,val url:String,val source:IndexedSource?){
         val host:String get()=SiteControls.key(url)
+        val photo=AdultGalleryActions.owns(url)
+        val mediaLabel=if(photo)"Image" else "Video"
     }
     private fun sites(a:Activity,area:String):List<Site>{
         val results=LinkedHashMap<String,Site>()
@@ -257,7 +259,7 @@ object AsterionAdultHub {
         // Reuse actual thumbnail evidence from previous Search results when
         // SourceIndex has not yet re-indexed an individual video. This restores
         // visual browsing without generating imaginary/random previews.
-        val approvedHosts=sources.map{it.host}.toSet()
+        val approvedHosts=sources.filterNot{it.photo}.map{it.host}.toSet()
         val searchBySite=SearchResultsDb(a).use{it.list(300)}
             .asSequence()
             .filter{it.source.isNotBlank() &&
@@ -271,7 +273,7 @@ object AsterionAdultHub {
             .groupBy{SiteControls.key(it.url)}
         // Provider HTML often advertises genuine video covers before an
         // authenticated native index has discovered the originals.
-        val publicBySite=sources.associate{site->
+        val publicBySite=sources.filterNot{it.photo}.associate{site->
             site.host to KyoraCreatorPreviews.cached(a,site.url)?.entries.orEmpty()
                     .filter{SourceIndexParser.sameSite(site.url,it.url) &&
                         publicMedia(it.url,it.title,it.cover)}
@@ -391,13 +393,13 @@ object AsterionAdultHub {
             val card=ui.card(a,15)
             val identity=ui.row(a).apply{gravity=Gravity.CENTER_VERTICAL}
             val avatar=ImageView(a).apply{
-                setImageResource(R.drawable.ic_source_video)
+                setImageResource(if(site.photo)R.drawable.ic_source_kyora else R.drawable.ic_source_video)
                 scaleType=ImageView.ScaleType.CENTER_CROP
                 setBackgroundColor(ui.raised)
             }
             identity.addView(avatar,LinearLayout.LayoutParams(ui.px(a,52),ui.px(a,52)))
             media.firstOrNull()?.let{item->
-                if(item.kind=="video")VideoSearchPreviews.display(a,avatar,item.preview,item.url)
+                if(!site.photo && item.kind=="video")VideoSearchPreviews.display(a,avatar,item.preview,item.url)
                 else RemoteImageLoader.load(a,avatar,item.preview,item.source)
             }
             if(media.isEmpty())searches.firstOrNull()?.let{hit->
@@ -414,7 +416,7 @@ object AsterionAdultHub {
             nameBlock.addView(ui.text(a,site.name,17f,ui.white,true).apply{
                 maxLines=1;ellipsize=TextUtils.TruncateAt.END
             })
-            nameBlock.addView(ui.text(a,site.host,12f,ui.secondary),ui.lp(a,4))
+            nameBlock.addView(ui.text(a,site.mediaLabel+" · "+site.host,12f,ui.secondary),ui.lp(a,4))
             transferBySite[site.host]?.takeIf{it>0}?.let{count->
                 nameBlock.addView(ui.text(a,
                     count.toString()+" selected original transfer failures",
@@ -428,7 +430,7 @@ object AsterionAdultHub {
                     thumbnail=item.preview.orEmpty(),
                     attribution=site.name,
                     referer=item.url,
-                    video=item.kind=="video"
+                    video=!site.photo && item.kind=="video"
                 )}
                 val searchTiles=searches.map{item->KurohaMediaPreview.Tile(
                     url=item.url,title=item.title,
@@ -520,11 +522,11 @@ object AsterionAdultHub {
                 }
             }
             val sync=Switch(a).apply{
-                text=if(AdultGalleryActions.owns(site.url)) "Sync new photo galleries" else "Sync new videos"
+                text=if(site.photo) "Sync new photo galleries" else "Sync new videos"
                 textSize=14f;setTextColor(ui.white)
                 isEnabled=AdultGalleryActions.automaticCatalogAllowed(site.url)
                 isChecked=SiteControls.sync(a,site.url,site.source?.enabled?:false)
-                contentDescription="Sync new videos from "+site.name
+                contentDescription=text.toString()+" from "+site.name
                 setOnCheckedChangeListener{_,enabled->
                     SiteControls.setSync(a,site.url,enabled)
                     thread(name="asterion-site-sync"){

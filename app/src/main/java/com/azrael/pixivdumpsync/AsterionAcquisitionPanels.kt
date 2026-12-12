@@ -211,7 +211,7 @@ internal class AsterionAcquisitionPanels(
 
     fun torrents(): Unit = with(activity) {
         val choices=listOf("Games" to TorrentArea.GAMES,
-            "Adult video" to TorrentArea.ADULT,"Books" to TorrentArea.BOOKS)
+            "Porn" to TorrentArea.ADULT,"Books" to TorrentArea.BOOKS)
         val line=design.row(this)
         for((label,area) in choices){
             line.addView(design.chip(this,label,state.torrentMode==area){

@@ -28,7 +28,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 public final class NexusSearchActivity extends Activity {
     private static final int BACK=0xff0e1013,PANEL=0xff1b1e23,EDGE=0xff454a53,
         PRIMARY=0xfff4f5f7,SECONDARY=0xffa8b0bb,ACCENT=0xffd4d9e1;
-    private static final String[] MODES={"All videos","Adult videos","Hentai videos","Games","EPUB"};
+    private static final String[] MODES={"All videos","Porn","Hentai videos","Games","EPUB"};
     private final ExecutorService worker=Executors.newFixedThreadPool(3);
     private final AtomicInteger request=new AtomicInteger();
     private final Map<String,List<Result>> groups=new LinkedHashMap<>();

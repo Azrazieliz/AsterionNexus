@@ -164,7 +164,7 @@ object SourceIndexPanel {
             val labels=websiteLabels(sources)
             if(sources.size>1)surface.addView(ui.action(a,labels.getValue(site.url)+" · Select website",false){
                 AlertDialog.Builder(a).setTitle("Website catalogue")
-                    .setItems(sources.map{labels.getValue(it.url)+" · "+it.moduleArea}.toTypedArray()){_,which->
+                    .setItems(sources.map{labels.getValue(it.url)+" · "+AdaptiveProviderRouting.registrationLabel(it)}.toTypedArray()){_,which->
                         selectedSite=sources[which].url;refresh()
                     }.setNegativeButton("Cancel",null).show()
             },ui.lp(a,6))
@@ -187,7 +187,7 @@ object SourceIndexPanel {
             run{
                 val card=ui.card(a)
                 card.addView(ui.text(a,labels.getValue(site.url),15f,ui.white,true))
-                card.addView(ui.text(a,(AdaptiveProviderRouting.modules[site.moduleArea]?:site.moduleArea)+" · "+site.discovered+" indexed · "+
+                card.addView(ui.text(a,AdaptiveProviderRouting.registrationLabel(site)+" · "+site.discovered+" indexed · "+
                     (site.error?.let(AdaptiveProviderActions::statusLabel)?:if(site.historyComplete)"History indexed" else "History pending"),
                     12f,ui.secondary),ui.lp(a,4))
                 val commands=ui.row(a)
@@ -787,7 +787,7 @@ object SourceIndexPanel {
                 if(siblings.size>1){
                     root.addView(ui.action(a,"$host · choose registration ("+siblings.size+")",false){
                         AlertDialog.Builder(a).setTitle("Choose registration")
-                            .setItems(siblings.map{labels.getValue(it.url)+" · "+it.moduleArea}.toTypedArray()){_,index->
+                            .setItems(siblings.map{labels.getValue(it.url)+" · "+AdaptiveProviderRouting.registrationLabel(it)}.toTypedArray()){_,index->
                                 selected[host]=siblings[index].url
                                 notifyDataSetChanged()
                             }.setNegativeButton("Cancel",null).show()
@@ -801,7 +801,7 @@ object SourceIndexPanel {
                 }
                 val group=listOf(site)
                 root.addView(ui.text(a,name,15f,ui.white,true),ui.lp(a,2))
-                root.addView(ui.action(a,"Module: "+(AdaptiveProviderRouting.modules[site.moduleArea]?:site.moduleArea),false){
+                root.addView(ui.action(a,"Module: "+AdaptiveProviderRouting.registrationLabel(site),false){
                     val modules=AdaptiveProviderRouting.modules.toList()
                     AlertDialog.Builder(a).setTitle("Assign "+name+" to module")
                         .setItems(modules.map{it.second}.toTypedArray()){_,position->

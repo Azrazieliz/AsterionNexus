@@ -56,8 +56,16 @@ internal object AcquisitionRecoverySimulation {
     private fun monitoredSources(context:IsolatedContext){
         com.asterion.videoflow.VideoDb(context).use{db->
             val sql=db.writableDatabase
+            // Reproduce legacy defaults in an isolated DB, before the first
+            // ordinary watch. No access to a publisher or live transfer.
+            val photos=AlohaSources.all.filter{it.name in setOf("ErosBerry","GirlsTop","PornPics")}
+            check(photos.size==3)
             sql.beginTransaction()
             try{
+                photos.forEachIndexed{i,site->
+                    sql.execSQL("INSERT INTO watches(address,label,enabled,last_check,cursor) VALUES(?,?,?,?,?)",
+                        arrayOf(site.url,"Neutral $i",i%2,42,"saved-$i"))
+                }
                 repeat(261){index->sql.execSQL("INSERT INTO watches(address,label) VALUES(?,?)",
                     arrayOf("https://source.invalid/"+index,"Source "+index))}
                 sql.setTransactionSuccessful()
@@ -72,7 +80,17 @@ internal object AcquisitionRecoverySimulation {
                 after=rows.last().id
             }while(true)
             check(seen.size==261)
+            check(db.listWatches().map{it.id}==seen.toList())
+            photos.forEachIndexed{i,site->
+                sql.rawQuery("SELECT id,enabled,last_check,cursor FROM watches WHERE address=?",arrayOf(site.url)).use{c->
+                    check(c.moveToFirst() && c.getLong(0) !in seen && c.getInt(1)==i%2)
+                    check(c.getLong(2)==42L && c.getString(3)=="saved-$i")
+                    val stale=com.asterion.videoflow.Watch(c.getLong(0),site.url,"Neutral $i",i%2==1,42L,null)
+                    check(!db.changeWatch(stale){removeWatch(it)})
+                }
+            }
             val original=db.watchPage(0L,1).single()
+            check(original.address=="https://source.invalid/0")
             check(!db.changeWatch(original.copy(address="https://source.invalid/replaced")){removeWatch(it)})
             check(db.changeWatch(original){enableWatch(it,false)})
             check(!db.changeWatch(original){removeWatch(it)})

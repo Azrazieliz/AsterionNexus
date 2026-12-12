@@ -41,7 +41,7 @@ object AsterionSearchHub {
     internal const val COMICS=5
     internal const val MODELS=6
     private val ui by lazy { NocturneDesign }
-    private val modes=listOf("All videos","Adult videos","Hentai videos","Games / visual novels","EPUB books")
+    private val modes=listOf("All videos","Porn","Hentai videos","Games / visual novels","EPUB books")
     private val addressPrefix=Regex("^(?:[a-z][a-z0-9+.-]*://|www\\.|magnet:\\?)", RegexOption.IGNORE_CASE)
     internal fun isDirectAddress(value:String):Boolean=addressPrefix.containsMatchIn(value.trim())
     internal data class Found(val title:String,val url:String,val source:String,

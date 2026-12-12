@@ -16,8 +16,7 @@ import com.azrael.galleryflow.SyncMode
  */
 internal object AdultGalleryActions {
     const val INDEX_ADAPTER = "adult_gallery"
-    private val hosts = setOf("pornpics.com", "girlstop.info", "erosberry.com")
-    fun owns(url: String): Boolean = SiteControls.key(url) in hosts
+    fun owns(url: String): Boolean = RegistrationMedia.photoPublisher(url)
     // Nexus #12 retains publisher browsing and exact album selection.
     // GirlsTop has not authorized automated monitoring or backfill.
     fun automaticCatalogAllowed(url: String): Boolean = SiteControls.key(url) != "girlstop.info"

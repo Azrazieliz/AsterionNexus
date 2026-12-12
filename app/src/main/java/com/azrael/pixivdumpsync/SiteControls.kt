@@ -2,7 +2,6 @@ package com.azrael.pixivdumpsync
 
 import android.content.Context
 import java.net.URI
-import java.util.Locale
 
 /**
  * One logical provider, one independently controlled Sync / Backfill pair.
@@ -12,23 +11,7 @@ import java.util.Locale
 object SiteControls {
     private const val PREFS="asterion_site_controls_v1"
 
-    /** Canonicalize site aliases, not albums, pages, models or categories. */
-    fun key(url:String):String {
-        val host=runCatching { URI(url).host.orEmpty().lowercase(Locale.ROOT) }
-            .getOrDefault("").removePrefix("www.").removePrefix("m.")
-            .removePrefix("fr.").removePrefix("en.")
-        // Both BuonDua domains refer to the same native provider. Keep
-        // historical subscriptions but never show independent site switches.
-        return when(host){
-            "buondua.com"->"buondua.net"
-            "omg.xxx"->"omg.porn"
-            // JAVIDEO publishes javideo.si as its own regional backup.
-            "javideo.si"->"javideo.net"
-            "dsav.app"->"dsysav.com"
-            "novelbuddy.com"->"novelbuddy.me"
-            else->host
-        }
-    }
+    fun key(url:String):String = RegistrationMedia.key(url)
     /** PimpBunny is an approved video-only provider, not a Cosplay/gallery
      * photo source. Keep its prior saved preferences and records on disk,
      * but never create a synthetic second :photos site control from /models/.

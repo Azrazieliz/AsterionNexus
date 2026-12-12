@@ -607,7 +607,7 @@ class AsterionHomeActivity:Activity(){
     private fun renderHome(){
         section("Your library","Choose what to follow or download.")
         tileRow(
-            sourceTile("Porn","Video sites · Performers · Sync",
+            sourceTile("Porn","Image and video sites · Sync",
                 R.drawable.ic_source_video,theme.violet,"Porn"),
             sourceTile("Hentai","Animated videos · Sources · History",
                 R.drawable.ic_source_video,theme.violet,"Hentai")
@@ -735,7 +735,7 @@ class AsterionHomeActivity:Activity(){
         TorrentSearchUi.render(this,body,TorrentArea.ADULT){render()}
         val byName=card()
         put(byName,text("Search videos by name",18f,theme.white,true),0)
-        put(byName,text("Search anime videos, adult videos or torrent indexes; torrent results can open in a BitTorrent client.",
+        put(byName,text("Search anime videos, Porn or torrent indexes; torrent results can open in a BitTorrent client.",
             12f,theme.secondary))
         val searchPrefs=getSharedPreferences("asterion_video_search",MODE_PRIVATE)
         val query=edit("Creator, title or keywords")

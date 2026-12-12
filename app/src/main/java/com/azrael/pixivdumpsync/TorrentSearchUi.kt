@@ -13,7 +13,7 @@ object TorrentSearchUi {
     fun render(a:Activity,body:LinearLayout,area:TorrentArea,
                refresh:()->Unit){
         val ui=NocturneDesign
-        val name=when(area){TorrentArea.GAMES->"GAMES";TorrentArea.BOOKS->"BOOKS";TorrentArea.ADULT->"ADULT VIDEOS & IMAGE GALLERIES"}
+        val name=when(area){TorrentArea.GAMES->"GAMES";TorrentArea.BOOKS->"BOOKS";TorrentArea.ADULT->"Porn"}
         val card=ui.card(a)
         card.addView(ui.text(a,"Find a release · "+name,17f,ui.white,true),ui.lp(a,3))
         card.addView(ui.text(a,"Search by title, then choose the actual files.",12f,ui.secondary),ui.lp(a,5))

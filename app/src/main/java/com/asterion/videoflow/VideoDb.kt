@@ -5,8 +5,8 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import android.net.Uri
+import com.azrael.pixivdumpsync.RegistrationMedia
 
-data class Watch(val id: Long, val address: String, val label: String, val enabled: Boolean, val lastCheck: Long, val error: String?, val cursor: String? = null, val backfillComplete:Boolean=false)
 data class Video(val id: Long, val url: String, val title: String, val status: String, val progress: Int, val savedUri: String?, val error: String?, val watchId: Long, val updated: Long = 0L, val lease:Long=0L)
 
 class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", null, 5) {
@@ -44,7 +44,7 @@ class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", n
     }
     fun addWatch(address: String, label: String = address): Boolean {
         val normalized = address.trim()
-        if (!WebDiscovery.isUrl(normalized)) return false
+        if (!WebDiscovery.isUrl(normalized) || RegistrationMedia.legacyPhotoWatch(normalized)) return false
         val row = ContentValues().apply {
             put("address", normalized); put("label", label.take(120))
         }
@@ -119,20 +119,21 @@ class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", n
     }
     /** Bounded, stable page for the monitored-source panel only. Workers
      * continue to use their complete listWatches contract. */
-    internal fun watchPage(afterId:Long,limit:Int=25):List<Watch>{
-        require(afterId>=0L&&limit in 1..101)
-        return readableDatabase.rawQuery(
-            "SELECT id,address,label,enabled,last_check,error,cursor,backfill_complete FROM watches "+
-                "WHERE id>? ORDER BY id LIMIT ?",arrayOf(afterId.toString(),limit.toString())).use{cursor->
-            buildList{
-                while(cursor.moveToNext())add(Watch(cursor.getLong(0),cursor.getString(1),cursor.getString(2),
-                    cursor.getInt(3)==1,cursor.getLong(4),cursor.getString(5),cursor.getString(6),cursor.getInt(7)==1))
+    internal fun watchPage(afterId:Long,limit:Int=25):List<Watch> =
+        videoWatchPage(afterId,limit){after,count->
+            readableDatabase.rawQuery(
+                "SELECT id,address,label,enabled,last_check,error,cursor,backfill_complete FROM watches "+
+                    "WHERE id>? ORDER BY id LIMIT ?",arrayOf(after.toString(),count.toString())).use{cursor->
+                buildList{
+                    while(cursor.moveToNext())add(Watch(cursor.getLong(0),cursor.getString(1),cursor.getString(2),
+                        cursor.getInt(3)==1,cursor.getLong(4),cursor.getString(5),cursor.getString(6),cursor.getInt(7)==1))
+                }
             }
         }
-    }
     /** SQLite can reuse a deleted integer key. A stale source menu must not
      * modify a newly inserted watch or reverse somebody else's edit. */
     internal fun changeWatch(expected:Watch,change:VideoDb.(Long)->Unit):Boolean{
+        if(RegistrationMedia.legacyPhotoWatch(expected.address))return false
         val db=writableDatabase
         db.beginTransactionNonExclusive()
         try{
@@ -147,7 +148,11 @@ class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", n
     fun listWatches(): List<Watch> {
         val out = ArrayList<Watch>()
         readableDatabase.rawQuery("SELECT id,address,label,enabled,last_check,error,cursor,backfill_complete FROM watches ORDER BY id", null).use { c ->
-            while(c.moveToNext()) out += Watch(c.getLong(0), c.getString(1), c.getString(2), c.getInt(3)==1, c.getLong(4), c.getString(5),c.getString(6),c.getInt(7)==1)
+            while(c.moveToNext()){
+                val address=c.getString(1)
+                if(RegistrationMedia.legacyPhotoWatch(address))continue
+                out += Watch(c.getLong(0), address, c.getString(2), c.getInt(3)==1, c.getLong(4), c.getString(5),c.getString(6),c.getInt(7)==1)
+            }
         }
         return out
     }

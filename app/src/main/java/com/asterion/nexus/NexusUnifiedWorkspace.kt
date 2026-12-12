@@ -901,7 +901,7 @@ private fun NexusUnifiedSearch(onLibraryRefresh:()->Unit){
     var modesOpen by remember{mutableStateOf(false)}
     var sourcesOpen by remember{mutableStateOf(false)}
     var diagnostics by remember{mutableStateOf(false)}
-    val modes=listOf(8 to "Public web",NexusOnlineFederationPolicy.ALL to "All content",0 to "Videos",1 to "Adult videos",2 to "Adult animation",3 to "Games",4 to "Books",
+    val modes=listOf(8 to "Public web",NexusOnlineFederationPolicy.ALL to "All content",0 to "Videos",1 to "Porn",2 to "Adult animation",3 to "Games",4 to "Books",
         AsterionSearchHub.COMICS to "Comics",AsterionSearchHub.MODELS to "3D assets")
     val providers=hits.flatMap{it.sources}.distinct().sorted()
     val creators=hits.flatMap{it.creators}.distinct().sorted()
@@ -1295,7 +1295,7 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
                                     initialSource:String?=null){
     val ctx=LocalContext.current as Activity
     val scope=rememberCoroutineScope()
-    val modules=listOf("ADULT" to "Adult videos","HENTAI" to "Animation","ARTWORK" to "Artwork","VIDEOS" to "Videos","BOOKS" to "Books",
+    val modules=listOf("ADULT" to "Porn","HENTAI" to "Animation","ARTWORK" to "Artwork","VIDEOS" to "Videos","BOOKS" to "Books",
         "COMICS" to "Comics","GAMES" to "Games","ASSETS" to "Assets",
         "AUDIO" to "Audio","COSPLAY" to "Gallery sources","X" to "Social sources",
         "KOIKATSU" to "Character assets")
@@ -1489,7 +1489,7 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
             DropdownMenu(expanded=providerOptions,onDismissRequest={providerOptions=false;chosenProvider=null}){
                 if(currentProvider==null){
                     providers.forEach{provider->
-                        DropdownMenuItem(text={Text(sourceLabel(provider)+" · "+provider.moduleArea)},
+                        DropdownMenuItem(text={Text(sourceLabel(provider)+" · "+com.azrael.pixivdumpsync.AdaptiveProviderRouting.registrationLabel(provider))},
                             onClick={chosenProvider=provider.url})
                     }
                 }else{

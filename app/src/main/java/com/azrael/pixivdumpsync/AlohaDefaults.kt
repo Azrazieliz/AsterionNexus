@@ -21,7 +21,6 @@ import kotlin.concurrent.thread
 object AlohaDefaults {
     private const val PREF="asterion_approved_sources_20261101"
     private val galleryAreas=setOf(AlohaArea.COSPLAY)
-    private val videoAreas=setOf(AlohaArea.ADULT,AlohaArea.HENTAI)
     private fun host(url:String):String=runCatching{
         URI(url).host.orEmpty().lowercase().removePrefix("www.")
     }.getOrDefault("")
@@ -37,8 +36,7 @@ object AlohaDefaults {
                 // real video pages with their own accessible MP4 originals.
                 // Enroll both engines without removing its Kyora gallery source.
                 for(site in AlohaSources.all.filter{
-                    (it.area in videoAreas || it.host=="notfans.com") &&
-                    it.host!="onejav.com"
+                    it.videoDefault && it.host!="onejav.com"
                 }){
                     val key="video_"+site.host
                     if(prefs.getBoolean(key,false))continue
@@ -89,7 +87,7 @@ object AlohaDefaults {
             // its error instead of claiming that indexing the homepage completed it.
             if(AppPower.enabled(app)){
                 if(newVideo && AlohaSources.all.any{
-                        it.area in videoAreas &&
+                        it.videoDefault &&
                             SiteControls.explicitlyEnabled(app,it.url)
                     }){
                     runCatching{Scheduling.ensure(app);VideoEngine.launch(app,true)}
@@ -113,7 +111,7 @@ object AlohaDefaults {
     fun seeded(context:Context,site:AlohaSite):Boolean{
         val key=when(site.area){
             AlohaArea.COSPLAY->"gallery_"+site.host
-            AlohaArea.ADULT,AlohaArea.HENTAI->"video_"+site.host
+            AlohaArea.ADULT,AlohaArea.HENTAI->if(site.videoDefault)"video_"+site.host else return false
             else->return false
         }
         return context.getSharedPreferences(PREF,Context.MODE_PRIVATE)
@@ -122,7 +120,7 @@ object AlohaDefaults {
     fun error(context:Context,site:AlohaSite):String?{
         val key=when(site.area){
             AlohaArea.COSPLAY->"gallery_"+site.host
-            AlohaArea.ADULT,AlohaArea.HENTAI->"video_"+site.host
+            AlohaArea.ADULT,AlohaArea.HENTAI->if(site.videoDefault)"video_"+site.host else return null
             else->return null
         }
         return context.getSharedPreferences(PREF,Context.MODE_PRIVATE)

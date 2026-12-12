@@ -110,7 +110,7 @@ object KeywordSources {
             else->null
         }
         val integrated=category?.let{AlohaSources.by(it).filter{
-            site->site.host!="onejav.com" &&
+            site->site.videoDefault && site.host!="onejav.com" &&
                 !ProviderRetirement.isRetired(site.url)
         }.map{SearchProvider(SearchProviderKind.HTML,
             it.url,it.name)}}.orEmpty()

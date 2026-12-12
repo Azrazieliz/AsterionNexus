@@ -46,7 +46,8 @@ internal enum class AcquisitionModule(val title:String, val symbol:Int) {
     Sources("Monitored sources",com.azrael.pixivdumpsync.R.drawable.ic_source_site);
 
     val summary:String get()=when(this){
-        AdultVideo,AnimatedVideo,Video->"Video sources and transfers"
+        AdultVideo->"Image and video sources"
+        AnimatedVideo,Video->"Video sources and transfers"
         Models->"Models and saved profiles"
         Pixiv,Social->"Artwork and account synchronisation"
         Artwork->"Independent art website catalogues"
