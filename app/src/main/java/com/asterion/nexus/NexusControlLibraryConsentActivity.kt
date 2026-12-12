@@ -29,13 +29,42 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.text.DateFormat
+import java.util.Date
 import java.util.concurrent.atomic.AtomicReference
+
+/** Owner-only text. Never put source pins, account metadata or public trust
+ * documents in a result Intent or use an opaque approval ID as a file name. */
+internal object ControlApprovalDetails {
+    fun label(value: String) = value.filterNot {
+        it.isISOControl() || it.category == CharCategory.FORMAT ||
+            it.category == CharCategory.LINE_SEPARATOR || it.category == CharCategory.PARAGRAPH_SEPARATOR
+    }.take(96).trim().ifEmpty { "Original" }
+
+    fun summary(record: ControlApproval): String {
+        val write = record.write
+        if (write != null) {
+            val right = if (record.consumed) "Creation used · Receipt only" else "Create one file"
+            return right + " · Control / " + write.projectId +
+                "\nSigning trust " + NexusCorpusProtocol.digest(write.trustJson).take(12)
+        }
+        return record.items.joinToString("\n") { item ->
+            val name = try { label(NexusControlLibraryProvider.matched(item).label) }
+            catch (_: Exception) { if (item.type == "K01") "Character" else "Original" }
+            name + " · " + (if (item.type == "K01") "revision " + item.revision.take(12)
+                else "revision " + item.revision.take(12) + " · SHA-256 " + item.sha256.take(12))
+        }
+    }
+}
 
 /** Public only for an authenticated startActivityForResult from the signed
  * Control app. Nothing in that Intent can approve, select or name a file. */
@@ -70,6 +99,7 @@ class NexusControlLibraryConsentActivity : ComponentActivity() {
 
     private fun scopeReady() {
         check(!isFinishing && !isDestroyed && callingPackage == NexusControlCaller.PACKAGE)
+        check(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
         check(NexusControlCaller.check(applicationContext, callerUid) == principal)
     }
 
@@ -103,6 +133,7 @@ class NexusControlLibraryConsentActivity : ComponentActivity() {
     @Composable private fun ReadConsent() {
         val scope = rememberCoroutineScope()
         var choices by remember { mutableStateOf<List<NexusControlSources.Pin>>(emptyList()) }
+        var page by remember { mutableIntStateOf(0) }
         var character by remember { mutableStateOf<NexusControlSources.Pin?>(null) }
         var original by remember { mutableStateOf<NexusRegistry.Item?>(null) }
         var search by remember { mutableStateOf("") }
@@ -111,7 +142,7 @@ class NexusControlLibraryConsentActivity : ComponentActivity() {
         var error by remember { mutableStateOf("") }
         var confirm by remember { mutableStateOf(false) }
         LaunchedEffect(Unit) {
-            try { choices = withContext(Dispatchers.IO) { NexusControlSources.choices(applicationContext).take(64) } }
+            try { choices = withContext(Dispatchers.IO) { NexusControlSources.choices(applicationContext) } }
             catch (e: CancellationException) { throw e }
             catch (_: Exception) { error = "Nexus couldn’t read the retained Character list." }
             finally { busy = false }
@@ -120,8 +151,17 @@ class NexusControlLibraryConsentActivity : ComponentActivity() {
             Text("Control will get only the exact Character revision and any original you explicitly select here. This does not grant Library browsing or permission to write.")
             if (error.isNotEmpty()) Text(error, color = MaterialTheme.colorScheme.error)
             if (busy) Text("Checking Nexus…")
-            if (!busy && choices.isEmpty()) Text("No compatible signed Character file is retained in Nexus.")
-            choices.forEach { pin ->
+            if (!busy && choices.isEmpty() && error.isEmpty()) Text("No compatible signed Character file is retained in Nexus.")
+            if (choices.size > 12) {
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    TextButton(enabled = !busy && page > 0, onClick = { page = (page - 1).coerceAtLeast(0) }) { Text("Previous") }
+                    TextButton(enabled = !busy && (page + 1) * 12 < choices.size,
+                        onClick = { page = (page + 1).coerceAtMost((choices.size - 1) / 12) }) { Text("Next") }
+                }
+                Text("Characters " + (page * 12 + 1) + " to " + minOf(choices.size, (page + 1) * 12) +
+                    " of " + choices.size)
+            }
+            choices.subList(page * 12, minOf(choices.size, (page + 1) * 12)).forEach { pin ->
                 OutlinedButton(enabled = !busy, onClick = {
                     character = pin
                     original = null
@@ -130,7 +170,8 @@ class NexusControlLibraryConsentActivity : ComponentActivity() {
                     Text((if (character == pin) "Selected: " else "") + pin.label + " · " + pin.revision.take(12))
                 }
             }
-            if (character != null) {
+            character?.let { active ->
+                Text("Selected: " + active.label + " · revision " + active.revision.take(12))
                 Text("Related original (optional)", style = MaterialTheme.typography.titleMedium)
                 OutlinedTextField(search, { search = it.take(100) }, label = { Text("Search registered files by name") },
                     singleLine = true, enabled = !busy, modifier = Modifier.fillMaxWidth())
@@ -150,11 +191,11 @@ class NexusControlLibraryConsentActivity : ComponentActivity() {
                 matches.forEach { item ->
                     OutlinedButton(enabled = !busy, onClick = { original = item }, modifier = Modifier.fillMaxWidth()) {
                         Text((if (original?.locationId == item.locationId) "Selected: " else "") +
-                            item.displayName.take(100) + " · location " + item.locationId + " · " + item.sha256.take(8))
+                            ControlApprovalDetails.label(item.displayName) + " · location " + item.locationId + " · " + item.sha256.take(12))
                     }
                 }
                 original?.let { row ->
-                    Text("Related original: " + row.displayName.take(100) + " · location " + row.locationId)
+                    Text("Related original: " + ControlApprovalDetails.label(row.displayName) + " · location " + row.locationId)
                     TextButton(onClick = { original = null }, enabled = !busy) { Text("Remove original from scope") }
                 }
             }
@@ -166,8 +207,11 @@ class NexusControlLibraryConsentActivity : ComponentActivity() {
         if (confirm) AlertDialog(
             onDismissRequest = { confirm = false },
             title = { Text("Allow these exact files?") },
-            text = { Text(checkNotNull(character).label + (original?.let { "\n" + it.displayName } ?: "") +
-                "\n\nRead access expires in 15 minutes and can be revoked in Nexus. No write permission is granted.") },
+            text = { Text(checkNotNull(character).let { it.label + "\nRevision " + it.revision.take(12) } +
+                (original?.let { "\n\n" + ControlApprovalDetails.label(it.displayName) + "\nLocation " +
+                    it.locationId + " · SHA-256 " + it.sha256.take(12) } ?: "") +
+                "\n\nRead access expires in 15 minutes and can be revoked in Nexus. No write permission is granted.",
+                modifier = Modifier.verticalScroll(rememberScrollState())) },
             confirmButton = { TextButton(onClick = {
                 confirm = false
                 val selected = checkNotNull(character)
@@ -239,7 +283,9 @@ class NexusControlLibraryConsentActivity : ComponentActivity() {
         if (confirm) AlertDialog(
             onDismissRequest = { confirm = false },
             title = { Text("Allow one new file?") },
-            text = { Text("Control / " + project + "\n\nUses the selected public signing trust. No overwrite or Library reading is allowed.") },
+            text = { Text("Control / " + project + "\nSigning trust " +
+                NexusCorpusProtocol.digest(checkNotNull(trust)).take(12) +
+                "\n\nNo overwrite or Library reading is allowed.") },
             confirmButton = { TextButton(onClick = {
                 confirm = false
                 val write = ControlWrite(project, checkNotNull(trust), 32L shl 20)
@@ -269,26 +315,52 @@ class NexusControlLibraryManageActivity : ComponentActivity() {
             var busy by remember { mutableStateOf(true) }
             var error by remember { mutableStateOf("") }
             var revoking by remember { mutableStateOf<ControlApproval?>(null) }
-            LaunchedEffect(Unit) {
-                try { approvals = withContext(Dispatchers.IO) { store.approvals() } }
+            var refresh by remember { mutableIntStateOf(0) }
+            var saving by remember { mutableStateOf(false) }
+            DisposableEffect(lifecycle) {
+                val listener = LifecycleEventObserver { _, event ->
+                    if (event == Lifecycle.Event.ON_RESUME) refresh++
+                }
+                lifecycle.addObserver(listener)
+                onDispose { lifecycle.removeObserver(listener) }
+            }
+            LaunchedEffect(refresh) {
+                busy = true
+                try {
+                    approvals = withContext(Dispatchers.IO) { store.approvals() }
+                    if (revoking !in approvals) revoking = null
+                    error = ""
+                }
                 catch (e: CancellationException) { throw e }
-                catch (_: Exception) { error = "Nexus couldn’t read its Control approvals." }
+                catch (_: Exception) {
+                    revoking = null
+                    approvals = emptyList()
+                    error = "Nexus couldn’t read its Control approvals."
+                }
                 finally { busy = false }
+            }
+            LaunchedEffect(approvals, busy, saving) {
+                if (!busy && !saving) approvals.minOfOrNull { it.expiresAt }?.let { deadline ->
+                    delay((deadline - System.currentTimeMillis()).coerceAtLeast(1L))
+                    refresh++
+                }
             }
             ControlLibraryPane("Control Library access", "Separate from embedded Asterion") {
                 Text("Control starts a request from its own app. Nexus asks you to select the exact files or approve one separate creation.")
                 Text("Revoking a scope stops new reads and future reads on open files. It cannot recall bytes Control already read.")
                 if (error.isNotEmpty()) Text(error, color = MaterialTheme.colorScheme.error)
-                if (busy) Text("Checking approvals…")
+                if (busy || saving) Text(if (saving) "Revoking access…" else "Checking approvals…")
+                TextButton(enabled = !busy && !saving, onClick = { refresh++ }) { Text("Refresh approvals") }
                 if (!busy && approvals.isEmpty() && error.isEmpty()) Text("No active Control approvals.")
                 approvals.forEach { record ->
                     Card(Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(14.dp)) {
-                            val write = record.write
-                            Text(if (write == null) "Read access · " + record.items.size + " selected items"
-                                else "Create only · Control / " + write.projectId)
-                            Text("Approval " + record.id.take(12) + if (record.consumed) " · authorization used" else "")
-                            TextButton(enabled = !busy, onClick = { revoking = record }) { Text("Revoke") }
+                            Text(if (record.write == null) "Read only" else "Control project",
+                                style = MaterialTheme.typography.titleMedium)
+                            Text(remember(record) { ControlApprovalDetails.summary(record) })
+                            Text("Expires " + DateFormat.getTimeInstance().format(Date(record.expiresAt)) +
+                                " · Approval " + record.id.take(12), style = MaterialTheme.typography.bodySmall)
+                            TextButton(enabled = !busy && !saving, onClick = { revoking = record }) { Text("Revoke") }
                         }
                     }
                 }
@@ -298,15 +370,20 @@ class NexusControlLibraryManageActivity : ComponentActivity() {
                 AlertDialog(
                     onDismissRequest = { revoking = null },
                     title = { Text("Revoke this Control approval?") },
-                    text = { Text("Future access under this approval will stop. Nexus keeps the original files and any previously committed artifact.") },
-                    confirmButton = { TextButton(onClick = {
+                    text = { Text(ControlApprovalDetails.summary(row) + "\n\nFuture access under this approval will stop. Nexus keeps the original files and any previously committed artifact.",
+                        modifier = Modifier.verticalScroll(rememberScrollState())) },
+                    confirmButton = { TextButton(enabled = !busy && !saving, onClick = {
                         revoking = null
-                        busy = true
+                        saving = true
                         scope.launch {
-                            try { approvals = withContext(Dispatchers.IO) { store.revokeId(row.id); store.approvals() } }
+                            try {
+                                withContext(Dispatchers.IO) { store.revokeId(row.id) }
+                                approvals = approvals.filterNot { it.id == row.id }
+                                refresh++
+                            }
                             catch (e: CancellationException) { throw e }
                             catch (_: Exception) { error = "Nexus couldn’t revoke this approval." }
-                            finally { busy = false }
+                            finally { saving = false }
                         }
                     }) { Text("Revoke access") } },
                     dismissButton = { TextButton(onClick = { revoking = null }) { Text("Cancel") } }

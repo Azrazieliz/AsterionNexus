@@ -1,6 +1,7 @@
 package com.asterion.nexus
 
 import java.io.ByteArrayOutputStream
+import java.io.Closeable
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.File
@@ -13,6 +14,9 @@ import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.ScheduledThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 
 internal data class ControlPrincipal(val packageName: String, val signerSha256: String)
 
@@ -36,6 +40,85 @@ internal data class ControlApproval(
 )
 
 internal class ControlDenied(val code: String) : SecurityException(code)
+
+internal interface ControlRangeReader : Closeable {
+    fun read(offset: Long, count: Int): ByteArray
+}
+
+/** A proxy can remain open in Control without another read or release call.
+ * Free its Nexus-side handle and slot at revocation or expiry anyway. The
+ * durable grant (not this process-local resource table) authorizes each read. */
+internal class ControlReadLease private constructor(
+    private val approvalId: String, val item: ControlItem
+) : Closeable {
+    companion object {
+        private val sessions = mutableSetOf<ControlReadLease>()
+        private val timer = ScheduledThreadPoolExecutor(1) { work ->
+            Thread(work, "Control read expiry").apply { isDaemon = true }
+        }.apply { removeOnCancelPolicy = true }
+
+        /** Called under the grant lock: a concurrent revoke either denies
+         * registration or includes this lease in the set it closes. */
+        fun register(id: String, item: ControlItem, remainingMs: Long): ControlReadLease = synchronized(sessions) {
+            if (remainingMs !in 1..NexusControlGrants.MAX_AGE_MS) throw ControlDenied("EXPIRED")
+            if (sessions.size >= 8) throw ControlDenied("BUSY")
+            val lease = ControlReadLease(id, item)
+            lease.deadline = timer.schedule({ lease.retire("EXPIRED") }, remainingMs, TimeUnit.MILLISECONDS)
+            sessions.add(lease)
+            lease
+        }
+
+        fun revoke(id: String, expired: Boolean = false) {
+            val retiring = synchronized(sessions) { sessions.filter { it.approvalId == id } }
+            retiring.forEach { if (expired) it.retire("EXPIRED", deferClose = true) else it.retire("REVOKED") }
+        }
+    }
+
+    @Volatile var terminal: String? = null
+        private set
+    private var handle: ControlRangeReader? = null
+    private var deadline: ScheduledFuture<*>? = null
+
+    fun requireOpen() { terminal?.let { throw ControlDenied(it) } }
+
+    fun reader(): ControlRangeReader = synchronized(sessions) {
+        requireOpen()
+        handle ?: throw ControlDenied("UNREADABLE")
+    }
+
+    /** A slow provider can finish opening after the owner has revoked. Never
+     * leave its late descriptor attached to a retired, untracked session. */
+    fun attach(resource: ControlRangeReader) {
+        val reason = synchronized(sessions) {
+            val reason = terminal
+            if (reason == null && handle == null) {
+                handle = resource
+                return
+            }
+            reason ?: "BUSY"
+        }
+        runCatching { resource.close() }
+        throw ControlDenied(reason)
+    }
+
+    private fun retire(reason: String, deferClose: Boolean = false) {
+        val resource = synchronized(sessions) {
+            if (terminal != null) return
+            terminal = reason
+            sessions.remove(this)
+            deadline?.cancel(false)
+            deadline = null
+            handle.also { handle = null }
+        }
+        // Never block a grant check or a different session on provider I/O.
+        if (resource != null) {
+            if (deferClose) timer.execute { runCatching { resource.close() } }
+            else runCatching { resource.close() }
+        }
+    }
+
+    override fun close() = retire("REVOKED")
+}
 
 /**
  * Independent of partner diagnostics, selected-original transfers, and embedded
@@ -142,7 +225,10 @@ internal class NexusControlGrants(directory: File, private val now: () -> Long =
             var count = 0
             for (id in ids()) {
                 val old = localRow(id)
-                if (old != null && old.scope.expiresAt <= time) check(child(id).delete()) else count++
+                if (old != null && old.scope.expiresAt <= time) {
+                    check(child(id).delete())
+                    ControlReadLease.revoke(id, expired = true)
+                } else count++
             }
             if (count >= MAX_RECORDS) deny("GRANT_LIMIT")
             val token = encode(ByteArray(32).also(entropy::nextBytes))
@@ -163,6 +249,9 @@ internal class NexusControlGrants(directory: File, private val now: () -> Long =
         // Once the deadline or a rollback before issuance is observed, a later
         // wall-clock adjustment must not reanimate this grant or its receipts.
         save(entry.copy(expired = true))
+        // A wall-clock correction or device sleep may overtake the relative
+        // deadline. Retire the slots now; close any provider outside this lock.
+        ControlReadLease.revoke(entry.scope.id, expired = true)
         return true
     }
 
@@ -182,6 +271,7 @@ internal class NexusControlGrants(directory: File, private val now: () -> Long =
             val entry = load(id)
             if (!entry.revoked) save(entry.copy(revoked = true))
         }
+        ControlReadLease.revoke(id)
     }
 
     private fun active(who: ControlPrincipal, token: String): Entry {
@@ -199,11 +289,25 @@ internal class NexusControlGrants(directory: File, private val now: () -> Long =
         scope.items
     }
 
-    fun requireRead(who: ControlPrincipal, token: String, itemId: String, revision: String): ControlItem {
-        val item = list(who, token).singleOrNull { it.itemId == itemId } ?: deny("OUT_OF_SCOPE")
+    private fun selected(items: List<ControlItem>, itemId: String, revision: String): ControlItem {
+        val item = items.singleOrNull { it.itemId == itemId } ?: deny("OUT_OF_SCOPE")
         if (item.revision != revision) deny("REVISION_CHANGED")
         return item
     }
+
+    fun requireRead(who: ControlPrincipal, token: String, itemId: String, revision: String): ControlItem =
+        selected(list(who, token), itemId, revision)
+
+    fun reserveRead(who: ControlPrincipal, token: String, itemId: String, revision: String): ControlReadLease =
+        locked {
+            val entry = active(who, token)
+            val scope = entry.scope
+            if (scope.write != null) deny("READ_REQUIRED")
+            val item = selected(scope.items, itemId, revision)
+            val time = now()
+            if (expired(entry, time)) deny("EXPIRED")
+            ControlReadLease.register(scope.id, item, scope.expiresAt - time)
+        }
 
     fun requireWrite(who: ControlPrincipal, token: String): ControlWrite = locked {
         val scope = active(who, token).scope

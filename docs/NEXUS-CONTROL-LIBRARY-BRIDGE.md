@@ -38,7 +38,12 @@ Only the owning Nexus UI can enumerate its approvals. In **Asterion data →
 Control Library access**, revoke a scope without losing the underlying files.
 Control can also close its own still-active read token using
 `asterion.control.library.v1.close`. Revocation prevents new or further reads
-and cannot recall bytes already received by an authorized client.
+and cannot recall bytes already received by an authorized client. The
+owner screen identifies the approved revisions, project, expiry and whether
+the single creation was used. Nexus frees its source handle and read slot
+even when the peer leaves a proxy idle. A source that finishes opening after
+revocation is closed rather than handed out. The process-local timeout frees
+idle handles; it never replaces the persisted grant and signer checks.
 
 ## Separate create-only approval
 

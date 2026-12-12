@@ -78,6 +78,91 @@ class NexusControlGrantsTest {
         assertEquals(2, store().list(owner, other).size)
     }
 
+    private fun reserve(token: String) = store().reserveRead(owner, token, character.itemId, character.revision)
+    private fun handle(close: () -> Unit) = object : ControlRangeReader {
+        override fun read(offset: Long, count: Int) = ByteArray(count)
+        override fun close() = close.invoke()
+    }
+
+    @Test fun revokeReclaimsEveryIdleSlotWithoutClosingAnotherApproval() {
+        fun approval() = store().issueRead(owner, listOf(character), now + 60_000)
+        val first = approval()
+        val second = approval()
+        val retired = AtomicInteger()
+        val kept = AtomicInteger()
+        val idle = List(7) { reserve(first).also { it.attach(handle { retired.incrementAndGet() }) } }
+        val other = reserve(second).also { it.attach(handle { kept.incrementAndGet() }) }
+        try {
+            denied("BUSY") { reserve(second) }
+            store().revokeId(store().approvalId(first))
+            assertEquals(7, retired.get())
+            assertEquals(0, kept.get())
+            for (proxy in idle) denied("REVOKED") { proxy.reader() }
+            denied("REVOKED") { reserve(first) }
+            assertArrayEquals(ByteArray(2), other.reader().read(0, 2))
+            val fresh = List(7) { reserve(second) }
+            try {
+                denied("BUSY") { reserve(second) }
+                idle.forEach { it.close() }
+                denied("BUSY") { reserve(second) }
+                assertEquals(7, retired.get())
+            } finally { fresh.forEach { it.close() } }
+        } finally {
+            other.close()
+            idle.forEach { it.close() }
+        }
+        assertEquals(1, kept.get())
+    }
+
+    @Test fun revokingWhileSourceIsOpeningRejectsAndClosesTheLateHandle() {
+        val token = store().issueRead(owner, listOf(character), now + 60_000)
+        val closed = AtomicInteger()
+        reserve(token).use { lease ->
+            store().revoke(token)
+            denied("REVOKED") { lease.attach(handle { closed.incrementAndGet() }) }
+            assertEquals(1, closed.get())
+        }
+        assertEquals(1, closed.get())
+    }
+
+    @Test fun expiryClosesIdleSourceEvenWithoutACallbackFromTheClient() {
+        val token = store().issueRead(owner, listOf(character), now + 500)
+        val closed = CountDownLatch(1)
+        reserve(token).use { lease ->
+            lease.attach(handle { closed.countDown() })
+            assertTrue(closed.await(10, TimeUnit.SECONDS))
+            denied("EXPIRED") { lease.reader() }
+        }
+    }
+
+    @Test fun observedWallClockExpiryRetiresTheIdleResourceBeforeItsRelativeDeadline() {
+        val token = store().issueRead(owner, listOf(character), now + 60_000L)
+        val closed = CountDownLatch(1)
+        reserve(token).use { lease ->
+            lease.attach(handle { closed.countDown() })
+            now += 60_000L
+            assertTrue(store().approvals().isEmpty())
+            denied("EXPIRED") { lease.reader() }
+            assertTrue(closed.await(10, TimeUnit.SECONDS))
+            now -= 10_000L
+            denied("EXPIRED") { reserve(token) }
+        }
+    }
+
+    @Test fun rejectedScopesNeverConsumeAnOpenSession() {
+        val token = store().issueRead(owner, listOf(character), now + 60_000)
+        val writer = create()
+        repeat(10) {
+            denied("READ_REQUIRED") { reserve(writer) }
+            denied("OUT_OF_SCOPE") { store().reserveRead(owner, token, resource.itemId, resource.revision) }
+            denied("REVISION_CHANGED") { store().reserveRead(owner, token, character.itemId, resource.revision) }
+            denied("CALLER_MISMATCH") {
+                store().reserveRead(owner.copy(signerSha256 = "f".repeat(64)), token, character.itemId, character.revision)
+            }
+        }
+        reserve(token).use { assertEquals(character, it.item) }
+    }
+
     @Test fun invalidLifetimeRollbackAndExactExpiryDenyAllPaths() {
         for (expires in listOf(now - 1, now, now + NexusControlGrants.MAX_AGE_MS + 1, Long.MAX_VALUE)) {
             denied("INVALID_EXPIRY") { store().issueRead(owner, listOf(character), expires) }

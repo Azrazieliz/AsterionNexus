@@ -191,4 +191,48 @@ class NexusControlSourcesTest {
             denied("REVOKED", ::authorize)
         }
     }
+
+    @Test fun localRevokeClosesAnIdleOriginalAndRetiresItsRangeReaderAtOnce() {
+        val grants = NexusControlGrants(folder.newFolder()) { 100L }
+        val principal = NexusControlGrants.OWNER
+        val linked = original()
+        val items = listOf(pin, linked).map { ControlItem(it.itemId, it.revision, it.sha256, it.bytes, it.type, it.json().toString()) }
+        val token = grants.issueRead(principal, items, 60_000L)
+        val stream = file().inputStream()
+        grants.reserveRead(principal, token, linked.itemId, linked.revision).use { lease ->
+            lease.attach(Session.open(stream, linked, {
+                lease.requireOpen()
+                assertEquals(lease.item, grants.requireRead(principal, token, linked.itemId, linked.revision))
+            }, {}))
+            assertArrayEquals(bytes.copyOfRange(5, 37), lease.reader().read(5, 32))
+            grants.revokeId(grants.approvalId(token))
+            assertFalse(stream.channel.isOpen)
+            assertEquals("REVOKED", assertThrows(ControlDenied::class.java) { lease.reader() }.code)
+        }
+    }
+
+    @Test fun ownerCanIdentifyEqualSizeScopesWithoutRenderingPrivatePinOrTrustMetadata() {
+        fun summary(item: Pin): String {
+            val row = ControlItem(item.itemId, item.revision, item.sha256, item.bytes, item.type, item.json().toString())
+            return ControlApprovalDetails.summary(ControlApproval("a".repeat(64), NexusControlGrants.OWNER,
+                60_000L, listOf(row), null))
+        }
+        val revision = pin.copy(revision = p.digest("different revision"))
+        assertNotEquals(summary(pin), summary(revision))
+        assertTrue(summary(pin).contains(pin.revision.take(12)))
+        assertFalse(summary(pin).contains(pin.locator))
+        assertFalse(summary(pin).contains(pin.anchor))
+        val linked = original().copy(label = "file\u202E.png\u2028")
+        val display = summary(linked)
+        assertTrue(display.contains("file.png"))
+        assertFalse(display.contains(linked.anchor))
+        assertFalse(display.contains(linked.label))
+        assertTrue(display.contains(linked.sha256.take(12)))
+        assertNotEquals(summary(original(73)), summary(original(74)))
+        val writer = ControlApproval("b".repeat(64), NexusControlGrants.OWNER,
+            60_000L, emptyList(), ControlWrite("project_1", "public-trust-body", 1000))
+        assertTrue(ControlApprovalDetails.summary(writer).contains("project_1"))
+        assertFalse(ControlApprovalDetails.summary(writer).contains("public-trust-body"))
+        assertTrue(ControlApprovalDetails.summary(writer.copy(consumed = true)).contains("Receipt only"))
+    }
 }

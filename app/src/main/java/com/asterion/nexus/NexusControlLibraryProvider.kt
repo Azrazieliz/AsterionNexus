@@ -24,7 +24,6 @@ import org.json.JSONObject
 import java.io.FileNotFoundException
 import java.security.MessageDigest
 import java.util.concurrent.Semaphore
-import java.util.concurrent.atomic.AtomicBoolean
 
 /** This is not .corpus, a repository mount, or the diagnostic Control bridge. */
 internal object NexusControlCaller {
@@ -61,7 +60,6 @@ class NexusControlLibraryProvider : ContentProvider() {
         const val SCOPE = "scope"
         private const val MAX_READ = 256 shl 10
         private const val READ_BLOCK = 64 shl 10
-        private val reads = Semaphore(8, true)
         private val writes = Semaphore(1, true)
         private val callbacks by lazy {
             Handler(HandlerThread("Nexus scoped Control reads").apply { start() }.looper)
@@ -204,40 +202,27 @@ class NexusControlLibraryProvider : ContentProvider() {
         if (mode != "r") throw FileNotFoundException("READ_REQUIRED")
         val a = address(uri)
         val scope = store()
-        val item = try {
-            scope.requireRead(principal, a.token, a.item, a.revision)
+        val lease = try {
+            scope.reserveRead(principal, a.token, a.item, a.revision)
         } catch (e: ControlDenied) {
             throw FileNotFoundException(e.code)
-        }
-        val pin = try {
-            matched(item)
-        } catch (e: ControlDenied) {
-            throw FileNotFoundException(e.code)
-        } catch (e: NexusControlSources.Failure) {
-            throw FileNotFoundException(e.code)
-        }
-        if (!reads.tryAcquire()) throw FileNotFoundException("BUSY")
-        val released = AtomicBoolean(false)
-        var session: NexusControlSources.Session? = null
-        fun close() {
-            if (released.compareAndSet(false, true)) {
-                try { session?.close() } finally { reads.release() }
-            }
-        }
-        fun live() {
-            signal?.throwIfCanceled()
-            if (released.get() || NexusControlCaller.check(app(), uid) != principal ||
-                scope.requireRead(principal, a.token, a.item, a.revision) != item)
-                throw ControlDenied("REVOKED")
-            requireParent(pin) { id, revision -> scope.requireRead(principal, a.token, id, revision) }
         }
         try {
+            val item = lease.item
+            val pin = matched(item)
+            fun live() {
+                lease.requireOpen()
+                signal?.throwIfCanceled()
+                if (NexusControlCaller.check(app(), uid) != principal ||
+                    scope.requireRead(principal, a.token, a.item, a.revision) != item)
+                    throw ControlDenied("REVOKED")
+                requireParent(pin) { id, revision -> scope.requireRead(principal, a.token, id, revision) }
+            }
             // The grant is checked on the incoming Binder call and again on
             // the asynchronous descriptor thread, against the saved UID and
             // current installed signer/scope. Never trust a client pathname.
             live()
-            session = asNexus { NexusControlSources.open(app(), pin, ::live) }
-            val source = checkNotNull(session)
+            lease.attach(asNexus { NexusControlSources.open(app(), pin, ::live) })
             live()
             val storage = checkNotNull(app().getSystemService(StorageManager::class.java))
             return storage.openProxyFileDescriptor(ParcelFileDescriptor.MODE_READ_ONLY,
@@ -249,6 +234,9 @@ class NexusControlLibraryProvider : ContentProvider() {
                             throw ErrnoException("Control scope range", OsConstants.EINVAL)
                         val count = minOf(size.toLong(), (item.size - offset).coerceAtLeast(0)).toInt()
                         if (count == 0) return@guarded 0
+                        // Do not retain the source or its block hashes in a
+                        // proxy that Control may keep open after revocation.
+                        val source = lease.reader()
                         var done = 0
                         while (done < count) {
                             val n = minOf(READ_BLOCK, count - done)
@@ -262,33 +250,36 @@ class NexusControlLibraryProvider : ContentProvider() {
                         live() // don't return data after an in-flight revocation
                         count
                     }
-                    override fun onRelease() = close()
+                    override fun onRelease() = lease.close()
                     private fun <T> guarded(action: () -> T): T = try {
                         action()
                     } catch (e: ErrnoException) {
                         throw e
                     } catch (_: SecurityException) {
-                        close()
+                        lease.close()
                         throw ErrnoException("Control scope", OsConstants.EACCES)
                     } catch (_: android.os.OperationCanceledException) {
-                        close()
+                        lease.close()
                         throw ErrnoException("Control scope cancelled", OsConstants.ECANCELED)
                     } catch (e: NexusControlSources.Failure) {
-                        close()
-                        val code = when (e.code) {
-                            "REVOKED", "OUT_OF_SCOPE" -> OsConstants.EACCES
+                        val reason = lease.terminal ?: e.code
+                        lease.close()
+                        val code = when (reason) {
+                            "REVOKED", "EXPIRED", "OUT_OF_SCOPE" -> OsConstants.EACCES
                             "MISSING" -> OsConstants.ENOENT
                             else -> OsConstants.EIO
                         }
                         throw ErrnoException("Control source", code)
                     } catch (_: Exception) {
-                        close()
+                        lease.close()
                         throw ErrnoException("Control source unreadable", OsConstants.EIO)
                     }
                 }, callbacks)
-        } catch (e: Exception) {
-            close()
-            val code = when (e) {
+        } catch (e: Throwable) {
+            val terminal = lease.terminal
+            lease.close()
+            if (e !is Exception) throw e
+            val code = terminal ?: when (e) {
                 is ControlDenied -> e.code
                 is NexusControlSources.Failure -> e.code
                 is SecurityException -> "CALLER_DENIED"
