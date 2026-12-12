@@ -49,10 +49,13 @@ internal object NexusMediaSimulation{
 
     private fun comicReader(instrumentation:Instrumentation,status:(String)->Unit){
         val context=instrumentation.targetContext
+        val horizontal=context.resources.configuration.orientation==android.content.res.Configuration.ORIENTATION_LANDSCAPE
         val buffer=java.io.ByteArrayOutputStream()
         java.util.zip.ZipOutputStream(buffer).use{archive->
             for(page in 1..3){
-                val bitmap=Bitmap.createBitmap(240,360,Bitmap.Config.ARGB_8888)
+                // Last page is shorter than its visible neighbour at the clamped end of either axis.
+                val bitmap=Bitmap.createBitmap(if(page==3&&horizontal)60 else 240,
+                    if(page==3&&!horizontal)60 else 360,Bitmap.Config.ARGB_8888)
                 bitmap.eraseColor(android.graphics.Color.rgb(24*page,115,208))
                 try{
                     archive.putNextEntry(java.util.zip.ZipEntry("page-$page.png"))
@@ -66,10 +69,11 @@ internal object NexusMediaSimulation{
             NexusRegistry(context).ingest(input,"Reader fixture.cbz","application/vnd.comicbook+zip",
                 "ci-media-fixture","emulator","fixture:native-reader",bytes.size.toLong(),null)
         }
-        val activity=instrumentation.startActivitySync(Intent(context,NexusReaderActivity::class.java)
+        fun open(first:Boolean)=instrumentation.startActivitySync(Intent(context,NexusReaderActivity::class.java)
             .setDataAndType(NexusLibraryProvider.uriFor(context,item.sha256),item.mime)
-            .putExtra("title",item.displayName).putExtra("chapter",0)
+            .putExtra("title",item.displayName).apply{if(first)putExtra("chapter",0)}
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        var activity=open(true)
         fun waitFor(condition:(List<View>)->Boolean){
             repeat(80){
                 var ready=false
@@ -79,13 +83,47 @@ internal object NexusMediaSimulation{
             }
             error("Reader did not render the requested native view")
         }
-        fun switchMode(current:String){
+        fun showControls(){
+            instrumentation.runOnMainSync{
+                val root=activity.window.decorView
+                if(descendants(root).filterIsInstance<TextView>().any{it.text.toString()=="Reader"&&it.isShown})
+                    return@runOnMainSync
+                val start=SystemClock.uptimeMillis()
+                for(action in intArrayOf(MotionEvent.ACTION_DOWN,MotionEvent.ACTION_UP)){
+                    val event=MotionEvent.obtain(start,SystemClock.uptimeMillis(),action,root.width/2f,root.height/2f,0)
+                    event.source=InputDevice.SOURCE_TOUCHSCREEN
+                    try{activity.dispatchTouchEvent(event)}finally{event.recycle()}
+                }
+            }
+            waitFor{views->views.filterIsInstance<SeekBar>().any{it.isShown&&it.max==2}}
+        }
+        fun switchMode(label:String){
+            showControls()
             instrumentation.runOnMainSync{
                 descendants(activity.window.decorView).filterIsInstance<TextView>()
-                    .first{it.text.toString()==current}.performClick()
+                    .first{it.text.toString()=="Reader"&&it.isShown}.performClick()
             }
+            // The real Reader popup now chooses Pages or Continuous. The device orientation
+            // determines the axis; the old Vertical / Horizontal buttons no longer exist.
+            repeat(40){
+                val root=instrumentation.uiAutomation.rootInActiveWindow
+                if(root!=null&&root.packageName?.toString()==context.packageName){
+                    var node=root.findAccessibilityNodeInfosByText(label).firstOrNull{
+                        it.isVisibleToUser&&(it.text?.toString()==label||it.text?.toString()=="$label (current)")
+                    }
+                    while(node!=null){
+                        if(node.isClickable&&node.performAction(AccessibilityNodeInfo.ACTION_CLICK)){
+                            instrumentation.waitForIdleSync()
+                            return
+                        }
+                        node=node.parent
+                    }
+                }
+                Thread.sleep(100)
+            }
+            error("Reader menu did not offer $label")
         }
-        fun containsPagePixels():Boolean {
+        fun containsPagePixels(page:Int):Boolean {
             val bitmap=Bitmap.createBitmap(48,64,Bitmap.Config.ARGB_8888)
             val latch=CountDownLatch(1)
             val result=AtomicInteger(-1)
@@ -100,7 +138,7 @@ internal object NexusMediaSimulation{
                 val pixels=IntArray(bitmap.width*bitmap.height)
                 bitmap.getPixels(pixels,0,bitmap.width,0,0,bitmap.width,bitmap.height)
                 return pixels.count{pixel->
-                    kotlin.math.abs(Color.red(pixel)-24)<=5 &&
+                    kotlin.math.abs(Color.red(pixel)-24*page)<=5 &&
                     kotlin.math.abs(Color.green(pixel)-115)<=5 &&
                     kotlin.math.abs(Color.blue(pixel)-208)<=5
                 }>60
@@ -108,25 +146,40 @@ internal object NexusMediaSimulation{
                 if(latch.count==0L)bitmap.recycle()
             }
         }
-        fun waitForPagePixels(){
+        fun waitForPage(page:Int){
+            waitFor{views->views.filterIsInstance<SeekBar>().any{it.max==2&&it.progress==page-1}&&
+                views.filterIsInstance<TextView>().any{it.text.toString()=="$page / 3"}}
             repeat(30){
-                if(containsPagePixels())return
+                if(containsPagePixels(page))return
                 Thread.sleep(100)
             }
-            error("Reader did not paint the first CBZ page pixels")
+            error("Reader progress did not match actual CBZ page $page pixels")
         }
         try{
-            waitFor{views->views.filterIsInstance<NexusReaderImageView>().any{it.drawable!=null&&it.isShown}}
-            waitForPagePixels()
+            waitForPage(1)
             switchMode("Pages")
-            waitFor{views->views.any{it is androidx.compose.ui.platform.ComposeView&&it.isShown}}
-            waitForPagePixels()
-            switchMode("Vertical")
-            waitFor{views->views.any{it is androidx.compose.ui.platform.ComposeView&&it.isShown}}
-            waitForPagePixels()
-            switchMode("Horizontal")
             waitFor{views->views.filterIsInstance<NexusReaderImageView>().any{it.drawable!=null&&it.isShown}}
-            status("NATIVE_READER_MODES_OK exact CBZ page pixels painted in pages / vertical / horizontal")
+            waitForPage(1)
+            switchMode("Continuous")
+            waitFor{views->views.any{it is androidx.compose.ui.platform.ComposeView&&it.isShown}}
+            waitForPage(1)
+            showControls()
+            instrumentation.runOnMainSync{
+                val bar=descendants(activity.window.decorView).filterIsInstance<SeekBar>().single{it.isShown}
+                check(bar.performAccessibilityAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS.id,
+                    Bundle().apply{putFloat(AccessibilityNodeInfo.ACTION_ARGUMENT_PROGRESS_VALUE,2f)}))
+            }
+            waitForPage(3)
+            val registry=NexusRegistry(context)
+            val deadline=SystemClock.elapsedRealtime()+5000
+            while(registry.readingPosition(item.sha256)!=2&&SystemClock.elapsedRealtime()<deadline)Thread.sleep(100)
+            check(registry.readingPosition(item.sha256)==2){"Selected last page was not persisted"}
+            instrumentation.runOnMainSync{activity.finish()}
+            instrumentation.waitForIdleSync()
+            activity=open(false)
+            waitForPage(3)
+            status("NATIVE_READER_MODES_OK exact CBZ pixels, page count, direct seek and resume in "+
+                if(horizontal)"horizontal continuous mode" else "vertical continuous mode")
         }finally{instrumentation.runOnMainSync{activity.finish()}}
     }
 

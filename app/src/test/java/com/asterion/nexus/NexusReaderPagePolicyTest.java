@@ -81,4 +81,27 @@ public class NexusReaderPagePolicyTest {
         org.junit.Assert.assertEquals(0,NexusReaderPagePolicy.anchorOffset(Double.NaN,2000));
         org.junit.Assert.assertEquals(1999,NexusReaderPagePolicy.anchorOffset(1.0,2000));
     }
+
+    @Test public void shortFinalPageOwnsJumpAndProgressEvenWithLargerVisibleNeighbour(){
+        int last=26999;
+        assertEquals(0,NexusReaderPagePolicy.visibleExtent(last,last-1,true,-380,1100,0,800));
+        assertEquals(0,NexusReaderPagePolicy.visibleExtent(last,last,false,720,80,0,800));
+        assertEquals(80,NexusReaderPagePolicy.visibleExtent(last,last,true,720,80,0,800));
+        assertEquals(720,NexusReaderPagePolicy.visibleExtent(-1,last-1,true,-380,1100,0,800));
+    }
+    @Test public void staleOrInvisiblePagesNeverEnterProgressOrPrefetch(){
+        assertEquals(0,NexusReaderPagePolicy.visibleExtent(27,4,true,0,1000,0,800));
+        assertEquals(0,NexusReaderPagePolicy.visibleExtent(27,27,true,800,1024,0,800));
+        assertEquals(0,NexusReaderPagePolicy.visibleExtent(-1,27,true,-800,800,0,800));
+        assertEquals(0,NexusReaderPagePolicy.visibleExtent(-1,27,false,0,800,0,800));
+        assertEquals(600,NexusReaderPagePolicy.visibleExtent(-1,27,true,-300,900,0,800));
+        assertEquals(200,NexusReaderPagePolicy.visibleExtent(-1,28,true,600,Integer.MAX_VALUE,0,800));
+    }
+    @Test public void restoredViewportIsNotMistakenForAnExplicitPageJump(){
+        assertEquals(27,NexusReaderPagePolicy.initialSelection(27,27,0,-1));
+        assertEquals(27,NexusReaderPagePolicy.initialSelection(27,27,0,0.0));
+        assertEquals(-1,NexusReaderPagePolicy.initialSelection(27,26,0,0.0));
+        assertEquals(-1,NexusReaderPagePolicy.initialSelection(27,27,30,-1));
+        assertEquals(-1,NexusReaderPagePolicy.initialSelection(27,27,0,0.45));
+    }
 }

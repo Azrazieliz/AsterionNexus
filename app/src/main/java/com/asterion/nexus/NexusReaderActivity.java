@@ -584,7 +584,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
     private void seekTo(int index){
         if(!ready||readerClosed||index<0||index>=count)return;
         syncReadingSeek();
-        if(index!=requestedPage||renderFailed)display(index);
+        if(index!=requestedPage||renderFailed||rasterContinuous())display(index);
     }
     private void showJump(){
         if(!ready||count<=0)return;
@@ -1065,13 +1065,14 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
         image.setVisibility(View.GONE);
         web.stopLoading();web.setVisibility(View.GONE);
         final boolean horizontal=layoutMode==2;
-        NexusContinuousReader reader=new NexusContinuousReader(this,count,anchor,Math.max(0,offset),relative,horizontal,
+        final int generation=renderGeneration;
+        NexusContinuousReader reader=new NexusContinuousReader(this,count,anchor,requestedPage,Math.max(0,offset),relative,horizontal,
             (index,viewport)->decodePage(index,viewport,horizontal),
             (index,viewport)->cachedPage(index,viewport,horizontal),
             index->pageAspects.getOrDefault(index,0f),
             index->{
-                if(!readerClosed&&!isDestroyed()&&layoutMode!=0&&index>=0&&index<count&&
-                    (index!=current||requestedPage!=index))markDisplayed(index);
+                if(!readerClosed&&!isDestroyed()&&layoutMode!=0&&renderGeneration==generation&&index>=0&&index<count&&
+                    (index!=current||requestedPage!=index||opening.getVisibility()==View.VISIBLE))markDisplayed(index);
             },this::toggleReaderChrome,()->{if(!renderFailed)setReaderChrome(false);});
         continuous=reader;
         view.addView(reader.getView(),view.indexOfChild(web),new LinearLayout.LayoutParams(-1,0,1));

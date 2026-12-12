@@ -83,5 +83,16 @@ final class NexusReaderPagePolicy {
     }
     /** Exact 1-based user page selection. Invalid input must not silently jump. */
     static int pageIndex(int number,int count){return number>0&&number<=count?number-1:-1;}
+    /** Direct selections own progress until a real scroll. A shorter page may
+     * occupy less space than a neighbour when the list clamps at its end.
+     * Loading, failed and edge-only pages must never claim progress. */
+    static int visibleExtent(int preferred,int index,boolean decoded,int offset,int size,int start,int end){
+        if(!decoded||size<=0||start>=end||(preferred>=0&&preferred!=index))return 0;
+        return (int)Math.max(0L,Math.min((long)offset+size,end)-Math.max(offset,start));
+    }
+    static int initialSelection(int readingPage,int anchor,int offset,double fraction){
+        // A nonzero scroll offset belongs to the restored viewport, not a jump.
+        return readingPage==anchor&&offset==0&&fraction<=0?readingPage:-1;
+    }
     private NexusReaderPagePolicy(){}
 }

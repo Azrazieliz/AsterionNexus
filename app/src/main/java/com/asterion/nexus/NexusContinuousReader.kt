@@ -28,6 +28,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.Column
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.unit.dp
@@ -58,6 +61,7 @@ internal class NexusContinuousReader(
     context: Context,
     private val count: Int,
     initial: Int,
+    readingPage: Int,
     initialOffset: Int,
     initialFraction:Double,
     horizontal: Boolean,
@@ -91,25 +95,56 @@ internal class NexusContinuousReader(
     private val list = LazyListState(initialIndex, if(relativeRestore)0 else initialOffset.coerceAtLeast(0))
     private var restoreDone by mutableStateOf(!relativeRestore)
     private var target by mutableStateOf(initialIndex to 0)
+    private var appliedSequence by mutableIntStateOf(0)
+    private var preferredPage by mutableIntStateOf(
+        NexusReaderPagePolicy.initialSelection(readingPage,initialIndex,initialOffset,initialFraction))
+    private val navigationSettled get()=restoreDone&&appliedSequence==target.second
+    // scrollToItem snaps without a nested scroll. Consumed user motion
+    // (including keyboard/accessibility scroll) releases the selection;
+    // a fling from before a pending seek must not cancel the new target.
+    private val readingScroll=object:NestedScrollConnection{
+        override fun onPostScroll(consumed:Offset,available:Offset,source:NestedScrollSource):Offset{
+            if((navigationSettled||source==NestedScrollSource.UserInput)&&
+                (if(horizontal)consumed.x else consumed.y)!=0f)preferredPage=-1
+            return Offset.Zero
+        }
+    }
+    private fun displayedIndex():Int?{
+        if(!navigationSettled)return null
+        val info=list.layoutInfo
+        var best:Int?=null
+        var coverage=0
+        for(entry in info.visibleItemsInfo){
+            val pixels=NexusReaderPagePolicy.visibleExtent(preferredPage,entry.index,displayedPages[entry.index]==true,
+                entry.offset,entry.size,info.viewportStartOffset,info.viewportEndOffset)
+            if(pixels>coverage){coverage=pixels;best=entry.index}
+        }
+        return best
+    }
     data class Anchor(val index:Int,val fraction:Double,val offset:Int)
     private var retainedAnchor:Anchor?=null
     private fun visibleAnchor():Anchor?{
         val info=list.layoutInfo
         val first=info.visibleItemsInfo.firstOrNull{
-            it.index in 0 until count&&it.size>0&&displayedPages[it.index]==true&&
-                it.offset+it.size>info.viewportStartOffset&&it.offset<info.viewportEndOffset
+            NexusReaderPagePolicy.visibleExtent(preferredPage,it.index,displayedPages[it.index]==true,
+                it.offset,it.size,info.viewportStartOffset,info.viewportEndOffset)>0
         }?:return null
         val offset=(info.viewportStartOffset-first.offset).coerceIn(0,first.size-1)
         return Anchor(first.index,NexusReaderPagePolicy.anchorFraction(offset,first.size),offset)
     }
-    fun readingAnchor():Anchor?=if(restoreDone)visibleAnchor()?:retainedAnchor else null
+    fun readingAnchor():Anchor?=if(navigationSettled)visibleAnchor()?:retainedAnchor else null
     val view = ComposeView(context).apply {
         setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
         setContent {
-            LaunchedEffect(target) {
-                if (target.second != 0) {
+            val request=target
+            LaunchedEffect(request) {
+                if (request.second != 0) {
                     restoreDone=true
-                    list.scrollToItem(target.first)
+                    try{list.scrollToItem(request.first)}
+                    finally{
+                        // A newer seek supersedes a cancelled earlier movement.
+                        if(request==target)appliedSequence=request.second
+                    }
                 }
             }
             LaunchedEffect(Unit){
@@ -134,19 +169,17 @@ internal class NexusContinuousReader(
             }
             LaunchedEffect(list) {
                 snapshotFlow {
-                    val info=list.layoutInfo
-                    if(!restoreDone)null else info.visibleItemsInfo.filter{displayedPages[it.index]==true}.maxByOrNull{entry->
-                        (minOf(entry.offset+entry.size,info.viewportEndOffset)-
-                            maxOf(entry.offset,info.viewportStartOffset)).coerceAtLeast(0)
-                    }?.index
-                }.collect { if(it!=null)onPosition.changed(it) }
+                    // Include the seek generation so A → B → A still clears
+                    // the opening state when B never finished decoding.
+                    displayedIndex()?.let{target.second to it}
+                }.collect { if(it!=null&&it.first==target.second)onPosition.changed(it.second) }
             }
             LaunchedEffect(list){
-                snapshotFlow{if(restoreDone)visibleAnchor()else null}.collect{anchor->
+                snapshotFlow{if(navigationSettled)visibleAnchor()else null}.collect{anchor->
                     if(anchor!=null)retainedAnchor=anchor
                 }
             }
-            BoxWithConstraints(Modifier.fillMaxSize().background(NexusVisual.imageBackdrop)) {
+            BoxWithConstraints(Modifier.fillMaxSize().nestedScroll(readingScroll).background(NexusVisual.imageBackdrop)) {
                 val viewportPixels = with(LocalDensity.current) {
                     if (horizontal) maxHeight.roundToPx() else maxWidth.roundToPx()
                 }
@@ -155,12 +188,7 @@ internal class NexusContinuousReader(
                     // fill its two immediate neighbours. Scrolling cancels
                     // the obsolete request instead of occupying the decoder.
                     snapshotFlow {
-                        if(list.isScrollInProgress)null else list.layoutInfo.visibleItemsInfo
-                            .filter{displayedPages[it.index]==true}
-                            .maxByOrNull{entry->
-                                (minOf(entry.offset+entry.size,list.layoutInfo.viewportEndOffset)-
-                                    maxOf(entry.offset,list.layoutInfo.viewportStartOffset)).coerceAtLeast(0)
-                            }?.index
+                        if(list.isScrollInProgress)null else displayedIndex()
                     }.collectLatest{selected->
                         if(selected==null||viewportPixels<=0)return@collectLatest
                         delay(250L)
@@ -200,7 +228,8 @@ internal class NexusContinuousReader(
 
     fun jump(index: Int) {
         retainedAnchor=null
-        target = index.coerceIn(0,count-1) to target.second + 1
+        preferredPage=index.coerceIn(0,count-1)
+        target = preferredPage to target.second + 1
     }
 
     fun scrollOffset() = list.firstVisibleItemScrollOffset
