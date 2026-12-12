@@ -8,10 +8,10 @@ provider, storage, application, authorization and file-effect operations.
 Existing Fusion records and functions remain recoverable until their qualified
 replacement; they are not the final taxonomy authority.
 
-Nexus consumes the isolated [WP09 Android build correction](https://github.com/Azrazieliz/.asterion/commit/ecfe079263e0c3aff8be32c58621cef6db0a818d)
-through the committed `vendor/asterion-format` gitlink. The immutable [original WP09 checkpoint](https://github.com/Azrazieliz/.asterion/commit/0fdb60ae13975f1c1f4b2d9d5e711a82123082fe) is its direct parent. The source gate checks
-commit `ecfe079263e0c3aff8be32c58621cef6db0a818d`,
-tree `7509067391d1a717519ff196eae708a90206b09f` and the unchanged exact Cargo lock.
+Nexus consumes the isolated [WP09 Android build correction](https://github.com/Azrazieliz/.asterion/commit/62573f05b540382d5bc468abbb02e517afc8cc9a)
+through the committed `vendor/asterion-format` gitlink. The immutable [original WP09 checkpoint](https://github.com/Azrazieliz/.asterion/commit/0fdb60ae13975f1c1f4b2d9d5e711a82123082fe) is preserved as its ancestor through the approved Java build correction. The source gate checks
+commit `62573f05b540382d5bc468abbb02e517afc8cc9a`,
+tree `535587ba8d5ac1f76f10c0c4abc96f0098c59c75` and the unchanged exact Cargo lock.
 A production AAR must bind that clean checkpoint in its embedded build receipt;
 the local Android 36 platform, Java bridge, native ABI libraries and V81 assets
 are checked on private admission and before packaging. Retain the separate

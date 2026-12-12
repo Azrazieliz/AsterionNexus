@@ -231,3 +231,5 @@ At source checkpoint `cc18ae0f9ac984c534aa3a0cc35c2280b56c11ba`, all nine broad 
 ## Android build compatibility pin
 
 Owner approved two Android source fixes only. Nexus advances the Files dependency from immutable WP09 `0fdb60ae13975f1c1f4b2d9d5e711a82123082fe` to its isolated direct descendant `ecfe079263e0c3aff8be32c58621cef6db0a818d` (tree `7509067391d1a717519ff196eae708a90206b09f`). The only upstream file changes fix the collection open callback’s live-panel scope and a Java field initializer in the result pane. The native ABI, lockfile, Android manifest, original checkpoint, and acceptance boundaries are unchanged. This source update is not an APK, a phone installation, or evidence that the first sixteen files exist.
+
+Owner also approved the bounded native compiler repair. The Nexus source candidate points to Files `62573f05b540382d5bc468abbb02e517afc8cc9a` (tree `535587ba8d5ac1f76f10c0c4abc96f0098c59c75`), based on `ecfe079263e0c3aff8be32c58621cef6db0a818d`. The runtime and packaging gates, exact ABI and signer contract, and original source checkpoint remain in place. A gitlink is not native execution or physical acceptance.
