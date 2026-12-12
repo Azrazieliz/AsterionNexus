@@ -46,5 +46,18 @@ class MetadataEvidenceTest(unittest.TestCase):
         self.assertEqual(self.db.execute(STATE,(1,'source-A')).fetchone()[-1],0)
         self.assertEqual(self.db.execute(TAGS,(1,"0")).fetchall(),[("Retained","manual")])
 
+
+class MetadataPreviewSourceTest(unittest.TestCase):
+    def test_source_cancellation_does_not_leave_the_preview_waiting(self):
+        app = pathlib.Path(__file__).resolve().parents[1] / "app/src/main/java/com/asterion/nexus"
+        source = (app / "NexusArtworkMetadataActivity.kt").read_text(encoding="utf-8")
+        preview = source.split("private fun MetadataArtworkPreview(", 1)[1]
+        recovery = preview.split("catch(_:CancellationException){", 1)[1].split("}catch(_:Exception)", 1)[0]
+        self.assertIn("key(uri,retry)", preview)
+        self.assertLess(recovery.index("coroutineContext.ensureActive()"),
+                        recovery.index("if(value.bitmap==null)value=MetadataPreviewState(unavailable=true)"))
+        self.assertIn('preview.unavailable->TextButton(onClick={retry++})', preview)
+
+
 if __name__ == "__main__":
     unittest.main()

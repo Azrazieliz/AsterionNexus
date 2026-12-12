@@ -24,6 +24,7 @@ import androidx.compose.ui.unit.dp
 import com.ailm.android.ui.screens.NexusCoreArtworkMetadata
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import com.ailm.android.runtime.NexusMetadataRead
 import kotlinx.coroutines.withContext
@@ -202,8 +203,13 @@ private fun MetadataArtworkPreview(uri:Uri,title:String,modifier:Modifier,onRati
             if(thumbnail!=null)value=MetadataPreviewState(bitmap=thumbnail)
             else NexusMediaPreviews.progressive(app,uri,onPreview={value=MetadataPreviewState(bitmap=it)})
             if(value.bitmap==null)value=MetadataPreviewState(unavailable=true)
-        }catch(cancelled:CancellationException){throw cancelled}
-        catch(_:Exception){if(value.bitmap==null)value=MetadataPreviewState(unavailable=true)}
+        }catch(_:CancellationException){
+            // A cancelled source request is not always a cancelled screen.
+            // Retire a disposed producer without touching its successor;
+            // otherwise retain any good frame or offer a fresh attempt.
+            coroutineContext.ensureActive()
+            if(value.bitmap==null)value=MetadataPreviewState(unavailable=true)
+        }catch(_:Exception){if(value.bitmap==null)value=MetadataPreviewState(unavailable=true)}
         catch(_:OutOfMemoryError){if(value.bitmap==null)value=MetadataPreviewState(unavailable=true)}
     }}
     LaunchedEffect(preview.bitmap){
