@@ -950,6 +950,7 @@ private fun NexusHome(
                             "Images","Videos","Books"->select("Library","Folders")
                             "Suggestions"->select("Downloading","Suggestions")
                             "Review"->select("Organising","Review")
+                            AcquisitionModule.Models.route->openSpecialist(route)
                             else->onRoute(route)
                         }
                     },onRead=onWorkspaceOpen,onOpenFolder={target->
@@ -958,6 +959,7 @@ private fun NexusHome(
                         // A recent folder retains its actual connected account.
                         onStorage(true,NexusNavigationFrame.folderAccount(effectiveCloudScope,target.scope))
                     },onLibraryRefresh=onLibraryRefresh,
+                    onCustomize={customizeHome=true},
                     customization=customizeHome,onCloseCustomization={customizeHome=false})
             }else if(destination=="Astra"){
                 NexusAstraPane(astraContext,Modifier.weight(1f).fillMaxWidth()){specialist->

@@ -225,6 +225,13 @@ def check():
     assert 'val ratio=thumbnail?.let{' in shell, "Media tiles must preserve original aspect ratio"
     home=(APP/"java/com/asterion/nexus/NexusLibraryHome.kt").read_text(encoding="utf-8")
     assert 'registry.searchDevicePage("",0,48,category)' in home, "Never surface publication staging on Home"
+    history=home.split("private fun homeHistory(",1)[1].split("private fun homeShelf(",1)[0]
+    assert 'if(!enabled||!refresh)return HomeHistory()' in history and 'key(registry,watching,resume,retry)' in history
+    assert 'HomeHistory(loading=true)' in history and 'if(rows==null)HomeHistory(failed=true)' in history
+    assert 'readingState.loading||watchingState.loading' in home and '!readingState.failed&&!watchingState.failed' in home
+    assert 'if(!checking)TextButton(onClick={readingRetry++;watchingRetry++})' in home
+    assert 'TextButton(onClick=onCustomize)' in home and 'onCustomize={customizeHome=true}' in shell
+    assert 'AcquisitionModule.Models.route to "Followed models"' in home and 'AcquisitionModule.Models.route->openSpecialist(route)' in shell
     assert 'recentRegistry("Videos",watching,cloudVideos)' in home
     assert 'recentRegistry("Books",reading,cloudBooks)' in home
     assert 'val excludedCloud=cloud.map(::homeCloudLocation).toSet()+continuedCloud(continuing)' in home

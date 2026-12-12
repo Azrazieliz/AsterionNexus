@@ -78,19 +78,27 @@ import kotlinx.coroutines.withContext
 private data class HomeRegistryEntry(val item:NexusRegistry.Item,val remoteKey:String?)
 private data class HomeLocations(val visits:List<NexusFolderVisit> = emptyList(),
                                  val labels:Map<String,String> = emptyMap())
-private data class HomeHistory(val entries:List<NexusRegistry.Continuation> = emptyList(),val failed:Boolean=false)
+private data class HomeHistory(val entries:List<NexusRegistry.Continuation> = emptyList(),
+                               val failed:Boolean=false,val loading:Boolean=false)
 
 @Composable
 private fun homeHistory(registry:NexusRegistry,watching:Boolean,enabled:Boolean,refresh:Boolean,
                         resume:Int,retry:Int):HomeHistory{
-    val history by produceState(HomeHistory(),registry,watching,enabled,refresh,resume,retry){
-        if(!enabled){value=HomeHistory();return@produceState}
-        value=try{
-            HomeHistory(kotlinx.coroutines.runInterruptible(Dispatchers.IO){registry.recentContinuation(watching,4)})
-        }catch(cancelled:CancellationException){throw cancelled}
-        catch(_:Exception){HomeHistory(failed=true)}
+    // Never re-present a previous permission epoch while a replacement
+    // history is being read. Pausing the host also cancels this lookup.
+    if(!enabled||!refresh)return HomeHistory()
+    return key(registry,watching,resume,retry){
+        val history by produceState(HomeHistory(loading=true)){
+            value=try{
+                val rows=kotlinx.coroutines.withTimeoutOrNull(12_000L){
+                    kotlinx.coroutines.runInterruptible(Dispatchers.IO){registry.recentContinuation(watching,4)}
+                }
+                if(rows==null)HomeHistory(failed=true) else HomeHistory(rows)
+            }catch(cancelled:CancellationException){throw cancelled}
+            catch(_:Exception){HomeHistory(failed=true)}
+        }
+        history
     }
-    return if(enabled)history else HomeHistory()
 }
 private fun homeShelf(kind:String)=when(kind){"image"->"image";"video"->"video";else->"reading"}
 private fun homeCloudLocation(entry:FgTeraboxSearchIndex.HomeMedia)=entry.scope+":"+entry.objectId
@@ -103,6 +111,7 @@ internal fun NexusLibraryHome(
     onRead: (Uri, String, String, Int) -> Unit,
     onOpenFolder:(NexusFolderTarget)->Unit,
     onLibraryRefresh:()->Unit,
+    onCustomize:()->Unit,
     customization:Boolean=false,
     onCloseCustomization:()->Unit={}
 ) {
@@ -115,7 +124,8 @@ internal fun NexusLibraryHome(
     var showCreative by remember { mutableStateOf(prefs.getBoolean("creative_continuation",true)) }
     var showNativeWork by remember{mutableStateOf(prefs.getBoolean("native_work",true))}
     val shortcutChoices=linkedMapOf("Folders" to "Folders","Review" to "Review","Activity" to "Automation",
-        "Transfers" to "Downloads","EpisodeAssembly" to "Episode assembly","Astra:Art" to "Art", "Astra:Sound" to "Sound",
+        "Transfers" to "Downloads",AcquisitionModule.Models.route to "Followed models",
+        "EpisodeAssembly" to "Episode assembly","Astra:Art" to "Art", "Astra:Sound" to "Sound",
         "Astra:Writer" to "Writer","Astra:Foundry" to "Foundry")
     var shortcuts by remember{mutableStateOf(prefs.getStringSet("shortcuts",emptySet()).orEmpty().toSet())}
     var suggestionEpoch by remember{mutableIntStateOf(0)}
@@ -409,6 +419,7 @@ internal fun NexusLibraryHome(
                 })
             }
         }},confirmButton={TextButton(onClick=onCloseCustomization){Text("Close")}})
+    val pinned=shortcutChoices.keys.filter{it in shortcuts}
     // Actual destinations and active work precede a bounded selection of
     // media. No repeated module directory or placeholder media shelves.
     LazyColumn(modifier=modifier,
@@ -417,10 +428,26 @@ internal fun NexusLibraryHome(
         if(status.isNotBlank())item(key="home-action-status"){
             Text(status,color=NexusVisual.muted,fontSize=12.sp)
         }
-        if(shortcuts.isNotEmpty())item(key="owner-shortcuts"){
-            LazyRow(horizontalArrangement=Arrangement.spacedBy(4.dp)){
-                items(shortcutChoices.keys.filter{it in shortcuts},key={it}){route->
-                    TextButton(onClick={onRoute(route)}){Text(shortcutChoices.getValue(route))}
+        // Keep Home usable even when every optional shelf is switched off.
+        // This is a scrolling first row, not another floating destination.
+        item(key="owner-shortcuts"){
+            @Composable fun PinnedLinks(mod:Modifier){
+                LazyRow(mod,horizontalArrangement=Arrangement.spacedBy(4.dp)){
+                    items(pinned,key={it}){route->
+                        TextButton(onClick={onRoute(route)}){Text(shortcutChoices.getValue(route))}
+                    }
+                }
+            }
+            androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth()){
+                val wide=maxWidth>=320.dp*androidx.compose.ui.platform.LocalDensity.current.fontScale
+                if(pinned.isNotEmpty()&&wide){
+                    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                        PinnedLinks(Modifier.weight(1f))
+                        TextButton(onClick=onCustomize){Text("Customize Home",fontSize=13.sp)}
+                    }
+                }else Column{
+                    HomeShelfHeader("Home","Customize Home",onCustomize)
+                    if(pinned.isNotEmpty())PinnedLinks(Modifier.fillMaxWidth())
                 }
             }
         }
@@ -442,6 +469,19 @@ internal fun NexusLibraryHome(
                 }
             }
         }
+        // Pending, unavailable and no eligible progress are distinct states.
+        // A missing Continue shelf is otherwise indistinguishable from a
+        // personalization reset, especially after returning from a viewer.
+        if(continuation&&refresh&&reading.isEmpty()&&watching.isEmpty()&&
+            !readingState.failed&&!watchingState.failed)item(key="history-state"){
+            val checking=readingState.loading||watchingState.loading
+            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                Text(if(checking)"Checking reading and playback progress…"
+                    else "Continue · No unfinished items in available sources",
+                    Modifier.weight(1f).padding(6.dp),color=NexusVisual.muted,fontSize=12.sp)
+                if(!checking)TextButton(onClick={readingRetry++;watchingRetry++}){Text("Refresh")}
+            }
+        }
         if(continuation&&(readingState.failed||watchingState.failed))item(key="history-unavailable"){
             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
                 Text(when{
@@ -458,7 +498,7 @@ internal fun NexusLibraryHome(
         if(reading.isNotEmpty()||watching.isNotEmpty()){
             item(key="continuing"){
                 Column{
-                    HomeShelfHeader("Continue",null,{})
+                    HomeShelfHeader("Continue","Collections"){onRoute("Collections")}
                     val entries=(reading.map{it to false}+watching.map{it to true})
                         .sortedByDescending{it.first.updatedAt()}
                     LazyRow(horizontalArrangement=Arrangement.spacedBy(8.dp)){
