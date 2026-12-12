@@ -28,8 +28,18 @@ object SourceIndexPanel {
     /** The verified provider list lives in its specialist module, not a
      * second generic provider directory. Each saved source has its own
      * exact catalogue cursor and acquisition actions. */
-    internal fun renderAdaptive(a:Activity,parent:LinearLayout,areas:List<String>){
+    internal fun renderAdaptive(a:Activity,parent:LinearLayout,areas:List<String>,initialFocus:String?=null){
         var selectedSite:String?=null
+        var focusKey=initialFocus
+        var redrawAdaptive:(()->Unit)?=null
+        fun label(site:IndexedSource,sources:List<IndexedSource>):String{
+            val host=com.azrael.galleryflow.AdaptiveProviderUrl.parse(site.url)?.host?:"Website"
+            val name=site.name.takeIf{it.isNotBlank()&&!it.contains("://")&&!it.contains('?')&&
+                !it.contains('@')&&!it.contains('=')}?.take(90)?:host
+            val key=com.asterion.nexus.NexusWebsiteOpen.key(site.url)
+            return if(sources.count{SiteControls.key(it.url)==SiteControls.key(site.url)||it.name==site.name}>1)
+                name+" · "+host+" · "+key.take(8) else name
+        }
         val pages=mutableMapOf<String,Int>()
         val drafts=mutableMapOf<String,String>()
         val queries=mutableMapOf<String,String>()
@@ -50,12 +60,27 @@ object SourceIndexPanel {
                     if(!AdaptiveProviderActions.supports(url)){field.error="Enter a new supported HTTPS website";return@setOnClickListener}
                     dialog.dismiss();add.isEnabled=false
                     thread(name="nexus-module-enrollment"){
-                        val result=runCatching{AdaptiveProviderActions.enroll(a.applicationContext,url,area)}
+                        val app=a.applicationContext
+                        val result=runCatching{
+                            val receipt=AdaptiveProviderActions.prepareWebsite(app,url,area)
+                            a.runOnUiThread{
+                                if(!a.isFinishing&&!a.isDestroyed&&heading.isAttachedToWindow){
+                                    focusKey=null
+                                    selectedSite=receipt.url
+                                    pages[receipt.url]=0
+                                    drafts.remove(receipt.url);queries.remove(receipt.url)
+                                    redrawAdaptive?.invoke()
+                                }
+                            }
+                            AdaptiveProviderActions.resumeWebsite(app,receipt)
+                        }
                         a.runOnUiThread{
                             if(!a.isFinishing&&!a.isDestroyed&&heading.isAttachedToWindow){
                                 add.isEnabled=true
-                                Toast.makeText(a,result.fold({it.entries.size.toString()+" originals indexed"},
-                                    {it.message?:"Original route unavailable"}),Toast.LENGTH_LONG).show()
+                                redrawAdaptive?.invoke()
+                                Toast.makeText(a,result.fold(
+                                    {if(it==null)"See the registered website below" else it.entries.size.toString()+" items indexed"},
+                                    {AdaptiveProviderActions.statusLabel(it.message)}),Toast.LENGTH_LONG).show()
                             }
                         }
                     }
@@ -70,33 +95,49 @@ object SourceIndexPanel {
                 .setNegativeButton("Cancel",null).show()
         }
         renderLive(a,parent){surface,refresh->
+            redrawAdaptive=refresh
             val sources=areas.flatMap{SourceIndex.status(a,it)}
                 .filter{AdaptiveProviderActions.isRegistration(it.adapter)}.distinctBy{it.url}
+            val requested=focusKey
+            if(requested!=null){
+                val focused=sources.singleOrNull{com.asterion.nexus.NexusWebsiteOpen.key(it.url)==requested}
+                if(focused!=null){
+                    selectedSite=focused.url
+                    focusKey=null
+                }
+            }
+            if(focusKey!=null||selectedSite!=null&&sources.none{it.url==selectedSite}){
+                surface.addView(ui.text(a,"The selected website is no longer available",13f,ui.secondary),ui.lp(a,4))
+                surface.addView(ui.action(a,"Show module websites",false){
+                    selectedSite=null;focusKey=null;refresh()
+                },ui.lp(a,6))
+                return@renderLive
+            }
             if(sources.isEmpty()){
                 surface.addView(ui.text(a,"No added websites in this module",12f,ui.secondary),ui.lp(a,4))
                 return@renderLive
             }
             val site=sources.firstOrNull{it.url==selectedSite}?:sources.first()
             selectedSite=site.url
-            if(sources.size>1)surface.addView(ui.action(a,site.name+" · Select website",false){
+            if(sources.size>1)surface.addView(ui.action(a,label(site,sources)+" · Select website",false){
                 AlertDialog.Builder(a).setTitle("Website catalogue")
-                    .setItems(sources.map{it.name+" · "+it.area}.toTypedArray()){_,which->
+                    .setItems(sources.map{label(it,sources)+" · "+it.moduleArea}.toTypedArray()){_,which->
                         selectedSite=sources[which].url;refresh()
                     }.setNegativeButton("Cancel",null).show()
             },ui.lp(a,6))
             if(site.adapter==AdaptiveProviderActions.PENDING){
                 val card=ui.card(a)
-                card.addView(ui.text(a,site.name,15f,ui.white,true))
-                card.addView(ui.text(a,"Registered · "+(site.error?:"Adaptation pending"),12f,ui.secondary),ui.lp(a,4))
+                card.addView(ui.text(a,label(site,sources),15f,ui.white,true))
+                card.addView(ui.text(a,"Registered · "+AdaptiveProviderActions.statusLabel(site.error?:"Adaptation pending"),12f,ui.secondary),ui.lp(a,4))
                 card.addView(ui.action(a,"Retry adaptation",false){adaptRegistered(a,site,refresh)},ui.lp(a,5))
                 surface.addView(card,ui.lp(a,6))
                 return@renderLive
             }
             run{
                 val card=ui.card(a)
-                card.addView(ui.text(a,site.name,15f,ui.white,true))
-                card.addView(ui.text(a,site.area+" · "+site.discovered+" indexed · "+
-                    (site.error?:if(site.historyComplete)"History indexed" else "History pending"),
+                card.addView(ui.text(a,label(site,sources),15f,ui.white,true))
+                card.addView(ui.text(a,(AdaptiveProviderRouting.modules[site.moduleArea]?:site.moduleArea)+" · "+site.discovered+" indexed · "+
+                    (site.error?.let(AdaptiveProviderActions::statusLabel)?:if(site.historyComplete)"History indexed" else "History pending"),
                     12f,ui.secondary),ui.lp(a,4))
                 val commands=ui.row(a)
                 val page=pages[site.url]?:0

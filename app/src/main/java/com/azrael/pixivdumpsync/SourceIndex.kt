@@ -2514,7 +2514,9 @@ object SourceIndex {
     internal fun adaptiveAreas(context:Context):Set<String> = SourceIndexDb(context).use{db->
         val active=db.sources().filter{AdaptiveProviderActions.isRegistration(it.adapter)&&
             !ProviderRetirement.isRetired(it.url)}
-        active.map{it.area}.toSet()
+        // The visible module is independent of the verified media recipe.
+        // Reassignment must not hide an adaptive site under its old module.
+        active.map{it.moduleArea}.toSet()
     }
     data class NexusCatalogueCursor(val discoveredAt:Long,val url:String)
     data class NexusCatalogueSlice(val entries:List<IndexedItem>,val next:NexusCatalogueCursor?,val scanned:Int)

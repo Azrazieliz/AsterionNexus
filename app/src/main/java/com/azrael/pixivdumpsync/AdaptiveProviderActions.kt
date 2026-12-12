@@ -101,6 +101,32 @@ internal object AdaptiveProviderActions {
     fun canRepair(site:IndexedSource):Boolean =
         site.area in AdaptiveProviderRouting.areas && inspectable(site.url)
 
+    /** Keep private addresses, signed paths and raw transport failures out of
+     * cards and notifications. Only known progress and actionable categories
+     * are presentation data; the registration itself is the durable identity. */
+    fun statusLabel(message:String?):String {
+        val reason=message.orEmpty().trim()
+        return when {
+            reason in setOf("Adaptation pending","Discovering publisher structure",
+                "Checking saved provider procedure","Testing publisher media",
+                "Saving verified download procedure","Website already registered; use its existing provider controls",
+                "Website is already registered in another module","This website is already being adapted",
+                "Website registration changed; reopen its controls","Website assignment changed; reopen its controls",
+                "The registered website is no longer available","Enter a supported HTTPS website",
+                "Select the provider's content module","Use this website's existing Nexus module",
+                "Choose a website, not a file or restricted address")->reason
+            reason.contains("resume downloads",true)->"Downloads paused · resume to continue indexing"
+            reason.contains("account",true)||reason.contains("verification in its own browser",true)||
+                reason.contains("session verification",true)->"Website session required · check account access"
+            reason.contains("No catalog",true)||reason.contains("verified original",true)||
+                reason.contains("No verified",true)->"No verified originals in this module · check the site and module"
+            reason.contains("redirect",true)->"Website redirect could not be verified"
+            reason.contains("interrupted",true)->"Indexing interrupted · retry adaptation"
+            reason.contains("catalogue scheduling",true)->"Registration retained · retry indexing"
+            else->"Indexing unavailable · check the website and retry"
+        }
+    }
+
     internal class AdaptationBusyException:IllegalStateException("This website is already being adapted")
 
     private val repairing=java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
@@ -162,24 +188,56 @@ internal object AdaptiveProviderActions {
 
     fun isItem(kind: String): Boolean = kind in setOf(ALBUM,VIDEO,FILE)
 
-    /** Registration is durable before inspection. Only a verified catalogue
-     * transaction promotes the pending row to the acquisition adapter. */
-    fun enroll(context:Context,address:String,area:String,progress:(String)->Unit={}):Enrollment {
+    /** Register only a source, never an acquisition or permission. Return the
+     * saved receipt before discovery touches a provider, so rotation, worker
+     * contention or an unreadable catalogue cannot erase the user's choice. */
+    fun prepareWebsite(context:Context,address:String,area:String):IndexedSource {
         require(area in AdaptiveProviderRouting.areas){"Select the provider's content module"}
-        val seed=requireNotNull(AdaptiveProviderUrl.parse(address)).toString()
+        val parsed=requireNotNull(AdaptiveProviderUrl.parse(address)){"Enter a supported HTTPS website"}
+        val seed=parsed.toString()
+        require(inspectable(seed)){"Choose a website, not a file or restricted address"}
         val existing=registeredWebsite(context,seed)
+            ?:SourceIndexDb(context).use{db->db.sources().singleOrNull{it.url==seed}}
         val site=if(existing!=null){
-            check(existing.adapter==PENDING){"Website already registered; use its existing provider controls"}
-            check(existing.area==area){"Website already registered in another module"}
+            check(isRegistration(existing.adapter)){"Website already registered; use its existing provider controls"}
+            check(existing.moduleArea==area){"Website is already registered in another module"}
             existing
         }else{
             require(supports(seed)){"Use this website's existing Nexus module"}
-            SourceIndexDb(context).use{it.registerPendingAdaptive(seed,
-                requireNotNull(AdaptiveProviderUrl.parse(seed)).host,area)}
+            SourceIndexDb(context).use{it.registerPendingAdaptive(seed,parsed.host,area)}
         }
-        // The database row itself is the durable fallback if killed before
-        // this existing catalogue request journal is written.
-        SourceIndex.retainAdaptationRequest(context,site.url)
+        // Keep both the journal and the original pending row as fallback.
+        // An existing verified source never re-enrolls or reactivates Sync.
+        if(site.adapter==PENDING)SourceIndex.retainAdaptationRequest(context,site.url)
+        return site
+    }
+
+    /** Null denotes an existing or concurrently claimed registration, not
+     * proof that a single card was indexed. Read its exact saved state in
+     * the selected module. A changed assignment cannot reuse this receipt. */
+    fun resumeWebsite(context:Context,site:IndexedSource,progress:(String)->Unit={}):Enrollment? {
+        require(isRegistration(site.adapter))
+        val current=SourceIndexDb(context).use{db->db.sources().singleOrNull{it.url==site.url}}
+            ?:error("The registered website is no longer available")
+        check(current.moduleArea==site.moduleArea&&current.area==site.area&&
+            !ProviderRetirement.isRetired(current.url)){"Website assignment changed; reopen its controls"}
+        if(current.adapter==ADAPTER)return null
+        check(current.adapter==PENDING&&site.adapter==PENDING&&current.historyEpoch==site.historyEpoch){
+            "Website registration changed; reopen its controls"
+        }
+        return try{
+            resumePending(context,current,progress=progress)
+        }catch(_:AdaptationBusyException){
+            // The same durable lookup is already running. Never start a second request.
+            null
+        }
+    }
+
+    /** Existing discovery callers expect a concrete first page, not just
+     * the receipt returned to the direct-link and module handoff surfaces. */
+    fun enroll(context:Context,address:String,area:String,progress:(String)->Unit={}):Enrollment {
+        val site=prepareWebsite(context,address,area)
+        check(site.adapter==PENDING){"Website already registered; use its existing provider controls"}
         return resumePending(context,site,progress=progress)
     }
 

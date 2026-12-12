@@ -111,16 +111,21 @@ internal fun NexusAcquisitionModule(module: AcquisitionModule) {
         lifecycle.addObserver(listener)
         onDispose { lifecycle.removeObserver(listener) }
     }
-    AndroidView(
-        factory = { context -> AcquisitionPanelView(context as Activity, module).also { panel = it } },
-        modifier = Modifier.fillMaxSize().nestedScroll(rememberNestedScrollInteropConnection()),
-        onReset = null,
-        onRelease = { if (panel === it) panel = null },
-        update = {}
-    )
+    val host=androidx.compose.ui.platform.LocalContext.current as? NexusPremiumHomeActivity
+    val focused=host?.websiteFocus
+    androidx.compose.runtime.key(module,focused,host?.websiteOpenVersion){
+        AndroidView(
+            factory = { context -> AcquisitionPanelView(context as Activity, module,focused).also { panel = it } },
+            modifier = Modifier.fillMaxSize().nestedScroll(rememberNestedScrollInteropConnection()),
+            onReset = null,
+            onRelease = { if (panel === it) panel = null },
+            update = {}
+        )
+    }
 }
 
-private class AcquisitionPanelView(private val activity: Activity, private val module: AcquisitionModule) : ScrollView(activity) {
+private class AcquisitionPanelView(private val activity: Activity, private val module: AcquisitionModule,
+                                   private val focusedWebsite:String?) : ScrollView(activity) {
     private val body = LinearLayout(activity).apply {
         orientation = LinearLayout.VERTICAL
         val inset = NocturneDesign.px(activity, 12)
@@ -189,6 +194,13 @@ private class AcquisitionPanelView(private val activity: Activity, private val m
         if(!alive())return
         try{
         body.removeAllViews()
+        val adaptiveAreas=com.azrael.pixivdumpsync.AdaptiveProviderRouting.areas
+            .filter{AcquisitionModule.forAdaptiveArea(it)==module}
+        // Open the requested provider's real saved receipt before the
+        // specialist's other controls, never an unrelated first result.
+        if(focusedWebsite!=null&&adaptiveAreas.isNotEmpty()){
+            com.azrael.pixivdumpsync.SourceIndexPanel.renderAdaptive(activity,body,adaptiveAreas,focusedWebsite)
+        }
         when (module) {
             AcquisitionModule.Pixiv -> AsterionAccountPanels.pixiv(activity,body,::refresh,
                 checkNotNull(snapshot),pixivState)
@@ -208,9 +220,7 @@ private class AcquisitionPanelView(private val activity: Activity, private val m
             AcquisitionModule.Artwork,AcquisitionModule.Audio -> Unit
             AcquisitionModule.Sources -> panels.sources()
         }
-        val adaptiveAreas=com.azrael.pixivdumpsync.AdaptiveProviderRouting.areas
-            .filter{AcquisitionModule.forAdaptiveArea(it)==module}
-        if(adaptiveAreas.isNotEmpty())
+        if(focusedWebsite==null&&adaptiveAreas.isNotEmpty())
             com.azrael.pixivdumpsync.SourceIndexPanel.renderAdaptive(activity,body,adaptiveAreas)
         check(body.childCount>0){"No available panel for "+module.name}
         val page=snapshot?.let{it.owner to it.page.page}

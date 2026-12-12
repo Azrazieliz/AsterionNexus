@@ -314,6 +314,20 @@ internal object NexusAdaptiveProviderSimulation {
                 check(db.admittedAdaptiveItems(seed,listOf(original)).size==1)
                 check(!db.recordPendingAdaptation(reopened,"Stale worker failure"))
                 check(db.sources().single{it.url==seed}.error==null)
+                // A verified row is a no-network receipt. A first-page worker
+                // racing an old pending screen must never trigger acquisition.
+                val existing=AdaptiveProviderActions.prepareWebsite(context,seed,"BOOKS")
+                check(existing.url==seed&&existing.adapter==AdaptiveProviderActions.ADAPTER)
+                check(AdaptiveProviderActions.resumeWebsite(context,existing)==null)
+                check(AdaptiveProviderActions.resumeWebsite(context,reopened)==null)
+                check(runCatching{AdaptiveProviderActions.prepareWebsite(context,seed,"VIDEOS")}.isFailure)
+                check(db.assignWebsiteModule(seed,"AUDIO")==1)
+                val moved=db.sources().single{it.url==seed}
+                check(moved.moduleArea=="AUDIO"&&moved.area=="BOOKS"&&moved.historyEpoch==existing.historyEpoch)
+                check("AUDIO" in SourceIndex.adaptiveAreas(context))
+                check(SourceIndex.status(context,"AUDIO").single{it.url==seed}.area=="BOOKS")
+                check(runCatching{AdaptiveProviderActions.resumeWebsite(context,existing)}.isFailure)
+                check(db.admittedAdaptiveItems(seed,listOf(original)).single().area=="BOOKS")
             }
         }finally{
             SourceIndexDb(context).use{db->

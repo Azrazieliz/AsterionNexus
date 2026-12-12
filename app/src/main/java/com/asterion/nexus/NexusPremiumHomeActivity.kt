@@ -83,6 +83,10 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.core.view.WindowCompat
 import com.asterion.videoflow.NexusDirectAcquisition
+import com.azrael.pixivdumpsync.AdaptiveProviderActions
+import com.azrael.pixivdumpsync.AdaptiveProviderRouting
+import com.azrael.pixivdumpsync.IndexedSource
+import kotlinx.coroutines.runInterruptible
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
@@ -123,6 +127,7 @@ class NexusPremiumHomeActivity : ComponentActivity() {
     }
     private fun restore(target:NexusNavigationFrame){
         val refresh=category!=target.category || query!=target.query || activeSection!=target.section
+        if(activeSection!=target.section)websiteFocus=null
         activeSection=target.section
         // The Transfers pane retains its last consumed token outside this route.
         if(activeSection!="Transfers")focusedDirectDownload=null
@@ -196,6 +201,45 @@ class NexusPremiumHomeActivity : ComponentActivity() {
     internal fun followDirectRetry(id:String){
         if(activeSection=="Transfers")selectDownload(id)
     }
+    internal var websiteFocus by mutableStateOf<String?>(null)
+        private set
+    internal var websiteOpenVersion by mutableStateOf(0L)
+        private set
+
+    // Resolving a website and downloading a selected original are separate.
+    // The host opens only the retained registration and never stores its URL
+    // in the system instance state, navigation preferences, or a route name.
+    internal fun openRegisteredWebsite(site:IndexedSource){
+        val module=AcquisitionModule.forAdaptiveArea(site.moduleArea)?:return
+        if(!AdaptiveProviderActions.isRegistration(site.adapter))return
+        directDialog=false
+        navigate(module.route)
+        websiteFocus=NexusWebsiteOpen.key(site.url)
+        websiteOpenVersion++
+        persistNavigation()
+    }
+
+    internal fun openAcceptedWebsite(site:IndexedSource){
+        openRegisteredWebsite(site)
+        if(site.adapter!=AdaptiveProviderActions.PENDING)return
+        // The pending row and its catch-up request are durable before this
+        // eager pass. SourceIndexPanel observes the exact stored progress.
+        // Cancellation cannot authorize another request or a media download.
+        lifecycleScope.launch{
+            try{
+                runInterruptible(Dispatchers.IO){
+                    AdaptiveProviderActions.resumeWebsite(applicationContext,site){}
+                }
+            }catch(cancelled:kotlinx.coroutines.CancellationException){throw cancelled}
+            catch(_:Exception){
+                if(websiteFocus==NexusWebsiteOpen.key(site.url)){
+                    android.widget.Toast.makeText(this@NexusPremiumHomeActivity,
+                        "Website retained. Check its adaptation status in this module.",
+                        android.widget.Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
     private var previewEnabled by mutableStateOf(false)
     private val batch=80
     private val navigation by lazy { getSharedPreferences("nexus_library_navigation",MODE_PRIVATE) }
@@ -254,6 +298,10 @@ class NexusPremiumHomeActivity : ComponentActivity() {
         if(savedInstanceState==null&&intent?.action==NexusReferenceInbox.ACTION_OPEN_REVIEW){
             recordFrame();activeSection="Review";query="";showSearch=false
             NexusReferenceInbox.dismissNotification(this)
+        }
+        if(AcquisitionModule.forRoute(activeSection)!=null){
+            websiteFocus=(if(savedInstanceState!=null)savedInstanceState.getString("nexus_website_focus")
+                else navigation.getString("website_focus",null))?.takeIf(NexusWebsiteOpen::validKey)
         }
         window.statusBarColor=android.graphics.Color.TRANSPARENT
         window.navigationBarColor=android.graphics.Color.TRANSPARENT
@@ -335,7 +383,9 @@ class NexusPremiumHomeActivity : ComponentActivity() {
                 }
                 if(directDialog)NexusAcquireDialog(
                     onCancel={directDialog=false},
-                    onDownloads={id->directDialog=false;openDirectDownload(id)}
+                    onDownloads={id->directDialog=false;openDirectDownload(id)},
+                    onWebsite=::openAcceptedWebsite,
+                    onRetained=::openRegisteredWebsite
                 )
             }
         }
@@ -394,6 +444,7 @@ class NexusPremiumHomeActivity : ComponentActivity() {
         navigation.edit().putString("section",activeSection).putString("category",category)
             .putString("query",query).putBoolean("cloud_media",cloudMedia)
             .putString("cloud_account_scope",cloudAccountScope).putBoolean("search",showSearch)
+            .putString("website_focus",websiteFocus.takeIf{AcquisitionModule.forRoute(activeSection)!=null})
             .putString("route_history",NexusNavigationFrame.encodeTrail(routeHistory)).apply()
     }
     override fun onStop(){
@@ -407,6 +458,7 @@ class NexusPremiumHomeActivity : ComponentActivity() {
         outState.putString("nexus_section",activeSection)
         outState.putBoolean("nexus_direct_dialog",directDialog)
         outState.putString("nexus_direct_focus",focusedDirectDownload)
+        outState.putString("nexus_website_focus",websiteFocus)
         outState.putLong("nexus_download_open",downloadOpenVersion)
         outState.putStringArrayList("nexus_route_history",ArrayList(routeHistory.map{it.encode()}))
         outState.putBoolean("nexus_cloud",cloudMedia)
@@ -823,6 +875,8 @@ private fun NexusHome(
                             else->when(destination){
                                 "Library"->{
                                     DropdownMenuItem(text={Text("Open file")},onClick={done(onOpenFile)})
+                                    // No query is copied from private Library search.
+                                    DropdownMenuItem(text={Text("Add website or video link")},onClick={done(onAcquire)})
                                     if(section=="Home")DropdownMenuItem(text={Text("Customize Home")},onClick={done{customizeHome=true}})
                                     if(section=="Library:DeviceFolders")DropdownMenuItem(text={Text("Filter registered originals")},onClick={toolGroup="filters"})
                                     if(section!="Library"&&section!="Home")DropdownMenuItem(text={Text("TeraBox folders")},onClick={done{onRoute("Library")}})
@@ -836,7 +890,7 @@ private fun NexusHome(
                                     DropdownMenuItem(text={Text("Artwork tools")},onClick={toolGroup="library"})
                                 }
                                 "Downloading"->{
-                                    DropdownMenuItem(text={Text("Acquire direct URL")},onClick={done(onAcquire)})
+                                    DropdownMenuItem(text={Text("Add website or video link")},onClick={done(onAcquire)})
                                     if(acquisitionModule==null&&section=="Modules")
                                         DropdownMenuItem(text={Text("Manage registered websites")},onClick={done{
                                             onRoute("Indexed sources")
@@ -1402,8 +1456,26 @@ private fun formatSize(bytes:Long):String=when{
     else->(bytes/1024L).toString()+" KiB"
 }
 
+internal object NexusWebsiteOpen {
+    private val digest=Regex("[0-9a-f]{64}")
+    fun validKey(value:String):Boolean=digest.matches(value)
+    fun key(url:String):String=java.security.MessageDigest.getInstance("SHA-256")
+        .digest(url.toByteArray(Charsets.UTF_8)).joinToString(""){(it.toInt() and 255).toString(16).padStart(2,'0')}
+
+    // A site may enter a persistent source registry, unlike a short-lived
+    // signed file link. Never copy credentials, fragments or query arguments.
+    fun website(address:String):String?{
+        if(address.length !in 1..4095 || '?' in address || '#' in address ||
+            NexusDirectAcquisition.admissionProblem(address)==null)return null
+        val parsed=com.azrael.galleryflow.AdaptiveProviderUrl.parse(address)?:return null
+        if(!AdaptiveProviderActions.supports(parsed.toString()))return null
+        return parsed.toString()
+    }
+}
+
 @Composable
-private fun NexusAcquireDialog(onCancel:()->Unit,onDownloads:(String)->Unit){
+private fun NexusAcquireDialog(onCancel:()->Unit,onDownloads:(String)->Unit,
+                               onWebsite:(IndexedSource)->Unit,onRetained:(IndexedSource)->Unit){
     val app=LocalContext.current.applicationContext
     val jobScope=androidx.compose.runtime.rememberCoroutineScope()
     var submitting by remember{mutableStateOf(false)}
@@ -1415,24 +1487,72 @@ private fun NexusAcquireDialog(onCancel:()->Unit,onDownloads:(String)->Unit){
     var url by remember{mutableStateOf("")}
     var attempted by remember{mutableStateOf(false)}
     val selected=url.trim()
-    val problem=if(attempted)NexusDirectAcquisition.admissionProblem(selected) else null
+    var module by remember(selected){mutableStateOf<String?>(null)}
+    var choosing by remember(selected){mutableStateOf(false)}
+    val website=remember(selected){NexusWebsiteOpen.website(selected)}
+    // Capture only the one-way identity before an interruptible write. A
+    // recreated dialog can check a committed row, never repeat a submission.
+    var checkingKey by rememberSaveable{mutableStateOf<String?>(null)}
+    var checkingArea by rememberSaveable{mutableStateOf<String?>(null)}
+    var reread by remember{mutableIntStateOf(0)}
+    val restoring=checkingKey!=null&&!submitting
+    LaunchedEffect(restoring,reread){
+        if(!restoring)return@LaunchedEffect
+        val pin=checkingKey?:return@LaunchedEffect
+        val area=checkingArea?:return@LaunchedEffect
+        val site=try{
+            runInterruptible(Dispatchers.IO){
+                com.azrael.pixivdumpsync.SourceIndex.status(app,area).singleOrNull{
+                    it.moduleArea==area&&AdaptiveProviderActions.isRegistration(it.adapter)&&
+                        NexusWebsiteOpen.key(it.url)==pin
+                }
+            }
+        }catch(e:kotlinx.coroutines.CancellationException){throw e}
+        catch(_:Exception){null}
+        if(checkingKey!=pin)return@LaunchedEffect
+        if(site!=null)onRetained(site)
+        else submitProblem="Website registration not confirmed. Check again or close and inspect the module."
+    }
+    val problem=if(attempted&&website==null)NexusDirectAcquisition.admissionProblem(selected) else null
     AlertDialog(
         onDismissRequest={if(!submitting)onCancel()},
-        title={Text("Acquire selected original")},
+        title={Text(if(receipt!=null)"Video download" else if(website!=null||checkingKey!=null)"Index a website" else "Add a link")},
         text={
-            Column{
-                Text("Direct HTTPS video file; complete bytes must be verified before library publication.",
-                    color=MutedColor,fontSize=13.sp)
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())){
+                Text(when{
+                    checkingKey!=null->"Checking the selected website in "+(checkingArea?.let{AdaptiveProviderRouting.modules[it]}?:"its module")+"…"
+                    website!=null->"Choose a module to inspect this website and index verified results. This does not start a download or enable sync."
+                    else->"Paste a website to index, or a direct HTTPS video to download. Originals are verified before publication."
+                },color=MutedColor,fontSize=13.sp)
                 if(receipt!=null)Text(
                     (if(submitting)"Confirming job " else if(confirmed)"Accepted job " else "Could not confirm admission for job ")+receipt+
                         ". Open Downloads to see this job and its outcome.",
                     modifier=Modifier.padding(top=10.dp)
-                ) else OutlinedTextField(
-                    value=url,onValueChange={url=it;submitProblem=null},enabled=!submitting,
-                    singleLine=true,label={Text("Direct original URL")},isError=problem!=null,
-                    modifier=Modifier.fillMaxWidth().padding(top=14.dp),
-                    shape=RoundedCornerShape(12.dp)
-                )
+                ) else if(checkingKey==null){
+                    OutlinedTextField(
+                        value=url,onValueChange={url=it;submitProblem=null;attempted=false},enabled=!submitting,
+                        singleLine=true,label={Text("Website or direct video URL")},isError=problem!=null,
+                        modifier=Modifier.fillMaxWidth().padding(top=14.dp),
+                        shape=RoundedCornerShape(12.dp)
+                    )
+                    if(website!=null){
+                        if(website.endsWith("."))Text("The address ends in a period. Check that the page path is correct.",
+                            color=MutedColor,fontSize=12.sp,modifier=Modifier.padding(top=6.dp))
+                        Box(Modifier.fillMaxWidth().padding(top=8.dp)){
+                            OutlinedButton(enabled=!submitting,onClick={choosing=true},modifier=Modifier.fillMaxWidth()){
+                                Text(module?.let{AdaptiveProviderRouting.modules[it]}?:"Choose a module")
+                            }
+                            DropdownMenu(expanded=choosing,onDismissRequest={choosing=false}){
+                                AdaptiveProviderRouting.modules.forEach{(area,label)->
+                                    DropdownMenuItem(text={Text(label)},onClick={
+                                        module=area;choosing=false;submitProblem=null
+                                    })
+                                }
+                            }
+                        }
+                    }
+                }
+                if(checkingKey!=null&&submitting)LinearProgressIndicator(Modifier.fillMaxWidth().padding(top=10.dp))
                 submitProblem?.let{Text(it,color=MaterialTheme.colorScheme.error)}
                 if(problem!=null)Text(problem,color=MaterialTheme.colorScheme.error,
                     modifier=Modifier.padding(top=6.dp),fontSize=12.sp)
@@ -1440,6 +1560,30 @@ private fun NexusAcquireDialog(onCancel:()->Unit,onDownloads:(String)->Unit){
         },
         confirmButton={
             if(receipt!=null)TextButton(enabled=!submitting,onClick={receipt?.let(onDownloads)}){Text("Open Downloads")}
+            else if(checkingKey!=null)TextButton(enabled=restoring&&submitProblem!=null,onClick={
+                submitProblem=null;reread++
+            }){Text(if(submitting)"Saving…" else "Check again")}
+            else if(website!=null)TextButton(enabled=!submitting&&module!=null,onClick={
+                val area=module?:return@TextButton
+                val seed=website?:return@TextButton
+                submitting=true;submitProblem=null
+                checkingArea=area;checkingKey=NexusWebsiteOpen.key(seed)
+                jobScope.launch{
+                    try{
+                        val site=runInterruptible(Dispatchers.IO){
+                            AdaptiveProviderActions.prepareWebsite(app,seed,area)
+                        }
+                        checkingKey=null;checkingArea=null
+                        onWebsite(site)
+                    }catch(e:kotlinx.coroutines.CancellationException){throw e}
+                    catch(e:Exception){
+                        checkingKey=null;checkingArea=null
+                        submitProblem=if(e is IllegalArgumentException||e is IllegalStateException)
+                            "Cannot add this website to the chosen module. Check existing registrations or choose its saved module."
+                            else "Could not confirm website registration. Check the module before retrying."
+                    }finally{submitting=false}
+                }
+            }){Text("Index website")}
             else TextButton(enabled=!submitting&&selected.isNotEmpty(),onClick={
                 attempted=true
                 if(NexusDirectAcquisition.admissionProblem(selected)==null){

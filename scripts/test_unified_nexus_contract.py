@@ -214,6 +214,23 @@ def check():
     legacy_following=(APP/"java/com/azrael/pixivdumpsync/AsterionUnifiedFollowing.kt").read_text(encoding="utf-8")
     assert 'if(creatorsOnly && followed.isEmpty()){' in legacy_following and '"No followed gallery creators.' in legacy_following
 
+    # Both recorded website attempts reached the same file-only dialog.
+    # A website needs an explicit module choice and distinct retained result.
+    admit=shell.split("private fun NexusAcquireDialog(",1)[1].split("internal object NexusContentThumbnail",1)[0]
+    assert shell.count('Text("Add website or video link")')==2
+    assert 'var url by remember{mutableStateOf("")}' in admit and 'onQuery' not in admit
+    assert 'val area=module?:return@TextButton' in admit
+    assert 'AdaptiveProviderActions.prepareWebsite(app,seed,area)' in admit
+    assert 'NexusDirectAcquisitionWorker.submit(app,selected,proposed)' in admit
+    recover=admit.split('LaunchedEffect(restoring,reread)',1)[1].split('val problem=',1)[0]
+    assert 'onRetained(site)' in recover and 'prepareWebsite' not in recover and 'resumeWebsite' not in recover
+    reopen=shell.split('internal fun openRegisteredWebsite(',1)[1].split('internal fun openAcceptedWebsite(',1)[0]
+    assert 'NexusWebsiteOpen.key(site.url)' in reopen and 'navigate(module.route)' in reopen
+    assert 'prepareWebsite' not in reopen and 'resumeWebsite' not in reopen
+    assert 'if(site.adapter!=AdaptiveProviderActions.PENDING)return' in shell
+    assert '.putString("website_focus",websiteFocus.takeIf' in shell
+    assert 'val focused=host?.websiteFocus' in modules
+    assert modules.index('renderAdaptive(activity,body,adaptiveAreas,focusedWebsite)') < modules.index('when (module) {')
     assert 'if(activeSection!="Transfers")focusedDirectDownload=null' in shell
     assert 'downloadOpenVersion=savedInstanceState.getLong("nexus_download_open",0L)\n            if(activeSection=="Transfers")' in shell
     assert 'downloadOpenVersion=0L' not in shell, "Leaving Transfers must not reuse a consumed open version"

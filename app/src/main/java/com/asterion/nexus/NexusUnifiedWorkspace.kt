@@ -677,8 +677,14 @@ private fun NexusUnifiedSearch(onLibraryRefresh:()->Unit){
                     if(token!=generation.get())return@launch
                     loading=false
                     if(registered!=null){
-                        openedModule=registered.moduleArea
-                        openedSource=registered.url
+                        if(ctx is NexusPremiumHomeActivity&&AdaptiveProviderActions.isRegistration(registered.adapter)&&
+                            AcquisitionModule.forAdaptiveArea(registered.moduleArea)!=null){
+                            // Revisiting a pending registration is a read, not another enrollment.
+                            ctx.openRegisteredWebsite(registered)
+                        }else{
+                            openedModule=registered.moduleArea
+                            openedSource=registered.url
+                        }
                         status=""
                     }else{
                         // The completed lookup is no longer an active search.
@@ -1556,6 +1562,25 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
         }
         if(busy||refreshingOnline||acquiring)LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
     }
+    // Only an explicit website action can cross from acquisition into
+    // discovery. The direct original path and Library searches never submit
+    // a page automatically; the existing journal owns interrupted indexing.
+    fun indexWebsite(owner:NexusPremiumHomeActivity,url:String,target:String,done:()->Unit,
+                     failure:(String)->Unit){
+        val app=owner.applicationContext
+        scope.launch{
+            try{
+                require(url.length in 1..4095&&'?' !in url&&'#' !in url){"Enter a supported HTTPS website"}
+                val receipt=runInterruptible(Dispatchers.IO){
+                    AdaptiveProviderActions.prepareWebsite(app,url,target)
+                }
+                check(!owner.isFinishing&&!owner.isDestroyed){"Website registration retained"}
+                done()
+                owner.openAcceptedWebsite(receipt)
+            }catch(cancelled:CancellationException){throw cancelled}
+            catch(problem:Exception){failure(AdaptiveProviderActions.statusLabel(problem.message))}
+        }
+    }
     if(directImport){
         var address by remember{mutableStateOf("")}
         var name by remember{mutableStateOf("")}
@@ -1568,6 +1593,22 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
                 else {
                     UnifiedField(address,{if(!acquiring)address=it},"HTTPS address or magnet")
                     UnifiedField(name,{if(!acquiring)name=it},"Title (optional)")
+                    val candidate=address.trim()
+                    if(ctx is NexusPremiumHomeActivity&&
+                        NexusWebsiteOpen.website(candidate)!=null){
+                        Text("Website indexing saves a catalogue, not a download. Choose the module first.",
+                            color=C_MUTED,fontSize=12.sp)
+                        TextButton(enabled=!acquiring,onClick={
+                            AsterionSmartAdd.chooseProviderModule(ctx){target->
+                                if(directImport&&!acquiring&&address.trim()==candidate){
+                                    acquiring=true;error=""
+                                    indexWebsite(ctx,candidate,target,
+                                        {acquiring=false;directImport=false},
+                                        {reason->acquiring=false;error=reason})
+                                }
+                            }
+                        }){Text("Index website in a module…")}
+                    }
                 }
                 if(error.isNotBlank())Text(error,color=C_MUTED)
             }},
@@ -1599,7 +1640,9 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
                     val selectedArea=if(area=="ALL"&&kind=="video")"VIDEOS" else area
                     if(!isMagnet&&(kind=="video"||area in setOf("VIDEOS","ADULT","HENTAI"))&&
                         !SelectedVideoRouter.isSelectedVideo(selectedArea,url,kind)){
-                        error="That webpage is not a direct original or a supported provider selection. Open its registered provider to select the original."
+                        error=if(ctx is NexusPremiumHomeActivity&&AdaptiveProviderActions.supports(url))
+                            "This is a webpage. Choose Index website in a module to discover its catalogue."
+                            else "That webpage is not a direct original or a supported provider selection. Open its registered provider to select the original."
                         return@TextButton
                     }
                     val label=name.trim().ifBlank{if(isMagnet)"Selected torrent" else Uri.parse(url).lastPathSegment.orEmpty().ifBlank{"Selected original"}}
@@ -1649,27 +1692,17 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
                 val url=address.trim()
                 if(!SourceIndexParser.safe(url)){error="Enter a valid HTTPS website";return@TextButton}
                 val target=area
-                registering=true
-                scope.launch{
-                    runCatching{runInterruptible(Dispatchers.IO){
-                        val known=SourceIndex.status(ctx,"ALL").firstOrNull{
-                            SiteControls.key(it.url)==SiteControls.key(url)
-                        }
-                        if(known!=null){
-                            SourceIndex.assignWebsiteModule(ctx,known.url,target)
-                            known.url
-                        }else{
-                            require(AdaptiveProviderActions.supports(url)){"Use a supported website address, not a file or post link"}
-                            val enrolled=AdaptiveProviderActions.enroll(ctx,url,target)
-                            SourceIndex.assignWebsiteModule(ctx,enrolled.source,target)
-                            enrolled.source
-                        }
-                    }}.onSuccess{registeredSource->
-                        enrollment=false;area=target;sourceFilter=registeredSource;catalogPage=0;refresh++
-                        message="Website registered in "+(modules.firstOrNull{it.first==target}?.second?:target)
-                    }.onFailure{error=it.message.orEmpty().take(140)}
-                    registering=false
+                if(ctx !is NexusPremiumHomeActivity||target !in AdaptiveProviderRouting.areas){
+                    error="Choose a supported website module first"
+                    return@TextButton
                 }
+                registering=true;error=""
+                // Registering another page of the same host is not an
+                // instruction to silently reassign every existing source.
+                // Change module remains an explicit provider control.
+                indexWebsite(ctx,url,target,
+                    {registering=false;enrollment=false;catalogPage=0;refresh++},
+                    {reason->registering=false;error=reason})
             }){Text(if(registering)"Registering…" else "Register")}},
             dismissButton={TextButton(enabled=!registering,onClick={enrollment=false}){Text("Cancel")}})
     }
