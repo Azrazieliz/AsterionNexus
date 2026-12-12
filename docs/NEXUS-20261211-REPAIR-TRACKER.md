@@ -36,7 +36,7 @@ Executed: 12 offline Python/source-SQLite checks for runtime archive/pin admissi
 | NX11-D024 | Source corrected; device unverified | `a630bf53` | Open rating/metadata over an unavailable-original retry; error must not cover controls. |
 | NX11-D025 | Source corrected; device unverified | `a630bf53` | Rotate landscape in the viewer; preserve exact selected media and responsive metadata surface. |
 | NX11-D026 | Partial source correction | `581ad731` / `f81bfef1` / `b31a0881` | Open Organising Review; read actual signed pending counts and validate the native package under its own provenance. |
-| NX11-D027 | Blocked on exact evidence or authorized reproduction | None | Use the recorded navigation context to identify which review/source gallery the owner compared. |
+| NX11-D027 | Source corrected; device unverified | Review-to-Library routing correction | Recorded sequence shows Review followed by an empty gallery; the current source wired Review’s Gallery shortcut to the independent Core artwork index. The embedded shortcut now opens the real Nexus Library folders with existing source scope; explicit Core gallery routes remain available. Replay with a populated authorized library. |
 | NX11-D028 | Blocked on exact evidence or authorized reproduction | None | Identify the marked control and intended action from the original annotation before changing it. |
 | NX11-D029 | Source corrected; device unverified | `7043add8` | Open Downloading modules with registered and retired sources; maintain distinct primary and setup routes. |
 | NX11-D030 | Source corrected; device unverified | `7043add8` | Open Audio module where records exist; verify real source access and distinct icon. |
@@ -205,6 +205,8 @@ Every evidence group is listed without reproducing the private image, recording 
 ## Nexus-operated first-file lifecycle (source only)
 
 Checkpoint `69e323ad` adds actual pinned Files private staging under the independently selected signed plan and grants, authorized noncircular roster order, preservation and read-only first-revision checks, and exact separately approved benchmark launch and receipt handling in Nexus. The handoff is not an output or evidence of acceptance. Source requires the authentic owner/operator inputs and existing aligned physical prerequisites; no first cohort, native benchmark, training result or model quality was produced. Hold promotion, publication, provider actions and measured training until separately authorized.
+
+A follow-up read on the existing Windows worker verified that the original remains in place. Existing timestamped samples confirm the Review-to-empty-gallery sequence, the persistent blurred External previews, and the Android process-stop dialog after opening artwork metadata. The preview treatment, red marker ownership and crash cause remain unproven; no build or device replay ran for this follow-up.
 
 The benchmark accepts one exact authorized case at a time against the read-only, independently pinned cohort; host receipts report measurements, not an independent quality pass. Nexus does not expose a matched training control. If separately requested and authorized, the existing Files evolution contracts require a distinct signed editable copy, preserved before-state, both development and protected cases, bounded episodes and steps, independent evaluation and no promotion. A missing model, original or authorized evaluator is an operational prerequisite, not a successful initial file or benchmark.
 

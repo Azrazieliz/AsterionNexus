@@ -88,7 +88,12 @@ fun NexusCorePane(section:String,onRoute:(String)->Unit,activityExtras:@Composab
     fun push(next:AppDestination){if(next!=screen)trail=ArrayList(trail+next.name)}
     fun navigate(next:AppDestination){
         when(next){
-            AppDestination.Dashboard,AppDestination.LibraryBrowser->onRoute("Core:LibraryBrowser")
+            AppDestination.Dashboard->onRoute("Core:LibraryBrowser")
+            // Review's Gallery action opens the host's registered Library,
+            // not the separate Core artwork index. Keep explicit Core routes intact.
+            AppDestination.LibraryBrowser->onRoute(
+                if(section=="Review"&&screen==AppDestination.ReviewQueue) "CoreGallery" else "Core:LibraryBrowser"
+            )
             AppDestination.Collections->onRoute("Collections")
             AppDestination.Automation->onRoute("Activity")
             AppDestination.ReviewQueue->onRoute("Review")

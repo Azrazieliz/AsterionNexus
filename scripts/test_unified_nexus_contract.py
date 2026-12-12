@@ -244,6 +244,9 @@ def check():
     assert '(!queueLoaded || queueLoading || queueError!=null)' in core
     review=core.split("private fun ReviewQueueScreen(",1)[1].split("\n@Composable",1)[0]
     assert "lowRatingSuggestions" not in review
+    assert 'Text(if (embeddedCore) "Open Library folders" else "Gallery")' in review
+    assert 'if(section=="Review"&&screen==AppDestination.ReviewQueue) "CoreGallery" else "Core:LibraryBrowser"' in pane
+    assert '"CoreGallery"->select("Library","Folders")' in shell
     assert "ArtworkPreferenceSuggestions(" in core
     source=ROOT/"fusion/src/main/assets/nexus_reference_knowledge/series_1623_entries.json"
     records=json.loads(source.read_text(encoding="utf-8"))

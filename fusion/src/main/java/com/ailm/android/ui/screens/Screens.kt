@@ -4098,7 +4098,10 @@ private fun ReviewQueueScreen(
             )
         }
 
-        TextButton(onClick = { onNavigate(AppDestination.LibraryBrowser) }) { Text("Gallery") }
+        val embeddedCore = LocalEmbeddedCore.current
+        TextButton(onClick = { onNavigate(AppDestination.LibraryBrowser) }) {
+            Text(if (embeddedCore) "Open Library folders" else "Gallery")
+        }
     }
 }
 
