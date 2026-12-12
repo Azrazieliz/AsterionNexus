@@ -31,6 +31,38 @@ internal object ArtworkPrecisionRatingPolicy {
         return (base + offset).roundToInt().coerceIn(0, 100)
     }
 
+    /** Display only the independent automatic prediction, never manual/effective.
+     * A learned residual can legitimately round to zero: evidence, not the
+     * difference from the baseline, determines which caption is truthful. */
+    fun suggestionLabel(scores: Map<String, Any>): String {
+        if (scores["read_state"] == "unavailable") return "Suggested rating unavailable. Retry the lookup."
+        if (scores["read_state"] == "checking") return "Checking the suggested rating…"
+        fun number(key: String) = (scores[key] as? Number)?.toInt() ?: -1
+        val prediction = number("automatic_score")
+        val base = number("automatic_base_score")
+        if (prediction !in 0..100 || base !in 0..100 ||
+            (scores["automatic_model"] as? String).isNullOrBlank()) {
+            return "Suggested rating unavailable · no current visual score. Open Artwork metadata to check the original."
+        }
+        val tags = number("preference_matching_tags") > 0
+        val pixels = ((scores["visual_model_confidence"] as? Number)?.toDouble() ?: 0.0) > 0.0
+        val evidence = when {
+            pixels && tags -> "visual + tag preferences"
+            pixels -> "visual preferences"
+            tags -> "tag preferences"
+            else -> null
+        }
+        if (evidence != null) return "Learned suggestion: $prediction/100 · $evidence"
+        val examples = number("visual_training_examples").coerceAtLeast(0)
+        val need = ArtworkVisualPreferenceModel.MIN_EXAMPLES
+        val reason = when {
+            scores["visual_evidence_available"] != true -> "no matching personal evidence"
+            examples < need -> "$examples/$need visual examples · no matching tags"
+            else -> "no matching personal evidence"
+        }
+        return "Automatic base: $base/100 · $reason"
+    }
+
     fun displayedScore(manual: Int?, automatic: Int?): Int? =
         manual?.takeIf { it in 0..100 } ?: automatic?.takeIf { it in 0..100 }
     fun validManual(score: Int): Boolean = score in -1..100

@@ -163,6 +163,26 @@ object NexusFileDetails {
         val rating=target.retainedManual?:StandaloneRuntime.manualArtworkRating(core)
         return Scores(rating,local.takeIf{it>=0})
     }
+    /** Always bind a suggestion to the same selection as the manual score.
+     * A remote alias is accepted only with its current authorized binding.
+     * This second check is local: no network call or automatic acquisition. */
+    private fun suggestion(activity:Activity,uri:Uri,identity:Target):String{
+        val id=identity.coreId?:return "Suggested rating unavailable · no verified artwork link"
+        val remote=identity.remote
+        val label=StandaloneRuntime.nexusRetainedRatingSuggestion(activity,id,identity.coreUri?:uri.toString())
+        if(remote!=null){
+            com.openlocal.office.core.FgTeraboxClient.forScope(activity,remote.account).requireScope(remote.account)
+            if(identity.boundCloud){
+                val selected=NexusCloudIdentity.boundArtwork(activity,uri,remote)
+                check(selected!=null&&selected.imageId==id&&selected.uri==(identity.coreUri?:uri.toString()))
+            }else{
+                check(StandaloneRuntime.nexusArtworkFingerprintMatches(id,uri.toString(),
+                    identity.sha?:error("Missing verified fingerprint")))
+            }
+        }
+        return label
+    }
+
     /** Read an existing manual rating only. Revealing metadata must not
      * hash an unindexed local file or start the recognition runtime. */
     internal fun ratingSummary(activity:Activity,uri:Uri,mime:String,includeEvidence:Boolean=false):String{
@@ -184,6 +204,9 @@ object NexusFileDetails {
         }
         return buildString{
             append(rating)
+            if(mime.startsWith("image/"))append("\n"+try{
+                suggestion(activity,uri,identity)
+            }catch(_:Exception){"Suggested rating unavailable · open Rate to retry"})
             append("\nIdentity: "+evidence?.identities.orEmpty().joinToString().ifBlank{"Unconfirmed"})
             append("\nCanonical tags: "+evidence?.tags.orEmpty().joinToString().ifBlank{
                 if(evidence==null)"Unknown" else "None recorded for this revision"
@@ -280,6 +303,12 @@ object NexusFileDetails {
         }
         val info=design.text(activity,type,12f,design.secondary)
         val status=design.text(activity,"Reading file metadata…",15f,design.white,true)
+        val suggestionText=if(type.startsWith("image/")&&(panel==null||ratingOnly))
+            design.text(activity,"Checking the suggested rating…",14f,design.secondary).apply{
+                setPadding(0,design.px(activity,4),0,design.px(activity,4))
+                setSingleLine(false)
+                maxLines=6
+            } else null
         val slider=SeekBar(activity).apply{
             max=100;progress=50;isEnabled=false;minHeight=design.px(activity,48)
             contentDescription="Personal rating from zero to one hundred"
@@ -290,7 +319,9 @@ object NexusFileDetails {
         if(!ratingOnly&&panel==null)body.addView(info)
         if(panel==null||ratingOnly){
             if(panel==null)section(body,"Personal rating")
-            body.addView(status);body.addView(slider)
+            body.addView(status)
+            suggestionText?.let{body.addView(it,design.lp(activity))}
+            body.addView(slider)
         }
         val precisionRow=LinearLayout(activity).apply{orientation=LinearLayout.HORIZONTAL}
         val decrease=android.widget.Button(activity).apply{text="−1";isAllCaps=false;isEnabled=false
@@ -646,10 +677,33 @@ object NexusFileDetails {
                 catch(_:Exception){info.text="$type · source dimensions unavailable"}
             }
             save.isEnabled=false;neutral.isEnabled=open!=null
+            var suggestionJob:kotlinx.coroutines.Job?=null
+            fun showSuggestion(identity:Target){
+                val view=suggestionText?:return
+                suggestionJob?.cancel()
+                view.setOnClickListener(null)
+                view.text="Checking the suggested rating…"
+                suggestionJob=reads.launch{
+                    try{
+                        val label=NexusMetadataRead.read{suggestion(activity,uri,identity)}
+                        if(visible()&&target===identity&&!activity.isFinishing&&!activity.isDestroyed)
+                            view.text=label
+                    }catch(cancelled:CancellationException){throw cancelled}
+                    catch(_:Exception){
+                        if(visible()&&target===identity&&!activity.isFinishing&&!activity.isDestroyed){
+                            view.text="Suggested rating unavailable · tap to retry"
+                            view.setOnClickListener{showSuggestion(identity)}
+                        }
+                    }
+                }
+            }
             fun commit(value:Int){
                 val identity=target?:return
                 if(saving)return
                 saving=true;save.isEnabled=false;neutral.isEnabled=false;ratingControls(false)
+                suggestionJob?.cancel()
+                suggestionText?.setOnClickListener(null)
+                suggestionText?.text="Suggested rating · refreshing after save"
                 status.text="Saving rating…"
                 worker.execute{
                     val result=runCatching{
@@ -690,8 +744,10 @@ object NexusFileDetails {
                         saving=false;ratingControls(true);neutral.isEnabled=true
                         result.onSuccess{resolved->
                             target=resolved
+                            showSuggestion(resolved)
                             selected=null;status.text=if(value<0)"Rating cleared" else "Saved rating: "+value+"/100"
                         }.onFailure{
+                            suggestionText?.text="Suggested rating unavailable · reopen to verify the original"
                             status.text="Save not confirmed ("+(if(value<0)"clear" else "$value/100")+"): "+it.message.orEmpty().take(120)
                             save.isEnabled=selected!=null
                         }
@@ -729,6 +785,7 @@ object NexusFileDetails {
                         }
                         if(!visible()||activity.isFinishing||activity.isDestroyed)return@launch
                         target=identity
+                        showSuggestion(identity)
                         slider.progress=if(scores.manual>=0)scores.manual else scores.pending?:50
                         ratingControls(true);neutral.isEnabled=true
                         status.text=when{
@@ -740,6 +797,7 @@ object NexusFileDetails {
                         }
                     }catch(cancelled:CancellationException){throw cancelled}
                     catch(failure:Exception){
+                        suggestionText?.text="Suggested rating unavailable · retry the source lookup"
                         status.text="Rating unavailable: "+failure.message.orEmpty().take(100)+" · Tap to retry"
                         status.setOnClickListener{loadRating()}
                     }

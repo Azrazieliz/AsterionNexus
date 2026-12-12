@@ -5049,6 +5049,45 @@ object StandaloneRuntime {
         ).use { it.moveToFirst() } && !nexusArtworkCatalogStore().hasSourceConflict(imageId)
     }
 
+    /** Quick rating and Info are retained-only. Never start a recognition job,
+     * write a profile, fetch an original or replace an explicit manual score.
+     * The same two personal learners and residual combiner serve full metadata. */
+    fun nexusRetainedRatingSuggestion(context: Context, imageId: Int, sourceUri: String): String {
+        require(imageId > 0 && sourceUri.isNotBlank())
+        val db = libraryDatabase(context).readableDatabase
+        fun retained(): String? = db.rawQuery(
+            """SELECT p.metadata_json FROM images i
+                JOIN fusion_image_profiles p ON p.image_id=i.image_id
+                LEFT JOIN fusion_automation_state s ON s.image_id=i.image_id
+                WHERE i.image_id=? AND i.uri=? AND i.active=1
+                AND (s.image_id IS NULL OR s.source_modified_at_ms=COALESCE(i.modified_at_ms,i.last_modified_ms,0))
+                AND ${NexusArtworkCatalogStore.ELIGIBLE_SCOPE}
+                LIMIT 1""".trimIndent(),
+            arrayOf(imageId.toString(), sourceUri)
+        ).use { row -> if (row.moveToFirst()) row.getString(0) else null }
+        val record = retained() ?: return ArtworkPrecisionRatingPolicy.suggestionLabel(emptyMap())
+        val data = JSONObject(record.ifBlank { "{}" })
+        val source = data.optString("aesthetic_model_source", "")
+        val base = ArtworkPrecisionRatingPolicy.automaticScore(data.optDouble("aesthetic_score", Double.NaN))
+            ?.takeIf { source.isNotBlank() } ?: return ArtworkPrecisionRatingPolicy.suggestionLabel(emptyMap())
+        val features = FusionResolutionStore(libraryDatabase(context)).currentImageCanonicalTags(imageId)
+            .filter { it.tagId.take(2) != "RT" && (it.source == "manual" || it.confidence >= 0.65) }
+            .map { it.tagId }
+        val preferences = ArtworkPreferenceLearning(context.applicationContext.getSharedPreferences(
+            "asterion_art_preference_precision_v2", Context.MODE_PRIVATE))
+        val tags = preferences.evidence(features)
+        val visual = artworkVisualFeatures(data)
+        val pixels = preferences.visualEvidence(visual)
+        val predicted = ArtworkPrecisionRatingPolicy.personalizedScore(base, tags, pixels)
+        check(retained() == record) { "Selected artwork evidence changed" }
+        return ArtworkPrecisionRatingPolicy.suggestionLabel(mapOf(
+            "automatic_score" to predicted, "automatic_base_score" to base,
+            "automatic_model" to source, "preference_matching_tags" to tags.matchingTags,
+            "visual_model_confidence" to pixels.confidence, "visual_training_examples" to pixels.examples,
+            "visual_evidence_available" to visual.isNotEmpty(),
+        ))
+    }
+
     /** High-precision quality score, never confused with RT classification. */
     fun artworkRating(imageId: Int): Map<String, Any> {
         ensureInitialized()

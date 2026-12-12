@@ -79,6 +79,36 @@ class RatingSourceTest(unittest.TestCase):
         self.db.execute("UPDATE remote_content_proofs SET md5=? WHERE fs_id=1",("ef"*16,))
         self.assertIsNone(self.db.execute(exact,selection).fetchone())
 
+    def test_suggestion_requires_current_scoped_metadata_without_mutating_owner_score(self):
+        source = (ROOT / "fusion/src/main/java/com/ailm/android/runtime/StandaloneRuntime.kt").read_text()
+        body = source.split("fun nexusRetainedRatingSuggestion(", 1)[1].split("fun artworkRating(", 1)[0]
+        sql = body.split('"""', 2)[1].replace("${NexusArtworkCatalogStore.ELIGIBLE_SCOPE}", SCOPE)
+        self.db.executescript("""
+            ALTER TABLE images ADD COLUMN modified_at_ms INTEGER;
+            ALTER TABLE images ADD COLUMN last_modified_ms INTEGER;
+            UPDATE images SET modified_at_ms=41;
+            CREATE TABLE fusion_automation_state(image_id INTEGER PRIMARY KEY, source_modified_at_ms INTEGER);
+            INSERT INTO fusion_automation_state VALUES (7,41);
+        """)
+        record = '{"precision_overall_set":true,"aesthetic_score":7.8,"aesthetic_model_source":"source"}'
+        self.db.execute("INSERT INTO fusion_image_profiles VALUES(7,99,?)", (record,))
+        def read(uri=CANON):
+            return self.db.execute(sql, ("7", uri)).fetchone()
+        self.assertEqual(read(), (record,))
+        self.assertIsNone(read(GALLERY))  # only a separately verified binding can resolve the alias
+        for change in ("UPDATE nexus_artwork_catalog_accounts SET authorized=0",
+                       "UPDATE nexus_artwork_catalog_bindings SET conflicted=1",
+                       "UPDATE images SET modified_at_ms=42", "UPDATE images SET active=0",
+                       "INSERT INTO library_folders VALUES('root',0)"):
+            self.db.execute("SAVEPOINT prior")
+            self.db.execute(change)
+            self.assertIsNone(read())
+            self.db.execute("ROLLBACK TO prior")
+            self.db.execute("RELEASE prior")
+        self.assertEqual(self.db.execute("SELECT rating FROM fusion_image_profiles").fetchone(), (99,))
+        self.assertNotIn("writableDatabase", body)
+        self.assertNotIn("ensureArtworkRatingProfile", body)
+
     def test_stale_or_out_of_scope_cannot_read_or_confirm_write(self):
         for field, changed in enumerate(("other","/other","45","cd"*16)):
             identity=list(IDENTITY)

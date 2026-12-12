@@ -2813,12 +2813,7 @@ private fun ImageViewerScreen(
                 Text("Overall artwork quality · $ratingLabel",
                     style = MaterialTheme.typography.titleSmall)
                 Text(
-                    when{
-                        reading=="unavailable"->"Suggestion unavailable. Retry the evidence lookup."
-                        suggestedScore in 0..100->"Automatic suggestion: $suggestedScore/100"
-                        reading=="checking"->"Checking artwork evidence…"
-                        else->"No verified score available. Analyse the original to obtain evidence."
-                    },
+                    com.ailm.android.runtime.ArtworkPrecisionRatingPolicy.suggestionLabel(state.artworkRating),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -2832,19 +2827,23 @@ private fun ImageViewerScreen(
                 val matchingTags = (state.artworkRating["preference_matching_tags"] as? Number)
                     ?.toInt() ?: 0
                 val modelSource = state.artworkRating["automatic_model"]?.toString().orEmpty()
-                if (automaticBase >= 0) {
+                if (automaticBase in 0..100 && suggestedScore in 0..100 && reading != "unavailable" && reading != "checking") {
+                    val visualConfidence = (state.artworkRating["visual_model_confidence"] as? Number)?.toDouble() ?: 0.0
+                    val pixelPoints = (state.artworkRating["visual_preference_points"] as? Number)?.toDouble() ?: 0.0
+                    val visualExamples = (state.artworkRating["visual_training_examples"] as? Number)?.toInt() ?: 0
+                    val delta = suggestedScore - automaticBase
                     Text(
-                        "Suggestion breakdown: base $automaticBase/100 + " +
-                            "learned preference ${if (preferencePoints >= 0) "+" else ""}" +
-                            String.format(java.util.Locale.ROOT, "%.1f", preferencePoints) +
-                            " points. Source: " +
-                            (modelSource.ifBlank { "unknown visual evidence" }),
+                        "Base $automaticBase/100 · combined adjustment " +
+                            (if (delta >= 0) "+" else "") + "$delta · " + modelSource,
                         style = MaterialTheme.typography.bodySmall,
                     )
                     Text(
-                        "Preference learning: $learningCount manually rated examples; " +
-                            "$matchingTags recognized feature(s) matched your ratings. " +
-                            "Native model weights are not retrained.",
+                        buildString {
+                            append("$learningCount rated examples · $matchingTags matching tags")
+                            if (matchingTags > 0) append(String.format(java.util.Locale.ROOT, " (%+.1f)", preferencePoints))
+                            if (visualConfidence > 0.0)
+                                append(String.format(java.util.Locale.ROOT, " · %d visual examples (%+.1f)", visualExamples, pixelPoints))
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

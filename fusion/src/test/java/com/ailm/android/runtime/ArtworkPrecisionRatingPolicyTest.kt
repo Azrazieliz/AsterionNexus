@@ -29,6 +29,24 @@ class ArtworkPrecisionRatingPolicyTest {
             visual.copy(points = 12.0)))
     }
 
+    @Test fun suggestionIsNeverTheOwnersManualScoreOrAnUnlearnedBase() {
+        val noMatch = mapOf<String, Any>("automatic_base_score" to 72, "automatic_score" to 72,
+            "automatic_model" to "verified_cached_technical_preview",
+            "effective_score" to 99, "manual_score" to 99, "visual_training_examples" to 8,
+            "visual_evidence_available" to true)
+        val label = ArtworkPrecisionRatingPolicy.suggestionLabel(noMatch)
+        assertTrue(label.startsWith("Automatic base: 72/100"))
+        assertTrue("8/15 visual examples" in label)
+        assertFalse("99/100" in label)
+        val learned = noMatch + mapOf("automatic_score" to 0, "preference_matching_tags" to 1)
+        assertTrue(ArtworkPrecisionRatingPolicy.suggestionLabel(learned).startsWith("Learned suggestion: 0/100"))
+        assertTrue(ArtworkPrecisionRatingPolicy.suggestionLabel(noMatch + ("visual_model_confidence" to .4))
+            .startsWith("Learned suggestion: 72/100"))
+        assertFalse("72/100" in ArtworkPrecisionRatingPolicy.suggestionLabel(noMatch + ("read_state" to "checking")))
+        assertFalse("72/100" in ArtworkPrecisionRatingPolicy.suggestionLabel(noMatch + ("read_state" to "unavailable")))
+        assertFalse("72/100" in ArtworkPrecisionRatingPolicy.suggestionLabel(noMatch + ("automatic_model" to "")))
+    }
+
     @Test fun facetCatalogIsDistinctFromContentRating() {
         assertTrue(ArtworkPrecisionRatingPolicy.validDimension("artstyle"))
         assertTrue(ArtworkPrecisionRatingPolicy.validDimension("composition"))
