@@ -57,6 +57,7 @@ internal class NexusNativeSurface(
     private var dependencyChoice:PackageView?=null
     private data class OutputChoice(val surface:PackageView,val selection:PackageView.OutputSelection)
     private var outputChoice:OutputChoice?=null
+    private var rasterReview:NexusRasterRefinementPanel?=null
     private lateinit var source:Uri
     private lateinit var panel:LinearLayout
     private lateinit var status:TextView
@@ -219,7 +220,7 @@ internal class NexusNativeSurface(
         catch(e:Exception){trustChoice=null;status.text=e.message?:"Trust document picker unavailable"}
     }
 
-    private fun pickerPending()=inputChoice!=null||outputChoice!=null||trustChoice!=null||dependencyChoice!=null
+    private fun pickerPending()=inputChoice!=null||outputChoice!=null||trustChoice!=null||dependencyChoice!=null||rasterReview!=null
     private fun granted(uri:Uri,flags:Int,required:Int):Boolean =
         uri.scheme=="content"&&(flags and required)==required&&
             (checkUriPermission(uri,android.os.Process.myPid(),android.os.Process.myUid(),required)==
@@ -251,6 +252,7 @@ internal class NexusNativeSurface(
         recognitionReview?.dismiss();recognitionReview=null
         if(::recognitionAction.isInitialized)recognitionAction.visibility=android.view.View.GONE
         if(::productionAction.isInitialized)productionAction.visibility=android.view.View.GONE
+        rasterReview?.close();rasterReview=null
         inputChoice=null;outputChoice=null;trustChoice=null;dependencyChoice=null
         artworkPins.forEach(NexusNativeArtworkProvider::revoke);artworkPins.clear()
         // PackageView owns a second serialized native worker. Cancelling
@@ -409,7 +411,8 @@ internal class NexusNativeSurface(
         // MIME and filename, streams native export ranges and verifies the
         // destination. Nexus only acquires the explicit Android write grant.
         surface.setOutputPicker{mime,name,selection->
-            if(!disposed.get()&&!busy&&view===surface&&!pickerPending()){
+            fun save(){
+                if(disposed.get()||busy||view!==surface||pickerPending())return
                 outputChoice=OutputChoice(surface,selection)
                 try{
                     startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT)
@@ -419,6 +422,19 @@ internal class NexusNativeSurface(
                 }catch(e:Exception){
                     outputChoice=null
                     status.text=e.message?:"No authorized export destination picker"
+                }
+            }
+            if(!disposed.get()&&!busy&&view===surface&&!pickerPending()){
+                val cohort=if(session.compute&&mime=="image/png"&&session.inspection.optString("profile") in setOf("E01","E02"))
+                    runCatching{surface.retainedRefinementReviewCohort()?.let{NexusRasterRefinement.visible(session.inspection,it)}}.getOrNull()
+                    else null
+                if(cohort==null)save()
+                else{
+                    val review=NexusRasterRefinementPanel(activity,io,surface,session,cohort,
+                        {!disposed.get()&&!busy&&view===surface&&compute&&displayedRevision==cohort.revision},
+                        ::startActivityForResult){rasterReview=null}
+                    rasterReview=review
+                    review.offer(name,::save)
                 }
             }
         }
@@ -446,6 +462,11 @@ internal class NexusNativeSurface(
 
     @Deprecated("Android document picker")
     fun onActivityResult(requestCode:Int,resultCode:Int,data:Intent?){
+        if(requestCode==NexusRasterRefinementPanel.SAVE_LIST||requestCode==NexusRasterRefinementPanel.READ_REVIEW){
+            rasterReview?.result(requestCode,resultCode,data,::granted,
+                listOf(source)+dependencyUris+sessionInputs+listOfNotNull(selectedArtwork)){sessionInputs.add(it)}
+            return
+        }
         if(requestCode==outputRequest){
             val choice=outputChoice;outputChoice=null
             if(resultCode!=RESULT_OK||choice==null||choice.surface!==view||busy||disposed.get())return
