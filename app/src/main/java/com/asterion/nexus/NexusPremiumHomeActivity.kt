@@ -880,7 +880,10 @@ private fun NexusHome(
                                     if(NexusNavigationFrame.libraryChoice(section)==null)DropdownMenuItem(text={Text("TeraBox folders")},onClick={done{onRoute("Library")}})
                                     if(section!="Library:DeviceFolders")DropdownMenuItem(text={Text("Device files and folders")},onClick={done{onRoute("Library:DeviceFolders")}})
                                     if(section!="Library:RetainedSearch")DropdownMenuItem(text={Text("Search saved sources")},onClick={done{onRoute("Library:RetainedSearch")}})
-                                     if(android.os.Process.is64Bit())DropdownMenuItem(text={Text("Asterion documents")},onClick={done{
+                                    if(android.os.Process.is64Bit())DropdownMenuItem(text={Text("File Creator")},onClick={done{
+                                        activity.startActivity(Intent(activity,NexusCreatorActivity::class.java))
+                                    }})
+                                    if(android.os.Process.is64Bit())DropdownMenuItem(text={Text("Asterion documents")},onClick={done{
                                         activity.startActivity(Intent(activity,NexusAsterionWorkspaceActivity::class.java))
                                     }})
                                     if(section!="Collections")DropdownMenuItem(text={Text("Collections")},onClick={done{onRoute("Collections")}})

@@ -50,7 +50,7 @@ internal class NexusAsterionShelf(
                 }
                 entry("New indexed document",create)
                 entry("Working documents · indexed editor",working)
-                entry("File Creator and recovery"){host.startActivity(Intent(host,NexusNativeAcquisitionActivity::class.java))}
+                entry("Acquisition and recovery"){host.startActivity(Intent(host,NexusNativeAcquisitionActivity::class.java))}
                 entry("Research and evidence"){host.startActivity(Intent(host,NexusNativeResearchActivity::class.java))}
                 entry("Reference review"){host.startActivity(Intent(host,NexusNativeReferenceActivity::class.java))}
                 entry("Embedded Library sources"){host.startActivity(Intent(host,NexusEmbeddedDataActivity::class.java))}
@@ -65,6 +65,9 @@ internal class NexusAsterionShelf(
             },LinearLayout.LayoutParams(0,-2,1.65f).apply{marginStart=UI.px(host,6);marginEnd=UI.px(host,6)})
             addView(more)
         })
+        addView(UI.action(host,"File Creator",true){
+            host.startActivity(Intent(host,NexusCreatorActivity::class.java))
+        },UI.lp(host,8))
         addView(UI.action(host,"Executable packs"){
             host.startActivity(Intent(host,NexusExecutablePackActivity::class.java))
         },UI.lp(host,8))
