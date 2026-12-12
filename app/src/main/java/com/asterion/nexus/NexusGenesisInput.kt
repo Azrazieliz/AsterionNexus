@@ -21,20 +21,39 @@ internal class NexusGenesisInput(private val request:ByteArray,private val reque
         private val bytes=ByteArray::class.java
         private val long=java.lang.Long.TYPE
         private val common=arrayOf(bytes,bytes,bytes,bytes,PublicKey::class.java,File::class.java,long)
+        private fun runtime(name:String)=Class.forName("org.asterion.runtime.$name",false,NexusGenesisInput::class.java.classLoader)
+        private fun declared(owner:String,name:String,flags:Int,vararg types:Class<*>)=
+            runtime(owner).getDeclaredMethod(name,*types).also{require(it.modifiers==flags&&it.returnType==bytes)}
+        private val publicStatic=Modifier.PUBLIC or Modifier.STATIC
+        private val privateNative=Modifier.PRIVATE or Modifier.STATIC or Modifier.NATIVE
         private fun bridge(name:String,vararg tail:Class<*>)=
-            Class.forName("org.asterion.runtime.InitialAcquisition",false,NexusGenesisInput::class.java.classLoader)
-                .getMethod(name,*common,*tail).also{require(Modifier.isStatic(it.modifiers)&&it.returnType==bytes)}
+            declared("InitialAcquisition",name,publicStatic,*common,*tail)
         private fun inspectMethod()=bridge("inspectFirstStored")
         private fun lowerMethod()=bridge("lowerFirstStored",String::class.java,long,long,String::class.java,OutputStream::class.java)
         private fun verifyMethod()=bridge("verifyFirstStored",bytes,bytes,bytes,bytes,PublicKey::class.java,
             bytes,bytes,PublicKey::class.java)
         private fun pairMethod(name:String,vararg tail:Class<*>)=
-            Class.forName("org.asterion.runtime.InitialResolverBinding",false,NexusGenesisInput::class.java.classLoader)
-                .getMethod(name,*common,*common,bytes,bytes,PublicKey::class.java,*tail)
-                .also{require(Modifier.isStatic(it.modifiers)&&it.returnType==bytes)}
-        fun available()=try{
-            inspectMethod();lowerMethod();verifyMethod();true
+            declared("InitialResolverBinding",name,publicStatic,*common,*common,bytes,bytes,PublicKey::class.java,*tail)
+        private fun supports(probe:()->Unit)=try{
+            probe();true
         }catch(_:ReflectiveOperationException){false}catch(_:LinkageError){false}catch(_:IllegalArgumentException){false}
+        catch(_:SecurityException){false}
+        fun available()=supports{
+            inspectMethod();lowerMethod();verifyMethod()
+            declared("InitialAcquisition","genesis0",privateNative,bytes,bytes,bytes,bytes,long,bytes,long,long,bytes,
+                OutputStream::class.java,Array<ByteArray>::class.java)
+        }
+        /** Presence of the read-only resolver is not a private lowering capability.
+         * Never initialize either class. Linked symbols are independently checked at AAR admission. */
+        fun pairAvailable(lowering:Boolean)=available()&&supports{
+            pairMethod("inspectPairedStored")
+            if(lowering){
+                pairMethod("lowerPairedStored",OutputStream::class.java)
+                declared("InitialAcquisition","checked",Modifier.STATIC,bytes,bytes,Integer.TYPE,PublicKey::class.java)
+                declared("InitialResolverBinding","lower0",privateNative,bytes,bytes,bytes,long,bytes,bytes,bytes,long,
+                    bytes,bytes,bytes,OutputStream::class.java)
+            }
+        }
         fun sha(raw:ByteArray)=p.hex(MessageDigest.getInstance("SHA-256").digest(raw))
         /** Files neutral::Digest::chunk(ChunkKind::NATIVE, bytes), not a bare SHA. */
         fun nativeDigest(size:Long):MessageDigest{

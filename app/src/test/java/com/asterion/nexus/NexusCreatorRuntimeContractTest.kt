@@ -1,44 +1,91 @@
 package com.asterion.nexus
 
 import java.io.File
+import java.io.OutputStream
 import java.lang.reflect.Modifier
+import java.security.PublicKey
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 
 /**
- * Same test for both pinned source classpaths and admitted AAR classpaths.
- * No class initialization, JNI call, signing, input selection or training.
- * Library export inspection remains mandatory at AAR admission.
+ * Same test for pinned source and admitted AAR classpaths. Never initialize
+ * Files, run JNI, enroll a key or grant acquisition. The build independently
+ * binds the gitlink/tree and checks mapped native exports on every ABI.
  */
 class NexusCreatorRuntimeContractTest {
+    private enum class Bridge { LEGACY, COMPONENT, INSPECTION, PAIRED_LOWERING }
+    private val reviewed = mapOf(
+        ("1b1bc80aaef70f090361bf777487633ce5cd329c" to "957ac73d06690d3ccc4216603e45945fb3dd8559") to Bridge.LEGACY,
+        ("5d55f9d6ea209f86c79f02e1fb850a63b0b9e57f" to "2f927d18352254cc930af9dec2729ab6fcb3e7e1") to Bridge.COMPONENT,
+        ("fc9c48111ad2250a236328895324066dec75eabe" to "02af4b9c6e5cfb15279409c94daf755737b7ce07") to Bridge.INSPECTION,
+        ("cbcf3d475343b51b66a98a69fbadc7737a369359" to "ac0faddcc0a7a14f4ad97bbd455b51ab32d56bb2") to Bridge.PAIRED_LOWERING
+    )
+    private fun contract(commit: String, tree: String) = checkNotNull(reviewed[commit to tree]) {
+        "Review the standalone bridge on this exact Files successor."
+    }
+    private fun runtime(name: String) = try {
+        Class.forName("org.asterion.runtime.$name", false, javaClass.classLoader)
+    } catch (_: ClassNotFoundException) { null }
+
+    @Test fun unknownCommitOrMixedTreesCannotSelectAnyBridge() {
+        for ((commit, tree) in reviewed.keys) {
+            assertThrows(IllegalStateException::class.java) { contract("0".repeat(40), tree) }
+            assertThrows(IllegalStateException::class.java) { contract(commit, reviewed.keys.first { it.second != tree }.second) }
+        }
+    }
+
     @Test fun exactPinControlsWhatTheActualHostOffers() {
         val spec = listOf(File(".."), File(".")).map { File(it, "spec/nexus-corpus-contract.v1.json") }
             .first { it.isFile }
         val consumer = JSONObject(spec.readText()).getJSONObject("reviewedConsumer")
-        val enabled = when (consumer.getString("nexusPinnedRuntime")) {
-            "1b1bc80aaef70f090361bf777487633ce5cd329c" -> false
-            "5d55f9d6ea209f86c79f02e1fb850a63b0b9e57f" -> true
-            else -> error("Review the standalone bridge on this exact Files successor.")
-        }
-        val runtime = try {
-            Class.forName("org.asterion.runtime.InitialAcquisition", false, javaClass.classLoader)
-        } catch (_: ClassNotFoundException) { null }
-        assertEquals(enabled, runtime != null)
-        assertEquals(enabled, NexusCreatorJobs.acquisitionAvailable())
-        assertEquals(enabled, NexusCreatorCore.initialAcquisitionAvailable())
-        assertEquals(enabled, NexusCreatorCore.continuationAvailable())
-        if (!enabled) return
+        val bridge = contract(consumer.getString("nexusPinnedRuntime"), consumer.getString("nexusPinnedRuntimeTree"))
+        val component = bridge != Bridge.LEGACY
+        val genesis = bridge == Bridge.INSPECTION || bridge == Bridge.PAIRED_LOWERING
+        val lowering = bridge == Bridge.PAIRED_LOWERING
+        val acquisition = runtime("InitialAcquisition")
+        val pair = runtime("InitialResolverBinding")
+        assertEquals(component, acquisition != null)
+        assertEquals(component, NexusCreatorJobs.acquisitionAvailable())
+        assertEquals(component, NexusCreatorCore.initialAcquisitionAvailable())
+        assertEquals(component, NexusCreatorCore.continuationAvailable())
+        assertEquals(genesis, NexusGenesisJobs.available())
+        assertEquals(genesis, NexusCreatorTraining.fullWritingAvailable())
+        assertEquals(genesis, pair != null)
+        assertEquals(genesis, NexusGenesisJobs.pairAvailable(lowering = false))
+        assertEquals(lowering, NexusGenesisJobs.pairAvailable(lowering = true))
+        if (!component) return
         val bytes = ByteArray::class.java
-        val declarations = mapOf(
-            "advance0" to arrayOf(bytes, bytes, bytes),
-            "stored0" to arrayOf(bytes, bytes, bytes, bytes, java.lang.Long.TYPE, java.lang.Boolean.TYPE),
-            "sequence0" to arrayOf(bytes, bytes, bytes, bytes, java.lang.Long.TYPE, bytes)
-        )
-        for ((name, args) in declarations) {
-            val method = checkNotNull(runtime).getDeclaredMethod(name, *args)
-            assertEquals(Modifier.PRIVATE or Modifier.STATIC or Modifier.NATIVE, method.modifiers)
-            assertEquals(bytes, method.returnType)
+        val long = java.lang.Long.TYPE
+        val output = OutputStream::class.java
+        val key = PublicKey::class.java
+        val nativeFlags = Modifier.PRIVATE or Modifier.STATIC or Modifier.NATIVE
+        val publicFlags = Modifier.PUBLIC or Modifier.STATIC
+        fun method(owner: Class<*>, name: String, flags: Int, vararg args: Class<*>) {
+            val method = owner.declaredMethods.single { it.name == name }
+            assertEquals(name, flags, method.modifiers)
+            assertEquals(name, bytes, method.returnType)
+            assertEquals(name, args.toList(), method.parameterTypes.toList())
         }
+        checkNotNull(acquisition)
+        method(acquisition, "advance0", nativeFlags, bytes, bytes, bytes)
+        method(acquisition, "stored0", nativeFlags, bytes, bytes, bytes, bytes, long, java.lang.Boolean.TYPE)
+        method(acquisition, "sequence0", nativeFlags, bytes, bytes, bytes, bytes, long, bytes)
+        val acquisitionMethods = acquisition.declaredMethods.map { it.name }
+        for (name in listOf("inspectFirstStored", "lowerFirstStored", "verifyFirstStored", "genesis0"))
+            assertEquals(name, genesis, name in acquisitionMethods)
+        if (!genesis) return
+        method(acquisition, "genesis0", nativeFlags, bytes, bytes, bytes, bytes, long, bytes,
+            long, long, bytes, output, Array<ByteArray>::class.java)
+        val journal = arrayOf(bytes, bytes, bytes, bytes, key, File::class.java, long)
+        checkNotNull(pair)
+        method(pair, "inspectPairedStored", publicFlags, *journal, *journal, bytes, bytes, key)
+        for (name in listOf("lowerPairedStored", "lower0"))
+            assertEquals(name, lowering, pair.declaredMethods.any { it.name == name })
+        method(acquisition, "checked", if (lowering) Modifier.STATIC else Modifier.STATIC or Modifier.PRIVATE,
+            bytes, bytes, Integer.TYPE, key)
+        if (!lowering) return
+        method(pair, "lowerPairedStored", publicFlags, *journal, *journal, bytes, bytes, key, output)
+        method(pair, "lower0", nativeFlags, bytes, bytes, bytes, long, bytes, bytes, bytes, long, bytes, bytes, bytes, output)
     }
 }

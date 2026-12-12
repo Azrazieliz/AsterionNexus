@@ -41,6 +41,7 @@ internal object NexusGenesisJobs {
     private data class Authority(val permit:Permit,val grant:JSONObject,val chain:List<JSONObject>,val operator:PublicKey)
 
     fun available()=NexusGenesisInput.available()
+    fun pairAvailable(lowering:Boolean)=NexusGenesisInput.pairAvailable(lowering)
     // A production-bound Sound source can be paired, not lowered by the
     // single-journal writer. Existing editions use the separate shelf path.
     fun singleJob(profile:String)=profile.matches(Regex("E0[1-9]"))&&profile!="E05"
@@ -139,6 +140,7 @@ internal object NexusGenesisJobs {
         val now=System.currentTimeMillis()
         val grant=if(lowering)NexusGenesisPair.parseLowering(text,approvedScopeSha256,now)
             else NexusGenesisPair.parse(text,approvedScopeSha256,now)
+        check(pairAvailable(lowering)){"This exact runtime lacks the requested paired operation."}
         val key=publicKey()
         require(NexusFirstPlan.verify(p.hex(key.encoded),p.hex(signature),text)==grant.operator)
         fun checkTime(){s.throwIfCanceled();grant.requireCurrent(System.currentTimeMillis())}
