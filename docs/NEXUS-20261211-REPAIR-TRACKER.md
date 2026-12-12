@@ -48,8 +48,8 @@ Executed: 12 offline Python/source-SQLite checks for runtime archive/pin admissi
 | NX11-D036 | Source corrected; device unverified | `556e4833` | Open following cards with real and missing previews; no empty placeholder allocation. |
 | NX11-D037 | Source corrected; device unverified | `556e4833` | Select a creator; preserve page/account state and separate sync from backfill. |
 | NX11-D038 | Source corrected; device unverified | `372b6fa8` | Search from Library and Downloading separately; only External submits to providers. |
-| NX11-D039 | Partial source correction | `626847bc` | Compare incomplete provider-page coverage and retained results; exact available-provider breadth must be verified. |
-| NX11-D040 | Blocked on exact evidence or authorized reproduction | None | Determine whether the recorded blur was intentional concealment or a rendering failure; do not weaken privacy. |
+| NX11-D039 | Partial source correction | `626847bc` | Coverage counts now follow the selected filter; affected provider pages remain retryable and separate from genuine no-result states. Exact provider breadth requires live authorized verification. |
+| NX11-D040 | Partial source correction | External result identity and compact previews | Recording shows successfully drawn but unusable blurred results. Current result layout withheld title/source on successful thumbnail load. Video results now show safe title and host regardless of poster state, without unmasking or fetching a replacement. Cause of original blur and device result still need verification. |
 | NX11-D041 | Source corrected; device unverified | `626847bc` | Search across scopes with finished-empty, failed, and successful categories; only finished-empty sections collapse. |
 | NX11-D042 | Source corrected; device unverified | `4edd4490` | Retry one scoped directory error and a genuine expired root; reconnect does not change upload authority. |
 | NX11-D043 | Source corrected; device unverified | `4edd4490` / `1ed92c98` / `d79507fd` / `c2f19ee3` | Open real media-led rows in the selected authorized account after app resume; recheck missing revisions live, never size-only fallback. |

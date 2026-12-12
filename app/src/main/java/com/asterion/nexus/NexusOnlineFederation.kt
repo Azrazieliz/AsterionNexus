@@ -61,6 +61,19 @@ internal object NexusOnlineFederationPolicy{
         stopped:Boolean,problem:Boolean,ready:Boolean):Boolean =
         matches>0||busy||more||stopped||problem||!ready
 
+    fun video(row:NexusUnifiedEntry)=row.area in setOf("VIDEOS","ADULT","HENTAI")||
+        row.kind=="video"||row.kind=="provider_video"
+    // Provider labels may themselves be a URL; never put userinfo, request
+    // arguments, magnet payloads or signed paths on the result surface.
+    fun videoIdentity(row:NexusUnifiedEntry):Pair<String,String>{
+        fun plain(label:String)=label.trim().takeIf{
+            it.isNotBlank()&&!it.contains("://")&&!it.startsWith("magnet:",true)&&it!=row.web
+        }
+        val host=runCatching{java.net.URI(row.web.orEmpty()).host}.getOrNull()
+            ?.lowercase(java.util.Locale.ROOT)?.removePrefix("www.")?.takeIf{it.isNotBlank()}
+        return (plain(row.title)?:"Untitled video") to (host?:plain(row.source)?:"External")
+    }
+
     fun merge(old:List<NexusUnifiedEntry>,incoming:List<NexusUnifiedEntry>):List<NexusUnifiedEntry>{
         val byKey=old.associateByTo(linkedMapOf()){SearchRanking.canonicalKey(requireNotNull(it.web))}
         for(row in incoming){
@@ -233,7 +246,10 @@ internal fun NexusOnlineFederation(query:String,mode:Int,session:String,startNew
     }.sortedByDescending{it.hits.isNotEmpty()}
     val showWebsiteOverview=NexusOnlineFederationPolicy.showInOverview(
         websites.rows.size,websites.busy,websites.more,websites.stopped,websites.problem.isNotBlank(),true)
-    val coverageFailures=public.count{it.errors.isNotEmpty()||it.restoreError.isNotBlank()}
+    val scopedPublic=public.filter{filter=="All sources"||filter==NexusOnlineFederationPolicy.label(it.mode)}
+    val includesRetained=filter=="All sources"||filter=="Connected websites"
+    val resultCount=scopedPublic.sumOf{it.hits.size}+(if(includesRetained)websites.rows.size else 0)
+    val coverageFailures=scopedPublic.count{it.errors.isNotEmpty()||it.restoreError.isNotBlank()}
     DisposableEffect(websites,public){
         websites.load();public.forEach{it.initialize(startNew)}
         consumeLaunch()
@@ -266,10 +282,12 @@ internal fun NexusOnlineFederation(query:String,mode:Int,session:String,startNew
                     }
                 }
             }
-            Text((websites.rows.size+public.sumOf{it.hits.size}).toString()+" candidates loaded",fontSize=12.sp,color=NexusVisual.muted,modifier=Modifier.weight(1f))
+            Text(if(resultCount==1)"1 candidate loaded" else "$resultCount candidates loaded",
+                fontSize=12.sp,color=NexusVisual.muted,modifier=Modifier.weight(1f))
         }
         if(busy)LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
-        if(coverageFailures>0)Text("$coverageFailures categories have incomplete provider coverage. Matches can be incomplete.",
+        if(coverageFailures>0)Text(if(coverageFailures==1)"1 category incomplete · see affected results"
+            else "$coverageFailures categories incomplete · see affected results",
             modifier=Modifier.padding(horizontal=8.dp,vertical=3.dp),fontSize=12.sp,color=MaterialTheme.colorScheme.error)
         if(acquisition.isNotBlank())Text(acquisition,modifier=Modifier.padding(8.dp),fontSize=12.sp)
         LazyVerticalStaggeredGrid(columns=StaggeredGridCells.Fixed(2),modifier=Modifier.weight(1f).fillMaxWidth(),
@@ -286,8 +304,8 @@ internal fun NexusOnlineFederation(query:String,mode:Int,session:String,startNew
                         TextButton(enabled=!websites.busy,onClick={websites.load(true)}){Text("Refresh catalogue search")}
                     }
                 }
-                items(websites.rows,key={"retained:"+it.web},span={if(it.area=="VIDEOS"||it.kind=="video")StaggeredGridItemSpan.FullLine else StaggeredGridItemSpan.SingleLane}){item->
-                    NexusSearchTile(item){acquire(item)}
+                items(websites.rows,key={"retained:"+it.web},span={if(NexusOnlineFederationPolicy.video(it))StaggeredGridItemSpan.FullLine else StaggeredGridItemSpan.SingleLane}){item->
+                    NexusExternalSearchTile(item){acquire(item)}
                 }
                 if(websites.more)item(key="retained-more",span=StaggeredGridItemSpan.FullLine){
                     TextButton(onClick={websites.load()},enabled=!websites.busy){Text(if(websites.problem.isNotBlank())"Retry catalogue page" else "More connected website results")}
@@ -310,15 +328,19 @@ internal fun NexusOnlineFederation(query:String,mode:Int,session:String,startNew
                         }
                         if(group.restoreError.isNotBlank())Text(group.restoreError,color=MaterialTheme.colorScheme.error,fontSize=12.sp)
                         else if(group.busy)Text(if(group.restored)"Searching providers" else "Restoring provider receipts",color=NexusVisual.muted,fontSize=12.sp)
-                        else if(group.errors.isNotEmpty())Text("Incomplete provider coverage",color=MaterialTheme.colorScheme.error,fontSize=12.sp)
+                        else if(group.errors.isNotEmpty()){
+                            val first=group.errors.keys.minOrNull()?:0
+                            Text("Page "+(first+1)+" incomplete"+if(group.errors.size>1)" · "+(group.errors.size-1)+" more affected" else "",
+                                color=MaterialTheme.colorScheme.error,fontSize=12.sp)
+                        }
                         else if(group.stopped)Text("Search stopped; matches retained",color=NexusVisual.muted,fontSize=12.sp)
                         else if(group.hits.isEmpty()&&!group.more)Text("No matching candidates",color=NexusVisual.muted,fontSize=12.sp)
                         if(group.restoreError.isNotBlank())TextButton(enabled=!group.busy,onClick={group.initialize()}){Text("Retry retained search")}
                         else if(group.errors.isNotEmpty())TextButton(enabled=!group.busy,onClick={group.retry()}){Text("Retry incomplete source page")}
                     }
                 }
-                items(group.hits,key={"public:"+group.mode+":"+it.web},span={if(group.mode<=2)StaggeredGridItemSpan.FullLine else StaggeredGridItemSpan.SingleLane}){item->
-                    NexusSearchTile(item){acquire(item)}
+                items(group.hits,key={"public:"+group.mode+":"+it.web},span={if(group.mode<=2||NexusOnlineFederationPolicy.video(it))StaggeredGridItemSpan.FullLine else StaggeredGridItemSpan.SingleLane}){item->
+                    NexusExternalSearchTile(item){acquire(item)}
                 }
                 if(group.restored&&group.more)item(key="public-more:"+group.mode,span=StaggeredGridItemSpan.FullLine){
                     TextButton(enabled=!group.busy,onClick={group.load()}){Text(if(group.last<0)"Start or continue "+label.lowercase()+" search" else "More "+label.lowercase()+" results")}

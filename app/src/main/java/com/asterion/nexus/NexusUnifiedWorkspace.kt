@@ -923,9 +923,9 @@ private fun NexusUnifiedSearch(onLibraryRefresh:()->Unit){
             horizontalArrangement=Arrangement.spacedBy(4.dp),verticalItemSpacing=4.dp,
             contentPadding=PaddingValues(horizontal=4.dp,vertical=6.dp)){
             staggeredItems(shown,key={it.web!!},span={entry->
-                if(entry.area=="VIDEOS"||entry.kind=="video")StaggeredGridItemSpan.FullLine else StaggeredGridItemSpan.SingleLane
+                if(NexusOnlineFederationPolicy.video(entry))StaggeredGridItemSpan.FullLine else StaggeredGridItemSpan.SingleLane
             }){item->
-                NexusSearchTile(item){
+                NexusExternalSearchTile(item){
                     if(!acquiring&&item.web!=null){
                         acquiring=true;acquisitionStatus="Resolving selected original"
                         scope.launch{
@@ -966,27 +966,33 @@ private fun NexusUnifiedSearch(onLibraryRefresh:()->Unit){
 }
 
 
-/** Native result previews retain their source aspect ratio. No fabricated thumbnail. */
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun NexusSearchTile(entry:NexusUnifiedEntry,onDismissRecommendation:(()->Unit)?=null,action:()->Unit){
+    NexusSearchTileBody(entry,onDismissRecommendation,false,action)
+}
+
+@Composable
+internal fun NexusExternalSearchTile(entry:NexusUnifiedEntry,action:()->Unit){
+    NexusSearchTileBody(entry,null,true,action)
+}
+
+/** The authentic poster is only a preview, not the result's identity. */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun NexusSearchTileBody(entry:NexusUnifiedEntry,onDismissRecommendation:(()->Unit)?,external:Boolean,action:()->Unit){
     val activity=LocalContext.current as Activity
-    val video=entry.area in setOf("VIDEOS","ADULT","HENTAI")||entry.kind=="video"||entry.kind=="provider_video"
+    val video=NexusOnlineFederationPolicy.video(entry)
     val cover=entry.area in setOf("BOOKS","COMICS")
     var menu by remember(entry.web){mutableStateOf(false)}
     var details by remember(entry.web){mutableStateOf(false)}
     Surface(Modifier.fillMaxWidth().clip(RoundedCornerShape(5.dp)).combinedClickable(
         onClick=action,onLongClick={menu=true},onLongClickLabel="Content options"),
         color=C_CARD,shape=RoundedCornerShape(5.dp)){
-        Column{
-            if((video||!entry.preview.isNullOrBlank())&&entry.creatorCardHidden()){
-                Column(Modifier.padding(8.dp)){
-                    Text(entry.title,color=C_TEXT,fontSize=13.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
-                    Text("Previews hidden",color=C_MUTED,fontSize=11.sp)
-                }
-            }else if(video||!entry.preview.isNullOrBlank()){
+        val visual=video||!entry.preview.isNullOrBlank()
+        val hidden=visual&&entry.creatorCardHidden()
+        @Composable fun preview(frame:Modifier){
                 val ratio=if(video)16f/9f else if(cover).72f else 1f
-                BoxWithConstraints(Modifier.fillMaxWidth().aspectRatio(ratio)
+                BoxWithConstraints(frame.aspectRatio(ratio)
                     .background(NexusVisual.imageBackdrop),contentAlignment=Alignment.Center){
                     val density=LocalDensity.current
                     val requested=with(density){maxOf(maxWidth,maxHeight).roundToPx()}
@@ -994,7 +1000,7 @@ internal fun NexusSearchTile(entry:NexusUnifiedEntry,onDismissRecommendation:(()
                     key(entry.preview,entry.web,requested){
                         AndroidView(factory={context->android.widget.ImageView(context).apply{
                             scaleType=android.widget.ImageView.ScaleType.FIT_CENTER
-                            contentDescription=entry.title
+                            contentDescription=if(external&&video)null else entry.title
                             if(video)com.azrael.pixivdumpsync.VideoSearchPreviews.display(activity,this,entry.preview,entry.web,
                                 requestedPx=requested,onState={previewState=it})
                             else RemoteImageLoader.load(context,this,entry.preview,entry.web?:entry.origin,
@@ -1005,17 +1011,34 @@ internal fun NexusSearchTile(entry:NexusUnifiedEntry,onDismissRecommendation:(()
                         Modifier.padding(8.dp),horizontalAlignment=Alignment.CenterHorizontally){
                         Text(if(previewState==RemotePreviewState.LOADING)"Loading preview" else "Preview unavailable",
                             color=C_MUTED,fontSize=11.sp)
-                        if(previewState==RemotePreviewState.UNAVAILABLE)Text(entry.title,color=C_TEXT,fontSize=12.sp,
+                        if(!(external&&video)&&previewState==RemotePreviewState.UNAVAILABLE)Text(entry.title,color=C_TEXT,fontSize=12.sp,
                             maxLines=2,overflow=TextOverflow.Ellipsis)
                     }
                 }
-            }
-            // Never reserve a caption panel beneath visual content. Identity,
-            // source, title and recommendation explanation remain in details.
-            // Nonvisual records still need a compact readable identifier.
-            if(!video&&entry.preview.isNullOrBlank())Text(entry.title,color=C_TEXT,fontSize=12.sp,
-                maxLines=2,overflow=TextOverflow.Ellipsis,modifier=Modifier.padding(6.dp))
         }
+        if(external&&video){
+            // A successfully loaded poster can still be blurred by the publisher.
+            // Keep the text beside it; never unmask, re-fetch or infer the pixels.
+            val identity=remember(entry.title,entry.source,entry.web){
+                NexusOnlineFederationPolicy.videoIdentity(entry)
+            }
+            Row(Modifier.fillMaxWidth().padding(8.dp),verticalAlignment=Alignment.CenterVertically){
+                if(!hidden)preview(Modifier.widthIn(max=480.dp).fillMaxWidth(.42f).clip(RoundedCornerShape(6.dp)))
+                Column(Modifier.weight(1f).padding(start=if(hidden)0.dp else 10.dp)){
+                    Text(identity.first,color=C_TEXT,fontWeight=FontWeight.Medium,fontSize=14.sp,
+                        maxLines=2,overflow=TextOverflow.Ellipsis)
+                    Text(identity.second,color=C_SILVER,fontSize=12.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
+                    if(hidden)Text("Previews hidden",color=C_MUTED,fontSize=11.sp)
+                }
+            }
+        }else if(hidden){
+            Column(Modifier.padding(8.dp)){
+                Text(entry.title,color=C_TEXT,fontSize=13.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
+                Text("Previews hidden",color=C_MUTED,fontSize=11.sp)
+            }
+        }else if(visual)preview(Modifier.fillMaxWidth())
+        else Text(entry.title,color=C_TEXT,fontSize=12.sp,maxLines=2,overflow=TextOverflow.Ellipsis,
+            modifier=Modifier.padding(6.dp))
         DropdownMenu(expanded=menu,onDismissRequest={menu=false}){
             DropdownMenuItem(text={Text("Source details")},onClick={menu=false;details=true})
             if(onDismissRecommendation!=null)DropdownMenuItem(text={Text("Dismiss recommendation")},onClick={
