@@ -749,6 +749,40 @@ class SourceIndexDb(context:Context):
         DownloadStateSignals.catalogChanged(signalContext)
         return assigned
     }
+    /** Move the exact selected registration, not its same-host neighbors.
+     * A pending source changes recipe area and invalidates older discovery;
+     * a verified source retains its recipe, cursor and transfer authority. */
+    internal fun moveRegisteredWebsite(address:String,module:String):Int{
+        require(module in AdaptiveProviderRouting.areas || module in setOf("X","KOIKATSU","TORRENTS"))
+        val db=writableDatabase
+        db.beginTransactionNonExclusive()
+        try{
+            val site=sources().singleOrNull{it.url==address&&!ProviderRetirement.isRetired(it.url)}
+                ?:error("The selected registration changed. Open Sources and choose it again.")
+            val pending=site.adapter==AdaptiveProviderActions.PENDING
+            if(pending)require(module in AdaptiveProviderRouting.areas)
+            val changeRecipe=pending&&site.area!=module
+            val epoch=if(changeRecipe)Math.addExact(site.historyEpoch,1L) else site.historyEpoch
+            val nextArea=if(changeRecipe)module else site.area
+            val count=db.compileStatement(
+                "UPDATE sources SET module_area=?,area=?,history_epoch=?,error=CASE WHEN ?=1 THEN 'Adaptation pending' ELSE error END WHERE url=? AND adapter=? AND area=? AND history_epoch=?"
+            ).use{stmt->
+                stmt.bindString(1,module)
+                stmt.bindString(2,nextArea)
+                stmt.bindLong(3,epoch)
+                stmt.bindLong(4,if(changeRecipe)1L else 0L)
+                stmt.bindString(5,site.url)
+                stmt.bindString(6,site.adapter)
+                stmt.bindString(7,site.area)
+                stmt.bindLong(8,site.historyEpoch)
+                stmt.executeUpdateDelete()
+            }
+            check(count==1){"The selected registration changed. Open Sources and choose it again."}
+            db.setTransactionSuccessful()
+        }finally{db.endTransaction()}
+        DownloadStateSignals.catalogChanged(signalContext)
+        return 1
+    }
     fun sources():List<IndexedSource>{
         val out=ArrayList<IndexedSource>()
         readableDatabase.rawQuery("SELECT url,name,area,enabled,cursor,last_check,error,"+
@@ -2511,6 +2545,9 @@ object SourceIndex {
         SourceIndexDb(context).use{db->db.assignWebsiteModule(address,module)
 
         }
+    fun moveRegisteredWebsite(context:Context,address:String,module:String):Int =
+        SourceIndexDb(context).use{db->db.moveRegisteredWebsite(address,module)}
+
     internal fun adaptiveAreas(context:Context):Set<String> = SourceIndexDb(context).use{db->
         val active=db.sources().filter{AdaptiveProviderActions.isRegistration(it.adapter)&&
             !ProviderRetirement.isRetired(it.url)}

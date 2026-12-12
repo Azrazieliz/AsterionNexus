@@ -1406,7 +1406,7 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
                     DropdownMenuItem(text={Text("Back to providers")},onClick={chosenProvider=null})
                     DropdownMenuItem(text={Text(provider.name)},enabled=false,onClick={})
                     DropdownMenuItem(text={Text("Catalogue")},onClick={providerOptions=false;sourceFilter=provider.url;catalogPage=0;localSearch=true})
-                    DropdownMenuItem(text={Text("Change module")},onClick={
+                    DropdownMenuItem(text={Text("Move this registration")},onClick={
                         providerOptions=false;assignProvider=provider
                     })
                     if(AdaptiveProviderActions.canRepair(provider)){
@@ -1666,10 +1666,10 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
                         assignProvider=null
                         scope.launch{
                             runCatching{withContext(Dispatchers.IO){
-                                SourceIndex.assignWebsiteModule(ctx,provider.url,target)
+                                SourceIndex.moveRegisteredWebsite(ctx,provider.url,target)
                             }}.onSuccess{
                                 area=target;sourceFilter=provider.url;catalogPage=0;refresh++
-                                message="Website assigned to "+label
+                                message="Selected registration moved to "+label
                             }.onFailure{message=it.message?:"Module assignment failed"}
                         }
                     }){Text(label)}
