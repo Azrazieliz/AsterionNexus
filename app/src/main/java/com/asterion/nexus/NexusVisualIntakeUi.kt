@@ -149,7 +149,7 @@ private fun VisualSelection(mode: Profile, protect: (Uri) -> Unit, exit: (Boolea
                 if (active != null) LinearProgressIndicator(Modifier.fillMaxWidth())
                 else if (!complete) Column(Modifier.weight(1f).verticalScroll(scroll), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     if (current == null) {
-                        Text("Use original 16 × 16 RGBA PNGs and compact JSON. The annotation must identify protected and editable pixels. Supply only commitments for held-out files.")
+                        Text("Use matching RGBA PNGs with sides of 16–128 pixels in steps of eight and up to 8192 pixels total. Larger learning grids require more memory and cannot shrink. Use compact JSON. The annotation must identify protected and editable pixels. Supply only commitments for held-out files.")
                         OutlinedTextField(trusted, { value ->
                             val clean = value.trim().lowercase()
                             if (clean.length <= 64 && clean.all { it in "0123456789abcdef" }) trusted = clean

@@ -147,11 +147,15 @@ internal object NexusImageComparison {
             return verdict("incomplete","No independent suite was frozen for this baseline before learning.")
         report.put("specification",p.digest(spec))
         val cases=spec.getJSONArray("cases").rows()
+        val migration=row.getJSONObject("journal").optJSONObject("capacityMigration")
+        if(migration!=null)report.put("capacityMigration",migration)
         val current=checkNotNull(store.current(c,pin.profile,signal))
         require(current.binding.sha==baseline&&current.binding.namespace==pin.namespace)
         try{
             require(cases.size in 4..32&&cases.count{it.getString("purpose")=="novel"}>=2&&cases.count{it.getString("purpose")=="preserve"}>=2)
-            require(!row.getJSONObject("journal").has("capacityMigration")){"Decoder growth needs a separate structural comparison before activation"}
+            if(migration!=null)require(cases.all{it.has("width")&&it.has("height")}){
+                "Capacity comparisons require original-size references for both revisions"
+            }
             val evidence=row.getJSONObject("imageEvidence")
             require(evidence.optBoolean("knownHistory")&&evidence.getString("comparison")==p.digest(spec)){"Missing prospective comparison binding or acquisition history"}
             independent(store.evidence(c,current.binding).getJSONObject("imageEvidence"),row.getJSONObject("imageEvidence"),cases)
@@ -186,7 +190,8 @@ internal object NexusImageComparison {
             for(m in measured.rows()){
                 val a=m.getJSONObject("before")
                 val z=m.getJSONObject("after")
-                require(a.getInt("width")==z.getInt("width")&&a.getInt("height")==z.getInt("height"))
+                require(migration?.optString("schema")=="asterion.visual-grid-growth/1"||
+                    a.getInt("width")==z.getInt("width")&&a.getInt("height")==z.getInt("height"))
                 if(a.has("canvas")||z.has("canvas")){
                     val prior=a.getJSONObject("canvas");val next=z.getJSONObject("canvas")
                     require(prior.getInt("width")==next.getInt("width")&&prior.getInt("height")==next.getInt("height"))
@@ -206,6 +211,7 @@ internal object NexusImageComparison {
         catch(problem:Exception){return verdict("failed",problem.message?.take(320)?:"Native comparison failed")}
         return when{
             regression!=null->verdict("regression",regression)
+            migration!=null->verdict("inconclusive","Fidelity compared across architectures. Structural competence and resource fit require separate acceptance.")
             wins.size<2->verdict("inconclusive","Fewer than two new cases improved by one mean channel level.")
             else->verdict("beneficial","No measured regression. At least two novel cases improved in reference fidelity.")
         }

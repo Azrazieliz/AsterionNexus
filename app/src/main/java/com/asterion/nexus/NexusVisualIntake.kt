@@ -23,7 +23,6 @@ internal object NexusVisualIntake {
     const val FLOW = "asterion.initial-owned-codec-flow/1"
     private const val STUDY = "asterion.initial-visual-supervision/1"
     private const val MAX_IMAGE = 128 * 1024
-    private const val SIZE = 16
     const val STEPS = 12
 
     enum class Profile(val code: String, val template: String, val asset: String, val bytes: Int, val direct: String) {
@@ -84,10 +83,11 @@ internal object NexusVisualIntake {
     /** No downsampling, orientation metadata, animation or ambiguous colour
      * transforms in this grid-specific profile. Files still decodes every
      * selected PNG and rechecks the exact protected codes itself. */
-    private fun image(raw: ByteArray) {
+    private fun image(raw: ByteArray):Pair<Int,Int> {
         require(raw.size in 57..MAX_IMAGE)
         val data = ByteBuffer.wrap(raw)
         require(data.long == 0x89504e470d0a1a0aUL.toLong())
+        var height=0;var width=0
         var first = true
         var payload = false
         while (data.remaining() >= 12) {
@@ -99,15 +99,19 @@ internal object NexusVisualIntake {
             val crc = CRC32().also { it.update(raw, at, n + 4) }.value
             require(data.getInt(end) == crc.toInt())
             if (first) {
-                require(tag == 0x49484452 && n == 13 && data.int == SIZE && data.int == SIZE &&
-                    data.int == 0x08060000 && data.get().toInt() == 0)
+                require(tag == 0x49484452 && n == 13)
+                width=data.int;height=data.int
+                require(width in 16..128&&height in 16..128&&height%8==0&&width%8==0&&width*height<=8192){
+                    "Use multiples of eight, 16–128 per side and at most 8192 pixels in the acquired grid"
+                }
+                require(data.int == 0x08060000 && data.get().toInt() == 0)
                 first = false
             } else if (tag == 0x49444154) {
                 require(n > 0)
                 payload = true
             } else {
                 require(tag == 0x49454e44 && payload && n == 0 && end + 4 == raw.size)
-                return
+                return height to width
             }
             data.position(end + 4)
         }
@@ -147,7 +151,8 @@ internal object NexusVisualIntake {
             if (radiometric) listOf("radiometric-inverse") + fit.drop(1) else emptyList()
         require(entries.map { it.role } == roles)
         fun sha(key: String) = map.getValue(key).provenance.sha256
-        (listOf("source", "target") + fit.drop(1)).forEach { image(map.getValue(it).data) }
+        val dims=(listOf("source", "target") + fit.drop(1)).map { image(map.getValue(it).data) }.distinct().singleOrNull()
+            ?:error("Source, target and every camera view must use the same grid")
         val note = document(map.getValue("annotation").data)
         require(note.keys().asSequence().toSet() == setOf("schema", "profile", "source", "target", "fit",
             "teaching", "brief", "construction", "coverage"))
@@ -157,7 +162,7 @@ internal object NexusVisualIntake {
         require((0 until views.length()).map { views.get(it) } == fit.map { sha(it) })
         require(plain(note.get("brief") as String, 46) && note.getJSONObject("construction").length() > 0)
         val coverage = note.get("coverage") as String
-        require(coverage.length == SIZE * SIZE && coverage.all { it in "PE?" } && 'E' in coverage && 'P' in coverage)
+        require(coverage.length == dims.first * dims.second && coverage.all { it in "PE?" } && 'E' in coverage && 'P' in coverage)
         val teachers = note.getJSONObject("teaching")
         require(teachers.length() == if (radiometric) 2 else 1)
         require(teachers.get(profile.direct) == sha(profile.direct))
@@ -265,6 +270,8 @@ internal object NexusVisualIntake {
         val selected = source.getJSONObject("imageProfile")
         selected.put("originalProjection", "asterion.initial-image-originals/1").put("flowProjection", FLOW)
         val inputs = opened.entries
+        val (h,w)=image(inputs.getValue("source").data)
+        NexusVisualGrid.adapt(architecture,h,w,prior)
         fun sha(role: String) = inputs.getValue(role).provenance.sha256
         val teachers = listOfNotNull(inputs[profile.direct], inputs["radiometric-inverse"])
         val docs=teachers.map{it.data}
