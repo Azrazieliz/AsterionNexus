@@ -130,7 +130,7 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
                 }
             }
             if(type=="K02"){
-                Text("Optional E03 proportions · add 3–6 before and after OBJ pairs. Use matching vertex order and faces, aligned XYZ axes, up to 32 KiB each. The last pair is for comparison.")
+                Text("Optional E03 proportions · add 3–6 before and after OBJ pairs. Use matching vertex order and faces, aligned XYZ axes, up to 32 KiB each. The last pair is for comparison. Local changes in scale require consistent evidence across every pair.")
                 shapes.forEachIndexed{i,uri->
                     Text("Pair ${1+i/2} · "+(if(i%2==0)"Before" else "After")+" · "+uri.lastPathSegment.orEmpty().takeLast(48))
                 }
@@ -244,6 +244,9 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
                     listOf("X","Y","Z").forEachIndexed{i,axis->
                         Text(axis+String.format(" ×%.3f · relative squared error %.4f → %.4f",
                             scale.getDouble(i),errors.getJSONArray(0).getDouble(i),measured.getDouble(i)))
+                        val bend=assessment.optJSONArray("bend")?.getDouble(i)?:0.0
+                        if(bend!=0.0)Text(String.format("Local scale %.3f to %.3f along %s",
+                            scale.getDouble(i)-4.0*bend,scale.getDouble(i)+4.0*bend,axis))
                     }
                     Text("The correction preserves existing face incidence. Joint limits and anatomical correspondence remain unknown.")
                 }
