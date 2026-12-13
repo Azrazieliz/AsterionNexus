@@ -5,6 +5,8 @@ import android.os.CancellationSignal
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Canvas
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -64,6 +66,8 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
             TextButton(enabled=enabled,onClick=other){Text("Open the full File Creator workspace")}
             for(row in available.filter{it.getString("profile")==type}){
                 OutlinedButton(enabled=enabled,onClick={
+                    result=null
+                    message=""
                     prior=if(prior===row)null else row
                     brief=prior?.getString("title").orEmpty()
                     if(type=="K05")artist=prior?.getString("artist").orEmpty()
@@ -119,7 +123,7 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
                             else if(type=="K06")message="Motion retained. Timing transfer remains unqualified."
                             else{
                             val best=comparison.getJSONArray("alternatives").getJSONObject(comparison.getInt("selected"))
-                            message="Saved and reopened. Selected channel errors "+best.getJSONArray("channelMAE")+
+                            message="Saved and reopened. Selected channel errors "+(comparison.optJSONArray("composedChannelMAE")?:best.getJSONArray("channelMAE"))+
                                 ". Independent quality remains unevaluated."
                             }
                         }catch(cancel:CancellationException){throw cancel}
@@ -159,7 +163,17 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
                             rule.getString("associate")+" · ${rule.getInt("recurrent")} supporting, ${rule.getInt("exceptions")} exceptions")
                     }
                 }
-                report.optJSONArray("previousChannelMAE")?.let{errors->
+                val composed=report.optJSONArray("composedChannelMAE")
+                if(composed!=null){
+                    val original=report.getJSONArray("unmodifiedChannelMAE")
+                    val previous=report.optJSONArray("previousComposedChannelMAE")
+                    Text("Mean absolute error on the selection pair",style=MaterialTheme.typography.titleMedium)
+                    listOf("Red","Green","Blue").forEachIndexed{i,name->
+                        Text(name+String.format(" · unchanged %.4f",original.getDouble(i))+
+                            (previous?.let{String.format(" · prior %.4f",it.getDouble(i))}?:"")+
+                            String.format(" · proposed %.4f",composed.getDouble(i)))
+                    }
+                }else report.optJSONArray("previousChannelMAE")?.let{errors->
                     val next=report.getJSONArray("alternatives").getJSONObject(report.getInt("selected")).getJSONArray("channelMAE")
                     Text("Colour comparison on the same incoming example")
                     listOf("Red","Green","Blue").forEachIndexed{i,name->
@@ -168,12 +182,44 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
                 }
                 report.optJSONObject("motion")?.let{motion->
                     Text("Observed action phase · ${motion.getInt("clockHz")} fps",style=MaterialTheme.typography.titleMedium)
+                    motion.optJSONObject("drivers")?.let{drivers->
+                        Text("${drivers.length()} of 16 starting regions tracked across every frame")
+                        if(drivers.length()>0){
+                            val pathColor=MaterialTheme.colorScheme.primary
+                            val endColor=MaterialTheme.colorScheme.tertiary
+                            val grid=MaterialTheme.colorScheme.outlineVariant
+                            Canvas(Modifier.widthIn(max=360.dp).fillMaxWidth().aspectRatio(1f)){
+                                for(k in 0..4){
+                                    val x=k*size.width/4f
+                                    val y=k*size.height/4f
+                                    drawLine(grid,Offset(x,0f),Offset(x,size.height))
+                                    drawLine(grid,Offset(0f,y),Offset(size.width,y))
+                                }
+                                for(key in drivers.keys()){
+                                    val track=drivers.getJSONObject(key)
+                                    val origin=track.getJSONArray("originPixels")
+                                    val path=track.getJSONArray("controls")
+                                    var last=Offset.Zero
+                                    for(i in 0 until path.length()){
+                                        val delta=path.getJSONArray(i)
+                                        val p=Offset(size.width*(origin.getInt(0)/32f+delta.getDouble(0).toFloat()),
+                                            size.height*(origin.getInt(1)/32f+delta.getDouble(1).toFloat()))
+                                        if(i==0)drawCircle(pathColor,4.dp.toPx(),p)
+                                        else drawLine(pathColor,last,p,2.dp.toPx())
+                                        last=p
+                                    }
+                                    drawCircle(endColor,3.dp.toPx(),last)
+                                }
+                            }
+                            Text("Paths show measured screen positions. Small dots mark final positions.")
+                        }
+                    }
                     val phase=motion.getJSONArray("phase")
                     for(i in 1 until phase.length()){
                         Text("Interval $i · ${motion.getJSONArray("unresolvedTiles").getInt(i-1)} of 16 regions uncertain")
                         LinearProgressIndicator(progress={phase.getDouble(i).toFloat()},modifier=Modifier.fillMaxWidth())
                     }
-                    Text("Transfer changes action timing. Joint identities and physical contact remain unresolved.")
+                    Text("Animation uses regional and overall timing. Joint identities and physical contact remain unresolved.")
                 }
                 report.optJSONObject("structure")?.let{structure->
                     Text(structure.getString("method")+" · "+report.getInt("detailExtent")+" px",style=MaterialTheme.typography.titleMedium)
@@ -197,7 +243,8 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
                             val errors=choice.getJSONArray("channelMAE")
                             Text((if(i==structure.getInt("selected"))"✓ " else "")+
                                 (if(i==0)"Colour only" else "Regularization "+choice.getDouble("ridge"))+
-                                " · mean absolute error "+String.format("%.4f",(0..2).map{errors.getDouble(it)}.average()))
+                                " · mean absolute error "+String.format("%.4f",(0..2).map{errors.getDouble(it)}.average())+
+                                if(choice.optBoolean("preservesChannels",true))"" else " · rejected on channel comparison")
                         }
                     }
                     Text("Comparison used for selection. Semantic meaning and independent quality remain unverified.")
