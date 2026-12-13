@@ -53,6 +53,10 @@ internal object NexusCreatorTraining {
             ByteArray::class.java,ByteArray::class.java,ByteArray::class.java,ByteArray::class.java,PublicKey::class.java,
             File::class.java,java.lang.Long.TYPE,ByteArray::class.java,ByteArray::class.java,ByteArray::class.java,ByteArray::class.java,File::class.java)
             .also{require(java.lang.reflect.Modifier.isStatic(it.modifiers)&&it.returnType==ByteArray::class.java)}
+        Class.forName("org.asterion.runtime.InitialAcquisition",false,javaClass.classLoader).getMethod("advanceRecoveredStored",
+            ByteArray::class.java,ByteArray::class.java,ByteArray::class.java,ByteArray::class.java,PublicKey::class.java,
+            File::class.java,java.lang.Long.TYPE,ByteArray::class.java,ByteArray::class.java)
+            .also{require(java.lang.reflect.Modifier.isStatic(it.modifiers)&&it.returnType==ByteArray::class.java)}
         true
     } catch (_: NoSuchMethodException) { false }
 
@@ -62,6 +66,14 @@ internal object NexusCreatorTraining {
     } catch (_: ReflectiveOperationException) { false } catch (_: LinkageError) { false }
 
     fun continuationAvailable(): Boolean = available() && NexusCreatorSequence.available() && storedAvailable()
+
+    fun architectureSourceDigest(c:Context,profile:String):String=
+        checkNotNull(NexusIntegratedExecutables.operationalJournal(c,profile)){"Recover the acquired learning origin first"}.getString("requestSha256")
+    fun architectureSource(c:Context,profile:String):JSONObject{
+        val parent=checkNotNull(NexusIntegratedExecutables.operationalJournal(c,profile)){"An authenticated acquired predecessor is required"}
+        val journal=Journal(c,parent.getString("job"),fullWriting=profile=="E07",full=NexusFullAcquisition.route(profile))
+        return journal.read(0).also{require(sha(it.raw)==parent.getString("requestSha256"))}.json()
+    }
 
     private fun store() = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
 
@@ -109,6 +121,46 @@ internal object NexusCreatorTraining {
         }
         private fun limit(step: Int) = if (step == 0) REQUEST else RESULT
         fun publicKey() = checkNotNull(store().getCertificate(KEY)) { "Original enrollment key unavailable" }.publicKey
+
+        fun recovery():Signed?{
+            val file=AtomicFile(File(dir,"recovery.signed"));val alias=prefix+"recovery"
+            val exists=file.baseFile.exists()||File(file.baseFile.path+".bak").exists()
+            require(exists||!store().containsAlias(alias)){"Recovery origin was removed"}
+            if(!exists)return null
+            val signed=readSigned(file,1);val row=signed.json()
+            require(row.getString("schema")=="asterion.embedded-learning-recovery/1"&&row.getString("job")==id)
+            if(!store().containsAlias(alias)){
+                require((head()?:0)==0){"An acquired journal cannot gain a new recovery origin"}
+                val spec=KeyGenParameterSpec.Builder(alias,KeyProperties.PURPOSE_SIGN or KeyProperties.PURPOSE_VERIFY)
+                    .setDigests(KeyProperties.DIGEST_SHA256).build()
+                KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_HMAC_SHA256,"AndroidKeyStore").apply{init(spec);generateKey()}
+            }
+            return signed
+        }
+
+        fun recover(c:Context,profile:String,signal:CancellationSignal):Signed?{
+            recovery()?.let{return it.also{require(it.json().getString("profile")==profile)}}
+            if(staged(0)!=null||!NexusIntegratedExecutables.hasRetainedState(c,profile))return null
+            val prior=NexusIntegratedExecutables.operationalJournal(c,profile)
+            if(prior!=null){
+                val intact=try{
+                    val origin=fullTerminal(c,prior.getString("job"),profile,signal)
+                    origin!=null&&origin.requestSha==prior.getString("requestSha256")&&
+                        origin.checkpointSha==prior.getString("checkpointSha256")
+                }catch(cancel:android.os.OperationCanceledException){throw cancel}
+                catch(_:Exception){false}
+                if(intact)return null
+            }
+            val raw=NexusLearningRecovery.recover(c,profile,id,spans,signal)
+            signal.throwIfCanceled();enroll();val signed=sign(raw)
+            val file=AtomicFile(File(dir,"recovery.signed"));val out=file.startWrite()
+            try{
+                DataOutputStream(out).apply{writeInt(signed.raw.size);writeInt(signed.proof.size)
+                    write(signed.raw);write(signed.proof);flush()}
+                file.finishWrite(out)
+            }catch(failure:Throwable){file.failWrite(out);throw failure}
+            return checkNotNull(recovery())
+        }
 
         // Fixed step aliases are non-exportable host commit witnesses, not
         // access grants. No automatic recreation from a stale local backup.
@@ -193,14 +245,16 @@ internal object NexusCreatorTraining {
             val exists=file.baseFile.exists()||File(file.baseFile.path+".bak").exists()
             require(exists||!store().containsAlias(alias)){"Refinement binding was removed"}
             if(!exists){
-                val parent=if((head()?:0)>0)null else NexusIntegratedExecutables.acquisition(c,profile)
+                val recovered=recovery()
+                val parent=if((head()?:0)>0||recovered!=null)null else NexusIntegratedExecutables.acquisition(c,profile)
                     ?.takeIf{it.getString("job")!=id}
                 if(parent!=null)require(parent.getBoolean("complete")&&parent.getString("profile")==profile)
-                require(parent!=null||!NexusIntegratedExecutables.hasRetainedState(c,profile)){
+                require(parent!=null||recovered!=null||!NexusIntegratedExecutables.hasRetainedState(c,profile)){
                     "The retained edition has no recoverable parameter acquisition journal. Cumulative refinement cannot safely initialize replacement parameters."
                 }
                 val row=JSONObject().put("schema","nexus.refinement-selection/1").put("job",id).put("profile",profile)
                     .put("parent",parent?:JSONObject.NULL)
+                if(recovered!=null){require(parent==null);row.put("recoverySha256",sha(recovered.raw))}
                 NexusIntegratedExecutables.retryBasis(c,profile)?.let{row.put("retryBasis",it)}
                 if(profile=="E01"||profile=="E02"){
                     NexusIntegratedExecutables.imageReview(c,profile)?.takeIf{it.optBoolean("automatic")}?.let{
@@ -229,7 +283,14 @@ internal object NexusCreatorTraining {
             }
             if(NexusIntegratedExecutables.hasRetainedState(c,profile)){
                 val active=NexusIntegratedExecutables.operationalJournal(c,profile)
-                require(active!=null&&active.getString("checkpointSha256")==row.optJSONObject("parent")?.optString("checkpointSha256")){
+                val recovered=recovery()
+                val recoveredActive=if(recovered==null)false else{
+                    val origin=recovered.json();val current=NexusIntegratedExecutables.current(c,profile,CancellationSignal())
+                    row.optString("recoverySha256")==sha(recovered.raw)&&current!=null&&
+                        current.binding.namespace==origin.getString("sourceNamespace")&&
+                        current.binding.revision==origin.getString("sourceRevision")
+                }
+                require(recoveredActive||active!=null&&active.getString("checkpointSha256")==row.optJSONObject("parent")?.optString("checkpointSha256")){
                     "The learning parent is no longer active. Restore its edition before resuming."
                 }
             }
@@ -488,10 +549,18 @@ internal object NexusCreatorTraining {
             operation(parent)
         }
     }
-    private fun advanceStored(journal:Journal,request:Signed,previous:Signed?,parent:NexusGenesisInput?):ByteArray =
-        if(parent==null)storedBridge("advanceStored").invoke(null,request.raw,request.proof,previous?.raw,previous?.proof,
+    private fun advanceStored(journal:Journal,request:Signed,previous:Signed?,parent:NexusGenesisInput?):ByteArray {
+        val recovered=journal.recovery()
+        if(recovered!=null){
+            require(parent==null)
+            return org.asterion.runtime.InitialAcquisition.advanceRecoveredStored(request.raw,request.proof,
+                previous?.raw,previous?.proof,journal.publicKey(),journal.spans,NexusCreatorSpans.MAX_BYTES,
+                recovered.raw,recovered.proof)
+        }
+        return if(parent==null)storedBridge("advanceStored").invoke(null,request.raw,request.proof,previous?.raw,previous?.proof,
             journal.publicKey(),journal.spans,NexusCreatorSpans.MAX_BYTES) as ByteArray
         else parent.refine(request.raw,request.proof,previous?.raw,previous?.proof,journal.publicKey(),journal.spans)
+    }
 
     private fun verifyStored(journal: Journal, request: Signed, checkpoint: Signed) {
         storedBridge("verifyStored").invoke(null, request.raw, request.proof, checkpoint.raw, checkpoint.proof,
@@ -590,13 +659,16 @@ internal object NexusCreatorTraining {
         val id = NexusGenesisWriting.admit(reviewed, false)
         approve()
         val journal = Journal(c, id, fullWriting = true)
+        val recovered=journal.recover(c,"E07",signal)
         val signed=journal.staged(0)?.json()
-        val previousRequest=if(signed!=null)null else NexusIntegratedExecutables.acquisition(c,"E07")?.let{parent->
+        val previousRequest=if(signed!=null||recovered!=null)null else NexusIntegratedExecutables.acquisition(c,"E07")?.let{parent->
             Journal(c,parent.getString("job"),fullWriting=true).read(0).also{
                 require(sha(it.raw)==parent.getString("requestSha256"))
             }.json()
         }
         NexusWritingWindows.adapt(c,reviewed,signed,previousRequest)
+        NexusArchitectureEvolution.adapt(c,"E07",reviewed,signed,previousRequest,signal)
+        recovered?.let{NexusLearningRecovery.restoreArchitecture(reviewed,it.json())}
         NexusGenesisWriting.admit(reviewed,false)
         if (journal.head() == null) {
             val orphan = journal.staged(0)
@@ -609,7 +681,7 @@ internal object NexusCreatorTraining {
             } else {
                 val stored = NexusCreatorSpans(journal.spans).stage(reviewed, signal::throwIfCanceled)
                 NexusGenesisWriting.same(stored, reviewed)
-                val raw = p.utf8(p.canonical(stored))
+                val raw = NexusSymbolicRequest.encode(stored)
                 require(raw.size in 1..REQUEST)
                 approve()
                 enroll()
@@ -649,6 +721,7 @@ internal object NexusCreatorTraining {
             put("comparison",journal.frozenComparison())
             previous?.json()?.optJSONObject("refinementBase")?.optString("optimizerRestart")?.takeIf{it.isNotBlank()}?.let{put("optimizerRestart",it)}
             previous?.json()?.optJSONObject("refinementBase")?.optJSONObject("capacityMigration")?.let{put("capacityMigration",it)}
+            previous?.json()?.optJSONObject("recoveryBase")?.let{put("recoveryBase",it)}
         }
         }
     }
@@ -734,10 +807,11 @@ internal object NexusCreatorTraining {
         val drafts = NexusCreatorDrafts(c, id)
         return drafts.exclusive {
             val journal = Journal(c,id,full=route)
+            val recovered=journal.recover(c,route.profile,signal)
             val signedRequest=journal.staged(0)
             val selection=signedRequest?.json()?.getJSONObject("authority")
             val reviewed=if(intake is NexusVisualForeground){
-                val previous=signedRequest?:NexusIntegratedExecutables.acquisition(c,route.profile)?.let{parent->
+                val previous=signedRequest?:if(recovered!=null)null else NexusIntegratedExecutables.acquisition(c,route.profile)?.let{parent->
                     Journal(c,parent.getString("job"),full=route).read(0).also{
                         require(sha(it.raw)==parent.getString("requestSha256"))
                     }
@@ -745,6 +819,10 @@ internal object NexusCreatorTraining {
                 val source=previous?.json()?.getJSONObject("proposal")?.getJSONObject("architecture")?.getJSONObject("source")
                 intake.prepareVisual(c,signal,source)
             }else intake.prepare(c,signal)
+            val architectureParent=if(signedRequest==null&&recovered==null&&NexusIntegratedExecutables.operationalJournal(c,route.profile)!=null)
+                architectureSource(c,route.profile)else null
+            NexusArchitectureEvolution.adapt(c,route.profile,reviewed,signedRequest?.json(),architectureParent,signal)
+            recovered?.let{NexusLearningRecovery.restoreArchitecture(reviewed,it.json())}
             val focus=if(selection==null)NexusIntegratedExecutables.focus(c,route.profile)
                 else selection.optString("refinementFocus").takeIf{it.isNotBlank()}
             if(focus!=null){
@@ -810,6 +888,7 @@ internal object NexusCreatorTraining {
                 .put("cumulative",parent!=null)
                 .apply{
                     if(focus!=null)put("refinementFocus",focus)
+                    checked.previous?.json()?.optJSONObject("recoveryBase")?.let{put("recoveryBase",it)}
                     checked.previous?.json()?.optJSONObject("refinementBase")?.optString("optimizerRestart")?.takeIf{it.isNotBlank()}?.let{put("optimizerRestart",it)}
                     checked.previous?.json()?.optJSONObject("refinementBase")?.optJSONObject("capacityMigration")?.let{put("capacityMigration",it)}
                     if(intake is NexusVisualForeground)put("visualScope",intake.approvalScope)

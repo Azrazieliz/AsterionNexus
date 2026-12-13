@@ -236,6 +236,17 @@ internal object NexusIntegratedExecutables {
     fun focus(c:Context,profile:String):String?=locked(c,profile){dir->
         state(dir,profile).optString("refinementFocus").takeIf{it.isNotBlank()}
     }
+    fun expansion(c:Context,profile:String):JSONObject?=locked(c,profile){dir->state(dir,profile).optJSONObject("architectureExpansion")?.let(p::copy)}
+    fun selectExpansion(c:Context,profile:String,selection:JSONObject?)=locked(c,profile){dir->
+        val s=state(dir,profile);val revisions=s.getJSONArray("revisions")
+        require(revisions.length()>0)
+        stable(s,revisions.getString(revisions.length()-1))
+        if(selection==null)s.remove("architectureExpansion")else{
+            require(p.sha.matches(selection.getString("parentRequest"))&&selection.getLong("parametersAdded")>0)
+            s.put("architectureExpansion",p.copy(selection));s.remove("refinementFocus");s.remove("retryBasis")
+        }
+        write(File(dir,"identity.json"),s)
+    }
     fun selectFocus(c:Context,profile:String,component:String?)=locked(c,profile){dir->
         val state=state(dir,profile)
         require(state.getJSONArray("revisions").length()>0&&state.optJSONObject("learning")?.optString("state")!="running")
@@ -666,6 +677,7 @@ internal object NexusIntegratedExecutables {
             // Preserve all prior probes as regression cases on the next round.
             identity.put("acquisition",journal)
             identity.remove("refinementFocus")
+            identity.remove("architectureExpansion")
             identity.remove("monitorSuite")
             identity.remove("monitorResult")
             next.put("baseline",pin.sha).put("automatic",false)

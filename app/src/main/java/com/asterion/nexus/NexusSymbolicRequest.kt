@@ -10,6 +10,8 @@ import org.json.JSONObject
  * kind without rewriting grants, older signed requests, or legacy samples.
  */
 internal object NexusSymbolicRequest {
+    /** Preserve numeric kinds for an independently reconstructed graph. */
+    fun value(value:JSONObject):ByteArray=exact(value)
     fun encode(staged: JSONObject): ByteArray {
         require(staged.getString("schema") == NexusCreatorSpans.SCHEMA)
         val rows = staged.getJSONArray("samples")

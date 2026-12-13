@@ -139,9 +139,12 @@ internal object NexusIntegratedLearning {
                         val public=NexusExecutableKeys.publicKey(c)
                         val baseline=NexusIntegratedExecutables.current(c,profile,signal)
                         val old=baseline?.takeIf{it.binding.namespace==namespace}
-                        val opening=JSONObject().put("trustedKeys",JSONObject().put(namespace,JSONArray().put(public)))
-                            .put("minimumEpochs",JSONObject().put(namespace,
-                                old?.admission?.trust?.optJSONObject("minimumEpochs")?.optLong(namespace,0L)?:epoch))
+                        val inheritedTrust=old?.admission?.trust?.let(p::copy)?:JSONObject()
+                        val trusted=inheritedTrust.optJSONObject("trustedKeys")?:JSONObject()
+                        trusted.put(namespace,JSONArray().put(public))
+                        val epochs=inheritedTrust.optJSONObject("minimumEpochs")?:JSONObject()
+                        epochs.put(namespace,epochs.optLong(namespace,epoch))
+                        val opening=inheritedTrust.put("trustedKeys",trusted).put("minimumEpochs",epochs)
                             .put("resources",NexusNativeTaskOptions.defaultResources()).put("maximumStoreBytes",MAX_CANDIDATE)
                         val admission=NexusNativeTaskOptions.parse(opening.toString())
                         NexusExecutableKeys.withSigner(c){signer->
