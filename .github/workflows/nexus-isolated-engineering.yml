@@ -59,9 +59,10 @@ jobs:
         run: |
           set -euxo pipefail
           test -s native/target/debug/libasterion_store.so
-          mkdir -p "$RUNNER_TEMP/asterion-java"
-          javac -d "$RUNNER_TEMP/asterion-java" native/android/src/org/asterion/runtime/NativePackage.java native/qa/JniSmoke.java
-          java -Djava.library.path="$PWD/native/target/debug" -cp "$RUNNER_TEMP/asterion-java" JniSmoke samples/packages/Acoustics.astk
+          # NativePackage now depends on Android host services. Use the existing
+          # actual platform-neutral JNI bridge and synthetic numerical/refusal
+          # regression; do not mock Android service implementations.
+          python3 -B native/qa/initial_acquisition_smoke.py "$PWD/native/target/debug"
       - name: Registered native receipt and serialization regression
         if: ${{ !cancelled() && steps.host-link.outcome == 'success' }}
         working-directory: vendor/asterion-format
