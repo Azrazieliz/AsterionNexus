@@ -238,8 +238,9 @@ internal object NexusPhoneReview {
         val rows=if(pin.profile=="E07")originals(text) else NexusSealedCases.originals(c,pin.profile,text,files,signal)
         protectCases(pin.profile,rows,history,true)
         val pages=rows.rows().count{it.has("media")}
-        val reads=Math.addExact(128*MIB+pages*2*MIB,Math.multiplyExact(Math.addExact(pin.bytes,base.bytes),6L))
-        val work=Math.addExact(16_000_000_000L,Math.multiplyExact(reads,32L))
+        val pcmBytes=rows.rows().fold(0L){total,row->Math.addExact(total,row.optLong("pcmBytes",0L))}
+        val reads=Math.addExact(Math.addExact(128*MIB+pages*2*MIB,Math.multiplyExact(2L,pcmBytes)),Math.multiplyExact(Math.addExact(pin.bytes,base.bytes),6L))
+        val work=Math.addExact(Math.addExact(16_000_000_000L,Math.multiplyExact(reads,32L)),Math.multiplyExact(8192L,pcmBytes))
         val limits=JSONObject().put("work",work).put("read_bytes",reads).put("memory_bytes",memory)
             .put("output_bytes",16*MIB).put("depth",128).put("branches",100000)
         q.put("target",target).put("producerTrust",source.admission.trust).put("budget",limits)
@@ -555,7 +556,7 @@ internal fun NexusPhoneReviewUi(pin:NexusPrivateReviewSource.Binding,refresh:sus
         if(profile=="E07")"Family ⇥ premise ⇥ plan ⇥ statement ⇥ entailed / contradicted / unknown. Include all labels."
         else NexusSealedCases.guide(profile))
     Text(when(profile){
-        "E01","E02"->"Choose unused references committed in the approved image holdout roster. Measures the finished PNG at 32 × 32 only."
+        "E01","E02"->"Choose unused references committed in the approved image holdout roster. Checks the 32 × 32 projection and native-resolution contrast, directional edges and chroma throughout the finished PNG."
         "E03"->"Measures mesh proportions, with topology, winding and skinning guards."
         "E04"->"Use horizontal and vertical travel as fractions of the frame. Measures screen motion, not physical joints."
         "E05"->"Checks measured sound against the reference, not musical intent."
@@ -591,7 +592,7 @@ internal fun NexusPhoneReviewUi(pin:NexusPrivateReviewSource.Binding,refresh:sus
     if(projection!=null)Text(projection)
     OutlinedTextField(memory,{if(it.length<=7&&it.all(Char::isDigit))memory=it},enabled=active==null,
         label={Text("Memory limit per step · MiB")})
-    Text("By approving I confirm these references are permitted for independent review and separate from learning and development. Freeze now, before either arm runs. Cases retire before observation. Two runs per row plus eight ledger or recovery steps. Per step: 16 MiB output, reads up to six times both files plus 128 MiB and 2 MiB per media row, 16 billion work units plus 32 per authorized read byte.")
+    Text("By approving I confirm these references are permitted for independent review and separate from learning and development. Freeze now, before either arm runs. Cases retire before observation. Two runs per row plus eight ledger or recovery steps. Per step: 16 MiB output, reads up to six times both files plus 128 MiB and 2 MiB per media row plus twice the sealed PCM bytes, 16 billion work units plus 32 per authorized read byte and 8192 per PCM byte.")
     Text("Use a qualified result only for "+capability+". Leave off to retain the trial for inspection.")
     Switch(checked=route,onCheckedChange={route=it},enabled=active==null)
     Button(enabled=active==null&&text.isNotBlank()&&(!media||references.isNotEmpty())&&(memory.toLongOrNull()?:0)>0,

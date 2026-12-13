@@ -29,27 +29,20 @@ private object ScopedProduction {
             require(it.isNotBlank()&&NexusCorpusProtocol.utf8(it).size<=limit){"Enter 1–$limit UTF-8 bytes"}
         }
         fun words(raw:String)=if(raw.isBlank())emptyList()else raw.trim().split(Regex("\\s+"))
-        val row=JSONObject().put("brief",bounded(request,when(profile){
-            "E01","E02","E03","E04"->46
-            "E05"->94
-            "E06"->456
-            "E08"->32
-            "E09"->90
-            else->error("Unsupported operation")
-        }))
+        val row=JSONObject().put("brief",bounded(request,1048576))
         when(profile){
-            "E03"->row.put("argument",bounded(argument,126))
+            "E03"->row.put("argument",bounded(argument,1048576))
             "E04"->row.put("argument",argument.trim().toInt().also{require(it in 1..65535)})
-            "E05"->row.put("argument",bounded(argument,254))
+            "E05"->row.put("argument",bounded(argument,1048576))
             "E06"->{
                 val phones=words(argument).map(String::toInt)
-                require(phones.size<=4&&phones.all{it>=0})
+                require(phones.all{it>=0})
                 val score=JSONArray()
                 for(word in words(notes)){
                     val fields=word.split('/')
                     require(fields.size==2)
                     score.put(JSONObject().put("frequency_hz",fields[0].toDouble().also{require(it in 1.0..4000.0)})
-                        .put("samples",fields[1].toInt().also{require(it in 1..1536)}))
+                        .put("samples",fields[1].toInt().also{require(it>0)}))
                 }
                 require(score.length()==0||score.length()==phones.size)
                 row.put("argument",JSONArray(phones)).put("notes",score)
@@ -147,17 +140,17 @@ internal fun NexusScopedOperationsUi(profile:String){
         Text("Each request first replays one retired case privately. Changed output restores the original edition.")
         TextButton(enabled=active==null,onClick={produce(true)}){Text("Restore original operation")}
     }
-    OutlinedTextField(brief,{brief=it.take(456)},enabled=active==null,label={Text(if(profile=="E08")"What to locate" else "Instruction")})
+    OutlinedTextField(brief,{brief=it},enabled=active==null,label={Text(if(profile=="E08")"What to locate" else "Instruction")})
     val label=when(profile){
         "E03"->"Construction request"
         "E04"->"Frames per second"
         "E05"->"Score"
-        "E06"->"Phone IDs · up to four"
+        "E06"->"Phone IDs · signed inventory"
         "E09"->"Knowledge kind · K01–K07"
         else->null
     }
-    if(label!=null)OutlinedTextField(argument,{argument=it.take(254)},enabled=active==null,label={Text(label)})
-    if(profile=="E06")OutlinedTextField(notes,{notes=it.take(180)},enabled=active==null,label={Text("Hz/samples per phone · blank for speech")})
+    if(label!=null)OutlinedTextField(argument,{argument=it},enabled=active==null,label={Text(label)})
+    if(profile=="E06")OutlinedTextField(notes,{notes=it},enabled=active==null,label={Text("Hz/samples per phone · blank for speech")})
     if(profile=="E08")OutlinedButton(enabled=active==null,onClick={picker.launch(arrayOf("image/*"))}){
         Text(if(image==null)"Choose an opaque image" else "Change image")
     }

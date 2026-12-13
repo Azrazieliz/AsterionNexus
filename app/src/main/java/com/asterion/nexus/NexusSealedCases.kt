@@ -103,26 +103,74 @@ internal object NexusSealedCases {
         return digest
     }
 
+    // Parse RIFF in a single pass. The immutable data page holds only the
+    // stereo samples. Hash both the complete source and the actual sample
+    // stream so a change of container metadata cannot create independence.
     private fun wave(c: Context, uri: Uri, rate: Int, signal: CancellationSignal): Pair<String, JSONObject> {
-        val digest = MessageDigest.getInstance("SHA-256")
-        val tmp = File.createTempFile("sealed-audio-", ".wav", c.cacheDir)
+        val dir = mediaDirectory(c)
+        val tmp = File.createTempFile("sealed-", ".pending", dir)
+        val source = MessageDigest.getInstance("SHA-256")
+        val pcm = MessageDigest.getInstance("SHA-256")
+        var frames = 0L
         try {
-            tmp.outputStream().use { out ->
-                requireNotNull(c.contentResolver.openInputStream(uri)).use { input ->
-                    val block = ByteArray(32768)
-                    var size = 0
-                    while (true) {
+            FileOutputStream(tmp).use { out ->
+                val raw = requireNotNull(c.contentResolver.openInputStream(uri))
+                java.io.DataInputStream(java.security.DigestInputStream(raw.buffered(), source)).use { input ->
+                    fun tag() = String(ByteArray(4).also { input.readFully(it) }, Charsets.US_ASCII)
+                    fun u32() = Integer.reverseBytes(input.readInt()).toLong() and 0xffffffffL
+                    fun u16() = java.lang.Short.reverseBytes(input.readShort()).toInt() and 65535
+                    require(tag() == "RIFF")
+                    var left = u32() - 4
+                    require(tag() == "WAVE")
+                    var format = false
+                    val block = ByteArray(65536)
+                    while (left > 0) {
                         signal.throwIfCanceled()
-                        val n = input.read(block)
-                        if (n < 0) break
-                        size += n
-                        require(size <= 512 * 1024) { "Choose a reference WAV under 512 KiB" }
-                        digest.update(block, 0, n)
-                        out.write(block, 0, n)
+                        require(left >= 8)
+                        val key = tag()
+                        val size = u32()
+                        val padded = size + size % 2
+                        require(padded <= left - 8)
+                        left -= padded + 8
+                        var remaining = size
+                        if (key == "fmt ") {
+                            require(!format && size >= 16 && u16() == 1 && u16() == 2 && u32() == rate.toLong() &&
+                                u32() == 4L * rate && u16() == 4 && u16() == 16) { "Use stereo PCM16 WAV at $rate Hz" }
+                            format = true
+                            remaining -= 16
+                        }
+                        if (key == "data") {
+                            require(format && frames == 0L && size >= 512 && size % 4 == 0L)
+                            require(NexusPhoneBudget.spendable(dir) >= size) { "Insufficient private space for sealed PCM" }
+                            frames = size / 4
+                        }
+                        while (remaining > 0) {
+                            signal.throwIfCanceled()
+                            val n = minOf(block.size.toLong(), remaining).toInt()
+                            input.readFully(block, 0, n)
+                            if (key == "data") {
+                                if (remaining % (4*MIB) < block.size) require(NexusPhoneBudget.spendable(dir) >= remaining)
+                                pcm.update(block, 0, n)
+                                out.write(block, 0, n)
+                            }
+                            remaining -= n
+                        }
+                        if (padded != size) input.readUnsignedByte()
                     }
+                    require(frames >= 128 && input.read() == -1)
                 }
+                out.fd.sync()
             }
-            return p.hex(digest.digest()) to NexusProductionComparison.wave(tmp, rate, signal)
+            val digest = p.hex(pcm.digest())
+            val target = File(dir, "$digest.pcm")
+            synchronized(this) {
+                if (!target.exists()) require(tmp.renameTo(target))
+                val fd = android.system.Os.open(dir.path, android.system.OsConstants.O_RDONLY, 0)
+                try { android.system.Os.fsync(fd) } finally { android.system.Os.close(fd) }
+            }
+            require(hash(target, 4L * frames, signal) == digest)
+            return p.hex(source.digest()) to JSONObject().put("shape", JSONArray(listOf(1L, 2L, frames)))
+                .put("sampleRate", rate).put("pcm", digest)
         } finally { tmp.delete() }
     }
 
@@ -181,14 +229,14 @@ internal object NexusSealedCases {
                 "E05" -> input.put("argument", requiredText(f[2], MIB.toInt()))
                 "E06" -> {
                     val phones = words(f[2]).map(String::toInt)
-                    require(phones.size <= 4 && phones.all { it >= 0 })
+                    require(phones.all { it >= 0 })
                     val notes = JSONArray()
                     for (token in words(f[3])) {
                         val parts = token.split('/')
                         require(parts.size == 2)
                         val hz = parts[0].toDouble()
                         val samples = parts[1].toInt()
-                        require(hz in 1.0..4000.0 && samples in 1..1536)
+                        require(hz in 1.0..4000.0 && samples > 0)
                         notes.put(JSONObject().put("frequency_hz", hz).put("samples", samples))
                     }
                     val song = notes.length() > 0
@@ -231,7 +279,7 @@ internal object NexusSealedCases {
             if (filename != null) {
                 val uri = filesByName.getValue(filename)
                 val (source, projection) = if (profile in setOf("E01", "E02", "E08")) {
-                    val view = NexusVisualKnowledge.projection(c, uri, signal)
+                    val view = NexusVisualKnowledge.projection(c, uri, signal, review = profile != "E08")
                     val projection = if (profile == "E08") {
                         JSONObject().put("image", NexusProductionComparison.localizationTensor(view))
                     } else {
@@ -240,11 +288,12 @@ internal object NexusSealedCases {
                         require(rgba.length == 8192 && rgba.chunked(8).all { it.endsWith("ff") }) {
                             "Choose an opaque image reference"
                         }
-                        JSONObject().put("target", JSONObject().put("rgba", rgba))
+                        JSONObject().put("target", JSONObject().put("rgba", rgba).put("detail",view.getJSONObject("detail")))
                     }
                     view.getString("sha256") to projection
                 } else {
                     val (digest, samples) = wave(c, uri, if (profile == "E05") 16000 else 8000, signal)
+                    row.put("pcmBytes", samples.getJSONArray("shape").getLong(2)*4L)
                     digest to JSONObject().put("target", samples)
                 }
                 require(originalHashes.add(source)) { "A reference file is duplicated" }

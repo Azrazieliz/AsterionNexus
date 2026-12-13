@@ -42,7 +42,7 @@ internal object NexusVisualKnowledge {
     }
     fun label(row:JSONObject)=row.getString("profile")+" · "+row.optString("title",row.getString("namespace")).take(80)+" · "+row.getString("revision").take(10)
 
-    fun projection(c:Context,uri:Uri,signal:CancellationSignal,detail:Boolean=false):JSONObject{
+    fun projection(c:Context,uri:Uri,signal:CancellationSignal,detail:Boolean=false,review:Boolean=false):JSONObject{
         val tmp=File.createTempFile("study-",null,c.cacheDir)
         try{
             val digest=MessageDigest.getInstance("SHA-256")
@@ -85,7 +85,7 @@ internal object NexusVisualKnowledge {
             }
             return try{
                 JSONObject().put("sha256",p.hex(digest.digest())).put("rgba",project(32))
-                    .apply{if(detail)put("detailRgba",project(64))}
+                    .apply{if(detail)put("detailRgba",project(64));if(review)put("detail",NexusReferenceDetail.measure(tmp,signal))}
                 .put("width",options.outWidth).put("height",options.outHeight)
             }finally{bitmap.recycle()}
         }finally{tmp.delete()}

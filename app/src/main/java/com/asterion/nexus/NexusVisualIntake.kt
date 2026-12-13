@@ -125,7 +125,7 @@ internal object NexusVisualIntake {
         val radiometric = profile == Profile.RADIOMETRIC
         require(owner.size == 91 && p.hex(owner).startsWith("3059301306072a8648ce3d020106082a8648ce3d03010703420004"))
         require(selection.notBefore > 0 && selection.expires > selection.notBefore && plain(selection.boundaries, 1024))
-        require(selection.originals.size in 4..7 && selection.heldOut.size in 1..64)
+        require(selection.originals.size in 4..7 && selection.heldOut.isNotEmpty())
         val entries = selection.originals.map {
             val max = when (it.role) {
                 "annotation" -> 16384

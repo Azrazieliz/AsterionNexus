@@ -53,7 +53,7 @@ internal object NexusVisualRights {
             KeyFactory.getInstance("EC").generatePublic(X509EncodedKeySpec(owner)).encoded.contentEquals(owner))
         val entries = roster.getJSONArray("selection")
         val excluded = roster.getJSONArray("heldOut")
-        require(entries.length() == files.size && excluded.length() in 1..64)
+        require(entries.length() == files.size && excluded.length() > 0)
         val allowed = files.mapIndexed { i, file ->
             Original(file.role, file.reference, file.raw, record(entries.getJSONObject(i), file.role))
         }
