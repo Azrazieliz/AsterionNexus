@@ -214,6 +214,9 @@ private fun IdentificationEvidence(context:Context,file:NexusIntegratedResults.S
             val spread=match.getDouble("observedSpread")
             Text("Region ${match.getInt("region")+1} · "+String.format("RGB distance %.3f · source variation %.3f",delta,spread))
         }
+        row.optString("coverage").takeIf{it.isNotBlank()}?.let{state->
+            Text(state.replace('-',' ')+" · ${row.optInt("outsideMedianSpread")} beyond the median source distance")
+        }
         row.optJSONObject("taxonomy")?.let{authority->
             Text("K07 · "+authority.getString("revision").take(12)+" · "+authority.getString("association"))
             authority.optJSONArray("conflicts")?.let{conflicts->
@@ -221,6 +224,26 @@ private fun IdentificationEvidence(context:Context,file:NexusIntegratedResults.S
             }
             authority.optJSONObject("canonicalAttributes")?.let{known->
                 Text("Evidence-backed canonical families · ${known.length()}. These describe the candidate only.")
+            }
+            authority.optJSONObject("supportedFamilies")?.let{families->
+                Text("Unknown · ${authority.getJSONArray("unknown").length()}   Inapplicable · ${authority.getJSONArray("inapplicable").length()}")
+                val distinctions=row.optJSONArray("nextObservations")
+                if(distinctions!=null)for(i in 0 until distinctions.length()){
+                    val alternative=distinctions.getJSONObject(i)
+                    val checks=alternative.getJSONArray("check")
+                    Text("Compared with "+alternative.getString("other")+" · ${checks.length()} distinct families, "+
+                        "${alternative.getJSONArray("overlap").length()} overlapping, ${alternative.getJSONArray("incomparable").length()} unresolved")
+                    for(j in 0 until checks.length()){
+                        val family=checks.getString(j)
+                        val v=families.getJSONObject(family)
+                        val values=v.getJSONArray("values")
+                        val labels=(0 until values.length()).joinToString{values.getString(it)}
+                        val interval=v.optJSONObject("range")?.let{r->
+                            " ${r.getDouble("lower")}–${r.getDouble("upper")} ${r.getString("unit")} · ${r.getString("frame")}"
+                        }.orEmpty()
+                        Text("Check $family · $labels$interval · ${v.getInt("evidenceCount")} evidence entries")
+                    }
+                }
             }
         }
         Text("No identity decision or taxonomy change follows from this comparison.")

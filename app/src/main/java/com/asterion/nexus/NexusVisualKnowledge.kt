@@ -397,15 +397,30 @@ internal object NexusVisualKnowledge {
                     if(association=="exact"){
                         val attributes=checkNotNull(entry).getJSONObject("attributes")
                         val known=JSONObject()
+                        val supported=JSONObject()
+                        val absent=JSONArray()
+                        val inapplicable=JSONArray()
                         val disputes=JSONArray()
                         for(family in attributes.keys()){
                             val attribute=attributes.getJSONObject(family)
                             when(attribute.getString("status")){
-                                "known"->if((attribute.optJSONArray("evidence")?.length()?:0)>0)known.put(family,attribute.optJSONArray("values"))
+                                "known"->{
+                                    val evidence=attribute.optJSONArray("evidence")?.length()?:0
+                                    val terms=attribute.optJSONArray("values")?:JSONArray()
+                                    val interval=attribute.optJSONObject("range")
+                                    require(evidence>0&&(terms.length()>0||interval!=null)){"Canonical evidence unavailable"}
+                                    known.put(family,terms)
+                                    supported.put(family,JSONObject().put("values",terms).put("range",interval)
+                                        .put("evidenceCount",evidence))
+                                }
                                 "conflicted"->disputes.put(family)
+                                "unknown"->absent.put(family)
+                                "inapplicable"->inapplicable.put(family)
+                                else->error("Unsupported canonical evidence state")
                             }
                         }
                         result.put("canonicalAttributes",known).put("conflicts",disputes)
+                            .put("supportedFamilies",supported).put("unknown",absent).put("inapplicable",inapplicable)
                     }
                     rule.put("taxonomy",result)
                 }
