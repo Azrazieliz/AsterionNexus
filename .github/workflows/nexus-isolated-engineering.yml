@@ -34,6 +34,7 @@ jobs:
           test "$(git -C vendor/asterion-format rev-parse HEAD^{tree})" = 32c98dd12033115a46c1e0c73d5c2bf807952306
           python3 scripts/admit_asterion_runtime.py check-source "$PWD"
       - name: Compile and link Files host runtime
+        id: host-link
         working-directory: vendor/asterion-format
         run: |
           set -euxo pipefail
@@ -46,13 +47,14 @@ jobs:
             nm -D --defined-only native/target/debug/libasterion_store.so | grep -F " $sym"
           done
       - name: C host ABI smoke
+        if: ${{ !cancelled() && steps.host-link.outcome == 'success' }}
         working-directory: vendor/asterion-format
         run: |
           set -euxo pipefail
           cc -I native/include native/qa/header.c -L native/target/debug -lasterion_store -o "$RUNNER_TEMP/asterion-c-host"
           LD_LIBRARY_PATH="$PWD/native/target/debug" "$RUNNER_TEMP/asterion-c-host" '{"path":"samples/packages/FieldNotes.asterion"}'
       - name: JVM JNI smoke
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.host-link.outcome == 'success' }}
         working-directory: vendor/asterion-format
         run: |
           set -euxo pipefail
@@ -60,6 +62,12 @@ jobs:
           mkdir -p "$RUNNER_TEMP/asterion-java"
           javac -d "$RUNNER_TEMP/asterion-java" native/android/src/org/asterion/runtime/NativePackage.java native/qa/JniSmoke.java
           java -Djava.library.path="$PWD/native/target/debug" -cp "$RUNNER_TEMP/asterion-java" JniSmoke samples/packages/Acoustics.astk
+      - name: Registered native receipt and serialization regression
+        if: ${{ !cancelled() && steps.host-link.outcome == 'success' }}
+        working-directory: vendor/asterion-format
+        run: |
+          set -euxo pipefail
+          CARGO_PROFILE_TEST_DEBUG=0 CARGO_PROFILE_TEST_CODEGEN_UNITS=256 cargo +1.100.1 test --manifest-path native/Cargo.toml --locked --test checkpoint19_nexus_receipt -j 1
   android-native:
     runs-on: ubuntu-24.04
     timeout-minutes: 35
@@ -88,6 +96,19 @@ jobs:
           export AR_aarch64_linux_android="$bin/llvm-ar"
           export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$CC_aarch64_linux_android"
           cargo +1.100.1 check --manifest-path vendor/asterion-format/native/Cargo.toml --locked --lib --target aarch64-linux-android -j 2
+      - name: Acquire only the exact existing SentencePiece source pin
+        if: ${{ !cancelled() }}
+        run: |
+          set -euxo pipefail
+          rev=$(python3 -c 'import ast,pathlib; tree=ast.parse(pathlib.Path("scripts/prepare_nexus_translation.py").read_text()); print(next(ast.literal_eval(n.value) for n in tree.body if isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id=="SPM_REV" for t in n.targets)))')
+          test "$rev" = 17d7580d6407802f85855d2cc9190634e2c95624
+          spm=app/src/main/cpp/third_party/sentencepiece
+          mkdir -p "$spm"
+          git -C "$spm" init
+          git -C "$spm" remote add origin https://github.com/google/sentencepiece.git
+          git -C "$spm" fetch --depth=1 origin "$rev"
+          git -C "$spm" checkout --detach "$rev"
+          test "$(git -C "$spm" rev-parse HEAD)" = "$rev"
       - name: Compile Nexus Android C JNI adapters without app packaging
         if: ${{ !cancelled() }}
         run: |
@@ -100,6 +121,7 @@ jobs:
             "$cmake" --build "$RUNNER_TEMP/nexus-cmake" --target nexus_sentencepiece --parallel 2
           else
             echo "BLOCKED: Exact SentencePiece source is not materialized."
+            exit 1
           fi
       - name: Licensed integrated Android runtime gate
         if: ${{ !cancelled() }}
@@ -145,11 +167,13 @@ jobs:
           cat "$RUNNER_TEMP/compile-plan.txt"
           if grep -E ':app:(assemble|bundle|install|package|sign)(Debug|Release|Preview|Pilot|Phonepilot|Fieldpilot|Providerpilot|Acceptance)( |$)' "$RUNNER_TEMP/compile-plan.txt"; then exit 2; fi
           gradle --no-daemon --max-workers=1 '-Dorg.gradle.jvmargs=-Xmx4g -Dfile.encoding=UTF-8' -Pkotlin.compiler.execution.strategy=in-process -PnexusSourceVerification=true :app:compileDebugKotlin :app:compileDebugJavaWithJavac --stacktrace
-      - name: Targeted runtime contract and admission regressions
+      - name: Targeted runtime admission regressions
+        if: ${{ !cancelled() }}
+        run: python3 scripts/test_admit_asterion_runtime.py
+      - name: Targeted JVM bridge and admission regressions
         if: ${{ !cancelled() }}
         run: |
           set -euxo pipefail
-          python3 scripts/test_admit_asterion_runtime.py
           gradle --no-daemon --max-workers=1 '-Dorg.gradle.jvmargs=-Xmx4g -Dfile.encoding=UTF-8' -Pkotlin.compiler.execution.strategy=in-process -PnexusSourceVerification=true :app:testDebugUnitTest --tests '*NexusCreatorRuntimeContractTest' --tests '*NexusExecutableAdmissionTest' --stacktrace
       - name: Confirm no installable application output
         if: always()
