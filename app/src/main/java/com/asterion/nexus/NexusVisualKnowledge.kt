@@ -191,10 +191,13 @@ internal object NexusVisualKnowledge {
             return
         }
         if(profile=="K05"){
-            val tensor=JSONObject("""{"shape":[1,1,5],"values":[0,0.5,-0.5,0,0]}""")
+            val input=JSONArray()
+            repeat(640){i->input.put((if(i<320)0.1 else 0.3)*kotlin.math.sin(i*0.2))}
+            val tensor=JSONObject().put("shape",JSONArray().put(1).put(1).put(input.length())).put("values",input)
             val result=invoke(native,"artist.apply",JSONObject().put("strength",1).put("sampleRate",16000).put("media",tensor)).getJSONObject("media")
             val samples=result.getJSONArray("values")
-            require(result.getJSONArray("shape").toString()=="[1,1,5]"&&samples.length()==5&&(0..4).all{samples.getDouble(it).isFinite()})
+            require(result.getJSONArray("shape").toString()==tensor.getJSONArray("shape").toString()&&
+                samples.length()==input.length()&&(0 until samples.length()).all{samples.getDouble(it).isFinite()})
             return
         }
         if(profile=="K06"){

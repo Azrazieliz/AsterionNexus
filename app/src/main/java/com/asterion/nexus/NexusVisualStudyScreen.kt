@@ -213,7 +213,19 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
                     val shift=assessment.getJSONArray("offset")
                     listOf("Below 200 Hz","200–900 Hz","900–3000 Hz","Above 3000 Hz").forEachIndexed{i,band->
                         val d=shift.getDouble(i)
-                        Text(band+" · "+if(d==0.0)"insufficient agreement" else String.format("%+.2f dB",d*20/kotlin.math.ln(10.0)))
+                        Text(band+" · "+if(d==0.0)"unchanged" else String.format("%+.2f dB",d*20/kotlin.math.ln(10.0)))
+                    }
+                    assessment.optJSONArray("alternatives")?.let{choices->
+                        Text("Rendered control · band and level spread errors in log amplitude")
+                        fun metric(choice:JSONObject)=String.format("%.4f",choice.getDouble("bandMAE"))+
+                            if(choice.isNull("levelSpreadError"))" · spread unavailable" else String.format(" · %.4f",choice.getDouble("levelSpreadError"))
+                        assessment.optJSONObject("previous")?.let{old->Text("Previous · "+metric(old))}
+                        for(i in 0 until choices.length()){
+                            val choice=choices.getJSONObject(i)
+                            val settings=if(i==0)"Unchanged" else String.format("Spectrum %.0f%% · dynamics %+.2f",
+                                100*choice.getDouble("spectralStrength"),choice.getDouble("levelExponent"))
+                            Text((if(i==assessment.getInt("selected"))"✓ " else "")+settings+" · "+metric(choice))
+                        }
                     }
                     Text("The difference may include recording conditions and genre conventions.")
                 }

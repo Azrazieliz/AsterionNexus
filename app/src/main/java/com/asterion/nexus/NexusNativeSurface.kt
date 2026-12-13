@@ -470,7 +470,7 @@ internal class NexusNativeSurface(
                                     .setTitle(if(entries.isEmpty())"No compatible Knowledge retained" else when(pin.profile){
                                         "E08"->"Character comparisons and optional K07 reference"
                                         "E07"->"Associations from written examples"
-                                        "E05"->"Artist spectral contrast"
+                                        "E05"->"Artist spectral and dynamic contrast"
                                         "E06"->"Attributed vocal balance · generated identity unverified"
                                         "E03"->"Surface textures and paired XYZ proportions"
                                         "E04"->"Motion timing and frame rendering"
