@@ -204,10 +204,51 @@ internal object NexusVisualIntake {
         })
     }
 
+    // Restrict growth to the causal suffix of the pinned graph. Inverse
+    // memory may have exactly as many rows as the old query window.
+    private fun growDecoder(graph:JSONObject,old:Int,next:Int){
+        val tokens=graph.getJSONObject("inputs").getJSONObject("tokens").getJSONArray("shape")
+        require(tokens.length()==2&&tokens.getInt(1)==old&&next in (old+1)..512)
+        val rows=graph.getJSONArray("nodes")
+        val changing=mutableSetOf("tokens")
+        var position=false
+        var causal=false
+        for(i in 0 until rows.length()){
+            val node=rows.getJSONObject(i)
+            val op=node.getString("op")
+            val args=node.getJSONArray("inputs")
+            val attrs=node.getJSONObject("attrs")
+            val grid=op=="position_grid"&&changing.size>1&&attrs.getJSONArray("spatial").toString()=="[$old]"
+            if(!grid&&(0 until args.length()).none{args.getString(it) in changing})continue
+            val shape=node.getJSONArray("shape")
+            require(shape.length()==3&&shape.getInt(0)==1&&shape.getInt(1)==old)
+            if(grid){
+                require(!position)
+                position=true
+                attrs.getJSONArray("shape").put(1,next)
+                attrs.getJSONArray("spatial").put(0,next)
+            }else{
+                require(args.getString(0) in changing&&op in setOf("embedding","add","linear","rms_norm","silu","mul","attention"))
+                if(op=="attention"&&args.getString(1) in changing){
+                    require(attrs.getBoolean("causal")&&args.getString(2) in changing)
+                    causal=true
+                }
+            }
+            shape.put(1,next)
+            changing.add(node.getString("id"))
+        }
+        require(causal&&position&&graph.getJSONObject("outputs").getString("logits") in changing)
+        tokens.put(1,next)
+    }
+
     /** A V1 in-process container only. Stage it with NexusCreatorSpans before
      * the authorized host signs any immutable V2 request. No URI crosses JNI. */
     fun request(asset: ByteArray, selection: Selection, pinnedOwnerSpki: ByteArray, approved: Pin,
-                signature: ByteArray, now: Long, check: () -> Unit): JSONObject {
+                signature: ByteArray, now: Long, check: () -> Unit): JSONObject =
+        prepare(asset,selection,pinnedOwnerSpki,approved,signature,now,null,check)
+
+    fun prepare(asset:ByteArray,selection:Selection,pinnedOwnerSpki:ByteArray,approved:Pin,
+                signature:ByteArray,now:Long,prior:JSONObject?,check:()->Unit):JSONObject {
         check()
         val owner = pinnedOwnerSpki.clone()
         requireCurrent(selection, owner, approved, signature, now)
@@ -226,8 +267,25 @@ internal object NexusVisualIntake {
         val inputs = opened.entries
         fun sha(role: String) = inputs.getValue(role).provenance.sha256
         val teachers = listOfNotNull(inputs[profile.direct], inputs["radiometric-inverse"])
-        val lexer = NexusVisualTokenizer.acquire(teachers.map { it.data },
-            source.getJSONObject("ownedArchitecture").getInt("vocabulary"), check)
+        val docs=teachers.map{it.data}
+        val vocab=source.getJSONObject("ownedArchitecture").getInt("vocabulary")
+        val lexer=if(prior==null)NexusVisualTokenizer.acquire(docs,vocab,check)else{
+            val rules=prior.getJSONObject("ownedAssets").getJSONObject("tokenizer").getJSONArray("merges")
+            NexusVisualTokenizer.reuse(docs,vocab,rules,check)
+        }
+        for((i,teacher)in teachers.withIndex()){
+            val inverse=i==1
+            val key=if(inverse)"tokenCapacity" else "token_capacity"
+            fun window(row:JSONObject)=if(inverse)row.getJSONObject("inverse")else row
+            val original=window(selected).getInt(key)
+            val inherited=prior?.let{window(it.getJSONObject("imageProfile")).getInt(key)}?:original
+            val extent=maxOf(original,inherited,((lexer.required(i)+31)/32)*32)
+            require(extent<=512){"The complete teaching example exceeds 512 decoder positions with this vocabulary"}
+            if(extent>original){
+                growDecoder(architecture.getJSONObject("programs").getJSONObject(teacher.role),original,extent)
+                window(selected).put(key,extent)
+            }
+        }
         val catalog = JSONObject()
         val pins = (listOf("source", "target") + opened.fit.drop(1)).associateWith { role ->
             check()

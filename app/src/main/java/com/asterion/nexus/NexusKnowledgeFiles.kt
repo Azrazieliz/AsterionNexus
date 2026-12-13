@@ -175,7 +175,11 @@ internal object NexusKnowledgeFiles {
                         val closure=JSONObject(reopened.request("{\"method\":\"verifyClosure\",\"semanticTables\":true}"))
                         require(closure.getBoolean("complete"))
                         if(parents!=null)NexusVisualKnowledge.checkOperation(reopened,profile)
-                        closure.getString("signedManifestChunk")
+                        val report=closure.getJSONObject("report")
+                        require(report.getString("namespace")==namespace&&report.getString("profile")==profile&&
+                            report.getString("revision")==result.getString("revision")&&report.getLong("ignoredTailBytes")==0L&&
+                            report.getLong("physicalBytes")==target.length()&&report.getLong("committedBytes")==target.length())
+                        report.getString("signedManifestChunk").also{require(p.sha.matches(it))}
                     }
                     val row=JSONObject().put("schema","nexus.operational-knowledge/1").put("namespace",namespace).put("profile",profile)
                         .put("revision",result.getString("revision")).put("sha256",sha).put("bytes",target.length())

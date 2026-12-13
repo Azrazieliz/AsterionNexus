@@ -146,6 +146,7 @@ internal object NexusImageComparison {
         require(current.binding.sha==baseline&&current.binding.namespace==pin.namespace)
         try{
             require(cases.size in 4..32&&cases.count{it.getString("purpose")=="novel"}>=2&&cases.count{it.getString("purpose")=="preserve"}>=2)
+            require(!row.getJSONObject("journal").has("capacityMigration")){"Decoder growth needs a separate structural comparison before activation"}
             val evidence=row.getJSONObject("imageEvidence")
             require(evidence.optBoolean("knownHistory")&&evidence.getString("comparison")==p.digest(spec)){"Missing prospective comparison binding or acquisition history"}
             independent(store.evidence(c,current.binding).getJSONObject("imageEvidence"),row.getJSONObject("imageEvidence"),cases)

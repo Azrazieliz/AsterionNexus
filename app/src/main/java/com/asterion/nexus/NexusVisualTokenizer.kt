@@ -8,6 +8,31 @@ import org.json.JSONObject
  * are replaced left-to-right without overlap, one learned rank at a time. */
 internal class NexusVisualTokenizer private constructor(val merges: JSONArray, private val rows: List<IntArray>) {
     companion object {
+        /** Never assign the embedding of an acquired merge to a new pair. */
+        fun reuse(documents:List<ByteArray>,vocabulary:Int,retained:JSONArray,check:()->Unit):NexusVisualTokenizer{
+            require(documents.size in 1..2&&documents.all{it.size in 1..6144}&&vocabulary in 264..768)
+            require(retained.length()<=vocabulary-264)
+            val rows=documents.map{raw->IntArray(raw.size){(raw[it].toInt() and 255)+8}}
+            val lengths=rows.map{it.size}.toIntArray()
+            for(i in 0 until retained.length()){
+                check()
+                val rule=retained.getJSONArray(i)
+                val code=i+264
+                val left=rule.getInt(0)
+                val right=rule.getInt(1)
+                require(rule.length()==2&&left in 8 until code&&right in 8 until code)
+                for((j,row)in rows.withIndex()){
+                    var at=0
+                    var out=0
+                    while(at<lengths[j]){
+                        if(at+1<lengths[j]&&row[at]==left&&row[at+1]==right){row[out++]=code;at+=2}
+                        else row[out++]=row[at++]
+                    }
+                    lengths[j]=out
+                }
+            }
+            return NexusVisualTokenizer(retained,rows.mapIndexed{i,row->row.copyOf(lengths[i])})
+        }
         fun acquire(documents: List<ByteArray>, vocabulary: Int, check: () -> Unit): NexusVisualTokenizer {
             require(documents.size in 1..2 && vocabulary in 264..768 && documents.all { it.size in 1..6144 })
             val rows = documents.map { raw -> IntArray(raw.size) { (raw[it].toInt() and 255) + 8 } }
@@ -51,9 +76,11 @@ internal class NexusVisualTokenizer private constructor(val merges: JSONArray, p
         }
     }
 
+    fun required(index:Int)=rows[index].size+1
+
     fun teach(fields: JSONObject, index: Int, capacity: Int) {
         val ids = rows[index]
-        require(ids.size + 1 <= capacity && capacity in 2..256) { "A complete teacher and EOS must fit the visual profile" }
+        require(ids.size + 1 <= capacity && capacity in 2..512) { "A complete teacher and EOS must fit the visual profile" }
         fun field(values: List<Int>, type: String) = JSONObject().put("shape", JSONArray(listOf(1, capacity)))
             .put("dtype", type).put("values", JSONArray(values))
         fields.put("tokens", field(List(capacity) { i -> if (i == 0) 1 else ids.getOrNull(i - 1) ?: 0 }, "int32"))

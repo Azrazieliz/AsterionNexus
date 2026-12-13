@@ -89,14 +89,15 @@ internal class NexusVisualForeground private constructor(
         signal.throwIfCanceled()
     }
 
-    override fun prepare(c: Context, signal: CancellationSignal): JSONObject {
+    override fun prepare(c:Context,signal:CancellationSignal)=prepareVisual(c,signal,null)
+    fun prepareVisual(c: Context, signal: CancellationSignal,prior:JSONObject?): JSONObject {
         val (input, signature) = reopen(c, signal)
         val graph = ByteArray(review.mode.bytes)
         DataInputStream(c.assets.open(review.mode.asset)).use {
             it.readFully(graph)
             require(it.read() == -1)
         }
-        return NexusVisualIntake.request(graph, input.selection, input.owner, review.pin, signature,
-            System.currentTimeMillis(), signal::throwIfCanceled)
+        return NexusVisualIntake.prepare(graph, input.selection, input.owner, review.pin, signature,
+            System.currentTimeMillis(), prior,signal::throwIfCanceled)
     }
 }

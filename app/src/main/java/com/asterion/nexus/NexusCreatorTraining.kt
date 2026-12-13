@@ -629,9 +629,18 @@ internal object NexusCreatorTraining {
         authorize()
         val drafts = NexusCreatorDrafts(c, id)
         return drafts.exclusive {
-            val reviewed = intake.prepare(c, signal)
             val journal = Journal(c,id,full=route)
-            val selection=journal.staged(0)?.json()?.getJSONObject("authority")
+            val signedRequest=journal.staged(0)
+            val selection=signedRequest?.json()?.getJSONObject("authority")
+            val reviewed=if(intake is NexusVisualForeground){
+                val previous=signedRequest?:NexusIntegratedExecutables.acquisition(c,route.profile)?.let{parent->
+                    Journal(c,parent.getString("job"),full=route).read(0).also{
+                        require(sha(it.raw)==parent.getString("requestSha256"))
+                    }
+                }
+                val source=previous?.json()?.getJSONObject("proposal")?.getJSONObject("architecture")?.getJSONObject("source")
+                intake.prepareVisual(c,signal,source)
+            }else intake.prepare(c,signal)
             val focus=if(selection==null)NexusIntegratedExecutables.focus(c,route.profile)
                 else selection.optString("refinementFocus").takeIf{it.isNotBlank()}
             if(focus!=null){
@@ -697,6 +706,7 @@ internal object NexusCreatorTraining {
                 .put("cumulative",parent!=null)
                 .apply{
                     if(focus!=null)put("refinementFocus",focus)
+                    checked.previous?.json()?.optJSONObject("refinementBase")?.optJSONObject("capacityMigration")?.let{put("capacityMigration",it)}
                     if(intake is NexusVisualForeground)put("visualScope",intake.approvalScope).put("comparison",journal.frozenComparison())
                     if(parent!=null)put("parentCheckpoint",parent.checkpointSha)
                 }
