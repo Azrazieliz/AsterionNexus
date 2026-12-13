@@ -161,6 +161,12 @@ internal object NexusProgressiveCanvas {
         }finally{d.recycle()}
     }
 
+    fun texture(source:File,destination:File,width:Int,height:Int,signal:CancellationSignal){
+        val raw=File(checkNotNull(destination.parentFile),"texture.rgba")
+        val layer=Layer(raw,width,height)
+        try{original(source,layer,signal);png(layer,destination,signal)}finally{raw.delete()}
+    }
+
     private fun png(layer:Layer,file:File,signal:CancellationSignal){
         DataOutputStream(file.outputStream().buffered(131072)).use{out->
             fun chunk(name:String,data:ByteArray,off:Int=0,len:Int=data.size){

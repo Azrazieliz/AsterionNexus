@@ -144,6 +144,10 @@ internal object NexusIntegratedResults {
         require(pin.kind=="integrated"&&pin.profile=="E05")
         retainStream(c,pin,source,record,"wav","audio/wav","Arrangement · ${record.getInt("bars")} bars")
     }
+    fun retainSurface(c:Context,pin:NexusPrivateReviewSource.Binding,source:File,record:JSONObject){
+        require(pin.kind=="integrated"&&pin.profile=="E03")
+        retainStream(c,pin,source,record,"glb","model/gltf-binary","Stereo surface · "+record.getInt("triangles")+" triangles")
+    }
     private fun retainStream(c:Context,pin:NexusPrivateReviewSource.Binding,source:File,record:JSONObject,
                              suffix:String,mime:String,title:String){
         require(record.getString("revision")==pin.revision&&record.getString("executable")==pin.sha)

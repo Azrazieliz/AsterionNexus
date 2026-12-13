@@ -452,6 +452,14 @@ internal class NexusNativeSurface(
             }
         }
         view=surface
+        if(integratedExecutable&&privateReview?.profile=="E03"){
+            val sourcePin=checkNotNull(privateReview)
+            panel.addView(Button(activity).apply{
+                text="Reconstruct from a calibrated stereo pair"
+                setOnClickListener{activity.startActivity(Intent(activity,NexusStereoActivity::class.java)
+                    .setData(NexusPrivateReviewSource.uri(activity,sourcePin)))}
+            })
+        }
         if(integratedExecutable&&privateReview?.profile=="E05"){
             val sourcePin=checkNotNull(privateReview)
             panel.addView(Button(activity).apply{
