@@ -62,13 +62,13 @@ internal fun NexusArchitectureGrowthUi(profile:String){
     else OutlinedTextField(heads,{heads=it},label={Text("Attention heads · 0 disables attention")},singleLine=true,enabled=!busy)
     val current=edge
     if(current!=null){
-        val nonlinear=setOf("silu","gelu","tanh")
+        val nonlinear=setOf("silu","relu","softplus","sigmoid","tanh")
         if(current.operator in nonlinear){
             Row{
                 Checkbox(replace,{replace=it;matchResponse=false;mirrors=emptyList()},enabled=!busy)
                 Text("Replace the "+current.operator+" representation")
             }
-            if(replace&&current.operator in setOf("silu","tanh")){
+            if(replace&&current.operator in setOf("silu","relu","softplus","sigmoid","tanh")){
                 Row{
                     Checkbox(matchResponse,{matchResponse=it},enabled=!busy)
                     Text("Match the old activation on this teaching graph during migration")

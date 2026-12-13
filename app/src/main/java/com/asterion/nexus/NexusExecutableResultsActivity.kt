@@ -155,6 +155,7 @@ class NexusExecutableResultsActivity:ComponentActivity(){
                         HorizontalDivider()
                         Text(file.name,style=MaterialTheme.typography.titleMedium)
                         Text(file.mime+" · "+file.bytes+" bytes",style=MaterialTheme.typography.bodySmall)
+                        if(profile=="E06"&&file.mime=="audio/wav"&&file.name.startsWith("Voice · "))NexusVoiceReview(applicationContext,file)
                         if(profile=="E08"&&file.mime=="application/json")IdentificationEvidence(applicationContext,file)
                         Row{
                             TextButton(enabled=!busy&&selected==null&&selectedKnowledge==null,onClick={

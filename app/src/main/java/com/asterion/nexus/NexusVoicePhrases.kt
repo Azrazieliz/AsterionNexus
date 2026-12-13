@@ -41,12 +41,15 @@ internal object NexusVoicePhrases {
         require(notes.isEmpty()||phones.size==notes.size)
         return JSONObject().put("language",locale).put("text",text).put("phones",JSONArray(phones)).put("notes",JSONArray(notes))
     }
-    fun produce(c:Context,pin:NexusPrivateReviewSource.Binding,script:String,seed:String,gapMs:Int,character:JSONObject?,
+    fun produce(c:Context,pin:NexusPrivateReviewSource.Binding,script:String,seed:String,gapMs:Int,character:JSONObject?,listening:Boolean,
                 signal:CancellationSignal,progress:(String)->Unit)=store.learningLease(c,pin.profile){
         require(pin.kind=="integrated"&&pin.profile=="E06"&&gapMs in 0..5000&&seed.isNotBlank())
         require(p.utf8(script).size<=131072)
         val lines=script.lines().filter{it.isNotBlank()}.map(::phrase)
         require(lines.isNotEmpty()&&lines.size<=1024)
+        val reference=if(listening)lines.joinToString(" "){it.getString("text")}.also{
+            NexusListeningReview.requireReference(it)
+        }else null
         val knowledge=NexusVisualKnowledge.production(c,"E06",listOfNotNull(character),signal)
         val identity=JSONObject().put("revision",pin.revision).put("executable",pin.sha)
             .put("schema","nexus.vocal-phrases/1").put("scriptDigest",p.digest(script))
@@ -147,6 +150,7 @@ internal object NexusVoicePhrases {
             signal.throwIfCanceled()
             identity.put("chain",chain).put("phrases",records).put("frames",frames).put("sampleRate",rate)
                 .put("channels",channels).put("intelligibility","unverified").put("canonicalIdentity",JSONObject.NULL)
+            if(reference!=null)identity.put("listeningReference",reference)
             NexusIntegratedResults.retainPhrases(c,pin,wave,identity,signal)
             // Cleanup follows durable retention. Only this run's private
             // windows are disposable. A stopped run reopens the same prefix.
@@ -162,6 +166,7 @@ internal fun NexusVoicePhraseEditor(activity:NexusArrangementActivity,pin:NexusP
     val scope=rememberCoroutineScope()
     var script by remember{mutableStateOf("")}
     var seed by remember{mutableStateOf("1")}
+    var listening by remember{mutableStateOf(false)}
     var gap by remember{mutableStateOf("120")}
     var status by remember{mutableStateOf("")}
     var inventory by remember{mutableStateOf("")}
@@ -197,13 +202,18 @@ internal fun NexusVoicePhraseEditor(activity:NexusArrangementActivity,pin:NexusP
             Checkbox(chosen===row,{chosen=if(it)row else null},enabled=idle)
             Text(NexusVisualKnowledge.label(row))
         }
+        Row{
+            Checkbox(listening,{listening=it},enabled=idle)
+            Text("Save the intended words privately for one listener transcription. Up to 2,048 normalized characters. Only the WAV is exported.")
+        }
+        Text("For singing, results also report measured pitch where a central window has a clear period. This cannot verify words.")
         Text("Repeat identical settings to resume. Completed phrases are retained privately. Allow space for two copies of up to 256 MiB each and 16 MiB for timelines and receipts.")
         if(idle)Button(enabled=inventory.isNotEmpty()&&script.isNotBlank()&&seed.isNotBlank(),onClick={
             val signal=CancellationSignal();active=signal
             scope.launch{
                 try{
                     withContext(Dispatchers.IO){
-                        NexusVoicePhrases.produce(c,pin,script,seed,gap.toInt(),chosen,signal){step->
+                        NexusVoicePhrases.produce(c,pin,script,seed,gap.toInt(),chosen,listening,signal){step->
                             scope.launch(Dispatchers.Main){if(active===signal)status=step}
                         }
                     }

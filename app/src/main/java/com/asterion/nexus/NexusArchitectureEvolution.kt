@@ -31,7 +31,7 @@ internal object NexusArchitectureEvolution {
                 val node=nodes.getJSONObject(i);val shape=node.getJSONArray("shape")
                 val spatial=shape.length()==4&&parent.getString("profile") in setOf("E01","E02")&&
                     node.optString("op") in setOf("conv","conv_transpose")
-                if(!spatial&&(shape.length() !in 2..3||node.optString("op") !in setOf("silu","gelu","tanh","add")))continue
+                if(!spatial&&(shape.length() !in 2..3||node.optString("op") !in setOf("silu","relu","softplus","sigmoid","tanh","add")))continue
                 val channels=shape.getInt(if(spatial)1 else shape.length()-1)
                 var positions=1L
                 for(axis in 0 until shape.length())if(axis!=if(spatial)1 else shape.length()-1)
@@ -55,11 +55,11 @@ internal object NexusArchitectureEvolution {
         val component=JSONObject().put("id",UUID.randomUUID().toString()).put("graph",edge.graph).put("edge",edge.id)
             .put("width",width).put("depth",depth).put("attentionHeads",heads).put("causal",edge.rank!=4)
         if(matchResponse){
-            require(replace&&edge.operator in setOf("silu","tanh"))
+            require(replace&&edge.operator in setOf("silu","relu","softplus","sigmoid","tanh"))
             component.put("matchResponse",edge.operator)
         }
         if(replace){
-            require((mirrors+edge).all{it.rank in 2..3&&it.operator in setOf("silu","gelu","tanh")})
+            require((mirrors+edge).all{it.rank in 2..3&&it.operator in setOf("silu","relu","softplus","sigmoid","tanh")})
             component.put("representation","replace-activation/1")
         }
         if(edge.rank==4){require(heads==0&&spatialKernel>0&&spatialKernel%2==1);component.put("spatialKernel",spatialKernel)}
