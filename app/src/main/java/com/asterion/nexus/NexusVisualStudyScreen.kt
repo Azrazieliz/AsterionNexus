@@ -43,11 +43,11 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
             TextButton(onClick={activity.finish()}){Text("‹  Workspace")}
             Text(NexusAstraExecutables.knowledge.getValue(type),style=MaterialTheme.typography.headlineSmall)
             Text(when(type){
-                "K02"->"Fit a colour transformation. Add three or more aligned before and after pairs, in alternating order."
-                "K03"->"Learn spatial light and colour relationships from at least three compositions."
-                else->"Learn tonal curves from at least three examples of the same rendering style."
+                "K02"->"Learn colour and local detail corrections. Add three or more aligned before and after pairs, in alternating order."
+                "K03"->"Learn spatial hierarchy, light and colour relationships from at least three compositions."
+                else->"Learn edge, shading and tonal behaviour from at least three examples of the same rendering style."
             })
-            Text("Use opaque images. File Creator studies 32 × 32 projections and reserves the final example or pair for comparison.")
+            Text("Use opaque images. File Creator studies colour at 32 × 32 and structure at up to 64 × 64 and reserves the final example or pair for comparison.")
             TextButton(enabled=enabled,onClick=other){Text("Open the full File Creator workspace")}
             for(row in available.filter{it.getString("profile")==type}){
                 OutlinedButton(enabled=enabled,onClick={
@@ -101,6 +101,32 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
                 TextButton(onClick={active?.cancel()}){Text("Cancel")}
             }
             if(message.isNotEmpty())Text(message)
+            (result?:prior)?.optJSONObject("comparison")?.let{report->
+                report.optJSONObject("structure")?.let{structure->
+                    Text(structure.getString("method")+" · "+report.getInt("detailExtent")+" px",style=MaterialTheme.typography.titleMedium)
+                    if(structure.has("supported")){
+                        Text("${structure.getInt("supported")} of 48 detail groups supported · "+
+                            "${structure.getJSONArray("contradictions").length()} conflicting · "+
+                            "${structure.getJSONArray("unobserved").length()} insufficiently observed")
+                        val values=structure.getJSONArray("detailRms")
+                        listOf("Fine","Intermediate","Broad").forEachIndexed{i,name->
+                            val energy=(0..15).map{values.getDouble(i*16+it)}.average()
+                            Text("$name · RMS contrast "+String.format("%.4f",energy))
+                        }
+                    }else{
+                        val choices=structure.getJSONArray("alternatives")
+                        Text(if(structure.getBoolean("active"))"Local correction selected" else "Colour fit retained without detail changes")
+                        for(i in 0 until choices.length()){
+                            val choice=choices.getJSONObject(i)
+                            val errors=choice.getJSONArray("channelMAE")
+                            Text((if(i==structure.getInt("selected"))"✓ " else "")+
+                                (if(i==0)"Colour only" else "Regularization "+choice.getDouble("ridge"))+
+                                " · mean absolute error "+String.format("%.4f",(0..2).map{errors.getDouble(it)}.average()))
+                        }
+                    }
+                    Text("Comparison used for selection. Semantic meaning and independent quality remain unverified.")
+                }
+            }
             result?.let{row->Button(onClick={activity.startActivity(NexusKnowledgeFiles.opening(c,row))}){Text("Inspect Knowledge")}}
         }
     }

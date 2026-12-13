@@ -4,14 +4,14 @@
   "completeContractAdmission": false,
   "reviewedConsumer": {
     "repository": "Azrazieliz/.asterion",
-    "branch": "work/nexus-autonomy-final-20261213",
-    "latestInspected": "9f1f7c943d5db1d4730157aaef9503262197f85d",
+    "branch": "work/nexus-knowledge-final-20261213",
+    "latestInspected": "c32d46bfdcbf9fa52f3fcdd0de58a75cf67fe072",
     "firstContractInspected": "f5a66222c04f5e8526db542a8b15c7dee50e6efb",
     "readOnly": true,
-    "nexusPinnedRuntime": "9f1f7c943d5db1d4730157aaef9503262197f85d",
-    "nexusPinnedRuntimeTree": "a359cb1e56d532d71d44c43999b674cee5f5587f",
+    "nexusPinnedRuntime": "c32d46bfdcbf9fa52f3fcdd0de58a75cf67fe072",
+    "nexusPinnedRuntimeTree": "03274a3cb682a7e2f1982c40e03bf795780941b0",
     "architectureReconciliationIssue": "https://github.com/Azrazieliz/.asterion/issues/2",
-    "previousNexusPinnedRuntime": "5e0fc3e5e1bbb817235a631108596a063833ef56",
+    "previousNexusPinnedRuntime": "9f1f7c943d5db1d4730157aaef9503262197f85d",
     "runtimeStatus": "Pre-compilation source with native visual Knowledge studies, exact dependency checks and signed visual rule composition. No execution or empirical qualification is asserted."
   },
   "authority": {

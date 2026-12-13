@@ -50,21 +50,24 @@ internal object NexusVisualKnowledge {
             options.inPreferredConfig=Bitmap.Config.ARGB_8888
             options.inScaled=false
             val bitmap=requireNotNull(BitmapFactory.decodeFile(tmp.path,options)){"Image decoding failed"}
-            val pixels=IntArray(32*32)
-            try{
-                val reduced=Bitmap.createScaledBitmap(bitmap,32,32,true)
-                try{reduced.getPixels(pixels,0,32,0,0,32,32)}
+            fun project(side:Int):String{
+                val pixels=IntArray(side*side)
+                val reduced=Bitmap.createScaledBitmap(bitmap,side,side,true)
+                try{reduced.getPixels(pixels,0,side,0,0,side,side)}
                 finally{if(reduced!==bitmap)reduced.recycle()}
-            }finally{bitmap.recycle()}
-            val digits="0123456789abcdef"
-            val rgba=buildString(8192){
-                for(argb in pixels){
-                    val v=Integer.rotateLeft(argb,8)
-                    for(shift in 28 downTo 0 step 4)append(digits[(v ushr shift) and 15])
+                val digits="0123456789abcdef"
+                return buildString(pixels.size*8){
+                    for(argb in pixels){
+                        val v=Integer.rotateLeft(argb,8)
+                        for(shift in 28 downTo 0 step 4)append(digits[(v ushr shift) and 15])
+                    }
                 }
             }
-            return JSONObject().put("sha256",p.hex(digest.digest())).put("rgba",rgba)
+            return try{
+                JSONObject().put("sha256",p.hex(digest.digest())).put("rgba",project(32))
+                    .put("detailRgba",project(64))
                 .put("width",options.outWidth).put("height",options.outHeight)
+            }finally{bitmap.recycle()}
         }finally{tmp.delete()}
     }
 
@@ -158,6 +161,8 @@ internal object NexusVisualKnowledge {
                 require(parent.getString("manifestChunk")==exact.getString("manifestChunk")&&
                     parent.getString("revision")==exact.getString("revision")&&parent.getString("profile")==exact.getString("profile")&&
                     parent.getDouble("strength")==exact.getDouble("strength")&&
+                    Json.parseToJsonElement(parent.optJSONObject("structure")?.toString()?:"null")==
+                        Json.parseToJsonElement(exact.optJSONObject("structure")?.toString()?:"null")&&
                     Json.parseToJsonElement(parent.getJSONObject("model").toString())==Json.parseToJsonElement(exact.getJSONObject("model").toString())){
                     "Embedded rule differs from its signed source"
                 }
