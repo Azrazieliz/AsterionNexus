@@ -43,7 +43,7 @@ class NexusExecutableResultsActivity:ComponentActivity(){
                 try{
                     files=withContext(Dispatchers.IO){NexusIntegratedResults.list(applicationContext,profile)}
                     candidates=withContext(Dispatchers.IO){NexusIntegratedExecutables.candidates(applicationContext,profile)}
-                    if(profile=="E09")knowledge=withContext(Dispatchers.IO){NexusKnowledgeFiles.entries(applicationContext)}
+                    if(profile=="E09")knowledge=withContext(Dispatchers.IO){NexusKnowledgeFiles.history(applicationContext)}
                 }
                 catch(problem:Exception){message=problem.message?:"Results unavailable";files=emptyList()}
             }
@@ -108,7 +108,38 @@ class NexusExecutableResultsActivity:ComponentActivity(){
                         HorizontalDivider()
                         Text(NexusInitialBaselines.profiles.getValue(row.getString("profile"))+" Knowledge",
                             style=MaterialTheme.typography.titleMedium)
-                        Text("Computational .asterion · quality acceptance pending",style=MaterialTheme.typography.bodySmall)
+                        Text(NexusVisualKnowledge.label(row))
+                        val digest=row.getString("sha256")
+                        val pins=row.optJSONArray("pins")
+                        if(pins!=null)for(i in 0 until pins.length()){
+                            val parent=pins.getJSONObject(i)
+                            Text("Uses "+parent.getString("profile")+" · "+parent.getString("revision").take(12))
+                        }
+                        val consumers=knowledge.filter{candidate->
+                            val used=candidate.optJSONArray("pins")
+                            used!=null&&(0 until used.length()).any{used.getJSONObject(it).getString("sha256")==digest}
+                        }
+                        if(consumers.isNotEmpty())Text("Pinned by "+consumers.joinToString{NexusVisualKnowledge.label(it)})
+                        if(row.getBoolean("selected"))Text("Selected · quality pending review")
+                        else{
+                            val successor=row.optString("previousSha").isNotEmpty()&&row.optString("previousSha")==row.getString("activeSha")
+                            Text(if(successor)"Successor awaiting selection" else "Retained revision")
+                            Text("Switching preserves other revisions and their exact dependencies.")
+                            OutlinedButton(enabled=!busy,onClick={
+                                busy=true
+                                scope.launch{
+                                    try{
+                                        knowledge=withContext(Dispatchers.IO){
+                                            NexusKnowledgeFiles.select(applicationContext,row,row.getString("activeSha"),android.os.CancellationSignal())
+                                            NexusKnowledgeFiles.history(applicationContext)
+                                        }
+                                        message="Selected revision "+row.getString("revision").take(12)
+                                    }catch(e:Exception){message=e.message?:"Cannot select revision"}
+                                    catch(_:LinkageError){message="Native runtime unavailable"}
+                                    finally{busy=false}
+                                }
+                            }){Text(if(successor)"Use successor" else "Restore this revision")}
+                        }
                         TextButton(onClick={startActivity(NexusKnowledgeFiles.opening(this@NexusExecutableResultsActivity,row))}){
                             Text("Open and operate Knowledge")
                         }

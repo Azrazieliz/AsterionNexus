@@ -246,7 +246,9 @@ internal object NexusVisualKnowledge {
     fun create(c:Context,type:String,brief:String,uris:List<Uri>,prior:JSONObject?,reuse:List<JSONObject>,signal:CancellationSignal,fps:Int,artist:String,progress:(String)->Unit):JSONObject{
         require(type in roles&&brief.isNotBlank()&&brief.length<=4096&&uris.isNotEmpty())
         val creator=checkNotNull(NexusIntegratedExecutables.reconcile(c,"E09",signal)){"File Creator needs a learned revision"}
-        val previous=prior?.let{require(it.getString("profile")==type);study(c,it,signal).record}
+        val predecessor=prior?.let{require(it.getString("profile")==type);study(c,it,signal)}
+        val previous=predecessor?.record
+        require(previous==null||reuse.isEmpty()){"Revisions preserve all existing dependencies"}
         val originals=previous?.getJSONArray("originals")?:JSONArray()
         require(originals.length()+uris.size<=16){"A study holds up to 16 originals"}
         if(type=="K06"&&previous!=null)require(previous.getJSONObject("evaluation").getJSONObject("motion").getInt("clockHz")==fps){"Match the existing frame rate"}
@@ -270,6 +272,7 @@ internal object NexusVisualKnowledge {
         val request=JSONObject().put("method","nativeVisualStudy").put("expected",creator.binding.revision)
             .put("derivative",type).put("target",namespace).put("instruction",brief.trim())
             .put("fps",fps).put("originals",originals).put("parents",parents)
+        predecessor?.let{request.put("predecessor",it.rule)}
         val raw=read(c,creator.binding,signal){it.request(request.toString())}
         val candidate=Json.parseToJsonElement(raw).jsonObject.toMutableMap()
         require(candidate.getValue("namespace").jsonPrimitive.content==namespace&&candidate.getValue("derivative").jsonPrimitive.content==type)

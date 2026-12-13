@@ -55,6 +55,47 @@ internal object NexusKnowledgeFiles {
     fun entries(c:Context):List<JSONObject> = root(c).listFiles().orEmpty().filter{it.isDirectory&&it.canonicalFile==it&&p.sha.matches(it.name)}.mapNotNull{dir->
         runCatching{read(File(dir,"head.json"))}.getOrNull()
     }
+    /** Each retained file owns its immutable row. Only the selection pointer
+     * is mutable. Unselected successors survive cancellation and restart. */
+    fun history(c:Context):List<JSONObject> = root(c).listFiles().orEmpty().filter{
+        it.isDirectory&&it.canonicalFile==it&&p.sha.matches(it.name)
+    }.flatMap{dir->
+        val active=runCatching{binding(read(File(dir,"head.json")))}.getOrNull()
+        dir.listFiles().orEmpty().filter{it.extension=="json"&&p.sha.matches(it.nameWithoutExtension)&&it.canonicalFile==it}.mapNotNull{entry->
+            runCatching{
+                val pin=binding(read(entry))
+                require(p.digest(pin.namespace)==dir.name&&pin.sha==entry.nameWithoutExtension)
+                metadata(c,pin).put("selected",active==pin).put("activeSha",active?.sha?:"")
+            }.getOrNull()
+        }
+    }.sortedWith(compareBy<JSONObject>{it.getString("namespace")}.thenByDescending{it.getBoolean("selected")}.thenByDescending{it.optLong("created")})
+
+    fun select(c:Context,requested:JSONObject,expected:String,signal:CancellationSignal){
+        val pin=binding(requested)
+        val dir=folder(c,pin.namespace)
+        RandomAccessFile(File(dir,"write.lock"),"rw").use{handle->
+            (handle.channel.tryLock()?:error("Knowledge is being revised")).use{
+                val head=File(dir,"head.json")
+                val active=if(head.exists()||File(head.path+".bak").exists())binding(read(head))else null
+                require((active?.sha?:"")==expected){"The selected revision changed. Refresh before switching."}
+                val row=metadata(c,pin)
+                require(active==null||active.profile==pin.profile)
+                if(row.optBoolean("visual"))NexusVisualKnowledge.resolve(c,listOf(row),signal)
+                NexusVisualKnowledge.read(c,pin,signal){native->
+                    val closure=JSONObject(native.request("""{"method":"verifyClosure","semanticTables":true}"""))
+                    val report=closure.getJSONObject("report")
+                    require(closure.getBoolean("complete")&&report.getString("signedManifestChunk")==row.getString("manifestChunk")&&
+                        report.getString("namespace")==pin.namespace&&report.getString("revision")==pin.revision&&
+                        report.getString("profile")==pin.profile&&report.getLong("ignoredTailBytes")==0L&&
+                        report.getLong("physicalBytes")==pin.bytes&&report.getLong("committedBytes")==pin.bytes)
+                    require(JSONObject(native.request("""{"method":"derivativeValidate"}""")).getString("state")=="structurally-admissible")
+                    if(row.optBoolean("visual"))NexusVisualKnowledge.checkOperation(native,pin.profile)
+                }
+                signal.throwIfCanceled()
+                save(head,row)
+            }
+        }
+    }
     fun opening(c:Context,row:JSONObject):Intent{
         val pin=binding(row);metadata(c,pin)
         return Intent(c,NexusNativeAsterionActivity::class.java).setData(NexusPrivateReviewSource.uri(c,pin))
@@ -199,7 +240,17 @@ internal object NexusKnowledgeFiles {
                         row.put("visual",true).put("title",study.getString("instruction")).put("comparison",study.getJSONObject("evaluation"))
                     }
                     signal.throwIfCanceled()
-                    save(File(directory,sha+".json"),row);save(head,row)
+                    row.put("created",System.currentTimeMillis()).put("previousSha",old?.getString("sha256")?:"")
+                    row.put("pins",JSONArray().apply{
+                        for(i in 0 until deps.length()){
+                            val dep=deps.getJSONObject(i)
+                            put(JSONObject().put("namespace",dep.getString("namespace")).put("revision",dep.getString("revision"))
+                                .put("profile",dep.getJSONObject("policy").getString("profile")).put("sha256",dep.getJSONObject("policy").getString("sha256")))
+                        }
+                    })
+                    save(File(directory,sha+".json"),row)
+                    if(old==null)save(head,row)
+                    row.put("selected",old==null)
                     row
                 }
             }finally{stage.delete()}

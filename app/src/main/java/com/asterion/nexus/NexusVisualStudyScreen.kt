@@ -66,7 +66,9 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
                     reuse=emptyList()
                 }){Text((if(prior===row)"Adding to " else "Improve ")+studies.label(row))}
             }
-            if(type=="K02")for(row in available.filter{it.getString("profile") in listOf("K03","K04")}){
+            if(prior==null&&type in setOf("K02","K04"))for(row in available.filter{
+                it.getString("profile")=="K03"||(type=="K02"&&it.getString("profile")=="K04")
+            }){
                 Row{
                     Checkbox(checked=row in reuse,enabled=enabled,onCheckedChange={on->
                         reuse=if(on)reuse.filter{it.getString("profile")!=row.getString("profile")}+row else reuse-row
@@ -95,7 +97,7 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
                                 scope.launch(Dispatchers.Main){if(active===signal)message=step}
                             }}
                             result=row
-                            prior=row
+                            if(row.getBoolean("selected"))prior=row
                             uris=emptyList()
                             reuse=emptyList()
                             val comparison=row.getJSONObject("comparison")
@@ -127,6 +129,13 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
                     }
                     Text("The difference may include recording conditions and genre conventions.")
                 }
+                report.optJSONArray("previousChannelMAE")?.let{errors->
+                    val next=report.getJSONArray("alternatives").getJSONObject(report.getInt("selected")).getJSONArray("channelMAE")
+                    Text("Colour comparison on the same incoming example")
+                    listOf("Red","Green","Blue").forEachIndexed{i,name->
+                        Text(name+String.format(" · %.4f → %.4f absolute error",errors.getDouble(i),next.getDouble(i)))
+                    }
+                }
                 report.optJSONObject("motion")?.let{motion->
                     Text("Observed action phase · ${motion.getInt("clockHz")} fps",style=MaterialTheme.typography.titleMedium)
                     val phase=motion.getJSONArray("phase")
@@ -139,6 +148,9 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
                 report.optJSONObject("structure")?.let{structure->
                     Text(structure.getString("method")+" · "+report.getInt("detailExtent")+" px",style=MaterialTheme.typography.titleMedium)
                     if(structure.has("supported")){
+                        if(structure.has("disabled"))Text("Since previous · ${structure.getJSONArray("added").length()} added, "+
+                            "${structure.getJSONArray("carried").length()} retained from prior evidence, "+
+                            "${structure.getJSONArray("disabled").length()} disabled by contradictions")
                         Text("${structure.getInt("supported")} of 48 detail groups supported · "+
                             "${structure.getJSONArray("contradictions").length()} conflicting · "+
                             "${structure.getJSONArray("unobserved").length()} insufficiently observed")
@@ -160,6 +172,24 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
                     }
                     Text("Comparison used for selection. Semantic meaning and independent quality remain unverified.")
                 }
+            }
+            result?.takeIf{!it.optBoolean("selected")}?.let{row->
+                Text("This revision is retained for review. The previous revision remains selected. Switching does not change pinned dependents.")
+                OutlinedButton(enabled=enabled,onClick={
+                    val signal=CancellationSignal()
+                    active=signal
+                    scope.launch{
+                        try{
+                            withContext(Dispatchers.IO){NexusKnowledgeFiles.select(c,row,row.getString("previousSha"),signal)}
+                            result=JSONObject(row.toString()).put("selected",true)
+                            prior=result
+                            message="Revision selected. Independent quality remains unevaluated."
+                        }catch(cancel:CancellationException){throw cancel}
+                        catch(e:Exception){message=e.message?:"Revision unavailable"}
+                        catch(_:LinkageError){message="Native runtime unavailable"}
+                        finally{active=null}
+                    }
+                }){Text("Use this revision")}
             }
             result?.let{row->Button(onClick={activity.startActivity(NexusKnowledgeFiles.opening(c,row))}){Text("Inspect Knowledge")}}
         }
