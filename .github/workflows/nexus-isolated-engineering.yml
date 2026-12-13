@@ -1,0 +1,159 @@
+name: Isolated Nexus and Files engineering baseline
+on:
+  push:
+    branches: [work/nexus-isolated-compilation-20261214]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: nexus-isolated-engineering-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  files-host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_DEV_INCREMENTAL: "false"
+      MALLOC_ARENA_MAX: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Verify the exact Files checkpoint
+        run: |
+          set -euxo pipefail
+          git rev-parse HEAD HEAD^{tree}
+          test "$(git rev-parse HEAD:vendor/asterion-format)" = 1837bf73bf74a025e7281e6133ce226262d853dc
+          test "$(git -C vendor/asterion-format rev-parse HEAD)" = 1837bf73bf74a025e7281e6133ce226262d853dc
+          test "$(git -C vendor/asterion-format rev-parse HEAD^{tree})" = 5627e4b5117742fbfad4bed2acc483174b68e13b
+          python3 scripts/admit_asterion_runtime.py check-source "$PWD"
+      - name: Compile and link Files host runtime
+        working-directory: vendor/asterion-format
+        run: |
+          set -euxo pipefail
+          rustup toolchain install 1.100.1 --profile minimal
+          rustc +1.100.1 -vV
+          cargo +1.100.1 rustc --manifest-path native/Cargo.toml --locked --lib --crate-type cdylib -j 1 -- -C codegen-units=256 -C debuginfo=0
+          sha256sum native/target/debug/libasterion_store.so
+          nm -D --defined-only native/target/debug/libasterion_store.so | grep -E ' (ast_abi_version|ast_request|ast_construct|ast_phone_review|Java_org_asterion_runtime_InitialResolverBinding_creator0)$'
+          for sym in ast_abi_version ast_request ast_construct ast_phone_review Java_org_asterion_runtime_InitialResolverBinding_creator0; do
+            nm -D --defined-only native/target/debug/libasterion_store.so | grep -F " $sym"
+          done
+      - name: C host ABI smoke
+        working-directory: vendor/asterion-format
+        run: |
+          set -euxo pipefail
+          cc -I native/include native/qa/header.c -L native/target/debug -lasterion_store -o "$RUNNER_TEMP/asterion-c-host"
+          LD_LIBRARY_PATH="$PWD/native/target/debug" "$RUNNER_TEMP/asterion-c-host" '{"path":"samples/packages/FieldNotes.asterion"}'
+      - name: JVM JNI smoke
+        if: ${{ !cancelled() }}
+        working-directory: vendor/asterion-format
+        run: |
+          set -euxo pipefail
+          test -s native/target/debug/libasterion_store.so
+          mkdir -p "$RUNNER_TEMP/asterion-java"
+          javac -d "$RUNNER_TEMP/asterion-java" native/android/src/org/asterion/runtime/NativePackage.java native/qa/JniSmoke.java
+          java -Djava.library.path="$PWD/native/target/debug" -cp "$RUNNER_TEMP/asterion-java" JniSmoke samples/packages/Acoustics.astk
+  android-native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Install official Android toolchain and exact Rust target
+        run: |
+          set -euxo pipefail
+          python3 scripts/admit_asterion_runtime.py check-source "$PWD"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "ndk;27.3.13750724" "ndk;26.3.11579264" "cmake;3.22.1"
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup target add --toolchain 1.100.1 aarch64-linux-android
+      - name: Android ARM64 Rust target compile check (not linked runtime)
+        run: |
+          set -euxo pipefail
+          bin="$ANDROID_HOME/ndk/27.3.13750724/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export CC_aarch64_linux_android="$bin/aarch64-linux-android26-clang"
+          export CXX_aarch64_linux_android="$bin/aarch64-linux-android26-clang++"
+          export AR_aarch64_linux_android="$bin/llvm-ar"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$CC_aarch64_linux_android"
+          cargo +1.100.1 check --manifest-path vendor/asterion-format/native/Cargo.toml --locked --lib --target aarch64-linux-android -j 2
+      - name: Compile Nexus Android C JNI adapters without app packaging
+        if: ${{ !cancelled() }}
+        run: |
+          set -euxo pipefail
+          cmake="$ANDROID_HOME/cmake/3.22.1/bin/cmake"
+          ndk="$ANDROID_HOME/ndk/26.3.11579264"
+          "$cmake" -S app/src/main/cpp -B "$RUNNER_TEMP/nexus-cmake" -G Ninja -DCMAKE_TOOLCHAIN_FILE="$ndk/build/cmake/android.toolchain.cmake" -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-30
+          "$cmake" --build "$RUNNER_TEMP/nexus-cmake" --target asterioncwd nexus_first_files --parallel 2
+          if test -f app/src/main/cpp/third_party/sentencepiece/CMakeLists.txt; then
+            "$cmake" --build "$RUNNER_TEMP/nexus-cmake" --target nexus_sentencepiece --parallel 2
+          else
+            echo "BLOCKED: Exact SentencePiece source is not materialized."
+          fi
+      - name: Licensed integrated Android runtime gate
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${QNN_SDK_ROOT:-}" || ! -d "${QNN_SDK_ROOT:-/nonexistent}" || "${ASTERION_QAIRT_LOCAL_LICENSE_ACK:-}" != 1 ]]; then
+            echo "BLOCKED: Licensed QAIRT SDK and explicit local acknowledgement are not available on this runner. No substitute runtime was built."
+            exit 0
+          fi
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.3.13750724"
+          export ANDROID_JAR="$ANDROID_HOME/platforms/android-36/android.jar"
+          export ASTERION_ANDROID_HOST=ndk
+          export RUSTUP_TOOLCHAIN=1.100.1
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/files-android-target"
+          bash vendor/asterion-format/native/android/build.sh "$RUNNER_TEMP/files-android-runtime" arm64-v8a
+  nexus-sources:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
+      - name: Check exact pins and compile upstream Java runtime API
+        run: |
+          set -euxo pipefail
+          git rev-parse HEAD HEAD^{tree}
+          git submodule status --recursive
+          test "$(git -C vendor/astra rev-parse HEAD)" = "$(git rev-parse HEAD:vendor/astra)"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36"
+          bash scripts/compile_asterion_source_verification.sh "$RUNNER_TEMP/files-java-only.jar"
+      - name: Compile real Nexus Java and Kotlin source with resource and manifest dependencies
+        run: |
+          set -euxo pipefail
+          gradle --no-daemon --max-workers=1 '-Dorg.gradle.jvmargs=-Xmx4g -Dfile.encoding=UTF-8' -Pkotlin.compiler.execution.strategy=in-process -PnexusSourceVerification=true :app:compileDebugKotlin :app:compileDebugJavaWithJavac --dry-run > "$RUNNER_TEMP/compile-plan.txt"
+          cat "$RUNNER_TEMP/compile-plan.txt"
+          if grep -E ':app:(assemble|bundle|install|package|sign)(Debug|Release|Preview|Pilot|Phonepilot|Fieldpilot|Providerpilot|Acceptance)( |$)' "$RUNNER_TEMP/compile-plan.txt"; then exit 2; fi
+          gradle --no-daemon --max-workers=1 '-Dorg.gradle.jvmargs=-Xmx4g -Dfile.encoding=UTF-8' -Pkotlin.compiler.execution.strategy=in-process -PnexusSourceVerification=true :app:compileDebugKotlin :app:compileDebugJavaWithJavac --stacktrace
+      - name: Targeted runtime contract and admission regressions
+        if: ${{ !cancelled() }}
+        run: |
+          set -euxo pipefail
+          python3 scripts/test_admit_asterion_runtime.py
+          gradle --no-daemon --max-workers=1 '-Dorg.gradle.jvmargs=-Xmx4g -Dfile.encoding=UTF-8' -Pkotlin.compiler.execution.strategy=in-process -PnexusSourceVerification=true :app:testDebugUnitTest --tests '*NexusCreatorRuntimeContractTest' --tests '*NexusExecutableAdmissionTest' --stacktrace
+      - name: Confirm no installable application output
+        if: always()
+        run: |
+          set -euxo pipefail
+          test -z "$(find app/build -type f \( -name '*.apk' -o -name '*.aab' \) -print 2>/dev/null || true)"
+          echo "No APK, AAB, release, signing, deployment or device operation authorized."
