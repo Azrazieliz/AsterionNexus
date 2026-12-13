@@ -47,7 +47,7 @@ internal object NexusArrangement {
         val frames=end(sections.size)
         require(frames in 512..RATE*1800L){"Keep the arrangement within 30 minutes"}
         val knowledge=NexusVisualKnowledge.production(c,"E05",listOfNotNull(artist),signal)
-        val record=JSONObject().put("schema","nexus.sound-arrangement/1").put("revision",pin.revision).put("executable",pin.sha)
+        val record=JSONObject().put("schema","nexus.sound-arrangement/2").put("revision",pin.revision).put("executable",pin.sha)
             .put("brief",brief).put("bars",count).put("beats",beats).put("bpm",bpm).put("seed",p.digest(seed))
             .put("choices",JSONArray(lines)).put("rules",knowledge).put("frames",frames).put("sampleRate",RATE)
         NexusVisualKnowledge.read(c,pin,signal){native->
@@ -79,6 +79,9 @@ internal object NexusArrangement {
                 }
                 planned.add(retained);comparisons.put(evidence)
             }
+            // Earlier occurrences always address a finished, journal-verified interval.
+            val recurrence=planned.mapIndexed{i,phrase->planned.indexOf(phrase).takeIf{it<i}?:-1}
+            record.put("sectionSource",JSONArray(recurrence))
             record.put("plan",JSONArray(planned)).put("alternatives",comparisons)
             val key=p.digest(record)
             val dir=File(c.noBackupFilesDir,"nexus-arrangement/$key")
@@ -115,7 +118,15 @@ internal object NexusArrangement {
                                 val q=JSONObject().put("mode","continue").put("score",planned[section])
                                     .put("seed",p.digest("$key/$position")).put("knowledge",knowledge)
                                 if(position>0)q.put("prefix",prefix(pcm,position))
+                                val first=recurrence[section]
+                                if(first>=0){
+                                    val phase=position-end(section)
+                                    val at=end(first)+phase.coerceAtMost(end(first+1)-end(first)-512)
+                                    require(at>=0&&at+512<=position)
+                                    q.put("motif",prefix(pcm,at.toInt()+512))
+                                }
                                 val r=invoke(q)
+                                require(r.optBoolean("recalled",false)==(first>=0))
                                 val codes=r.getJSONArray("pcm24")
                                 val available=r.getInt("frames")
                                 require(available in 1488..2048&&codes.length()==2*available&&r.getInt("sampleRate")==RATE)

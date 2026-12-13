@@ -164,12 +164,12 @@ internal object NexusStereoSurface {
             }
             val cols=(w-11)/spacing+1;val rows=(h-11)/spacing+1
             require(cols>=2&&rows>=2&&cols.toLong()*rows*4<Runtime.getRuntime().maxMemory()/6){"Choose a suitable sampling interval for this image and memory budget"}
-            val record=JSONObject().put("schema","nexus.rectified-surface/1").put("revision",pin.revision).put("executable",pin.sha)
+            val record=JSONObject().put("schema","nexus.rectified-surface/2").put("revision",pin.revision).put("executable",pin.sha)
                 .put("originals",JSONArray(files.map{it.nameWithoutExtension})).put("fullWidth",w).put("fullHeight",h)
                 .put("spacing",spacing).put("camera",JSONArray(calibration)).put("cameraOrder","fPx baselineM cxPx cyPx nearM farM maxEdgeM")
                 .put("calibration","user supplied, parallel pinholes").put("texture","left display image, includes lighting")
                 .put("hiddenGeometryConstructed",false).put("independentlyVerified",false)
-            if(fraction!=null)record.put("schema","nexus.stereo-projection/1").put("fraction",fraction)
+            if(fraction!=null)record.put("schema","nexus.stereo-projection/2").put("fraction",fraction)
                 .put("width",w).put("height",h).put("texture","linear-light reprojection of two rectified display images")
             val revision=p.digest(record)
             val dir=File(c.noBackupFilesDir,"nexus-stereo/$revision")
