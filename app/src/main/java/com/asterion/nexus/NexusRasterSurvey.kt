@@ -1,0 +1,210 @@
+package com.asterion.nexus
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.BitmapRegionDecoder
+import android.graphics.Rect
+import android.net.Uri
+import android.os.CancellationSignal
+import android.util.AtomicFile
+import org.asterion.runtime.NativePackage
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
+import java.io.RandomAccessFile
+import java.security.MessageDigest
+import kotlin.math.*
+
+/** Immutable private encoded originals, resumable pixel observations and
+ * small signed summaries. Never open a path supplied by a Knowledge file. */
+internal object NexusRasterSurvey {
+    private val p=NexusCorpusProtocol
+    private fun root(c:Context)=File(c.noBackupFilesDir,"nexus-raster-v1").also{
+        require((it.isDirectory||it.mkdirs()||it.isDirectory)&&it.canonicalFile==it.absoluteFile)
+    }
+    private fun hash(f:File,signal:CancellationSignal):String{
+        val digest=MessageDigest.getInstance("SHA-256")
+        f.inputStream().use{input->
+            val bytes=ByteArray(131072)
+            while(true){
+                signal.throwIfCanceled()
+                val n=input.read(bytes)
+                if(n<0)break
+                digest.update(bytes,0,n)
+            }
+        }
+        return p.hex(digest.digest())
+    }
+    fun original(c:Context,digest:String,signal:CancellationSignal):File{
+        require(p.sha.matches(digest))
+        return File(root(c),digest+".source").also{
+            require(it.isFile&&it.canonicalFile==it.absoluteFile&&hash(it,signal)==digest){"Original is unavailable or changed"}
+        }
+    }
+    fun capture(c:Context,uri:Uri,signal:CancellationSignal):File{
+        val dir=root(c)
+        val tmp=File.createTempFile("capture-",".partial",dir)
+        try{
+            val digest=MessageDigest.getInstance("SHA-256")
+            FileOutputStream(tmp).use{out->
+                checkNotNull(c.contentResolver.openInputStream(uri)).use{input->
+                    val bytes=ByteArray(131072)
+                    var written=0L
+                    while(true){
+                        signal.throwIfCanceled()
+                        val n=input.read(bytes)
+                        if(n<0)break
+                        if(written%(8L shl 20)<bytes.size)require(dir.usableSpace>(64L shl 20)){"Insufficient private storage"}
+                        digest.update(bytes,0,n)
+                        out.write(bytes,0,n)
+                        written+=n
+                    }
+                    require(written>0)
+                }
+                out.fd.sync()
+            }
+            val key=p.hex(digest.digest())
+            val target=File(dir,"$key.source")
+            synchronized(this){
+                if(!target.exists())require(tmp.renameTo(target))
+            }
+            return original(c,key,signal)
+        }finally{tmp.delete()}
+    }
+
+    private fun save(path:File,value:JSONObject){
+        val wire=value.toString()
+        val atom=AtomicFile(path)
+        val out=atom.startWrite()
+        try{
+            out.write(p.utf8(p.digest(wire)+"\n"+wire))
+            atom.finishWrite(out)
+        }catch(e:Throwable){atom.failWrite(out);throw e}
+    }
+    private fun read(path:File):JSONObject?=try{
+        val text=AtomicFile(path).openRead().use{
+            require(it.channel.size() in 66L..1048576L)
+            it.readBytes().toString(Charsets.UTF_8)
+        }
+        val raw=text.substringAfter('\n')
+        if(p.digest(raw)==text.substringBefore('\n'))JSONObject(raw) else null
+    }catch(_:Exception){null}
+
+    fun hex(bitmap:Bitmap):String{
+        val digits="0123456789abcdef"
+        val row=IntArray(bitmap.width)
+        return buildString(bitmap.width*bitmap.height*8){
+            for(y in 0 until bitmap.height){
+                bitmap.getPixels(row,0,row.size,0,y,row.size,1)
+                for(argb in row){
+                    val v=Integer.rotateLeft(argb,8)
+                    for(shift in 28 downTo 0 step 4)append(digits[(v ushr shift) and 15])
+                }
+            }
+        }
+    }
+    private data class Window(val x:Int,val y:Int,val w:Int,val h:Int,val scale:Int)
+
+    @Suppress("DEPRECATION")
+    fun collect(c:Context,file:File,session:NativePackage,revision:String,signal:CancellationSignal,
+                progress:(String)->Unit):JSONObject{
+        val key=file.nameWithoutExtension
+        require(p.sha.matches(key)&&file==File(root(c),"$key.source"))
+        val dir=File(root(c),key).also{require(it.isDirectory||it.mkdirs()||it.isDirectory)}
+        RandomAccessFile(File(dir,"survey.lock"),"rw").use{lock->
+            (lock.channel.tryLock()?:error("Original already under analysis")).use{
+                val done=File(dir,"summary")
+                read(done)?.takeIf{it.optString("sha256")==key&&it.optString("schema")=="asterion.raster-survey/1"}?.let{return it}
+                val decoder=checkNotNull(BitmapRegionDecoder.newInstance(file.path,false)){"Region decoder unavailable for this format"}
+                try{
+                    val w=decoder.width
+                    val h=decoder.height
+                    require(w in 1..1048576&&h in 1..1048576)
+                    val edge=if(Runtime.getRuntime().maxMemory()>=(256L shl 20))256 else 128
+                    var scale=1
+                    while(max(w,h).toLong()>512L*scale)scale*=2
+                    val weights=DoubleArray(16)
+                    val sums=Array(16){DoubleArray(14)}
+                    var peak= -1.0
+                    var focus=JSONArray()
+                    val digest=MessageDigest.getInstance("SHA-256")
+                    var covered=0L
+                    var count=0
+                    val total=((w+edge-1)/edge).toLong()*((h+edge-1)/edge)
+                    val options=BitmapFactory.Options().apply{inScaled=false;inPreferredConfig=Bitmap.Config.ARGB_8888}
+                    fun window(t:Window):JSONObject{
+                        signal.throwIfCanceled()
+                        val cache=File(dir,"r-${t.scale}-$edge-${t.x}-${t.y}")
+                        read(cache)?.takeIf{it.optString("sha256")==key&&it.optInt("schema")==1&&it.optInt("x")==t.x&&
+                            it.optInt("y")==t.y&&it.optInt("step")==t.scale&&it.optInt("cw")==t.w&&it.optInt("ch")==t.h}?.let{return it}
+                        val x=max(0,t.x-4);val y=max(0,t.y-4)
+                        val right=min((w+t.scale-1)/t.scale,t.x+t.w+4)
+                        val bottom=min((h+t.scale-1)/t.scale,t.y+t.h+4)
+                        options.inSampleSize=t.scale
+                        val bitmap=checkNotNull(decoder.decodeRegion(Rect(x*t.scale,y*t.scale,min(w,right*t.scale),min(h,bottom*t.scale)),options))
+                        val bytes=try{
+                            if(t.scale==1)require(bitmap.width==right-x&&bitmap.height==bottom-y)
+                            val result=Bitmap.createScaledBitmap(bitmap,right-x,bottom-y,true)
+                            try{hex(result)}finally{if(result!==bitmap)result.recycle()}
+                        }finally{bitmap.recycle()}
+                        val q=JSONObject().put("method","nativeRasterSurvey").put("expected",revision)
+                            .put("sha256",key).put("width",w).put("height",h).put("step",t.scale)
+                            .put("x",t.x).put("y",t.y).put("cw",t.w).put("ch",t.h).put("rgba",bytes)
+                        val result=JSONObject(session.request(q.toString()))
+                        require(result.getString("sha256")==key&&result.getString("pixelDigest")==p.digest(bytes))
+                        save(cache,result)
+                        return result
+                    }
+                    // Coarse survey orders fine work. Only full-resolution cores
+                    // vote in sufficient statistics, including all quiet areas.
+                    if(scale>1){
+                        progress("Examining layout · $w × $h")
+                        val a=(w+scale-1)/scale;val z=(h+scale-1)/scale
+                        for(y in 0 until z step edge)for(x in 0 until a step edge){
+                            val coarse=window(Window(x,y,min(edge,a-x),min(edge,z-y),scale)).getJSONArray("cells")
+                            for(i in 0..15){
+                                val cell=coarse.getJSONArray(i)
+                                weights[i]+=cell.getDouble(4)+cell.getDouble(7)
+                            }
+                        }
+                    }
+                    // Traverse each global cell in priority order without a
+                    // queue proportional to the number of source pixels.
+                    for(cell in (0..15).sortedByDescending{weights[it]}){
+                        val x0=cell%4;val y0=cell/4
+                        fun first(k:Int,n:Int)=((k*n+3)/4+edge-1)/edge*edge
+                        for(y in first(y0,h) until first(y0+1,h) step edge)
+                            for(x in first(x0,w) until first(x0+1,w) step edge){
+                                val t=Window(x,y,min(edge,w-x),min(edge,h-y),1)
+                                val r=window(t)
+                                val cells=r.getJSONArray("cells")
+                                for(i in 0..15){
+                                    val values=cells.getJSONArray(i)
+                                    for(k in 0..13)sums[i][k]+=values.getDouble(k)
+                                }
+                                val priority=r.getDouble("energy")+r.getDouble("detail")
+                                if(priority>peak){peak=priority;focus=r.getJSONArray("focus")}
+                                digest.update(p.utf8("$x,$y,${t.w},${t.h}:"+r.getString("pixelDigest")+"\n"))
+                                covered+=t.w.toLong()*t.h
+                                count++
+                                if(count<=3||count%8==0||count.toLong()==total)progress("$w × $h · $count of $total original regions")
+                            }
+                    }
+                    require(covered==w.toLong()*h&&count.toLong()==total)
+                    val cells=JSONArray()
+                    for(row in sums){
+                        val mass=row[0].coerceAtLeast(1.0)
+                        cells.put(JSONArray(row.map{it/mass}))
+                    }
+                    val result=JSONObject().put("schema","asterion.raster-survey/1").put("sha256",key)
+                        .put("width",w).put("height",h).put("covered",covered).put("edge",edge).put("windows",count)
+                        .put("cells",cells).put("focus",focus).put("coverageDigest",p.hex(digest.digest()))
+                    save(done,result)
+                    return result
+                }finally{decoder.recycle()}
+            }
+        }
+    }
+}

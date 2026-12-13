@@ -51,7 +51,7 @@ internal object NexusVisualKnowledge {
                         val n=input.read(block)
                         if(n<0)break
                         size+=n
-                        require(size<=128L*1024*1024){"Original exceeds 128 MiB"}
+                        require(size<=128L*1024*1024||uri.scheme=="file"){"Original exceeds 128 MiB"}
                         digest.update(block,0,n)
                         output.write(block,0,n)
                     }
@@ -59,7 +59,7 @@ internal object NexusVisualKnowledge {
             }
             val options=BitmapFactory.Options().apply{inJustDecodeBounds=true}
             BitmapFactory.decodeFile(tmp.path,options)
-            require(options.outWidth in 1..65536&&options.outHeight in 1..65536){"Unsupported image dimensions"}
+            require(options.outWidth in 1..1048576&&options.outHeight in 1..1048576){"Unsupported image dimensions"}
             options.inJustDecodeBounds=false
             options.inSampleSize=1
             while(maxOf(options.outWidth,options.outHeight)/options.inSampleSize>512)options.inSampleSize*=2
@@ -501,7 +501,12 @@ internal object NexusVisualKnowledge {
             else require(originals.getJSONObject(0).getString("rgba")==base.getString("rgba")&&
                 originals.getJSONObject(0).getString("sha256")==base.getString("sha256")){"Canonical appearance changed"}
         }
-        require(originals.length()+uris.size<=16){"A study holds up to 16 originals"}
+        val scalable=type in setOf("K02","K03","K04")
+        val bank=previous?.optJSONArray("surveys")?:JSONArray()
+        if(scalable){
+            require(bank.length()+uris.size<=512){"A regional evidence bank holds up to 512 originals"}
+            if(type=="K02")require(uris.size%2==0){"Complete each aligned pair"}
+        }else require(originals.length()+uris.size<=16){"This derivative accepts up to 16 originals"}
         if(type=="K06"&&previous!=null)require(previous.getJSONObject("evaluation").getJSONObject("motion").getInt("clockHz")==fps){"Match the existing frame rate"}
         if(type=="K05"){
             require(artist.isNotBlank()&&artist.length<=256&&originals.length()+uris.size in setOf(6,8)){"Supply 3 or 4 matched pairs with attribution"}
@@ -518,7 +523,58 @@ internal object NexusVisualKnowledge {
             requested[r.getString("namespace")]?:files.resolve(c,r.getString("namespace"),r.getString("sha256"))
         },signal)
         if(rebind)require(parents.length()==inherited.length()){"The replacement introduces additional dependencies"}
-        for((i,uri) in uris.withIndex()){
+        if(scalable&&uris.isNotEmpty()){
+            val known=mutableSetOf<String>()
+            for(i in 0 until originals.length())known.add(originals.getJSONObject(i).getString("sha256"))
+            for(i in 0 until bank.length())known.add(bank.getJSONObject(i).getString("sha256"))
+            val fresh=mutableListOf<JSONObject>()
+            read(c,creator.binding,signal){session->
+                for((i,uri) in uris.withIndex()){
+                    progress("Preserving original ${i+1} of ${uris.size}")
+                    val file=NexusRasterSurvey.capture(c,uri,signal)
+                    require(known.add(file.nameWithoutExtension)){"Repeated original at position ${i+1}"}
+                    val survey=NexusRasterSurvey.collect(c,file,session,creator.binding.revision,signal){step->
+                        progress("Original ${i+1} of ${uris.size} · $step")
+                    }
+                    bank.put(survey)
+                    fresh.add(survey)
+                }
+            }
+            // Immutable legacy exemplars stay pinned. Select diverse whole
+            // views for the small acquired head. Every new work contributes
+            // to the separate original-resolution mechanism.
+            val size=if(type=="K02")2 else 1
+            val groups=fresh.chunked(size)
+            val limit=minOf((16-originals.length())/size,groups.size)
+            val features=groups.map{group->group.flatMap{survey->
+                val grid=survey.getJSONArray("cells")
+                (0..15).flatMap{i->val cell=grid.getJSONArray(i);(1..5).map{cell.getDouble(it)}}
+            }}
+            val order=mutableListOf<Int>()
+            if(limit>0){
+                val nearest=DoubleArray(groups.size){Double.POSITIVE_INFINITY}
+                var current=groups.lastIndex
+                repeat(limit){
+                    order.add(current)
+                    for(j in groups.indices){
+                        val d=features[j].indices.sumOf{k->
+                            val diff=features[j][k]-features[current][k]
+                            diff*diff
+                        }
+                        nearest[j]=minOf(nearest[j],d)
+                    }
+                    nearest[current]= -1.0
+                    current=nearest.indices.maxByOrNull{nearest[it]}?:0
+                }
+            }
+            for(index in order.reversed())for(survey in groups[index]){
+                val key=survey.getString("sha256")
+                val file=NexusRasterSurvey.original(c,key,signal)
+                val view=projection(c,Uri.fromFile(file),signal,true)
+                require(view.getString("sha256")==key)
+                originals.put(view)
+            }
+        }else for((i,uri) in uris.withIndex()){
             progress("Reading original ${i+1} of ${uris.size}")
             if(type=="K05")originals.put(recording(c,uri,signal).apply{
                 if(i%2==1)put("attribution",artist.trim())
@@ -560,6 +616,7 @@ internal object NexusVisualKnowledge {
         val request=JSONObject().put("method","nativeVisualStudy").put("expected",creator.binding.revision)
             .put("derivative",type).put("target",namespace).put("instruction",brief.trim())
             .put("fps",fps).put("originals",originals).put("parents",parents)
+        if(bank.length()>0)request.put("surveys",bank)
         if(meshes.length()>0)request.put("meshes",meshes)
         if(written.length()>0)request.put("written",written)
         if(rebind){

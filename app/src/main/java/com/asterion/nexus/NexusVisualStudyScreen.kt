@@ -49,7 +49,8 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
         if(documents.size+more.size<=24)documents=documents+more else message="Choose up to 24 written observations."
     }
     val picker=rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()){more->
-        if(uris.size+more.size<=16)uris=uris+more else message="Choose up to 16 originals."
+        val limit=if(type in setOf("K02","K03","K04"))512 else 16
+        if(uris.size+more.size<=limit)uris=uris+more else message="Choose up to $limit originals."
     }
     Surface(Modifier.fillMaxSize()){
         Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(18.dp),
@@ -68,7 +69,7 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
                 label={Text("Artist credited by the supplied source")},enabled=enabled&&prior==null)
             else if(type=="K06")OutlinedTextField(value=fps,onValueChange={fps=it.filter(Char::isDigit).take(3)},
                 label={Text("Source frames per second (1–240)")},enabled=enabled&&prior==null)
-            else if(type!="K01")Text("Use opaque images. File Creator studies colour at 32 × 32 and structure at up to 64 × 64 and reserves the final example or pair for comparison.")
+            else if(type!="K01")Text("Use opaque images. Full-resolution originals stay on this device. File Creator studies overlapping regions and keeps up to 16 whole views for its smaller visual heads. The regional study compares against the last distinct work or pair.")
             TextButton(enabled=enabled,onClick=other){Text("Open the full File Creator workspace")}
             for(row in available.filter{it.getString("profile")==type}){
                 OutlinedButton(enabled=enabled,onClick={
@@ -181,6 +182,13 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
                 }
             }
             (result?:prior)?.optJSONObject("comparison")?.let{report->
+                report.optJSONObject("survey")?.let{bank->
+                    Text("Original-resolution evidence",style=MaterialTheme.typography.titleMedium)
+                    Text("${bank.getInt("originals")} sources · ${bank.getLong("pixels")} pixels · ${bank.getInt("independentGroups")} distinct groups")
+                    Text("${bank.getJSONArray("nearDuplicates").length()} redundant observations · ${bank.getJSONArray("conflicts").length()} conflicting groups")
+                    Text(if(bank.optBoolean("rejectedOnPreservation"))"Regional correction withheld after comparison" else
+                        "${bank.getInt("supported")} supported detail relationships")
+                }
                 report.optJSONArray("contextWindows")?.let{windows->
                     if(windows.length()>1)Text("Purpose examined in ${windows.length()} context windows. Long-distance relationships may be missed.")
                 }
