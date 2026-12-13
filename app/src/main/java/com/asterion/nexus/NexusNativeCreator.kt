@@ -39,7 +39,8 @@ internal object NexusNativeCreator {
     }
     fun parse(text:String,g:NexusNativeAcquisition.Grant):Grant{
         val j=JSONObject(text)
-        require(j.keys().asSequence().toSet()==fields&&j.get("creatorGrant")==true)
+        val accepted=if(j.has("downstream"))fields+"downstream" else fields
+        require(j.keys().asSequence().toSet()==accepted&&j.get("creatorGrant")==true)
         val job=j.getString("job")
         require(jobId.matches(job)&&job!=g.job&&j.getString("sourceNamespace")==g.namespace&&j.getString("sourceRevision")==g.revision&&
             j.getString("acquisitionJob")==g.job&&j.getString("acquisitionRequestDigest")==P.digest(g.request)){
@@ -84,6 +85,8 @@ internal object NexusNativeCreator {
         P.integer(reviewer,"maximumFileBytes",1024,Long.MAX_VALUE)
         val trust=g.trust.trust.getJSONObject("trustedKeys")
         require(trust.has(namespace)&&trust.has(reviewerNamespace)){"Target and reviewer must already be in the exact acquisition opening trust"}
+        j.optJSONObject("downstream")?.let{NexusDownstreamSources.validate(it,g,reviewerNamespace)}
+        require(!j.has("downstream")||j.optJSONObject("downstream")!=null)
         val digest=j.getString("approvedPlanDigest");require(P.sha.matches(digest))
         val limits=j.getJSONObject("limits")
         require(limits.keys().asSequence().toSet()==limitFields)
@@ -225,6 +228,7 @@ internal object NexusNativeCreator {
                                 .put("protectedGroups",g.configuration.getJSONArray("protectedGroups")).put("evidence",JSONObject())
                                 .put("perCallBudget",grant.perCallBudget)
                                 .put("nexusHostBinding",binding(g,grant,dependencies))
+                            grant.raw.optJSONObject("downstream")?.let{NexusDownstreamSources.apply(c,it,config,signal)}
                             signal.throwIfCanceled()
                             block(config,target)
                         }finally{try{removeAlias(reviewerAlias)}finally{removeAlias(keyAlias)}}

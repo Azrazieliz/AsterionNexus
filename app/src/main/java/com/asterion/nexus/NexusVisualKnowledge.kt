@@ -19,6 +19,9 @@ internal object NexusVisualKnowledge {
     private val files=NexusKnowledgeFiles
     private val p=NexusCorpusProtocol
     private val roles=mapOf("K01" to "CharacterRegions","K05" to "ArtistContrast","K06" to "Motion","K03" to "Layout","K04" to "Tone","K02" to "Affine")
+    private fun writingRelations(value:JSONObject?):Boolean=value!=null&&
+        ((value.optJSONArray("rules")?.length()?:0)>0||
+            (value.optJSONObject("semanticMemory")?.optJSONObject("signatures")?.length()?:0)>0)
     fun list(c:Context,consumer:String="E09"):List<JSONObject>{
         val available=files.entries(c).filter{row->
         if(consumer=="E09"&&row.optString("profile")=="K01")row.has("title")
@@ -28,7 +31,7 @@ internal object NexusVisualKnowledge {
             "E01","E02"->row.optString("profile") in setOf("K01","K02","K03","K04")
             "E03"->row.optString("profile") in setOf("K02","K03","K04")
             "E04"->row.optString("profile") in setOf("K01","K02","K03","K04","K06")
-            "E07"->(row.optJSONObject("comparison")?.optJSONObject("relations")?.optJSONArray("rules")?.length()?:0)>0
+            "E07"->writingRelations(row.optJSONObject("comparison")?.optJSONObject("relations"))
             "E05"->row.optString("profile")=="K05"
             "E09"->row.optString("profile") in roles
             else->false
@@ -440,13 +443,13 @@ internal object NexusVisualKnowledge {
             val rules=JSONArray()
             for(i in 0 until all.length()){
                 val row=all.getJSONObject(i)
-                if((row.optJSONObject("relations")?.optJSONArray("rules")?.length()?:0)>0){
+                if(writingRelations(row.optJSONObject("relations"))){
                     rules.put(JSONObject().apply{
                         for(key in listOf("relations","profile","namespace","revision","manifestChunk","sha256"))put(key,row.get(key))
                     })
                 }
             }
-            require(rules.length()>0){"No supported writing associations"}
+            require(rules.length()>0){"No retained writing relations are available in these Knowledge editions"}
             return rules
         }
         if(consumer!="E06")return resolve(c,selected,signal)

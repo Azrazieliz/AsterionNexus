@@ -754,6 +754,10 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                 creatorGrant?.let{review->
                     Text(review.profile+" · target "+review.namespace)
                     NexusNativeReceiptDetails(review.reviewer,"Independent reviewer identity")
+                    review.raw.optJSONObject("downstream")?.let{downstream->
+                        Text("Downstream qualification · ${downstream.getJSONObject("consumers").length()} consuming Executables · ${downstream.getJSONObject("mechanisms").length()} retained mechanisms")
+                        NexusNativeReceiptDetails(downstream,"Frozen downstream source identities")
+                    }
                     TextButton(enabled=!busy,onClick={creatorKeyPicker.launch(arrayOf("*/*"))}){Text(if(creatorKey==null)"Select target-owner signing key" else "Change target-owner signing key")}
                     TextButton(enabled=!busy,onClick={reviewerPicker.launch(arrayOf("*/*"))}){Text(if(reviewerFile==null)"Select signed independent evaluator" else "Change selected evaluator")}
                     if(review.expectedRevision!=null)TextButton(enabled=!busy,onClick={baselinePicker.launch(arrayOf("*/*"))}){Text("Adopt exact parent into private working target")}

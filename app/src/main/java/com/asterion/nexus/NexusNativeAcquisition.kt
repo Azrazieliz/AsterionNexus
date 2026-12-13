@@ -38,11 +38,18 @@ internal object NexusNativeAcquisition {
         require(namespace.isNotBlank()&&namespace.length<=256&&hash.matches(revision)&&id.matches(job))
         val config=j.getJSONObject("acquisition")
         require(config.keys().asSequence().toSet().all{it in setOf("executionAuthorized","acquisitionAuthorized","constructionGrant",
-            "corpora","protectedGroups","graphAcquisition","derivatives","resourceCapabilities","maximumStateBytes","maximumJournalBytes")})
+            "corpora","protectedGroups","graphAcquisition","derivatives","resourceCapabilities","maximumStateBytes","maximumJournalBytes",
+            "acquisitionRollbackGenerations","acquisitionProtectedStates")})
         for(key in listOf("executionAuthorized","acquisitionAuthorized","constructionGrant"))
             require(config.get(key)==true){"Explicit acquisition and construction authority required: "+key}
         val stateBytes=positive(config,"maximumStateBytes")
         require(stateBytes<=64L*1024*1024&&positive(config,"maximumJournalBytes")>=stateBytes)
+        if(config.has("acquisitionRollbackGenerations"))NexusCorpusProtocol.integer(config,"acquisitionRollbackGenerations",2,Long.MAX_VALUE)
+        config.optJSONArray("acquisitionProtectedStates")?.let{pins->
+            val values=(0 until pins.length()).map{pins.getString(it)}
+            require(values.distinct().size==values.size&&values.all{hash.matches(it)}&&pins.toString().length.toLong()<=stateBytes/8)
+        }
+        require(!config.has("acquisitionProtectedStates")||config.optJSONArray("acquisitionProtectedStates")!=null)
         config.getJSONArray("protectedGroups")
         config.getJSONArray("derivatives")
         config.getJSONObject("graphAcquisition")

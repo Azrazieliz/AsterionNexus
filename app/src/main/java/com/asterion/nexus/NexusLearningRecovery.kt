@@ -70,7 +70,8 @@ internal object NexusLearningRecovery {
         val source=JSONObject(NexusSymbolicRequest.value(current).toString(Charsets.UTF_8))
         val inherited=architecture.getJSONObject("source")
         val tokenizer=inherited.optJSONObject("ownedAssets")?.optJSONObject("tokenizer")
-        if(tokenizer!=null)require(NexusCorpusProtocol.same(tokenizer,current.optJSONObject("ownedAssets")?.optJSONObject("tokenizer"))){
+        val preparedTokenizer=current.optJSONObject("ownedAssets")?.optJSONObject("tokenizer")
+        if(tokenizer!=null)require(preparedTokenizer!=null&&NexusCorpusProtocol.same(tokenizer,preparedTokenizer)){
             "Prepare the new evidence with this edition's recovered tokenizer before resuming learning"
         }
         for(key in listOf("ownedArchitecture","parameterNames","nativeEvolution"))

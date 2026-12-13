@@ -88,7 +88,7 @@ internal object NexusArchitectureEvolution {
         val structural=architecture.getJSONObject("source")
         val current=copy(source)
         for(key in structural.keys())if(key.endsWith("Profile")){
-            require(current.has(key)&&p.same(current.get(key),structural.get(key))){
+            require(current.has(key)&&p.canonical(current.get(key))==p.canonical(structural.get(key))){
                 "Component growth must retain the acquired $key contract. Prepare matching evidence before combining representation changes."
             }
         }

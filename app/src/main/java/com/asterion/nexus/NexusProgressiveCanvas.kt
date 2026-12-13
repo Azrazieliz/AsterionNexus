@@ -92,7 +92,7 @@ internal object NexusProgressiveCanvas {
             val bottom=if(y>top)min(top+1,sourceH-1) else top
             // A projected pixel is editable if any contributing source
             // pixel is editable; it cannot certify preservation at an edge.
-            if(left<edit.right&&right>=edit.left&&top<edit.bottom&&bottom>=edit.top)255.toByte()else 0
+            if(left<edit.right&&right>=edit.left&&top<edit.bottom&&bottom>=edit.top)255.toByte()else 0.toByte()
         }
     }
     private fun preservation(native:NativePackage,revision:String,resources:ReviewResources,layer:Layer,reference:Layer,
@@ -111,9 +111,9 @@ internal object NexusProgressiveCanvas {
             for(y in 0 until layer.h step bh)for(x in 0 until layer.w step bw){
                 signal.throwIfCanceled()
                 val w=min(bw,layer.w-x);val h=min(bh,layer.h-y)
-                val pixels=layer.project(actual,x,y,w,h,layer.w,layer.h)
-                val ref=reference.project(original,x,y,w,h,layer.w,layer.h)
-                val mask=ByteArray(w*h){i->if(edit.contains(x+i%w,y+i/w))255.toByte()else 0}
+                val pixels=layer.project(actual,x,y,w,h,layer.w,layer.h,signal)
+                val ref=reference.project(original,x,y,w,h,layer.w,layer.h,signal)
+                val mask=ByteArray(w*h){i->if(edit.contains(x+i%w,y+i/w))255.toByte()else 0.toByte()}
                 q.put("width",w).put("height",h).put("rgba",wire(pixels)).put("referenceRgba",wire(ref)).put("editableMask",wire(mask))
                     .put("window",JSONObject().put("x",x).put("y",y).put("canvasWidth",layer.w).put("canvasHeight",layer.h))
                 val observed=reviewed(native,revision,q).getJSONObject("regime")
@@ -196,10 +196,11 @@ internal object NexusProgressiveCanvas {
 
     /** At most two parent scanlines are needed for each projected row. */
     private class Layer(val file:File,val w:Int,val h:Int){
-        fun project(data:RandomAccessFile,x:Int,y:Int,tw:Int,th:Int,cw:Int,ch:Int):ByteArray{
+        fun project(data:RandomAccessFile,x:Int,y:Int,tw:Int,th:Int,cw:Int,ch:Int,signal:CancellationSignal?=null):ByteArray{
             val out=ByteArray(tw*th*4)
             val a=ByteArray(w*4);val z=ByteArray(w*4)
             for(j in 0 until th){
+                signal?.throwIfCanceled()
                 val v=(((y+j+0.5)*h/ch)-0.5).coerceIn(0.0,h-1.0)
                 val top=v.toInt();val fy=v-top
                 data.seek(top.toLong()*w*4);data.readFully(a)
@@ -431,11 +432,11 @@ internal object NexusProgressiveCanvas {
                         if(sw.toLong()*sh>capacity)sw=max(1,capacity/sh)
                         if(sw.toLong()*sh>capacity)sh=max(1,capacity/sw)
                         val sampling=if(sw==layer.w&&sh==layer.h)"original-pixels" else "bilinear-projection"
-                        val pixels=RandomAccessFile(layer.file,"r").use{layer.project(it,0,0,sw,sh,sw,sh)}
+                        val pixels=RandomAccessFile(layer.file,"r").use{layer.project(it,0,0,sw,sh,sw,sh,signal)}
                         q.put("width",sw).put("height",sh).put("observationSampling",sampling).put("rgba",wire(pixels))
                         if(reference!=null){
                             require(reference.w==layer.w&&reference.h==layer.h)
-                            val original=RandomAccessFile(reference.file,"r").use{reference.project(it,0,0,sw,sh,sw,sh)}
+                            val original=RandomAccessFile(reference.file,"r").use{reference.project(it,0,0,sw,sh,sw,sh,signal)}
                             q.put("referenceRgba",wire(original)).put("editableMask",wire(projectedMask(requireNotNull(rect),sw,sh,layer.w,layer.h)))
                         }
                         val answer=reviewed(native,pin.revision,q)
