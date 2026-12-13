@@ -45,6 +45,7 @@ class NexusExecutableLearningActivity : ComponentActivity() {
                         Text("Approve originals and learning limits. Nexus retains the intelligence’s identity and the last usable learned state while saving progress.")
                         NexusComponentFocus(profile)
                         if(profile in setOf("E01","E02"))NexusImageComparisonUi(profile)
+                        else if(profile!="E07")NexusProbeUi(profile)
                         when (profile) {
                             "E01", "E02" -> NexusVisualIntakeUi(profile, protect) { }
                             "E03", "E04" -> NexusSpatialIntakeUi(profile, protect) { }

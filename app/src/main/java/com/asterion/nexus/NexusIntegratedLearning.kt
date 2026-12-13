@@ -162,9 +162,23 @@ internal object NexusIntegratedLearning {
                         }
                         signal.throwIfCanceled()
                         val image=if(profile in setOf("E01","E02"))target.imageEvidence(learned,checkNotNull(writing))else null
-                        val retained=NexusIntegratedExecutables.install(c,profile,candidate,admission,signal,baseline?.binding?.sha,image,learned)
+                        val history=p.copy(learned)
+                        if(profile !in setOf("E01","E02")){
+                            val known=linkedSetOf<String>()
+                            for(input in listOfNotNull(target,writing)){
+                                known.addAll(input.originals)
+                                val roots=input.inspect().getJSONObject("manifest").getJSONArray("evidence_roots")
+                                for(i in 0 until roots.length())known.add(roots.getString(i))
+                            }
+                            history.put("acquiredRoots",JSONArray(known.toList()))
+                            if(writing!=null)history.put("resolverCheckpoint",writing.checkpointSha)
+                        }
+                        val retained=NexusIntegratedExecutables.install(c,profile,candidate,admission,signal,baseline?.binding?.sha,image,history)
                         mark(marker,digest)
-                        if(image!=null&&retained.candidate)NexusImageComparison.evaluate(c,retained.binding,signal)
+                        if(retained.candidate){
+                            if(image!=null)NexusImageComparison.evaluate(c,retained.binding,signal)
+                            else if(profile !in setOf("E01","E02"))NexusProductionComparison.evaluate(c,retained.binding,signal)
+                        }
                     } finally {source.delete();candidate.delete()}
                 }
             }

@@ -206,6 +206,11 @@ internal object NexusCreatorTraining {
                         row.put("comparison",p.digest(it))
                     }
                 }
+                if(profile !in setOf("E01","E02")){
+                    NexusIntegratedExecutables.probeReview(c,profile)?.takeIf{it.optBoolean("automatic")}?.let{
+                        row.put("comparison",p.digest(it))
+                    }
+                }
                 val signed=sign(p.utf8(p.canonical(row)))
                 val out=file.startWrite()
                 try{
@@ -721,7 +726,8 @@ internal object NexusCreatorTraining {
                 .apply{
                     if(focus!=null)put("refinementFocus",focus)
                     checked.previous?.json()?.optJSONObject("refinementBase")?.optJSONObject("capacityMigration")?.let{put("capacityMigration",it)}
-                    if(intake is NexusVisualForeground)put("visualScope",intake.approvalScope).put("comparison",journal.frozenComparison())
+                    if(intake is NexusVisualForeground)put("visualScope",intake.approvalScope)
+                    put("comparison",journal.frozenComparison())
                     if(parent!=null)put("parentCheckpoint",parent.checkpointSha)
                 }
             }

@@ -380,6 +380,21 @@ internal object NexusIntegratedExecutables {
         write(File(directory, "identity.json"), identity)
         selected
     }
+    fun updateProbeReview(c:Context,profile:String,baseline:String,change:(JSONObject)->Unit)=locked(c,profile){dir->
+        require(profile in profiles&&profile !in setOf("E01","E02"))
+        val identity=state(dir,profile)
+        val list=identity.getJSONArray("revisions")
+        require(list.length()>0&&list.getString(list.length()-1)==baseline){"Operational revision changed"}
+        require(identity.optJSONObject("learning")?.optString("state")!="running"&&
+            (identity.optJSONArray("candidates")?.length()?:0)==0){"Reserve cases before learning a candidate"}
+        val review=identity.optJSONObject("probeReview")?.takeIf{it.optString("baseline")==baseline}
+            ?:JSONObject().put("schema","nexus.production-cases/1").put("baseline",baseline).put("cases",JSONArray())
+        change(review)
+        identity.put("probeReview",review)
+        write(File(dir,"identity.json"),identity)
+        review
+    }
+    fun probeReview(c:Context,profile:String):JSONObject?=locked(c,profile){dir->state(dir,profile).optJSONObject("probeReview")}
     fun updateImageReview(c:Context,profile:String,baseline:String,change:(JSONObject)->Unit)=locked(c,profile){dir->
         require(profile=="E01"||profile=="E02")
         val identity=state(dir,profile)
@@ -418,6 +433,7 @@ internal object NexusIntegratedExecutables {
         require(report.getString("baseline")==baseline)
         val decision=report.getString("state")
         if(decision=="beneficial"){
+            require(pin.profile in setOf("E01","E02")&&report.getString("schema")=="nexus.image-fidelity-decision/1")
             require(revisions.getString(revisions.length()-1)==baseline&&report.getString("specification")==
                 p.digest(identity.getJSONObject("imageReview"))&&identity.getJSONObject("imageReview").getBoolean("automatic"))
             require(row.getJSONObject("journal").getString("checkpointSha256")==identity.getJSONObject("acquisition").getString("checkpointSha256"))
@@ -443,6 +459,9 @@ internal object NexusIntegratedExecutables {
         }
         if(decision=="regression"){
             val role=when{
+                pin.profile !in setOf("E01","E02")->report.getString("suggestedFocus").also{
+                    require(it in (if(pin.profile=="E07")NexusGenesisWriting.focuses else checkNotNull(NexusFullAcquisition.route(pin.profile)).roles))
+                }
                 report.optString("reason").contains("Edges")->"codec"
                 pin.profile=="E02"->"realistic-image-flow"
                 else->"image-flow"

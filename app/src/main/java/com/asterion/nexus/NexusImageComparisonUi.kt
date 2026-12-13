@@ -78,7 +78,8 @@ internal fun NexusTrialDecision(candidate:NexusIntegratedExecutables.Revision,re
             try{
                 withContext(Dispatchers.IO){
                     NexusIntegratedExecutables.learningLease(c,pin.profile){
-                        if(compare)NexusImageComparison.evaluate(c,pin,signal)
+                        if(compare&&pin.profile in setOf("E01","E02"))NexusImageComparison.evaluate(c,pin,signal)
+                        else if(compare)NexusProductionComparison.evaluate(c,pin,signal)
                         else NexusIntegratedExecutables.retainWithoutActivation(c,pin)
                     }
                 }
@@ -90,9 +91,29 @@ internal fun NexusTrialDecision(candidate:NexusIntegratedExecutables.Revision,re
         }
     }
     Text(report?.let{it.getString("state")+" · "+it.getString("reason")} ?: "Independent evaluation pending")
+    report?.let{data->
+        if(data.has("independence"))Text(data.getString("independence"))
+        val results=data.optJSONArray("measurements")
+        var index by remember(pin.sha){mutableStateOf(0)}
+        if(results!=null&&results.length()>0&&data.has("independence")){
+            index.coerceIn(0,results.length()-1).let{i->
+                val m=results.getJSONObject(i)
+                TextButton(onClick={index=(i+1)%results.length()}){Text("Case ${i+1} of ${results.length()} · next")}
+                Text(m.getString("purpose")+" · "+m.getString("case").take(12))
+                val a=m.optJSONObject("before")
+                val z=m.optJSONObject("after")
+                if(a!=null&&z!=null){
+                    Text(a.getString("scope"))
+                    val before=a.getJSONObject("errors")
+                    val after=z.getJSONObject("errors")
+                    for(k in before.keys())Text(k+" · "+before.get(k)+" → "+after.get(k))
+                }
+            }
+        }
+    }
     if(message.isNotEmpty())Text(message)
     if(active==null){
-        if(pin.profile in listOf("E01","E02"))TextButton(onClick={run(true)}){Text("Compare with frozen cases")}
+        TextButton(onClick={run(true)}){Text("Compare with frozen cases")}
         TextButton(onClick={run(false)}){Text("Keep trial inactive and return learning to the baseline")}
     }else TextButton(onClick={active?.cancel()}){Text("Cancel comparison")}
 }
@@ -161,4 +182,85 @@ internal fun NexusWritingCapacity(){
         }
         if(problem.isNotBlank())Text(problem)
     }
+}
+
+@Composable
+internal fun NexusProbeUi(profile:String){
+    val c=LocalContext.current.applicationContext
+    val scope=rememberCoroutineScope()
+    var spec by remember(profile){mutableStateOf<JSONObject?>(null)}
+    var brief by remember(profile){mutableStateOf("")}
+    var argument by remember(profile){mutableStateOf("")}
+    var statement by remember(profile){mutableStateOf("")}
+    var truth by remember(profile){mutableStateOf("")}
+    val purposes=listOf("preserve","novel","difficult")
+    var purpose by remember(profile){mutableStateOf(0)}
+    var pending by remember{mutableStateOf<CancellationSignal?>(null)}
+    var message by remember{mutableStateOf("")}
+    var expanded by remember{mutableStateOf(false)}
+    val args=when(profile){
+        "E03"->"Construction description" to "Relative width height depth"
+        "E04"->"Frames per second" to "Total horizontal and vertical travel in frame units"
+        "E05"->"Score" to ""
+        "E06"->"Phone IDs separated by spaces, or leave empty" to "Optional singing notes as Hz/samples pairs"
+        "E07"->"Plan" to "entailed, contradicted or unknown"
+        "E08"->"" to "Foreground rectangle · left top right bottom, 0 to 1"
+        "E09"->"Derivative K01–K07" to "Expected facts, one path/to/key=value per line"
+        else->return
+    }
+    DisposableEffect(Unit){onDispose{pending?.cancel()}}
+    LaunchedEffect(profile){spec=withContext(Dispatchers.IO){NexusIntegratedExecutables.probeReview(c,profile)}}
+    fun update(action:(CancellationSignal)->JSONObject){
+        val signal=CancellationSignal()
+        pending=signal
+        scope.launch{
+            try{message="";spec=withContext(Dispatchers.IO){action(signal)}}
+            catch(e:CancellationException){throw e}
+            catch(e:Exception){message=e.message?:"Case incomplete"}
+            finally{pending=null}
+        }
+    }
+    fun reserve(uri:android.net.Uri?){
+        val why=purposes[purpose]
+        val inputs=listOf(brief,argument,truth,statement)
+        update{NexusProductionComparison.reserve(c,profile,why,inputs[0],inputs[1],inputs[2],inputs[3],uri,it)}
+    }
+    val picker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->if(uri!=null)reserve(uri)}
+    val frozen=spec?.optBoolean("automatic")==true
+    TextButton(onClick={expanded=!expanded}){Text("Compare learned revisions"+if(frozen)" · frozen" else "")}
+    if(!expanded)return
+    Text("Reserve distinct cases before a new learning job. Keep them outside training. A comparison runs on both editions and keeps the trial separate. Review each dimension before deciding what to refine.")
+    val list=spec?.getJSONArray("cases")
+    if(list!=null)for(i in 0 until list.length()){
+        val row=list.getJSONObject(i)
+        Text(row.getString("purpose")+" · "+row.getString("brief").take(76)+" · "+row.getString("caseId").take(12))
+    }
+    if(!frozen){
+        OutlinedTextField(brief,{brief=it},label={Text(if(profile=="E07")"Premise" else "Instruction")})
+        if(args.first.isNotEmpty())OutlinedTextField(argument,{argument=it},label={Text(args.first)})
+        if(profile=="E07")OutlinedTextField(statement,{statement=it},label={Text("Statement to assess")})
+        if(args.second.isNotEmpty())OutlinedTextField(truth,{truth=it},label={Text(args.second)})
+        TextButton(onClick={purpose=(purpose+1)%3}){Text(purposes[purpose]+" · switch case type")}
+        OutlinedButton(enabled=pending==null&&brief.isNotBlank(),onClick={
+            when(profile){
+                "E05","E06"->picker.launch(arrayOf("audio/*"))
+                "E08"->picker.launch(arrayOf("image/*"))
+                else->reserve(null)
+            }
+        }){Text(when(profile){
+            "E05"->"Reserve 16 kHz stereo PCM WAV"
+            "E06"->"Reserve 8 kHz stereo PCM WAV"
+            "E08"->"Reserve an opaque image"
+            else->"Reserve case"
+        })}
+    }
+    spec?.let{old->
+        TextButton(enabled=pending==null,onClick={update{NexusProductionComparison.configure(c,profile,old,false)}}){
+            Text(if(frozen)"Unlock before learning" else "Remove last case")
+        }
+        if(!frozen)Button(enabled=pending==null,onClick={update{NexusProductionComparison.configure(c,profile,old,true)}}){
+            Text("Freeze and compare the next trial")
+        }
+    }
+    if(message.isNotEmpty())Text(message)
 }
