@@ -287,6 +287,10 @@ private fun WritingEvidence(c:Context,f:NexusIntegratedResults.Saved){
                     if(retrieval==null)appendLine("Entire memory supplied to the encoder.")
                     else{
                         appendLine("Focused context · ${retrieval.getInt("included")} of ${retrieval.getInt("available")} conclusions. Omitted groups remain available for checking.")
+                        if(retrieval.has("tokenCount")){
+                            appendLine("Encoder · ${retrieval.getLong("tokenCount")} of ${retrieval.getLong("capacity")} tokens with the selected edition’s tokenizer.")
+                            if(retrieval.optBoolean("probeLimitReached"))appendLine("Retrieval stopped after eight extra checks for complete groups that might fit after tokenization.")
+                        }
                         val indices=retrieval.getJSONArray("indices")
                         for(i in 0 until minOf(12,indices.length())){
                             val row=conclusions.getJSONObject(indices.getInt(i))
