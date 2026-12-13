@@ -777,6 +777,35 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                     }
                     creatorReceipt?.let{actual->
                         NexusNativeReceiptCard(actual)
+                        actual.optJSONObject("mechanismDiscovery")?.optJSONObject("latestReceipt")
+                            ?.optJSONObject("segmentedResponse")?.let{report->
+                            Text("Conditional response · ${report.optLong("splitFits")} splits fitted · ${report.optLong("fitAlternatives")} retained for comparison · ${report.optLong("missingBranchCoverage")} missing selection coverage")
+                            Text("Cuts use the interval between observed inputs. The true boundary remains unknown."+
+                                if(report.optBoolean("boundedEarly"))" The search reached its resource limit." else "")
+                        }
+                        actual.optJSONObject("pending")?.optJSONObject("failure")?.optJSONObject("representationDiagnosis")
+                            ?.takeIf{it.optString("schema")=="asterion.representation-deficiency/1"}?.let{report->
+                            val measurements=report.optJSONArray("measurementPriority")
+                            val conflicts=report.optJSONArray("conflicts")
+                            Text("Unresolved observations · ${conflicts?.length()?:0} pairs agree on declared inputs but disagree on outputs.")
+                            if(measurements!=null&&conflicts!=null){
+                                for(i in 0 until minOf(8,measurements.length())){
+                                    val item=measurements.optJSONObject(i)?:continue
+                                    Text("Measure "+item.optString("path").take(160)+" · distinguishes "+item.optInt("additionalContrasts")+" additional pairs")
+                                    val witnesses=item.optJSONArray("witnessIndices")?:continue
+                                    for(j in 0 until minOf(3,witnesses.length())){
+                                        val pair=conflicts.optJSONObject(witnesses.optInt(j,-1))?:continue
+                                        val left=pair.optJSONObject("left")?:continue
+                                        val right=pair.optJSONObject("right")?:continue
+                                        Text(left.optString("id").take(60)+" ("+left.optString("root").take(12)+") and "+
+                                            right.optString("id").take(60)+" ("+right.optString("root").take(12)+")")
+                                    }
+                                }
+                            }
+                            Text("Still indistinguishable · ${report.optJSONArray("remainingContrastIndices")?.length()?:0}. These measurements need typed evidence and controlled comparison before use.")
+                            if(report.optBoolean("prioritySearchInterrupted"))Text("Evidence prioritization stopped at the work limit.")
+                            NexusNativeReceiptDetails(report,"All observed distinctions")
+                        }
                         actual.optJSONObject("verification")?.optJSONObject("downstream")?.takeIf{it.has("matchedComparisons")}?.let{result->
                             Text("Consumer output changed in "+result.getLong("changedOutputs")+" of "+result.getLong("matchedComparisons")+
                                 " matched comparisons. Unmatched attempts · "+result.getLong("unmatchedAttempts"))
