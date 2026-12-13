@@ -75,11 +75,15 @@ internal object NexusLearningRecovery {
             .put("sourceRevision",current.binding.revision)
             .put("maximumStorageBytes",maximum)
         if(portable==null)grant.put("allowNewOptimizer",true)
-        else grant.put("restoreOptimizer",true).put("portable",portable)
+        else grant.put("restoreOptimizer",true).put("portable",portable.grant)
         NexusNativeHost.initialize(c)
         val options=NexusCorpusProtocol.copy(current.admission.trust).put("compute",true).put("edit",false)
             .put("revision",current.binding.revision).put("preservedBaselineSha256",current.binding.sha)
             .put("learningRecovery",grant)
+        if(portable!=null){
+            val budget=NexusNativeTaskOptions.sessionBudget(current.admission)
+            options.put("budget",budget.put("branches",maxOf(portable.branches,budget.getLong("branches"))))
+        }
         NexusNativeTaskOptions.applyOpeningGrant(options,current.admission)
         NexusResidentBudget.requireOpening(c,options)
         return NativePackage.openEmbedded(NexusIntegratedExecutables.file(c,current.binding),options.toString(),

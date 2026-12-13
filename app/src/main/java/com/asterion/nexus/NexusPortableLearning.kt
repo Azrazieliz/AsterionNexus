@@ -191,6 +191,18 @@ internal object NexusPortableLearning {
             }
         }
     }
+    // A hard link is only an immutable staging alias. The final job always
+    // receives independent, fully verified numerical files from native restore.
+    private fun link(source:File,dest:File):Boolean{
+        if(!Files.isRegularFile(source.toPath(),LinkOption.NOFOLLOW_LINKS))return false
+        return try{
+            android.system.Os.chmod(source.path,256) // owner read only
+            Files.createLink(dest.toPath(),source.toPath())
+            true
+        }catch(_:android.system.ErrnoException){false}
+        catch(_:java.io.IOException){false}
+        catch(_:UnsupportedOperationException){false}
+    }
     fun importCheckpoint(c:Context,profile:String,input:InputStream,password:CharArray,signal:CancellationSignal,importLimit:Long=8L shl 30):String =
         NexusIntegratedExecutables.learningLease(c,profile){
             val current=checkNotNull(NexusIntegratedExecutables.current(c,profile,signal)){"Import the authenticated Executable edition first"}
@@ -207,13 +219,29 @@ internal object NexusPortableLearning {
                     require(source.readInt()==packet.spans.size)
                     val extent=inventory(packet)
                     require(extent<=NexusCreatorSpans.range(importLimit)){"Checkpoint exceeds the approved import size"}
-                    require(NexusPhoneBudget.spendable(base)>extent+META){"Insufficient private storage for the optimizer checkpoint"}
+                    val prior=selection(c,profile)?.takeIf{it.getString("sourceSha256")==current.binding.sha&&
+                        it.getString("sourceRevision")==current.binding.revision}?.let{file(base,it.getString("capsule"))}
+                    require(NexusPhoneBudget.spendable(base)>extent-packet.spans.sumOf{it.bytes}+META){"Insufficient private storage for the optimizer checkpoint"}
                     persist(file(stage,"capsule.json"),p.utf8(metadata.toString()));persist(file(stage,"request.json"),request)
                     persist(file(stage,"progress.json"),progress);approval?.let{persist(file(stage,"approval.json"),it)}
                     for(span in packet.spans){
                         signal.throwIfCanceled();val name=ByteArray(64).also(source::readFully).toString(Charsets.US_ASCII)
                         require(name==span.sha&&source.readLong()==span.bytes){"Portable checkpoint span roster differs"}
-                        FileOutputStream(spanFile(stage,span)).use{out->transfer(source,out,span,signal,false);out.fd.sync()}
+                        val dst=spanFile(stage,span)
+                        val available=prior?.let{spanFile(it,span)}?.takeIf{it.length()==span.bytes}
+                        val reuse=available!=null&&Files.isRegularFile(available.toPath(),LinkOption.NOFOLLOW_LINKS)&&try{
+                            available.inputStream().use{transfer(it,null,span,signal,true)}
+                            link(available,dst)
+                        }catch(_:IllegalArgumentException){false}catch(_:java.io.IOException){false}
+                        if(reuse){
+                            // The stream and reused inode must independently match
+                            // the signed incoming roster, even on a dedup hit.
+                            transfer(source,null,span,signal,false)
+
+                        }else{
+                            require(NexusPhoneBudget.spendable(base)>span.bytes){"Insufficient private storage for a new checkpoint span"}
+                            FileOutputStream(dst).use{out->transfer(source,out,span,signal,false);out.fd.sync()}
+                        }
                     }
                     packet
                 }
@@ -236,10 +264,11 @@ internal object NexusPortableLearning {
                 "Authenticated optimizer checkpoint retained for the next approved learning job; native state recovery and successor qualification remain required"
             } finally { if(stage.exists())stage.deleteRecursively() }
         }
+    internal data class Prepared(val grant:JSONObject,val branches:Long)
     /** Caller already owns the learning lease. Only fixed names enter a fresh
      * job's sibling import directory; archive metadata never chooses a path. */
     internal fun prepare(c:Context,current:NexusIntegratedExecutables.Revision,job:String,spans:File,
-                         enrolledKey:PublicKey,maximum:Long,signal:CancellationSignal):JSONObject? {
+                         enrolledKey:PublicKey,maximum:Long,signal:CancellationSignal):Prepared? {
         NexusCreatorSpans.range(maximum)
         val selected=selection(c,current.binding.profile)?:return null
         require(selected.getString("sourceRevision")==current.binding.revision&&selected.getString("sourceSha256")==current.binding.sha){
@@ -253,14 +282,24 @@ internal object NexusPortableLearning {
         require(extent<=maximum){"This job's approved storage limit cannot contain the imported optimizer checkpoint and its signed metadata"}
         val target=file(base,"portable-import")
         if(!target.exists()){
-            require(base.usableSpace>Math.multiplyExact(extent,2L)+(4L shl 20)){"Insufficient private storage for portable learning recovery"}
+            val need=packet.spans.fold(0L){total,span->
+                val destination=spanFile(spans,span)
+                if(Files.isRegularFile(destination.toPath(),LinkOption.NOFOLLOW_LINKS)&&destination.length()==span.bytes)total
+                else Math.addExact(total,span.bytes)
+            }
+            require(NexusPhoneBudget.spendable(base)>need+packet.request.size+packet.progress.size+(4L shl 20)){"Insufficient private storage for portable learning recovery"}
             val stage=Files.createTempDirectory(base.toPath(),"portable-staging-").toFile().canonicalFile
             try {
                 persist(file(stage,"request.json"),packet.request);persist(file(stage,"progress.json"),packet.progress)
                 packet.approval?.let{persist(file(stage,"approval.json"),it)}
                 for(span in packet.spans){
                     val source=spanFile(vault,span);require(Files.isRegularFile(source.toPath(),LinkOption.NOFOLLOW_LINKS))
-                    FileOutputStream(spanFile(stage,span)).use{out->source.inputStream().use{transfer(it,out,span,signal,true)};out.fd.sync()}
+                    signal.throwIfCanceled()
+                    val dest=spanFile(stage,span)
+                    if(!link(source,dest)){
+                        require(NexusPhoneBudget.spendable(base)>need+span.bytes){"Insufficient storage for isolated import on this filesystem"}
+                        FileOutputStream(dest).use{out->source.inputStream().use{transfer(it,out,span,signal,true)};out.fd.sync()}
+                    }
                 }
                 sync(stage);signal.throwIfCanceled();require(stage.renameTo(target));sync(base)
             }finally{if(stage.exists())stage.deleteRecursively()}
@@ -272,9 +311,10 @@ internal object NexusPortableLearning {
             if(packet.approval!=null)setOf("approval.json")else emptySet()
         require(target.list()?.toSet()==expected){"Portable recovery directory has unexpected contents"}
         for(span in packet.spans)spanFile(target,span).inputStream().use{transfer(it,null,span,signal,true)}
-        return JSONObject().put("directory",target.absolutePath)
+        val grant=JSONObject().put("directory",target.absolutePath)
             .put("historicalSignerSha256",packet.metadata.getString("historicalSignerSha256"))
             .put("enrolledSignerSha256",digest(enrolledKey.encoded)).put("signaturesVerified",true)
             .put("signatureAlgorithm","SHA256withECDSA-P256")
+        return Prepared(grant,Math.addExact(100000L,packet.spans.size.toLong()*16L))
     }
 }
