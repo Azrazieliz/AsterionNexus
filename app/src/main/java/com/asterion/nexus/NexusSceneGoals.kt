@@ -138,7 +138,12 @@ internal object NexusSceneGoals {
         }
         if(z.getDouble("saturationBoundary")>a.getDouble("saturationBoundary")+0.03)losses.put("clipping risk")
         if(z.getJSONArray("ambiguous").length()>a.getJSONArray("ambiguous").length())losses.put("ambiguous supports")
-        for(i in 0..2)if(a.getJSONArray("scales").getDouble(i)>0.025&&
+        // The fine radius is one observed pixel. Different observation
+        // resolutions cannot establish its loss; the other two radii are
+        // relative to the frame and remain meaningful across resolutions.
+        val oldResolution=a.optJSONArray("observedResolution")
+        val sameResolution=oldResolution!=null&&oldResolution.toString()==z.optJSONArray("observedResolution")?.toString()
+        for(i in 0..2)if((i>0||sameResolution)&&a.getJSONArray("scales").getDouble(i)>0.025&&
             z.getJSONArray("scales").getDouble(i)<0.45*a.getJSONArray("scales").getDouble(i))losses.put("scale collapse/$i")
         return JSONObject().put("gains",wins).put("losses",losses)
             .put("prefer",wins.length()>0&&losses.length()==0&&z.getJSONArray("ambiguous").length()==0)
@@ -150,6 +155,9 @@ internal object NexusSceneGoals {
         }.joinToString(", ")
         return "Links "+r.optJSONArray("appliedLinks")+" · withheld "+r.optJSONArray("withheld")+"\nPart indices start at 0. Ambiguous "+r.getJSONArray("ambiguous")+
             " · residuals "+findings.ifEmpty{"none above 0.025"}+
-            "\nFine to broad contrast "+r.getJSONArray("scales")+"\nAnatomy, meaning and artistic merit need review."
+            "\nObserved "+r.optJSONArray("observedResolution")+" · fine to broad contrast "+r.getJSONArray("scales")+
+            (r.optJSONObject("regime")?.takeIf{it.optString("kind")=="selective-transformation"}?.let{
+                "\nSource pixels "+it.optString("pixelPreservation","partially observed")+" · "+it.optLong("coveredPixels",0L)+" covered"
+            }?:"")+"\nAnatomy, meaning and artistic merit need review."
     }
 }

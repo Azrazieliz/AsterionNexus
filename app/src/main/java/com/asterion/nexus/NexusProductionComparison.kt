@@ -242,7 +242,7 @@ internal object NexusProductionComparison {
         if(current.sha!=baseline||current.namespace!=pin.namespace)
             return verdict("incomplete","The active revision or signing namespace differs from the trial baseline.")
         NexusCompetenceQualification.attach(c,pin,report,signal)
-        val prior=store.evidence(c,current).optJSONObject("journal")
+        val prior=store.learningEvidence(store.evidence(c,current))
         if(prior==null||prior.getString("checkpointSha256")!=journal.optString("parentCheckpoint"))
             return verdict("incomplete","The exact learning parent could not be established.")
         report.put("specification",p.digest(spec)).put("parentCheckpoint",journal.getString("parentCheckpoint"))

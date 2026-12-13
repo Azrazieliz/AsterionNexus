@@ -87,6 +87,11 @@ internal object NexusArchitectureEvolution {
         }
         val structural=architecture.getJSONObject("source")
         val current=copy(source)
+        for(key in structural.keys())if(key.endsWith("Profile")){
+            require(current.has(key)&&p.same(current.get(key),structural.get(key))){
+                "Component growth must retain the acquired $key contract. Prepare matching evidence before combining representation changes."
+            }
+        }
         for(key in listOf("ownedArchitecture","parameterNames","nativeEvolution"))
             if(structural.has(key))current.put(key,structural.get(key))
         // Actual new evidence, its approval, labels and objective bindings

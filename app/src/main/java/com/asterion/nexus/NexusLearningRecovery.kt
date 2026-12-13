@@ -41,9 +41,26 @@ internal object NexusLearningRecovery {
                     receipt.getString("sourceRevision")==current.binding.revision&&
                     receipt.getString("job")==job&&receipt.getString("profile")==profile&&
                     !receipt.getBoolean("optimizerHistoryPreserved")&&!receipt.getBoolean("accepted"))
+                NexusIntegratedExecutables.recoveredOrigin(c,current.binding,receipt,signal)
                 signal.throwIfCanceled();raw
             }finally{signal.setOnCancelListener(null)}
         }
+    }
+
+    fun summary(base:JSONObject):JSONObject=JSONObject().apply{
+        for(key in listOf("schema","receiptSha256","sourceNamespace","sourceRevision","modelRevision",
+            "sourceEvidence","sourceLineage","representationPreserved","optimizerHistoryPreserved","qualificationRequired"))
+            put(key,base.get(key))
+    }
+
+    fun annotate(result:JSONObject,base:JSONObject){
+        val origin=summary(base)
+        val first=origin.getJSONArray("sourceLineage").getJSONObject(0)
+        val checkpoint=first.getString("checkpointSha256")
+        require(NexusCorpusProtocol.sha.matches(checkpoint))
+        result.put("recoveryBase",origin).put("parentCheckpoint",checkpoint)
+            .put("recoveredEdition",origin.getString("sourceRevision"))
+            .put("optimizerRestart","Fresh optimizer from verified embedded parameters")
     }
 
     fun restoreArchitecture(reviewed:JSONObject,recovered:JSONObject){
@@ -52,11 +69,12 @@ internal object NexusLearningRecovery {
         val current=reviewed.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source")
         val source=JSONObject(NexusSymbolicRequest.value(current).toString(Charsets.UTF_8))
         val inherited=architecture.getJSONObject("source")
+        val tokenizer=inherited.optJSONObject("ownedAssets")?.optJSONObject("tokenizer")
+        if(tokenizer!=null)require(NexusCorpusProtocol.same(tokenizer,current.optJSONObject("ownedAssets")?.optJSONObject("tokenizer"))){
+            "Prepare the new evidence with this edition's recovered tokenizer before resuming learning"
+        }
         for(key in listOf("ownedArchitecture","parameterNames","nativeEvolution"))
             if(inherited.has(key))source.put(key,inherited.get(key))
-        inherited.optJSONObject("ownedAssets")?.optJSONObject("tokenizer")?.let{tokenizer->
-            source.getJSONObject("ownedAssets").put("tokenizer",tokenizer)
-        }
         architecture.put("source",source)
         reviewed.getJSONObject("proposal").put("architecture",architecture)
     }

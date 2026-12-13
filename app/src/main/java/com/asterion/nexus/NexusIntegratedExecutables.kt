@@ -88,6 +88,36 @@ internal object NexusIntegratedExecutables {
         }finally{guard.unlock()}
     }
     fun identity(c: Context, profile: String): String = locked(c, profile) { state(it, profile).getString("identity") }
+    // AtomicFile snapshots are also readable inside an existing state lease.
+    // These keys are never copied into producer package admission roots.
+    fun evaluatorTrust(c:Context,profile:String):JSONObject?=
+        state(slot(c,profile),profile).optJSONObject("competenceAuthorities")?.let(p::copy)
+
+    fun evaluator(c:Context,profile:String,issuer:String,publicKey:String,revoke:Boolean=false)=locked(c,profile){dir->
+        require(p.uuid.matches(issuer)&&p.sha.matches(publicKey)&&publicKey.any{it!='0'})
+        val s=state(dir,profile);require(issuer!=s.getString("identity")){"The producer cannot be its own evaluator"}
+        val revisions=s.getJSONArray("revisions")
+        for(i in 0 until revisions.length()){
+            val producer=revision(dir,revisions.getString(i),profile)
+            require(producer.binding.namespace!=issuer)
+            val owner=producer.admission.trust.getJSONObject("trustedKeys").optJSONArray(producer.binding.namespace)
+            require(owner==null||(0 until owner.length()).none{owner.getString(it).equals(publicKey,true)}){
+                "A producer signing key cannot certify its own competence"
+            }
+        }
+        val trust=s.optJSONObject("competenceAuthorities")?:JSONObject().put("trustedKeys",JSONObject()).put("revokedKeys",JSONArray())
+        val keys=trust.getJSONObject("trustedKeys");val revoked=trust.getJSONArray("revokedKeys")
+        val blocked=(0 until revoked.length()).map{revoked.getString(it)}.toMutableSet()
+        val existing=keys.optJSONArray(issuer)?:JSONArray()
+        val accepted=(0 until existing.length()).map{existing.getString(it)}.toMutableSet()
+        if(revoke){blocked.add(publicKey);accepted.remove(publicKey)}else{
+            require(publicKey !in blocked){"This evaluator key was revoked. Enroll a new key."};accepted.add(publicKey)
+        }
+        if(accepted.isEmpty())keys.remove(issuer)else keys.put(issuer,JSONArray(accepted.sorted()))
+        trust.put("revokedKeys",JSONArray(blocked.sorted()))
+        s.put("competenceAuthorities",trust)
+        write(File(dir,"identity.json"),s)
+    }
     fun acquisition(c: Context, profile: String): JSONObject? = locked(c, profile) {
         state(it, profile).optJSONObject("acquisition")?.let(p::copy)
     }
@@ -301,6 +331,44 @@ internal object NexusIntegratedExecutables {
         require(result.binding == pin)
         return result
     }
+    /** Authenticated embedded provenance is retained separately from a private
+     * optimizer journal. This does not invent a completed historical job. */
+    fun recoveredOrigin(c:Context,pin:NexusPrivateReviewSource.Binding,receipt:JSONObject,signal:CancellationSignal)=locked(c,pin.profile){dir->
+        require(receipt.getString("schema")=="asterion.embedded-learning-recovery/1"&&
+            receipt.getString("sourceNamespace")==pin.namespace&&receipt.getString("sourceRevision")==pin.revision&&
+            !receipt.getBoolean("optimizerHistoryPreserved"))
+        val identity=state(dir,pin.profile);val active=identity.getJSONArray("revisions")
+        require(active.length()>0&&active.getString(active.length()-1)==pin.sha&&revision(dir,pin.sha,pin.profile).binding==pin)
+        val lineage=receipt.getJSONArray("sourceLineage");val first=lineage.getJSONObject(0)
+        val roots=receipt.getJSONArray("sourceEvidence")
+        require(roots.length()>0&&p.sha.matches(first.getString("checkpointSha256")))
+        val origin=JSONObject().put("schema","nexus.embedded-learning-origin/1")
+            .put("sourceRevision",pin.revision).put("sourceSha256",pin.sha).put("namespace",pin.namespace)
+            .put("modelRevision",receipt.getString("modelRevision")).put("lineage",lineage)
+            .put("checkpointSha256",first.getString("checkpointSha256")).put("checkpoint",first.getString("checkpointSha256"))
+            .put("acquiredRoots",roots).put("roots",roots).put("lineageComplete",true)
+            .put("privateJournalAvailable",false).put("optimizerHistoryPreserved",false)
+        val file=File(dir,pin.sha+".json");val row=read(file)
+        row.optJSONObject("embeddedLearningOrigin")?.let{require(p.same(it,origin)){"Embedded origin changed for a fixed edition"}}
+        row.put("embeddedLearningOrigin",origin)
+        signal.throwIfCanceled();write(file,row)
+    }
+
+    fun learningEvidence(row:JSONObject):JSONObject?{
+        val journal=row.optJSONObject("journal")
+        val origin=row.optJSONObject("embeddedLearningOrigin")?:return journal
+        if(journal==null)return origin
+        require(journal.getString("checkpointSha256")==origin.getString("checkpointSha256")){
+            "Retained acquisition provenance differs from the embedded edition"
+        }
+        return p.copy(journal).apply{
+            val roots=linkedSetOf<String>()
+            for(source in listOf(optJSONArray("acquiredRoots"),origin.getJSONArray("acquiredRoots")))
+                if(source!=null)for(i in 0 until source.length())roots.add(source.getString(i))
+            put("acquiredRoots",JSONArray(roots.toList())).put("lineageComplete",true)
+            put("embeddedSourceRevision",origin.getString("sourceRevision"))
+        }
+    }
     private fun digest(file: File, signal: CancellationSignal): String {
         val hash = MessageDigest.getInstance("SHA-256")
         file.inputStream().use { input ->
@@ -403,6 +471,21 @@ internal object NexusIntegratedExecutables {
                     activation(directory,index,selected.binding.sha)
                 }
                 inspect(c, File(directory, selected.binding.sha + ".asterion"), selected, signal)
+                if(damaged){
+                    val displaced=stored.getString(stored.length()-1)
+                    val row=read(File(directory,selected.binding.sha+".json"))
+                    index.put("integrityRecovery",JSONObject().put("source",displaced).put("target",selected.binding.sha)
+                        .put("time",System.currentTimeMillis()).put("reason","A later retained edition failed reopening checks"))
+                    index.remove("activation");index.remove("monitorSuite");index.remove("monitorResult")
+                    index.remove("refinementFocus");index.remove("architectureExpansion");index.remove("retryBasis")
+                    index.put("acquisition",row.optJSONObject("journal")?:JSONObject.NULL)
+                    for(key in listOf("probeReview","imageReview"))index.optJSONObject(key)?.apply{
+                        put("baseline",selected.binding.sha).put("automatic",false)
+                    }
+                    stored.remove(i);stored.put(selected.binding.sha)
+                    signal.throwIfCanceled()
+                    write(File(directory,"identity.json"),index)
+                }
                 return@locked selected
             } catch (cancel: android.os.OperationCanceledException) { throw cancel }
             catch (_: Exception) { damaged = true }
@@ -570,6 +653,29 @@ internal object NexusIntegratedExecutables {
             stable(state,active.sha)
             require(p.same(activation(dir,state,active.sha),report))
             state.put("monitorResult",result)
+            val regression=if(profile in setOf("E01","E02"))result.optString("regression").isNotEmpty()
+                else (result.optJSONArray("regressions")?.length()?:0)>0
+            if(regression&&state.getJSONObject("activation").optBoolean("rollbackAuthorized")){
+                val target=report.getString("baseline")
+                val revisions=state.getJSONArray("revisions")
+                val at=(0 until revisions.length()-1).single{revisions.getString(it)==target}
+                val previous=revision(dir,target,profile)
+                require(!previous.candidate&&previous.binding.namespace==active.namespace)
+                inspect(c,File(dir,"$target.asterion"),previous,signal)
+                val baseline=read(File(dir,"$target.json"))
+                result.put("restored",target).put("retainedRegression",active.sha)
+                    .put("summary","Measured regression restored the previously accepted edition. The regressed edition and its evidence remain retained.")
+                state.put("rollback",JSONObject().put("source",active.sha).put("target",target)
+                    .put("activationReport",p.digest(report)).put("observation",result).put("time",System.currentTimeMillis()))
+                state.remove("activation");state.remove("monitorSuite");state.remove("retryBasis")
+                state.remove("suggestedFocus");state.remove("refinementFocus");state.remove("architectureExpansion")
+                for(key in listOf("probeReview","imageReview"))state.optJSONObject(key)?.apply{
+                    put("baseline",target).put("automatic",false)
+                }
+                state.put("learning",JSONObject.NULL).put("acquisition",baseline.optJSONObject("journal")?:JSONObject.NULL)
+                revisions.remove(at);revisions.put(target)
+            }
+            signal.throwIfCanceled()
             write(File(dir,"identity.json"),state)
         }
         result.getString("summary")
@@ -645,10 +751,14 @@ internal object NexusIntegratedExecutables {
                 learning.getString("state")=="learned"&&learning.getString("job")==journal.getString("job")&&candidates.length()==1)
             require(journal.getString("comparison")==p.digest(next)&&journal.getBoolean("complete"))
             val predecessor=read(File(dir,"$baseline.json"))
-            val prior=predecessor.getJSONObject("journal")
+            val prior=checkNotNull(learningEvidence(predecessor)){"The predecessor's acquired provenance is unavailable"}
             val competence=NexusCompetenceQualification.requireActivation(c,pin,report,predecessor,row,signal)
             require(journal.getString("parentCheckpoint")==prior.getString("checkpointSha256"))
-            require(journal.has("optimizerRestart")==prior.optBoolean("weightsOnly"))
+            val recovered=journal.optJSONObject("recoveryBase")
+            if(recovered!=null)require(recovered.getString("sourceRevision")==current.binding.revision&&
+                recovered.getString("sourceNamespace")==current.binding.namespace&&
+                !recovered.getBoolean("optimizerHistoryPreserved")&&recovered.getBoolean("qualificationRequired"))
+            else require(journal.has("optimizerRestart")==prior.optBoolean("weightsOnly"))
             NexusPairedDecision.verify(report)
             require(p.same(next,report.getJSONObject("frozenCases")))
             if(visual){
@@ -656,7 +766,8 @@ internal object NexusIntegratedExecutables {
                 val audit=NexusImageComparison.assess(next,p.copy(report))
                 require(p.same(audit,report.getJSONObject("assessment"))&&audit.getString("regression").isEmpty()&&
                     !audit.getBoolean("uncertain")&&audit.getJSONObject("wins").length()>=2)
-                require(report.getString("schema")=="nexus.image-fidelity-decision/1"&&row.getJSONObject("imageEvidence").getBoolean("knownHistory"))
+                require(report.getString("schema")=="nexus.image-fidelity-decision/1"&&
+                    (row.getJSONObject("imageEvidence").getBoolean("knownHistory")||recovered!=null&&NexusCompetenceQualification.covers(report)))
             }else{
                 require(report.getString("schema")=="nexus.production-comparison/2"&&report.getString("policy")==NexusPairedDecision.policy&&
                     report.getString("profile")==pin.profile&&report.getString("afterRevision")==pin.revision&&
@@ -673,7 +784,7 @@ internal object NexusIntegratedExecutables {
             candidates.remove(index)
             identity.put("learning",JSONObject.NULL).put("activation",JSONObject()
                 .put("candidate",pin.sha).put("baseline",baseline).put("reportDigest",p.digest(report))
-                .put("competenceProfile",competence.getString("certificateDigest")))
+                .put("competenceProfile",competence.getString("certificateDigest")).put("rollbackAuthorized",true))
             // Preserve all prior probes as regression cases on the next round.
             identity.put("acquisition",journal)
             identity.remove("refinementFocus")

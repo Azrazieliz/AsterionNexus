@@ -129,6 +129,8 @@ internal fun NexusTrialDecision(candidate:NexusIntegratedExecutables.Revision,re
         }
     }
     Text(report?.let{it.getString("state")+" · "+it.getString("reason")} ?: "Independent evaluation pending")
+    NexusQualificationAuthorityUi(pin.profile)
+    Text("After activation, an authorized monitoring replay can restore the retained baseline if it measures regression.",style=MaterialTheme.typography.bodySmall)
     report?.let{data->
         if(data.has("interventionUnavailable"))Text("Component diagnosis incomplete · "+data.getString("interventionUnavailable"))
         data.optJSONObject("intervention")?.let{result->

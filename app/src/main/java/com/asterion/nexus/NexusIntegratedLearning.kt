@@ -168,11 +168,16 @@ internal object NexusIntegratedLearning {
                         val history=p.copy(learned)
                         if(profile !in setOf("E01","E02")){
                             val known=linkedSetOf<String>()
-                            val prior=baseline?.let{NexusIntegratedExecutables.evidence(c,it.binding).optJSONObject("journal")}
+                            val prior=baseline?.let{NexusIntegratedExecutables.learningEvidence(NexusIntegratedExecutables.evidence(c,it.binding))}
                             prior?.optJSONArray("acquiredRoots")?.let{for(i in 0 until it.length())known.add(it.getString(i))}
-                            history.put("lineageComplete",baseline==null||prior!=null&&
+                            val recovery=learned.optJSONObject("recoveryBase")
+                            val restored=recovery!=null&&baseline!=null&&recovery.getString("sourceRevision")==baseline.binding.revision&&
+                                recovery.getString("sourceNamespace")==baseline.binding.namespace&&
+                                !recovery.getBoolean("optimizerHistoryPreserved")
+                            history.put("lineageComplete",baseline==null||restored||prior!=null&&
                                 prior.optBoolean("lineageComplete",!prior.has("parentCheckpoint")&&!prior.has("recoveredEdition"))&&
                                 prior.has("acquiredRoots")&&prior.getString("checkpointSha256")==learned.optString("parentCheckpoint"))
+                            recovery?.getJSONArray("sourceEvidence")?.let{for(i in 0 until it.length())known.add(it.getString(i))}
                             for(input in listOfNotNull(target,writing)){
                                 known.addAll(input.originals)
                                 known.addAll(input.observedText())

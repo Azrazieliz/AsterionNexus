@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import android.os.CancellationSignal
 import org.json.JSONObject
+import org.asterion.runtime.NativePackage
 
 /** Local paired probes diagnose a workload. Whole-revision selection also
  * requires the native independent authority's sealed competence certificate.
@@ -12,15 +13,27 @@ internal object NexusCompetenceQualification {
     private val p=NexusCorpusProtocol
     private val store=NexusIntegratedExecutables
 
-    fun verify(c:Context,pin:NexusPrivateReviewSource.Binding,certificate:JSONObject,signal:CancellationSignal):JSONObject =
-        NexusVisualKnowledge.read(c,pin,signal){native->
+    fun verify(c:Context,pin:NexusPrivateReviewSource.Binding,certificate:JSONObject,signal:CancellationSignal):JSONObject {
+        require(pin.kind=="integrated")
+        val selected=store.retained(c,pin)
+        val options=p.copy(selected.admission.trust).put("compute",true).put("edit",false)
+            .put("revision",pin.revision).put("preservedBaselineSha256",pin.sha)
+        store.evaluatorTrust(c,pin.profile)?.let{options.put("competenceAuthorities",it)}
+        NexusNativeTaskOptions.applyOpeningGrant(options,selected.admission)
+        NexusNativeHost.initialize(c)
+        return NativePackage.openEmbedded(store.file(c,pin),options.toString(),NexusNativeHost.workspaceLibrary(c)).use{native->
+            signal.setOnCancelListener(native::cancel)
+            try{
+            signal.throwIfCanceled()
             val result=JSONObject(native.request(JSONObject().put("method","nativeCompetenceReview")
                 .put("expected",pin.revision).put("certificate",certificate).toString()))
             require(result.getString("schema")=="asterion.verified-competence/1"&&result.getString("candidate")==pin.revision&&
                 result.getString("candidateSha256")==pin.sha&&result.getString("namespace")==pin.namespace&&
                 result.getString("profile")==pin.profile&&!result.getBoolean("published"))
             result
+            }finally{signal.setOnCancelListener(null)}
         }
+    }
 
     fun import(c:Context,pin:NexusPrivateReviewSource.Binding,uri:Uri,signal:CancellationSignal):JSONObject{
         val bytes=checkNotNull(c.contentResolver.openInputStream(uri)).use{input->
@@ -58,7 +71,7 @@ internal object NexusCompetenceQualification {
         val retained=report.getJSONObject("qualification")
         val verified=verify(c,pin,retained.getJSONObject("certificate"),signal)
         require(p.same(verified,retained.getJSONObject("verification"))&&verified.getString("baseline")==current.getString("revision"))
-        val old=current.getJSONObject("journal");val next=candidate.getJSONObject("journal")
+        val old=checkNotNull(store.learningEvidence(current));val next=candidate.getJSONObject("journal")
         if(next.has("capacityMigration"))require(verified.getBoolean("architectureChanged")){
             "The qualification must include the actual architecture migration"
         }

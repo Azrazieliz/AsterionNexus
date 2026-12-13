@@ -721,7 +721,7 @@ internal object NexusCreatorTraining {
             put("comparison",journal.frozenComparison())
             previous?.json()?.optJSONObject("refinementBase")?.optString("optimizerRestart")?.takeIf{it.isNotBlank()}?.let{put("optimizerRestart",it)}
             previous?.json()?.optJSONObject("refinementBase")?.optJSONObject("capacityMigration")?.let{put("capacityMigration",it)}
-            previous?.json()?.optJSONObject("recoveryBase")?.let{put("recoveryBase",it)}
+            previous?.json()?.optJSONObject("recoveryBase")?.let{NexusLearningRecovery.annotate(this,it)}
         }
         }
     }
@@ -817,6 +817,7 @@ internal object NexusCreatorTraining {
                     }
                 }
                 val source=previous?.json()?.getJSONObject("proposal")?.getJSONObject("architecture")?.getJSONObject("source")
+                    ?:recovered?.json()?.optJSONObject("proposal")?.optJSONObject("architecture")?.optJSONObject("source")
                 intake.prepareVisual(c,signal,source)
             }else intake.prepare(c,signal)
             val architectureParent=if(signedRequest==null&&recovered==null&&NexusIntegratedExecutables.operationalJournal(c,route.profile)!=null)
@@ -888,7 +889,7 @@ internal object NexusCreatorTraining {
                 .put("cumulative",parent!=null)
                 .apply{
                     if(focus!=null)put("refinementFocus",focus)
-                    checked.previous?.json()?.optJSONObject("recoveryBase")?.let{put("recoveryBase",it)}
+                    checked.previous?.json()?.optJSONObject("recoveryBase")?.let{NexusLearningRecovery.annotate(this,it)}
                     checked.previous?.json()?.optJSONObject("refinementBase")?.optString("optimizerRestart")?.takeIf{it.isNotBlank()}?.let{put("optimizerRestart",it)}
                     checked.previous?.json()?.optJSONObject("refinementBase")?.optJSONObject("capacityMigration")?.let{put("capacityMigration",it)}
                     if(intake is NexusVisualForeground)put("visualScope",intake.approvalScope)

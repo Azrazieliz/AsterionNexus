@@ -6,6 +6,7 @@ import android.graphics.BitmapRegionDecoder
 import android.graphics.Rect
 import android.net.Uri
 import android.os.CancellationSignal
+import org.asterion.runtime.NativePackage
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.*
@@ -18,6 +19,8 @@ import kotlin.math.*
  * verified bytes through the compositor, never the acquired flow. */
 internal object NexusProgressiveCanvas {
     private val p=NexusCorpusProtocol
+    // Transport ceiling in NativePackage.request0, not a learned image grid.
+    private const val JNI_REQUEST_BYTES=4L*1024*1024
     private fun digest(bytes:ByteArray)=MessageDigest.getInstance("SHA-256").digest(bytes)
     private fun rgba(hex:String):ByteArray{
         require(hex.length%8==0)
@@ -28,6 +31,142 @@ internal object NexusProgressiveCanvas {
         return buildString(bytes.size*2){for(b in bytes){
             append(digits[(b.toInt() ushr 4) and 15]);append(digits[b.toInt() and 15])
         }}
+    }
+    private class ReviewResources(private val spec:JSONObject){
+        init{require(spec.getString("schema")=="asterion.canvas-review-resources/1")}
+        private fun positive(key:String)=spec.getLong(key).also{require(it>0)}
+        fun preservationWork(axis:Int):Long{
+            var radius=1L;var levels=0L
+            while(radius<axis){levels++;radius*=2}
+            return 128+64*levels
+        }
+        fun pixels(template:JSONObject,parts:Int,links:Int,preservation:Boolean,rasterOnly:Boolean,axis:Int):Int{
+            // Header growth, UTF-16/UTF-8 copies, decoded JSON and both live
+            // rasters are admitted before constructing the large strings.
+            val header=template.toString().toByteArray(Charsets.UTF_8).size.toLong()+1024
+            val encoded=if(preservation)18L else 8L
+            val fixed=positive("fixedBytes")+if(rasterOnly)0L else (parts.toLong()+links)*positive("sceneBytesPerItem")
+            val scratch=positive(if(rasterOnly)"rasterBytesPerPixel" else "sceneBytesPerPixel")
+            val native=positive("maximumWorkingBytes")-fixed-header*16
+            val runtime=Runtime.getRuntime()
+            val headroom=runtime.maxMemory()-(runtime.totalMemory()-runtime.freeMemory())
+            val java=headroom/4-fixed-header*16
+            val work=(if(rasterOnly)0L else positive("sceneBaseWorkPerPixel")+
+                parts*positive("scenePartWorkPerPixel")+links*positive("sceneLinkWorkPerPixel"))+
+                if(preservation)preservationWork(axis) else 0L
+            val capacity=minOf((JNI_REQUEST_BYTES-header)/encoded,native/(scratch+encoded*16),
+                java/(scratch+encoded*16),positive("maximumWork")/work.coerceAtLeast(1),Int.MAX_VALUE.toLong())
+            require(capacity>0){"The admitted memory or request budget cannot hold this canvas observation"}
+            return capacity.toInt()
+        }
+    }
+    private fun reviewed(native:NativePackage,revision:String,q:JSONObject):JSONObject{
+        val text=q.toString()
+        require(text.length.toLong()<=JNI_REQUEST_BYTES&&text.toByteArray(Charsets.UTF_8).size.toLong()<=JNI_REQUEST_BYTES){
+            "Canvas observation exceeds the native request transport"
+        }
+        return JSONObject(native.request(text)).also{
+            require(it.getString("revision")==revision&&!it.getBoolean("qualityAccepted"))
+        }
+    }
+    private fun rasterDigest(layer:Layer,signal:CancellationSignal):String{
+        val expected=layer.w.toLong()*layer.h*4
+        require(layer.file.length()==expected)
+        val hash=MessageDigest.getInstance("SHA-256");var bytes=0L
+        layer.file.inputStream().buffered().use{input->
+            val block=ByteArray(65536)
+            while(true){
+                signal.throwIfCanceled();val n=input.read(block);if(n<0)break
+                hash.update(block,0,n);bytes+=n
+            }
+        }
+        require(bytes==expected&&layer.file.length()==expected)
+        return p.hex(hash.digest())
+    }
+    private fun projectedMask(edit:Rect,w:Int,h:Int,sourceW:Int,sourceH:Int):ByteArray{
+        return ByteArray(w*h){i->
+            val x=(((i%w+0.5)*sourceW/w)-0.5).coerceIn(0.0,sourceW-1.0)
+            val y=(((i/w+0.5)*sourceH/h)-0.5).coerceIn(0.0,sourceH-1.0)
+            val left=x.toInt();val top=y.toInt()
+            val right=if(x>left)min(left+1,sourceW-1) else left
+            val bottom=if(y>top)min(top+1,sourceH-1) else top
+            // A projected pixel is editable if any contributing source
+            // pixel is editable; it cannot certify preservation at an edge.
+            if(left<edit.right&&right>=edit.left&&top<edit.bottom&&bottom>=edit.top)255.toByte()else 0
+        }
+    }
+    private fun preservation(native:NativePackage,revision:String,resources:ReviewResources,layer:Layer,reference:Layer,
+                             sourceSha:String,referenceSha:String,edit:Rect,signal:CancellationSignal):JSONObject{
+        require(layer.w==reference.w&&layer.h==reference.h)
+        val q=JSONObject().put("method","nativeCanvas").put("mode","reviewRaster").put("expected",revision)
+            .put("regime","selective-transformation").put("sourceSha256",sourceSha).put("referenceRasterSha256",referenceSha)
+            .put("rgba","").put("referenceRgba","").put("editableMask","")
+            .put("window",JSONObject().put("x",0).put("y",0).put("canvasWidth",layer.w).put("canvasHeight",layer.h))
+        val capacity=resources.pixels(q,0,0,true,true,max(layer.w,layer.h))
+        val bw=min(layer.w,capacity);val bh=min(layer.h,max(1,capacity/bw))
+        val sums=DoubleArray(4);var protectedPixels=0L;var editable=0L;var changed=0L;var editChange=0.0;var maximum=0.0;var windows=0L
+        val bounds=intArrayOf(layer.w,layer.h,0,0)
+        val scales=sortedMapOf<Int,JSONObject>()
+        RandomAccessFile(layer.file,"r").use{actual->RandomAccessFile(reference.file,"r").use{original->
+            for(y in 0 until layer.h step bh)for(x in 0 until layer.w step bw){
+                signal.throwIfCanceled()
+                val w=min(bw,layer.w-x);val h=min(bh,layer.h-y)
+                val pixels=layer.project(actual,x,y,w,h,layer.w,layer.h)
+                val ref=reference.project(original,x,y,w,h,layer.w,layer.h)
+                val mask=ByteArray(w*h){i->if(edit.contains(x+i%w,y+i/w))255.toByte()else 0}
+                q.put("width",w).put("height",h).put("rgba",wire(pixels)).put("referenceRgba",wire(ref)).put("editableMask",wire(mask))
+                    .put("window",JSONObject().put("x",x).put("y",y).put("canvasWidth",layer.w).put("canvasHeight",layer.h))
+                val observed=reviewed(native,revision,q).getJSONObject("regime")
+                require(observed.getString("coverage")=="exact-window"&&observed.getString("sourceSha256")==sourceSha&&
+                    observed.getString("referenceRasterSha256")==referenceSha&&
+                    observed.getString("actualWindowSha256")==p.hex(digest(pixels))&&
+                    observed.getString("referenceWindowSha256")==p.hex(digest(ref))&&
+                    observed.getString("editableMaskSha256")==p.hex(digest(mask))&&
+                    listOf("x","y","canvasWidth","canvasHeight").all{
+                        observed.getJSONObject("window").getInt(it)==q.getJSONObject("window").getInt(it)}&&
+                    observed.getJSONArray("observedResolution").toString()==JSONArray(listOf(w,h)).toString())
+                val keep=observed.getLong("protectedPixels");val change=observed.getLong("editablePixels")
+                require(keep>=0&&change>=0&&keep+change==w.toLong()*h)
+                protectedPixels+=keep;editable+=change;changed+=observed.getLong("changedProtectedPixels");windows++
+                if(keep>0){
+                    val mae=observed.getJSONArray("channelMAE")
+                    for(k in 0..3)sums[k]+=mae.getDouble(k)*keep
+                    maximum=max(maximum,observed.getDouble("maximumProtectedError"))
+                }
+                if(change>0)editChange+=observed.getDouble("meanEditableChange")*change
+                observed.optJSONArray("changedProtectedBounds")?.let{box->
+                    bounds[0]=min(bounds[0],x+box.getInt(0));bounds[1]=min(bounds[1],y+box.getInt(1))
+                    bounds[2]=max(bounds[2],x+box.getInt(2));bounds[3]=max(bounds[3],y+box.getInt(3))
+                }
+                val measured=observed.getJSONArray("spatialDifferenceScales")
+                for(i in 0 until measured.length()){
+                    val row=measured.getJSONObject(i);val radius=row.getInt("radiusPixels")
+                    val total=scales.getOrPut(radius){JSONObject().put("radiusPixels",radius)
+                        .put("horizontalDifference",0.0).put("verticalDifference",0.0).put("horizontalPairs",0L).put("verticalPairs",0L)}
+                    for(key in listOf("horizontalDifference","verticalDifference"))total.put(key,total.getDouble(key)+row.getDouble(key))
+                    for(key in listOf("horizontalPairs","verticalPairs"))total.put(key,total.getLong(key)+row.getLong(key))
+                }
+                // Release previous large strings before the next allocation.
+                q.put("rgba","").put("referenceRgba","").put("editableMask","")
+            }
+        }}
+        require(protectedPixels+editable==layer.w.toLong()*layer.h&&editable==edit.width().toLong()*edit.height())
+        require(rasterDigest(reference,signal)==referenceSha){"The decoded source changed during pixel review"}
+        val exact=JSONObject().put("kind","selective-transformation").put("sourceSha256",sourceSha)
+            .put("referenceRasterSha256",referenceSha).put("actualRasterSha256",rasterDigest(layer,signal))
+            .put("referenceFidelityUsed",true).put("coverage","complete-original-pixels").put("coveredPixels",protectedPixels+editable)
+            .put("observedResolution",JSONArray(listOf(layer.w,layer.h))).put("windows",windows)
+            .put("protectedPixels",protectedPixels).put("editablePixels",editable).put("changedProtectedPixels",changed)
+            .put("maximumProtectedError",if(protectedPixels>0)maximum else JSONObject.NULL)
+            .put("channelMAE",if(protectedPixels>0)JSONArray(sums.map{it/protectedPixels})else JSONObject.NULL)
+            .put("changedProtectedBounds",if(changed>0)JSONArray(bounds.toList())else JSONObject.NULL)
+            .put("meanEditableChange",if(editable>0)editChange/editable else JSONObject.NULL)
+            .put("editableRectangle",JSONArray(listOf(edit.left,edit.top,edit.right,edit.bottom)))
+            .put("pixelPreservation",if(protectedPixels==0L)"not-applicable-no-protected-pixels" else if(changed==0L)"observed-intact" else "observed-violation")
+            .put("spatialDifferenceScales",JSONArray(scales.values.toList()))
+            .put("finiteDifferenceCoverage","within-window pairs; cross-window pairs were not observed")
+            .put("requestedTransformationStatus","requires-independent-observation").put("artisticExcellenceEstablished",false)
+        return exact
     }
     private class Journal(private val f:RandomAccessFile,val n:Int,val signal:CancellationSignal){
         var index=0L
@@ -96,7 +235,10 @@ internal object NexusProgressiveCanvas {
         val boxes=affected.mapNotNull{index->
             val box=parts.optJSONObject(index)?.getJSONArray("box")?:return@mapNotNull null
             val lo=box.getJSONArray(0);val hi=box.getJSONArray(1)
-            val sx=next.w.toDouble()/min(192,parent.w);val sy=next.h.toDouble()/min(192,parent.h)
+            val resolution=old.getJSONArray("observedResolution")
+            val observedW=resolution.getInt(0);val observedH=resolution.getInt(1)
+            require(observedW>0&&observedH>0)
+            val sx=next.w.toDouble()/observedW;val sy=next.h.toDouble()/observedH
             Rect((lo.getInt(0)*sx).toInt()-3,(lo.getInt(1)*sy).toInt()-3,
                 ceil((hi.getInt(0)+1)*sx).toInt()+3,ceil((hi.getInt(1)+1)*sy).toInt()+3)
         }.distinct()
@@ -258,7 +400,7 @@ internal object NexusProgressiveCanvas {
             // Identity and absolute theme position belong to the whole frame.
             if(r.getString("profile") in setOf("K02","K04"))regional.put(r)
         }
-        val record=JSONObject().put("schema","nexus.progressive-canvas/5").put("comparison",measurement!=null).put("revision",pin.revision)
+        val record=JSONObject().put("schema","nexus.progressive-canvas/6").put("comparison",measurement!=null).put("revision",pin.revision)
             .put("executable",pin.sha).put("width",width).put("height",height).put("brief",brief).put("scene",scene)
             .put("seed",p.digest(seed)).put("rules",rules).put("edit",rect?.flattenToString()).put("source",source?.nameWithoutExtension)
         val dir=File(c.noBackupFilesDir,"nexus-canvas/"+p.digest(record.toString()))
@@ -273,16 +415,43 @@ internal object NexusProgressiveCanvas {
                     require(tw in 8..4096&&th in 8..4096&&tw*th<=65536)
                     require(width.toLong()*th*24<Runtime.getRuntime().maxMemory()/4){"Insufficient memory for this scanline band"}
                     val base=File(dir,"base.rgba")
+                    val resources=ReviewResources(spec.getJSONObject("reviewResources"))
+                    val reference=source?.let{Layer(base,width,height)}
+                    var referenceSha:String?=null
                     fun observe(layer:Layer,compare:JSONObject?=null):JSONObject{
-                        val sw=min(layer.w,192);val sh=min(layer.h,192)
-                        val pixels=RandomAccessFile(layer.file,"r").use{layer.project(it,0,0,sw,sh,sw,sh)}
                         val q=request("review").put("scene",scene).put("knowledge",rules)
-                            .put("width",sw).put("height",sh).put("rgba",wire(pixels))
+                            .put("regime",if(source==null)"original-creation" else "selective-transformation")
+                            .put("sourceResolution",JSONArray(listOf(layer.w,layer.h))).put("rgba","")
+                        if(reference!=null)q.put("referenceRgba","").put("editableMask","")
                         if(compare!=null)q.put("compare",JSONObject().put("parts",compare.getJSONArray("parts")))
-                        return JSONObject(native.request(q.toString())).also{
-                            require(it.getString("revision")==pin.revision&&!it.getBoolean("qualityAccepted"))
-                            it.put("appliedLinks",scene.getJSONArray("links"))
+                        val capacity=resources.pixels(q,scene.getJSONArray("parts").length(),scene.getJSONArray("links").length(),
+                            reference!=null,false,max(layer.w,layer.h))
+                        val scale=min(1.0,sqrt(capacity.toDouble()/(layer.w.toLong()*layer.h)))
+                        var sw=max(1,(layer.w*scale).toInt());var sh=max(1,(layer.h*scale).toInt())
+                        if(sw.toLong()*sh>capacity)sw=max(1,capacity/sh)
+                        if(sw.toLong()*sh>capacity)sh=max(1,capacity/sw)
+                        val sampling=if(sw==layer.w&&sh==layer.h)"original-pixels" else "bilinear-projection"
+                        val pixels=RandomAccessFile(layer.file,"r").use{layer.project(it,0,0,sw,sh,sw,sh)}
+                        q.put("width",sw).put("height",sh).put("observationSampling",sampling).put("rgba",wire(pixels))
+                        if(reference!=null){
+                            require(reference.w==layer.w&&reference.h==layer.h)
+                            val original=RandomAccessFile(reference.file,"r").use{reference.project(it,0,0,sw,sh,sw,sh)}
+                            q.put("referenceRgba",wire(original)).put("editableMask",wire(projectedMask(requireNotNull(rect),sw,sh,layer.w,layer.h)))
                         }
+                        val answer=reviewed(native,pin.revision,q)
+                        require(answer.getJSONArray("observedResolution").toString()==JSONArray(listOf(sw,sh)).toString())
+                        answer.put("appliedLinks",scene.getJSONArray("links")).put("observationSampling",sampling)
+                            .put("sourceResolution",JSONArray(listOf(layer.w,layer.h)))
+                            .put("fullResolutionSceneObservation",sw==layer.w&&sh==layer.h)
+                        // Release projected rasters before exact-window traversal.
+                        q.put("rgba","").remove("referenceRgba");q.remove("editableMask")
+                        if(reference!=null){
+                            val hash=referenceSha?:rasterDigest(reference,signal).also{referenceSha=it}
+                            answer.put("projectedRegime",answer.getJSONObject("regime"))
+                            answer.put("regime",preservation(native,pin.revision,resources,layer,reference,
+                                requireNotNull(source).nameWithoutExtension,hash,requireNotNull(rect),signal))
+                        }
+                        return answer
                     }
                     var layoutSeed=record.getString("seed")
                     var anchor:JSONObject?=null
@@ -376,6 +545,9 @@ internal object NexusProgressiveCanvas {
                         review?.invoke(observation)
                         record.put("review",observation)
                         if(measurement!=null)measurement(layer.file,observation)else{
+                            if(source!=null)require(observation.getJSONObject("regime").getLong("changedProtectedPixels")==0L){
+                                "The observed output changed protected source pixels"
+                            }
                             val target=File(dir,"output.png")
                             png(layer,target,signal)
                             val bounds=BitmapFactory.Options().apply{inJustDecodeBounds=true}

@@ -77,12 +77,15 @@ internal object NexusImageComparison {
         listOf("sha256","source","identity","work").map{row.getString(it)}).toSet()
     private fun independent(before:JSONObject,after:JSONObject,cases:List<JSONObject>,qualifiedDependencies:Boolean=false){
         require(after.getString("parent")==before.getString("checkpoint")){"Direct cumulative parent required"}
-        require(after.getString("resolver")==before.getString("resolver")||qualifiedDependencies){"The request interpreter changed without matched independent qualification"}
+        val embedded=before.optString("schema")=="nexus.embedded-learning-origin/1"
+        require(!embedded||qualifiedDependencies){"Recovered provenance needs independently qualified completed-output evidence"}
+        require(after.getString("resolver")==before.optString("resolver")||qualifiedDependencies){"The request interpreter changed without matched independent qualification"}
         val excluded=mutableSetOf<String>()
         val briefs=mutableSetOf<String>()
         val roots=after.getJSONArray("roots").texts().toSet()
         require(roots.containsAll(before.getJSONArray("roots").texts())){"Acquisition lineage is incomplete"}
-        for(edition in listOf(before,after)){
+        excluded.addAll(before.getJSONArray("roots").texts())
+        for(edition in if(embedded)listOf(after)else listOf(before,after)){
             val raw=edition.getString("scope")
             require(p.digest(raw)==edition.getString("approval"))
             val scope=JSONObject(raw)
@@ -284,8 +287,17 @@ internal object NexusImageComparison {
                 "Capacity comparisons require original-size references for both revisions"
             }
             val evidence=row.getJSONObject("imageEvidence")
-            require(evidence.optBoolean("knownHistory")&&evidence.getString("comparison")==p.digest(spec)){"Missing prospective comparison binding or acquisition history"}
-            independent(store.evidence(c,current.binding).getJSONObject("imageEvidence"),row.getJSONObject("imageEvidence"),roster,NexusCompetenceQualification.covers(report))
+            val qualified=NexusCompetenceQualification.covers(report)
+            val origin=row.getJSONObject("journal").optJSONObject("recoveryBase")
+            val recovered=origin!=null&&origin.getString("sourceRevision")==current.binding.revision&&
+                origin.getString("sourceNamespace")==current.binding.namespace&&qualified
+            require((evidence.optBoolean("knownHistory")||recovered)&&evidence.getString("comparison")==p.digest(spec)){
+                "Missing prospective comparison binding or independently qualified recovery history"
+            }
+            val prior=store.evidence(c,current.binding)
+            val previous=prior.optJSONObject("imageEvidence")?:if(recovered)checkNotNull(prior.optJSONObject("embeddedLearningOrigin"))else
+                error("The previous image acquisition history is unavailable")
+            independent(previous,evidence,roster,qualified)
         }catch(problem:Exception){return verdict("incomplete",problem.message?:"Could not establish independent evidence")}
         val measured=report.getJSONArray("measurements")
         val regression:String?
