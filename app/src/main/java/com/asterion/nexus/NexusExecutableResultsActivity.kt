@@ -208,6 +208,7 @@ private fun IdentificationEvidence(context:Context,file:NexusIntegratedResults.S
         Text(row.getString("candidate")+" · uncalibrated comparison",style=MaterialTheme.typography.titleMedium)
         val regions=row.getJSONArray("regions")
         Text("${regions.length()} corresponding regions · ${row.getJSONArray("missing").length()} unresolved")
+        NexusRegionGeometry(row)
         Text("${row.getInt("preservedContacts")} preserved contacts · ${row.getInt("disruptedContacts")} disrupted")
         for(i in 0 until regions.length()){
             val match=regions.getJSONObject(i)

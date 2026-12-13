@@ -125,6 +125,7 @@ class NexusRegionComparisonActivity:ComponentActivity(){
                     for(idx in 0 until s.rows.length()){
                         val row=s.rows.getJSONObject(idx)
                         Text(row.getString("candidate")+" · "+row.getString("coverage"),style=MaterialTheme.typography.titleMedium)
+                        NexusRegionGeometry(row)
                         Text("Preserved contacts ${row.getInt("preservedContacts")} · disrupted ${row.getInt("disruptedContacts")}")
                         row.optJSONObject("taxonomy")?.let{Text("K07 association · "+it.getString("association"))}
                         Text(row.getString("regionalStatus"))
@@ -166,4 +167,18 @@ class NexusRegionComparisonActivity:ComponentActivity(){
             }
         }
     }
+}
+
+@androidx.compose.runtime.Composable
+internal fun NexusRegionGeometry(row:org.json.JSONObject){
+    val g=row.optJSONObject("geometry")?:return
+    if(g.optString("schema")!="asterion.region-prediction/1")return
+    val comparisons=g.getJSONArray("trials")
+    Text("Region predictions from other landmarks · ${g.getInt("direct")} direct · ${g.getInt("reflected")} reflected · ${g.getInt("disagreements")} disagree")
+    for(i in 0 until comparisons.length()){
+        val trial=comparisons.getJSONObject(i)
+        val state=trial.getString("state")
+        if(state!="direct")Text("Region ${trial.getInt("region")+1} · $state")
+    }
+    Text("Missing or nonreciprocal regions · ${g.getJSONArray("nonReciprocalOrMissing").length()}. Visibility and identity remain uncertain.")
 }

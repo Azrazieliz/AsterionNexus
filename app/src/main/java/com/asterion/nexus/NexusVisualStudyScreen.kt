@@ -355,6 +355,11 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
                     }
                     val phase=motion.getJSONArray("phase")
                     for(i in 1 until phase.length()){
+                        motion.optJSONArray("coordination")?.optJSONObject(i-1)?.let{record->
+                            val drift=record.getJSONArray("medianDisplacement")
+                            Text(String.format("Median shift %.2f, %.2f px · %d connected movement groups",
+                                32*drift.getDouble(0),32*drift.getDouble(1),record.getJSONArray("adjacentGroups").length()))
+                        }
                         Text("Interval $i · ${motion.getJSONArray("unresolvedTiles").getInt(i-1)} of 16 regions uncertain")
                         LinearProgressIndicator(progress={phase.getDouble(i).toFloat()},modifier=Modifier.fillMaxWidth())
                     }
