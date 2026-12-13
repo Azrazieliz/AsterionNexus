@@ -106,7 +106,7 @@ internal class NexusGenesisInput(private val request:ByteArray,private val reque
             return p.integer(plan,"steps",1,10_000_000).toInt()
         }
     }
-    private val requestRow=JSONObject(exact(request,1 shl 20))
+    private val requestRow=NexusJournalWire.decode(request,NexusJournalWire.request)
     private val authority=requestRow.getJSONObject("authority")
     private val proposal=requestRow.getJSONObject("proposal")
     private val storage=NexusCreatorSpans.maximum(requestRow)
@@ -119,7 +119,7 @@ internal class NexusGenesisInput(private val request:ByteArray,private val reque
     fun refine(targetRequest:ByteArray,targetSignature:ByteArray,previous:ByteArray?,previousSignature:ByteArray?,
                targetKey:PublicKey,targetSpans:File):ByteArray{
         require(key.encoded.contentEquals(targetKey.encoded)){"Refinement requires the same enrolled learning key"}
-        val targetStorage=NexusCreatorSpans.maximum(JSONObject(exact(targetRequest,1 shl 20)))
+        val targetStorage=NexusCreatorSpans.maximum(NexusJournalWire.decode(targetRequest,NexusJournalWire.request))
         return bridge("advanceRefinedStored",bytes,bytes,bytes,bytes,File::class.java).invoke(null,
             targetRequest,targetSignature,previous,previousSignature,targetKey,targetSpans,targetStorage,
             request,requestSignature,progress,progressSignature,spans) as ByteArray
@@ -185,7 +185,7 @@ internal class NexusGenesisInput(private val request:ByteArray,private val reque
     fun requireTerminal(id:String,expected:String,count:Int){
         require(id==job&&expected==profile&&step==count&&p.uuid.matches(id)&&originals.isNotEmpty())
         require(spans.canonicalFile==spans&&spans.isDirectory)
-        val row=JSONObject(exact(progress,2 shl 20))
+        val row=NexusJournalWire.decode(progress,NexusJournalWire.progress)
         require(row.getString("schema")=="asterion.initial-native-progress/2"&&
             row.getString("storage")=="native-spans"&&row.getLong("maximumStorageBytes")==storage&&
             row.getString("profile")==profile&&row.getString("job")==job&&row.get("complete")==true&&
@@ -204,7 +204,7 @@ internal class NexusGenesisInput(private val request:ByteArray,private val reque
             authority.getJSONArray("originals"),heldOut)
     }
     private fun args()=arrayOf(request,requestSignature,progress,progressSignature,key,spans,storage)
-    fun inspect():JSONObject=JSONObject(exact(inspectMethod().invoke(null,*args()) as ByteArray,2 shl 20))
+    fun inspect():JSONObject=NexusJournalWire.decode(inspectMethod().invoke(null,*args()) as ByteArray,NexusJournalWire.progress)
     /** Proof only. No fallback to inspecting one model when the paired ABI is absent. */
     fun inspectPair(resolver:NexusGenesisInput,scope:ByteArray,signature:ByteArray,operator:PublicKey):JSONObject{
         val method=pairMethod("inspectPairedStored")

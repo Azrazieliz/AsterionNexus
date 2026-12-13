@@ -2,6 +2,8 @@ package com.asterion.nexus
 
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.io.OutputStreamWriter
 
 /**
  * Initial V2 manifests and signed E04 teaching labels. JSONObject.numberToString silently changes a
@@ -11,7 +13,7 @@ import org.json.JSONObject
  */
 internal object NexusSymbolicRequest {
     /** Preserve numeric kinds for an independently reconstructed graph. */
-    fun value(value:JSONObject):ByteArray=exact(value)
+    fun value(value:JSONObject):ByteArray=exact(value,NexusJournalWire.request)
     fun encode(staged: JSONObject): ByteArray {
         require(staged.getString("schema") == NexusCreatorSpans.SCHEMA)
         val rows = staged.getJSONArray("samples")
@@ -20,7 +22,7 @@ internal object NexusSymbolicRequest {
             val row = rows.getJSONObject(i)
             require(!row.has("fields") && NexusCorpusProtocol.sha.matches(row.getString("sampleSha256")))
         }
-        return exact(staged)
+        return exact(staged,NexusJournalWire.request)
     }
 
     /** Files compares E04 typed construction and correction records directly
@@ -44,9 +46,21 @@ internal object NexusSymbolicRequest {
 
     fun signed(value:JSONObject)=exact(value,8 shl 20)
     private fun exact(staged: JSONObject,maximum:Int=1 shl 20): ByteArray {
-        val text = StringBuilder()
+        // Count actual UTF-8 before extending the buffer. Do not keep a
+        // request-sized StringBuilder, String and encoded copy all at once.
+        val encoded = object : ByteArrayOutputStream() {
+            override fun write(value: Int) {
+                require(size() < maximum)
+                super.write(value)
+            }
+            override fun write(bytes: ByteArray, offset: Int, length: Int) {
+                require(length in 0..(maximum - size()))
+                super.write(bytes, offset, length)
+            }
+        }
+        val text = OutputStreamWriter(encoded, Charsets.UTF_8).buffered()
         fun emit(x: Any, depth: Int) {
-            require(depth <= 128 && text.length <= maximum)
+            require(depth <= 128)
             when (x) {
                 is JSONObject -> {
                     text.append('{')
@@ -73,7 +87,8 @@ internal object NexusSymbolicRequest {
                 else -> text.append(NexusCorpusProtocol.canonical(x))
             }
         }
-        emit(staged, 0)
-        return NexusCorpusProtocol.utf8(text.toString()).also { require(it.size in 1..maximum) }
+        text.use { emit(staged, 0) }
+        NexusJournalWire.admit(encoded.size(), maximum)
+        return encoded.toByteArray()
     }
 }

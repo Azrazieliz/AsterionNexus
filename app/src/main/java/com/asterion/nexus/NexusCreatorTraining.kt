@@ -28,8 +28,8 @@ import javax.crypto.KeyGenerator
  */
 internal object NexusCreatorTraining {
     private const val KEY = "nexus.creator.component.v1"
-    private const val REQUEST = 1 shl 20
-    private const val RESULT = 2 shl 20
+    private val REQUEST = NexusJournalWire.request
+    private val RESULT = NexusJournalWire.progress
     private const val STEPS = NexusCreatorCurriculum.STEPS
     private const val SLICE = NexusCreatorCurriculum.CHECKPOINT
     private val p = NexusCorpusProtocol
@@ -93,7 +93,7 @@ internal object NexusCreatorTraining {
                 initVerify(key); update(raw); verify(proof)
             }) { "Private acquisition checkpoint signature differs" }
         }
-        fun json() = JSONObject(String(raw, Charsets.UTF_8))
+        fun json() = NexusJournalWire.decode(raw, RESULT)
     }
 
     private fun sign(bytes: ByteArray): Signed {
@@ -151,7 +151,14 @@ internal object NexusCreatorTraining {
                     origin!=null&&origin.requestSha==prior.getString("requestSha256")&&
                         origin.checkpointSha==prior.getString("checkpointSha256")
                 }catch(cancel:android.os.OperationCanceledException){throw cancel}
-                catch(_:Exception){false}
+                catch(failure:Exception){
+                    // An unavailable journal window is not a damaged parent.
+                    // Never restart optimizer history on a pressure refusal.
+                    val reason=(failure as? java.lang.reflect.InvocationTargetException)?.targetException?:failure
+                    if(reason is NexusResidentBudget.MemoryPressure||
+                        reason.message?.let{it.startsWith("E_RESOURCE")||it.startsWith("E_LIMIT")}==true)throw failure
+                    false
+                }
                 if(intact)return null
             }
             enroll()
@@ -203,7 +210,8 @@ internal object NexusCreatorTraining {
         private fun readSigned(file: AtomicFile, step: Int): Signed {
             val result = DataInputStream(file.openRead()).use { input ->
                 val size = input.readInt(); val proof = input.readInt()
-                require(size in 1..limit(step) && proof in 1..128)
+                NexusJournalWire.admit(size,limit(step))
+                require(proof in 1..128)
                 val data = ByteArray(size).also { input.readFully(it) }
                 val signature = ByteArray(proof).also { input.readFully(it) }
                 require(input.read() == -1)
@@ -762,7 +770,7 @@ internal object NexusCreatorTraining {
             val bytes = pending?.raw ?: run { NexusPhoneBudget.beforeSlice(c,signal,id,maximum); advanceStored(journal,head.approved,previous,parent) }
             require(bytes.size in 1..RESULT)
             signal.throwIfCanceled()
-            NexusGenesisWriting.checkpoint(head.request, JSONObject(NexusGenesisInput.exact(bytes, RESULT)),
+            NexusGenesisWriting.checkpoint(head.request, NexusJournalWire.decode(bytes, RESULT),
                 next, requestSha, signer, previous?.let { sha(it.raw) })
             approve()
             val signed = pending ?: sign(bytes)
@@ -936,7 +944,7 @@ internal object NexusCreatorTraining {
                 val pending = journal.staged(next)
                 val bytes = pending?.raw ?: run { NexusPhoneBudget.beforeSlice(c,signal,id,maximum); advanceStored(journal,head.approved,previous,parent) }
                 signal.throwIfCanceled()
-                NexusFullAcquisition.checkpoint(route, head.request, JSONObject(NexusGenesisInput.exact(bytes, RESULT)),
+                NexusFullAcquisition.checkpoint(route, head.request, NexusJournalWire.decode(bytes, RESULT),
                     next, requestSha, signerSha, previous?.let { sha(it.raw) })
                 authorize()
                 val signed = pending ?: sign(bytes)
@@ -1179,7 +1187,7 @@ internal object NexusCreatorTraining {
                 val selected = if (storedAvailable()) NexusCreatorSpans(journal.spans).stage(request, signal::throwIfCanceled)
                     else request
                 val raw = p.utf8(p.canonical(selected))
-                require(raw.size <= REQUEST)
+                require(raw.size <= (if (selected.getString("schema") == NexusCreatorSpans.SCHEMA) REQUEST else 1 shl 20))
                 signal.throwIfCanceled()
                 beforeSlice()
                 enroll()
@@ -1211,7 +1219,7 @@ internal object NexusCreatorTraining {
             require(bytes.size in 1..RESULT)
             signal.throwIfCanceled()
             beforeSlice()
-            val result = checkProgress(approved, JSONObject(String(bytes, Charsets.UTF_8)),
+            val result = checkProgress(approved, NexusJournalWire.decode(bytes, if(stored) RESULT else 2 shl 20),
                 requestSha, keySha, previous?.let { sha(it.raw) }, next)
             if (stored) require(result.getJSONObject("lastObservation").getBoolean("reportedOrdinalMatches")) {
                 "This runtime reported the wrong sample; no learning receipt was committed"

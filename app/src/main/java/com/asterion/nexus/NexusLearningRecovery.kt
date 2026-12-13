@@ -24,8 +24,7 @@ internal object NexusLearningRecovery {
                 signal.throwIfCanceled()
                 val raw=native.request(JSONObject().put("method","nativeLearningOrigin")
                     .put("expected",current.binding.revision).toString()).toByteArray(Charsets.UTF_8)
-                require(raw.size in 1..(2 shl 20))
-                JSONObject(NexusGenesisInput.exact(raw,2 shl 20)).also { require(it.getJSONArray("lineage").length()>0) }
+                NexusJournalWire.decode(raw,NexusJournalWire.progress).also { require(it.getJSONArray("lineage").length()>0) }
             } finally { signal.setOnCancelListener(null) }
         }
     }
@@ -90,8 +89,7 @@ internal object NexusLearningRecovery {
                 signal.throwIfCanceled()
                 val raw=native.request(JSONObject().put("method","nativeRecoverLearning")
                     .put("expected",current.binding.revision).toString()).toByteArray(Charsets.UTF_8)
-                require(raw.size in 1..(2 shl 20))
-                val receipt=JSONObject(raw.toString(Charsets.UTF_8))
+                val receipt=NexusJournalWire.decode(raw,NexusJournalWire.progress)
                 require(requireReceipt(receipt)==(portable!=null)&&
                     receipt.getString("sourceNamespace")==current.binding.namespace&&
                     receipt.getString("sourceRevision")==current.binding.revision&&

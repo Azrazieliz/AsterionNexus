@@ -29,8 +29,17 @@ internal object NexusPortableLearning {
     private const val MAX_STORAGE=NexusCreatorSpans.STORAGE_LIMIT
     private const val META=16 shl 10
     private data class Span(val sha:String,val native:String,val bytes:Long)
-    private data class Packet(val metadata:JSONObject,val request:ByteArray,val progress:ByteArray,
-                              val approval:ByteArray?,val spans:List<Span>)
+    private class Packet(val metadata:JSONObject,val request:ByteArray,val progress:ByteArray,
+                         val approval:ByteArray?) {
+        // Only parse an imported span roster *after* verifying both exact
+        // hashes against the edition and both historical P-256 signatures.
+        private var authenticated: List<Span>? = null
+        val spans: List<Span> get() = checkNotNull(authenticated)
+        fun bind(progressRow: JSONObject) {
+            check(authenticated == null)
+            authenticated = NexusPortableLearning.spans(progressRow)
+        }
+    }
     /** Native recovery inventories metadata and optimizer spans together. */
     private fun inventory(packet:Packet):Long = packet.spans.fold(
         packet.request.size.toLong()+packet.progress.size+(packet.approval?.size?:0)
@@ -43,13 +52,16 @@ internal object NexusPortableLearning {
     private fun spanFile(dir:File,span:Span)=file(dir,"acquisition-span-${span.sha}")
     private fun fields(value:JSONObject,vararg names:String){require(value.keys().asSequence().toSet()==names.toSet())}
     private fun bounded(file:File,max:Int):ByteArray {
-        require(Files.isRegularFile(file.toPath(),LinkOption.NOFOLLOW_LINKS)&&file.length() in 1..max.toLong())
+        require(Files.isRegularFile(file.toPath(),LinkOption.NOFOLLOW_LINKS))
         return file.inputStream().use { input ->
-            val out=ByteArray(file.length().toInt());DataInputStream(input).readFully(out);require(input.read()==-1);out
+            val length=input.channel.size()
+            require(length in 1..max.toLong())
+            NexusJournalWire.admit(length.toInt(),max)
+            val out=ByteArray(length.toInt());DataInputStream(input).readFully(out);require(input.read()==-1);out
         }
     }
     private fun bytes(input:DataInputStream,max:Int):ByteArray {
-        val count=input.readInt();require(count in 1..max)
+        val count=input.readInt();NexusJournalWire.admit(count,max)
         return ByteArray(count).also(input::readFully)
     }
     private fun write(out:DataOutputStream,raw:ByteArray){out.writeInt(raw.size);out.write(raw)}
@@ -66,8 +78,8 @@ internal object NexusPortableLearning {
     private fun digest(raw:ByteArray)=NexusGenesisInput.sha(raw)
     private fun hash(text:String)=NexusGenesisInput.hash(text)
     private fun rawHash(text:String):ByteArray=hash(text).chunked(2).map{it.toInt(16).toByte()}.toByteArray()
-    private fun spans(progress:ByteArray):List<Span> {
-        val rows=JSONObject(NexusGenesisInput.exact(progress,2 shl 20)).getJSONObject("checkpoint").getJSONObject("parameters")
+    private fun spans(progress:JSONObject):List<Span> {
+        val rows=progress.getJSONObject("checkpoint").getJSONObject("parameters")
         require(rows.length()>0)
         val result=sortedMapOf<String,Span>();var total=0L
         for(name in rows.keys())for(slot in listOf("tensor","first","second")){
@@ -111,8 +123,8 @@ internal object NexusPortableLearning {
         val verified=InitialAcquisition.verifyPortableJournal(packet.request,decode(row.getString("requestSignature"),128),
             packet.progress,decode(row.getString("progressSignature"),128),publicKey,rawHash(old.getString("signerSha256")))
         require(verified.size==2&&verified[0].contentEquals(packet.request)&&verified[1].contentEquals(packet.progress))
-        val request=JSONObject(NexusGenesisInput.exact(packet.request,1 shl 20))
-        val progress=JSONObject(NexusGenesisInput.exact(packet.progress,2 shl 20))
+        val request=NexusJournalWire.decode(packet.request,NexusJournalWire.request)
+        val progress=NexusJournalWire.decode(packet.progress,NexusJournalWire.progress)
         require(NexusCreatorSpans.scopeMaximum(progress)==NexusCreatorSpans.maximum(request))
         val job=request.getString("job");require(p.uuid.matches(job)&&job==row.getString("historicalJob")&&
             progress.getString("job")==job&&request.getString("profile")==pin.profile&&progress.getString("profile")==pin.profile&&
@@ -122,14 +134,14 @@ internal object NexusPortableLearning {
         require(progress.getJSONObject("checkpoint").getLong("step")==count.toLong())
         require(row.getBoolean("approvalAvailable")==(packet.approval!=null))
         packet.approval?.let{require(digest(it)==old.getString("approvalBinding"))}
-        require(packet.spans==spans(packet.progress))
+        packet.bind(progress)
         require(inventory(packet)<=MAX_STORAGE){"The exact optimizer checkpoint and signed metadata exceed the native recovery storage envelope"}
     }
     private fun readPacket(dir:File):Packet {
         val metadata=JSONObject(NexusGenesisInput.exact(bounded(file(dir,"capsule.json"),META),META))
-        val request=bounded(file(dir,"request.json"),1 shl 20);val progress=bounded(file(dir,"progress.json"),2 shl 20)
+        val request=bounded(file(dir,"request.json"),NexusJournalWire.request);val progress=bounded(file(dir,"progress.json"),NexusJournalWire.progress)
         val approval=if(metadata.getBoolean("approvalAvailable"))bounded(file(dir,"approval.json"),1 shl 20)else null
-        return Packet(metadata,request,progress,approval,spans(progress))
+        return Packet(metadata,request,progress,approval)
     }
     private fun selection(c:Context,profile:String):JSONObject? {
         requireProfile(profile);val target=AtomicFile(file(root(c),"$profile.selection.json"))
@@ -165,7 +177,7 @@ internal object NexusPortableLearning {
                 .put("historicalSignerSha256",source.signer).put("historicalJob",source.job)
                 .put("publicSpki",base64(material.key.encoded)).put("requestSignature",base64(material.requestSignature))
                 .put("progressSignature",base64(material.progressSignature)).put("approvalAvailable",scope!=null)
-            val packet=Packet(metadata,material.request,material.progress,scope,spans(material.progress));validate(packet,current,origin)
+            val packet=Packet(metadata,material.request,material.progress,scope);validate(packet,current,origin)
             val meta=p.utf8(metadata.toString());require(meta.size<=META)
             NexusLearningCapsule.encrypt(output,password,signal){out->
                 write(out,meta);write(out,packet.request);write(out,packet.progress)
@@ -188,10 +200,10 @@ internal object NexusPortableLearning {
                 val sha=MessageDigest.getInstance("SHA-256")
                 val packet=NexusLearningCapsule.decrypt(DigestInputStream(input,sha),password,signal){source->
                     val metadata=JSONObject(NexusGenesisInput.exact(bytes(source,META),META))
-                    val request=bytes(source,1 shl 20);val progress=bytes(source,2 shl 20)
+                    val request=bytes(source,NexusJournalWire.request);val progress=bytes(source,NexusJournalWire.progress)
                     val n=source.readInt();require(n in 0..(1 shl 20))
                     val approval=if(n==0)null else ByteArray(n).also(source::readFully)
-                    val packet=Packet(metadata,request,progress,approval,spans(progress));validate(packet,current,origin)
+                    val packet=Packet(metadata,request,progress,approval);validate(packet,current,origin)
                     require(source.readInt()==packet.spans.size)
                     val extent=inventory(packet)
                     require(extent<=NexusCreatorSpans.range(importLimit)){"Checkpoint exceeds the approved import size"}
@@ -253,8 +265,8 @@ internal object NexusPortableLearning {
                 sync(stage);signal.throwIfCanceled();require(stage.renameTo(target));sync(base)
             }finally{if(stage.exists())stage.deleteRecursively()}
         }
-        require(bounded(file(target,"request.json"),1 shl 20).contentEquals(packet.request)&&
-            bounded(file(target,"progress.json"),2 shl 20).contentEquals(packet.progress))
+        require(bounded(file(target,"request.json"),NexusJournalWire.request).contentEquals(packet.request)&&
+            bounded(file(target,"progress.json"),NexusJournalWire.progress).contentEquals(packet.progress))
         packet.approval?.let{require(bounded(file(target,"approval.json"),1 shl 20).contentEquals(it))}
         val expected=packet.spans.map{"acquisition-span-${it.sha}"}.toSet()+setOf("request.json","progress.json")+
             if(packet.approval!=null)setOf("approval.json")else emptySet()

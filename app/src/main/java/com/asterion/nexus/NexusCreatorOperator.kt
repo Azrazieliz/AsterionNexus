@@ -305,12 +305,12 @@ internal object NexusCreatorOperator {
     fun author(parent: Source, signedRequest: ByteArray, signedResult: ByteArray,
                root: File, check: () -> Unit): JSONObject {
         check()
-        require(signedRequest.size in 1..(1 shl 20) && signedResult.size in 1..(2 shl 20) &&
+        require(signedRequest.size in 1..NexusJournalWire.request && signedResult.size in 1..NexusJournalWire.progress &&
             hash(signedRequest) == parent.requestSha && hash(signedResult) == parent.digest)
         require(root.canonicalFile == root && root.isDirectory && root.name == "spans" &&
             root.parentFile?.name == parent.job && root.parentFile?.parentFile?.name == "nexus-creator-components")
-        val request = JSONObject(signedRequest.toString(Charsets.UTF_8))
-        val result = JSONObject(signedResult.toString(Charsets.UTF_8))
+        val request = NexusJournalWire.decode(signedRequest,NexusJournalWire.request)
+        val result = NexusJournalWire.decode(signedResult,NexusJournalWire.progress)
         val original = request.getJSONObject("proposal").getJSONObject("architecture")
         val origin = original.getJSONObject("source")
         require(eligible(request) && request.getString("job") == parent.job && request.getString("profile") == parent.profile &&

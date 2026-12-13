@@ -52,7 +52,7 @@ internal object NexusCreatorSequence {
     fun invoke(request: ByteArray, requestProof: ByteArray, committed: ByteArray, proof: ByteArray,
                key: PublicKey, spans: File, prompt: String): ByteArray {
         require(valid(prompt))
-        val maximum=NexusCreatorSpans.maximum(JSONObject(NexusGenesisInput.exact(request,1 shl 20)))
+        val maximum=NexusCreatorSpans.maximum(NexusJournalWire.decode(request,NexusJournalWire.request))
         return bridge().invoke(null, request, requestProof, committed, proof,
             key, spans, maximum, p.utf8(prompt)) as ByteArray
     }
