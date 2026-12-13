@@ -21,7 +21,7 @@ internal class NexusCreatorSpans(private val root: File, create: Boolean = true)
         const val MAX_BYTES = 128L * 1024 * 1024
         const val LEGACY_BYTES = MAX_BYTES
         const val MIN_BYTES = 4L shl 20
-        const val STORAGE_LIMIT = 8L shl 30
+        const val STORAGE_LIMIT = 9_007_199_254_740_991L // largest exact JSON integer
         const val SCHEMA = "asterion.initial-native-acquisition/2"
         private const val PAGE = 1024 * 1024
 
@@ -41,7 +41,7 @@ internal class NexusCreatorSpans(private val root: File, create: Boolean = true)
             return if (authority.has("maximumStorageBytes")) scopeMaximum(authority) else LEGACY_BYTES
         }
         fun fromMiB(text: String): Long? = text.toLongOrNull()?.takeIf {
-            text.isNotEmpty() && text.all { c -> c in '0'..'9' } && it in 4L..8192L
+            text.isNotEmpty() && text.all { c -> c in '0'..'9' } && it in 4L..(STORAGE_LIMIT shr 20)
         }?.let { it * (1L shl 20) }
         fun label(bytes: Long): String = if (bytes % (1L shl 20) == 0L) "${bytes / (1L shl 20)} MiB" else "$bytes bytes"
 
@@ -65,7 +65,7 @@ internal class NexusCreatorSpans(private val root: File, create: Boolean = true)
                     }
                 }
             }
-            if (occupied > maximum || maximum - occupied > base.usableSpace) throw StorageUnavailable()
+            if (occupied > maximum || maximum - occupied > NexusPhoneBudget.spendable(base)) throw StorageUnavailable()
         }
 
         /** Only the caller's verified native observation names a sample.

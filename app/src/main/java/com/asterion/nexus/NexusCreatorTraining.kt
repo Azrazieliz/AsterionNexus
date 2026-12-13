@@ -678,6 +678,7 @@ internal object NexusCreatorTraining {
         NexusArchitectureEvolution.adapt(c,"E07",reviewed,signed,previousRequest,signal)
         recovered?.let{NexusLearningRecovery.restoreArchitecture(reviewed,it.json())}
         NexusGenesisWriting.admit(reviewed,false)
+        progress(NexusPhoneBudget.estimate(reviewed))
         if (journal.head() == null) {
             val orphan = journal.staged(0)
             if (orphan != null) {
@@ -709,7 +710,7 @@ internal object NexusCreatorTraining {
             approve()
             val next = step + NexusGenesisWriting.SLICE
             val pending = journal.staged(next)
-            val bytes = pending?.raw ?: advanceStored(journal,head.approved,previous,parent)
+            val bytes = pending?.raw ?: run { NexusPhoneBudget.ready(c,signal); advanceStored(journal,head.approved,previous,parent) }
             require(bytes.size in 1..RESULT)
             signal.throwIfCanceled()
             NexusGenesisWriting.checkpoint(head.request, JSONObject(NexusGenesisInput.exact(bytes, RESULT)),
@@ -844,6 +845,7 @@ internal object NexusCreatorTraining {
                 reviewed.getJSONObject("authority").put("refinementFocus",focus)
             }
             NexusFullAcquisition.admit(reviewed, route, id, false, binding)
+            progress(NexusPhoneBudget.estimate(reviewed))
             val expected = NexusFullAcquisition.manifest(reviewed)
             authorize()
             NexusNativeHost.initialize(c)
@@ -879,7 +881,7 @@ internal object NexusCreatorTraining {
                     route.roles[(next - 1) % route.roles.size].replace('-', ' '))
                 authorize()
                 val pending = journal.staged(next)
-                val bytes = pending?.raw ?: advanceStored(journal,head.approved,previous,parent)
+                val bytes = pending?.raw ?: run { NexusPhoneBudget.ready(c,signal); advanceStored(journal,head.approved,previous,parent) }
                 signal.throwIfCanceled()
                 NexusFullAcquisition.checkpoint(route, head.request, JSONObject(NexusGenesisInput.exact(bytes, RESULT)),
                     next, requestSha, signerSha, previous?.let { sha(it.raw) })

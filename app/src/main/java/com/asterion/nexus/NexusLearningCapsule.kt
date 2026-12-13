@@ -24,7 +24,7 @@ internal object NexusLearningCapsule {
     private const val ITERATIONS=600_000
     private const val CHUNK=65_536
     // Native storage plus bounded signed metadata and per-span framing.
-    private const val MAX_PLAIN=(8L shl 30)+(8L shl 20)
+    private const val MAX_PLAIN=0xffff_ffffL * CHUNK // reserve the final nonce for authentication
     private data class Header(val bytes:ByteArray,val salt:ByteArray,val nonce:ByteArray)
 
     private fun header(salt:ByteArray,nonce:ByteArray):Header {

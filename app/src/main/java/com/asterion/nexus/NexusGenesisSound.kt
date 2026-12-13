@@ -126,7 +126,7 @@ internal object NexusGenesisSound {
             val offset=row.get("offset")
             require(row.get("kind")==6&&(offset is Int||offset is Long)&&(offset as Number).toLong()==cursor)
             cursor=Math.addExact(cursor,NexusNativeTaskOptions.positiveInteger(row,"length"))
-            require(cursor<=(8L shl 30))
+            require(cursor<=NexusCreatorSpans.STORAGE_LIMIT)
             val prior=spans.put(digest,row)
             if(prior!=null)require(listOf("kind","length","expectedSha256").all{prior.get(it)==row.get(it)})
             if(digest in evidence)require(sha in originals&&seen.add(sha)) else require(sha !in originals)

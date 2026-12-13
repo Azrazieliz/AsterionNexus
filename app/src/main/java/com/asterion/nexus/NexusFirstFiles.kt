@@ -106,7 +106,7 @@ internal object NexusFirstFiles {
      */
     internal fun sourceTransport(rows:JSONArray,source:File,extent:Long,genesis:Boolean):JSONObject{
         if(genesis){
-            require(source.isAbsolute&&extent in 1..(8L shl 30))
+            require(source.isAbsolute&&extent in 1..NexusCreatorSpans.STORAGE_LIMIT)
             return JSONObject().put("chunks",rows).put("sourcePack",JSONObject().put("path",source.path).put("bytes",extent))
         }
         val chunks=JSONArray()

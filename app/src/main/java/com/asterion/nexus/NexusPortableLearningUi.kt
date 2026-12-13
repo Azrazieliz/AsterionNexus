@@ -74,6 +74,7 @@ internal fun NexusPortableLearningUi(profile: String) {
     var active by remember(profile) { mutableStateOf<PortableLearningTransfer?>(null) }
     var dialog by remember(profile) { mutableStateOf<PortableLearningAction?>(null) }
     var importDocument by remember(profile) { mutableStateOf<Uri?>(null) }
+    var importMiB by remember(profile) { mutableStateOf("8192") }
     var password by remember(profile) { mutableStateOf("") }
     var repeated by remember(profile) { mutableStateOf("") }
     var message by remember(profile) { mutableStateOf("") }
@@ -142,7 +143,7 @@ internal fun NexusPortableLearningUi(profile: String) {
                     } else {
                         ParcelFileDescriptor.AutoCloseInputStream(descriptor).use { input ->
                             task.attach(input)
-                            try { NexusPortableLearning.importCheckpoint(c, profile, input, secret, task.signal) }
+                            try { NexusPortableLearning.importCheckpoint(c, profile, input, secret, task.signal, requireNotNull(NexusCreatorSpans.fromMiB(importMiB))) }
                             finally { task.release(input) }
                         }
                     }
@@ -252,12 +253,13 @@ internal fun NexusPortableLearningUi(profile: String) {
     val action = dialog
     if (action != null) {
         val exporting = action == PortableLearningAction.EXPORT
-        val valid = password.length in 12..1024 && (!exporting || password == repeated)
+        val valid = (exporting || NexusCreatorSpans.fromMiB(importMiB)!=null) && password.length in 12..1024 && (!exporting || password == repeated)
         AlertDialog(onDismissRequest = { clearForm(); pendingPassword.clear() },
             title = { Text(if (exporting) "Encrypt learning checkpoint" else "Open encrypted checkpoint") },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(if (exporting) "Choose a password for this export, then choose its destination." else "Enter the checkpoint password to verify it against the matching edition.")
+                    if (!exporting) OutlinedTextField(value=importMiB,onValueChange={importMiB=it.take(10)},label={Text("Private import limit (MiB)")},singleLine=true)
                     OutlinedTextField(value = password, onValueChange = { if (it.length <= 1024) password = it },
                         label = { Text("Password") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
                         visualTransformation = PasswordVisualTransformation(),

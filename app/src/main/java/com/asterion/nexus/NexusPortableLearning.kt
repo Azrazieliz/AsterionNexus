@@ -179,7 +179,7 @@ internal object NexusPortableLearning {
             }
         }
     }
-    fun importCheckpoint(c:Context,profile:String,input:InputStream,password:CharArray,signal:CancellationSignal):String =
+    fun importCheckpoint(c:Context,profile:String,input:InputStream,password:CharArray,signal:CancellationSignal,importLimit:Long=8L shl 30):String =
         NexusIntegratedExecutables.learningLease(c,profile){
             val current=checkNotNull(NexusIntegratedExecutables.current(c,profile,signal)){"Import the authenticated Executable edition first"}
             val origin=NexusLearningRecovery.origin(c,current,signal);val base=root(c)
@@ -194,7 +194,8 @@ internal object NexusPortableLearning {
                     val packet=Packet(metadata,request,progress,approval,spans(progress));validate(packet,current,origin)
                     require(source.readInt()==packet.spans.size)
                     val extent=inventory(packet)
-                    require(base.usableSpace>extent+META){"Insufficient private storage for the optimizer checkpoint"}
+                    require(extent<=NexusCreatorSpans.range(importLimit)){"Checkpoint exceeds the approved import size"}
+                    require(NexusPhoneBudget.spendable(base)>extent+META){"Insufficient private storage for the optimizer checkpoint"}
                     persist(file(stage,"capsule.json"),p.utf8(metadata.toString()));persist(file(stage,"request.json"),request)
                     persist(file(stage,"progress.json"),progress);approval?.let{persist(file(stage,"approval.json"),it)}
                     for(span in packet.spans){

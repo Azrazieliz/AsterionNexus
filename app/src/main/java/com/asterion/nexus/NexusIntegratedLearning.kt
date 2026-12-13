@@ -76,11 +76,13 @@ internal object NexusIntegratedLearning {
         }
     }
 
-    fun reconcile(c: Context, profile: String, signal: CancellationSignal) {
+    fun reconcile(c: Context, profile: String, signal: CancellationSignal,
+                  allowance:NexusPhoneBudget.Edition=NexusPhoneBudget.Edition(MAX_SOURCE,MAX_CANDIDATE),
+                  expectedCheckpoint:String?=null) {
         val learned=checkpoint(c,profile)?:return
         require(learned.getBoolean("complete")&&learned.getString("profile")==profile)
         val digest=learned.getString("checkpointSha256")
-        require(p.sha.matches(digest))
+        require(p.sha.matches(digest)&& (expectedCheckpoint==null||expectedCheckpoint==digest))
         val dir=directory(c,profile)
         val marker=AtomicFile(File(dir,"committed.json"))
         if(committed(marker,digest)||NexusIntegratedExecutables.isCurrentCheckpoint(c,profile,digest))return
@@ -109,19 +111,20 @@ internal object NexusIntegratedLearning {
                     val unusedTarget=File(dir,"internal-state.asterion")
                     source.delete();candidate.delete()
                     try {
-                        require(dir.usableSpace>MAX_CANDIDATE*2){"Insufficient private space for safe learned-state retention"}
+                        NexusPhoneBudget.ready(c,signal)
+                        allowance.check(dir)
                         val scope=if(writing==null)null else JSONObject()
                             .put("schema",if(profile=="E09")"asterion.integrated-creator-initialization/1" else "asterion.initial-native-genesis-pair-lowering/1")
                             .put("target",member(target)).put("resolver",member(writing))
                             .put("hostSpkiPin",target.signer).put("operatorSpkiPin",NexusGenesisInput.sha(operator.encoded))
                             .put("namespace",namespace).put("authorityEpoch",epoch)
-                            .put("maximumSourceBytes",MAX_SOURCE).put("heldOutSha256",JSONArray())
+                            .put("maximumSourceBytes",allowance.source).put("heldOutSha256",JSONArray())
                             .put("notBeforeUtcMs",epoch).put("expiresAtUtcMs",epoch+600000L)
                         val rawScope=scope?.let{p.utf8(p.canonical(it).replace("\\/","/"))}
                         val signature=rawScope?.let(NexusExecutableKeys::sign)
                         val plan=source.outputStream().use{out->
-                            val bounded=NexusGenesisJournal.Bounded(out,MAX_SOURCE,signal::throwIfCanceled)
-                            val bytes=if(writing==null)target.lower(namespace,epoch,MAX_SOURCE,null,bounded)
+                            val bounded=NexusGenesisJournal.Bounded(out,allowance.source,signal::throwIfCanceled)
+                            val bytes=if(writing==null)target.lower(namespace,epoch,allowance.source,null,bounded)
                                 else if(profile=="E09")target.lowerOperationalCreator(writing,checkNotNull(rawScope),checkNotNull(signature),operator,bounded)
                                 else target.lowerPair(writing,checkNotNull(rawScope),checkNotNull(signature),operator,bounded)
                             out.fd.sync()
@@ -145,12 +148,14 @@ internal object NexusIntegratedLearning {
                         val epochs=inheritedTrust.optJSONObject("minimumEpochs")?:JSONObject()
                         epochs.put(namespace,epochs.optLong(namespace,epoch))
                         val opening=inheritedTrust.put("trustedKeys",trusted).put("minimumEpochs",epochs)
-                            .put("resources",NexusNativeTaskOptions.defaultResources()).put("maximumStoreBytes",MAX_CANDIDATE)
+                            .put("resources",allowance.resources()).put("maximumStoreBytes",allowance.candidate)
+                            .put("maximumScratchStorageBytes",minOf(MAX_CANDIDATE,allowance.candidate))
+                            .put("maximumScratchWriteBytes",minOf(MAX_CANDIDATE,allowance.candidate))
                         val admission=NexusNativeTaskOptions.parse(opening.toString())
                         NexusExecutableKeys.withSigner(c){signer->
                             val envelope=p.copy(admission.trust).put("construct",true).put("edit",true)
                                 .put("namespace",namespace).put("profile",profile).put("authorityEpoch",epoch)
-                                .put("maximumCandidateBytes",MAX_CANDIDATE).put("budget",NexusNativeTaskOptions.sessionBudget(admission))
+                                .put("maximumCandidateBytes",allowance.candidate).put("budget",NexusNativeTaskOptions.sessionBudget(admission))
                                 .put("path",unusedTarget.path).put("stagingPath",candidate.path).put("signingKeyFile",signer.path)
                                 .put("chunks",chunks).put("sourcePack",JSONObject().put("path",source.path).put("bytes",source.length()))
                             if(old!=null)envelope.put("baseFile",NexusIntegratedExecutables.file(c,old.binding).path)

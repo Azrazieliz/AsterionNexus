@@ -92,7 +92,7 @@ internal class NexusGenesisPair private constructor(
                 val epoch=q.get("authorityEpoch")
                 require(epoch is Int||epoch is Long)
                 val amount=NexusNativeTaskOptions.positiveInteger(q,"maximumSourceBytes")
-                require((epoch as Number).toLong()>=0&&amount<=(8L shl 30))
+                require((epoch as Number).toLong()>=0&&amount<=NexusCreatorSpans.STORAGE_LIMIT)
                 val held=q.getJSONArray("heldOutSha256")
                 require(held.length()<=4096)
                 val pins=(0 until held.length()).map{NexusGenesisInput.hash(held.get(it) as String)}
