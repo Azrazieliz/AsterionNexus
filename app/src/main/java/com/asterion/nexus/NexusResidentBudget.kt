@@ -1,0 +1,42 @@
+package com.asterion.nexus
+
+import android.app.ActivityManager
+import android.content.Context
+import org.asterion.runtime.NativePackage
+import org.json.JSONObject
+import java.io.IOException
+
+/** Per-opening working memory, never model length, free disk or a reservation
+ * for all installed roles. The authenticated grant is a ceiling; this check
+ * cannot widen it or silently substitute another revision under pressure. */
+internal object NexusResidentBudget {
+    class MemoryPressure : IllegalStateException(
+        "Not enough working memory for this session. Close other tasks and retry the same edition."
+    )
+
+    /** The UI can use this estimate before the native runtime has started.
+     * Leave Android's low-memory reserve untouched, share at most half the
+     * remainder, and leave one eighth of the process envelope for SQLite. */
+    fun capacity(c: Context): Long {
+        val info = ActivityManager.MemoryInfo()
+        val manager = c.getSystemService(ActivityManager::class.java) ?: return 0L
+        manager.getMemoryInfo(info)
+        if (info.lowMemory || info.totalMem <= 0L || info.threshold < 0L ||
+            info.availMem <= info.threshold || info.availMem > info.totalMem) return 0L
+        val process = minOf((info.availMem - info.threshold) / 2L, info.totalMem / 4L)
+        return (process - process / 8L - 4096L).coerceAtLeast(0L)
+    }
+
+    /** Recheck immediately before a trusted opening. A competing operation
+     * may consume a reservation after this snapshot; native admission still
+     * arbitrates the final claim atomically, including the process registry. */
+    fun requireOpening(c: Context, options: JSONObject) {
+        val requested = NexusNativeTaskOptions.positiveInteger(options.getJSONObject("budget"), "memory_bytes")
+        if (requested > capacity(c)) throw MemoryPressure()
+        // Before the first native session the aggregate may not yet exist.
+        // Its first lease still has to pass Files' own admission below.
+        val counters = try { NativePackage.processMemoryUsage() } catch (_: IOException) { return }
+        if (counters.size != 3 || counters[0] <= 0L || counters[1] !in 0L..counters[0] ||
+            requested > counters[0] - counters[1] - 4096L) throw MemoryPressure()
+    }
+}

@@ -16,6 +16,7 @@ internal object NexusLearningRecovery {
         val options=NexusCorpusProtocol.copy(current.admission.trust).put("compute",true).put("edit",false)
             .put("revision",current.binding.revision).put("preservedBaselineSha256",current.binding.sha)
         NexusNativeTaskOptions.applyOpeningGrant(options,current.admission)
+        NexusResidentBudget.requireOpening(c,options)
         return NativePackage.openEmbedded(NexusIntegratedExecutables.file(c,current.binding),options.toString(),
             NexusNativeHost.workspaceLibrary(c)).use { native ->
             signal.setOnCancelListener(native::cancel)
@@ -81,6 +82,7 @@ internal object NexusLearningRecovery {
             .put("revision",current.binding.revision).put("preservedBaselineSha256",current.binding.sha)
             .put("learningRecovery",grant)
         NexusNativeTaskOptions.applyOpeningGrant(options,current.admission)
+        NexusResidentBudget.requireOpening(c,options)
         return NativePackage.openEmbedded(NexusIntegratedExecutables.file(c,current.binding),options.toString(),
             NexusNativeHost.workspaceLibrary(c)).use{native->
             signal.setOnCancelListener(native::cancel)

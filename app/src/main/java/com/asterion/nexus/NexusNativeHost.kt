@@ -70,6 +70,7 @@ internal object NexusNativeHost {
         check(options.optBoolean("compute")&&!options.optBoolean("inspectUntrusted"))
         require(!options.has("inferenceScratch")){"Scratch paths are host-owned"}
         NexusNativeTaskOptions.applyOpeningGrant(options,admission)
+        NexusResidentBudget.requireOpening(context,options)
         val scratch=NexusNativeTaskOptions.scratchGrant(admission,context.noBackupFilesDir.usableSpace)
         if(scratch!=null)NativeAcceleration.configureInferenceScratch(context.applicationContext,options,
             scratch.storageBytes,scratch.writeBytes)
