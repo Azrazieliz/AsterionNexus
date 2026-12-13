@@ -32,12 +32,29 @@ internal fun NexusImageComparisonUi(profile:String){
             finally{active=null}
         }
     }
-    LaunchedEffect(profile){edit{NexusIntegratedExecutables.imageReview(c,profile)}}
+    var replay by remember(profile){mutableStateOf(false)}
+    var notice by remember(profile){mutableStateOf("")}
+    LaunchedEffect(profile){
+        replay=withContext(Dispatchers.IO){NexusIntegratedExecutables.hasMonitor(c,profile)}
+        edit{NexusIntegratedExecutables.imageReview(c,profile)}
+    }
     val picker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
         if(uri!=null)edit{NexusImageComparison.reserve(c,profile,brief,preserve,uri,it,diagnostic)}
     }
     TextButton(onClick={expanded=!expanded}){Text("Independent reference comparison"+if(spec?.optBoolean("automatic")==true)" · frozen" else "")}
     if(expanded){
+        if(replay)TextButton(enabled=active==null,onClick={
+            val signal=CancellationSignal()
+            active=signal
+            scope.launch{
+                try{notice=withContext(Dispatchers.IO){NexusIntegratedExecutables.monitor(c,profile,signal)}}
+                catch(cancel:CancellationException){throw cancel}
+                catch(problem:Exception){notice=problem.message?:"Replay interrupted"}
+                finally{active=null}
+            }
+        }){Text("Replay accepted image comparison")}
+        if(active!=null)TextButton(onClick={active?.cancel()}){Text("Cancel")}
+        if(notice.isNotEmpty())Text(notice)
         Text("Before refinement reserve at least two preservation cases and two unfamiliar cases. Include each reference file in the approved held-out roster for this run. Use distinct works and instructions outside training.")
         val list=spec?.getJSONArray("cases")
         if(list!=null)for(i in 0 until list.length()){
@@ -60,9 +77,9 @@ internal fun NexusImageComparisonUi(profile:String){
             TextButton(enabled=active==null,onClick={edit{NexusImageComparison.configure(c,profile,data,false)}}){
                 Text(if(frozen)"Unlock before training" else "Remove last new case")
             }
-            Text("Two matched seeds per instruction. New references also require full-size canvas comparison at 16–4096 pixels per side. Large cases can take many windows. Activation requires no regression in measured dimensions and a mean gain of one channel level on two unfamiliar works in the 32 × 32 comparison. Visual constraints are checked on the canvas. Free-form semantics remain unverified.")
+            Text("Two matched seeds per instruction. New references also require full-size canvas comparison at 16–4096 pixels per side. Large cases can take many windows. Activation requires no measured regression and a repeatable gain on two unfamiliar works. Both seeds must improve the same channel by one mean level at 32 × 32 or resolve the same explicit canvas constraint. Free-form semantics remain unverified.")
             if(!frozen)Button(enabled=active==null,onClick={edit{NexusImageComparison.configure(c,profile,data,true)}}){
-                Text("Freeze cases and enable automatic activation for fidelity")
+                Text("Freeze cases and enable automatic activation for measured gains")
             }
         }
         if(error.isNotBlank())Text(error)
@@ -322,7 +339,7 @@ internal fun NexusProbeUi(profile:String){
             "E06"->"Include speech and singing. Acoustic contours only. Intelligibility and speaker identity unverified."
             "E07"->"Include all three answers. Entailment only. Long-form writing unverified."
             "E08"->"Annotated foreground only. Canonical decisions unchanged."
-            else->"Include a cross-path assertion. Proposal trees only. Downstream use unverified."
+            else->"Include a cross-path assertion. Numeric dependencies can use total=@sum a b, @product or @ratio with two paths. Proposal trees only. Downstream use unverified."
         })
     val list=spec?.getJSONArray("cases")
     if(list!=null)for(i in 0 until list.length()){

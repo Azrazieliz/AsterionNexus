@@ -20,6 +20,22 @@ internal object NexusImageComparison {
     private fun JSONArray.rows()=(0 until length()).map{getJSONObject(it)}
     private fun JSONArray.texts()=(0 until length()).map{getString(it)}
     private fun normalized(s:String)=s.trim().lowercase().replace(Regex("\\s+")," ")
+    private fun keys(row:JSONObject)=listOf(row.getString("sha256"),p.digest(row.getString("rgba")),p.digest(normalized(row.getString("brief"))))
+    fun preserve(spec:JSONObject){
+        val cases=spec.getJSONArray("cases")
+        val used=spec.optJSONArray("used")?.texts()?.toMutableSet()?:mutableSetOf<String>()
+        val keep=mutableListOf<JSONObject>()
+        val anchors=cases.rows().filter{it.getString("purpose")!="diagnostic"}
+        val recent=(anchors.take(2)+anchors.drop(2).takeLast(14)).toSet()
+        for(row in cases.rows()){
+            used.addAll(keys(row))
+            if(row.getString("purpose")=="diagnostic"||row in recent)keep.add(row)
+        }
+        // Keep the existing array so the atomic install sees its new size.
+        while(cases.length()>0)cases.remove(cases.length()-1)
+        keep.forEach{cases.put(it)}
+        spec.put("used",JSONArray(used.toList()))
+    }
     fun reserve(c:Context,profile:String,brief:String,preserve:Boolean,uri:Uri,signal:CancellationSignal,diagnostic:Boolean=false):JSONObject{
         val baseline=checkNotNull(store.current(c,profile,signal)){"Learn a baseline first"}
         val file=NexusRasterSurvey.capture(c,uri,signal)
@@ -37,6 +53,8 @@ internal object NexusImageComparison {
         return store.updateImageReview(c,profile,baseline.binding.sha){spec->
             val cases=spec.getJSONArray("cases")
             require(!spec.optBoolean("automatic")&&cases.length()<32){"The comparison is already frozen or full"}
+            val used=spec.optJSONArray("used")?.texts()?.toSet().orEmpty()
+            require(keys(row).none{it in used}){"Previously measured references and instructions cannot be reserved as new works"}
             require(cases.rows().none{it.getString("sha256")==row.getString("sha256")||
                 it.getString("rgba")==row.getString("rgba")||normalized(it.getString("brief"))==normalized(instruction)}){"Duplicate comparison case"}
             if(diagnostic)require(cases.rows().count{it.getString("purpose")=="diagnostic"}<6)
@@ -141,6 +159,95 @@ internal object NexusImageComparison {
         return JSONObject().apply{dimensions.forEachIndexed{i,name->put(name,error[i])}}
     }
 
+    fun assess(spec:JSONObject,report:JSONObject):JSONObject{
+        val cases=spec.getJSONArray("cases").rows().filter{it.getString("purpose")!="diagnostic"}
+        val measured=report.getJSONArray("measurements")
+        require(cases.size in 4..32&&measured.length()==cases.size*2)
+        require(cases.map{it.getString("sha256")}.distinct().size==cases.size)
+        val migration=report.optJSONObject("capacityMigration")
+        val wins=JSONObject()
+        var regression:String?=null
+        var uncertain=false
+        val seen=mutableMapOf<String,Set<String>>()
+        for((i,m) in measured.rows().withIndex()){
+            val case=cases[i/2]
+            val id=case.getString("sha256")
+            require(m.getString("case")==id&&m.getString("purpose")==case.getString("purpose")&&
+                m.getString("seed")==p.digest("nexus.image-fidelity/1/"+id+"/"+(i%2)))
+            val strong=mutableSetOf<String>()
+            val a=m.getJSONObject("before")
+            val z=m.getJSONObject("after")
+            require(migration?.optString("schema")=="asterion.visual-grid-growth/1"||
+                a.getInt("width")==z.getInt("width")&&a.getInt("height")==z.getInt("height"))
+            require(a.has("canvas")==case.has("width")&&z.has("canvas")==case.has("width"))
+            if(a.has("canvas")||z.has("canvas")){
+                val prior=a.getJSONObject("canvas");val next=z.getJSONObject("canvas")
+                require(prior.getInt("width")==next.getInt("width")&&prior.getInt("height")==next.getInt("height"))
+                val left=prior.getJSONObject("scene")
+                val right=next.getJSONObject("scene")
+                val change=NexusSceneGoals.changes(left,right)
+                m.put("sceneChanges",change)
+                for(k in change.getJSONArray("gains").texts()){
+                    if(k.substringBefore('/') in setOf("relation","shape","absent")&&
+                        right.getJSONObject("errors").getDouble(k)<=0.025)strong.add(k)
+                }
+                if(change.getJSONArray("losses").length()>0&&regression==null)
+                    regression="Scene constraint or integrity loss "+change.getJSONArray("losses")
+                if(right.getJSONArray("ambiguous").length()>0||right.getJSONObject("errors").let{e->
+                    e.keys().asSequence().any{(it.startsWith("absent/")||it.startsWith("relation/")||it.startsWith("shape/"))&&e.getDouble(it)>0.025}
+                })uncertain=true
+                for(d in NexusCanvasFidelity.dimensions){
+                    val old=prior.getJSONObject("errors").getLong(d)
+                    val updated=next.getJSONObject("errors").getLong(d)
+                    if(updated-old>old/500&&regression==null)regression=d+" worsened on "+m.getString("case").take(12)
+                }
+            }
+            for(d in dimensions){
+                val delta=a.getJSONObject("absoluteErrors").getLong(d)-z.getJSONObject("absoluteErrors").getLong(d)
+                if(delta< -maxOf(8L,a.getJSONObject("absoluteErrors").getLong(d)/500)&&regression==null)regression=d+" worsened on "+m.getString("case").take(12)
+                if(d in dimensions.take(3)&&delta>=1024)strong.add(d)
+            }
+            if(m.getString("purpose")=="novel"){
+                if(i%2==0)seen[id]=strong else{
+                    val common=seen.getValue(id).intersect(strong)
+                    if(common.isNotEmpty())wins.put(id,JSONArray(common.sorted()))
+                }
+            }
+        }
+        return JSONObject().put("wins",wins).put("uncertain",uncertain).put("regression",regression?:"")
+    }
+
+    fun monitor(c:Context,pin:NexusPrivateReviewSource.Binding,suite:JSONObject,report:JSONObject,signal:CancellationSignal):JSONObject{
+        val replay=p.copy(report)
+        replay.remove("proof")
+        val cases=suite.getJSONArray("cases").rows().filter{it.getString("purpose")!="diagnostic"}
+        val measured=replay.getJSONArray("measurements").rows()
+        var changed=0
+        NexusVisualKnowledge.read(c,pin,signal){native->
+            for((i,row) in measured.withIndex()){
+                signal.throwIfCanceled()
+                val observed=render(native,pin,cases[i/2],row.getString("seed"))
+                row.put("before",row.getJSONObject("after")).put("after",observed)
+            }
+        }
+        for((i,row) in measured.withIndex()){
+            signal.throwIfCanceled()
+            val case=cases[i/2]
+            val now=row.getJSONObject("after");val old=row.getJSONObject("before")
+            if(case.has("width"))now.put("canvas",NexusCanvasFidelity.run(c,pin,case,row.getString("seed"),signal,true))
+            if(now.getString("outputSha256")!=old.getString("outputSha256")||
+                now.optJSONObject("canvas")?.getString("rgbaSha256")!=old.optJSONObject("canvas")?.getString("rgbaSha256"))changed++
+        }
+        val evaluation=assess(suite,replay)
+        val reason=evaluation.getString("regression")
+        val summary=when{
+            reason.isNotEmpty()->"Replay regression · "+reason+". Review the retained baseline "+report.getString("baseline").take(12)
+            evaluation.getBoolean("uncertain")->"Replay has unresolved visual constraints."
+            else->"No measured regression on replay."
+        }
+        return evaluation.put("revision",pin.revision).put("changed",changed).put("time",System.currentTimeMillis())
+            .put("summary","$summary $changed paired outputs changed.")
+    }
     fun evaluate(c:Context,pin:NexusPrivateReviewSource.Binding,signal:CancellationSignal):JSONObject{
         val row=store.evidence(c,pin)
         val baseline=row.getString("baselineSha256")
@@ -152,6 +259,7 @@ internal object NexusImageComparison {
             report.put("state",state).put("reason",why)
             if(state=="beneficial"){
                 NexusCreatorTraining.verifyTrial(c,row.getJSONObject("journal"),pin.profile,signal)
+                report.put("profile",pin.profile).put("afterRevision",pin.revision)
                 NexusPairedDecision.seal(report)
             }
             store.decide(c,pin,report,signal)
@@ -160,7 +268,7 @@ internal object NexusImageComparison {
         val spec=store.imageReview(c,pin.profile)
         if(spec==null||!spec.optBoolean("automatic")||spec.getString("baseline")!=baseline)
             return verdict("incomplete","No independent suite was frozen for this baseline before learning.")
-        report.put("specification",p.digest(spec))
+        report.put("specification",p.digest(spec)).put("frozenCases",p.copy(spec))
         val roster=spec.getJSONArray("cases").rows()
         val diagnostic=roster.filter{it.getString("purpose")=="diagnostic"}
         val cases=roster.filter{it.getString("purpose")!="diagnostic"}
@@ -179,9 +287,9 @@ internal object NexusImageComparison {
             independent(store.evidence(c,current.binding).getJSONObject("imageEvidence"),row.getJSONObject("imageEvidence"),roster)
         }catch(problem:Exception){return verdict("incomplete",problem.message?:"Could not establish independent evidence")}
         val measured=report.getJSONArray("measurements")
-        var regression:String?=null
-        var uncertain=false
-        val wins=mutableSetOf<String>()
+        val regression:String?
+        val uncertain:Boolean
+        val wins:Int
         try{
             for(case in cases)for(stream in 0..1){
                 val seed=p.digest("nexus.image-fidelity/1/"+case.getString("sha256")+"/"+stream)
@@ -206,38 +314,14 @@ internal object NexusImageComparison {
                     }
                 }
             }
-            for(m in measured.rows()){
-                val a=m.getJSONObject("before")
-                val z=m.getJSONObject("after")
-                require(migration?.optString("schema")=="asterion.visual-grid-growth/1"||
-                    a.getInt("width")==z.getInt("width")&&a.getInt("height")==z.getInt("height"))
-                if(a.has("canvas")||z.has("canvas")){
-                    val prior=a.getJSONObject("canvas");val next=z.getJSONObject("canvas")
-                    require(prior.getInt("width")==next.getInt("width")&&prior.getInt("height")==next.getInt("height"))
-                    val left=prior.getJSONObject("scene")
-                    val right=next.getJSONObject("scene")
-                    val change=NexusSceneGoals.changes(left,right)
-                    m.put("sceneChanges",change)
-                    if(change.getJSONArray("losses").length()>0&&regression==null)
-                        regression="Scene constraint or integrity loss "+change.getJSONArray("losses")
-                    if(right.getJSONArray("ambiguous").length()>0||right.getJSONObject("errors").let{e->
-                        e.keys().asSequence().any{(it.startsWith("absent/")||it.startsWith("relation/")||it.startsWith("shape/"))&&e.getDouble(it)>0.025}
-                    })uncertain=true
-                    for(d in NexusCanvasFidelity.dimensions){
-                        val old=prior.getJSONObject("errors").getLong(d)
-                        val updated=next.getJSONObject("errors").getLong(d)
-                        if(updated-old>old/500&&regression==null)regression=d+" worsened on "+m.getString("case").take(12)
-                    }
-                }
-                for(d in dimensions){
-                    val delta=a.getJSONObject("absoluteErrors").getLong(d)-z.getJSONObject("absoluteErrors").getLong(d)
-                    if(delta< -maxOf(8L,a.getJSONObject("absoluteErrors").getLong(d)/500)&&regression==null)regression=d+" worsened on "+m.getString("case").take(12)
-                    if(d in dimensions.take(3)&&delta>=1024&&m.getString("purpose")=="novel")wins.add(m.getString("case"))
-                }
-            }
+            val assessment=assess(spec,report)
+            report.put("assessment",assessment)
+            regression=assessment.optString("regression").takeIf{it.isNotBlank()}
+            uncertain=assessment.getBoolean("uncertain")
+            wins=assessment.getJSONObject("wins").length()
         }catch(cancel:android.os.OperationCanceledException){throw cancel}
         catch(problem:Exception){return verdict("failed",problem.message?.take(320)?:"Native comparison failed")}
-        if(diagnostic.isNotEmpty()&&migration==null&&(regression!=null||wins.size<2)){
+        if(diagnostic.isNotEmpty()&&migration==null&&(regression!=null||wins<2)){
             try{
                 report.put("intervention",NexusImageIntervention.diagnose(c,current.binding,pin,diagnostic,signal))
             }catch(cancel:android.os.OperationCanceledException){throw cancel}
@@ -247,8 +331,8 @@ internal object NexusImageComparison {
             regression!=null->verdict("regression",regression)
             uncertain->verdict("inconclusive","Unresolved visual supports or constraints need review.")
             migration!=null->verdict("inconclusive","Fidelity compared across architectures. Structural competence and resource fit require separate acceptance.")
-            wins.size<2->verdict("inconclusive","Fewer than two new cases improved by one mean channel level.")
-            else->verdict("beneficial","No measured regression. At least two novel cases improved in reference fidelity.")
+            wins<2->verdict("inconclusive","Fewer than two novel works showed a repeatable gain on the same axis.")
+            else->verdict("beneficial","No measured regression. At least two unfamiliar works improved in the same dimension on both seeds per work.")
         }
     }
 }

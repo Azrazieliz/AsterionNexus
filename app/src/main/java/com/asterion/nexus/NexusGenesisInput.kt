@@ -144,6 +144,37 @@ internal class NexusGenesisInput(private val request:ByteArray,private val reque
     }
     val originals=authority.getJSONArray("originals").let{a->(0 until a.length()).map{hash(a.getString(it))}.toSet()}
 
+    /** Include embedded writing studies and creator lessons, even when
+     * only the enclosing serialized document was an acquisition root. */
+    fun observedText():Set<String>{
+        val assets=source.optJSONObject("ownedAssets")?:return emptySet()
+        val out=linkedSetOf<String>()
+        val whitespace=Regex("\\s+")
+        fun collect(text:String){
+            val normalized=text.trim().lowercase().replace(whitespace," ")
+            if(normalized.isNotEmpty()&&p.utf8(normalized).size<=512)out.add(p.digest(normalized))
+        }
+        fun read(value:Any?,depth:Int){
+            if(depth>8)return
+            when(value){
+                is JSONObject->for(key in value.keys())read(value.get(key),depth+1)
+                is JSONArray->for(i in 0 until value.length())read(value.get(i),depth+1)
+                is String->{
+                    if(value.length>128&&value.all{it in 'a'..'f'||it in '0'..'9'})return
+                    if(value.trimStart().startsWith("{")){
+                        val nested=runCatching{JSONObject(value)}.getOrNull()
+                        if(nested!=null){read(nested,depth+1);return}
+                    }
+                    collect(value)
+                    if('\n' in value)value.lineSequence().forEach(::collect)
+                }
+            }
+        }
+        if(profile=="E07")read(assets.optJSONObject("initialWriting")?.optJSONObject("studies"),0)
+        if(profile=="E09")read(assets.optJSONObject("initialCreator")?.optJSONObject("lessons"),0)
+        return out
+    }
+
     fun requireTerminal(id:String,expected:String,count:Int){
         require(id==job&&expected==profile&&step==count&&p.uuid.matches(id)&&originals.isNotEmpty())
         require(spans.canonicalFile==spans&&spans.isDirectory)

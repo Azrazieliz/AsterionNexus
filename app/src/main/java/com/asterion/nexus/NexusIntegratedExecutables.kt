@@ -23,6 +23,7 @@ internal object NexusIntegratedExecutables {
                         val admission: NexusNativeTaskOptions.Admission, val manifest: String, val candidate:Boolean=false)
     private val p = NexusCorpusProtocol
     private const val CONTROL = 1024 * 1024
+    private fun limit(file:File)=if(file.name.endsWith(".comparison.json"))4*CONTROL else CONTROL
     private val monitors=profiles.associateWith{Any()}
     private val trainingLocks=profiles.associateWith{java.util.concurrent.locks.ReentrantLock()}
 
@@ -46,13 +47,13 @@ internal object NexusIntegratedExecutables {
     private fun read(file: File): JSONObject {
         require(file.canonicalFile == file)
         return AtomicFile(file).openRead().use {
-            require(it.channel.size() in 1..CONTROL.toLong())
+            require(it.channel.size() in 1..limit(file).toLong())
             JSONObject(it.readBytes().toString(Charsets.UTF_8))
         }
     }
     private fun write(file: File, value: JSONObject) {
         val bytes = p.utf8(value.toString())
-        require(bytes.size in 1..CONTROL && file.canonicalFile == file)
+        require(bytes.size in 1..limit(file) && file.canonicalFile == file)
         val target = AtomicFile(file)
         val out = target.startWrite()
         try { out.write(bytes); target.finishWrite(out) }
@@ -190,6 +191,8 @@ internal object NexusIntegratedExecutables {
                 .put("recoveredEdition",expected).put("acquiredRoots",origin.getJSONArray("evidence_roots"))
                 .put("weightsOnly",weightsOnly)
                 .put("lineageComplete",profile=="E07"&&origin.getJSONArray("evidence_roots").length()>0)
+            val roots=journal.getJSONArray("acquiredRoots")
+            source.observedText().forEach{roots.put(it)}
             locked(c,profile){dir->
                 val s=state(dir,profile)
                 stable(s,expected)
@@ -363,6 +366,18 @@ internal object NexusIntegratedExecutables {
             } finally { signal.setOnCancelListener(null) }
         }
     }
+    // Only the signed report digest lives in the transaction. Preserve
+    // support for earlier identities embedding their complete report.
+    private fun activation(dir:File,identity:JSONObject,sha:String):JSONObject{
+        val link=identity.getJSONObject("activation")
+        require(link.getString("candidate")==sha&&p.sha.matches(sha))
+        val report=read(File(dir,sha+".comparison.json"))
+        require(report.getString("candidate")==sha&&report.getString("state")=="beneficial")
+        if(link.has("reportDigest"))require(p.digest(report)==link.getString("reportDigest"))
+        else require(p.same(link,report))
+        NexusPairedDecision.verify(report)
+        return report
+    }
     /** Newest committed valid state, with fallback only among this identity's
      * retained revisions. An explicit open remains pinned to the returned state. */
     fun current(c: Context, profile: String, signal: CancellationSignal): Revision? = locked(c, profile) { directory ->
@@ -373,9 +388,8 @@ internal object NexusIntegratedExecutables {
             signal.throwIfCanceled()
             try {
                 val selected = revision(directory, stored.getString(i), profile)
-                index.optJSONObject("activation")?.takeIf{it.has("proof")&&it.optString("candidate")==selected.binding.sha}?.let{
-                    NexusPairedDecision.verify(it)
-                    require(p.same(it,read(File(directory,selected.binding.sha+".comparison.json"))))
+                index.optJSONObject("activation")?.takeIf{(it.has("proof")||it.has("reportDigest"))&&it.optString("candidate")==selected.binding.sha}?.let{
+                    activation(directory,index,selected.binding.sha)
                 }
                 inspect(c, File(directory, selected.binding.sha + ".asterion"), selected, signal)
                 return@locked selected
@@ -533,15 +547,17 @@ internal object NexusIntegratedExecutables {
         val (suite,report)=locked(c,profile){dir->
             val state=state(dir,profile)
             stable(state,active.sha)
-            state.getJSONObject("monitorSuite") to state.getJSONObject("activation")
+            val accepted=activation(dir,state,active.sha)
+            (accepted.optJSONObject("frozenCases")?:state.getJSONObject("monitorSuite")) to accepted
         }
         NexusPairedDecision.verify(report)
         require(report.getString("candidate")==active.sha&&report.getString("specification")==p.digest(suite))
-        val result=NexusProductionComparison.monitor(c,active,suite,report,signal)
+        val result=if(profile in setOf("E01","E02"))NexusImageComparison.monitor(c,active,suite,report,signal)
+            else NexusProductionComparison.monitor(c,active,suite,report,signal)
         locked(c,profile){dir->
             val state=state(dir,profile)
             stable(state,active.sha)
-            require(p.same(state.getJSONObject("activation"),report))
+            require(p.same(activation(dir,state,active.sha),report))
             state.put("monitorResult",result)
             write(File(dir,"identity.json"),state)
         }
@@ -549,7 +565,7 @@ internal object NexusIntegratedExecutables {
     }
     fun hasMonitor(c:Context,profile:String)=locked(c,profile){dir->
         val s=state(dir,profile)
-        s.has("monitorSuite")&&s.has("activation")
+        s.has("activation")&&(s.has("monitorSuite")||s.getJSONObject("activation").has("reportDigest"))
     }
     fun probeReview(c:Context,profile:String):JSONObject?=locked(c,profile){dir->state(dir,profile).optJSONObject("probeReview")}
     fun updateImageReview(c:Context,profile:String,baseline:String,change:(JSONObject)->Unit)=locked(c,profile){dir->
@@ -605,7 +621,12 @@ internal object NexusIntegratedExecutables {
             require(journal.getString("parentCheckpoint")==prior.getString("checkpointSha256"))
             require(journal.has("optimizerRestart")==prior.optBoolean("weightsOnly"))
             NexusPairedDecision.verify(report)
+            require(p.same(next,report.getJSONObject("frozenCases")))
             if(visual){
+                require(report.getString("profile")==pin.profile&&report.getString("afterRevision")==pin.revision)
+                val audit=NexusImageComparison.assess(next,p.copy(report))
+                require(p.same(audit,report.getJSONObject("assessment"))&&audit.getString("regression").isEmpty()&&
+                    !audit.getBoolean("uncertain")&&audit.getJSONObject("wins").length()>=2)
                 require(report.getString("schema")=="nexus.image-fidelity-decision/1"&&row.getJSONObject("imageEvidence").getBoolean("knownHistory"))
             }else{
                 require(report.getString("schema")=="nexus.production-comparison/2"&&report.getString("policy")==NexusPairedDecision.policy&&
@@ -621,14 +642,13 @@ internal object NexusIntegratedExecutables {
             signal.throwIfCanceled()
             revisions.put(pin.sha)
             candidates.remove(index)
-            identity.put("learning",JSONObject.NULL).put("activation",report)
+            identity.put("learning",JSONObject.NULL).put("activation",JSONObject()
+                .put("candidate",pin.sha).put("baseline",baseline).put("reportDigest",p.digest(report)))
             // Preserve all prior probes as regression cases on the next round.
             identity.put("acquisition",journal)
             identity.remove("refinementFocus")
-            if(!visual){
-                identity.put("monitorSuite",p.copy(next))
-                identity.remove("monitorResult")
-            }
+            identity.remove("monitorSuite")
+            identity.remove("monitorResult")
             next.put("baseline",pin.sha).put("automatic",false)
             val cases=next.getJSONArray("cases")
             for(i in 0 until cases.length())if(cases.getJSONObject(i).getString("purpose")!="diagnostic")
@@ -636,6 +656,7 @@ internal object NexusIntegratedExecutables {
             identity.remove("suggestedFocus")
             identity.remove("retryBasis")
             if(!visual)NexusProductionComparison.preserve(next)
+            else NexusImageComparison.preserve(next)
             next.put("protectedCases",cases.length())
         }else{
             require(decision in setOf("incomplete","inconclusive","failed","regression"))

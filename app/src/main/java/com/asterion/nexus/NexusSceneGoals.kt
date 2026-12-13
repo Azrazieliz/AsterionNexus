@@ -7,7 +7,7 @@ import kotlin.math.*
 /** The text encoder receives only the natural language brief. Named swatches
  * bind observable parts to explicit spatial and artistic requirements. */
 internal object NexusSceneGoals {
-    const val help="Optional lines after the brief, e.g.\n@part arch aa2233 ring\n@part moon ffeebb any\n@moon inside arch\nShapes: any, tall, wide, solid, ring. Relations: left, above, inside, touch, larger, focus, or @a bridge b c (b joins a to c). Use distinct RGB swatches. Matching signed Knowledge can add observed relations by part name. Part matches are visual hypotheses."
+    const val help="Optional lines after the brief, e.g.\n@part arch aa2233 ring\n@part moon ffeebb any\n@moon inside arch\nShapes: any, tall, wide, solid, ring. Relations: left, above, inside, touch, larger, focus, complement, @a bridge b c (b joins a to c), @a hinge b c (two arms meet at b), or @a path b c (decreasing emphasis). Use distinct RGB swatches. Matching signed Knowledge can add observed relations by part name. Part matches are visual hypotheses."
     fun parse(brief:String):JSONObject{
         val lines=brief.lines().map{it.trim()}
         val words=lines.filter{it.startsWith("@")}.map{it.drop(1).split(Regex("\\s+"))}
@@ -23,8 +23,8 @@ internal object NexusSceneGoals {
         }
         val links=JSONArray()
         for(row in words.filterNot{it.first()=="part"}){
-            require(row.size>=3&&row[1] in setOf("left","above","inside","touch","larger","focus","bridge")&&
-                row.size==(if(row[1]=="bridge")4 else 3)){help}
+            require(row.size>=3&&row[1] in setOf("left","above","inside","touch","larger","focus","bridge","path","complement","hinge")&&
+                row.size==(if(row[1] in setOf("bridge","path","hinge"))4 else 3)){help}
             val ids=row.filterIndexed{i,_->i!=1}.map{names.indexOf(it)}
             require(-1 !in ids&&ids.distinct()==ids){help}
             val link=JSONArray().put(ids[0]).put(row[1]).put(ids[1])
@@ -38,6 +38,10 @@ internal object NexusSceneGoals {
             for(i in 0 until links.length()){
                 val e=links.getJSONArray(i)
                 if(e.getString(1)==kind)reach[e.getInt(0)][e.getInt(2)]=true
+                if(kind=="focus"&&e.getString(1)=="path"){
+                    reach[e.getInt(0)][e.getInt(2)]=true
+                    reach[e.getInt(2)][e.getInt(3)]=true
+                }
             }
             for(k in names.indices)for(i in names.indices)for(j in names.indices)
                 if(reach[i][k]&&reach[k][j])reach[i][j]=true
@@ -89,7 +93,15 @@ internal object NexusSceneGoals {
             val e=links.getJSONArray(it)
             Triple(e.getInt(0),e.getString(1),e.getInt(2))
         }.toSet()
-        val resolved=explicit.toMutableSet()
+        val pathEdges=mutableSetOf<Triple<Int,String,Int>>()
+        for(i in 0 until links.length()){
+            val e=links.getJSONArray(i)
+            if(e.getString(1)=="path"){
+                pathEdges.add(Triple(e.getInt(0),"focus",e.getInt(2)))
+                pathEdges.add(Triple(e.getInt(2),"focus",e.getInt(3)))
+            }
+        }
+        val resolved=(explicit+pathEdges).toMutableSet()
         for((key,origin) in proposals){
             val (a,kind,z)=key
             if(key in explicit)continue
@@ -101,7 +113,7 @@ internal object NexusSceneGoals {
             resolved.add(key)
         }
         // Eliminate every learned edge in an order cycle simultaneously.
-        val additions=resolved-explicit
+        val additions=resolved-explicit-pathEdges
         for((a,kind,z) in additions){
             val reachable=mutableSetOf(z)
             if(kind!="touch")repeat(names.size){

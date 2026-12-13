@@ -172,6 +172,7 @@ internal object NexusIntegratedLearning {
                                 prior.has("acquiredRoots")&&prior.getString("checkpointSha256")==learned.optString("parentCheckpoint"))
                             for(input in listOfNotNull(target,writing)){
                                 known.addAll(input.originals)
+                                known.addAll(input.observedText())
                                 val roots=input.inspect().getJSONObject("manifest").getJSONArray("evidence_roots")
                                 for(i in 0 until roots.length())known.add(roots.getString(i))
                             }

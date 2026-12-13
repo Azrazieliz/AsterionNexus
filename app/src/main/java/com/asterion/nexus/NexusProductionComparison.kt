@@ -109,7 +109,11 @@ internal object NexusProductionComparison {
                     val literal=line.substringAfter('=').trim()
                     val fact=JSONObject().put("path",JSONArray(path))
                     val op=literal.substringBefore(' ')
-                    if(op in setOf("@same","@different","@less")&&' ' in literal){
+                    if(op in setOf("@sum","@product","@ratio")){
+                        val operands=literal.split(' ').drop(1).map{it.split('/')}
+                        require(operands.size==2&&operands.all{keys->keys.size in 1..32&&keys.none{it.isBlank()}&&keys!=path})
+                        fact.put("operator",op.drop(1)).put("related",JSONArray(operands[0])).put("operand",JSONArray(operands[1]))
+                    }else if(op in setOf("@same","@different","@less")&&' ' in literal){
                         val other=literal.substringAfter(' ').trim().split('/')
                         require(other.size in 1..32&&other.none{it.isBlank()}&&other!=path)
                         fact.put("operator",op.drop(1)).put("related",JSONArray(other))
@@ -159,6 +163,14 @@ internal object NexusProductionComparison {
         }else if(!spec.optBoolean("automatic")&&a.length()>spec.optInt("protectedCases"))a.remove(a.length()-1)
         if(freeze){
             for(row in a.rows())row.put("caseId",NexusPairedDecision.caseId(row))
+            if(activate){
+                require(listOf("novel","preserve","difficult").all{label->a.rows().count{it.getString("purpose")==label}>=2}){
+                    "Activation needs at least two distinct works in each group"
+                }
+                if(profile=="E07")require(a.rows().map{it.getInt("truth")}.toSet()==setOf(0,1,2)){"Include all three entailment labels"}
+                if(profile=="E06")require(a.rows().map{it.getJSONArray("notes").length()>0}.toSet().size==2){"Include speech and singing"}
+                if(profile=="E09")require(a.rows().any{it.getJSONArray("truth").rows().any{f->f.has("related")}}){"Include a relational assertion"}
+            }
             spec.put("policy",NexusPairedDecision.policy).put("activate",activate)
         }
         spec.put("automatic",freeze)
@@ -248,7 +260,9 @@ internal object NexusProductionComparison {
             cases.map{normalized(it.getString("brief"))}.distinct().size!=cases.size)
             return verdict("incomplete","Missing learning roots or duplicate instructions.")
         if(cases.any{row->row.optString("source") in excluded||listOf("brief","argument","statement").any{key->
-                row.has(key)&&listOf(row.getString(key),normalized(row.getString(key))).any{p.digest(it) in excluded}
+                val text=row.opt(key) as? String
+                text!=null&&(key!="argument"||pin.profile !in setOf("E09","E04"))&&
+                    listOf(text,normalized(text)).any{p.digest(it) in excluded}
             }})
             return verdict("incomplete","A comparison source overlaps a known learning root.")
         report.put("frozenCases",p.copy(spec)).put("independence","Frozen inputs and known source digests checked. Related works, paraphrases and historical overlap are unverified.")
