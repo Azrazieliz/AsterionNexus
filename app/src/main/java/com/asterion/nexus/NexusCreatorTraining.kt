@@ -213,6 +213,24 @@ internal object NexusCreatorTraining {
             return result
         }
 
+        fun responseSummary(latest:Signed?,end:Int):JSONObject? {
+            val last=latest?.json()?.optJSONObject("responseTransfer")?:return null
+            var visits=0L
+            var total=0.0
+            for(step in steps){
+                if(step==0||step>end)continue
+                val item=read(step).json().getJSONObject("responseTransfer")
+                require(item.getString("schema")=="asterion.activation-replay/1"&&item.get("preservationEstablished")==false)
+                for(field in listOf("component","graph","operator"))require(item.getString(field)==last.getString(field))
+                visits=Math.addExact(visits,item.getLong("observations").also{require(it in 0L..cadence.toLong())})
+                total+=item.getDouble("sumWeightedLoss").also{require(it.isFinite()&&it>=0)}
+            }
+            require(total.isFinite())
+            return JSONObject().put("component",last.getString("component")).put("operator",last.getString("operator"))
+                .put("graph",last.getString("graph")).put("visits",visits).put("sumWeightedLoss",total)
+                .put("preservationEstablished",false)
+        }
+
         fun experiments(request:JSONObject,end:Int):JSONObject? {
             if(!request.getJSONObject("authority").has("optimizerInvestigation"))return null
             var measured=0;var reduced=0;var guarded=0
@@ -753,6 +771,7 @@ internal object NexusCreatorTraining {
             put("contextWindow",window.first).put("decoderWindow",window.second)
             put("comparison",journal.frozenComparison())
             put("optimizerExperiments",journal.experiments(head.request,step))
+            put("responseSummary",journal.responseSummary(previous,step))
             previous?.json()?.optJSONObject("refinementBase")?.optString("optimizerRestart")?.takeIf{it.isNotBlank()}?.let{put("optimizerRestart",it)}
             previous?.json()?.optJSONObject("refinementBase")?.optJSONObject("capacityMigration")?.let{put("capacityMigration",it)}
             previous?.json()?.optJSONObject("recoveryBase")?.let{NexusLearningRecovery.annotate(this,it)}
@@ -938,6 +957,7 @@ internal object NexusCreatorTraining {
                     if(intake is NexusVisualForeground)put("visualScope",intake.approvalScope)
                     put("comparison",journal.frozenComparison())
                     put("optimizerExperiments",journal.experiments(head.request,step))
+                    put("responseSummary",journal.responseSummary(checked.previous,step))
                     if(parent!=null)put("parentCheckpoint",parent.checkpointSha)
                 }
             }

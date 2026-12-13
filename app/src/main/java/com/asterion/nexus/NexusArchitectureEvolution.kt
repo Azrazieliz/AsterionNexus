@@ -47,13 +47,17 @@ internal object NexusArchitectureEvolution {
         .filter{it.graph!=edge.graph&&it.channels==edge.channels&&it.rank==edge.rank}
 
     fun select(c:Context,profile:String,parent:JSONObject,edge:Edge,width:Int,depth:Int,heads:Int,
-               mirrors:List<Edge> = emptyList(),spatialKernel:Int=3,replace:Boolean=false){
+               mirrors:List<Edge> = emptyList(),spatialKernel:Int=3,replace:Boolean=false,matchResponse:Boolean=false){
         require(width>0&&depth>0&&heads>=0&&(heads==0||width%heads==0))
         require(edge in edges(parent))
         require(mirrors.all{it in mirrorEdges(parent,edge)}&&
             mirrors.map{it.graph}.distinct().size==mirrors.size)
         val component=JSONObject().put("id",UUID.randomUUID().toString()).put("graph",edge.graph).put("edge",edge.id)
             .put("width",width).put("depth",depth).put("attentionHeads",heads).put("causal",edge.rank!=4)
+        if(matchResponse){
+            require(replace&&edge.operator in setOf("silu","tanh"))
+            component.put("matchResponse",edge.operator)
+        }
         if(replace){
             require((mirrors+edge).all{it.rank in 2..3&&it.operator in setOf("silu","gelu","tanh")})
             component.put("representation","replace-activation/1")
@@ -69,7 +73,7 @@ internal object NexusArchitectureEvolution {
             NexusSymbolicRequest.value(plan)).toString(Charsets.UTF_8))
         val growth=expanded.getJSONObject("architecture").getJSONObject("source").getJSONObject("nativeEvolution")
         val selected=JSONObject().put("plan",plan).put("parentRequest",NexusCreatorTraining.architectureSourceDigest(c,profile))
-            .put("parametersAdded",growth.getLong("newLearnedParameters")).put("description",if(replace)"Replace "+edge.operator+" · "+edge.label else edge.label)
+            .put("parametersAdded",growth.getLong("newLearnedParameters")).put("description",if(matchResponse)"Replace and match "+edge.operator+" on approved inputs · "+edge.label else if(replace)"Replace "+edge.operator+" · "+edge.label else edge.label)
         NexusIntegratedExecutables.selectExpansion(c,profile,selected)
     }
 

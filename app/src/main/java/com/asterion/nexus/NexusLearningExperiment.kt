@@ -119,8 +119,12 @@ internal fun NexusLearningExperimentUi(profile:String){
     DisposableEffect(profile){onDispose{NexusLearningExperiment.arm(profile,false);NexusLearningExperiment.work(profile,null)}}
     LaunchedEffect(profile,NexusPhoneBudget.version(profile)){
         history=withContext(Dispatchers.IO){
-            val summary=NexusIntegratedExecutables.acquisition(c,profile)?.optJSONObject("optimizerExperiments")
-            if(summary==null)"" else "Last acquisition · ${summary.getInt("observed")} paired experiments · ${summary.getInt("reduced")} smaller updates · ${summary.getInt("guarded")} cross-role checks"
+            val learned=NexusIntegratedExecutables.acquisition(c,profile)
+            val summary=learned?.optJSONObject("optimizerExperiments")
+            val transfer=learned?.optJSONObject("responseSummary")
+            listOfNotNull(summary?.let{"Last acquisition · ${it.getInt("observed")} paired experiments · ${it.getInt("reduced")} smaller updates · ${it.getInt("guarded")} cross-role checks"},
+                transfer?.let{"${it.getString("graph")} · ${it.getLong("visits")} response matches against ${it.getString("operator")} · total weighted loss ${it.getDouble("sumWeightedLoss")}. Independent preservation remains unverified."}
+            ).joinToString("\n")
         }
     }
     NexusLearningExperiment.choices(profile)

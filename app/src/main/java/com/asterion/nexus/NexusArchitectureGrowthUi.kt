@@ -20,6 +20,7 @@ internal fun NexusArchitectureGrowthUi(profile:String){
     var edges by remember(profile){mutableStateOf(emptyList<NexusArchitectureEvolution.Edge>())}
     var edge by remember(profile){mutableStateOf<NexusArchitectureEvolution.Edge?>(null)}
     var mirrors by remember(profile){mutableStateOf(emptyList<NexusArchitectureEvolution.Edge>())}
+    var matchResponse by remember(profile){mutableStateOf(false)}
     var replace by remember(profile){mutableStateOf(false)}
     var width by remember(profile){mutableStateOf("64")}
     var depth by remember(profile){mutableStateOf("1")}
@@ -50,7 +51,7 @@ internal fun NexusArchitectureGrowthUi(profile:String){
         TextButton(onClick={menu=true},enabled=!busy){Text(edge?.label?:"No eligible learned feature edge")}
         DropdownMenu(expanded=menu,onDismissRequest={menu=false},modifier=Modifier.heightIn(max=300.dp)){
             for(item in edges)DropdownMenuItem(text={Text(item.label+" · "+item.id)},onClick={
-                edge=item;replace=false;width=item.channels.toString();heads="0";mirrors=emptyList();menu=false
+                edge=item;replace=false;matchResponse=false;width=item.channels.toString();heads="0";mirrors=emptyList();menu=false
                 spatialKernel=if(item.rank==4&&minOf(item.spatialWidth,item.spatialHeight)==1)"1" else "3"
             })
         }
@@ -64,8 +65,15 @@ internal fun NexusArchitectureGrowthUi(profile:String){
         val nonlinear=setOf("silu","gelu","tanh")
         if(current.operator in nonlinear){
             Row{
-                Checkbox(replace,{replace=it;mirrors=emptyList()},enabled=!busy)
+                Checkbox(replace,{replace=it;matchResponse=false;mirrors=emptyList()},enabled=!busy)
                 Text("Replace the "+current.operator+" representation")
+            }
+            if(replace&&current.operator in setOf("silu","tanh")){
+                Row{
+                    Checkbox(matchResponse,{matchResponse=it},enabled=!busy)
+                    Text("Match the old activation on this teaching graph during migration")
+                }
+                Text("Adds 0.1 × mean squared response error on approved examples. Uses the current input and the original pointwise function. Extra reads and gradients count against this job. Shared mirrors receive the trained weights.")
             }
             if(replace)Text("This removes the old activation. A new trainable bottleneck uses its input and supplies all downstream consumers. Behavior changes immediately. Keep the current edition until independent preservation and improvement checks pass.")
         }
@@ -86,7 +94,7 @@ internal fun NexusArchitectureGrowthUi(profile:String){
         busy=true;message=""
         try{
             withContext(Dispatchers.IO){NexusArchitectureEvolution.select(c,profile,checkNotNull(parent),checkNotNull(current),
-                width.toInt(),depth.toInt(),heads.toInt(),mirrors,spatialKernel.toInt(),replace)}
+                width.toInt(),depth.toInt(),heads.toInt(),mirrors,spatialKernel.toInt(),replace,matchResponse)}
             selected=withContext(Dispatchers.IO){NexusIntegratedExecutables.expansion(c,profile)}
             message="The constructed extension will be enrolled with the next approved originals."
         }catch(cancel:CancellationException){throw cancel}
