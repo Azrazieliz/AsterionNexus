@@ -43,7 +43,7 @@ internal object NexusRasterSurvey {
             require(it.isFile&&it.canonicalFile==it.absoluteFile&&hash(it,signal)==digest){"Original is unavailable or changed"}
         }
     }
-    fun capture(c:Context,uri:Uri,signal:CancellationSignal):File{
+    fun capture(c:Context,uri:Uri,signal:CancellationSignal,limit:Long=Long.MAX_VALUE):File{
         val dir=root(c)
         val tmp=File.createTempFile("capture-",".partial",dir)
         try{
@@ -56,6 +56,7 @@ internal object NexusRasterSurvey {
                         signal.throwIfCanceled()
                         val n=input.read(bytes)
                         if(n<0)break
+                        require(n<=limit-written){"The selected source exceeds the approved original byte limit"}
                         if(written%(8L shl 20)<bytes.size)require(dir.usableSpace>(64L shl 20)){"Insufficient private storage"}
                         digest.update(bytes,0,n)
                         out.write(bytes,0,n)

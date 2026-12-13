@@ -136,11 +136,15 @@ internal object NexusIntegratedResults {
             sync(root(c))
         }finally{if(directory.exists())directory.deleteRecursively()}
     }
-    fun retainCanvas(c:Context,pin:NexusPrivateReviewSource.Binding,source:File,record:JSONObject){
+    fun retainCanvas(c:Context,pin:NexusPrivateReviewSource.Binding,source:File,record:JSONObject,signal:CancellationSignal?=null){
         require(pin.kind=="integrated"&&pin.profile in setOf("E01","E02"))
-        retainStream(c,pin,source,record,"png","image/png","Canvas ${record.getInt("width")} × ${record.getInt("height")}")
+        retainStream(c,pin,source,record,"png","image/png","Canvas ${record.getInt("width")} × ${record.getInt("height")}",signal)
     }
     private fun streamLimit(profile:String,mime:String,record:JSONObject):Long{
+        if(profile in setOf("E01","E02")&&mime=="image/png"&&record.optString("schema")=="nexus.progressive-canvas/6"&&record.has("maximumPngBytes")){
+            val expected=NexusCanvasCapacity.encoded(record.getInt("width"),record.getInt("height"))
+            return p.integer(record,"maximumPngBytes",expected,expected)
+        }
         if(profile!="E05"||mime!="audio/wav"||record.optString("schema")!="nexus.sound-arrangement/3"||!record.has("maximumWaveBytes"))return MAX
         return p.integer(record,"maximumWaveBytes",1L shl 20,1L shl 32)
     }

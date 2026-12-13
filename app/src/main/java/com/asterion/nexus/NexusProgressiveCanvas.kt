@@ -168,7 +168,7 @@ internal object NexusProgressiveCanvas {
             .put("requestedTransformationStatus","requires-independent-observation").put("artisticExcellenceEstablished",false)
         return exact
     }
-    private class Journal(private val f:RandomAccessFile,val n:Int,val signal:CancellationSignal){
+    private class Journal(private val f:RandomAccessFile,val n:Int,val signal:CancellationSignal,val checkWindow:(Long)->Unit){
         var index=0L
         fun next(generate:()->ByteArray):ByteArray{
             signal.throwIfCanceled()
@@ -185,6 +185,7 @@ internal object NexusProgressiveCanvas {
                 require(hash(v).contentEquals(check)){"Corrupt canvas window. Choose a different seed to start a separate generation."}
                 index++;return v
             }
+            checkWindow(index)
             val v=generate()
             require(v.size==n)
             f.seek(offset);f.write(v);f.write(hash(v))
@@ -269,8 +270,14 @@ internal object NexusProgressiveCanvas {
     }
     private fun origins(n:Int,window:Int):List<Int>{
         if(n<=window)return listOf(0)
-        val count=ceil((n-window).toDouble()/(window*3/4)).toInt()
-        return (0..count).map{it*(n-window)/count}
+        val count=NexusCanvasCapacity.intervals(n,window)
+        return object:AbstractList<Int>(){
+            override val size=count+1
+            override fun get(index:Int):Int{
+                require(index in 0..count)
+                return (index.toLong()*(n-window)/count).toInt()
+            }
+        }
     }
 
     private fun refine(parent:Layer,next:Layer,tw:Int,th:Int,journal:Journal,edit:Rect?,
@@ -341,9 +348,10 @@ internal object NexusProgressiveCanvas {
         try{
             require(d.width==layer.w&&d.height==layer.h){"Use the original pixel dimensions for an edit"}
             layer.file.outputStream().buffered().use{out->
-                for(y in 0 until layer.h step 32){
+                val rows=(262144/layer.w).coerceIn(1,32)
+                for(y in 0 until layer.h step rows){
                     signal.throwIfCanceled()
-                    val bitmap=checkNotNull(d.decodeRegion(Rect(0,y,layer.w,min(y+32,layer.h)),BitmapFactory.Options().apply{inScaled=false}))
+                    val bitmap=checkNotNull(d.decodeRegion(Rect(0,y,layer.w,min(y+rows,layer.h)),BitmapFactory.Options().apply{inScaled=false}))
                     try{out.write(rgba(NexusRasterSurvey.hex(bitmap)))}finally{bitmap.recycle()}
                 }
             }
@@ -361,9 +369,12 @@ internal object NexusProgressiveCanvas {
         png(Layer(source,width,height),file,signal)
     }
 
-    private fun png(layer:Layer,file:File,signal:CancellationSignal){
+    private fun png(layer:Layer,file:File,signal:CancellationSignal,limit:Long=Long.MAX_VALUE){
         DataOutputStream(file.outputStream().buffered(131072)).use{out->
+            var remaining=limit-8
             fun chunk(name:String,data:ByteArray,off:Int=0,len:Int=data.size){
+                require(len+12L<=remaining){"Encoded PNG exceeds the approved extent"}
+                remaining-=len+12L
                 val type=name.toByteArray(Charsets.US_ASCII)
                 val crc=CRC32();crc.update(type);crc.update(data,off,len)
                 out.writeInt(len);out.write(type);out.write(data,off,len);out.writeInt(crc.value.toInt())
@@ -387,10 +398,17 @@ internal object NexusProgressiveCanvas {
     }
 
     fun run(c:Context,pin:NexusPrivateReviewSource.Binding,brief:String,width:Int,height:Int,seed:String,
-            selected:List<JSONObject>,uri:Uri?,rect:Rect?,signal:CancellationSignal,measurement:((File,JSONObject)->Unit)?=null,review:((JSONObject)->Unit)?=null,progress:(String)->Unit){
-        require(pin.profile in setOf("E01","E02")&&width in 16..4096&&height in 16..4096&&brief.isNotBlank()&&seed.isNotBlank())
+            selected:List<JSONObject>,uri:Uri?,rect:Rect?,signal:CancellationSignal,measurement:((File,JSONObject)->Unit)?=null,review:((JSONObject)->Unit)?=null,approved:NexusCanvasCapacity.Plan?=null,progress:(String)->Unit){
+        require(pin.profile in setOf("E01","E02")&&brief.isNotBlank()&&seed.isNotBlank())
+        NexusCanvasCapacity.pixels(width,height)
+        if(width>4096||height>4096)require(approved!=null&&measurement==null){"Review a large canvas plan before starting"}
+        approved?.let{
+            require(it.grid.revision==pin.revision&&width==it.width&&height==it.height&&it.edit==(uri!=null))
+            it.admit(c.noBackupFilesDir,it.original)
+            NexusPhoneBudget.ready(c,signal)
+        }
         val scene=NexusSceneGoals.parse(brief)
-        val source=uri?.let{NexusRasterSurvey.capture(c,it,signal)}
+        val source=uri?.let{NexusRasterSurvey.capture(c,it,signal,approved?.original?:Long.MAX_VALUE)}
         require((source==null)==(rect==null))
         if(rect!=null)require(!rect.isEmpty&&Rect(0,0,width,height).contains(rect))
         val rules=NexusVisualKnowledge.production(c,pin.profile,selected,signal)
@@ -408,11 +426,16 @@ internal object NexusProgressiveCanvas {
         require(dir.isDirectory||dir.mkdirs()||dir.isDirectory)
         RandomAccessFile(File(dir,"lock"),"rw").use{lock->
             (lock.channel.tryLock()?:error("This canvas is already running")).use{
-                require(dir.usableSpace>width.toLong()*height*32+(64L shl 20)){"Insufficient working space for the canvas and its journal"}
+                if(approved!=null)approved.admit(dir,0L) else require(dir.usableSpace>width.toLong()*height*32+(64L shl 20)){"Insufficient working space for the canvas and its journal"}
                 NexusVisualKnowledge.read(c,pin,signal){native->
                     fun request(mode:String)=JSONObject().put("method","nativeCanvas").put("mode",mode).put("expected",pin.revision)
                     val spec=JSONObject(native.request(request("inspect").toString()))
                     val tw=spec.getInt("width");val th=spec.getInt("height")
+                    if(approved!=null){
+                        require(approved.grid==NexusCanvasCapacity.Grid(spec.getString("revision"),tw,th))
+                        record.put("maximumPngBytes",approved.output).put("plannedWindows",approved.windows)
+                            .put("peakCanvasBytes",approved.peak)
+                    }
                     require(tw in 8..4096&&th in 8..4096&&tw*th<=65536)
                     require(width.toLong()*th*24<Runtime.getRuntime().maxMemory()/4){"Insufficient memory for this scanline band"}
                     val base=File(dir,"base.rgba")
@@ -461,6 +484,7 @@ internal object NexusProgressiveCanvas {
                         val q=request(mode).put("width",w).put("height",h).put("x",x).put("y",y)
                             .put("seed",layoutSeed).put("instruction",scene.getString("text"))
                             .put("knowledge",if(src==null)rules else regional)
+                        if(approved!=null)q.put("progressiveFrame",approved.wire())
                         if(src!=null){
                             q.put("rgba",wire(src))
                             anchor?.let{q.put("composition",it)}
@@ -470,7 +494,15 @@ internal object NexusProgressiveCanvas {
                         return rgba(r.getString("rgba"))
                     }
                     RandomAccessFile(File(dir,"windows"),"rw").use{f->
-                        val journal=Journal(f,tw*th*4,signal)
+                        val journal=Journal(f,tw*th*4,signal){index->
+                            if(approved!=null){
+                                require(index<approved.windows){"Canvas window allowance exhausted"}
+                                if(index%32L==0L){
+                                    NexusPhoneBudget.ready(c,signal)
+                                    require(NexusPhoneBudget.spendable(dir)>=2*approved.output){"Low storage. Resume when space is available."}
+                                }
+                            }
+                        }
                         var layer=if(source==null){
                             progress("Constructing the global composition")
                             base.writeBytes(journal.next{generate("layout",width,height,0,0,null)})
@@ -550,12 +582,12 @@ internal object NexusProgressiveCanvas {
                                 "The observed output changed protected source pixels"
                             }
                             val target=File(dir,"output.png")
-                            png(layer,target,signal)
+                            png(layer,target,signal,approved?.output?:(256L shl 20))
                             val bounds=BitmapFactory.Options().apply{inJustDecodeBounds=true}
                             BitmapFactory.decodeFile(target.path,bounds)
                             require(bounds.outWidth==width&&bounds.outHeight==height)
                             signal.throwIfCanceled()
-                            NexusIntegratedResults.retainCanvas(c,pin,target,record.put("levels",levels).put("window",spec))
+                            NexusIntegratedResults.retainCanvas(c,pin,target,record.put("levels",levels).put("window",spec),signal)
                         }
                         // Keep incomplete journals for recovery. A retained PNG is independent.
                         f.setLength(0)

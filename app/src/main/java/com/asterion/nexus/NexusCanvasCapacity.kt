@@ -1,0 +1,65 @@
+package com.asterion.nexus
+
+import android.content.Context
+import android.os.CancellationSignal
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+
+/** Only frame coordinates scale. The learned tile and per-call budget
+ * come from the selected edition. A complete journal is priced even on
+ * resume, with no assumption that a selective edit touches fewer tiles. */
+internal object NexusCanvasCapacity {
+    data class Grid(val revision:String,val w:Int,val h:Int){
+        init { require(w in 8..4096&&h in 8..4096&&w*h<=65536) }
+    }
+    fun inspect(c:Context,pin:NexusPrivateReviewSource.Binding,signal:CancellationSignal):Grid=
+        NexusVisualKnowledge.read(c,pin,signal){native->
+            val q=JSONObject().put("method","nativeCanvas").put("mode","inspect").put("expected",pin.revision)
+            val spec=JSONObject(native.request(q.toString()))
+            require(spec.getString("revision")==pin.revision)
+            Grid(pin.revision,spec.getInt("width"),spec.getInt("height"))
+        }
+    fun pixels(w:Int,h:Int):Long {
+        require(w>=16&&h>=16&&w.toLong()*h<=Int.MAX_VALUE/4){"The RGBA canvas needs at least 16 pixels per side and a signed 32-bit channel count"}
+        return w.toLong()*h
+    }
+    fun encoded(w:Int,h:Int):Long {
+        val raw=pixels(w,h)*4+h
+        return raw+raw/32+65536
+    }
+    fun intervals(n:Int,tile:Int):Int{
+        val stride=tile*3/4
+        return if(n<=tile)0 else (n-tile+stride-1)/stride
+    }
+    data class Plan(val grid:Grid,val width:Int,val height:Int,val edit:Boolean){
+        val area=pixels(width,height)
+        val output=encoded(width,height)
+        val original=if(edit)maxOf(output,16L shl 20)else 0L
+        val windows:Long
+        val peak:Long
+        val band=width.toLong()*(24*grid.h+32)+grid.w.toLong()*grid.h*32
+        init {
+            var w=width;var h=height
+            var count=if(edit)0L else 3L
+            while(true){
+                count+=(intervals(w,grid.w)+1L)*(intervals(h,grid.h)+1L)
+                if(edit||(w<=grid.w*2&&h<=grid.h*2))break
+                w=(w+1)/2;h=(h+1)/2
+            }
+            windows=count
+            val journal=count*(grid.w*grid.h*4L+32)
+            // Two alternating rasters, possible repair, base, temporary PNG
+            // and retained copy, plus metadata and the initial layout tiles.
+            peak=journal+16*area+2*output+(12L shl 20)
+        }
+        fun admit(dir:File,additional:Long){
+            val vm=Runtime.getRuntime()
+            val available=vm.maxMemory()-(vm.totalMemory()-vm.freeMemory())
+            require(band<available/4){"Not enough free app memory for this scanline band"}
+            require(peak+additional<=NexusPhoneBudget.spendable(dir)){"Insufficient space for the canvas, review and recovery reserve"}
+        }
+        fun wire()=JSONObject().put("schema","asterion.progressive-frame/1").put("window",JSONArray(listOf(grid.w,grid.h)))
+            .put("revision",grid.revision).put("width",width).put("height",height)
+    }
+}

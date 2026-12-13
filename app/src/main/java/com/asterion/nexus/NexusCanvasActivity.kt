@@ -38,7 +38,12 @@ class NexusCanvasActivity:ComponentActivity(){
         var selected by remember{mutableStateOf(emptyList<JSONObject>())}
         var available by remember{mutableStateOf(emptyList<JSONObject>())}
         var job by remember{mutableStateOf<CancellationSignal?>(null)}
+        var grid by remember(pin.sha){mutableStateOf<NexusCanvasCapacity.Grid?>(null)}
         val idle=job==null
+        val extended=(width.toIntOrNull()?:0)>4096||(height.toIntOrNull()?:0)>4096
+        val plan=if(extended)grid?.let{tile->runCatching{
+            NexusCanvasCapacity.Plan(tile,width.toInt(),height.toInt(),source!=null)
+        }.getOrNull()}else null
         DisposableEffect(Unit){onDispose{job?.cancel()}}
         LaunchedEffect(Unit){
             available=withContext(Dispatchers.IO){NexusVisualKnowledge.list(applicationContext,pin.profile)}
@@ -49,7 +54,7 @@ class NexusCanvasActivity:ComponentActivity(){
                     val bounds=withContext(Dispatchers.IO){
                         val b=BitmapFactory.Options().apply{inJustDecodeBounds=true}
                         contentResolver.openInputStream(uri)?.use{BitmapFactory.decodeStream(it,null,b)}
-                        require(b.outWidth in 16..4096&&b.outHeight in 16..4096){"Choose an image between 16 and 4096 pixels per side"}
+                        NexusCanvasCapacity.pixels(b.outWidth,b.outHeight)
                         b
                     }
                     source=uri;width=bounds.outWidth.toString();height=bounds.outHeight.toString()
@@ -67,8 +72,8 @@ class NexusCanvasActivity:ComponentActivity(){
                 OutlinedTextField(brief,{brief=it},enabled=idle,label={Text("Visual brief")})
                 Text(NexusSceneGoals.help)
                 Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                    OutlinedTextField(width,{width=it.take(4)},Modifier.weight(1f),enabled=idle&&source==null,label={Text("Width")})
-                    OutlinedTextField(height,{height=it.take(4)},Modifier.weight(1f),enabled=idle&&source==null,label={Text("Height")})
+                    OutlinedTextField(width,{width=it.take(8)},Modifier.weight(1f),enabled=idle&&source==null,label={Text("Width")})
+                    OutlinedTextField(height,{height=it.take(8)},Modifier.weight(1f),enabled=idle&&source==null,label={Text("Height")})
                 }
                 OutlinedTextField(seed,{seed=it.take(128)},enabled=idle,label={Text("Seed")})
                 OutlinedButton(enabled=idle,onClick={pick.launch(arrayOf("image/*"))}){Text("Edit an original at its own dimensions")}
@@ -83,7 +88,30 @@ class NexusCanvasActivity:ComponentActivity(){
                         Text(NexusVisualKnowledge.label(row))
                     }
                 }
-                if(idle)Button(enabled=brief.isNotBlank()&&seed.isNotBlank(),onClick={
+                if(extended&&grid==null){
+                    OutlinedButton(enabled=idle,onClick={
+                        val signal=CancellationSignal()
+                        job=signal
+                        status="Reading the signed window dimensions"
+                        scope.launch{
+                            try{
+                                grid=withContext(Dispatchers.IO){NexusCanvasCapacity.inspect(applicationContext,pin,signal)}
+                                status=""
+                            }catch(e:CancellationException){throw e}
+                            catch(e:Exception){status=e.message?:"Window dimensions unavailable"}
+                            catch(_:LinkageError){status="Native runtime unavailable"}
+                            finally{job=null}
+                        }
+                    }){Text("Calculate large canvas requirements")}
+                }
+                if(extended&&grid!=null&&plan==null)Text("Use at least 16 pixels per side and no more than 536,870,911 pixels in total.")
+                if(plan!=null){
+                    fun mib(bytes:Long)=(bytes+1048575)/1048576
+                    Text("Up to ${plan.windows} windows of ${plan.grid.w} × ${plan.grid.h} pixels. Allow ${mib(plan.peak)} MiB for layers, journal, PNG and retained copy, including up to ${mib(plan.output)} MiB for each PNG. Scanline workspace estimate · ${mib(plan.band)} MiB.")
+                    if(plan.edit)Text("Retain up to ${mib(plan.original)} MiB more for the selected original.")
+                    Text("The phone may pause between windows for heat, power or memory. A larger frame does not establish finer learned detail.")
+                }
+                if(idle)Button(enabled=brief.isNotBlank()&&seed.isNotBlank()&&(!extended||plan!=null),onClick={
                     val signal=CancellationSignal()
                     job=signal;status="Opening the signed image intelligence"
                     val uri=source
@@ -96,9 +124,9 @@ class NexusCanvasActivity:ComponentActivity(){
                                 Rect(q[0],q[1],q[2],q[3])
                             }
                             val w=width.toInt();val h=height.toInt()
-                            require(w in 16..4096&&h in 16..4096){"Use 16–4096 pixels per side"}
+                            NexusCanvasCapacity.pixels(w,h)
                             withContext(Dispatchers.IO){
-                                NexusProgressiveCanvas.run(applicationContext,pin,brief,w,h,seed,selected,uri,rect,signal,review={findings=NexusSceneGoals.summary(it)}){step->
+                                NexusProgressiveCanvas.run(applicationContext,pin,brief,w,h,seed,selected,uri,rect,signal,review={findings=NexusSceneGoals.summary(it)},approved=plan){step->
                                     scope.launch(Dispatchers.Main){if(job===signal)status=step}
                                 }
                             }
@@ -108,7 +136,7 @@ class NexusCanvasActivity:ComponentActivity(){
                         catch(_:LinkageError){status="Native runtime unavailable"}
                         finally{job=null}
                     }
-                }){Text("Generate or resume")}
+                }){Text(if(extended)"Authorize this canvas and generate or resume" else "Generate or resume")}
                 else{
                     LinearProgressIndicator(Modifier.fillMaxWidth())
                     TextButton(onClick={job?.cancel()}){Text("Stop and keep progress")}
