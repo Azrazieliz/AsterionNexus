@@ -53,11 +53,15 @@ internal object NexusIntegratedExecutables {
         }
     }
     private fun write(file: File, value: JSONObject) {
-        if(file.name=="identity.json")value.optJSONObject("entailmentRoute")?.let{route->
-            val heads=value.getJSONArray("revisions")
-            if(heads.length()==0||route.getString("baseline")!=heads.getString(heads.length()-1)){
-                value.put("previousEntailmentRoute",route.put("stop","producer changed"))
-                value.remove("entailmentRoute")
+        if(file.name=="identity.json"){
+            val profile=value.getString("profile")
+            val field=routeField(profile)
+            value.optJSONObject(field)?.let{route->
+                val heads=value.getJSONArray("revisions")
+                if(heads.length()==0||route.getString("baseline")!=heads.getString(heads.length()-1)){
+                    value.put(previousField(profile),route.put("stop","producer changed"))
+                    value.remove(field)
+                }
             }
         }
         val bytes = if(limit(file)>CONTROL)NexusSymbolicRequest.signed(value)else p.utf8(value.toString())
@@ -793,11 +797,15 @@ internal object NexusIntegratedExecutables {
         val f=File(dir,sha+".diagnosis.json")
         return if(f.exists()||File(f.path+".bak").exists())read(f)else null
     }
+    private fun qualificationRecord(dir:File,sha:String):JSONObject?{
+        require(p.sha.matches(sha))
+        outcome(dir,sha)?.let{return it.optJSONObject("qualification")}
+        val f=File(dir,sha+".competence.json")
+        return if(f.exists()||File(f.path+".bak").exists())read(f)else null
+    }
     fun qualification(c:Context,pin:NexusPrivateReviewSource.Binding):JSONObject?=locked(c,pin.profile){dir->
         require(revision(dir,pin.sha,pin.profile).binding==pin)
-        outcome(dir,pin.sha)?.let{return@locked it.optJSONObject("qualification")}
-        val f=File(dir,pin.sha+".competence.json")
-        if(f.exists()||File(f.path+".bak").exists())read(f)else null
+        qualificationRecord(dir,pin.sha)
     }
     fun diagnosis(c:Context,pin:NexusPrivateReviewSource.Binding):JSONObject?=locked(c,pin.profile){dir->
         require(revision(dir,pin.sha,pin.profile).binding==pin)
@@ -881,6 +889,11 @@ internal object NexusIntegratedExecutables {
         require(report.getString("baseline")==baseline)
         val decision=report.getString("state")
         if(decision=="beneficial"){
+            // A whole-vs-whole comparison did not compare the owner's
+            // separately qualified operation. Do not silently displace it.
+            require(!identity.has(routeField(pin.profile))){
+                "Restore the independently routed operation before replacing the whole producer."
+            }
             val visual=pin.profile in setOf("E01","E02")
             val key=if(visual)"imageReview" else "probeReview"
             val next=identity.getJSONObject(key)
@@ -1010,37 +1023,86 @@ internal object NexusIntegratedExecutables {
             }
         }
 
-    fun entailmentRoute(c:Context):JSONObject?=locked(c,"E07"){dir->
-        state(dir,"E07").optJSONObject("entailmentRoute")
+    // These are exact callable operations, not claims about a whole file.
+    // The corresponding native evaluator executes the same operation as
+    // the scoped workspace. Shared changes must use whole-revision review.
+    fun scopedCapability(profile:String):String?=when(profile){
+        "E01"->"illustration-fidelity"
+        "E02"->"render-fidelity"
+        "E03"->"geometry-proportions"
+        "E04"->"screen-displacement"
+        "E05"->"acoustic-reference"
+        "E06"->"vocal-reference"
+        "E07"->"semantic-entailment"
+        "E08"->"foreground-localization"
+        "E09"->"proposal-facts"
+        else->null
     }
-    // Called under the E07 learning lease. retire commits the pointer,
+    private fun routeField(profile:String)=if(profile=="E07")"entailmentRoute" else "operationRoute"
+    private fun previousField(profile:String)=if(profile=="E07")"previousEntailmentRoute" else "previousOperationRoute"
+    fun scopedRoute(c:Context,profile:String,capability:String):JSONObject?=locked(c,profile){dir->
+        require(scopedCapability(profile)==capability)
+        val s=state(dir,profile)
+        val route=s.optJSONObject(routeField(profile))?:return@locked null
+        val list=s.getJSONArray("revisions")
+        require(route.getString("baseline")==list.getString(list.length()-1)&&
+            (profile=="E07"&&!route.has("capability")||route.getString("capability")==capability))
+        val retired=s.getJSONArray("retainedTrials")
+        require((0 until retired.length()).any{retired.getString(it)==route.getString("candidate")})
+        route
+    }
+    // Called under the producer learning lease. retire commits the route,
     // preserved trial and unchanged whole producer in one identity write.
-    fun installEntailment(c:Context,pin:NexusPrivateReviewSource.Binding,verified:JSONObject,allocation:String,
-                          signal:CancellationSignal)=locked(c,"E07"){dir->
-        val s=state(dir,"E07")
+    fun installScoped(c:Context,pin:NexusPrivateReviewSource.Binding,capability:String,verified:JSONObject,
+                      allocation:String,signal:CancellationSignal)=locked(c,pin.profile){dir->
+        val profile=pin.profile
+        val s=state(dir,profile)
         val list=s.getJSONArray("revisions")
         val baseline=list.getString(list.length()-1)
-        require(pin.profile=="E07"&&verified.getString("candidateSha256")==pin.sha&&
-            verified.getString("baselineSha256")==baseline&&verified.getString("activation")=="scoped_components")
+        val current=revision(dir,baseline,profile).binding
+        val trial=revision(dir,pin.sha,profile)
+        val scope=verified.getJSONArray("scope")
+        require(scopedCapability(profile)==capability&&scope.length()==1&&scope.getString(0)==capability&&
+            pin.kind=="integrated"&&trial.binding==pin&&trial.candidate&&current.namespace==pin.namespace&&
+            verified.getString("namespace")==pin.namespace&&verified.getString("profile")==profile&&
+            verified.getString("candidateSha256")==pin.sha&&verified.getString("candidate")==pin.revision&&
+            verified.getString("baselineSha256")==baseline&&verified.getString("baseline")==current.revision&&
+            verified.getString("activation")=="scoped_components"&&
+            verified.getJSONObject("dependenciesBefore").length()==0&&verified.getJSONObject("dependenciesAfter").length()==0&&
+            read(File(dir,pin.sha+".json")).getString("baselineSha256")==baseline)
         val retained=checkNotNull(outcome(dir,pin.sha)).getJSONObject("qualification")
+        val certificate=retained.getJSONObject("certificate")
         require(p.same(retained.getJSONObject("verification"),verified)&&
-            retained.getJSONObject("certificate").getJSONObject("body").getString("allocation")==allocation)
+            certificate.getJSONObject("body").getString("allocation")==allocation)
+        // Recheck the signing authority while the identity lease prevents
+        // revocation or a concurrent producer change between proof and swap.
+        val prior=qualificationRecord(dir,baseline)?.getJSONObject("certificate")
+        require(p.same(NexusCompetenceQualification.verify(c,pin,certificate,signal,prior),verified))
         val route=JSONObject().put("candidate",pin.sha).put("baseline",baseline).put("allocation",allocation)
             .put("certificate",verified.getString("certificateDigest")).put("review",verified.getString("reviewDigest"))
-        val active=s.optJSONObject("entailmentRoute")
-        if(active!=null){require(p.same(active,route)){"Another entailment edition is active"};return@locked}
+        if(profile!="E07")route.put("capability",capability)
+        val field=routeField(profile)
+        val active=s.optJSONObject(field)
+        if(active!=null){require(p.same(active,route)){"Restore the previous scoped operation first"};return@locked}
         require(s.getJSONArray("candidates").length()==1)
         signal.throwIfCanceled()
-        s.put("entailmentRoute",route)
+        s.put(field,route)
         retire(dir,s,pin)
     }
-    fun stopEntailment(c:Context,route:JSONObject,reason:String)=locked(c,"E07"){dir->
-        val s=state(dir,"E07")
-        require(p.same(s.getJSONObject("entailmentRoute"),route))
-        s.put("previousEntailmentRoute",s.getJSONObject("entailmentRoute").put("stop",reason))
-        s.remove("entailmentRoute")
+    fun stopScoped(c:Context,profile:String,capability:String,route:JSONObject,reason:String)=locked(c,profile){dir->
+        val s=state(dir,profile)
+        val field=routeField(profile)
+        require(scopedCapability(profile)==capability&&p.same(s.getJSONObject(field),route))
+        s.put(previousField(profile),s.getJSONObject(field).put("stop",reason.take(512)))
+        s.remove(field)
         write(File(dir,"identity.json"),s)
     }
+
+    // Existing Writing installs keep their exact on-disk pointer and replay ledger.
+    fun entailmentRoute(c:Context)=scopedRoute(c,"E07","semantic-entailment")
+    fun installEntailment(c:Context,pin:NexusPrivateReviewSource.Binding,verified:JSONObject,allocation:String,
+                          signal:CancellationSignal)=installScoped(c,pin,"semantic-entailment",verified,allocation,signal)
+    fun stopEntailment(c:Context,route:JSONObject,reason:String)=stopScoped(c,"E07","semantic-entailment",route,reason)
 
     fun retainWithoutActivation(c:Context,pin:NexusPrivateReviewSource.Binding)=locked(c,pin.profile){dir->
         retire(dir,state(dir,pin.profile),pin)
