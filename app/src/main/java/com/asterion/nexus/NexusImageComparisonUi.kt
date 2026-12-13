@@ -46,6 +46,7 @@ internal fun NexusImageComparisonUi(profile:String){
         }
         if(spec?.optBoolean("automatic")!=true){
             OutlinedTextField(value=brief,onValueChange={brief=it},enabled=active==null,label={Text("Reserved instruction · up to 46 UTF-8 bytes")})
+            Text(NexusSceneGoals.help)
             Row{
                 Checkbox(diagnostic,{diagnostic=it},enabled=active==null)
                 Text("Use only for component diagnosis")
@@ -59,7 +60,7 @@ internal fun NexusImageComparisonUi(profile:String){
             TextButton(enabled=active==null,onClick={edit{NexusImageComparison.configure(c,profile,data,false)}}){
                 Text(if(frozen)"Unlock before training" else "Remove last new case")
             }
-            Text("Two matched seeds per instruction. New references also require full-size canvas comparison at 16–4096 pixels per side. Large cases can take many windows. Activation requires no regression in measured dimensions and a mean gain of one channel level on two unfamiliar works in the 32 × 32 comparison. Semantics remain unevaluated.")
+            Text("Two matched seeds per instruction. New references also require full-size canvas comparison at 16–4096 pixels per side. Large cases can take many windows. Activation requires no regression in measured dimensions and a mean gain of one channel level on two unfamiliar works in the 32 × 32 comparison. Visual constraints are checked on the canvas. Free-form semantics remain unverified.")
             if(!frozen)Button(enabled=active==null,onClick={edit{NexusImageComparison.configure(c,profile,data,true)}}){
                 Text("Freeze cases and enable automatic activation for fidelity")
             }
@@ -157,6 +158,7 @@ internal fun NexusTrialDecision(candidate:NexusIntegratedExecutables.Revision,re
             TextButton(onClick={show=(i+1)%cases.length()}){Text("Render ${i+1} of ${cases.length()} · next")}
             if(a!=null&&z!=null){
                 Text("Original-size errors · ${a.getInt("width")} × ${a.getInt("height")} · "+row.getString("purpose"))
+                z.optJSONObject("scene")?.let{Text(NexusSceneGoals.summary(it))}
                 for(k in NexusCanvasFidelity.dimensions)Text(k+" · "+a.getJSONObject("errors").getLong(k)+" → "+z.getJSONObject("errors").getLong(k))
             }else Text("Original-size measurement unavailable")
         }

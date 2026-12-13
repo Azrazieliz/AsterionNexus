@@ -65,6 +65,7 @@ class NexusCanvasActivity:ComponentActivity(){
                 Text("Progressive canvas",style=MaterialTheme.typography.headlineSmall)
                 Text("Each enlargement runs the acquired source encoder, flow and decoder. Large canvases can require thousands of windows. Repeat the same settings to resume.")
                 OutlinedTextField(brief,{brief=it},enabled=idle,label={Text("Visual brief")})
+                Text(NexusSceneGoals.help)
                 Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
                     OutlinedTextField(width,{width=it.take(4)},Modifier.weight(1f),enabled=idle&&source==null,label={Text("Width")})
                     OutlinedTextField(height,{height=it.take(4)},Modifier.weight(1f),enabled=idle&&source==null,label={Text("Height")})
@@ -86,6 +87,7 @@ class NexusCanvasActivity:ComponentActivity(){
                     val signal=CancellationSignal()
                     job=signal;status="Opening the signed image intelligence"
                     val uri=source
+                    var findings=""
                     scope.launch{
                         try{
                             val rect=if(uri==null)null else{
@@ -96,11 +98,11 @@ class NexusCanvasActivity:ComponentActivity(){
                             val w=width.toInt();val h=height.toInt()
                             require(w in 16..4096&&h in 16..4096){"Use 16–4096 pixels per side"}
                             withContext(Dispatchers.IO){
-                                NexusProgressiveCanvas.run(applicationContext,pin,brief,w,h,seed,selected,uri,rect,signal){step->
+                                NexusProgressiveCanvas.run(applicationContext,pin,brief,w,h,seed,selected,uri,rect,signal,review={findings=NexusSceneGoals.summary(it)}){step->
                                     scope.launch(Dispatchers.Main){if(job===signal)status=step}
                                 }
                             }
-                            status="PNG retained. Review the result before judging quality."
+                            status="PNG retained. $findings"
                         }catch(e:CancellationException){throw e}
                         catch(e:Exception){status=if(signal.isCanceled)"Stopped. Completed windows retained." else e.message?:"Canvas incomplete"}
                         catch(_:LinkageError){status="Native runtime unavailable"}

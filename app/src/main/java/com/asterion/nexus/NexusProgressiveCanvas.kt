@@ -78,6 +78,42 @@ internal object NexusProgressiveCanvas {
             return out
         }
     }
+    private fun repair(parent:Layer,next:Layer,dest:Layer,old:JSONObject,delta:JSONObject,signal:CancellationSignal):Boolean{
+        val loss=delta.getJSONArray("losses")
+        val parts=old.getJSONArray("parts")
+        val boxes=(0 until loss.length()).mapNotNull{j->
+            val field=loss.getString(j)
+            if(field.substringBefore('/') !in setOf("absent","shape","fragmentation","swatch"))return@mapNotNull null
+            val box=parts.optJSONObject(field.substringAfter('/').toInt())?.getJSONArray("box")?:return@mapNotNull null
+            val lo=box.getJSONArray(0);val hi=box.getJSONArray(1)
+            val sx=next.w.toDouble()/min(192,parent.w);val sy=next.h.toDouble()/min(192,parent.h)
+            Rect((lo.getInt(0)*sx).toInt()-3,(lo.getInt(1)*sy).toInt()-3,
+                ceil((hi.getInt(0)+1)*sx).toInt()+3,ceil((hi.getInt(1)+1)*sy).toInt()+3)
+        }.distinct()
+        if(boxes.isEmpty())return false
+        RandomAccessFile(parent.file,"r").use{base->
+            DataInputStream(next.file.inputStream().buffered()).use{input->
+                dest.file.outputStream().buffered().use{output->
+                    val row=ByteArray(next.w*4)
+                    for(y in 0 until next.h){
+                        signal.throwIfCanceled()
+                        input.readFully(row)
+                        val active=boxes.filter{y in it.top until it.bottom}
+                        if(active.isNotEmpty()){
+                            val ref=parent.project(base,0,y,next.w,1,next.w,next.h)
+                            for(x in 0 until next.w){
+                                val weight=active.maxOf{minOf(min(x-it.left,it.right-x-1),min(y-it.top,it.bottom-y-1))}.coerceIn(0,4)
+                                if(weight==0)continue
+                                for(k in x*4 until x*4+3)row[k]=(((row[k].toInt() and 255)*(5-weight)+(ref[k].toInt() and 255)*weight)/5).toByte()
+                            }
+                        }
+                        output.write(row)
+                    }
+                }
+            }
+        }
+        return true
+    }
     private fun origins(n:Int,window:Int):List<Int>{
         if(n<=window)return listOf(0)
         val count=ceil((n-window).toDouble()/(window*3/4)).toInt()
@@ -198,8 +234,9 @@ internal object NexusProgressiveCanvas {
     }
 
     fun run(c:Context,pin:NexusPrivateReviewSource.Binding,brief:String,width:Int,height:Int,seed:String,
-            selected:List<JSONObject>,uri:Uri?,rect:Rect?,signal:CancellationSignal,measurement:((File)->Unit)?=null,progress:(String)->Unit){
+            selected:List<JSONObject>,uri:Uri?,rect:Rect?,signal:CancellationSignal,measurement:((File,JSONObject)->Unit)?=null,review:((JSONObject)->Unit)?=null,progress:(String)->Unit){
         require(pin.profile in setOf("E01","E02")&&width in 16..4096&&height in 16..4096&&brief.isNotBlank()&&seed.isNotBlank())
+        val scene=NexusSceneGoals.parse(brief)
         val source=uri?.let{NexusRasterSurvey.capture(c,it,signal)}
         require((source==null)==(rect==null))
         if(rect!=null)require(!rect.isEmpty&&Rect(0,0,width,height).contains(rect))
@@ -210,8 +247,8 @@ internal object NexusProgressiveCanvas {
             // Identity and absolute theme position belong to the whole frame.
             if(r.getString("profile") in setOf("K02","K04"))regional.put(r)
         }
-        val record=JSONObject().put("schema","nexus.progressive-canvas/2").put("comparison",measurement!=null).put("revision",pin.revision)
-            .put("executable",pin.sha).put("width",width).put("height",height).put("brief",brief)
+        val record=JSONObject().put("schema","nexus.progressive-canvas/3").put("comparison",measurement!=null).put("revision",pin.revision)
+            .put("executable",pin.sha).put("width",width).put("height",height).put("brief",brief).put("scene",scene)
             .put("seed",p.digest(seed)).put("rules",rules).put("edit",rect?.flattenToString()).put("source",source?.nameWithoutExtension)
         val dir=File(c.noBackupFilesDir,"nexus-canvas/"+p.digest(record.toString()))
         require(dir.isDirectory||dir.mkdirs()||dir.isDirectory)
@@ -225,12 +262,26 @@ internal object NexusProgressiveCanvas {
                     require(tw in 8..4096&&th in 8..4096&&tw*th<=65536)
                     require(width.toLong()*th*24<Runtime.getRuntime().maxMemory()/4){"Insufficient memory for this scanline band"}
                     val base=File(dir,"base.rgba")
+                    fun observe(layer:Layer):JSONObject{
+                        val sw=min(layer.w,192);val sh=min(layer.h,192)
+                        val pixels=RandomAccessFile(layer.file,"r").use{layer.project(it,0,0,sw,sh,sw,sh)}
+                        val q=request("review").put("scene",scene).put("knowledge",rules)
+                            .put("width",sw).put("height",sh).put("rgba",wire(pixels))
+                        return JSONObject(native.request(q.toString())).also{
+                            require(it.getString("revision")==pin.revision&&!it.getBoolean("qualityAccepted"))
+                        }
+                    }
+                    var layoutSeed=record.getString("seed")
+                    var anchor:JSONObject?=null
                     fun generate(mode:String,w:Int,h:Int,x:Int,y:Int,src:ByteArray?):ByteArray{
                         signal.throwIfCanceled()
                         val q=request(mode).put("width",w).put("height",h).put("x",x).put("y",y)
-                            .put("seed",record.getString("seed")).put("instruction",brief)
+                            .put("seed",layoutSeed).put("instruction",scene.getString("text"))
                             .put("knowledge",if(src==null)rules else regional)
-                        if(src!=null)q.put("rgba",wire(src))
+                        if(src!=null){
+                            q.put("rgba",wire(src))
+                            anchor?.let{q.put("composition",it)}
+                        }
                         val r=JSONObject(native.request(q.toString()))
                         require(r.getString("revision")==pin.revision&&r.getInt("width")==tw&&r.getInt("height")==th)
                         return rgba(r.getString("rgba"))
@@ -242,6 +293,35 @@ internal object NexusProgressiveCanvas {
                             base.writeBytes(journal.next{generate("layout",width,height,0,0,null)})
                             Layer(base,tw,th)
                         }else Layer(base,width,height).also{original(source,it,signal)}
+                        var observation=observe(layer)
+                        val solutions=JSONArray().put(JSONObject().put("seed",layoutSeed).put("observation",observation))
+                        record.put("options",solutions)
+                        if(source==null&&observation.getJSONObject("errors").length()>0){
+                            val alternate=Layer(File(dir,"alternative.rgba"),tw,th)
+                            var winner=layoutSeed
+                            for(attempt in 1..2){
+                                val errors=observation.getJSONObject("errors")
+                                if(errors.keys().asSequence().none{errors.getDouble(it)>0.025})break
+                                signal.throwIfCanceled()
+                                layoutSeed=p.digest(record.getString("seed")+"/layout/"+attempt)
+                                progress("Comparing materialized layout "+(attempt+1))
+                                alternate.file.writeBytes(journal.next{generate("layout",width,height,0,0,null)})
+                                val measured=observe(alternate)
+                                val change=NexusSceneGoals.changes(observation,measured)
+                                solutions.put(JSONObject().put("seed",layoutSeed).put("against",winner)
+                                    .put("observation",measured).put("change",change))
+                                if(change.getBoolean("prefer")){
+                                    alternate.file.copyTo(base,overwrite=true)
+                                    winner=layoutSeed
+                                    observation=measured
+                                }
+                            }
+                            layoutSeed=winner
+                            alternate.file.delete()
+                        }
+                        record.put("selectedSeed",layoutSeed)
+                        anchor=JSONObject().put("parts",observation.getJSONArray("parts"))
+                            .put("links",scene.getJSONArray("links")).put("scales",observation.getJSONArray("scales"))
                         val levels=JSONArray()
                         val sizes=mutableListOf(width to height)
                         if(source==null){
@@ -257,11 +337,30 @@ internal object NexusProgressiveCanvas {
                                 generate("refine",next.w,next.h,x,y,data)
                             }
                             if(rect!=null)require(changes>0){"No decoded changes inside this selection"}
-                            levels.put(JSONObject().put("width",next.w).put("height",next.h).put("windowsThrough",journal.index))
+                            val measured=observe(next)
+                            val delta=NexusSceneGoals.changes(observation,measured)
+                            val levelRecord=JSONObject().put("width",next.w).put("height",next.h)
+                                .put("windowsThrough",journal.index).put("changes",delta)
+                            // One selective repair pass. Revert only damaged supports
+                            // to their parent projection and feather inside each box.
+                            if(rect==null&&delta.getJSONArray("losses").length()>0){
+                                val repaired=Layer(File(dir,"repair.rgba"),next.w,next.h)
+                                if(repair(layer,next,repaired,observation,delta,signal)){
+                                    val trial=observe(repaired)
+                                    val diff=NexusSceneGoals.changes(measured,trial)
+                                    levelRecord.put("repair",diff)
+                                    if(diff.getBoolean("prefer"))repaired.file.copyTo(next.file,overwrite=true)
+                                    repaired.file.delete()
+                                }
+                            }
+                            observation=if(levelRecord.optJSONObject("repair")?.optBoolean("prefer")==true)observe(next)else measured
+                            levels.put(levelRecord)
                             layer=next
                         }
                         f.fd.sync()
-                        if(measurement!=null)measurement(layer.file)else{
+                        review?.invoke(observation)
+                        record.put("review",observation)
+                        if(measurement!=null)measurement(layer.file,observation)else{
                             val target=File(dir,"output.png")
                             png(layer,target,signal)
                             val bounds=BitmapFactory.Options().apply{inJustDecodeBounds=true}

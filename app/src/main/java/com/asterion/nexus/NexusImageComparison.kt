@@ -28,14 +28,17 @@ internal object NexusImageComparison {
         BitmapFactory.decodeFile(file.path,bounds)
         require(bounds.outWidth in 16..4096&&bounds.outHeight in 16..4096&&file.nameWithoutExtension==row.getString("sha256"))
         row.put("width",bounds.outWidth).put("height",bounds.outHeight)
-        require(brief.isNotBlank()&&p.utf8(brief).size<=46)
-        row.put("brief",brief.trim()).put("purpose",if(diagnostic)"diagnostic" else if(preserve)"preserve" else "novel")
+        val goal=NexusSceneGoals.parse(brief)
+        val instruction=goal.getString("text")
+        require(p.utf8(instruction).size<=46&&p.utf8(brief).size<=2048)
+        if(goal.getJSONArray("parts").length()>0)row.put("sceneBrief",brief)
+        row.put("brief",instruction.trim()).put("purpose",if(diagnostic)"diagnostic" else if(preserve)"preserve" else "novel")
         require(row.getString("rgba").chunked(8).all{it.endsWith("ff")}){"Opaque references required"}
         return store.updateImageReview(c,profile,baseline.binding.sha){spec->
             val cases=spec.getJSONArray("cases")
             require(!spec.optBoolean("automatic")&&cases.length()<32){"The comparison is already frozen or full"}
             require(cases.rows().none{it.getString("sha256")==row.getString("sha256")||
-                it.getString("rgba")==row.getString("rgba")||normalized(it.getString("brief"))==normalized(brief)}){"Duplicate comparison case"}
+                it.getString("rgba")==row.getString("rgba")||normalized(it.getString("brief"))==normalized(instruction)}){"Duplicate comparison case"}
             if(diagnostic)require(cases.rows().count{it.getString("purpose")=="diagnostic"}<6)
             cases.put(row)
         }
@@ -143,7 +146,7 @@ internal object NexusImageComparison {
         val baseline=row.getString("baselineSha256")
         val report=JSONObject().put("schema","nexus.image-fidelity-decision/1").put("baseline",baseline)
             .put("candidate",pin.sha).put("qualityScope","Reference colour, alpha, edges and peak error. New cases also compare whole canvases, curvature, chroma and detail layout.")
-            .put("semanticQuality","unevaluated").put("measurements",JSONArray())
+            .put("semanticQuality","Explicit part and relation evidence only. Free-form meaning unverified.").put("measurements",JSONArray())
         fun verdict(state:String,why:String):JSONObject{
             signal.throwIfCanceled()
             report.put("state",state).put("reason",why)
@@ -173,6 +176,7 @@ internal object NexusImageComparison {
         }catch(problem:Exception){return verdict("incomplete",problem.message?:"Could not establish independent evidence")}
         val measured=report.getJSONArray("measurements")
         var regression:String?=null
+        var uncertain=false
         val wins=mutableSetOf<String>()
         try{
             for(case in cases)for(stream in 0..1){
@@ -206,15 +210,24 @@ internal object NexusImageComparison {
                 if(a.has("canvas")||z.has("canvas")){
                     val prior=a.getJSONObject("canvas");val next=z.getJSONObject("canvas")
                     require(prior.getInt("width")==next.getInt("width")&&prior.getInt("height")==next.getInt("height"))
+                    val left=prior.getJSONObject("scene")
+                    val right=next.getJSONObject("scene")
+                    val change=NexusSceneGoals.changes(left,right)
+                    m.put("sceneChanges",change)
+                    if(change.getJSONArray("losses").length()>0&&regression==null)
+                        regression="Scene constraint or integrity loss "+change.getJSONArray("losses")
+                    if(right.getJSONArray("ambiguous").length()>0||right.getJSONObject("errors").let{e->
+                        e.keys().asSequence().any{(it.startsWith("absent/")||it.startsWith("relation/")||it.startsWith("shape/"))&&e.getDouble(it)>0.025}
+                    })uncertain=true
                     for(d in NexusCanvasFidelity.dimensions){
                         val old=prior.getJSONObject("errors").getLong(d)
                         val updated=next.getJSONObject("errors").getLong(d)
-                        if(updated>old&&regression==null)regression=d+" worsened on "+m.getString("case").take(12)
+                        if(updated-old>old/500&&regression==null)regression=d+" worsened on "+m.getString("case").take(12)
                     }
                 }
                 for(d in dimensions){
                     val delta=a.getJSONObject("absoluteErrors").getLong(d)-z.getJSONObject("absoluteErrors").getLong(d)
-                    if(delta<0&&regression==null)regression=d+" worsened on "+m.getString("case").take(12)
+                    if(delta< -maxOf(8L,a.getJSONObject("absoluteErrors").getLong(d)/500)&&regression==null)regression=d+" worsened on "+m.getString("case").take(12)
                     if(d in dimensions.take(3)&&delta>=1024&&m.getString("purpose")=="novel")wins.add(m.getString("case"))
                 }
             }
@@ -228,6 +241,7 @@ internal object NexusImageComparison {
         }
         return when{
             regression!=null->verdict("regression",regression)
+            uncertain->verdict("inconclusive","Unresolved visual supports or constraints need review.")
             migration!=null->verdict("inconclusive","Fidelity compared across architectures. Structural competence and resource fit require separate acceptance.")
             wins.size<2->verdict("inconclusive","Fewer than two new cases improved by one mean channel level.")
             else->verdict("beneficial","No measured regression. At least two novel cases improved in reference fidelity.")

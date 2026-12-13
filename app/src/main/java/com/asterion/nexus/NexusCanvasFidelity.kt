@@ -91,20 +91,20 @@ internal object NexusCanvasFidelity {
     fun run(c:Context,pin:NexusPrivateReviewSource.Binding,case:JSONObject,seed:String,signal:CancellationSignal):JSONObject{
         val w=case.getInt("width");val h=case.getInt("height")
         val file=NexusRasterSurvey.original(c,case.getString("sha256"),signal)
-        val id=p.digest("canvas-fidelity/1/"+pin.sha+"/"+p.digest(case)+"/"+seed)
+        val id=p.digest("canvas-fidelity/2/"+pin.sha+"/"+p.digest(case)+"/"+seed)
         val dir=File(c.noBackupFilesDir,"nexus-fidelity").also{require(it.isDirectory||it.mkdirs()||it.isDirectory)}
         val cache=AtomicFile(File(dir,id))
         if(cache.baseFile.exists()){
             val value=runCatching{cache.openRead().use{
-                require(it.channel.size() in 1..8192)
+                require(it.channel.size() in 1..32768)
                 JSONObject(it.readBytes().toString(Charsets.UTF_8))
             }}.getOrNull()
             val result=value?.optJSONObject("measurement")
             if(result!=null&&value.optString("digest")==p.digest(id+"/"+p.canonical(result)))return result
         }
         var result:JSONObject?=null
-        NexusProgressiveCanvas.run(c,pin,case.getString("brief"),w,h,seed,emptyList(),null,null,signal,
-            measurement={layer->result=measure(file,layer,w,h,signal)}){}
+        NexusProgressiveCanvas.run(c,pin,case.optString("sceneBrief",case.getString("brief")),w,h,seed,emptyList(),null,null,signal,
+            measurement={layer,review->result=measure(file,layer,w,h,signal).put("scene",review)}){}
         val observation=checkNotNull(result)
         val raw=JSONObject().put("measurement",observation).put("digest",p.digest(id+"/"+p.canonical(observation)))
         val out=cache.startWrite()
