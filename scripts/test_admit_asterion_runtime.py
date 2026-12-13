@@ -35,16 +35,23 @@ def initial_class(resolver=False, *, paired=None, verified=None, creator=None):
     sup = entry(7, u(utf(b"java/lang/Object")))
     code = utf(b"Code")
     methods = {
+        b"expandArchitecture": b"([B[B)[B",
+        b"verifyPortableJournal": b"([B[B[B[BLjava/security/PublicKey;[B)[[B",
         b"advance": b"([B[B[B[BLjava/security/PublicKey;)[B",
         b"advanceStored": b"([B[B[B[BLjava/security/PublicKey;Ljava/io/File;J)[B",
+        b"advanceRefinedStored": b"([B[B[B[BLjava/security/PublicKey;Ljava/io/File;J[B[B[B[BLjava/io/File;)[B",
+        b"advanceRecoveredStored": b"([B[B[B[BLjava/security/PublicKey;Ljava/io/File;J[B[B)[B",
         b"verifyStored": b"([B[B[B[BLjava/security/PublicKey;Ljava/io/File;J)V",
         b"continueStored": b"([B[B[B[BLjava/security/PublicKey;Ljava/io/File;J[B)[B",
         b"inspectFirstStored": b"([B[B[B[BLjava/security/PublicKey;Ljava/io/File;J)[B",
         b"lowerFirstStored": b"([B[B[B[BLjava/security/PublicKey;Ljava/io/File;JLjava/lang/String;JJLjava/lang/String;Ljava/io/OutputStream;)[B",
         b"verifyFirstStored": b"([B[B[B[BLjava/security/PublicKey;Ljava/io/File;J[B[B[B[BLjava/security/PublicKey;[B[BLjava/security/PublicKey;)[B",
 
+        b"expand0": b"([B[B)[B",
         b"advance0": b"([B[B[B)[B",
         b"stored0": b"([B[B[B[BJZ)[B",
+        b"refined0": b"([B[B[B[BJ[B[B[B)[B",
+        b"recovered0": b"([B[B[B[BJ[B)[B",
         b"sequence0": b"([B[B[B[BJ[B)[B",
         b"genesis0": b"([B[B[B[BJ[BJJ[BLjava/io/OutputStream;[[B)[B",
         b"checked": b"([B[BILjava/security/PublicKey;)[B",
@@ -69,6 +76,10 @@ def initial_class(resolver=False, *, paired=None, verified=None, creator=None):
             args = (b"([B[B[B[BLjava/security/PublicKey;Ljava/io/File;J"
                     b"[B[B[B[BLjava/security/PublicKey;Ljava/io/File;J"
                     b"[B[BLjava/security/PublicKey;[B[B[BLjava/security/PublicKey;")
+            methods[b"lowerOperationalCreatorStored"] = (
+                b"([B[B[B[BLjava/security/PublicKey;Ljava/io/File;J"
+                b"[B[B[B[BLjava/security/PublicKey;Ljava/io/File;J"
+                b"[B[BLjava/security/PublicKey;Ljava/io/OutputStream;)[B")
             methods[b"lowerCreatorStored"] = args + b"Ljava/io/OutputStream;)[B"
             methods[b"verifyCreatorStored"] = args + b"[B[B[B[B)[B"
             methods[b"creator0"] = b"([B[B[BJ[B[B[BJ[B[B[BLjava/io/OutputStream;[B[B[[B)[B"
@@ -88,7 +99,7 @@ def initial_class(resolver=False, *, paired=None, verified=None, creator=None):
             + struct.pack(">HHHHHH", 0x31, cls, sup, 0, 0, len(rows)) + b"".join(rows) + u(0))
 
 
-EXPORTS = ("advance0", "stored0", "sequence0", "genesis0")
+EXPORTS = ("expand0", "advance0", "stored0", "refined0", "recovered0", "sequence0", "genesis0")
 
 
 def tiny_store(machine=183, *, exports=EXPORTS, info=0x12, other=0, section=1, load=5,
@@ -300,6 +311,10 @@ class NativeHandoffTests(unittest.TestCase):
             cls.replace(b"InitialAcquisition", b"InitialAcquisitioX"),
             cls.replace(b"sequence0", b"sequenXe0"),
             cls.replace(b"continueStored", b"continueStoreX"),
+            cls.replace(b"expandArchitecture", b"expandArchitecturX"),
+            cls.replace(b"verifyPortableJournal", b"verifyPortableJournaX"),
+            cls.replace(b"advanceRefinedStored", b"advanceRefinedStoreX"),
+            cls.replace(b"advanceRecoveredStored", b"advanceRecoveredStoreX"),
             cls.replace(b"([B[B[B[BJ[B)[B", b"([B[B[B[BJ[I)[B"),
             cls.replace(b"Ljava/io/File;J", b"Ljava/io/File;I"),
             cls.replace(b"\x01\x0a", b"\x00\x0a"),
@@ -403,10 +418,10 @@ class NativeHandoffTests(unittest.TestCase):
                        tiny_store(machine, resolver_exports=("lower0", "lower0")),
                        tiny_store(machine, resolver_exports=("lower0__wrong",)),
                        tiny_store(machine, exports=EXPORTS + ("lower0",), resolver_exports=())]
-                # Mutate only the fifth (resolver) symbol, not acquisition.
+                # Mutate only the first resolver symbol, not acquisition.
                 for offset, fmt, value in ((4, "B", 2), (5, "B", 2), (6, "H", 0), (8, "Q", 1024)):
                     broken = bytearray(good)
-                    struct.pack_into("<" + fmt, broken, 512 + 5 * 24 + offset, value)
+                    struct.pack_into("<" + fmt, broken, 512 + (len(EXPORTS) + 1) * 24 + offset, value)
                     bad.append(bytes(broken))
                 for i, raw in enumerate(bad):
                     with self.subTest(machine=machine, case=i), self.assertRaisesRegex(ValueError, "JNI"):
@@ -457,6 +472,7 @@ class NativeHandoffTests(unittest.TestCase):
                                  a.sha(root / a.FILES[0]))
                 old = ("lower0", "verify0")
                 for args in ({"resolver": initial_class(True, creator=False)},
+                             {"resolver": cls.replace(b"lowerOperationalCreatorStored", b"lowerOperationalCreatorStoreX")},
                              {"resolver": cls.replace(b"lowerCreatorStored", b"lowerCreatorStoreX")},
                              {"resolver": cls.replace(b"verifyCreatorStored", b"verifyCreatorStoreX")},
                              {"resolver": cls.replace(b"[B[B[[B)[B", b"[B[B[[J)[B")},

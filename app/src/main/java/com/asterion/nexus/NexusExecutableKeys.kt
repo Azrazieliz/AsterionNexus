@@ -120,7 +120,9 @@ internal object NexusExecutableKeys {
             val path = File(root(c), "descriptor-" + java.util.UUID.randomUUID())
             val fd = Os.open(path.path, OsConstants.O_CREAT or OsConstants.O_EXCL or OsConstants.O_RDWR or OsConstants.O_CLOEXEC, 384)
             try {
-                Os.unlink(path.path)
+                // The public Android Os API exposes remove, not unlink. The
+                // exclusively created entry is a regular file; remove unlinks it.
+                Os.remove(path.path)
                 var offset = 0
                 while (offset < raw.size) offset += Os.write(fd, raw, offset, raw.size - offset)
                 Os.lseek(fd, 0, OsConstants.SEEK_SET)
