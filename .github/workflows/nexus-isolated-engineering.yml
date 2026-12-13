@@ -29,9 +29,9 @@ jobs:
         run: |
           set -euxo pipefail
           git rev-parse HEAD HEAD^{tree}
-          test "$(git rev-parse HEAD:vendor/asterion-format)" = 1837bf73bf74a025e7281e6133ce226262d853dc
-          test "$(git -C vendor/asterion-format rev-parse HEAD)" = 1837bf73bf74a025e7281e6133ce226262d853dc
-          test "$(git -C vendor/asterion-format rev-parse HEAD^{tree})" = 5627e4b5117742fbfad4bed2acc483174b68e13b
+          test "$(git rev-parse HEAD:vendor/asterion-format)" = d6198575d194858c7214accc9e771ab5b18008ca
+          test "$(git -C vendor/asterion-format rev-parse HEAD)" = d6198575d194858c7214accc9e771ab5b18008ca
+          test "$(git -C vendor/asterion-format rev-parse HEAD^{tree})" = 32c98dd12033115a46c1e0c73d5c2bf807952306
           python3 scripts/admit_asterion_runtime.py check-source "$PWD"
       - name: Compile and link Files host runtime
         working-directory: vendor/asterion-format
