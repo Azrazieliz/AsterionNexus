@@ -156,6 +156,7 @@ class NexusExecutableResultsActivity:ComponentActivity(){
                         Text(file.name,style=MaterialTheme.typography.titleMedium)
                         Text(file.mime+" · "+file.bytes+" bytes",style=MaterialTheme.typography.bodySmall)
                         if(profile=="E06"&&file.mime=="audio/wav"&&file.name.startsWith("Voice · "))NexusVoiceReview(applicationContext,file)
+                        if(profile=="E07"&&file.mime=="text/plain")WritingEvidence(applicationContext,file)
                         if(profile=="E08"&&file.mime=="application/json")IdentificationEvidence(applicationContext,file)
                         Row{
                             TextButton(enabled=!busy&&selected==null&&selectedKnowledge==null,onClick={
@@ -251,4 +252,66 @@ private fun IdentificationEvidence(context:Context,file:NexusIntegratedResults.S
         }
         Text("No identity decision or taxonomy change follows from this comparison.")
     }
+}
+
+@Composable
+private fun WritingEvidence(c:Context,f:NexusIntegratedResults.Saved){
+    var show by remember(f){mutableStateOf(false)}
+    var detail by remember(f){mutableStateOf("")}
+    TextButton(onClick={show=!show}){Text(if(show)"Hide writing evidence" else "Review memory and claims")}
+    if(!show)return
+    val signal=remember(f){android.os.CancellationSignal()}
+    DisposableEffect(f){onDispose{signal.cancel()}}
+    LaunchedEffect(f){
+        try{
+            detail=withContext(Dispatchers.IO){
+                val store=NexusIntegratedResults
+                val (actual,file)=store.resolve(c,store.uri(c,f))
+                require(actual==f)
+                store.verify(file,f,signal)
+                val receipt=java.io.File(file.parentFile,"receipt.json")
+                require(receipt.canonicalFile==receipt&&receipt.length() in 1..8L*1024*1024)
+                val data=org.json.JSONObject(receipt.readText()).getJSONObject("nativeResult")
+                val semantic=data.optJSONObject("semanticProduction")
+                    ?:return@withContext "This output has no retained semantic comparison."
+                val values=data.getJSONArray("values")
+                val matched=(0 until values.length()).mapNotNull{values.getJSONObject(it).optJSONObject("semanticReadback")}
+                    .filter{it.optString("literalSha256")==f.sha}
+                require(matched.isNotEmpty()){"No semantic reading matches the retained text bytes"}
+                val reasoning=semantic.getJSONObject("sourceReasoning")
+                val conclusions=reasoning.getJSONArray("conclusions")
+                val retrieval=semantic.optJSONObject("retrieval")
+                buildString{
+                    appendLine("Memory "+reasoning.getJSONObject("memory").getString("revision").take(12)+
+                        " · ${reasoning.getJSONArray("sourcePins").length()} sources · ${reasoning.getJSONArray("contradictions").length()} source conflicts")
+                    if(retrieval==null)appendLine("Entire memory supplied to the encoder.")
+                    else{
+                        appendLine("Focused context · ${retrieval.getInt("included")} of ${retrieval.getInt("available")} conclusions. Omitted groups remain available for checking.")
+                        val indices=retrieval.getJSONArray("indices")
+                        for(i in 0 until minOf(12,indices.length())){
+                            val row=conclusions.getJSONObject(indices.getInt(i))
+                            val atom=row.getJSONObject("atom")
+                            val tier=when(row.getInt("evidenceTier")){0->"observed or authoritative";1->"attributed";else->"hypothesis"}
+                            appendLine(tier+" · "+(if(atom.getBoolean("negative"))"denies " else "")+atom.getString("predicate").take(100)+" · "+atom.getString("scope").take(16))
+                        }
+                        if(indices.length()>12)appendLine("${indices.length()-12} more included.")
+                    }
+                    if(!reasoning.getBoolean("complete"))appendLine("Reasoning stopped before closure.")
+                    for(obs in matched){
+                        val readings=obs.getJSONArray("readings")
+                        appendLine("Readings ${readings.length()} · full consistency check complete ${obs.getBoolean("sourceConsistencyComplete")}")
+                        if(!obs.getBoolean("observerExecuted"))appendLine("Literal exceeded the parser window.")
+                        for(i in 0 until readings.length()){
+                            val check=readings.getJSONObject(i).getJSONObject("check")
+                            if(check.has("error"))appendLine("Reading ${i+1} incomplete")
+                            else appendLine("${check.getJSONArray("claims").length()} claims · ${check.getInt("unresolvedFragments")} unresolved fragments · ${check.getInt("contradictedClaims")} contradictions")
+                        }
+                    }
+                    append("The same Writing edition parsed its output. Independent accuracy is unverified.")
+                }
+            }
+        }catch(e:kotlinx.coroutines.CancellationException){throw e}
+        catch(e:Exception){detail=e.message?:"Could not inspect writing evidence"}
+    }
+    Text(detail)
 }

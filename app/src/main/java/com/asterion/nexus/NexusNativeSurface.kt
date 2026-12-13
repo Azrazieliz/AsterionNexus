@@ -489,19 +489,19 @@ internal class NexusNativeSurface(
             val pin=checkNotNull(privateReview)
             if(pin.profile in listOf("E01","E02","E03","E04","E05","E06","E07","E08")){
                 surface.setVisualKnowledge(object:PackageView.VisualKnowledge{
-                    @Volatile private var selected=emptyList<JSONObject>()
+                    @Volatile private var choice=emptyList<JSONObject>() to false
                     override fun select(summary:Button){
                         io.execute{
                             val entries=NexusVisualKnowledge.list(applicationContext,pin.profile)
                             runOnUiThread{
                                 if(disposed.get()||view!==surface)return@runOnUiThread
-                                val checked=BooleanArray(entries.size){i->selected.any{
+                                val checked=BooleanArray(entries.size){i->choice.first.any{
                                     it.getString("sha256")==entries[i].getString("sha256")
                                 }}
                                 AlertDialog.Builder(activity)
                                     .setTitle(if(entries.isEmpty())"No compatible Knowledge retained" else when(pin.profile){
                                         "E08"->"Character comparisons and optional K07 reference"
-                                        "E07"->"Associations from written examples"
+                                        "E07"->"Writing memory · full or focused proof groups"
                                         "E05"->"Artist spectral and dynamic contrast"
                                         "E06"->"Attributed vocal balance · generated identity unverified"
                                         "E03"->"Surface textures and paired XYZ proportions"
@@ -510,15 +510,26 @@ internal class NexusNativeSurface(
                                     })
                                     .setMultiChoiceItems(entries.map(NexusVisualKnowledge::label).toTypedArray(),checked){_,i,on->checked[i]=on}
                                     .setNegativeButton("Cancel",null)
-                                    .setPositiveButton("Use"){_,_->
-                                        selected=entries.filterIndexed{i,_->checked[i]}
-                                        summary.text=if(selected.isEmpty())"Select compatible Knowledge" else selected.joinToString("\n"){NexusVisualKnowledge.label(it)}
+                                    .apply{
+                                        fun choose(focus:Boolean){
+                                            val selected=entries.filterIndexed{i,_->checked[i]}
+                                            choice=selected to focus
+                                            summary.text=if(selected.isEmpty())"Select compatible Knowledge" else
+                                                (if(focus)"Focus on relevant claims and their premises. Check the result against full memory.\n" else "")+
+                                                selected.joinToString("\n"){NexusVisualKnowledge.label(it)}
+                                        }
+                                        if(pin.profile=="E07")setNeutralButton("Focus"){_,_->choose(true)}
+                                        setPositiveButton(if(pin.profile=="E07")"Use full" else "Use"){_,_->choose(false)}
                                     }.show()
                             }
                         }
                     }
                     override fun resolve():String=try{
-                        NexusVisualKnowledge.production(applicationContext,pin.profile,selected,CancellationSignal()).toString()
+                        val (selected,focus)=choice
+                        val operators=NexusVisualKnowledge.production(applicationContext,pin.profile,selected,CancellationSignal())
+                        if(pin.profile=="E07"&&focus)for(i in 0 until operators.length())
+                            operators.getJSONObject(i).put("writingContext","proof-focus/1")
+                        operators.toString()
                     }catch(e:Exception){throw IOException(e.message?:"Knowledge unavailable",e)}
                 })
             }

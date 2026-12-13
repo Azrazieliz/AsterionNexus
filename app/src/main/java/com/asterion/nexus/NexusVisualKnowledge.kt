@@ -109,8 +109,17 @@ internal object NexusVisualKnowledge {
     private fun invoke(native:NativePackage,name:String,inputs:JSONObject)=
         JSONObject(native.request(JSONObject().put("method","nativeInvoke").put("operation",name)
             .put("inputs",inputs).toString())).getJSONObject("result")
-    private fun rule(native:NativePackage,profile:String):JSONObject{
-        val r=invoke(native,when(profile){"K01"->"character.appearance";"K06"->"motion.condition";"K05"->"artist.condition";else->"visual.condition"},JSONObject().put("strength",1)).getJSONObject("condition")
+    private fun rule(native:NativePackage,profile:String,wire:((String)->Unit)?=null):JSONObject{
+        val operation=when(profile){"K01"->"character.appearance";"K06"->"motion.condition";"K05"->"artist.condition";else->"visual.condition"}
+        val raw=native.request(JSONObject().put("method","nativeInvoke").put("operation",operation)
+            .put("inputs",JSONObject().put("strength",1)).toString())
+        val r=JSONObject(raw).getJSONObject("result").getJSONObject("condition")
+        if(wire!=null&&r.optJSONObject("relations")?.optJSONObject("semanticMemory")!=null){
+            // JSONObject may print a floating 1.0 as 1, which changes a
+            // digest. Carry the runtime's number literals through the UI.
+            val condition=Json.parseToJsonElement(raw).jsonObject.getValue("result").jsonObject.getValue("condition").jsonObject
+            wire(condition.getValue("relations").jsonObject.getValue("semanticMemory").jsonObject.toString())
+        }
         require(r.getDouble("strength")==1.0&&r.getJSONObject("model").getString("kind")==roles.getValue(profile))
         return r
     }
@@ -236,7 +245,7 @@ internal object NexusVisualKnowledge {
     }
 
     private data class Study(val record:JSONObject,val rule:JSONObject)
-    private fun study(c:Context,row:JSONObject,signal:CancellationSignal):Study{
+    private fun study(c:Context,row:JSONObject,signal:CancellationSignal,wires:MutableMap<String,String>?=null):Study{
         val pin=files.binding(row)
         require(row.getBoolean("visual")&&pin.profile in roles)
         return read(c,pin,signal){native->
@@ -257,7 +266,7 @@ internal object NexusVisualKnowledge {
                 else->setOf("asterion.visual-transfer/1")
             })
             checkPins(metadata.getJSONArray("dependencies"),data.getJSONArray("parents"))
-            val rule=rule(native,pin.profile).put("profile",pin.profile).put("namespace",pin.namespace)
+            val rule=rule(native,pin.profile,wires?.let{map->{raw:String->map[pin.sha]=raw}}).put("profile",pin.profile).put("namespace",pin.namespace)
                 .put("revision",pin.revision).put("sha256",pin.sha).put("manifestChunk",metadata.getString("manifestChunk"))
             if(pin.profile=="K01"){
                 val identity=payload.getJSONObject("data").getJSONObject("character").getJSONObject("identity").getString("canonicalForm")
@@ -270,7 +279,7 @@ internal object NexusVisualKnowledge {
 
     // Walk exact revisions, never the latest head. Reopen sequentially to
     // avoid retaining nested readers or sharing cancellation listeners.
-    fun resolve(c:Context,selected:List<JSONObject>,signal:CancellationSignal):JSONArray{
+    fun resolve(c:Context,selected:List<JSONObject>,signal:CancellationSignal,wires:MutableMap<String,String>?=null):JSONArray{
         val path=mutableSetOf<String>()
         val seen=mutableMapOf<String,JSONObject>()
         val byRole=mutableMapOf<String,JSONObject>()
@@ -282,7 +291,7 @@ internal object NexusVisualKnowledge {
                 return it
             }
             require(path.size<4&&path.add(pin.namespace)){"Cyclic or excessive Knowledge closure"}
-            val current=study(c,row,signal)
+            val current=study(c,row,signal,wires)
             val parents=current.record.getJSONArray("parents")
             for(i in 0 until parents.length()){
                 val exact=parents.getJSONObject(i)
@@ -439,13 +448,25 @@ internal object NexusVisualKnowledge {
         if(selected.isEmpty())return JSONArray()
         if(consumer=="E08")return comparison(c,selected,signal)
         if(consumer=="E07"){
-            val all=resolve(c,selected,signal)
+            val wires=mutableMapOf<String,String>()
+            val all=resolve(c,selected,signal,wires)
             val rules=JSONArray()
             for(i in 0 until all.length()){
                 val row=all.getJSONObject(i)
                 if(writingRelations(row.optJSONObject("relations"))){
                     rules.put(JSONObject().apply{
-                        for(key in listOf("relations","profile","namespace","revision","manifestChunk","sha256"))put(key,row.get(key))
+                        for(key in listOf("profile","namespace","revision","manifestChunk","sha256"))put(key,row.get(key))
+                        val relations=p.copy(row.getJSONObject("relations"))
+                        val memory=relations.optJSONObject("semanticMemory")
+                        if(memory!=null){
+                            put("semanticWire",wires.getValue(row.getString("sha256")))
+                            relations.put("semanticMemory",JSONObject().apply{
+                                for(key in listOf("schema","signatures","revision"))put(key,memory.get(key))
+                            })
+                            // The native composer recomputes all consequences.
+                            relations.remove("semanticReasoning")
+                        }
+                        put("relations",relations)
                     })
                 }
             }
