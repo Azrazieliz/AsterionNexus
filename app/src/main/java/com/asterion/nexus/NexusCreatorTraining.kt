@@ -202,6 +202,7 @@ internal object NexusCreatorTraining {
                 val row=JSONObject().put("schema","nexus.refinement-selection/1").put("job",id).put("profile",profile)
                     .put("parent",parent?:JSONObject.NULL)
                 if(profile=="E01"||profile=="E02"){
+                    NexusIntegratedExecutables.retryBasis(c,profile)?.let{row.put("retryBasis",it)}
                     NexusIntegratedExecutables.imageReview(c,profile)?.takeIf{it.optBoolean("automatic")}?.let{
                         row.put("comparison",p.digest(it))
                     }

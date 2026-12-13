@@ -4,6 +4,7 @@ import android.os.CancellationSignal
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material3.*
+import androidx.compose.foundation.layout.Row
 import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalContext
 import kotlinx.coroutines.*
@@ -16,6 +17,7 @@ internal fun NexusImageComparisonUi(profile:String){
     var spec by remember{mutableStateOf<JSONObject?>(null)}
     var brief by remember{mutableStateOf("")}
     var preserve by remember{mutableStateOf(true)}
+    var diagnostic by remember{mutableStateOf(false)}
     var active by remember{mutableStateOf<CancellationSignal?>(null)}
     var expanded by remember{mutableStateOf(false)}
     var error by remember{mutableStateOf("")}
@@ -32,7 +34,7 @@ internal fun NexusImageComparisonUi(profile:String){
     }
     LaunchedEffect(profile){edit{NexusIntegratedExecutables.imageReview(c,profile)}}
     val picker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
-        if(uri!=null)edit{NexusImageComparison.reserve(c,profile,brief,preserve,uri,it)}
+        if(uri!=null)edit{NexusImageComparison.reserve(c,profile,brief,preserve,uri,it,diagnostic)}
     }
     TextButton(onClick={expanded=!expanded}){Text("Independent reference comparison"+if(spec?.optBoolean("automatic")==true)" · frozen" else "")}
     if(expanded){
@@ -44,7 +46,12 @@ internal fun NexusImageComparisonUi(profile:String){
         }
         if(spec?.optBoolean("automatic")!=true){
             OutlinedTextField(value=brief,onValueChange={brief=it},enabled=active==null,label={Text("Reserved instruction · up to 46 UTF-8 bytes")})
-            TextButton(enabled=active==null,onClick={preserve=!preserve}){Text(if(preserve)"Preservation case · change" else "Unfamiliar case · change")}
+            Row{
+                Checkbox(diagnostic,{diagnostic=it},enabled=active==null)
+                Text("Use only for component diagnosis")
+            }
+            if(diagnostic)Text("Reserve 2–6 distinct extra works. Compare all eight conditioning, flow and decoder combinations on two seeds after an unsuccessful trial. These cases cannot justify activation.")
+            if(!diagnostic)TextButton(enabled=active==null,onClick={preserve=!preserve}){Text(if(preserve)"Preservation case · change" else "Unfamiliar case · change")}
             OutlinedButton(enabled=active==null&&brief.isNotBlank(),onClick={picker.launch(arrayOf("image/png"))}){Text("Reserve reference PNG")}
         }
         spec?.let{data->
@@ -92,6 +99,35 @@ internal fun NexusTrialDecision(candidate:NexusIntegratedExecutables.Revision,re
     }
     Text(report?.let{it.getString("state")+" · "+it.getString("reason")} ?: "Independent evaluation pending")
     report?.let{data->
+        if(data.has("interventionUnavailable"))Text("Component diagnosis incomplete · "+data.getString("interventionUnavailable"))
+        data.optJSONObject("intervention")?.let{result->
+            Text(result.getString("scope"))
+            val effects=result.getJSONArray("effects")
+            for(i in 0 until effects.length()){
+                val e=effects.getJSONObject(i)
+                Text(e.getString("component")+" · "+e.getInt("signReversals")+" interactions across works and measures")
+                for(name in listOf("improved","worsened")){
+                    val a=e.getJSONArray(name)
+                    if(a.length()>0)Text(name+" consistently · "+(0 until a.length()).joinToString{a.getString(it)})
+                }
+                if(e.getBoolean("isolatedRegression"))Text("An isolated substitution increased error.")
+            }
+            if(!result.has("selectiveRetry"))Text("No unique component supported for a selective retry.")
+            else TextButton(enabled=active==null,onClick={
+                val signal=CancellationSignal()
+                active=signal
+                scope.launch{
+                    try{
+                        withContext(Dispatchers.IO){
+                            NexusIntegratedExecutables.retryFocus(c,pin,data,signal)
+                        }
+                        refresh()
+                    }catch(cancel:CancellationException){throw cancel}
+                    catch(e:Exception){message=e.message?:"Unable to select refinement"}
+                    finally{active=null}
+                }
+            }){Text("Archive trial and focus next approved learning on "+result.getString("selectiveRetry"))}
+        }
         if(data.has("independence"))Text(data.getString("independence"))
         val results=data.optJSONArray("measurements")
         var index by remember(pin.sha){mutableStateOf(0)}

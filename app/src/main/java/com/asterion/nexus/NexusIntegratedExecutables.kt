@@ -141,6 +141,7 @@ internal object NexusIntegratedExecutables {
                 put("baseline",target).put("automatic",false)
             }
             s.remove("activation")
+            s.remove("retryBasis")
             s.remove("suggestedFocus")
             s.remove("refinementFocus")
             s.put("learning",JSONObject.NULL).put("acquisition",row.optJSONObject("journal")?:JSONObject.NULL)
@@ -201,6 +202,16 @@ internal object NexusIntegratedExecutables {
         s.put("requestExtent",index)
         write(File(dir,"identity.json"),s)
     }
+    fun retryBasis(c:Context,profile:String):JSONObject?=locked(c,profile){dir->
+        val s=state(dir,profile)
+        val basis=s.optJSONObject("retryBasis")?:return@locked null
+        val list=s.getJSONArray("revisions")
+        val trial=basis.getString("trial")
+        require(p.sha.matches(trial)&&basis.getString("baseline")==list.getString(list.length()-1)&&
+            basis.getString("component")==s.getString("refinementFocus")&&
+            basis.getString("report")==p.digest(read(File(dir,"$trial.comparison.json"))))
+        basis
+    }
     fun suggestedFocus(c:Context,profile:String)=locked(c,profile){dir->state(dir,profile).optString("suggestedFocus")}
     fun focus(c:Context,profile:String):String?=locked(c,profile){dir->
         state(dir,profile).optString("refinementFocus").takeIf{it.isNotBlank()}
@@ -209,6 +220,7 @@ internal object NexusIntegratedExecutables {
         val state=state(dir,profile)
         require(state.getJSONArray("revisions").length()>0&&state.optJSONObject("learning")?.optString("state")!="running")
         require(component==null||component in (if(profile=="E07")NexusGenesisWriting.focuses else checkNotNull(NexusFullAcquisition.route(profile)).roles))
+        state.remove("retryBasis")
         if(component==null)state.remove("refinementFocus")else state.put("refinementFocus",component)
         write(File(dir,"identity.json"),state)
     }
@@ -473,6 +485,7 @@ internal object NexusIntegratedExecutables {
         write(File(directory, "$sha.json"), row)
         revisions.put(sha)
         identity.put("acquisition",row.optJSONObject("journal")?:JSONObject.NULL)
+        identity.remove("retryBasis")
         identity.put("learning", JSONObject.NULL)
         identity.put("security",JSONObject().put("revokedKeys",opening.trust.optJSONArray("revokedKeys")?:JSONArray())
             .put("minimumEpochs",opening.trust.optJSONObject("minimumEpochs")?:JSONObject()))
@@ -548,7 +561,10 @@ internal object NexusIntegratedExecutables {
             val next=identity.getJSONObject("imageReview")
             next.put("baseline",pin.sha).put("automatic",false)
             val cases=next.getJSONArray("cases")
-            for(i in 0 until cases.length())cases.getJSONObject(i).put("purpose","preserve")
+            for(i in 0 until cases.length())if(cases.getJSONObject(i).getString("purpose")!="diagnostic")
+                cases.getJSONObject(i).put("purpose","preserve")
+            identity.remove("suggestedFocus")
+            identity.remove("retryBasis")
             next.put("protectedCases",cases.length())
         }else{
             require(decision in setOf("incomplete","inconclusive","failed","regression"))
@@ -556,7 +572,17 @@ internal object NexusIntegratedExecutables {
                 identity.getJSONObject("learning").put("detail",report.optString("reason").take(400))
             }
         }
-        if(decision=="regression"){
+        if(report.has("intervention")||report.has("interventionUnavailable")){
+            require(pin.profile in setOf("E01","E02")&&decision in setOf("regression","inconclusive"))
+            val review=identity.getJSONObject("imageReview")
+            require(report.getString("specification")==p.digest(review))
+            identity.remove("suggestedFocus")
+            report.optJSONObject("intervention")?.optString("selectiveRetry")?.takeIf{it.isNotBlank()}?.let{
+                require(it in checkNotNull(NexusFullAcquisition.route(pin.profile)).roles)
+                report.put("suggestedFocus",it)
+                identity.put("suggestedFocus",it)
+            }
+        }else if(decision=="regression"){
             val role=when{
                 pin.profile !in setOf("E01","E02")->report.getString("suggestedFocus").also{
                     require(it in (if(pin.profile=="E07")NexusGenesisWriting.focuses else checkNotNull(NexusFullAcquisition.route(pin.profile)).roles))
@@ -571,8 +597,35 @@ internal object NexusIntegratedExecutables {
         write(File(dir,pin.sha+".comparison.json"),report)
         write(File(dir,"identity.json"),identity)
     }
+    fun retryFocus(c:Context,pin:NexusPrivateReviewSource.Binding,report:JSONObject,signal:CancellationSignal)=
+        learningLease(c,pin.profile){
+            locked(c,pin.profile){dir->
+                require(pin.profile in setOf("E01","E02"))
+                val s=state(dir,pin.profile)
+                val list=s.getJSONArray("revisions")
+                val baseline=list.getString(list.length()-1)
+                require(report.getString("baseline")==baseline&&report.getString("candidate")==pin.sha&&
+                    report.getString("state") in setOf("regression","inconclusive")&&
+                    p.same(report,read(File(dir,pin.sha+".comparison.json"))))
+                val review=s.getJSONObject("imageReview")
+                require(p.digest(review)==report.getString("specification")&&review.getBoolean("automatic"))
+                val role=report.getJSONObject("intervention").getString("selectiveRetry")
+                require(role==report.getString("suggestedFocus")&&role in checkNotNull(NexusFullAcquisition.route(pin.profile)).roles)
+                require(s.getJSONArray("candidates").length()==1)
+                val old=revision(dir,baseline,pin.profile)
+                inspect(c,File(dir,"$baseline.asterion"),old,signal)
+                require(read(File(dir,"$baseline.json")).has("journal"))
+                signal.throwIfCanceled()
+                s.put("refinementFocus",role).put("retryBasis",JSONObject().put("baseline",baseline)
+                    .put("trial",pin.sha).put("report",p.digest(report)).put("component",role))
+                retire(dir,s,pin)
+            }
+        }
+
     fun retainWithoutActivation(c:Context,pin:NexusPrivateReviewSource.Binding)=locked(c,pin.profile){dir->
-        val identity=state(dir,pin.profile)
+        retire(dir,state(dir,pin.profile),pin)
+    }
+    private fun retire(dir:File,identity:JSONObject,pin:NexusPrivateReviewSource.Binding){
         require(identity.optJSONObject("learning")?.optString("state")!="running")
         val candidates=identity.getJSONArray("candidates")
         val index=(0 until candidates.length()).single{candidates.getString(it)==pin.sha}
@@ -585,6 +638,12 @@ internal object NexusIntegratedExecutables {
             val current=read(File(dir,list.getString(list.length()-1)+".json"))
             identity.put("learning",JSONObject.NULL)
             identity.put("acquisition",current.optJSONObject("journal")?:JSONObject.NULL)
+            identity.optJSONObject("imageReview")?.let{suite->
+                val roster=suite.getJSONArray("cases")
+                if((0 until roster.length()).any{roster.getJSONObject(it).optString("purpose")=="diagnostic"}){
+                    suite.put("automatic",false).put("protectedCases",roster.length())
+                }
+            }
         }
         write(File(dir,"identity.json"),identity)
     }

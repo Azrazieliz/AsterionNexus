@@ -16,11 +16,11 @@ import kotlin.math.abs
 internal object NexusImageComparison {
     private val store=NexusIntegratedExecutables
     private val p=NexusCorpusProtocol
-    private val dimensions=listOf("red","green","blue","alpha","horizontalEdges","verticalEdges","worstPixel")
+    val dimensions=listOf("red","green","blue","alpha","horizontalEdges","verticalEdges","worstPixel")
     private fun JSONArray.rows()=(0 until length()).map{getJSONObject(it)}
     private fun JSONArray.texts()=(0 until length()).map{getString(it)}
     private fun normalized(s:String)=s.trim().lowercase().replace(Regex("\\s+")," ")
-    fun reserve(c:Context,profile:String,brief:String,preserve:Boolean,uri:Uri,signal:CancellationSignal):JSONObject{
+    fun reserve(c:Context,profile:String,brief:String,preserve:Boolean,uri:Uri,signal:CancellationSignal,diagnostic:Boolean=false):JSONObject{
         val baseline=checkNotNull(store.current(c,profile,signal)){"Learn a baseline first"}
         val file=NexusRasterSurvey.capture(c,uri,signal)
         val row=NexusVisualKnowledge.projection(c,Uri.fromFile(file),signal)
@@ -29,13 +29,14 @@ internal object NexusImageComparison {
         require(bounds.outWidth in 16..4096&&bounds.outHeight in 16..4096&&file.nameWithoutExtension==row.getString("sha256"))
         row.put("width",bounds.outWidth).put("height",bounds.outHeight)
         require(brief.isNotBlank()&&p.utf8(brief).size<=46)
-        row.put("brief",brief.trim()).put("purpose",if(preserve)"preserve" else "novel")
+        row.put("brief",brief.trim()).put("purpose",if(diagnostic)"diagnostic" else if(preserve)"preserve" else "novel")
         require(row.getString("rgba").chunked(8).all{it.endsWith("ff")}){"Opaque references required"}
         return store.updateImageReview(c,profile,baseline.binding.sha){spec->
             val cases=spec.getJSONArray("cases")
             require(!spec.optBoolean("automatic")&&cases.length()<32){"The comparison is already frozen or full"}
             require(cases.rows().none{it.getString("sha256")==row.getString("sha256")||
                 it.getString("rgba")==row.getString("rgba")||normalized(it.getString("brief"))==normalized(brief)}){"Duplicate comparison case"}
+            if(diagnostic)require(cases.rows().count{it.getString("purpose")=="diagnostic"}<6)
             cases.put(row)
         }
     }
@@ -43,6 +44,7 @@ internal object NexusImageComparison {
         require(p.digest(spec)==p.digest(current))
         val cases=current.getJSONArray("cases")
         if(freeze){
+            require(cases.rows().count{it.getString("purpose")=="diagnostic"}!=1){"Reserve either zero or at least two separate diagnostic works"}
             require(cases.rows().count{it.getString("purpose")=="preserve"}>=2&&cases.rows().count{it.getString("purpose")=="novel"}>=2)
         }else if(!current.optBoolean("automatic")&&cases.length()>current.optInt("protectedCases")){
             cases.remove(cases.length()-1)
@@ -72,12 +74,16 @@ internal object NexusImageComparison {
         }
         val held=JSONObject(after.getString("scope")).getJSONArray("heldOut").rows().associateBy{it.getString("sha256")}
         val known=mutableSetOf<String>()
+        val development=mutableSetOf<String>()
+        val acceptance=mutableSetOf<String>()
         for(case in cases){
             val ref=checkNotNull(held[case.getString("sha256")]){"Comparison original missing from the approved held-out roster"}
             val lineage=provenance(ref)
             require(lineage.intersect(excluded).isEmpty()){"Evaluation overlaps acquisition evidence or its lineage"}
             require(ref.getString("work") !in known&&ref.getString("sha256") !in known){"Comparison cases must represent distinct works"}
             known.addAll(lineage)
+            if(case.getString("purpose")=="diagnostic")development.addAll(lineage) else acceptance.addAll(lineage)
+            require(development.intersect(acceptance).isEmpty()){"Diagnostic works share lineage with activation cases"}
             require(normalized(case.getString("brief")) !in briefs){"An evaluation instruction was used for acquisition"}
         }
     }
@@ -107,7 +113,10 @@ internal object NexusImageComparison {
             val small=Bitmap.createScaledBitmap(bitmap,32,32,true)
             try{small.getPixels(values,0,32,0,0,32,32)}finally{if(small!==bitmap)small.recycle()}
         }finally{bitmap.recycle()}
-        val target=case.getString("rgba")
+        return JSONObject().put("outputSha256",sha).put("width",options.outWidth).put("height",options.outHeight)
+            .put("absoluteErrors",errors(values,case.getString("rgba")))
+    }
+    fun errors(values:IntArray,target:String):JSONObject{
         val error=LongArray(dimensions.size)
         val last=IntArray(1024*3)
         for(i in values.indices){
@@ -126,8 +135,7 @@ internal object NexusImageComparison {
             }
             error[6]=maxOf(error[6],peak.toLong())
         }
-        return JSONObject().put("outputSha256",sha).put("width",options.outWidth).put("height",options.outHeight)
-            .put("absoluteErrors",JSONObject().apply{dimensions.forEachIndexed{i,name->put(name,error[i])}})
+        return JSONObject().apply{dimensions.forEachIndexed{i,name->put(name,error[i])}}
     }
 
     fun evaluate(c:Context,pin:NexusPrivateReviewSource.Binding,signal:CancellationSignal):JSONObject{
@@ -146,7 +154,9 @@ internal object NexusImageComparison {
         if(spec==null||!spec.optBoolean("automatic")||spec.getString("baseline")!=baseline)
             return verdict("incomplete","No independent suite was frozen for this baseline before learning.")
         report.put("specification",p.digest(spec))
-        val cases=spec.getJSONArray("cases").rows()
+        val roster=spec.getJSONArray("cases").rows()
+        val diagnostic=roster.filter{it.getString("purpose")=="diagnostic"}
+        val cases=roster.filter{it.getString("purpose")!="diagnostic"}
         val migration=row.getJSONObject("journal").optJSONObject("capacityMigration")
         if(migration!=null)report.put("capacityMigration",migration)
         val current=checkNotNull(store.current(c,pin.profile,signal))
@@ -159,7 +169,7 @@ internal object NexusImageComparison {
             }
             val evidence=row.getJSONObject("imageEvidence")
             require(evidence.optBoolean("knownHistory")&&evidence.getString("comparison")==p.digest(spec)){"Missing prospective comparison binding or acquisition history"}
-            independent(store.evidence(c,current.binding).getJSONObject("imageEvidence"),row.getJSONObject("imageEvidence"),cases)
+            independent(store.evidence(c,current.binding).getJSONObject("imageEvidence"),row.getJSONObject("imageEvidence"),roster)
         }catch(problem:Exception){return verdict("incomplete",problem.message?:"Could not establish independent evidence")}
         val measured=report.getJSONArray("measurements")
         var regression:String?=null
@@ -210,6 +220,12 @@ internal object NexusImageComparison {
             }
         }catch(cancel:android.os.OperationCanceledException){throw cancel}
         catch(problem:Exception){return verdict("failed",problem.message?.take(320)?:"Native comparison failed")}
+        if(diagnostic.isNotEmpty()&&migration==null&&(regression!=null||wins.size<2)){
+            try{
+                report.put("intervention",NexusImageIntervention.diagnose(c,current.binding,pin,diagnostic,signal))
+            }catch(cancel:android.os.OperationCanceledException){throw cancel}
+            catch(e:Exception){report.put("interventionUnavailable",e.message?.take(256)?:"Incompatible component handoff")}
+        }
         return when{
             regression!=null->verdict("regression",regression)
             migration!=null->verdict("inconclusive","Fidelity compared across architectures. Structural competence and resource fit require separate acceptance.")
