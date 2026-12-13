@@ -71,7 +71,7 @@ internal object NexusPhoneReview {
         val journal=evidence.getJSONObject("journal")
         val prior=checkNotNull(store.learningEvidence(store.evidence(c,base)))
         require(journal.getBoolean("lineageComplete")&&prior.getString("checkpointSha256")==journal.getString("parentCheckpoint"))
-        NexusCreatorTraining.verifyTrial(c,journal,"E07",signal)
+        NexusCreatorTraining.verifyTrial(c,journal,"E07",signal,independent=true)
         val excluded=sortedSetOf<String>()
         fun insert(a:JSONArray){for(i in 0 until a.length())excluded.add(a.getString(i))}
         insert(journal.getJSONArray("acquiredRoots"))
@@ -138,17 +138,100 @@ internal object NexusPhoneReview {
         return JSONObject().put("schema","nexus.phone-qualification/1").put("request",q)
             .put("remaining",rows.length()*2+8).put("phase","approved")
     }
-    fun run(c:Context,pin:NexusPrivateReviewSource.Binding,text:String?,signal:CancellationSignal,
+    private fun qualified(c:Context,pin:NexusPrivateReviewSource.Binding,state:JSONObject,signal:CancellationSignal):JSONObject{
+        val q=state.getJSONObject("request")
+        val base=checkNotNull(store.current(c,"E07",signal)).binding
+        val attested=checkNotNull(store.qualification(c,pin))
+        val cert=attested.getJSONObject("certificate")
+        val key=enrolled(c)
+        require(state.getString("phase") in setOf("delivered","routed")&&state.getBoolean("routeIfQualified")&&
+            q.getString("evaluatorNamespace")==issuer(key)&&q.getJSONObject("target").getString("baselineSha256")==base.sha&&
+            q.getJSONObject("target").getString("candidateSha256")==pin.sha&&
+            p.same(q.getJSONObject("producerTrust"),store.retained(c,pin).admission.trust)&&
+            p.same(q.getJSONObject("producerTrust"),store.retained(c,base).admission.trust))
+        val prior=store.qualification(c,base)?.getJSONObject("certificate")
+        val verified=NexusCompetenceQualification.verify(c,pin,cert,signal,prior)
+        val scope=verified.getJSONArray("scope")
+        require(verified.getString("activation")=="scoped_components"&&scope.length()==1&&scope.getString(0)=="semantic-entailment"&&
+            verified.getString("issuer")==issuer(key)&&verified.getString("baseline")==base.revision&&
+            verified.getString("baselineSha256")==base.sha&&verified.getString("reviewDigest")==state.getString("reviewDigest")&&
+            verified.getJSONObject("dependenciesBefore").length()==0&&verified.getJSONObject("dependenciesAfter").length()==0&&
+            cert.getJSONObject("body").getString("allocation")==state.getString("allocation")&&
+            p.same(verified,attested.getJSONObject("verification")))
+        return verified
+    }
+    private fun activate(c:Context,pin:NexusPrivateReviewSource.Binding,state:JSONObject,signal:CancellationSignal):String{
+        if(!state.optBoolean("eligible")||!state.getBoolean("routeIfQualified"))return state.getString("result")
+        val verified=qualified(c,pin,state,signal)
+        store.installEntailment(c,pin,verified,state.getString("allocation"),signal)
+        state.put("phase","routed").put("result","Entailment active. Other Writing operations are unchanged.")
+        save(job(c,pin.sha),state)
+        return state.getString("result")
+    }
+    fun restore(c:Context)=store.learningLease(c,"E07"){
+        store.stopEntailment(c,checkNotNull(store.entailmentRoute(c)),"owner restored baseline")
+        "Restored the original Writing operation."
+    }
+    /** Each production action authorizes at most one replay, with no transfer
+     * of historical inputs or targets to the product or the acquisition UI. */
+    fun decide(c:Context,input:JSONObject,signal:CancellationSignal):String=store.learningLease(c,"E07"){
+        NexusPhoneBudget.exclusive(c,signal){
+            val route=store.entailmentRoute(c)
+            val base=checkNotNull(store.current(c,"E07",signal)).binding
+            var selected=base
+            var note="Original Writing edition"
+            if(route!=null){
+                val pin=store.retainedBinding(c,"E07",route.getString("candidate"))
+                val file=job(c,pin.sha)
+                val state=checkNotNull(load(file))
+                val certificate=qualified(c,pin,state,signal)
+                require(certificate.getString("certificateDigest")==route.getString("certificate")&&
+                    route.getString("allocation")==state.getString("allocation"))
+                val q=state.getJSONObject("request")
+                val index=state.optInt("nextHistorical",0)
+                val check=JSONObject().put("allocation",route.getString("allocation")).put("index",index)
+                    .put("certificate",route.getString("certificate"))
+                require(NexusPhoneBudget.spendable(root(c))>=48*MIB)
+                val replay=try{keys.observe(c,q.put("historicalReplay",check),signal)}finally{q.remove("historicalReplay")}
+                require(replay.getString("schema")=="asterion.retired-replay/1"&&replay.getInt("index")==index&&
+                    replay.getString("allocation")==route.getString("allocation"))
+                state.put("lastReplay",replay.getString("receipt")).put("nextHistorical",(index+1)%q.getJSONArray("cases").length())
+                if(replay.getBoolean("matched")){
+                    selected=pin
+                    note="Qualified entailment · historical replay matched"
+                    state.put("phase","routed")
+                }else{
+                    store.stopEntailment(c,route,replay.getString("receipt"))
+                    state.put("phase","restored")
+                    note="Historical output changed · original Writing edition restored"
+                }
+                save(file,state)
+            }
+            NexusPhoneBudget.ready(c,signal)
+            val result=NexusVisualKnowledge.read(c,selected,signal){native->
+                JSONObject(native.request(JSONObject().put("method","nativeRoutedEntailment").put("expected",selected.revision)
+                    .put("case",input).toString()))
+            }
+            require(result.getString("revision")==selected.revision)
+            if(selected!=base){
+                enrolled(c)
+                require(p.same(checkNotNull(route),checkNotNull(store.entailmentRoute(c))))
+            }
+            note+" · "+selected.revision.take(12)+"\n"+result.getString("label")
+        }
+    }
+    fun run(c:Context,pin:NexusPrivateReviewSource.Binding,text:String?,signal:CancellationSignal,routeIfQualified:Boolean,
             progress:(String)->Unit):String=store.learningLease(c,"E07"){
         NexusPhoneBudget.exclusive(c,signal){
             require(pin.profile=="E07"&&pin.kind=="integrated")
             val file=job(c,pin.sha)
             val previous=load(file)
-            if(previous?.optString("phase")=="delivered")return@exclusive previous.getString("result")
+            if(previous?.optString("phase")=="delivered")return@exclusive activate(c,pin,previous,signal)
+            if(previous?.optString("phase")=="routed")return@exclusive previous.getString("result")
             val key=enrolled(c)
             val base=checkNotNull(store.current(c,"E07",signal)).binding
             val excluded=exclusions(c,pin,base,signal)
-            val state=previous?:grant(c,pin,base,checkNotNull(text){"No outstanding authorization"},key,excluded).also{save(file,it)}
+            val state=previous?:grant(c,pin,base,checkNotNull(text){"No outstanding authorization"},key,excluded).put("routeIfQualified",routeIfQualified).also{save(file,it)}
             val q=state.getJSONObject("request")
             require(state.getString("schema")=="nexus.phone-qualification/1"&&q.getString("evaluatorNamespace")==issuer(key)&&
                 q.getJSONObject("target").getString("baselineSha256")==base.sha&&q.getJSONObject("target").getString("candidateSha256")==pin.sha&&
@@ -156,7 +239,8 @@ internal object NexusPhoneReview {
             NexusNativeHost.initialize(c)
             while(state.getInt("remaining")>0){
                 NexusPhoneBudget.ready(c,signal)
-                require(enrolled(c)==key)
+                require(enrolled(c)==key&&p.same(q.getJSONObject("producerTrust"),store.retained(c,pin).admission.trust)&&
+                    p.same(q.getJSONObject("producerTrust"),store.retained(c,base).admission.trust))
                 check(NexusPhoneBudget.spendable(root(c))>=48*MIB){"Preserve space for the next ledger transaction"}
                 state.put("remaining",state.getInt("remaining")-1)
                 save(file,state)
@@ -164,13 +248,14 @@ internal object NexusPhoneReview {
                 if(result.getString("schema")=="asterion.independent-outcome/1"){
                     require(result.getJSONObject("diagnosis").getJSONObject("body").getJSONObject("review")
                         .getJSONObject("body").getString("allocation")==state.getString("allocation"))
-                    require(enrolled(c)==key)
+                    require(enrolled(c)==key&&p.same(q.getJSONObject("producerTrust"),store.retained(c,pin).admission.trust)&&
+                    p.same(q.getJSONObject("producerTrust"),store.retained(c,base).admission.trust))
                     val review=NexusCompetenceQualification.accept(c,pin,result,signal)
                     val status=if(review.qualification==null)"Diagnosis retained. Entailment remains unqualified."
                         else "Entailment qualified. Other Writing operations are unchanged."
-                    state.put("phase","delivered").put("result",status).put("reviewDigest",result.getString("reviewDigest"))
+                    state.put("phase","delivered").put("eligible",review.qualification!=null).put("result",status).put("reviewDigest",result.getString("reviewDigest"))
                     save(file,state)
-                    return@exclusive status
+                    return@exclusive activate(c,pin,state,signal)
                 }
                 require(result.getString("schema")=="asterion.phone-review/1")
                 val id=result.getString("allocation")
@@ -187,6 +272,7 @@ internal object NexusPhoneReview {
 internal fun NexusPhoneReviewUi(pin:NexusPrivateReviewSource.Binding,refresh:suspend ()->Unit){
     val c=LocalContext.current.applicationContext
     val scope=rememberCoroutineScope()
+    var route by remember(pin.sha){mutableStateOf(false)}
     var text by remember(pin.sha){mutableStateOf("")}
     var message by remember(pin.sha){mutableStateOf("")}
     var active by remember(pin.sha){mutableStateOf<CancellationSignal?>(null)}
@@ -195,11 +281,12 @@ internal fun NexusPhoneReviewUi(pin:NexusPrivateReviewSource.Binding,refresh:sus
         val signal=CancellationSignal()
         active=signal
         val input=if(resume)null else text
+        val allowRoute=route
         scope.launch{
             try{
                 message=withContext(Dispatchers.IO){
                     if(enroll)"Independent evaluator "+NexusPhoneReview.enroll(c)
-                    else NexusPhoneReview.run(c,pin,input,signal){update->scope.launch{message=update}}
+                    else NexusPhoneReview.run(c,pin,input,signal,allowRoute){update->scope.launch{message=update}}
                 }
                 if(!enroll){text="";refresh()}
             }catch(e:Exception){message=if(signal.isCanceled)"Stopped. Resume the same observation ledger." else e.message?:"Review unavailable"}
@@ -213,8 +300,48 @@ internal fun NexusPhoneReviewUi(pin:NexusPrivateReviewSource.Binding,refresh:sus
     OutlinedTextField(text,{if(it.length<=1048576)text=it},enabled=active==null,maxLines=6,label={Text("Independent originals")})
     Text("Requires complete pairs, no loss of a correct answer and ≥0.01 confidence-adjusted gain in half Brier loss. Family error budget 5%.")
     Text("By approving I confirm these original labels are authorized and independent of learning and development. Two runs per row plus eight ledger or recovery steps. Each step allows 256 MiB memory, 16 MiB output, reads up to six times both files plus 128 MiB, and 16 billion work units plus 32 per authorized read byte.")
+    Text("Automatically use a qualified result for the entailment checker only. Leave off to retain the trial for inspection.")
+    Switch(checked=route,onCheckedChange={route=it},enabled=active==null)
     Button(enabled=active==null&&text.isNotBlank(),onClick={launch(false)}){Text("Freeze and evaluate this pair")}
     if(active==null)TextButton(onClick={launch(false,true)}){Text("Resume sealed review")}
     else TextButton(onClick={active?.cancel()}){Text("Stop review")}
     if(message.isNotEmpty())Text(message)
+}
+
+@Composable
+internal fun NexusEntailmentUi(){
+    val c=LocalContext.current.applicationContext
+    val scope=rememberCoroutineScope()
+    var premise by remember{mutableStateOf("")}
+    var plan by remember{mutableStateOf("")}
+    var statement by remember{mutableStateOf("")}
+    var status by remember{mutableStateOf("")}
+    var active by remember{mutableStateOf<CancellationSignal?>(null)}
+    var routed by remember{mutableStateOf(false)}
+    DisposableEffect(Unit){onDispose{active?.cancel()}}
+    LaunchedEffect(status){routed=withContext(Dispatchers.IO){NexusIntegratedExecutables.entailmentRoute(c)!=null}}
+    fun run(restore:Boolean){
+        val signal=CancellationSignal()
+        active=signal
+        val input=JSONObject().put("brief",premise).put("argument",plan).put("statement",statement)
+        scope.launch{
+            try{status=withContext(Dispatchers.IO){
+                if(restore)NexusPhoneReview.restore(c) else NexusPhoneReview.decide(c,input,signal)
+            }}catch(e:Exception){status=if(signal.isCanceled)"Stopped" else e.message?:"Entailment unavailable"}
+            finally{active=null}
+        }
+    }
+    Text("Check a statement",style=MaterialTheme.typography.titleMedium)
+    OutlinedTextField(premise,{premise=it.take(254)},label={Text("Premise")})
+    OutlinedTextField(plan,{plan=it.take(254)},label={Text("Plan")})
+    OutlinedTextField(statement,{statement=it.take(254)},label={Text("Statement")})
+    if(routed){
+        Text("Includes one independent replay under the original per-step allowance. A changed output restores the original edition.")
+        TextButton(enabled=active==null,onClick={run(true)}){Text("Restore original entailment")}
+    }
+    Button(enabled=active==null&&listOf(premise,plan,statement).all{it.isNotBlank()},onClick={run(false)}){
+        Text(if(routed)"Replay and check" else "Check statement")
+    }
+    if(active!=null)TextButton(onClick={active?.cancel()}){Text("Stop")}
+    if(status.isNotBlank())Text(status)
 }

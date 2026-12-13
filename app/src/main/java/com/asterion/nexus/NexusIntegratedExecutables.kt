@@ -53,6 +53,13 @@ internal object NexusIntegratedExecutables {
         }
     }
     private fun write(file: File, value: JSONObject) {
+        if(file.name=="identity.json")value.optJSONObject("entailmentRoute")?.let{route->
+            val heads=value.getJSONArray("revisions")
+            if(heads.length()==0||route.getString("baseline")!=heads.getString(heads.length()-1)){
+                value.put("previousEntailmentRoute",route.put("stop","producer changed"))
+                value.remove("entailmentRoute")
+            }
+        }
         val bytes = if(limit(file)>CONTROL)NexusSymbolicRequest.signed(value)else p.utf8(value.toString())
         require(bytes.size in 1..limit(file) && file.canonicalFile == file)
         val target = AtomicFile(file)
@@ -1002,6 +1009,38 @@ internal object NexusIntegratedExecutables {
                 retire(dir,s,pin)
             }
         }
+
+    fun entailmentRoute(c:Context):JSONObject?=locked(c,"E07"){dir->
+        state(dir,"E07").optJSONObject("entailmentRoute")
+    }
+    // Called under the E07 learning lease. retire commits the pointer,
+    // preserved trial and unchanged whole producer in one identity write.
+    fun installEntailment(c:Context,pin:NexusPrivateReviewSource.Binding,verified:JSONObject,allocation:String,
+                          signal:CancellationSignal)=locked(c,"E07"){dir->
+        val s=state(dir,"E07")
+        val list=s.getJSONArray("revisions")
+        val baseline=list.getString(list.length()-1)
+        require(pin.profile=="E07"&&verified.getString("candidateSha256")==pin.sha&&
+            verified.getString("baselineSha256")==baseline&&verified.getString("activation")=="scoped_components")
+        val retained=checkNotNull(outcome(dir,pin.sha)).getJSONObject("qualification")
+        require(p.same(retained.getJSONObject("verification"),verified)&&
+            retained.getJSONObject("certificate").getJSONObject("body").getString("allocation")==allocation)
+        val route=JSONObject().put("candidate",pin.sha).put("baseline",baseline).put("allocation",allocation)
+            .put("certificate",verified.getString("certificateDigest")).put("review",verified.getString("reviewDigest"))
+        val active=s.optJSONObject("entailmentRoute")
+        if(active!=null){require(p.same(active,route)){"Another entailment edition is active"};return@locked}
+        require(s.getJSONArray("candidates").length()==1)
+        signal.throwIfCanceled()
+        s.put("entailmentRoute",route)
+        retire(dir,s,pin)
+    }
+    fun stopEntailment(c:Context,route:JSONObject,reason:String)=locked(c,"E07"){dir->
+        val s=state(dir,"E07")
+        require(p.same(s.getJSONObject("entailmentRoute"),route))
+        s.put("previousEntailmentRoute",s.getJSONObject("entailmentRoute").put("stop",reason))
+        s.remove("entailmentRoute")
+        write(File(dir,"identity.json"),s)
+    }
 
     fun retainWithoutActivation(c:Context,pin:NexusPrivateReviewSource.Binding)=locked(c,pin.profile){dir->
         retire(dir,state(dir,pin.profile),pin)

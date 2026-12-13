@@ -194,6 +194,7 @@ internal fun NexusFirstWritingPage(protect: (Uri) -> Unit, exit: (NexusGenesisJo
                     Text(error, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = MaterialTheme.colorScheme.error)
                 }
                 if (viewed == null) {
+                    item { Column { NexusEntailmentUi() } }
                     item { Column { NexusComponentFocus("E07");NexusWritingCapacity();NexusArchitectureGrowthUi("E07");NexusEditionBudgetUi("E07");NexusLearningExperimentUi("E07");NexusPortableLearningUi("E07");NexusProbeUi("E07") } }
                     item {
                         Text("Use four different local UTF-8 text files, not a component study. Put 1 to 4 examples in each file, in the same order.", style = type.bodyMedium)

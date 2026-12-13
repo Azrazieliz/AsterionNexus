@@ -341,10 +341,11 @@ internal object NexusCreatorTraining {
             }
             return row.optJSONObject("parent")
         }
-        fun requireBinding(profile:String,parent:String,comparison:String){
+        fun requireBinding(profile:String,parent:String,comparison:String,independent:Boolean=false){
             val row=readSigned(AtomicFile(File(dir,"refinement.signed")),0).json()
             require(store().containsAlias(prefix+"refinement")&&row.getString("job")==id&&
-                row.getString("profile")==profile&&row.getString("comparison")==comparison&&
+                row.getString("profile")==profile&&
+                (if(independent&&profile=="E07"&&comparison.isEmpty())!row.has("comparison") else row.getString("comparison")==comparison)&&
                 row.getJSONObject("parent").getString("checkpointSha256")==parent)
         }
         fun frozenComparison():String{
@@ -551,9 +552,9 @@ internal object NexusCreatorTraining {
         return source
     }
 
-    internal fun verifyTrial(c:Context,journal:JSONObject,profile:String,signal:CancellationSignal){
+    internal fun verifyTrial(c:Context,journal:JSONObject,profile:String,signal:CancellationSignal,independent:Boolean=false){
         val id=journal.getString("job")
-        Journal(c,id).requireBinding(profile,journal.getString("parentCheckpoint"),journal.getString("comparison"))
+        Journal(c,id).requireBinding(profile,journal.getString("parentCheckpoint"),journal.getString("comparison"),independent)
         val signed=checkNotNull(fullTerminal(c,id,profile,signal))
         require(signed.requestSha==journal.getString("requestSha256")&&signed.checkpointSha==journal.getString("checkpointSha256")&&
             signed.approval==journal.getString("approvalBinding"))
