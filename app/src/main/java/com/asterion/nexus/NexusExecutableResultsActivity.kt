@@ -313,6 +313,12 @@ private fun WritingEvidence(c:Context,f:NexusIntegratedResults.Saved){
                 buildString{
                     appendLine("Memory "+reasoning.getJSONObject("memory").getString("revision").take(12)+
                         " · ${reasoning.getJSONArray("sourcePins").length()} sources · ${reasoning.getJSONArray("contradictions").length()} source conflicts")
+                    semantic.optJSONObject("revisionAttempt")?.let{attempt->
+                        val edits=attempt.getJSONObject("requirements").getJSONArray("edits")
+                        appendLine("Checked revision of "+attempt.getString("parentLiteral").take(12)+
+                            " · "+edits.length()+" corrections · "+attempt.getInt("accepted")+" retained alternatives")
+                        appendLine("The same writer checked claim order, speakers and preserved passages against the full selected memory.")
+                    }
                     if(retrieval==null)appendLine("Entire memory supplied to the encoder.")
                     else{
                         appendLine("Focused context · ${retrieval.getInt("included")} of ${retrieval.getInt("available")} conclusions. Omitted groups remain available for checking.")

@@ -501,7 +501,7 @@ internal class NexusNativeSurface(
                 surface.setVisualKnowledge(object:PackageView.VisualKnowledge{
                     // Null means the operator-approved default. An explicit
                     // empty selection is custom work without Knowledge.
-                    @Volatile private var choice:Pair<List<JSONObject>,Boolean>?=null
+                    @Volatile private var choice:Pair<List<JSONObject>,String?>?=null
                     override fun select(summary:Button){
                         io.execute{
                             val entries=NexusVisualKnowledge.list(applicationContext,pin.profile)
@@ -529,16 +529,25 @@ internal class NexusNativeSurface(
                                             summary.text="Approved Knowledge · "+approved.keys().asSequence().sorted()
                                                 .joinToString{role->role.substringBefore(':')+" "+approved.getString(role).take(12)}
                                         }
-                                        fun choose(focus:Boolean){
+                                        fun choose(policy:String?){
                                             val selected=entries.filterIndexed{i,_->checked[i]}
-                                            choice=selected to focus
+                                            choice=selected to policy
                                             summary.text=(if(approved!=null)"Custom inputs · not jointly qualified\n" else "")+
                                                 if(selected.isEmpty())"No Knowledge selected" else
-                                                (if(focus)"Focus on relevant claims and their premises. Check the result against full memory.\n" else "")+
+                                                (when(policy){
+                                                    "proof-revision/1"->"Focused memory with one checked correction if every draft conflicts.\n"
+                                                    "proof-focus/1"->"Focus on relevant claims and their premises. Check the result against full memory.\n"
+                                                    else->""
+                                                })+
                                                 selected.joinToString("\n"){NexusVisualKnowledge.label(it)}
                                         }
-                                        if(pin.profile=="E07")setNeutralButton("Focus"){_,_->choose(true)}
-                                        setPositiveButton(if(pin.profile=="E07")"Use full" else "Use"){_,_->choose(false)}
+                                        if(pin.profile=="E07")setNeutralButton("Focus"){_,_->
+                                            AlertDialog.Builder(activity).setTitle("Check focused writing")
+                                                .setMessage("If all drafts conflict, the writer can make one more attempt on the leading draft. It must preserve supported clauses and correct explicit denials. The same writer checks its work. This uses the current resource allowance.")
+                                                .setNegativeButton("Check only"){_,_->choose("proof-focus/1")}
+                                                .setPositiveButton("Allow one revision"){_,_->choose("proof-revision/1")}.show()
+                                        }
+                                        setPositiveButton(if(pin.profile=="E07")"Use full" else "Use"){_,_->choose(null)}
                                     }.show()
                             }
                         }
@@ -548,8 +557,9 @@ internal class NexusNativeSurface(
                         val operators=if(custom==null&&approved!=null)
                             NexusJointActivation.production(applicationContext,pin,approved,CancellationSignal())
                         else NexusVisualKnowledge.production(applicationContext,pin.profile,custom?.first.orEmpty(),CancellationSignal())
-                        if(pin.profile=="E07"&&custom?.second==true)for(i in 0 until operators.length())
-                            operators.getJSONObject(i).put("writingContext","proof-focus/1")
+                        if(pin.profile=="E07")custom?.second?.let{policy->
+                            for(i in 0 until operators.length())operators.getJSONObject(i).put("writingContext",policy)
+                        }
                         operators.toString()
                     }catch(e:Exception){throw IOException(e.message?:"Knowledge unavailable",e)}
                 })
