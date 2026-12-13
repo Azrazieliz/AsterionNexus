@@ -84,11 +84,6 @@ internal object NexusIntegratedLearning {
         val dir=directory(c,profile)
         val marker=AtomicFile(File(dir,"committed.json"))
         if(committed(marker,digest))return
-        if(profile=="E09") {
-            NexusIntegratedExecutables.learning(c,profile,learned.getString("job"),"learned",
-                "Checkpoint retained. Independent pre-Creator evidence is required before initializing an E09 learned revision.",learned)
-            return
-        }
         val resolver=if(profile=="E07")null else checkpoint(c,"E07")
         if(profile!="E07"&&resolver==null){
             NexusIntegratedExecutables.learning(c,profile,learned.getString("job"),"learned",
@@ -116,7 +111,7 @@ internal object NexusIntegratedLearning {
                     try {
                         require(dir.usableSpace>MAX_CANDIDATE*2){"Insufficient private space for safe learned-state retention"}
                         val scope=if(writing==null)null else JSONObject()
-                            .put("schema","asterion.initial-native-genesis-pair-lowering/1")
+                            .put("schema",if(profile=="E09")"asterion.integrated-creator-initialization/1" else "asterion.initial-native-genesis-pair-lowering/1")
                             .put("target",member(target)).put("resolver",member(writing))
                             .put("hostSpkiPin",target.signer).put("operatorSpkiPin",NexusGenesisInput.sha(operator.encoded))
                             .put("namespace",namespace).put("authorityEpoch",epoch)
@@ -127,6 +122,7 @@ internal object NexusIntegratedLearning {
                         val plan=source.outputStream().use{out->
                             val bounded=NexusGenesisJournal.Bounded(out,MAX_SOURCE,signal::throwIfCanceled)
                             val bytes=if(writing==null)target.lower(namespace,epoch,MAX_SOURCE,null,bounded)
+                                else if(profile=="E09")target.lowerOperationalCreator(writing,checkNotNull(rawScope),checkNotNull(signature),operator,bounded)
                                 else target.lowerPair(writing,checkNotNull(rawScope),checkNotNull(signature),operator,bounded)
                             out.fd.sync()
                             bytes

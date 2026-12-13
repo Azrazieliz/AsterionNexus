@@ -156,6 +156,11 @@ internal class NexusGenesisInput(private val request:ByteArray,private val reque
     fun lowerPair(resolver:NexusGenesisInput,scope:ByteArray,signature:ByteArray,operator:PublicKey,pack:OutputStream):ByteArray=
         pairMethod("lowerPairedStored",OutputStream::class.java)
             .invoke(null,*args(),*resolver.args(),scope,signature,operator,pack) as ByteArray
+    fun lowerOperationalCreator(resolver:NexusGenesisInput,scope:ByteArray,signature:ByteArray,operator:PublicKey,pack:OutputStream):ByteArray {
+        require(profile=="E09"&&resolver.profile=="E07")
+        return pairMethod("lowerOperationalCreatorStored",OutputStream::class.java)
+            .invoke(null,*args(),*resolver.args(),scope,signature,operator,pack) as ByteArray
+    }
     fun verifyPair(resolver:NexusGenesisInput,scope:ByteArray,signature:ByteArray,operator:PublicKey,
                    material:NexusGenesisJournal.Material):JSONObject{
         val raw=pairMethod("verifyPairedStored",bytes,bytes,bytes,bytes)
