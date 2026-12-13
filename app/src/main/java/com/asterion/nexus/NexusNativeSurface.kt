@@ -472,7 +472,7 @@ internal class NexusNativeSurface(
                                         "E07"->"Associations from written examples"
                                         "E05"->"Artist spectral contrast"
                                         "E06"->"Attributed vocal balance · generated identity unverified"
-                                        "E03"->"Surface texture Knowledge"
+                                        "E03"->"Surface textures and paired XYZ proportions"
                                         "E04"->"Motion timing and frame rendering"
                                         else->"Character, Theme, Art Style and Methodology"
                                     })

@@ -29,6 +29,7 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
     var brief by remember{mutableStateOf("")}
     var uris by remember{mutableStateOf(emptyList<Uri>())}
     var documents by remember{mutableStateOf(emptyList<Uri>())}
+    var shapes by remember{mutableStateOf(emptyList<Uri>())}
     var prior by remember{mutableStateOf<JSONObject?>(null)}
     var reuse by remember{mutableStateOf(emptyList<JSONObject>())}
     var available by remember{mutableStateOf(emptyList<JSONObject>())}
@@ -40,6 +41,9 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
     LaunchedEffect(result){
         available=withContext(Dispatchers.IO){studies.list(c)}
         prior=prior?.let{old->available.find{it.getString("sha256")==old.getString("sha256")}?:old}
+    }
+    val geometry=rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()){more->
+        if(shapes.size+more.size<=12)shapes=shapes+more else message="Choose up to six mesh pairs."
     }
     val writings=rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()){more->
         if(documents.size+more.size<=24)documents=documents+more else message="Choose up to 24 written observations."
@@ -124,21 +128,32 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
                     TextButton(enabled=enabled&&documents.isNotEmpty(),onClick={documents=documents.dropLast(1)}){Text("Remove last")}
                 }
             }
+            if(type=="K02"){
+                Text("Optional E03 proportions · add 3–6 before and after OBJ pairs. Use matching vertex order and faces, aligned XYZ axes, up to 32 KiB each. The last pair is for comparison.")
+                shapes.forEachIndexed{i,uri->
+                    Text("Pair ${1+i/2} · "+(if(i%2==0)"Before" else "After")+" · "+uri.lastPathSegment.orEmpty().takeLast(48))
+                }
+                Row{
+                    OutlinedButton(enabled=enabled,onClick={geometry.launch(arrayOf("*/*"))}){Text("Add OBJ files")}
+                    TextButton(enabled=enabled&&shapes.isNotEmpty(),onClick={shapes=shapes.dropLast(1)}){Text("Remove last")}
+                }
+            }
             if(enabled){
-                Button(enabled=(type!="K01"||prior!=null)&&brief.isNotBlank()&&(uris.isNotEmpty()||(prior?.optBoolean("visual")==true&&(documents.isNotEmpty()||reuse.isNotEmpty())))&&(type!="K05"||artist.isNotBlank())&&(type!="K06"||(fps.toIntOrNull()?:0) in 1..240),onClick={
+                Button(enabled=(type!="K01"||prior!=null)&&brief.isNotBlank()&&(uris.isNotEmpty()||(prior?.optBoolean("visual")==true&&(documents.isNotEmpty()||shapes.isNotEmpty()||reuse.isNotEmpty())))&&(type!="K05"||artist.isNotBlank())&&(type!="K06"||(fps.toIntOrNull()?:0) in 1..240),onClick={
                     val signal=CancellationSignal()
                     active=signal
                     message=""
                     result=null
                     scope.launch{
                         try{
-                            val row=withContext(Dispatchers.IO){studies.create(c,type,brief,uris,prior,reuse,signal,fps.toIntOrNull()?:0,artist,documents){step->
+                            val row=withContext(Dispatchers.IO){studies.create(c,type,brief,uris,prior,reuse,signal,fps.toIntOrNull()?:0,artist,documents,shapes){step->
                                 scope.launch(Dispatchers.Main){if(active===signal)message=step}
                             }}
                             result=row
                             if(row.getBoolean("selected"))prior=row
                             uris=emptyList()
                             documents=emptyList()
+                            shapes=emptyList()
                             reuse=emptyList()
                             val comparison=row.getJSONObject("comparison")
                             if(type=="K01")message="Appearance comparison retained. Canonical identity and original representations are unchanged."
@@ -181,6 +196,17 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
                             Text(name+String.format(" · %.4f → %.4f",errors.getDouble(i),next.getDouble(i)))
                         }
                     }
+                }
+                report.optJSONObject("proportions")?.let{assessment->
+                    Text("E03 rest vertices and joint centres",style=MaterialTheme.typography.titleMedium)
+                    val scale=assessment.getJSONArray("scale")
+                    val errors=assessment.getJSONArray("relativeSquaredErrors")
+                    val measured=errors.getJSONArray(assessment.getInt("selected"))
+                    listOf("X","Y","Z").forEachIndexed{i,axis->
+                        Text(axis+String.format(" ×%.3f · relative squared error %.4f → %.4f",
+                            scale.getDouble(i),errors.getJSONArray(0).getDouble(i),measured.getDouble(i)))
+                    }
+                    Text("The correction preserves existing face incidence. Joint limits and anatomical correspondence remain unknown.")
                 }
                 report.optJSONObject("artist")?.let{assessment->
                     Text("Repeatable differences from the controls",style=MaterialTheme.typography.titleMedium)

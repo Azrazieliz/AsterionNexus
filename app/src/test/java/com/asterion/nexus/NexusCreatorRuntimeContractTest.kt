@@ -32,7 +32,7 @@ class NexusCreatorRuntimeContractTest {
         ("941952697c1736a5488fde7bed0eb453eeb90afc" to "09a69fe16fb1b266a4d9f96889564df5bf8f203a") to Bridge.CREATOR_VERIFICATION,
         ("539a4f6b3c56effeab92d9289edea4d4bf47cf85" to "222db195a4f7c98807f2252ca8a01e9dfa2bf303") to Bridge.CREATOR_VERIFICATION,
         ("5e0fc3e5e1bbb817235a631108596a063833ef56" to "efefde768e62767cf8c905bc780d82e074bda30a") to Bridge.CREATOR_VERIFICATION,
-        ("7fd2777f896a289e9be3be48210a7a2c15594ae0" to "c73d24d173853373d1097298861656f9eab3b53e") to Bridge.CREATOR_VERIFICATION
+        ("332438a5809891499f2d4b65335d102f99c8ef75" to "839c785c2743f9b14fafa1a57e85ff472b40706c") to Bridge.CREATOR_VERIFICATION
     )
     private fun contract(commit: String, tree: String) = checkNotNull(reviewed[commit to tree]) {
         "Review the standalone bridge on this exact Files successor."

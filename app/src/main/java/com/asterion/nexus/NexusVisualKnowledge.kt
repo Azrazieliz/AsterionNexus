@@ -284,6 +284,8 @@ internal object NexusVisualKnowledge {
                 require(parent.getString("manifestChunk")==exact.getString("manifestChunk")&&
                     parent.getString("revision")==exact.getString("revision")&&parent.getString("profile")==exact.getString("profile")&&
                     parent.getDouble("strength")==exact.getDouble("strength")&&
+                    Json.parseToJsonElement(parent.optJSONObject("proportions")?.toString()?:"null")==
+                        Json.parseToJsonElement(exact.optJSONObject("proportions")?.toString()?:"null")&&
                     Json.parseToJsonElement(parent.optJSONObject("relations")?.toString()?:"null")==
                         Json.parseToJsonElement(exact.optJSONObject("relations")?.toString()?:"null")&&
                     Json.parseToJsonElement(parent.optJSONObject("structure")?.toString()?:"null")==
@@ -463,8 +465,8 @@ internal object NexusVisualKnowledge {
         return JSONObject().put("wave",hex).put("sha256",p.hex(MessageDigest.getInstance("SHA-256").digest(bytes)))
     }
 
-    fun create(c:Context,type:String,brief:String,uris:List<Uri>,prior:JSONObject?,reuse:List<JSONObject>,signal:CancellationSignal,fps:Int,artist:String,documents:List<Uri>,progress:(String)->Unit):JSONObject{
-        require(type in roles&&brief.isNotBlank()&&brief.length<=4096&&(uris.isNotEmpty()||(prior!=null&&(documents.isNotEmpty()||reuse.isNotEmpty()))))
+    fun create(c:Context,type:String,brief:String,uris:List<Uri>,prior:JSONObject?,reuse:List<JSONObject>,signal:CancellationSignal,fps:Int,artist:String,documents:List<Uri>,shapes:List<Uri>,progress:(String)->Unit):JSONObject{
+        require(type in roles&&brief.isNotBlank()&&brief.length<=4096&&(uris.isNotEmpty()||(prior!=null&&(documents.isNotEmpty()||shapes.isNotEmpty()||reuse.isNotEmpty()))))
         val creator=checkNotNull(NexusIntegratedExecutables.reconcile(c,"E09",signal)){"File Creator needs a learned revision"}
         val base=if(type=="K01")canonical(c,requireNotNull(prior){"Select a retained signed Character"},signal)else null
         val predecessor=prior?.takeIf{it.optBoolean("visual")}?.let{require(it.getString("profile")==type);study(c,it,signal)}
@@ -507,8 +509,7 @@ internal object NexusVisualKnowledge {
         progress(if(type=="K05")"Comparing spectral differences against matched controls" else if(type=="K06")"Tracking displacement and estimating action phases" else "Fitting and comparing visual mechanisms")
         val written=previous?.optJSONArray("written")?:JSONArray()
         require(written.length()+documents.size<=24){"Up to 24 written originals per Knowledge file"}
-        for((i,uri) in documents.withIndex()){
-            progress("Reading written observation ${i+1} of ${documents.size}")
+        fun observation(uri:Uri,maximum:Int):JSONObject{
             val out=java.io.ByteArrayOutputStream()
             checkNotNull(c.contentResolver.openInputStream(uri)).use{stream->
                 val block=ByteArray(4096)
@@ -516,19 +517,32 @@ internal object NexusVisualKnowledge {
                     signal.throwIfCanceled()
                     val count=stream.read(block)
                     if(count<0)break
-                    require(out.size()+count<=8192){"Use UTF-8 observations up to 8 KiB each"}
+                    require(out.size()+count<=maximum){"File exceeds ${maximum/1024} KiB"}
                     out.write(block,0,count)
                 }
             }
             val raw=out.toByteArray()
             val text=raw.toString(Charsets.UTF_8)
             require(text.isNotBlank()&&p.utf8(text).contentEquals(raw)){"Use nonempty UTF-8 observations"}
-            written.put(JSONObject().put("text",text).put("sha256",p.digest(text)))
+            return JSONObject().put("text",text).put("sha256",p.digest(text))
+        }
+        for((i,uri) in documents.withIndex()){
+            progress("Reading written observation ${i+1} of ${documents.size}")
+            written.put(observation(uri,8192))
+        }
+        val meshes=previous?.optJSONArray("meshes")?:JSONArray()
+        if(shapes.isNotEmpty()){
+            require(type=="K02"&&meshes.length()+shapes.size in setOf(6,8,10,12)){"Supply 3–6 paired OBJ examples in total"}
+            for((i,uri) in shapes.withIndex()){
+                progress("Reading paired geometry ${i+1} of ${shapes.size}")
+                meshes.put(observation(uri,32768))
+            }
         }
         val namespace=prior?.getString("namespace")?:UUID.randomUUID().toString()
         val request=JSONObject().put("method","nativeVisualStudy").put("expected",creator.binding.revision)
             .put("derivative",type).put("target",namespace).put("instruction",brief.trim())
             .put("fps",fps).put("originals",originals).put("parents",parents)
+        if(meshes.length()>0)request.put("meshes",meshes)
         if(written.length()>0)request.put("written",written)
         if(rebind){
             request.put("previousParents",inherited)
