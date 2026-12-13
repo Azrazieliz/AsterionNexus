@@ -18,11 +18,17 @@ import java.util.UUID
 internal object NexusVisualKnowledge {
     private val files=NexusKnowledgeFiles
     private val p=NexusCorpusProtocol
-    private val roles=mapOf("K03" to "Layout","K04" to "Tone","K02" to "Affine")
-    fun list(c:Context)=files.entries(c).filter{it.optBoolean("visual")&&it.optString("profile") in roles}
+    private val roles=mapOf("K06" to "Motion","K03" to "Layout","K04" to "Tone","K02" to "Affine")
+    fun list(c:Context,consumer:String="E09")=files.entries(c).filter{row->
+        row.optBoolean("visual")&&when(consumer){
+            "E01","E02","E03"->row.optString("profile") in setOf("K02","K03","K04")
+            "E04","E09"->row.optString("profile") in roles
+            else->false
+        }
+    }
     fun label(row:JSONObject)=row.getString("profile")+" · "+row.getString("title").take(80)+" · "+row.getString("revision").take(10)
 
-    fun projection(c:Context,uri:Uri,signal:CancellationSignal):JSONObject{
+    fun projection(c:Context,uri:Uri,signal:CancellationSignal,detail:Boolean=false):JSONObject{
         val tmp=File.createTempFile("study-",null,c.cacheDir)
         try{
             val digest=MessageDigest.getInstance("SHA-256")
@@ -65,7 +71,7 @@ internal object NexusVisualKnowledge {
             }
             return try{
                 JSONObject().put("sha256",p.hex(digest.digest())).put("rgba",project(32))
-                    .put("detailRgba",project(64))
+                    .apply{if(detail)put("detailRgba",project(64))}
                 .put("width",options.outWidth).put("height",options.outHeight)
             }finally{bitmap.recycle()}
         }finally{tmp.delete()}
@@ -91,12 +97,23 @@ internal object NexusVisualKnowledge {
         JSONObject(native.request(JSONObject().put("method","nativeInvoke").put("operation",name)
             .put("inputs",inputs).toString())).getJSONObject("result")
     private fun rule(native:NativePackage,profile:String):JSONObject{
-        val r=invoke(native,"visual.condition",JSONObject().put("strength",1)).getJSONObject("condition")
+        val r=invoke(native,if(profile=="K06")"motion.condition" else "visual.condition",JSONObject().put("strength",1)).getJSONObject("condition")
         require(r.getDouble("strength")==1.0&&r.getJSONObject("model").getString("kind")==roles.getValue(profile))
         return r
     }
     fun checkOperation(native:NativePackage,profile:String){
         rule(native,profile)
+        if(profile=="K06"){
+            val tensor=JSONObject("""{"shape":[1,4,3,1,1],"values":[-1,0,1,-1,0,1,-1,0,1,1,1,1]}""")
+            val result=invoke(native,"motion.apply",JSONObject().put("strength",1).put("media",tensor)).getJSONObject("media")
+            val samples=result.getJSONArray("values")
+            require(result.getJSONArray("shape").toString()=="[1,4,3,1,1]"&&samples.length()==12)
+            for(i in 0..11){
+                require(samples.getDouble(i) in -1.0..1.0)
+                if(i%3!=1)require(samples.getDouble(i)==tensor.getJSONArray("values").getDouble(i))
+            }
+            return
+        }
         val tensor=JSONObject("""{"shape":[1,4,2,2],"values":[-1,1,0,0,0,1,-1,0,1,0,0,-1,1,-1,1,1]}""")
         val out=invoke(native,"visual.apply",JSONObject().put("strength",1).put("media",tensor)).getJSONObject("media")
         val samples=out.getJSONArray("values")
@@ -176,26 +193,32 @@ internal object NexusVisualKnowledge {
         return JSONArray(roles.keys.mapNotNull{byRole[it]})
     }
 
-    fun create(c:Context,type:String,brief:String,uris:List<Uri>,prior:JSONObject?,reuse:List<JSONObject>,signal:CancellationSignal):JSONObject{
+    fun create(c:Context,type:String,brief:String,uris:List<Uri>,prior:JSONObject?,reuse:List<JSONObject>,signal:CancellationSignal,fps:Int,progress:(String)->Unit):JSONObject{
         require(type in roles&&brief.isNotBlank()&&brief.length<=4096&&uris.isNotEmpty())
         val creator=checkNotNull(NexusIntegratedExecutables.reconcile(c,"E09",signal)){"File Creator needs a learned revision"}
         val previous=prior?.let{require(it.getString("profile")==type);study(c,it,signal).record}
         val originals=previous?.getJSONArray("originals")?:JSONArray()
         require(originals.length()+uris.size<=16){"A study holds up to 16 originals"}
+        if(type=="K06"&&previous!=null)require(previous.getJSONObject("evaluation").getJSONObject("motion").getInt("clockHz")==fps){"Match the existing frame rate"}
         val inherited=previous?.getJSONArray("parents")?:JSONArray()
         val parents=resolve(c,reuse+(0 until inherited.length()).map{
             val r=inherited.getJSONObject(it)
             files.resolve(c,r.getString("namespace"),r.getString("sha256"))
         },signal)
-        for(uri in uris)originals.put(projection(c,uri,signal))
+        for((i,uri) in uris.withIndex()){
+            progress("Reading original ${i+1} of ${uris.size}")
+            originals.put(projection(c,uri,signal,type!="K06"))
+        }
+        progress(if(type=="K06")"Tracking displacement and estimating action phases" else "Fitting and comparing visual mechanisms")
         val namespace=prior?.getString("namespace")?:UUID.randomUUID().toString()
         val request=JSONObject().put("method","nativeVisualStudy").put("expected",creator.binding.revision)
             .put("derivative",type).put("target",namespace).put("instruction",brief.trim())
-            .put("originals",originals).put("parents",parents)
+            .put("fps",fps).put("originals",originals).put("parents",parents)
         val raw=read(c,creator.binding,signal){it.request(request.toString())}
         val candidate=Json.parseToJsonElement(raw).jsonObject.toMutableMap()
         require(candidate.getValue("namespace").jsonPrimitive.content==namespace&&candidate.getValue("derivative").jsonPrimitive.content==type)
         if(prior!=null)candidate["expectedRevision"]=JsonPrimitive(prior.getString("revision"))
+        progress("Signing and reopening the native candidate")
         return files.materialize(c,creator.binding,JsonObject(candidate),raw,signal,parents)
     }
 }

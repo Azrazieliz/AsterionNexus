@@ -455,19 +455,23 @@ internal class NexusNativeSurface(
         panel.addView(surface,LinearLayout.LayoutParams(-1,-1))
         if(integratedExecutable){
             val pin=checkNotNull(privateReview)
-            if(pin.profile in listOf("E01","E02")){
+            if(pin.profile in listOf("E01","E02","E03","E04")){
                 surface.setVisualKnowledge(object:PackageView.VisualKnowledge{
                     @Volatile private var selected=emptyList<JSONObject>()
                     override fun select(summary:Button){
                         io.execute{
-                            val entries=NexusVisualKnowledge.list(applicationContext)
+                            val entries=NexusVisualKnowledge.list(applicationContext,pin.profile)
                             runOnUiThread{
                                 if(disposed.get()||view!==surface)return@runOnUiThread
                                 val checked=BooleanArray(entries.size){i->selected.any{
                                     it.getString("sha256")==entries[i].getString("sha256")
                                 }}
                                 AlertDialog.Builder(activity)
-                                    .setTitle(if(entries.isEmpty())"Create a visual study in File Creator first" else "Theme → Art Style → Methodology")
+                                    .setTitle(if(entries.isEmpty())"Create a visual study in File Creator first" else when(pin.profile){
+                                        "E03"->"Surface texture Knowledge"
+                                        "E04"->"Motion timing and frame rendering"
+                                        else->"Theme, Art Style and Methodology"
+                                    })
                                     .setMultiChoiceItems(entries.map(NexusVisualKnowledge::label).toTypedArray(),checked){_,i,on->checked[i]=on}
                                     .setNegativeButton("Cancel",null)
                                     .setPositiveButton("Use"){_,_->

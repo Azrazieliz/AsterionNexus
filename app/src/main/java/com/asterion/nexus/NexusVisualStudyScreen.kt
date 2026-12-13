@@ -20,6 +20,7 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
     val c=activity.applicationContext
     val studies=NexusVisualKnowledge
     val scope=rememberCoroutineScope()
+    var fps by remember{mutableStateOf("")}
     var brief by remember{mutableStateOf("")}
     var uris by remember{mutableStateOf(emptyList<Uri>())}
     var prior by remember{mutableStateOf<JSONObject?>(null)}
@@ -43,16 +44,20 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
             TextButton(onClick={activity.finish()}){Text("‹  Workspace")}
             Text(NexusAstraExecutables.knowledge.getValue(type),style=MaterialTheme.typography.headlineSmall)
             Text(when(type){
+                "K06"->"Add 4–16 consecutive frames in time order. Learn movement and pauses from reversible 32 × 32 block matches."
                 "K02"->"Learn colour and local detail corrections. Add three or more aligned before and after pairs, in alternating order."
                 "K03"->"Learn spatial hierarchy, light and colour relationships from at least three compositions."
                 else->"Learn edge, shading and tonal behaviour from at least three examples of the same rendering style."
             })
-            Text("Use opaque images. File Creator studies colour at 32 × 32 and structure at up to 64 × 64 and reserves the final example or pair for comparison.")
+            if(type=="K06")OutlinedTextField(value=fps,onValueChange={fps=it.filter(Char::isDigit).take(3)},
+                label={Text("Source frames per second (1–240)")},enabled=enabled&&prior==null)
+            else Text("Use opaque images. File Creator studies colour at 32 × 32 and structure at up to 64 × 64 and reserves the final example or pair for comparison.")
             TextButton(enabled=enabled,onClick=other){Text("Open the full File Creator workspace")}
             for(row in available.filter{it.getString("profile")==type}){
                 OutlinedButton(enabled=enabled,onClick={
                     prior=if(prior===row)null else row
                     brief=prior?.getString("title").orEmpty()
+                    if(type=="K06")fps=prior?.getJSONObject("comparison")?.getJSONObject("motion")?.getInt("clockHz")?.toString().orEmpty()
                     reuse=emptyList()
                 }){Text((if(prior===row)"Adding to " else "Improve ")+studies.label(row))}
             }
@@ -66,7 +71,7 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
             }
             OutlinedTextField(value=brief,onValueChange={brief=it},label={Text("Purpose and intended result")},enabled=enabled)
             uris.forEachIndexed{i,uri->
-                val role=if(type!="K02")"Example" else if(i%2==0)"Before" else "After"
+                val role=if(type=="K06")"Frame" else if(type!="K02")"Example" else if(i%2==0)"Before" else "After"
                 Text((i+1).toString()+" · $role · "+uri.lastPathSegment.orEmpty().takeLast(60))
             }
             Row{
@@ -74,22 +79,27 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
                 TextButton(onClick={uris=uris.dropLast(1)},enabled=enabled&&uris.isNotEmpty()){Text("Remove last")}
             }
             if(enabled){
-                Button(enabled=brief.isNotBlank()&&uris.isNotEmpty(),onClick={
+                Button(enabled=brief.isNotBlank()&&uris.isNotEmpty()&&(type!="K06"||(fps.toIntOrNull()?:0) in 1..240),onClick={
                     val signal=CancellationSignal()
                     active=signal
                     message=""
                     result=null
                     scope.launch{
                         try{
-                            val row=withContext(Dispatchers.IO){studies.create(c,type,brief,uris,prior,reuse,signal)}
+                            val row=withContext(Dispatchers.IO){studies.create(c,type,brief,uris,prior,reuse,signal,fps.toIntOrNull()?:0){step->
+                                scope.launch(Dispatchers.Main){if(active===signal)message=step}
+                            }}
                             result=row
                             prior=row
                             uris=emptyList()
                             reuse=emptyList()
                             val comparison=row.getJSONObject("comparison")
+                            if(type=="K06")message="Motion retained. Timing transfer remains unqualified."
+                            else{
                             val best=comparison.getJSONArray("alternatives").getJSONObject(comparison.getInt("selected"))
                             message="Saved and reopened. Selected channel errors "+best.getJSONArray("channelMAE")+
                                 ". Independent quality remains unevaluated."
+                            }
                         }catch(cancel:CancellationException){throw cancel}
                         catch(_:LinkageError){message="The native runtime is unavailable."}
                         catch(problem:Exception){message=if(signal.isCanceled)"Cancelled" else problem.message?:"Construction incomplete"}
@@ -102,6 +112,15 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
             }
             if(message.isNotEmpty())Text(message)
             (result?:prior)?.optJSONObject("comparison")?.let{report->
+                report.optJSONObject("motion")?.let{motion->
+                    Text("Observed action phase · ${motion.getInt("clockHz")} fps",style=MaterialTheme.typography.titleMedium)
+                    val phase=motion.getJSONArray("phase")
+                    for(i in 1 until phase.length()){
+                        Text("Interval $i · ${motion.getJSONArray("unresolvedTiles").getInt(i-1)} of 16 regions uncertain")
+                        LinearProgressIndicator(progress={phase.getDouble(i).toFloat()},modifier=Modifier.fillMaxWidth())
+                    }
+                    Text("Transfer changes action timing. Joint identities and physical contact remain unresolved.")
+                }
                 report.optJSONObject("structure")?.let{structure->
                     Text(structure.getString("method")+" · "+report.getInt("detailExtent")+" px",style=MaterialTheme.typography.titleMedium)
                     if(structure.has("supported")){
