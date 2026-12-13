@@ -6,7 +6,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: nexus-isolated-engineering-${{ github.ref }}
+  group: nexus-isolated-engineering-${{ github.ref }}-${{ github.sha }}
   cancel-in-progress: false
 jobs:
   files-host:
@@ -29,9 +29,9 @@ jobs:
         run: |
           set -euxo pipefail
           git rev-parse HEAD HEAD^{tree}
-          test "$(git rev-parse HEAD:vendor/asterion-format)" = d6198575d194858c7214accc9e771ab5b18008ca
-          test "$(git -C vendor/asterion-format rev-parse HEAD)" = d6198575d194858c7214accc9e771ab5b18008ca
-          test "$(git -C vendor/asterion-format rev-parse HEAD^{tree})" = 32c98dd12033115a46c1e0c73d5c2bf807952306
+          test "$(git rev-parse HEAD:vendor/asterion-format)" = 40437fb808acee607e7e8305a0265ed21675a9af
+          test "$(git -C vendor/asterion-format rev-parse HEAD)" = 40437fb808acee607e7e8305a0265ed21675a9af
+          test "$(git -C vendor/asterion-format rev-parse HEAD^{tree})" = ab2ec2e9a1109d6d0b8fa3b11962e0c062e0f08d
           python3 scripts/admit_asterion_runtime.py check-source "$PWD"
       - name: Compile and link Files host runtime
         id: host-link
