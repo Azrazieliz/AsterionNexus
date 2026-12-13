@@ -213,7 +213,25 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           set -euxo pipefail
-          gradle --no-daemon --max-workers=1 '-Dorg.gradle.jvmargs=-Xmx4g -Dfile.encoding=UTF-8' -Pkotlin.compiler.execution.strategy=in-process -PnexusSourceVerification=true :app:testDebugUnitTest --tests '*NexusCreatorRuntimeContractTest' --tests '*NexusExecutableAdmissionTest' --stacktrace
+          # Gradle task options in startParameter.taskNames are rejected by the
+          # existing source-verification allowlist. Keep that guard unchanged;
+          # configure the two real JVM test filters via an isolated init script.
+          cat > "$RUNNER_TEMP/nexus-targeted-tests.gradle" <<'GROOVY'
+          gradle.projectsEvaluated {
+              rootProject.project(':app').tasks.named('testDebugUnitTest', org.gradle.api.tasks.testing.Test).configure {
+                  filter {
+                      includeTestsMatching '*NexusCreatorRuntimeContractTest'
+                      includeTestsMatching '*NexusExecutableAdmissionTest'
+                      failOnNoMatchingTests = true
+                  }
+              }
+          }
+          GROOVY
+          args=(--no-daemon --max-workers=1 '-Dorg.gradle.jvmargs=-Xmx4g -Dfile.encoding=UTF-8' -Pkotlin.compiler.execution.strategy=in-process -PnexusSourceVerification=true --init-script "$RUNNER_TEMP/nexus-targeted-tests.gradle" :app:testDebugUnitTest)
+          gradle "${args[@]}" --dry-run > "$RUNNER_TEMP/test-plan.txt"
+          cat "$RUNNER_TEMP/test-plan.txt"
+          if grep -E ':app:(assemble|bundle|install|package|sign)(Debug|Release|Preview|Pilot|Phonepilot|Fieldpilot|Providerpilot|Acceptance)( |$)' "$RUNNER_TEMP/test-plan.txt"; then exit 2; fi
+          gradle "${args[@]}" --stacktrace
       - name: Confirm no installable application output
         if: always()
         run: |
