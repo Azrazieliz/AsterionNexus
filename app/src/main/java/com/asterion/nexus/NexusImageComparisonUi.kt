@@ -194,9 +194,11 @@ internal fun NexusComponentFocus(profile:String){
     var enabled by remember{mutableStateOf(false)}
     var focus by remember{mutableStateOf<String?>(null)}
     var suggestion by remember{mutableStateOf("")}
+    var restart by remember(profile){mutableStateOf("")}
     var expanded by remember{mutableStateOf(false)}
     var message by remember{mutableStateOf("")}
     LaunchedEffect(profile){
+        restart=withContext(Dispatchers.IO){store.acquisition(c,profile)?.optString("optimizerOrigin").orEmpty()}
         val selection=withContext(Dispatchers.IO){
             Triple(store.hasRetainedState(c,profile)&&store.acquisition(c,profile)!=null,
                 store.focus(c,profile),store.suggestedFocus(c,profile))
@@ -206,6 +208,10 @@ internal fun NexusComponentFocus(profile:String){
         suggestion=selection.third
     }
     if(!enabled)return
+    if(restart.isNotEmpty()){
+        Text(restart+" Use the same architecture and a fresh comparison suite.")
+        return
+    }
     TextButton(onClick={expanded=!expanded}){Text("Refine · "+(focus?:"all components"))}
     if(expanded){
         Text("Choose the capability to correct with the next approved examples. Only tensors exclusive to the selected component can change. Resumed jobs keep their original selection.")

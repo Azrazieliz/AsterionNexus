@@ -164,22 +164,32 @@ internal object NexusIntegratedExecutables {
         val id=claim.getString("job")
         require(p.uuid.matches(id))
         NexusCreatorDrafts(c,id).exclusive{
-            val source=try{checkNotNull(NexusCreatorTraining.fullTerminal(c,id,profile,signal))}
+            var weightsOnly=false
+            var registry:JSONObject?=null
+            val source=try{checkNotNull(NexusCreatorTraining.fullTerminal(c,id,profile,signal)).also{registry=it.inspect()}}
             catch(e:android.os.OperationCanceledException){throw e}
-            catch(e:Exception){throw IllegalStateException("The original signed journal and optimizer spans are unavailable or incomplete on this device.",e)}
-            val reg=source.inspect()
-            val model=reg.getJSONObject("manifest")
-            require(source.job==id&&source.profile==profile&&reg.getBoolean("productionSourceBound")&&
-                source.requestSha==claim.getString("requestSha256")&&source.checkpointSha==claim.getString("checkpointSha256")&&
-                source.approval==claim.getString("approvalBinding")&&source.signer==claim.getString("signerSha256")&&
-                reg.getString("modelRevision")==origin.getString("modelRevision")&&
-                listOf("parameters","parameter_acquisition","lineage","evidence_roots").all{
-                    p.canonical(model.get(it))==p.canonical(origin.get(it))
-                }){"Signed acquisition, graph weights or evidence differ from this edition"}
+            catch(e:Exception){
+                val recovered=NexusCreatorTraining.weightParent(c,id,profile,origin,signal)
+                weightsOnly=true
+                recovered
+            }
+            require(source.job==id&&source.profile==profile&&source.requestSha==claim.getString("requestSha256")&&
+                source.checkpointSha==claim.getString("checkpointSha256")&&source.approval==claim.getString("approvalBinding")&&
+                source.signer==claim.getString("signerSha256")){"The signed acquisition does not match this edition"}
+            if(!weightsOnly){
+                val reg=checkNotNull(registry)
+                val model=reg.getJSONObject("manifest")
+                require(reg.getBoolean("productionSourceBound")&&reg.getString("modelRevision")==origin.getString("modelRevision")&&
+                    listOf("parameters","parameter_acquisition","lineage","evidence_roots").all{
+                        p.canonical(model.get(it))==p.canonical(origin.get(it))
+                    }){"Signed acquisition, graph weights or evidence differ from this edition"}
+            }
             val journal=JSONObject().put("job",id).put("profile",profile).put("approvalBinding",source.approval)
                 .put("requestSha256",source.requestSha).put("checkpointSha256",source.checkpointSha)
                 .put("complete",true).put("step",source.step).put("steps",source.step)
-                .put("recoveredEdition",expected).put("acquiredRoots",model.getJSONArray("evidence_roots"))
+                .put("recoveredEdition",expected).put("acquiredRoots",origin.getJSONArray("evidence_roots"))
+                .put("weightsOnly",weightsOnly)
+                .put("lineageComplete",profile=="E07"&&origin.getJSONArray("evidence_roots").length()>0)
             locked(c,profile){dir->
                 val s=state(dir,profile)
                 stable(s,expected)
@@ -191,8 +201,13 @@ internal object NexusIntegratedExecutables {
                 val old=row.optJSONObject("journal")
                 require(old==null||old.getString("checkpointSha256")==source.checkpointSha)
                 signal.throwIfCanceled()
-                if(old==null)write(file,row.put("journal",journal))
-                s.put("acquisition",old?:journal)
+                val restored=(old?:journal).put("weightsOnly",weightsOnly)
+                if(weightsOnly){
+                    restored.put("optimizerOrigin","Fresh zero moments on the next full-job refinement. Previous optimizer files unavailable.")
+                    s.remove("refinementFocus");s.remove("retryBasis")
+                }else restored.remove("optimizerOrigin")
+                write(file,row.put("journal",restored))
+                s.put("acquisition",restored)
                 write(File(dir,"identity.json"),s)
             }
         }
@@ -588,6 +603,7 @@ internal object NexusIntegratedExecutables {
             require(journal.getString("comparison")==p.digest(next)&&journal.getBoolean("complete")&&!journal.has("capacityMigration"))
             val prior=read(File(dir,"$baseline.json")).getJSONObject("journal")
             require(journal.getString("parentCheckpoint")==prior.getString("checkpointSha256"))
+            require(journal.has("optimizerRestart")==prior.optBoolean("weightsOnly"))
             NexusPairedDecision.verify(report)
             if(visual){
                 require(report.getString("schema")=="nexus.image-fidelity-decision/1"&&row.getJSONObject("imageEvidence").getBoolean("knownHistory"))

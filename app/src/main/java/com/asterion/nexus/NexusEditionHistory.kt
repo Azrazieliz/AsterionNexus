@@ -32,7 +32,10 @@ internal fun NexusEditionHistory(profile:String,refresh:Int){
                     else store.restore(c,profile,current.sha,entry.sha,signal)
                     store.editions(c,profile)
                 }
-                message=if(entry==null)"Original learning journal reconnected." else "Restored. Reopen the workspace to use this revision."
+                message=if(entry==null)withContext(Dispatchers.IO){
+                    store.acquisition(c,profile)?.optString("optimizerOrigin")?.takeIf{it.isNotBlank()}
+                        ?:"Original learning journal reconnected."
+                }else "Restored. Reopen the workspace to use this revision."
             }catch(cancel:CancellationException){throw cancel}
             catch(_:android.os.OperationCanceledException){message="Cancelled"}
             catch(e:Exception){message=e.message?:"Could not verify this revision"}
@@ -41,8 +44,11 @@ internal fun NexusEditionHistory(profile:String,refresh:Int){
         }
     }
     Text("Selected edition · "+current.sha.take(16),style=MaterialTheme.typography.titleSmall)
+    if(current.attached){
+        TextButton(enabled=running==null,onClick={select(null)}){Text("Recheck learning and recover missing optimizer state")}
+    }
     if(!current.attached){
-        Text("To continue learning, locate the matching signed checkpoint on this device.",style=MaterialTheme.typography.bodySmall)
+        Text("Requires the signed learning index and matching weight spans. If all optimizer files are absent, the next full refinement starts fresh moments.",style=MaterialTheme.typography.bodySmall)
         OutlinedButton(enabled=running==null,onClick={select(null)}){Text("Verify and reconnect learning")}
     }
     if(entries.size>1){

@@ -377,6 +377,68 @@ internal object NexusCreatorTraining {
 
     /** Caller holds the Creator draft lease throughout verification and handoff.
      * This is a read of committed native state, never an import/enrollment API. */
+    // A restart is a refinement source only. Never hand this object to
+    // lowering or pretend that the old optimizer journal is complete.
+    internal fun weightParent(c:Context,id:String,profile:String,origin:JSONObject?,signal:CancellationSignal):NexusGenesisInput{
+        val journal=Journal(c,id,fullWriting=profile=="E07",full=NexusFullAcquisition.route(profile))
+        val request=journal.read(0)
+        val count=checkNotNull(NexusGenesisInput.terminal(request.json(),id,profile))
+        val terminal=journal.enrolledTerminal(count)
+        val source=NexusGenesisInput(request.raw,request.proof,terminal.raw,terminal.proof,journal.publicKey(),journal.spans)
+        source.requireTerminal(id,profile,count)
+        val names=request.json().getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source").getJSONObject("parameterNames")
+        val params=terminal.json().getJSONObject("checkpoint").getJSONObject("parameters")
+        val weights=origin?.getJSONObject("parameters")
+        val mapped=mutableSetOf<String>()
+        require(params.length()>0&&params.length()==names.length())
+        val buffer=ByteArray(65536)
+        for(wire in params.keys()){
+            val row=params.getJSONObject(wire)
+            val name=names.getString(wire)
+            require(name==wire.removePrefix("parameter/")&&mapped.add(name))
+            val tensor=row.getJSONObject("tensor")
+            if(weights!=null){
+                val actual=weights.getJSONObject(name)
+                for(field in listOf("dtype","shape","bytes","sha256"))
+                    require(p.canonical(actual.get(field))==p.canonical(tensor.get(field))){"Imported weight differs from the signed learning index"}
+            }
+            for(key in listOf("first","second","tensor")){
+                val spans=row.getJSONObject(key).getJSONArray("nativeSpans")
+                require(spans.length()>0)
+                val full=MessageDigest.getInstance("SHA-256")
+                var bytes=0L
+                for(i in 0 until spans.length()){
+                    signal.throwIfCanceled()
+                    val part=spans.getJSONObject(i)
+                    val hash=NexusGenesisInput.hash(part.getString("sha256"))
+                    val file=File(journal.spans,"acquisition-span-"+hash)
+                    require(file.canonicalFile==file)
+                    if(key!="tensor"){
+                        require(!file.exists()){"Partial optimizer state must be recovered intact"}
+                        continue
+                    }
+                    val n=part.getLong("bytes")
+                    require(n>0&&file.isFile&&file.length()==n){"A signed parameter span is missing"}
+                    val sha=MessageDigest.getInstance("SHA-256")
+                    val native=NexusGenesisInput.nativeDigest(n)
+                    file.inputStream().use{input->
+                        while(true){
+                            signal.throwIfCanceled()
+                            val read=input.read(buffer)
+                            if(read<0)break
+                            full.update(buffer,0,read);sha.update(buffer,0,read);native.update(buffer,0,read)
+                            bytes=Math.addExact(bytes,read.toLong())
+                        }
+                    }
+                    require(p.hex(sha.digest())==hash&&p.hex(native.digest())==part.getString("nativeDigest"))
+                }
+                if(key=="tensor")require(bytes==tensor.getLong("bytes")&&p.hex(full.digest())==tensor.getString("sha256"))
+            }
+        }
+        if(weights!=null)require(weights.keys().asSequence().toSet()==mapped)
+        return source
+    }
+
     internal fun verifyTrial(c:Context,journal:JSONObject,profile:String,signal:CancellationSignal){
         val id=journal.getString("job")
         Journal(c,id).requireBinding(profile,journal.getString("parentCheckpoint"),journal.getString("comparison"))
@@ -419,7 +481,8 @@ internal object NexusCreatorTraining {
         val selected=journal.refinement(c,profile)?:return operation(null)
         val id=selected.getString("job");require(p.uuid.matches(id))
         return NexusCreatorDrafts(c,id).exclusive{
-            val parent=checkNotNull(fullTerminal(c,id,profile,signal)){"Refinement parent is incomplete"}
+            val parent=if(selected.optBoolean("weightsOnly"))weightParent(c,id,profile,null,signal)
+                else checkNotNull(fullTerminal(c,id,profile,signal)){"Refinement parent is incomplete"}
             require(parent.requestSha==selected.getString("requestSha256")&&
                 parent.checkpointSha==selected.getString("checkpointSha256")){"Refinement parent changed"}
             operation(parent)
@@ -584,6 +647,7 @@ internal object NexusCreatorTraining {
             val window=NexusWritingWindows.dimensions(head.request)
             put("contextWindow",window.first).put("decoderWindow",window.second)
             put("comparison",journal.frozenComparison())
+            previous?.json()?.optJSONObject("refinementBase")?.optString("optimizerRestart")?.takeIf{it.isNotBlank()}?.let{put("optimizerRestart",it)}
             previous?.json()?.optJSONObject("refinementBase")?.optJSONObject("capacityMigration")?.let{put("capacityMigration",it)}
         }
         }
@@ -746,6 +810,7 @@ internal object NexusCreatorTraining {
                 .put("cumulative",parent!=null)
                 .apply{
                     if(focus!=null)put("refinementFocus",focus)
+                    checked.previous?.json()?.optJSONObject("refinementBase")?.optString("optimizerRestart")?.takeIf{it.isNotBlank()}?.let{put("optimizerRestart",it)}
                     checked.previous?.json()?.optJSONObject("refinementBase")?.optJSONObject("capacityMigration")?.let{put("capacityMigration",it)}
                     if(intake is NexusVisualForeground)put("visualScope",intake.approvalScope)
                     put("comparison",journal.frozenComparison())
