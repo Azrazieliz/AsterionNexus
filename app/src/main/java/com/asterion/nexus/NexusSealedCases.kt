@@ -179,7 +179,7 @@ internal object NexusSealedCases {
 
     private data class Case(val row: JSONObject, val filename: String?)
 
-    fun originals(c: Context, profile: String, text: String, files: List<Uri>, signal: CancellationSignal): JSONArray {
+    fun originals(c: Context, profile: String, text: String, files: List<Uri>, signal: CancellationSignal, whole: Boolean = false): JSONArray {
         require(p.utf8(text).size <= MIB)
         val filesByName = mutableMapOf<String, Uri>()
         require(profile in withMedia || files.isEmpty())
@@ -199,7 +199,7 @@ internal object NexusSealedCases {
             val extent = when (profile) {
                 "E01", "E02" -> 3..3
                 "E03", "E04", "E05", "E08" -> 4..4
-                "E06" -> 5..5
+                "E06" -> if (whole) 6..6 else 5..5
                 "E09" -> 4..35
                 else -> error("No sealed input adapter for $profile")
             }
@@ -215,8 +215,8 @@ internal object NexusSealedCases {
             when (profile) {
                 "E01", "E02" -> Unit
                 "E03" -> {
-                    val dimensions = numbers(f[3], 3)
-                    require(dimensions.all { it >= 0.0 } && dimensions.any { it > 0.0 })
+                    val dimensions = numbers(f[3], if (whole) 7 else 3)
+                    require(dimensions.all { it >= 0.0 } && dimensions.take(3).any { it > 0.0 })
                     input.put("argument", requiredText(f[2], MIB.toInt()))
                     row.put("target", JSONArray(dimensions))
                 }
@@ -230,6 +230,13 @@ internal object NexusSealedCases {
                 "E06" -> {
                     val phones = words(f[2]).map(String::toInt)
                     require(phones.all { it >= 0 })
+                    if (whole) {
+                        val transcript = words(f[4]).map(String::toInt)
+                        require(transcript.isNotEmpty() && transcript.all { it > 0 } && (phones.isEmpty() || phones == transcript)) {
+                            "Supply the independently expected phone IDs before the WAV name"
+                        }
+                        row.put("target", JSONArray(transcript))
+                    }
                     val notes = JSONArray()
                     for (token in words(f[3])) {
                         val parts = token.split('/')

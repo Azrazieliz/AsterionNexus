@@ -135,6 +135,36 @@ internal object NexusJointActivation {
         return roots(c,profile,selection.getJSONObject(side))
     }
 
+    /** Resolve immutable operator bodies on both sides. A saved projection
+     * alone is never permission to compare a changed dependency. */
+    fun experiment(c:Context,pin:NexusPrivateReviewSource.Binding,base:NexusPrivateReviewSource.Binding,
+                   signal:CancellationSignal):JSONObject{
+        val profile=pin.profile
+        require(profile in setOf("E03","E06")&&base.profile==profile&&pin.namespace==base.namespace)
+        val spec=checkNotNull(store.probeReview(c,profile)){"Freeze the production workload before learning"}
+        val candidate=store.evidence(c,pin)
+        require(spec.optBoolean("automatic")&&spec.getString("baseline")==base.sha&&
+            candidate.getJSONObject("journal").getString("comparison")==p.digest(spec)){
+            "This trial does not have a matching prospective production workload"
+        }
+        val selection=pair(spec)
+        fun arm(owner:JSONObject,side:String):JSONObject{
+            val pins=selection?.getJSONObject(side)
+            val vector=expected(c,profile,owner,pins,signal)
+            val rules=NexusVisualKnowledge.production(c,profile,development(c,profile,spec,side),signal)
+            return JSONObject().put("dependencies",vector).put("operators",rules)
+        }
+        val old=arm(store.evidence(c,base),"before")
+        val next=arm(candidate,"after")
+        val before=old.getJSONObject("dependencies")
+        val after=next.getJSONObject("dependencies")
+        require(before.getString("E07")==after.getString("E07")){
+            "The interpreter is embedded. Both cross-lowered producer packages are required."
+        }
+        if(p.same(before,after))require(p.same(old,next)){"Same pins produced different Knowledge operators"}
+        return JSONObject().put("baseline",old).put("candidate",next).put("suite",p.digest(spec))
+    }
+
     fun proposals(c:Context,profile:String):List<JSONObject>{
         val available=NexusKnowledgeFiles.history(c).filter{NexusVisualKnowledge.accepts(it,profile)}
         if(profile!="E08")return available

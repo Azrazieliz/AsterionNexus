@@ -179,14 +179,14 @@ internal object NexusPhoneReview {
                 else require(row.getJSONArray("lineage").strings()==lineage){"The approved holdout lineage changed"}
             }
             val condition=when(profile){
-                "E06"->if(case.getJSONArray("notes").length()==0)"speech" else "singing"
+                "E06"->if(row.has("target")&&case.getJSONArray("argument").length()==0)"automatic-speech" else if(case.getJSONArray("notes").length()==0)"speech" else "singing"
                 "E09"->case.getString("argument")
                 else->"independent-family"
             }
             byCondition.getOrPut(condition){linkedSetOf()}.add(family)
             if(profile=="E09"&&row.getJSONArray("target").rows().any{it.has("related")})relational.add(condition)
         }
-        if(profile=="E06")require(byCondition.keys==setOf("speech","singing"))
+        if(profile=="E06")require(byCondition.keys==if(rows.getJSONObject(0).has("target"))setOf("speech","singing","automatic-speech")else setOf("speech","singing"))
         if(profile=="E09")require(relational==byCondition.keys){"Include a relational assertion for each chosen Knowledge kind"}
         require(byCondition.isNotEmpty()&&byCondition.values.all{it.size>=12}){"Use at least 12 independent families per condition"}
     }
@@ -224,7 +224,7 @@ internal object NexusPhoneReview {
         return JSONObject(String(bytes,split+1,bytes.size-split-1,Charsets.UTF_8))
     }
     private fun grant(c:Context,pin:NexusPrivateReviewSource.Binding,base:NexusPrivateReviewSource.Binding,
-                      text:String,key:String,history:History,files:List<Uri>,signal:CancellationSignal,memory:Long):JSONObject{
+                      text:String,key:String,history:History,files:List<Uri>,signal:CancellationSignal,memory:Long,whole:Boolean):JSONObject{
         val source=store.retained(c,pin)
         val old=store.retained(c,base)
         require(source.candidate&&p.same(source.admission.trust,old.admission.trust))
@@ -235,7 +235,12 @@ internal object NexusPhoneReview {
         val target=JSONObject().put("namespace",pin.namespace).put("candidate",pin.revision).put("baseline",base.revision)
             .put("candidateSha256",pin.sha).put("baselineSha256",base.sha)
             .put("candidateFile",store.file(c,pin).path).put("baselineFile",store.file(c,base).path)
-        val rows=if(pin.profile=="E07")originals(text) else NexusSealedCases.originals(c,pin.profile,text,files,signal)
+        val arms=if(whole){
+            val pair=NexusJointActivation.experiment(c,pin,base,signal)
+            q.put("edition",pair)
+            if(p.same(pair.getJSONObject("baseline").getJSONObject("dependencies"),pair.getJSONObject("candidate").getJSONObject("dependencies")))2 else 4
+        }else 2
+        val rows=if(pin.profile=="E07")originals(text) else NexusSealedCases.originals(c,pin.profile,text,files,signal,whole)
         protectCases(pin.profile,rows,history,true)
         val pages=rows.rows().count{it.has("media")}
         val pcmBytes=rows.rows().fold(0L){total,row->Math.addExact(total,row.optLong("pcmBytes",0L))}
@@ -249,10 +254,10 @@ internal object NexusPhoneReview {
             .put("cases",rows).put("excluded",history.excluded).put("predecessor",prior?:JSONObject.NULL)
             .put("executionAuthorized",true).put("evaluationGrant",true)
         q.put("generation",p.digest(java.util.UUID.randomUUID().toString()))
-        require(rows.length().toLong()*131072<=memory/2){"Increase the memory allowance or reduce the case list"}
+        require(rows.length().toLong()*arms*65536<=memory/2){"Increase the memory allowance or reduce the case list"}
         require(p.utf8(q.toString()).size<=8*MIB-4096){"Sealed request exceeds the native request window"}
         return JSONObject().put("schema","nexus.phone-qualification/1").put("request",q)
-            .put("remaining",rows.length()*2+8).put("phase","approved")
+            .put("remaining",rows.length()*arms+8).put("phase","approved")
     }
     private fun qualified(c:Context,pin:NexusPrivateReviewSource.Binding,state:JSONObject,signal:CancellationSignal):JSONObject{
         val q=state.getJSONObject("request")
@@ -470,9 +475,9 @@ internal object NexusPhoneReview {
         }
 
     fun run(c:Context,pin:NexusPrivateReviewSource.Binding,text:String?,signal:CancellationSignal,routeIfQualified:Boolean,
-            progress:(String)->Unit):String=runWithReferences(c,pin,text,signal,routeIfQualified,emptyList(),256L,progress)
+            progress:(String)->Unit):String=runWithReferences(c,pin,text,signal,routeIfQualified,emptyList(),256L,false,progress)
     internal fun runWithReferences(c:Context,pin:NexusPrivateReviewSource.Binding,text:String?,signal:CancellationSignal,
-            routeIfQualified:Boolean,files:List<Uri>,memoryMiB:Long,progress:(String)->Unit):String=store.learningLease(c,pin.profile){
+            routeIfQualified:Boolean,files:List<Uri>,memoryMiB:Long,whole:Boolean,progress:(String)->Unit):String=store.learningLease(c,pin.profile){
         NexusPhoneBudget.exclusive(c,signal){
             val capability=checkNotNull(store.scopedCapability(pin.profile))
             require(pin.kind=="integrated")
@@ -487,10 +492,13 @@ internal object NexusPhoneReview {
             val state=previous?:kotlin.run{
                 val memory=Math.multiplyExact(memoryMiB,MIB)
                 available(c,memory)
-                grant(c,pin,base,checkNotNull(text){"No outstanding authorization"},key,history,files,signal,memory)
-                    .put("routeIfQualified",routeIfQualified).also{save(file,it)}
+                grant(c,pin,base,checkNotNull(text){"No outstanding authorization"},key,history,files,signal,memory,whole)
+                    .put("routeIfQualified",routeIfQualified&&!whole).also{save(file,it)}
             }
             val q=state.getJSONObject("request")
+            if(q.has("edition"))require(p.same(q.getJSONObject("edition"),NexusJointActivation.experiment(c,pin,base,signal))){
+                "The approved Knowledge, interpreter or prospective suite changed"
+            }
             protectCases(pin.profile,q.getJSONArray("cases"),history,false)
             require(state.getString("schema")=="nexus.phone-qualification/1"&&q.getString("profile")==pin.profile&&q.getString("evaluatorNamespace")==issuer(key)&&
                 q.getJSONObject("target").getString("baselineSha256")==base.sha&&q.getJSONObject("target").getString("candidateSha256")==pin.sha&&
@@ -512,6 +520,7 @@ internal object NexusPhoneReview {
                     p.same(q.getJSONObject("producerTrust"),store.retained(c,base).admission.trust))
                     val review=NexusCompetenceQualification.accept(c,pin,result,signal)
                     val status=if(review.qualification==null)"Diagnosis retained. "+capability+" remains unqualified."
+                        else if(q.has("edition"))"Signed production qualification retained. Activation still requires the approved workload comparison."
                         else "Qualified for "+capability+" only. No whole-edition change."
                     state.put("phase","delivered").put("eligible",review.qualification!=null).put("result",status).put("reviewDigest",result.getString("reviewDigest"))
                     save(file,state)
@@ -536,6 +545,7 @@ internal fun NexusPhoneReviewUi(pin:NexusPrivateReviewSource.Binding,refresh:sus
     val profile=pin.profile
     val capability=checkNotNull(NexusIntegratedExecutables.scopedCapability(profile))
     val media=profile in setOf("E01","E02","E05","E06","E08")
+    var whole by remember(pin.sha){mutableStateOf(false)}
     var route by remember(pin.sha){mutableStateOf(false)}
     var text by remember(pin.sha){mutableStateOf("")}
     var references by remember(pin.sha){mutableStateOf(emptyList<Uri>())}
@@ -575,7 +585,8 @@ internal fun NexusPhoneReviewUi(pin:NexusPrivateReviewSource.Binding,refresh:sus
         val signal=CancellationSignal()
         active=signal
         val input=if(resume)null else text
-        val allowRoute=route
+        val edition=whole
+        val allowRoute=route&&!edition
         val files=if(resume)emptyList()else references
         val grant=if(resume)256L else memory.toLongOrNull()?:0L
         scope.launch{
@@ -584,7 +595,7 @@ internal fun NexusPhoneReviewUi(pin:NexusPrivateReviewSource.Binding,refresh:sus
                     if(control!=null)NexusPhoneReview.control(c,pin,signal,control)
                     else if(enroll)"Independent evaluator "+NexusPhoneReview.enroll(c,profile)
                     else{
-                        val result=NexusPhoneReview.runWithReferences(c,pin,input,signal,allowRoute,files,grant){update->
+                        val result=NexusPhoneReview.runWithReferences(c,pin,input,signal,allowRoute,files,grant,edition){update->
                             scope.launch{if(active===signal)message=update}
                         }
                         val continuation=NexusImprovementCampaign.delivered(c,pin,signal)
@@ -599,8 +610,14 @@ internal fun NexusPhoneReviewUi(pin:NexusPrivateReviewSource.Binding,refresh:sus
     Text("Independent qualification · "+capability,style=MaterialTheme.typography.titleMedium)
     Text("Enroll a separate device signing key. Keep all related works in one family. Only fresh independent references may be used here.")
     OutlinedButton(enabled=active==null,onClick={launch(true)}){Text("Enroll on this phone")}
+    if(profile in setOf("E03","E06")){
+        Switch(checked=whole,onCheckedChange={whole=it},enabled=active==null)
+        Text("Review the complete single-operation edition and its frozen Knowledge. Requires a production workload approved before learning. Changed Knowledge runs four combinations. Only the original workload authorization can permit activation.")
+    }
     Text("Paste or choose one tab-separated row per case. "+
         if(profile=="E07")"Family ⇥ premise ⇥ plan ⇥ statement ⇥ entailed / contradicted / unknown. Include all labels."
+        else if(whole&&profile=="E03")"Family ⇥ instruction ⇥ construction ⇥ width height depth cx cy cz area. Subtract the bounding minimum from the vertex centroid and divide by the longest side. Divide surface area by that side squared."
+        else if(whole&&profile=="E06")"Family ⇥ words ⇥ supplied phone IDs ⇥ notes in Hz/samples ⇥ expected phone IDs ⇥ WAV name. Include automatic speech (blank supplied IDs), corrected speech and singing. Use 8 kHz stereo PCM16."
         else NexusSealedCases.guide(profile))
     Text(when(profile){
         "E01","E02"->"Choose unused references committed in the approved image holdout roster. Checks the 32 × 32 projection and native-resolution contrast, directional edges and chroma throughout the finished PNG."
@@ -619,11 +636,11 @@ internal fun NexusPhoneReviewUi(pin:NexusPrivateReviewSource.Binding,refresh:sus
     if(media)OutlinedButton(enabled=active==null,onClick={
         picker.launch(if(profile=="E05"||profile=="E06")arrayOf("audio/*","application/octet-stream")else arrayOf("image/*"))
     }){Text("Choose matching references · "+references.size+" selected")}
-    val projection=remember(text,profile){
+    val projection=remember(text,profile,whole){
         if(text.isBlank())null else{
             val rows=text.lineSequence().filter{it.isNotBlank()}.map{it.split('\t')}.toList()
             val counts=rows.groupBy{parts->when(profile){
-                "E06"->if(parts.getOrNull(3).isNullOrBlank())"speech" else "singing"
+                "E06"->if(whole&&parts.getOrNull(2).isNullOrBlank())"automatic-speech" else if(parts.getOrNull(3).isNullOrBlank())"speech" else "singing"
                 "E09"->parts.getOrNull(2)?.trim().orEmpty()
                 else->"families"
             }}.mapValues{(_,cases)->cases.map{it.first().trim().lowercase().replace(Regex("\\s+")," ")}.distinct().size}
@@ -639,9 +656,11 @@ internal fun NexusPhoneReviewUi(pin:NexusPrivateReviewSource.Binding,refresh:sus
     if(projection!=null)Text(projection)
     OutlinedTextField(memory,{if(it.length<=7&&it.all(Char::isDigit))memory=it},enabled=active==null,
         label={Text("Memory limit per step · MiB")})
-    Text("By approving I confirm these references are permitted for independent review and separate from learning and development. Freeze now, before either arm runs. Cases retire before observation. Two runs per row plus eight ledger or recovery steps. Per step: 16 MiB output, reads up to six times both files plus 128 MiB and 2 MiB per media row plus twice the sealed PCM bytes, 16 billion work units plus 32 per authorized read byte and 8192 per PCM byte.")
-    Text("Use a qualified result only for "+capability+". Leave off to retain the trial for inspection.")
-    Switch(checked=route,onCheckedChange={route=it},enabled=active==null)
+    Text("By approving I confirm these references are permitted for independent review and separate from learning and development. Freeze now, before either arm runs. Cases retire before observation. Two runs per row (four for changed Knowledge) plus eight ledger or recovery steps. Per step: 16 MiB output, reads up to six times both files plus 128 MiB and 2 MiB per media row plus twice the sealed PCM bytes, 16 billion work units plus 32 per authorized read byte and 8192 per PCM byte.")
+    if(!whole){
+        Text("Use a qualified result only for "+capability+". Leave off to retain the trial for inspection.")
+        Switch(checked=route,onCheckedChange={route=it},enabled=active==null)
+    }
     Button(enabled=active==null&&text.isNotBlank()&&(!media||references.isNotEmpty())&&(memory.toLongOrNull()?:0)>0,
         onClick={launch(false)}){Text("Freeze and evaluate this pair")}
     if(active==null){
