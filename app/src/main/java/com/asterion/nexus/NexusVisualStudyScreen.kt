@@ -49,7 +49,7 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
         if(documents.size+more.size<=24)documents=documents+more else message="Choose up to 24 written observations."
     }
     val picker=rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()){more->
-        val limit=if(type in setOf("K02","K03","K04"))512 else 16
+        val limit=if(type in setOf("K01","K02","K03","K04"))512 else 16
         if(uris.size+more.size<=limit)uris=uris+more else message="Choose up to $limit originals."
     }
     Surface(Modifier.fillMaxSize()){
@@ -58,7 +58,7 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
             TextButton(onClick={activity.finish()}){Text("‹  Workspace")}
             Text(NexusAstraExecutables.knowledge.getValue(type),style=MaterialTheme.typography.headlineSmall)
             Text(when(type){
-                "K01"->"Select an existing Character and add at least two opaque alternate views. File Creator anchors the comparison to its signed canonical illustration. Use the full workspace to construct a new Character."
+                "K01"->"Select an existing Character and add 2–512 opaque alternate views. Original pixels stay on this device. Identification compares regional variation across distinct views. File Creator anchors the comparison to its signed canonical illustration. Use the full workspace to construct a new Character."
                 "K05"->"Add three or four pairs of comparable WAV recordings, up to 64 KiB each. Choose a control followed by an attributed work with matched material and medium. The final pair is for comparison."
                 "K06"->"Add 4–16 consecutive frames in time order. Learn movement and pauses from reversible 32 × 32 block matches."
                 "K02"->"Learn colour and local detail corrections. Add three or more aligned before and after pairs, in alternating order."

@@ -111,7 +111,7 @@ internal object NexusVisualKnowledge {
         require(r.getDouble("strength")==1.0&&r.getJSONObject("model").getString("kind")==roles.getValue(profile))
         return r
     }
-    private fun tensor(rgba:String,side:Int):JSONObject{
+    fun tensor(rgba:String,side:Int):JSONObject{
         val n=side*side
         require(rgba.length==8*n)
         val data=JSONArray()
@@ -501,7 +501,7 @@ internal object NexusVisualKnowledge {
             else require(originals.getJSONObject(0).getString("rgba")==base.getString("rgba")&&
                 originals.getJSONObject(0).getString("sha256")==base.getString("sha256")){"Canonical appearance changed"}
         }
-        val scalable=type in setOf("K02","K03","K04")
+        val scalable=type in setOf("K01","K02","K03","K04")
         val bank=previous?.optJSONArray("surveys")?:JSONArray()
         if(scalable){
             require(bank.length()+uris.size<=512){"A regional evidence bank holds up to 512 originals"}

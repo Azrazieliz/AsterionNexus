@@ -452,6 +452,14 @@ internal class NexusNativeSurface(
             }
         }
         view=surface
+        if(integratedExecutable&&privateReview?.profile=="E08"){
+            val sourcePin=checkNotNull(privateReview)
+            panel.addView(Button(activity).apply{
+                text="Compare Characters across the original"
+                setOnClickListener{activity.startActivity(Intent(activity,NexusRegionComparisonActivity::class.java)
+                    .setData(NexusPrivateReviewSource.uri(activity,sourcePin)))}
+            })
+        }
         if(integratedExecutable&&privateReview?.profile in setOf("E01","E02")){
             val sourcePin=checkNotNull(privateReview)
             panel.addView(Button(activity).apply{
