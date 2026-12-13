@@ -18,8 +18,8 @@ class NexusArrangementActivity:ComponentActivity(){
     override fun onCreate(savedInstanceState:Bundle?){
         super.onCreate(savedInstanceState)
         val pin=NexusPrivateReviewSource.parse(this,requireNotNull(intent.data))
-        require(pin.kind=="integrated"&&pin.profile=="E05")
-        setContent{MaterialTheme{Arrange(pin)}}
+        require(pin.kind=="integrated"&&pin.profile in setOf("E05","E06"))
+        setContent{MaterialTheme{if(pin.profile=="E06")NexusVoicePhraseEditor(this@NexusArrangementActivity,pin) else Arrange(pin)}}
     }
     @Composable private fun Arrange(pin:NexusPrivateReviewSource.Binding){
         val scope=rememberCoroutineScope()

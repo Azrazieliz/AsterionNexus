@@ -460,10 +460,10 @@ internal class NexusNativeSurface(
                     .setData(NexusPrivateReviewSource.uri(activity,sourcePin)))}
             })
         }
-        if(integratedExecutable&&privateReview?.profile=="E05"){
+        if(integratedExecutable&&privateReview?.profile in setOf("E05","E06")){
             val sourcePin=checkNotNull(privateReview)
             panel.addView(Button(activity).apply{
-                text="Arrange and continue a score"
+                text=if(sourcePin.profile=="E05")"Arrange and continue a score" else "Render speech and singing phrases"
                 setOnClickListener{activity.startActivity(Intent(activity,NexusArrangementActivity::class.java)
                     .setData(NexusPrivateReviewSource.uri(activity,sourcePin)))}
             })

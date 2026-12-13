@@ -15,7 +15,7 @@ import kotlin.math.*
  * binds actual committed samples to form, revision, layout and seed. */
 internal object NexusArrangement {
     private val p=NexusCorpusProtocol
-    private fun header(frames:Int,rate:Int,channels:Int)=ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN).apply{
+    internal fun header(frames:Int,rate:Int,channels:Int)=ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN).apply{
         val stride=Math.multiplyExact(3,channels)
         val bytes=Math.multiplyExact(stride.toLong(),frames.toLong())
         require(bytes<=0xffff_ffffL-36)

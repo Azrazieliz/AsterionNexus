@@ -148,6 +148,10 @@ internal object NexusIntegratedResults {
         require(pin.kind=="integrated"&&pin.profile=="E05")
         retainStream(c,pin,source,record,"wav","audio/wav","Arrangement · ${record.getInt("bars")} bars",signal)
     }
+    fun retainPhrases(c:Context,pin:NexusPrivateReviewSource.Binding,source:File,record:JSONObject,signal:CancellationSignal){
+        require(pin.kind=="integrated"&&pin.profile=="E06"&&record.getString("schema")=="nexus.vocal-phrases/1")
+        retainStream(c,pin,source,record,"wav","audio/wav","Voice · ${record.getJSONArray("phrases").length()} phrases",signal)
+    }
     fun retainSurface(c:Context,pin:NexusPrivateReviewSource.Binding,source:File,record:JSONObject){
         require(pin.kind=="integrated"&&pin.profile=="E03")
         retainStream(c,pin,source,record,"glb","model/gltf-binary","Stereo surface · "+record.getInt("triangles")+" triangles")
