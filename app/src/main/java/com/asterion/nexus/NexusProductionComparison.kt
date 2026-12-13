@@ -296,6 +296,7 @@ internal object NexusProductionComparison {
             val ranked=groups.mapValues{(_,rows)->rows.map{it.getString("case")}.distinct().size}
             val role=ranked.maxByOrNull{it.value}!!
             report.put("suggestedFocus",role.key).put("affectedCases",JSONObject(ranked))
+                .put("strategyEvidence","local-metric-association").put("causalClaim",false)
             val repeatable=role.value>=2&&ranked.size==1&&journal.optString("refinementFocus")!=role.key
             report.put("strategy",when{
                 journal.optString("refinementFocus")==role.key->"Inspect representation and obtain independent correction evidence before repeating this intervention."

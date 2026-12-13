@@ -92,10 +92,16 @@ internal fun NexusTrialDecision(candidate:NexusIntegratedExecutables.Revision,re
     val scope=rememberCoroutineScope()
     val pin=candidate.binding
     var report by remember{mutableStateOf<JSONObject?>(null)}
+    var diagnosis by remember(pin.sha){mutableStateOf<JSONObject?>(null)}
+    var interventionSource by remember(pin.sha){mutableStateOf(false)}
     var message by remember{mutableStateOf("")}
     var active by remember{mutableStateOf<CancellationSignal?>(null)}
     DisposableEffect(Unit){onDispose{active?.cancel()}}
-    LaunchedEffect(pin.sha){report=withContext(Dispatchers.IO){NexusIntegratedExecutables.comparison(c,pin)}}
+    LaunchedEffect(pin.sha){
+        report=withContext(Dispatchers.IO){NexusIntegratedExecutables.comparison(c,pin)}
+        diagnosis=withContext(Dispatchers.IO){NexusIntegratedExecutables.diagnosis(c,pin)?.optJSONObject("verification")}
+        interventionSource=withContext(Dispatchers.IO){NexusLearningDiagnosis.sourceAvailable(c,pin.profile)}
+    }
     fun run(compare:Boolean){
         val signal=CancellationSignal()
         active=signal
@@ -128,8 +134,52 @@ internal fun NexusTrialDecision(candidate:NexusIntegratedExecutables.Revision,re
             }
         }
     }
+    val diagnosisPicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
+        if(uri!=null){
+            val signal=CancellationSignal();active=signal
+            scope.launch{
+                try{
+                    diagnosis=withContext(Dispatchers.IO){NexusLearningDiagnosis.importDiagnosis(c,pin,uri,signal)}
+                    interventionSource=withContext(Dispatchers.IO){NexusLearningDiagnosis.sourceAvailable(c,pin.profile)}
+                    message="Independent diagnosis authenticated. Selecting an intervention prepares a separate next experiment."
+                }catch(cancel:CancellationException){throw cancel}
+                catch(problem:Exception){message=problem.message?:"Diagnosis could not be authenticated"}
+                finally{active=null}
+            }
+        }
+    }
     Text(report?.let{it.getString("state")+" · "+it.getString("reason")} ?: "Independent evaluation pending")
     NexusQualificationAuthorityUi(pin.profile)
+    diagnosis?.let{data->
+        Text("Retained independent diagnosis · ${data.getJSONArray("findings").length()} findings · ${data.getJSONArray("unknowns").length()} unresolved explanations")
+        Text("Authority and evidence are checked again before an intervention is selected. Fresh teaching approval and independent successor qualification are still required.",
+            style=MaterialTheme.typography.bodySmall)
+        if(!interventionSource)Text("A retained signed learning journal is needed for these interventions. Complete an approved recovery job first; imported embedded provenance does not recreate a historical journal.",style=MaterialTheme.typography.bodySmall)
+        for(action in NexusLearningDiagnosis.actions(data)){
+            val kind=action.getString("kind")
+            val components=action.getJSONArray("components").let{a->(0 until a.length()).joinToString{a.getString(it)}}
+            val description=when(kind){
+                "selective-refinement"->"Select targeted refinement of $components"
+                "component-expansion"->"Select the measured component expansion of $components"
+                "collect-independent-evidence"->"Collect additional independent evidence"
+                "repair-observation"->"Investigate the output observation"
+                "matched-dependency-investigation"->"Compare the matched interpreter and producer combinations"
+                else->"Conduct a controlled diagnostic experiment"
+            }
+            if(NexusLearningDiagnosis.executable(pin.profile,action))TextButton(enabled=active==null&&interventionSource,onClick={
+                val signal=CancellationSignal();active=signal
+                scope.launch{
+                    try{
+                        withContext(Dispatchers.IO){NexusLearningDiagnosis.select(c,pin,action.getString("id"),signal)}
+                        message="Trial retained. The next experiment is selected; approve its new teaching evidence to proceed."
+                        refresh()
+                    }catch(cancel:CancellationException){throw cancel}
+                    catch(problem:Exception){message=problem.message?:"The diagnosed intervention could not be selected"}
+                    finally{active=null}
+                }
+            }){Text(description)}else Text(description+" · investigation remains necessary",style=MaterialTheme.typography.bodySmall)
+        }
+    }
     Text("After activation, an authorized monitoring replay can restore the retained baseline if it measures regression.",style=MaterialTheme.typography.bodySmall)
     report?.let{data->
         if(data.has("interventionUnavailable"))Text("Component diagnosis incomplete · "+data.getString("interventionUnavailable"))
@@ -159,7 +209,7 @@ internal fun NexusTrialDecision(candidate:NexusIntegratedExecutables.Revision,re
                     catch(e:Exception){message=e.message?:"Unable to select refinement"}
                     finally{active=null}
                 }
-            }){Text("Archive trial and focus next approved learning on "+result.getString("selectiveRetry"))}
+            }){Text("Manual experiment: archive trial and focus next approved learning on "+result.getString("selectiveRetry"))}
         }
         if(data.has("retryComponent"))TextButton(enabled=active==null,onClick={
             val signal=CancellationSignal()
@@ -172,7 +222,7 @@ internal fun NexusTrialDecision(candidate:NexusIntegratedExecutables.Revision,re
                 catch(e:Exception){message=e.message?:"Retry unavailable"}
                 finally{active=null}
             }
-        }){Text("Archive trial and isolate "+data.getString("retryComponent")+" in next approved job")}
+        }){Text("Manual experiment: archive trial and try "+data.getString("retryComponent")+" in the next approved job")}
         data.optJSONObject("assessment")?.let{
             if(it.has("novelWins"))Text("Unfamiliar wins "+it.getInt("novelWins")+" · critical defects "+it.getJSONArray("critical").length())
         }
@@ -216,6 +266,7 @@ internal fun NexusTrialDecision(candidate:NexusIntegratedExecutables.Revision,re
     if(message.isNotEmpty())Text(message)
     if(active==null){
         TextButton(onClick={qualificationPicker.launch(arrayOf("application/json","application/octet-stream","text/plain"))}){Text("Attach independent qualification")}
+        TextButton(onClick={diagnosisPicker.launch(arrayOf("application/json","application/octet-stream","text/plain"))}){Text("Attach independent diagnosis")}
         TextButton(onClick={run(true)}){Text("Compare with frozen cases")}
         TextButton(onClick={run(false)}){Text("Keep trial inactive and return learning to the baseline")}
     }else TextButton(onClick={active?.cancel()}){Text("Cancel comparison")}

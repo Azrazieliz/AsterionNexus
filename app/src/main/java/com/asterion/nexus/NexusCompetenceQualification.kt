@@ -13,7 +13,8 @@ internal object NexusCompetenceQualification {
     private val p=NexusCorpusProtocol
     private val store=NexusIntegratedExecutables
 
-    fun verify(c:Context,pin:NexusPrivateReviewSource.Binding,certificate:JSONObject,signal:CancellationSignal):JSONObject {
+    private fun independentReview(c:Context,pin:NexusPrivateReviewSource.Binding,method:String,field:String,
+                                  value:JSONObject,signal:CancellationSignal):JSONObject {
         require(pin.kind=="integrated")
         val selected=store.retained(c,pin)
         val options=p.copy(selected.admission.trust).put("compute",true).put("edit",false)
@@ -25,15 +26,27 @@ internal object NexusCompetenceQualification {
             signal.setOnCancelListener(native::cancel)
             try{
             signal.throwIfCanceled()
-            val result=JSONObject(native.request(JSONObject().put("method","nativeCompetenceReview")
-                .put("expected",pin.revision).put("certificate",certificate).toString()))
-            require(result.getString("schema")=="asterion.verified-competence/1"&&result.getString("candidate")==pin.revision&&
+            val result=JSONObject(native.request(JSONObject().put("method",method)
+                .put("expected",pin.revision).put(field,value).toString()))
+            require(result.getString("candidate")==pin.revision&&
                 result.getString("candidateSha256")==pin.sha&&result.getString("namespace")==pin.namespace&&
                 result.getString("profile")==pin.profile&&!result.getBoolean("published"))
             result
             }finally{signal.setOnCancelListener(null)}
         }
     }
+
+    fun verify(c:Context,pin:NexusPrivateReviewSource.Binding,certificate:JSONObject,signal:CancellationSignal):JSONObject =
+        independentReview(c,pin,"nativeCompetenceReview","certificate",certificate,signal).also {
+            require(it.getString("schema")=="asterion.verified-competence/1")
+        }
+
+    internal fun verifyDiagnosis(c:Context,pin:NexusPrivateReviewSource.Binding,diagnosis:JSONObject,signal:CancellationSignal):JSONObject =
+        independentReview(c,pin,"nativeLearningDiagnosisReview","diagnosis",diagnosis,signal).also {
+            require(it.getString("schema")=="asterion.verified-learning-diagnosis/1"&&it.getBoolean("qualificationRequired"))
+            NexusGenesisInput.hash(it.getString("diagnosisDigest"))
+            it.getJSONArray("findings");it.getJSONArray("unknowns");NexusLearningDiagnosis.actions(it)
+        }
 
     fun import(c:Context,pin:NexusPrivateReviewSource.Binding,uri:Uri,signal:CancellationSignal):JSONObject{
         val bytes=checkNotNull(c.contentResolver.openInputStream(uri)).use{input->

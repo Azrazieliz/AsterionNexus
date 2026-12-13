@@ -71,12 +71,16 @@ internal object NexusArchitectureEvolution {
 
     fun adapt(c:Context,profile:String,reviewed:JSONObject,signed:JSONObject?,parent:JSONObject?,signal:CancellationSignal){
         signal.throwIfCanceled()
+        if(signed==null)NexusLearningDiagnosis.requireSelection(c,profile,signal)
         val prior=signed?:parent?:return
         val source=reviewed.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source")
         val old=prior.getJSONObject("proposal").getJSONObject("architecture")
         val selected=if(signed==null)NexusIntegratedExecutables.expansion(c,profile)else null
         val hasGrowth=old.getJSONObject("source").has("nativeEvolution")
-        if(selected==null&&!hasGrowth)return
+        if(selected==null&&!hasGrowth){
+            if(signed==null)NexusLearningDiagnosis.requirePrepared(c,profile,reviewed,prior)
+            return
+        }
         if(selected!=null)require(selected.getString("parentRequest")==NexusCreatorTraining.architectureSourceDigest(c,profile)){
             "The selected expansion belongs to a different learned predecessor"
         }
@@ -109,5 +113,6 @@ internal object NexusArchitectureEvolution {
         // remain from today's intake; only authenticated computation migrates.
         architecture.put("source",current)
         reviewed.getJSONObject("proposal").put("architecture",architecture)
+        if(signed==null)NexusLearningDiagnosis.requirePrepared(c,profile,reviewed,prior)
     }
 }

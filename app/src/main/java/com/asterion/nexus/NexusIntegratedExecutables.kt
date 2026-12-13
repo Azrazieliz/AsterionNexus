@@ -23,7 +23,8 @@ internal object NexusIntegratedExecutables {
                         val admission: NexusNativeTaskOptions.Admission, val manifest: String, val candidate:Boolean=false)
     private val p = NexusCorpusProtocol
     private const val CONTROL = 1024 * 1024
-    private fun limit(file:File)=if(file.name.endsWith(".comparison.json")||file.name.endsWith(".competence.json"))8*CONTROL else CONTROL
+    private fun limit(file:File)=if(file.name.endsWith(".comparison.json")||file.name.endsWith(".competence.json")||
+        file.name.endsWith(".diagnosis.json"))8*CONTROL else CONTROL
     private val monitors=profiles.associateWith{Any()}
     private val trainingLocks=profiles.associateWith{java.util.concurrent.locks.ReentrantLock()}
 
@@ -249,6 +250,8 @@ internal object NexusIntegratedExecutables {
     fun selectWritingExtent(c:Context,index:Int)=locked(c,"E07"){dir->
         val s=state(dir,"E07")
         require(index in NexusWritingWindows.choices.indices&&s.optJSONObject("learning")?.optString("state")!="running")
+        if(index!=s.optInt("requestExtent",0)&&
+            s.optJSONObject("retryBasis")?.optString("schema")=="nexus.independent-intervention-selection/1")s.remove("retryBasis")
         s.put("requestExtent",index)
         write(File(dir,"identity.json"),s)
     }
@@ -257,10 +260,27 @@ internal object NexusIntegratedExecutables {
         val basis=s.optJSONObject("retryBasis")?:return@locked null
         val list=s.getJSONArray("revisions")
         val trial=basis.getString("trial")
-        require(p.sha.matches(trial)&&basis.getString("baseline")==list.getString(list.length()-1)&&
-            basis.getString("component")==s.getString("refinementFocus")&&
+        require(p.sha.matches(trial)&&basis.getString("baseline")==list.getString(list.length()-1))
+        if(basis.optString("schema")=="nexus.independent-intervention-selection/1"){
+            val retained=read(File(dir,"$trial.diagnosis.json")).getJSONObject("verification")
+            require(retained.getString("diagnosisDigest")==basis.getString("diagnosisDigest")&&
+                retained.getString("baselineSha256")==basis.getString("baseline"))
+            val action=NexusLearningDiagnosis.actions(retained).single{it.getString("id")==basis.getString("action")}
+            require(action.getString("kind")==basis.getString("kind"))
+            if(action.getString("kind")=="selective-refinement")require(basis.getString("component")==s.getString("refinementFocus"))
+            else require(action.getString("kind")=="component-expansion"&&
+                p.digest(s.getJSONObject("architectureExpansion").getJSONObject("plan"))==basis.getString("architecturePlanDigest"))
+        }else require(basis.getString("component")==s.getString("refinementFocus")&&
             basis.getString("report")==p.digest(read(File(dir,"$trial.comparison.json"))))
         basis
+    }
+    fun interventionSelection(c:Context,profile:String):JSONObject?=retryBasis(c,profile)
+        ?.takeIf{it.optString("schema")=="nexus.independent-intervention-selection/1"}?.let(p::copy)
+    fun retainedBinding(c:Context,profile:String,sha:String):NexusPrivateReviewSource.Binding=locked(c,profile){dir->
+        require(p.sha.matches(sha));val s=state(dir,profile)
+        require(listOf("revisions","candidates","retainedTrials").any{key->s.optJSONArray(key)?.let{rows->
+            (0 until rows.length()).any{rows.getString(it)==sha}}==true})
+        revision(dir,sha,profile).binding
     }
     fun suggestedFocus(c:Context,profile:String)=locked(c,profile){dir->state(dir,profile).optString("suggestedFocus")}
     fun focus(c:Context,profile:String):String?=locked(c,profile){dir->
@@ -271,7 +291,10 @@ internal object NexusIntegratedExecutables {
         val s=state(dir,profile);val revisions=s.getJSONArray("revisions")
         require(revisions.length()>0)
         stable(s,revisions.getString(revisions.length()-1))
-        if(selection==null)s.remove("architectureExpansion")else{
+        if(selection==null){
+            s.remove("architectureExpansion")
+            if(s.optJSONObject("retryBasis")?.optString("kind")=="component-expansion")s.remove("retryBasis")
+        }else{
             require(p.sha.matches(selection.getString("parentRequest"))&&selection.getLong("parametersAdded")>0)
             s.put("architectureExpansion",p.copy(selection));s.remove("refinementFocus");s.remove("retryBasis")
         }
@@ -281,8 +304,13 @@ internal object NexusIntegratedExecutables {
         val state=state(dir,profile)
         require(state.getJSONArray("revisions").length()>0&&state.optJSONObject("learning")?.optString("state")!="running")
         require(component==null||component in (if(profile=="E07")NexusGenesisWriting.focuses else checkNotNull(NexusFullAcquisition.route(profile)).roles))
-        state.remove("retryBasis")
-        if(component==null)state.remove("refinementFocus")else state.put("refinementFocus",component)
+        if(component==null){
+            state.remove("refinementFocus")
+            if(state.optJSONObject("retryBasis")?.optString("kind")!="component-expansion")state.remove("retryBasis")
+        }else{
+            state.remove("retryBasis");state.remove("architectureExpansion")
+            state.put("refinementFocus",component)
+        }
         write(File(dir,"identity.json"),state)
     }
     fun hasRetainedState(c:Context,profile:String):Boolean=locked(c,profile){state(it,profile).getJSONArray("revisions").length()>0}
@@ -722,6 +750,62 @@ internal object NexusIntegratedExecutables {
         require(revision(dir,pin.sha,pin.profile).binding==pin)
         val f=File(dir,pin.sha+".competence.json")
         if(f.exists()||File(f.path+".bak").exists())read(f)else null
+    }
+    fun diagnosis(c:Context,pin:NexusPrivateReviewSource.Binding):JSONObject?=locked(c,pin.profile){dir->
+        require(revision(dir,pin.sha,pin.profile).binding==pin)
+        val f=File(dir,pin.sha+".diagnosis.json")
+        if(f.exists()||File(f.path+".bak").exists())read(f)else null
+    }
+    fun attachDiagnosis(c:Context,pin:NexusPrivateReviewSource.Binding,envelope:JSONObject,verified:JSONObject,
+                        signal:CancellationSignal)=locked(c,pin.profile){dir->
+        val trial=revision(dir,pin.sha,pin.profile);val row=read(File(dir,pin.sha+".json"))
+        require(trial.binding==pin&&trial.candidate&&row.getString("baselineSha256")==verified.getString("baselineSha256")&&
+            verified.getString("candidateSha256")==pin.sha)
+        val s=state(dir,pin.profile);val active=s.getJSONArray("revisions")
+        require(active.length()>0&&active.getString(active.length()-1)==verified.getString("baselineSha256")){
+            "The diagnosed predecessor is no longer operational"
+        }
+        signal.throwIfCanceled()
+        write(File(dir,pin.sha+".diagnosis.json"),JSONObject().put("envelope",envelope).put("verification",verified))
+    }
+    /** A single identity write archives the failed trial and selects only a
+     * concrete next experiment. Learning still requires its own new approval. */
+    fun selectDiagnosedIntervention(c:Context,pin:NexusPrivateReviewSource.Binding,verified:JSONObject,action:JSONObject,
+                                   expansion:JSONObject?,signal:CancellationSignal)=locked(c,pin.profile){dir->
+        val s=state(dir,pin.profile);val list=s.getJSONArray("revisions");val baseline=list.getString(list.length()-1)
+        require(p.same(verified,read(File(dir,pin.sha+".diagnosis.json")).getJSONObject("verification")))
+        require(verified.getString("baselineSha256")==baseline&&verified.getString("candidateSha256")==pin.sha&&
+            action.getString("baselineSha256")==baseline&&action.getString("baseline")==verified.getString("baseline")&&
+            NexusLearningDiagnosis.actions(verified).any{p.same(it,action)}&&NexusLearningDiagnosis.executable(pin.profile,action))
+        require(action.getBoolean("candidateOnly")&&action.getBoolean("requiresFreshEvidence")&&
+            action.getBoolean("qualificationRequired")&&!action.getBoolean("causalClaim"))
+        val candidates=s.getJSONArray("candidates")
+        require(candidates.length()==1&&candidates.getString(0)==pin.sha&&s.optJSONObject("learning")?.optString("state")!="running")
+        val old=revision(dir,baseline,pin.profile)
+        require(old.binding.revision==verified.getString("baseline"))
+        inspect(c,File(dir,"$baseline.asterion"),old,signal)
+        val journal=read(File(dir,"$baseline.json")).getJSONObject("journal")
+        val selected=JSONObject().put("schema","nexus.independent-intervention-selection/1")
+            .put("baseline",baseline).put("trial",pin.sha).put("diagnosisDigest",verified.getString("diagnosisDigest"))
+            .put("action",action.getString("id")).put("kind",action.getString("kind"))
+            .put("qualificationRequired",true).put("requiresFreshEvidence",true).put("causalClaim",false)
+        when(action.getString("kind")){
+            "selective-refinement"->{
+                require(expansion==null)
+                val role=action.getJSONArray("components").getString(0)
+                selected.put("component",role);s.put("refinementFocus",role);s.remove("architectureExpansion")
+            }
+            "component-expansion"->{
+                val built=checkNotNull(expansion)
+                require(built.getString("parentRequest")==journal.getString("requestSha256")&&built.getLong("parametersAdded")>0&&
+                    p.same(built.getJSONObject("plan"),action.getJSONObject("architecturePlan")))
+                selected.put("architecturePlanDigest",p.digest(built.getJSONObject("plan")))
+                s.put("architectureExpansion",built);s.remove("refinementFocus")
+            }
+            else->error("This diagnosed strategy has no admitted automatic construction path")
+        }
+        signal.throwIfCanceled();s.put("retryBasis",selected)
+        retire(dir,s,pin)
     }
     fun attachQualification(c:Context,pin:NexusPrivateReviewSource.Binding,certificate:JSONObject,verified:JSONObject,
                             signal:CancellationSignal)=locked(c,pin.profile){dir->
