@@ -125,6 +125,7 @@ class NexusRegionComparisonActivity:ComponentActivity(){
                     for(idx in 0 until s.rows.length()){
                         val row=s.rows.getJSONObject(idx)
                         Text(row.getString("candidate")+" · "+row.getString("coverage"),style=MaterialTheme.typography.titleMedium)
+                        InspectionPlan(row){cell=it}
                         NexusRegionGeometry(row)
                         Text("Preserved contacts ${row.getInt("preservedContacts")} · disrupted ${row.getInt("disruptedContacts")}")
                         row.optJSONObject("taxonomy")?.let{Text("K07 association · "+it.getString("association"))}
@@ -181,4 +182,40 @@ internal fun NexusRegionGeometry(row:org.json.JSONObject){
         if(state!="direct")Text("Region ${trial.getInt("region")+1} · $state")
     }
     Text("Missing or nonreciprocal regions · ${g.getJSONArray("nonReciprocalOrMissing").length()}. Visibility and identity remain uncertain.")
+}
+
+/** These are review shortcuts into the original raster. A missing contrast
+ * never removes a candidate or supplies a canonical attribute. */
+@Composable
+private fun InspectionPlan(row:JSONObject,inspect:(Int)->Unit){
+    val plan=row.optJSONObject("inspection")?:return
+    if(plan.optString("schema")!="asterion.character-inspection/1"||
+        plan.getBoolean("identityAssigned")||plan.getBoolean("canonicalWrite"))return
+    fun labels(a:JSONArray)=(0 until a.length()).joinToString{a.getString(it)}
+    Text("Smallest sets of checks for the available distinctions",style=MaterialTheme.typography.titleSmall)
+    for((key,title) in listOf("opposing" to "Contrasts against this view",
+        "supporting" to "Contrasts supporting this view","canonical" to "K07 distinctions to inspect")){
+        val group=plan.optJSONObject(key)?:continue
+        val checks=group.getJSONArray("checks")
+        Text(title+" · ${group.getInt("covered")} alternatives")
+        for(i in 0 until checks.length()){
+            val item=checks.getJSONObject(i)
+            val others=labels(item.getJSONArray("alternatives"))
+            if(key=="canonical"){
+                val family=item.getString("key")
+                val expected=row.getJSONObject("taxonomy").getJSONObject("supportedFamilies").getJSONObject(family)
+                val interval=expected.optJSONObject("range")?.let{r->
+                    " ${r.getDouble("lower")}–${r.getDouble("upper")} ${r.getString("unit")} · ${r.getString("frame")}"
+                }.orEmpty()
+                Text("$family · "+labels(expected.getJSONArray("values"))+interval+" · differs from $others")
+            }else{
+                val target=item.getInt("key")
+                TextButton(onClick={inspect(target)}){Text("Inspect region ${target+1} · $others")}
+            }
+        }
+        val unresolved=group.getJSONArray("unresolved")
+        if(unresolved.length()>0)Text("No such distinction for "+labels(unresolved))
+    }
+    if(plan.has("canonical")&&!plan.isNull("canonical"))
+        Text("K07 describes the enrolled Character. Visibility in this image still needs review.")
 }
