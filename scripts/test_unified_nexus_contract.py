@@ -166,11 +166,20 @@ def check():
     assert 'onQueryChanged(value)' in shell
     assert "FgTeraboxDocumentsProvider.PAGE_OFFSET" in workspace
     visual=(APP/"java/com/asterion/nexus/NexusVisual.kt").read_text(encoding="utf-8")
-    icon=(APP/"res/drawable-nodpi/ic_asterion_nexus.png").read_bytes()
     assert "0xFFD4D9E1" in visual, "Owner silver color is not installed"
     assert "0xFF0E1013" in visual, "Charcoal canvas is not installed"
-    assert icon.startswith(b"\x89PNG\r\n\x1a\n") and len(icon) > 50_000, "Approved raster launcher artwork missing"
-    assert (APP/"res/drawable/ic_nexus_splash.xml").is_file()
+    mark="@drawable/ic_asterion_nexus"
+    launcher="@mipmap/ic_nexus_launcher"
+    assert (APP/"res/drawable/ic_asterion_nexus.xml").is_file()
+    launcher_manifest=(APP/"AndroidManifest.xml").read_text(encoding="utf-8")
+    assert all(f'android:{attr}="{launcher}"' in launcher_manifest for attr in ("icon","roundIcon"))
+    for qualifier in ("mipmap", "mipmap-v33"):
+        layers=(APP/f"res/{qualifier}/ic_nexus_launcher.xml").read_text(encoding="utf-8")
+        assert f'<foreground android:drawable="{mark}"' in layers
+        assert '<background android:drawable="@color/nexus_launcher_charcoal"' in layers
+        assert (f'<monochrome android:drawable="{mark}"' in layers) == (qualifier=="mipmap-v33")
+    splash=(APP/"res/values-v31/styles.xml").read_text(encoding="utf-8")
+    assert f'<item name="android:windowSplashScreenAnimatedIcon">{mark}</item>' in splash
     assert 'aspectRatio(ratio)' in shell and 'contentScale=ContentScale.Fit' in shell, "Library must use native-ratio preview images"
     adaptive=(APP/"java/com/asterion/nexus/NexusAdaptiveGallery.kt").read_text(encoding="utf-8")
     assert 'else->3' in shell and 'NexusAdaptiveGallery(visible,columns' in shell and 'calculateZoom()' in adaptive and 'coerceIn(2,5)' in adaptive, "Image-first adaptive gallery and pinch density required"

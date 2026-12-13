@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- The ascending facet and flat bridge form an A; the gaps remain visible at launcher size. -->
+    <path
+        android:fillColor="#F0F2F5"
+        android:pathData="M28,74 L47.5,35 L54.5,32.5 L60,42 L55,43.5 L39.75,74 Z" />
+    <path
+        android:fillColor="#ADB8C6"
+        android:pathData="M61.75,45.75 L79.75,74 L67.5,74 L55,53.75 Z" />
+    <path
+        android:fillColor="#D6DEE8"
+        android:pathData="M47.75,61.25 L57.25,61.25 L62.75,69.75 L43.5,69.75 Z" />
+</vector>
