@@ -184,10 +184,25 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
             (result?:prior)?.optJSONObject("comparison")?.let{report->
                 report.optJSONObject("survey")?.let{bank->
                     Text("Original-resolution evidence",style=MaterialTheme.typography.titleMedium)
-                    Text("${bank.getInt("originals")} sources · ${bank.getLong("pixels")} pixels · ${bank.getInt("independentGroups")} distinct groups")
-                    Text("${bank.getJSONArray("nearDuplicates").length()} redundant observations · ${bank.getJSONArray("conflicts").length()} conflicting groups")
-                    Text(if(bank.optBoolean("rejectedOnPreservation"))"Regional correction withheld after comparison" else
-                        "${bank.getInt("supported")} supported detail relationships")
+                    if(bank.has("distinct")){
+                        Text("${bank.getInt("distinct")} distinct Character views · ${bank.getInt("redundant")} redundant")
+                        Text("Use Identification to inspect regions against another Character. Canonical identity is unchanged.")
+                    }else{
+                        Text("${bank.getInt("originals")} sources · ${bank.getLong("pixels")} pixels · ${bank.getInt("independentGroups")} distinct groups")
+                        Text("${bank.getJSONArray("nearDuplicates").length()} redundant observations · ${bank.getJSONArray("conflicts").length()} conflicting groups")
+                        Text(if(bank.optBoolean("rejectedOnPreservation"))"Regional correction withheld after comparison" else
+                            "${bank.getInt("supported")} supported detail relationships")
+                        bank.optJSONObject("lift")?.let{lift->
+                            Text("Direction-specific detail prediction · ${lift.optInt("active")} of 4 active")
+                            val rows=lift.getJSONArray("directions")
+                            for(i in 0 until rows.length()){
+                                val entry=rows.getJSONObject(i)
+                                Text(listOf("Horizontal","Vertical","Falling diagonal","Rising diagonal")[i]+" · "+
+                                    entry.getString("decision")+String.format(" · squared residual %.7f → %.7f",
+                                        entry.getDouble("priorMse"),entry.getDouble("selectedMse")))
+                            }
+                        }
+                    }
                 }
                 report.optJSONArray("contextWindows")?.let{windows->
                     if(windows.length()>1)Text("Purpose examined in ${windows.length()} context windows. Long-distance relationships may be missed.")

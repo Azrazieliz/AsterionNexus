@@ -116,7 +116,7 @@ internal object NexusRasterSurvey {
         RandomAccessFile(File(dir,"survey.lock"),"rw").use{lock->
             (lock.channel.tryLock()?:error("Original already under analysis")).use{
                 val done=File(dir,"summary")
-                read(done)?.takeIf{it.optString("sha256")==key&&it.optString("schema")=="asterion.raster-survey/1"}?.let{return it}
+                read(done)?.takeIf{it.has("lift")&&it.optString("sha256")==key&&it.optString("schema")=="asterion.raster-survey/1"}?.let{return it}
                 val decoder=checkNotNull(BitmapRegionDecoder.newInstance(file.path,false)){"Region decoder unavailable for this format"}
                 try{
                     val w=decoder.width
@@ -126,6 +126,7 @@ internal object NexusRasterSurvey {
                     var scale=1
                     while(max(w,h).toLong()>512L*scale)scale*=2
                     val weights=DoubleArray(16)
+                    val lift=Array(4){DoubleArray(28)}
                     val sums=Array(16){DoubleArray(14)}
                     var peak= -1.0
                     var focus=JSONArray()
@@ -137,7 +138,7 @@ internal object NexusRasterSurvey {
                     fun window(t:Window):JSONObject{
                         signal.throwIfCanceled()
                         val cache=File(dir,"r-${t.scale}-$edge-${t.x}-${t.y}")
-                        read(cache)?.takeIf{it.optString("sha256")==key&&it.optInt("schema")==1&&it.optInt("x")==t.x&&
+                        read(cache)?.takeIf{it.has("lift")&&it.optString("sha256")==key&&it.optInt("schema")==1&&it.optInt("x")==t.x&&
                             it.optInt("y")==t.y&&it.optInt("step")==t.scale&&it.optInt("cw")==t.w&&it.optInt("ch")==t.h}?.let{return it}
                         val x=max(0,t.x-4);val y=max(0,t.y-4)
                         val right=min((w+t.scale-1)/t.scale,t.x+t.w+4)
@@ -184,6 +185,11 @@ internal object NexusRasterSurvey {
                                     val values=cells.getJSONArray(i)
                                     for(k in 0..13)sums[i][k]+=values.getDouble(k)
                                 }
+                                val moments=r.getJSONArray("lift")
+                                for(i in 0..3){
+                                    val sample=moments.getJSONArray(i)
+                                    for(k in 0..27)lift[i][k]+=sample.getDouble(k)
+                                }
                                 val priority=r.getDouble("energy")+r.getDouble("detail")
                                 if(priority>peak){peak=priority;focus=r.getJSONArray("focus")}
                                 digest.update(p.utf8("$x,$y,${t.w},${t.h}:"+r.getString("pixelDigest")+"\n"))
@@ -200,7 +206,7 @@ internal object NexusRasterSurvey {
                     }
                     val result=JSONObject().put("schema","asterion.raster-survey/1").put("sha256",key)
                         .put("width",w).put("height",h).put("covered",covered).put("edge",edge).put("windows",count)
-                        .put("cells",cells).put("focus",focus).put("coverageDigest",p.hex(digest.digest()))
+                        .put("cells",cells).put("lift",JSONArray(lift.map{a->JSONArray(a.map{it/covered.toDouble()})})).put("focus",focus).put("coverageDigest",p.hex(digest.digest()))
                     save(done,result)
                     return result
                 }finally{decoder.recycle()}

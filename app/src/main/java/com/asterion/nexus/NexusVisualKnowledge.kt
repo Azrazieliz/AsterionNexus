@@ -536,6 +536,7 @@ internal object NexusVisualKnowledge {
                     val survey=NexusRasterSurvey.collect(c,file,session,creator.binding.revision,signal){step->
                         progress("Original ${i+1} of ${uris.size} · $step")
                     }
+                    if(type!="K04")survey.remove("lift")
                     bank.put(survey)
                     fresh.add(survey)
                 }
