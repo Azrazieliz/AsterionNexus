@@ -116,6 +116,13 @@ internal class NexusGenesisInput(private val request:ByteArray,private val reque
     val profile=requestRow.getString("profile")
     val job=requestRow.getString("job")
     val step=checkNotNull(terminal(requestRow,job,profile))
+    fun refine(targetRequest:ByteArray,targetSignature:ByteArray,previous:ByteArray?,previousSignature:ByteArray?,
+               targetKey:PublicKey,targetSpans:File):ByteArray{
+        require(key.encoded.contentEquals(targetKey.encoded)){"Refinement requires the same enrolled learning key"}
+        return bridge("advanceRefinedStored",bytes,bytes,bytes,bytes,File::class.java).invoke(null,
+            targetRequest,targetSignature,previous,previousSignature,targetKey,targetSpans,NexusCreatorSpans.MAX_BYTES,
+            request,requestSignature,progress,progressSignature,spans) as ByteArray
+    }
     val requestSha=sha(request)
     val checkpointSha=sha(progress)
     val components=source.getJSONArray("acquisitionComponents").let{a->

@@ -49,6 +49,10 @@ internal object NexusCreatorTraining {
     private fun storedAvailable() = try {
         storedBridge("advanceStored")
         storedBridge("verifyStored")
+        Class.forName("org.asterion.runtime.InitialAcquisition",false,javaClass.classLoader).getMethod("advanceRefinedStored",
+            ByteArray::class.java,ByteArray::class.java,ByteArray::class.java,ByteArray::class.java,PublicKey::class.java,
+            File::class.java,java.lang.Long.TYPE,ByteArray::class.java,ByteArray::class.java,ByteArray::class.java,ByteArray::class.java,File::class.java)
+            .also{require(java.lang.reflect.Modifier.isStatic(it.modifiers)&&it.returnType==ByteArray::class.java)}
         true
     } catch (_: NoSuchMethodException) { false }
 
@@ -178,6 +182,38 @@ internal object NexusCreatorTraining {
             }
             require(read(step).raw.contentEquals(signed.raw))
             mark(alias, step)
+        }
+
+        /** Select once, before the first numerical slice. The signed binding
+         * and device witness make pause/restart use the same parent even when
+         * another acquisition later becomes the integrated current state. */
+        fun refinement(c:Context,profile:String):JSONObject?{
+            val file=AtomicFile(File(dir,"refinement.signed"))
+            val alias=prefix+"refinement"
+            val exists=file.baseFile.exists()||File(file.baseFile.path+".bak").exists()
+            require(exists||!store().containsAlias(alias)){"Refinement binding was removed"}
+            if(!exists){
+                val parent=if((head()?:0)>0)null else NexusIntegratedExecutables.acquisition(c,profile)
+                    ?.takeIf{it.getString("job")!=id}
+                if(parent!=null)require(parent.getBoolean("complete")&&parent.getString("profile")==profile)
+                val row=JSONObject().put("schema","nexus.refinement-selection/1").put("job",id).put("profile",profile)
+                    .put("parent",parent?:JSONObject.NULL)
+                val signed=sign(p.utf8(p.canonical(row)))
+                val out=file.startWrite()
+                try{
+                    DataOutputStream(out).apply{writeInt(signed.raw.size);writeInt(signed.proof.size)
+                        write(signed.raw);write(signed.proof);flush()}
+                    file.finishWrite(out)
+                }catch(failure:Throwable){file.failWrite(out);throw failure}
+            }
+            val signed=readSigned(file,0);val row=signed.json()
+            require(row.getString("schema")=="nexus.refinement-selection/1"&&row.getString("job")==id&&row.getString("profile")==profile)
+            if(!store().containsAlias(alias)){
+                val spec=KeyGenParameterSpec.Builder(alias,KeyProperties.PURPOSE_SIGN or KeyProperties.PURPOSE_VERIFY)
+                    .setDigests(KeyProperties.DIGEST_SHA256).build()
+                KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_HMAC_SHA256,"AndroidKeyStore").apply{init(spec);generateKey()}
+            }
+            return row.optJSONObject("parent")
         }
 
         private fun mark(alias: String, step: Int) {
@@ -339,6 +375,22 @@ internal object NexusCreatorTraining {
             journal.publicKey(), journal.spans).also { it.requireTerminal(id,profile,step) }
     }
 
+    private fun <T> refinement(c:Context,journal:Journal,profile:String,signal:CancellationSignal,
+                               operation:(NexusGenesisInput?)->T):T{
+        val selected=journal.refinement(c,profile)?:return operation(null)
+        val id=selected.getString("job");require(p.uuid.matches(id))
+        return NexusCreatorDrafts(c,id).exclusive{
+            val parent=checkNotNull(fullTerminal(c,id,profile,signal)){"Refinement parent is incomplete"}
+            require(parent.requestSha==selected.getString("requestSha256")&&
+                parent.checkpointSha==selected.getString("checkpointSha256")){"Refinement parent changed"}
+            operation(parent)
+        }
+    }
+    private fun advanceStored(journal:Journal,request:Signed,previous:Signed?,parent:NexusGenesisInput?):ByteArray =
+        if(parent==null)storedBridge("advanceStored").invoke(null,request.raw,request.proof,previous?.raw,previous?.proof,
+            journal.publicKey(),journal.spans,NexusCreatorSpans.MAX_BYTES) as ByteArray
+        else parent.refine(request.raw,request.proof,previous?.raw,previous?.proof,journal.publicKey(),journal.spans)
+
     private fun verifyStored(journal: Journal, request: Signed, checkpoint: Signed) {
         storedBridge("verifyStored").invoke(null, request.raw, request.proof, checkpoint.raw, checkpoint.proof,
             journal.publicKey(), journal.spans, NexusCreatorSpans.MAX_BYTES)
@@ -454,21 +506,20 @@ internal object NexusCreatorTraining {
                 journal.commit(0, sign(raw))
             }
         }
+        return refinement(c,journal,"E07",signal){parent->
         val head = writingHead(journal, id, reviewed, signal)
         var step = head.step
         var previous = head.previous
         val key = journal.publicKey()
         val requestSha = sha(head.approved.raw)
         val signer = sha(key.encoded)
-        val method = storedBridge("advanceStored")
         val deadline = android.os.SystemClock.elapsedRealtime() + 180000L
         while (step < NexusGenesisWriting.STEPS && android.os.SystemClock.elapsedRealtime() < deadline) {
             progress("Private Writing curriculum · step " + step + "/" + NexusGenesisWriting.STEPS)
             approve()
             val next = step + NexusGenesisWriting.SLICE
             val pending = journal.staged(next)
-            val bytes = pending?.raw ?: method.invoke(null, head.approved.raw, head.approved.proof,
-                previous?.raw, previous?.proof, key, journal.spans, NexusCreatorSpans.MAX_BYTES) as ByteArray
+            val bytes = pending?.raw ?: advanceStored(journal,head.approved,previous,parent)
             require(bytes.size in 1..RESULT)
             signal.throwIfCanceled()
             NexusGenesisWriting.checkpoint(head.request, JSONObject(NexusGenesisInput.exact(bytes, RESULT)),
@@ -481,7 +532,8 @@ internal object NexusCreatorTraining {
             previous = signed
             step = next
         }
-        return writingResult(journal, head.copy(step = step, previous = previous), signal)
+        writingResult(journal, head.copy(step = step, previous = previous), signal).put("cumulative",parent!=null)
+        }
     }
 
     /** Separate from the prior one-stage sandbox; no broad profile fallback.
@@ -588,11 +640,11 @@ internal object NexusCreatorTraining {
                     journal.commit(0, sign(raw))
                 }
             }
+            refinement(c,journal,route.profile,signal){parent->
             val head = fullHead(journal, route, id, signal, expected)
             val signer = journal.publicKey()
             val signerSha = sha(signer.encoded)
             val requestSha = sha(head.approved.raw)
-            val method = storedBridge("advanceStored")
             val deadline = android.os.SystemClock.elapsedRealtime() + 180000L
             var previous = head.previous
             var step = head.step
@@ -602,8 +654,7 @@ internal object NexusCreatorTraining {
                     route.roles[(next - 1) % route.roles.size].replace('-', ' '))
                 authorize()
                 val pending = journal.staged(next)
-                val bytes = pending?.raw ?: method.invoke(null, head.approved.raw, head.approved.proof,
-                    previous?.raw, previous?.proof, signer, journal.spans, NexusCreatorSpans.MAX_BYTES) as ByteArray
+                val bytes = pending?.raw ?: advanceStored(journal,head.approved,previous,parent)
                 signal.throwIfCanceled()
                 NexusFullAcquisition.checkpoint(route, head.request, JSONObject(NexusGenesisInput.exact(bytes, RESULT)),
                     next, requestSha, signerSha, previous?.let { sha(it.raw) })
@@ -623,6 +674,8 @@ internal object NexusCreatorTraining {
                 .put("step",step).put("steps",route.steps).put("complete",step == route.steps)
                 .put("requestSha256",requestSha).put("checkpointSha256",sha(checkNotNull(previous).raw))
                 .put("packageCreated",false).put("qualityVerified",false).put("accepted",false)
+                .put("cumulative",parent!=null)
+            }
         }
     }
 

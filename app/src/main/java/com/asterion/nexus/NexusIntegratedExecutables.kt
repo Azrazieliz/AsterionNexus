@@ -245,7 +245,7 @@ internal object NexusIntegratedExecutables {
     /** Publication is an atomic index change after native verification. Files
      * from an incomplete transaction are never selected by directory ordering. */
     fun install(c: Context, profile: String, source: File, granted: NexusNativeTaskOptions.Admission,
-                signal: CancellationSignal): Revision = locked(c, profile) { directory ->
+                signal: CancellationSignal, candidateBaseline:String? = null): Revision = locked(c, profile) { directory ->
         val identity = state(directory, profile)
         val opening=attenuate(granted,identity)
         require(source.isFile && source.length() in 1..opening.maximumStoreBytes)
@@ -290,8 +290,23 @@ internal object NexusIntegratedExecutables {
             .put("sha256", sha).put("bytes", target.length()).put("opening", opening(opening))
         val selected = Revision(binding(row), opening, row.getString("manifestChunk"))
         inspect(c, target, selected, signal)
-        write(File(directory, "$sha.json"), row)
         val revisions = identity.getJSONArray("revisions")
+        if(candidateBaseline!=null){
+            require(p.sha.matches(candidateBaseline)&&candidateBaseline!=sha&&revisions.length()>0&&
+                revisions.getString(revisions.length()-1)==candidateBaseline){"Operational baseline changed during refinement"}
+            row.put("baselineSha256",candidateBaseline).put("evaluationState","pending-independent-comparison")
+                .put("qualityAccepted",false)
+            write(File(directory,"$sha.json"),row)
+            val candidates=identity.optJSONArray("candidates")?:JSONArray()
+            require(candidates.length()<256){"Pending learned revisions require evaluation before further retention"}
+            if((0 until candidates.length()).none{candidates.getString(it)==sha})candidates.put(sha)
+            identity.put("candidates",candidates)
+            identity.optJSONObject("learning")?.put("detail",
+                "Cumulative candidate retained. Independent comparison is pending; the operational revision remains available.")
+            write(File(directory,"identity.json"),identity)
+            return@locked selected
+        }
+        write(File(directory, "$sha.json"), row)
         if ((0 until revisions.length()).none { revisions.getString(it) == sha }) revisions.put(sha)
         identity.put("learning", JSONObject.NULL)
         identity.put("security",JSONObject().put("revokedKeys",opening.trust.optJSONArray("revokedKeys")?:JSONArray())

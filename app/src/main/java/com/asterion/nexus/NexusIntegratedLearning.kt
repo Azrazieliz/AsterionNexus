@@ -160,7 +160,7 @@ internal object NexusIntegratedLearning {
                                 receipt.getBoolean("closureVerified")&&!receipt.getBoolean("published"))
                         }
                         signal.throwIfCanceled()
-                        NexusIntegratedExecutables.install(c,profile,candidate,admission,signal)
+                        NexusIntegratedExecutables.install(c,profile,candidate,admission,signal,old?.binding?.sha)
                         mark(marker,digest)
                     } finally {source.delete();candidate.delete()}
                 }

@@ -30,8 +30,8 @@ RUNTIME = {"libasterion_store.so", "libasterion_accel.so"}
 QAIRT_SHA = "e821833cff67b0c55a413c920658cf9132a92e06309b6c26900149fd1a8809da"
 MAX_META = 1024 * 1024
 # Reviewed isolated Files source, not a floating branch, build or product acceptance result.
-FILES_COMMIT = "c24683cf11b21ca1d2e8079778ec48f402e91c1f"
-FILES_TREE = "ba34186628acaba63c3815516dfc09764e3cbbed"
+FILES_COMMIT = "abd73edb3ad0d64c1ab93c7961979b238d729347"
+FILES_TREE = "32b11454d43dc155c982e9da0697bd39026d47fc"
 LOCK_SHA = "280b0bb21feed6441b97d1e7eccf16bc96c9e47ca6127313ec7539fa78ac73b7"
 MANIFEST_SHA = "fe23393a1eac639d85c70881be1647dc3adb15c16ad653cbbd9af3cee5c16a86"
 RECEIPT_ASSET = "assets/asterion/native-build-receipt.json"
@@ -137,6 +137,7 @@ INITIAL_DIR = INITIAL_KEY + b"Ljava/io/File;J"
 INITIAL_PUBLIC = {
     b"advance": b"(" + INITIAL_KEY + b")[B",
     b"advanceStored": b"(" + INITIAL_DIR + b")[B",
+    b"advanceRefinedStored": b"(" + INITIAL_DIR + b"[B[B[B[BLjava/io/File;)[B",
     b"verifyStored": b"(" + INITIAL_DIR + b")V",
     b"continueStored": b"(" + INITIAL_DIR + b"[B)[B",
     b"inspectFirstStored": b"(" + INITIAL_DIR + b")[B",
@@ -146,6 +147,7 @@ INITIAL_PUBLIC = {
 INITIAL_NATIVE = {
     b"advance0": b"([B[B[B)[B",
     b"stored0": b"([B[B[B[BJZ)[B",
+    b"refined0": b"([B[B[B[BJ[B[B[B)[B",
     b"sequence0": b"([B[B[B[BJ[B)[B",
     b"genesis0": b"([B[B[B[BJ[BJJ[BLjava/io/OutputStream;[[B)[B",
 }
@@ -161,7 +163,7 @@ RESOLVER_VERIFY_NATIVE = {b"verify0": b"([B[B[BJ[B[B[BJ[B[B[B[B[B)[B"}
 
 # Deliberately unavailable until an exact, independently reviewed Files
 # commit AND tree enable the Creator bridge. Never infer it from input bytes.
-CREATOR_PAIR = ("c24683cf11b21ca1d2e8079778ec48f402e91c1f", "ba34186628acaba63c3815516dfc09764e3cbbed")
+CREATOR_PAIR = ("abd73edb3ad0d64c1ab93c7961979b238d729347", "32b11454d43dc155c982e9da0697bd39026d47fc")
 CREATOR_INPUTS = PAIR_INPUTS + b"[B[B[BLjava/security/PublicKey;"
 RESOLVER_CREATOR = {
     b"lowerOperationalCreatorStored": PAIR_INPUTS + b"Ljava/io/OutputStream;)[B",
