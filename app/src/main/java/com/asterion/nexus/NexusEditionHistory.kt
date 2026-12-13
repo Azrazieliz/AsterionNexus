@@ -48,7 +48,7 @@ internal fun NexusEditionHistory(profile:String,refresh:Int){
         TextButton(enabled=running==null,onClick={select(null)}){Text("Recheck learning and recover missing optimizer state")}
     }
     if(!current.attached){
-        Text("Requires the signed learning index and matching weight spans. If all optimizer files are absent, the next full refinement starts fresh moments.",style=MaterialTheme.typography.bodySmall)
+        Text("Requires the signed learning index and matching weight spans. The next full refinement starts fresh moments only for parameters with missing optimizer files. All surviving spans must authenticate.",style=MaterialTheme.typography.bodySmall)
         OutlinedButton(enabled=running==null,onClick={select(null)}){Text("Verify and reconnect learning")}
     }
     if(entries.size>1){

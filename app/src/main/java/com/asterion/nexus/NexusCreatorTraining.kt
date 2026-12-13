@@ -146,7 +146,8 @@ internal object NexusCreatorTraining {
             val prior=NexusIntegratedExecutables.operationalJournal(c,profile)
             if(prior!=null){
                 val intact=try{
-                    val origin=fullTerminal(c,prior.getString("job"),profile,signal)
+                    val origin=if(prior.optBoolean("weightsOnly"))weightParent(c,prior.getString("job"),profile,null,signal)
+                        else fullTerminal(c,prior.getString("job"),profile,signal)
                     origin!=null&&origin.requestSha==prior.getString("requestSha256")&&
                         origin.checkpointSha==prior.getString("checkpointSha256")
                 }catch(cancel:android.os.OperationCanceledException){throw cancel}
@@ -473,6 +474,7 @@ internal object NexusCreatorTraining {
         val mapped=mutableSetOf<String>()
         require(params.length()>0&&params.length()==names.length())
         val buffer=ByteArray(65536)
+        var missingMoment=false
         for(wire in params.keys()){
             val row=params.getJSONObject(wire)
             val name=names.getString(wire)
@@ -484,7 +486,9 @@ internal object NexusCreatorTraining {
                     require(p.canonical(actual.get(field))==p.canonical(tensor.get(field))){"Imported weight differs from the signed learning index"}
             }
             for(key in listOf("first","second","tensor")){
-                val spans=row.getJSONObject(key).getJSONArray("nativeSpans")
+                val slot=row.getJSONObject(key)
+                var complete=true
+                val spans=slot.getJSONArray("nativeSpans")
                 require(spans.length()>0)
                 val full=MessageDigest.getInstance("SHA-256")
                 var bytes=0L
@@ -494,8 +498,9 @@ internal object NexusCreatorTraining {
                     val hash=NexusGenesisInput.hash(part.getString("sha256"))
                     val file=File(journal.spans,"acquisition-span-"+hash)
                     require(file.canonicalFile==file)
-                    if(key!="tensor"){
-                        require(!file.exists()){"Partial optimizer state must be recovered intact"}
+                    if(key!="tensor"&&java.nio.file.Files.notExists(file.toPath(),java.nio.file.LinkOption.NOFOLLOW_LINKS)){
+                        missingMoment=true
+                        complete=false
                         continue
                     }
                     val n=part.getLong("bytes")
@@ -513,9 +518,10 @@ internal object NexusCreatorTraining {
                     }
                     require(p.hex(sha.digest())==hash&&p.hex(native.digest())==part.getString("nativeDigest"))
                 }
-                if(key=="tensor")require(bytes==tensor.getLong("bytes")&&p.hex(full.digest())==tensor.getString("sha256"))
+                if(complete)require(bytes==slot.getLong("bytes")&&p.hex(full.digest())==slot.getString("sha256"))
             }
         }
+        require(missingMoment){"Complete optimizer files require ordinary authenticated readback"}
         if(weights!=null)require(weights.keys().asSequence().toSet()==mapped)
         return source
     }

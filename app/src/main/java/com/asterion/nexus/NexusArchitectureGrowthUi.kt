@@ -20,6 +20,7 @@ internal fun NexusArchitectureGrowthUi(profile:String){
     var edges by remember(profile){mutableStateOf(emptyList<NexusArchitectureEvolution.Edge>())}
     var edge by remember(profile){mutableStateOf<NexusArchitectureEvolution.Edge?>(null)}
     var mirrors by remember(profile){mutableStateOf(emptyList<NexusArchitectureEvolution.Edge>())}
+    var replace by remember(profile){mutableStateOf(false)}
     var width by remember(profile){mutableStateOf("64")}
     var depth by remember(profile){mutableStateOf("1")}
     var heads by remember(profile){mutableStateOf("0")}
@@ -49,18 +50,26 @@ internal fun NexusArchitectureGrowthUi(profile:String){
         TextButton(onClick={menu=true},enabled=!busy){Text(edge?.label?:"No eligible learned feature edge")}
         DropdownMenu(expanded=menu,onDismissRequest={menu=false},modifier=Modifier.heightIn(max=300.dp)){
             for(item in edges)DropdownMenuItem(text={Text(item.label+" · "+item.id)},onClick={
-                edge=item;width=item.channels.toString();heads="0";mirrors=emptyList();menu=false
+                edge=item;replace=false;width=item.channels.toString();heads="0";mirrors=emptyList();menu=false
                 spatialKernel=if(item.rank==4&&minOf(item.spatialWidth,item.spatialHeight)==1)"1" else "3"
             })
         }
     }
     OutlinedTextField(width,{width=it},label={Text("Branch width")},singleLine=true,enabled=!busy)
-    OutlinedTextField(depth,{depth=it},label={Text("Residual layers")},singleLine=true,enabled=!busy)
+    OutlinedTextField(depth,{depth=it},label={Text("Layers")},singleLine=true,enabled=!busy)
     if(edge?.rank==4)OutlinedTextField(spatialKernel,{spatialKernel=it},label={Text("Spatial kernel · positive odd size")},singleLine=true,enabled=!busy)
     else OutlinedTextField(heads,{heads=it},label={Text("Attention heads · 0 disables attention")},singleLine=true,enabled=!busy)
     val current=edge
     if(current!=null){
-        val available=NexusArchitectureEvolution.mirrorEdges(checkNotNull(parent),current)
+        val nonlinear=setOf("silu","gelu","tanh")
+        if(current.operator in nonlinear){
+            Row{
+                Checkbox(replace,{replace=it;mirrors=emptyList()},enabled=!busy)
+                Text("Replace the "+current.operator+" representation")
+            }
+            if(replace)Text("This removes the old activation. A new trainable bottleneck uses its input and supplies all downstream consumers. Behavior changes immediately. Keep the current edition until independent preservation and improvement checks pass.")
+        }
+        val available=NexusArchitectureEvolution.mirrorEdges(checkNotNull(parent),current).filter{!replace||it.operator in nonlinear}
         if(available.isNotEmpty()){
             Text("Shared graph connections use the same trained branch. Select at most one matching edge in each graph. Shared visual encoders and decoders must include every corresponding teaching path; native admission checks the complete production layout.")
             for(item in available){
@@ -77,13 +86,13 @@ internal fun NexusArchitectureGrowthUi(profile:String){
         busy=true;message=""
         try{
             withContext(Dispatchers.IO){NexusArchitectureEvolution.select(c,profile,checkNotNull(parent),checkNotNull(current),
-                width.toInt(),depth.toInt(),heads.toInt(),mirrors,spatialKernel.toInt())}
+                width.toInt(),depth.toInt(),heads.toInt(),mirrors,spatialKernel.toInt(),replace)}
             selected=withContext(Dispatchers.IO){NexusIntegratedExecutables.expansion(c,profile)}
             message="The constructed extension will be enrolled with the next approved originals."
         }catch(cancel:CancellationException){throw cancel}
         catch(problem:Exception){message=problem.message?:"The extension could not be admitted"}
         finally{busy=false}
-    }}){Text("Use extension for next learning run")}
+    }}){Text("Use architecture for next learning run")}
     if(selected!=null)TextButton(enabled=!busy,onClick={scope.launch{
         try{withContext(Dispatchers.IO){NexusIntegratedExecutables.selectExpansion(c,profile,null)};selected=null}
         catch(cancel:CancellationException){throw cancel}

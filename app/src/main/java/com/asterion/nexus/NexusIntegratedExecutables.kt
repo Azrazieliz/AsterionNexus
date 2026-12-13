@@ -237,7 +237,7 @@ internal object NexusIntegratedExecutables {
                 signal.throwIfCanceled()
                 val restored=(old?:journal).put("weightsOnly",weightsOnly)
                 if(weightsOnly){
-                    restored.put("optimizerOrigin","Fresh zero moments on the next full-job refinement. Previous optimizer files unavailable.")
+                    restored.put("optimizerOrigin","Only incomplete optimizer pairs restart. Complete signed pairs retain their clocks.")
                     s.remove("refinementFocus");s.remove("retryBasis")
                 }else restored.remove("optimizerOrigin")
                 write(file,row.put("journal",restored))

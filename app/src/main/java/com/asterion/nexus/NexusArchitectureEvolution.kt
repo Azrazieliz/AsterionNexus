@@ -13,7 +13,7 @@ import java.util.UUID
 internal object NexusArchitectureEvolution {
     private val p=NexusCorpusProtocol
     data class Edge(val graph:String,val id:String,val channels:Int,val positions:Long,val rank:Int,
-                    val spatialHeight:Int=0,val spatialWidth:Int=0) {
+                    val spatialHeight:Int=0,val spatialWidth:Int=0,val operator:String="") {
         val label get()=graph.replace('-',' ')+" · "+channels+" features · "+
             if(rank==4)"$spatialWidth × $spatialHeight" else "$positions positions"
     }
@@ -37,7 +37,7 @@ internal object NexusArchitectureEvolution {
                 for(axis in 0 until shape.length())if(axis!=if(spatial)1 else shape.length()-1)
                     positions=Math.multiplyExact(positions,shape.getLong(axis))
                 if(channels>0&&positions>0)result.add(Edge(name,node.getString("id"),channels,positions,shape.length(),
-                    if(spatial)shape.getInt(2)else 0,if(spatial)shape.getInt(3)else 0))
+                    if(spatial)shape.getInt(2)else 0,if(spatial)shape.getInt(3)else 0,node.getString("op")))
             }
         }
         return result
@@ -47,13 +47,17 @@ internal object NexusArchitectureEvolution {
         .filter{it.graph!=edge.graph&&it.channels==edge.channels&&it.rank==edge.rank}
 
     fun select(c:Context,profile:String,parent:JSONObject,edge:Edge,width:Int,depth:Int,heads:Int,
-               mirrors:List<Edge> = emptyList(),spatialKernel:Int=3){
+               mirrors:List<Edge> = emptyList(),spatialKernel:Int=3,replace:Boolean=false){
         require(width>0&&depth>0&&heads>=0&&(heads==0||width%heads==0))
         require(edge in edges(parent))
         require(mirrors.all{it in mirrorEdges(parent,edge)}&&
             mirrors.map{it.graph}.distinct().size==mirrors.size)
         val component=JSONObject().put("id",UUID.randomUUID().toString()).put("graph",edge.graph).put("edge",edge.id)
             .put("width",width).put("depth",depth).put("attentionHeads",heads).put("causal",edge.rank!=4)
+        if(replace){
+            require((mirrors+edge).all{it.rank in 2..3&&it.operator in setOf("silu","gelu","tanh")})
+            component.put("representation","replace-activation/1")
+        }
         if(edge.rank==4){require(heads==0&&spatialKernel>0&&spatialKernel%2==1);component.put("spatialKernel",spatialKernel)}
         if(mirrors.isNotEmpty())component.put("mirrors",JSONArray().apply{
             for(mirror in mirrors)put(JSONObject().put("graph",mirror.graph).put("edge",mirror.id))
@@ -65,7 +69,7 @@ internal object NexusArchitectureEvolution {
             NexusSymbolicRequest.value(plan)).toString(Charsets.UTF_8))
         val growth=expanded.getJSONObject("architecture").getJSONObject("source").getJSONObject("nativeEvolution")
         val selected=JSONObject().put("plan",plan).put("parentRequest",NexusCreatorTraining.architectureSourceDigest(c,profile))
-            .put("parametersAdded",growth.getLong("newLearnedParameters")).put("description",edge.label)
+            .put("parametersAdded",growth.getLong("newLearnedParameters")).put("description",if(replace)"Replace "+edge.operator+" · "+edge.label else edge.label)
         NexusIntegratedExecutables.selectExpansion(c,profile,selected)
     }
 
