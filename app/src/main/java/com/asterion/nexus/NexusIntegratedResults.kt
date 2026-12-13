@@ -137,13 +137,22 @@ internal object NexusIntegratedResults {
         }finally{if(directory.exists())directory.deleteRecursively()}
     }
     fun retainCanvas(c:Context,pin:NexusPrivateReviewSource.Binding,source:File,record:JSONObject){
-        require(pin.kind=="integrated"&&pin.profile in setOf("E01","E02")&&record.getString("revision")==pin.revision)
+        require(pin.kind=="integrated"&&pin.profile in setOf("E01","E02"))
+        retainStream(c,pin,source,record,"png","image/png","Canvas ${record.getInt("width")} × ${record.getInt("height")}")
+    }
+    fun retainSound(c:Context,pin:NexusPrivateReviewSource.Binding,source:File,record:JSONObject){
+        require(pin.kind=="integrated"&&pin.profile=="E05")
+        retainStream(c,pin,source,record,"wav","audio/wav","Arrangement · ${record.getInt("bars")} bars")
+    }
+    private fun retainStream(c:Context,pin:NexusPrivateReviewSource.Binding,source:File,record:JSONObject,
+                             suffix:String,mime:String,title:String){
+        require(record.getString("revision")==pin.revision&&record.getString("executable")==pin.sha)
         NexusIntegratedExecutables.retained(c,pin)
         val id=UUID.randomUUID().toString()
         val dir=File(root(c),"pending-$id")
         require(dir.mkdir())
         try{
-            val target=File(dir,"output-0.png")
+            val target=File(dir,"output-0.$suffix")
             val digest=MessageDigest.getInstance("SHA-256")
             require(source.length() in 1..MAX)
             target.outputStream().use{out->
@@ -159,8 +168,8 @@ internal object NexusIntegratedResults {
             }
             val sha=p.hex(digest.digest())
             require(target.length()==source.length())
-            val asset=JSONObject().put("name","Canvas ${record.getInt("width")} × ${record.getInt("height")}")
-                .put("mime","image/png").put("file",target.name).put("bytes",target.length()).put("sha256",sha)
+            val asset=JSONObject().put("name",title)
+                .put("mime",mime).put("file",target.name).put("bytes",target.length()).put("sha256",sha)
             val receipt=JSONObject().put("schema","nexus.generated-content/1").put("id",id).put("profile",pin.profile)
                 .put("namespace",pin.namespace).put("revision",pin.revision).put("executableSha256",pin.sha)
                 .put("created",System.currentTimeMillis()).put("files",JSONArray().put(asset)).put("nativeResult",record)

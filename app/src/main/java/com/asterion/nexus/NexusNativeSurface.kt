@@ -452,6 +452,14 @@ internal class NexusNativeSurface(
             }
         }
         view=surface
+        if(integratedExecutable&&privateReview?.profile=="E05"){
+            val sourcePin=checkNotNull(privateReview)
+            panel.addView(Button(activity).apply{
+                text="Arrange and continue a score"
+                setOnClickListener{activity.startActivity(Intent(activity,NexusArrangementActivity::class.java)
+                    .setData(NexusPrivateReviewSource.uri(activity,sourcePin)))}
+            })
+        }
         if(integratedExecutable&&privateReview?.profile=="E08"){
             val sourcePin=checkNotNull(privateReview)
             panel.addView(Button(activity).apply{

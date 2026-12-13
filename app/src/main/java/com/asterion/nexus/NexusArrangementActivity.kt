@@ -1,0 +1,83 @@
+package com.asterion.nexus
+
+import android.os.Bundle
+import android.os.CancellationSignal
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.*
+import org.json.JSONObject
+
+class NexusArrangementActivity:ComponentActivity(){
+    override fun onCreate(savedInstanceState:Bundle?){
+        super.onCreate(savedInstanceState)
+        val pin=NexusPrivateReviewSource.parse(this,requireNotNull(intent.data))
+        require(pin.kind=="integrated"&&pin.profile=="E05")
+        setContent{MaterialTheme{Arrange(pin)}}
+    }
+    @Composable private fun Arrange(pin:NexusPrivateReviewSource.Binding){
+        val scope=rememberCoroutineScope()
+        var brief by remember{mutableStateOf("")}
+        var score by remember{mutableStateOf("")}
+        var tempo by remember{mutableStateOf("120")}
+        var beats by remember{mutableStateOf("4")}
+        var bars by remember{mutableStateOf("1")}
+        var seed by remember{mutableStateOf("1")}
+        var status by remember{mutableStateOf("")}
+        var chosen by remember{mutableStateOf<JSONObject?>(null)}
+        var artists by remember{mutableStateOf(emptyList<JSONObject>())}
+        var job by remember{mutableStateOf<CancellationSignal?>(null)}
+        DisposableEffect(Unit){onDispose{job?.cancel()}}
+        LaunchedEffect(Unit){artists=withContext(Dispatchers.IO){NexusVisualKnowledge.list(applicationContext,"E05")}}
+        Surface(Modifier.fillMaxSize()){
+            Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(18.dp),
+                verticalArrangement=Arrangement.spacedBy(10.dp)){
+                TextButton(onClick={finish()}){Text("‹  Workspace")}
+                Text("Arrange a score",style=MaterialTheme.typography.headlineSmall)
+                Text("Use one section per line. Separate optional alternatives with |. The acquired form and score heads must agree to replace the first choice. Tempo controls section boundaries. Timing inside a phrase depends on learning.")
+                val idle=job==null
+                OutlinedTextField(brief,{brief=it},enabled=idle,label={Text("Sound brief · up to 94 UTF-8 bytes")})
+                OutlinedTextField(score,{score=it},enabled=idle,minLines=3,label={Text("Score sections")})
+                Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                    OutlinedTextField(tempo,{tempo=it},Modifier.weight(1f),enabled=idle,label={Text("BPM")})
+                    OutlinedTextField(beats,{beats=it},Modifier.weight(1f),enabled=idle,label={Text("Beats")})
+                    OutlinedTextField(bars,{bars=it},Modifier.weight(1f),enabled=idle,label={Text("Bars each")})
+                }
+                OutlinedTextField(seed,{seed=it.take(128)},enabled=idle,label={Text("Seed")})
+                for(a in artists)Row{
+                    Checkbox(chosen===a,{chosen=if(it)a else null},enabled=idle)
+                    Text(NexusVisualKnowledge.label(a))
+                }
+                Text("Repeat identical settings to resume. Each new window reads the prior 512 stereo frames. The retained WAV uses 16 kHz, 24-bit PCM.")
+                if(idle)Button(enabled=brief.isNotBlank()&&score.isNotBlank()&&seed.isNotBlank(),onClick={
+                    val signal=CancellationSignal()
+                    job=signal;status="Opening the acquired Sound edition"
+                    scope.launch{
+                        try{
+                            val lines=score.lines().filter{it.isNotBlank()}
+                            val options=listOf(tempo,beats,bars).map{it.trim().toInt()}
+                            withContext(Dispatchers.IO){
+                                NexusArrangement.run(applicationContext,pin,brief.trim(),lines,options[0],options[1],options[2],seed,chosen,signal){step->
+                                    scope.launch(Dispatchers.Main){if(job===signal)status=step}
+                                }
+                            }
+                            status="WAV retained for listening and review"
+                        }catch(e:CancellationException){throw e}
+                        catch(e:Exception){status=if(signal.isCanceled)"Stopped. Completed windows retained." else e.message?:"Arrangement incomplete"}
+                        catch(_:LinkageError){status="Native runtime unavailable"}
+                        finally{job=null}
+                    }
+                }){Text("Generate or resume")}
+                else TextButton(onClick={job?.cancel()}){Text("Stop and keep progress")}
+                Text(status)
+                TextButton(onClick={startActivity(NexusExecutableResultsActivity.intent(this@NexusArrangementActivity,pin.profile))}){Text("Open results and export")}
+            }
+        }
+    }
+}
