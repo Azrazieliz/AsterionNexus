@@ -137,7 +137,8 @@ internal object NexusIntegratedLearning {
                         val chunks=metadata.getJSONArray("chunks")
                         source.inputStream().use { NexusGenesisJobs.verifyStream(it,source.length(),chunks,true,signal::throwIfCanceled) }
                         val public=NexusExecutableKeys.publicKey(c)
-                        val old=NexusIntegratedExecutables.current(c,profile,signal)?.takeIf{it.binding.namespace==namespace}
+                        val baseline=NexusIntegratedExecutables.current(c,profile,signal)
+                        val old=baseline?.takeIf{it.binding.namespace==namespace}
                         val opening=JSONObject().put("trustedKeys",JSONObject().put(namespace,JSONArray().put(public)))
                             .put("minimumEpochs",JSONObject().put(namespace,
                                 old?.admission?.trust?.optJSONObject("minimumEpochs")?.optLong(namespace,0L)?:epoch))
@@ -160,7 +161,7 @@ internal object NexusIntegratedLearning {
                                 receipt.getBoolean("closureVerified")&&!receipt.getBoolean("published"))
                         }
                         signal.throwIfCanceled()
-                        NexusIntegratedExecutables.install(c,profile,candidate,admission,signal,old?.binding?.sha)
+                        NexusIntegratedExecutables.install(c,profile,candidate,admission,signal,baseline?.binding?.sha)
                         mark(marker,digest)
                     } finally {source.delete();candidate.delete()}
                 }
