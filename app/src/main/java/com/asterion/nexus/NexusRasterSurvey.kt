@@ -109,13 +109,13 @@ internal object NexusRasterSurvey {
 
     @Suppress("DEPRECATION")
     fun collect(c:Context,file:File,session:NativePackage,revision:String,signal:CancellationSignal,
-                progress:(String)->Unit):JSONObject{
+                landmarks:Boolean,progress:(String)->Unit):JSONObject{
         val key=file.nameWithoutExtension
         require(p.sha.matches(key)&&file==File(root(c),"$key.source"))
         val dir=File(root(c),key).also{require(it.isDirectory||it.mkdirs()||it.isDirectory)}
         RandomAccessFile(File(dir,"survey.lock"),"rw").use{lock->
             (lock.channel.tryLock()?:error("Original already under analysis")).use{
-                val done=File(dir,"summary")
+                val done=File(dir,if(landmarks)"summary-corners" else "summary")
                 read(done)?.takeIf{it.has("lift")&&it.optString("sha256")==key&&it.optString("schema")=="asterion.raster-survey/1"}?.let{return it}
                 val decoder=checkNotNull(BitmapRegionDecoder.newInstance(file.path,false)){"Region decoder unavailable for this format"}
                 try{
@@ -125,6 +125,18 @@ internal object NexusRasterSurvey {
                     val edge=if(Runtime.getRuntime().maxMemory()>=(256L shl 20))256 else 128
                     var scale=1
                     while(max(w,h).toLong()>512L*scale)scale*=2
+                    val peaks=Array(16){mutableListOf<JSONArray>()}
+                    fun mergePoints(points:JSONArray){
+                        for(i in 0 until points.length()){
+                            val point=points.getJSONArray(i)
+                            val x=point.getInt(0);val y=point.getInt(1)
+                            require(x in 0 until w&&y in 0 until h&&point.getString(2).length==16)
+                            val slot=peaks[4*(4*y/h)+4*x/w]
+                            slot.add(point)
+                            slot.sortByDescending{it.getDouble(3)}
+                            if(slot.size>3)slot.removeAt(3)
+                        }
+                    }
                     val weights=DoubleArray(16)
                     val lift=Array(4){DoubleArray(28)}
                     val sums=Array(16){DoubleArray(14)}
@@ -137,7 +149,7 @@ internal object NexusRasterSurvey {
                     val options=BitmapFactory.Options().apply{inScaled=false;inPreferredConfig=Bitmap.Config.ARGB_8888}
                     fun window(t:Window):JSONObject{
                         signal.throwIfCanceled()
-                        val cache=File(dir,"r-${t.scale}-$edge-${t.x}-${t.y}")
+                        val cache=File(dir,"r-${t.scale}-$edge-${t.x}-${t.y}"+if(landmarks&&t.scale==1)"-corners" else "")
                         read(cache)?.takeIf{it.has("lift")&&it.optString("sha256")==key&&it.optInt("schema")==1&&it.optInt("x")==t.x&&
                             it.optInt("y")==t.y&&it.optInt("step")==t.scale&&it.optInt("cw")==t.w&&it.optInt("ch")==t.h}?.let{return it}
                         val x=max(0,t.x-4);val y=max(0,t.y-4)
@@ -152,7 +164,7 @@ internal object NexusRasterSurvey {
                         }finally{bitmap.recycle()}
                         val q=JSONObject().put("method","nativeRasterSurvey").put("expected",revision)
                             .put("sha256",key).put("width",w).put("height",h).put("step",t.scale)
-                            .put("x",t.x).put("y",t.y).put("cw",t.w).put("ch",t.h).put("rgba",bytes)
+                            .put("landmarks",landmarks).put("x",t.x).put("y",t.y).put("cw",t.w).put("ch",t.h).put("rgba",bytes)
                         val result=JSONObject(session.request(q.toString()))
                         require(result.getString("sha256")==key&&result.getString("pixelDigest")==p.digest(bytes))
                         save(cache,result)
@@ -180,6 +192,7 @@ internal object NexusRasterSurvey {
                             for(x in first(x0,w) until first(x0+1,w) step edge){
                                 val t=Window(x,y,min(edge,w-x),min(edge,h-y),1)
                                 val r=window(t)
+                                if(landmarks)mergePoints(r.getJSONArray("landmarks"))
                                 val cells=r.getJSONArray("cells")
                                 for(i in 0..15){
                                     val values=cells.getJSONArray(i)
@@ -207,6 +220,7 @@ internal object NexusRasterSurvey {
                     val result=JSONObject().put("schema","asterion.raster-survey/1").put("sha256",key)
                         .put("width",w).put("height",h).put("covered",covered).put("edge",edge).put("windows",count)
                         .put("cells",cells).put("lift",JSONArray(lift.map{a->JSONArray(a.map{it/covered.toDouble()})})).put("focus",focus).put("coverageDigest",p.hex(digest.digest()))
+                    if(landmarks)result.put("landmarks",JSONArray(peaks.flatMap{it}))
                     save(done,result)
                     return result
                 }finally{decoder.recycle()}

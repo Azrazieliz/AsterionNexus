@@ -533,7 +533,7 @@ internal object NexusVisualKnowledge {
                     progress("Preserving original ${i+1} of ${uris.size}")
                     val file=NexusRasterSurvey.capture(c,uri,signal)
                     require(known.add(file.nameWithoutExtension)){"Repeated original at position ${i+1}"}
-                    val survey=NexusRasterSurvey.collect(c,file,session,creator.binding.revision,signal){step->
+                    val survey=NexusRasterSurvey.collect(c,file,session,creator.binding.revision,signal,type=="K01"){step->
                         progress("Original ${i+1} of ${uris.size} · $step")
                     }
                     if(type!="K04")survey.remove("lift")

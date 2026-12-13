@@ -38,7 +38,7 @@ class NexusRegionComparisonActivity:ComponentActivity(){
         val file=NexusRasterSurvey.capture(this,uri,signal)
         val view=NexusVisualKnowledge.projection(this,Uri.fromFile(file),signal,true)
         return NexusVisualKnowledge.read(this,pin,signal){session->
-            val survey=NexusRasterSurvey.collect(this,file,session,pin.revision,signal,progress)
+            val survey=NexusRasterSurvey.collect(this,file,session,pin.revision,signal,true,progress)
             require(view.getString("sha256")==survey.getString("sha256"))
             val q=JSONObject().put("method","nativeRegionalComparison").put("expected",pin.revision)
                 .put("survey",survey).put("roster",roster).put("media",NexusVisualKnowledge.tensor(view.getString("detailRgba"),64))
@@ -129,6 +129,21 @@ class NexusRegionComparisonActivity:ComponentActivity(){
                         row.optJSONObject("taxonomy")?.let{Text("K07 association · "+it.getString("association"))}
                         Text(row.getString("regionalStatus"))
                         if(row.has("outsideRegionalIntervals"))Text("${row.getInt("outsideRegionalIntervals")} of 144 measurements outside the observed intervals")
+                        row.optJSONObject("alignment")?.let{registration->
+                            val hits=registration.getJSONArray("aligned")
+                            Text("${hits.length()} of ${registration.getInt("recurring")} recurring points share a spatial transform")
+                            Text("Reference · "+registration.getString("reference").take(12))
+                            val w=s.survey.getInt("width")
+                            val h=s.survey.getInt("height")
+                            for(j in 0 until hits.length()){
+                                val point=hits.getJSONObject(j)
+                                val a=point.getJSONArray("reference")
+                                val z=point.getJSONArray("observed")
+                                val x=z.getInt(0);val y=z.getInt(1)
+                                if(4*(4*y/h)+4*x/w==cell)
+                                    Text("(${a.getInt(0)}, ${a.getInt(1)}) → ($x, $y) · ${point.getInt("differentBits")} of 64 local contrasts differ")
+                            }
+                        }
                         val pairs=row.optJSONArray("contrasts")?:continue
                         for(j in 0 until pairs.length()){
                             val other=pairs.getJSONObject(j)

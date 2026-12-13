@@ -186,6 +186,7 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
                     Text("Original-resolution evidence",style=MaterialTheme.typography.titleMedium)
                     if(bank.has("distinct")){
                         Text("${bank.getInt("distinct")} distinct Character views · ${bank.getInt("redundant")} redundant")
+                        if(bank.has("landmarks"))Text("${bank.getInt("landmarks")} recurring local details supported by at least three views")
                         Text("Use Identification to inspect regions against another Character. Canonical identity is unchanged.")
                     }else{
                         Text("${bank.getInt("originals")} sources · ${bank.getLong("pixels")} pixels · ${bank.getInt("independentGroups")} distinct groups")
