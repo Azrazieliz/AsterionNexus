@@ -24,6 +24,7 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
     var fps by remember{mutableStateOf("")}
     var brief by remember{mutableStateOf("")}
     var uris by remember{mutableStateOf(emptyList<Uri>())}
+    var documents by remember{mutableStateOf(emptyList<Uri>())}
     var prior by remember{mutableStateOf<JSONObject?>(null)}
     var reuse by remember{mutableStateOf(emptyList<JSONObject>())}
     var available by remember{mutableStateOf(emptyList<JSONObject>())}
@@ -35,6 +36,9 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
     LaunchedEffect(result){
         available=withContext(Dispatchers.IO){studies.list(c)}
         prior=prior?.let{old->available.find{it.getString("sha256")==old.getString("sha256")}?:old}
+    }
+    val writings=rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()){more->
+        if(documents.size+more.size<=24)documents=documents+more else message="Choose up to 24 written observations."
     }
     val picker=rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()){more->
         if(uris.size+more.size<=16)uris=uris+more else message="Choose up to 16 originals."
@@ -85,20 +89,28 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
                 OutlinedButton(onClick={picker.launch(arrayOf(if(type=="K05")"audio/*" else "image/*"))},enabled=enabled){Text("Add originals")}
                 TextButton(onClick={uris=uris.dropLast(1)},enabled=enabled&&uris.isNotEmpty()){Text("Remove last")}
             }
+            if(type in setOf("K02","K03")){
+                Text("Optional written examples · one UTF-8 document per observation, up to 8 KiB each. Recurring associations can guide Writing.")
+                Row{
+                    OutlinedButton(enabled=enabled,onClick={writings.launch(arrayOf("text/plain"))}){Text("Add texts · ${documents.size}")}
+                    TextButton(enabled=enabled&&documents.isNotEmpty(),onClick={documents=documents.dropLast(1)}){Text("Remove last")}
+                }
+            }
             if(enabled){
-                Button(enabled=brief.isNotBlank()&&uris.isNotEmpty()&&(type!="K05"||artist.isNotBlank())&&(type!="K06"||(fps.toIntOrNull()?:0) in 1..240),onClick={
+                Button(enabled=brief.isNotBlank()&&(uris.isNotEmpty()||(prior!=null&&documents.isNotEmpty()))&&(type!="K05"||artist.isNotBlank())&&(type!="K06"||(fps.toIntOrNull()?:0) in 1..240),onClick={
                     val signal=CancellationSignal()
                     active=signal
                     message=""
                     result=null
                     scope.launch{
                         try{
-                            val row=withContext(Dispatchers.IO){studies.create(c,type,brief,uris,prior,reuse,signal,fps.toIntOrNull()?:0,artist){step->
+                            val row=withContext(Dispatchers.IO){studies.create(c,type,brief,uris,prior,reuse,signal,fps.toIntOrNull()?:0,artist,documents){step->
                                 scope.launch(Dispatchers.Main){if(active===signal)message=step}
                             }}
                             result=row
                             if(row.getBoolean("selected"))prior=row
                             uris=emptyList()
+                            documents=emptyList()
                             reuse=emptyList()
                             val comparison=row.getJSONObject("comparison")
                             if(type=="K05")message="Recorded user attribution. Independent authorship and intent remain unknown."
@@ -128,6 +140,18 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
                         Text(band+" · "+if(d==0.0)"insufficient agreement" else String.format("%+.2f dB",d*20/kotlin.math.ln(10.0)))
                     }
                     Text("The difference may include recording conditions and genre conventions.")
+                }
+                report.optJSONObject("relations")?.let{graph->
+                    val rules=graph.getJSONArray("rules")
+                    Text("Written associations · ${rules.length()} retained",style=MaterialTheme.typography.titleMedium)
+                    if(rules.length()==0)Text("No recurring distinction yet. Include examples where the cue is absent.")
+                    if(graph.getInt("omittedTerms")>0)Text("${graph.getInt("omittedTerms")} terms outside this search")
+                    for(i in 0 until rules.length()){
+                        val rule=rules.getJSONObject(i)
+                        val whenTerms=rule.getJSONArray("when")
+                        Text((0 until whenTerms.length()).joinToString(" + "){whenTerms.getString(it)}+" → "+
+                            rule.getString("associate")+" · ${rule.getInt("recurrent")} supporting, ${rule.getInt("exceptions")} exceptions")
+                    }
                 }
                 report.optJSONArray("previousChannelMAE")?.let{errors->
                     val next=report.getJSONArray("alternatives").getJSONObject(report.getInt("selected")).getJSONArray("channelMAE")

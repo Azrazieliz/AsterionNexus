@@ -455,7 +455,7 @@ internal class NexusNativeSurface(
         panel.addView(surface,LinearLayout.LayoutParams(-1,-1))
         if(integratedExecutable){
             val pin=checkNotNull(privateReview)
-            if(pin.profile in listOf("E01","E02","E03","E04","E05","E06")){
+            if(pin.profile in listOf("E01","E02","E03","E04","E05","E06","E07")){
                 surface.setVisualKnowledge(object:PackageView.VisualKnowledge{
                     @Volatile private var selected=emptyList<JSONObject>()
                     override fun select(summary:Button){
@@ -468,6 +468,7 @@ internal class NexusNativeSurface(
                                 }}
                                 AlertDialog.Builder(activity)
                                     .setTitle(if(entries.isEmpty())"No compatible Knowledge retained" else when(pin.profile){
+                                        "E07"->"Associations from written examples"
                                         "E05"->"Artist spectral contrast"
                                         "E06"->"Attributed vocal balance · generated identity unverified"
                                         "E03"->"Surface texture Knowledge"

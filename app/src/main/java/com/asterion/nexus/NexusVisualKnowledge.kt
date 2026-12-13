@@ -24,6 +24,7 @@ internal object NexusVisualKnowledge {
         else row.optBoolean("visual")&&when(consumer){
             "E01","E02","E03"->row.optString("profile") in setOf("K02","K03","K04")
             "E04"->row.optString("profile") in setOf("K02","K03","K04","K06")
+            "E07"->(row.optJSONObject("comparison")?.optJSONObject("relations")?.optJSONArray("rules")?.length()?:0)>0
             "E05"->row.optString("profile")=="K05"
             "E09"->row.optString("profile") in roles
             else->false
@@ -192,6 +193,8 @@ internal object NexusVisualKnowledge {
                 require(parent.getString("manifestChunk")==exact.getString("manifestChunk")&&
                     parent.getString("revision")==exact.getString("revision")&&parent.getString("profile")==exact.getString("profile")&&
                     parent.getDouble("strength")==exact.getDouble("strength")&&
+                    Json.parseToJsonElement(parent.optJSONObject("relations")?.toString()?:"null")==
+                        Json.parseToJsonElement(exact.optJSONObject("relations")?.toString()?:"null")&&
                     Json.parseToJsonElement(parent.optJSONObject("structure")?.toString()?:"null")==
                         Json.parseToJsonElement(exact.optJSONObject("structure")?.toString()?:"null")&&
                     Json.parseToJsonElement(parent.getJSONObject("model").toString())==Json.parseToJsonElement(exact.getJSONObject("model").toString())){
@@ -209,6 +212,20 @@ internal object NexusVisualKnowledge {
 
     fun production(c:Context,consumer:String,selected:List<JSONObject>,signal:CancellationSignal):JSONArray{
         if(selected.isEmpty())return JSONArray()
+        if(consumer=="E07"){
+            val all=resolve(c,selected,signal)
+            val rules=JSONArray()
+            for(i in 0 until all.length()){
+                val row=all.getJSONObject(i)
+                if((row.optJSONObject("relations")?.optJSONArray("rules")?.length()?:0)>0){
+                    rules.put(JSONObject().apply{
+                        for(key in listOf("relations","profile","namespace","revision","manifestChunk","sha256"))put(key,row.get(key))
+                    })
+                }
+            }
+            require(rules.length()>0){"No supported writing associations"}
+            return rules
+        }
         if(consumer!="E06")return resolve(c,selected,signal)
         val row=selected.singleOrNull()?:error("Choose one Character voice")
         val pin=files.binding(row)
@@ -243,8 +260,8 @@ internal object NexusVisualKnowledge {
         return JSONObject().put("wave",hex).put("sha256",p.hex(MessageDigest.getInstance("SHA-256").digest(bytes)))
     }
 
-    fun create(c:Context,type:String,brief:String,uris:List<Uri>,prior:JSONObject?,reuse:List<JSONObject>,signal:CancellationSignal,fps:Int,artist:String,progress:(String)->Unit):JSONObject{
-        require(type in roles&&brief.isNotBlank()&&brief.length<=4096&&uris.isNotEmpty())
+    fun create(c:Context,type:String,brief:String,uris:List<Uri>,prior:JSONObject?,reuse:List<JSONObject>,signal:CancellationSignal,fps:Int,artist:String,documents:List<Uri>,progress:(String)->Unit):JSONObject{
+        require(type in roles&&brief.isNotBlank()&&brief.length<=4096&&(uris.isNotEmpty()||(prior!=null&&documents.isNotEmpty())))
         val creator=checkNotNull(NexusIntegratedExecutables.reconcile(c,"E09",signal)){"File Creator needs a learned revision"}
         val predecessor=prior?.let{require(it.getString("profile")==type);study(c,it,signal)}
         val previous=predecessor?.record
@@ -268,10 +285,31 @@ internal object NexusVisualKnowledge {
             })else originals.put(projection(c,uri,signal,type!="K06"))
         }
         progress(if(type=="K05")"Comparing spectral differences against matched controls" else if(type=="K06")"Tracking displacement and estimating action phases" else "Fitting and comparing visual mechanisms")
+        val written=previous?.optJSONArray("written")?:JSONArray()
+        require(written.length()+documents.size<=24){"Up to 24 written originals per Knowledge file"}
+        for((i,uri) in documents.withIndex()){
+            progress("Reading written observation ${i+1} of ${documents.size}")
+            val out=java.io.ByteArrayOutputStream()
+            checkNotNull(c.contentResolver.openInputStream(uri)).use{stream->
+                val block=ByteArray(4096)
+                while(true){
+                    signal.throwIfCanceled()
+                    val count=stream.read(block)
+                    if(count<0)break
+                    require(out.size()+count<=8192){"Use UTF-8 observations up to 8 KiB each"}
+                    out.write(block,0,count)
+                }
+            }
+            val raw=out.toByteArray()
+            val text=raw.toString(Charsets.UTF_8)
+            require(text.isNotBlank()&&p.utf8(text).contentEquals(raw)){"Use nonempty UTF-8 observations"}
+            written.put(JSONObject().put("text",text).put("sha256",p.digest(text)))
+        }
         val namespace=prior?.getString("namespace")?:UUID.randomUUID().toString()
         val request=JSONObject().put("method","nativeVisualStudy").put("expected",creator.binding.revision)
             .put("derivative",type).put("target",namespace).put("instruction",brief.trim())
             .put("fps",fps).put("originals",originals).put("parents",parents)
+        if(written.length()>0)request.put("written",written)
         predecessor?.let{request.put("predecessor",it.rule)}
         val raw=read(c,creator.binding,signal){it.request(request.toString())}
         val candidate=Json.parseToJsonElement(raw).jsonObject.toMutableMap()
