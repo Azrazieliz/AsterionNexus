@@ -358,15 +358,15 @@ internal object NexusProgressiveCanvas {
         }finally{d.recycle()}
     }
 
-    fun texture(source:File,destination:File,width:Int,height:Int,signal:CancellationSignal){
+    fun texture(source:File,destination:File,width:Int,height:Int,signal:CancellationSignal,limit:Long=NexusCanvasCapacity.encoded(width,height)){
         val raw=File(checkNotNull(destination.parentFile),"texture.rgba")
         val layer=Layer(raw,width,height)
-        try{original(source,layer,signal);png(layer,destination,signal)}finally{raw.delete()}
+        try{original(source,layer,signal);png(layer,destination,signal,limit)}finally{raw.delete()}
     }
 
-    fun encodeRaw(source:File,file:File,width:Int,height:Int,signal:CancellationSignal){
+    fun encodeRaw(source:File,file:File,width:Int,height:Int,signal:CancellationSignal,limit:Long=NexusCanvasCapacity.encoded(width,height)){
         require(source.length()==width.toLong()*height*4)
-        png(Layer(source,width,height),file,signal)
+        png(Layer(source,width,height),file,signal,limit)
     }
 
     private fun png(layer:Layer,file:File,signal:CancellationSignal,limit:Long=Long.MAX_VALUE){

@@ -22,8 +22,12 @@ internal object NexusStereoSurface {
     private fun stream(file:File)=DataOutputStream(file.outputStream().buffered(131072))
     private fun DataOutputStream.le(value:Int)=writeInt(Integer.reverseBytes(value))
 
-    private class Mesh(val cols:Int,rows:Int,val directory:File){
-        val ids=IntArray(cols*rows){-1}
+    private class Mesh(val cols:Int,val rows:Int,val directory:File){
+        // Rectified subcharts visit at most 17 grid rows, left to right.
+        // Only the final row can be referenced by the following strip.
+        private val ids=IntArray(cols*minOf(rows,17)){-1}
+        private var firstRow=0
+        private var lastRow=-1
         val points=File(directory,"points")
         val faces=File(directory,"faces")
         val min=FloatArray(3){Float.POSITIVE_INFINITY}
@@ -33,6 +37,16 @@ internal object NexusStereoSurface {
         var minimumCorrelation=1.0
 
         fun append(page:JSONObject,x:Int,y:Int,nx:Int,ny:Int,point:RandomAccessFile,index:DataOutputStream){
+            require(nx in 2..33&&ny in 2..17&&x>=0&&x+nx<=cols&&y>=0&&y+ny<=rows)
+            if(y!=firstRow){
+                require(x==0&&y==lastRow)
+                val from=(lastRow-firstRow)*cols
+                ids.copyInto(ids,0,from,from+cols)
+                ids.fill(-1,cols)
+                firstRow=y
+            }
+            if(x==0)lastRow=y+ny-1
+            require(lastRow==y+ny-1)
             val positions=page.getJSONArray("points")
             require(positions.length()==nx*ny)
             val indices=IntArray(nx*ny){-1}
@@ -41,7 +55,7 @@ internal object NexusStereoSurface {
             fun resolve(k:Int):Int{
                 require(k in indices.indices)
                 if(indices[k]>=0)return indices[k]
-                val key=(y+k/nx)*cols+x+k%nx
+                val key=(k/nx)*cols+x+k%nx
                 val q=positions.getJSONArray(k)
                 block.clear()
                 for(i in 0..4){
@@ -83,8 +97,9 @@ internal object NexusStereoSurface {
         fun glb(texture:File,record:JSONObject,signal:CancellationSignal):File{
             require(points.length()==20L*vertices&&faces.length()==12L*triangles&&triangles>0)
             val buffer=points.length()+faces.length()+texture.length()
-            require(buffer in 1..(255L shl 20))
-            val bin=((buffer+3)/4*4).toInt()
+            val maximum=record.getLong("maximumGlbBytes")
+            require(buffer in 1..maximum&&maximum<=0xffff_ffffL)
+            val bin=(buffer+3)/4*4
             fun extent(n:FloatArray)=n.joinToString(",","[","]")
             val document="""{
               "asset":{"version":"2.0","generator":"Asterion Nexus","extras":$record},
@@ -101,12 +116,17 @@ internal object NexusStereoSurface {
                 {"bufferView":1,"componentType":5125,"count":${triangles*3},"type":"SCALAR"}]
             }""".toByteArray()
             val length=(document.size+3)/4*4
+            val total=28L+length+bin
+            require(total<=maximum){"The complete GLB needs more than the chosen allowance. Raise it and resume."}
+            require(2*total+(8L shl 20)<=NexusPhoneBudget.spendable(directory)){
+                "Free space for the completed GLB and retained copy, then resume."
+            }
             val result=File(directory,"surface.glb")
             stream(result).use{out->
-                out.le(0x46546c67);out.le(2);out.le(28+length+bin)
+                out.le(0x46546c67);out.le(2);out.le(total.toInt())
                 out.le(length);out.le(0x4e4f534a);out.write(document)
                 repeat(length-document.size){out.write(32)}
-                out.le(bin);out.le(0x004e4942)
+                out.le(bin.toInt());out.le(0x004e4942)
                 val block=ByteArray(131072)
                 for(file in listOf(points,faces,texture))file.inputStream().use{input->
                     while(true){
@@ -116,9 +136,9 @@ internal object NexusStereoSurface {
                         out.write(block,0,size)
                     }
                 }
-                repeat(bin-buffer.toInt()){out.write(0)}
+                repeat((bin-buffer).toInt()){out.write(0)}
             }
-            require(result.length()==28L+length+bin)
+            require(result.length()==total)
             return result
         }
     }
@@ -145,7 +165,9 @@ internal object NexusStereoSurface {
 
     @Suppress("DEPRECATION")
     fun reconstruct(c:Context,pin:NexusPrivateReviewSource.Binding,uris:List<Uri>,calibration:List<Double>,spacing:Int,
-                    fraction:Double?,witness:Uri?,signal:CancellationSignal,progress:(String)->Unit):String{
+                    fraction:Double?,witness:Uri?,signal:CancellationSignal,maximumBytes:Long=256L shl 20,progress:(String)->Unit):String{
+        require(maximumBytes in (1L shl 20)..(1L shl 32))
+        NexusPhoneBudget.ready(c,signal)
         require(if(fraction==null)pin.profile=="E03"&&witness==null else pin.profile=="E02"&&fraction>0&&fraction<1)
         require(pin.kind=="integrated"&&uris.size==2&&calibration.size==7)
         val (f,b,cx,cy,near)=calibration
@@ -159,11 +181,24 @@ internal object NexusStereoSurface {
         try{
             files.forEach{decoders+=checkNotNull(BitmapRegionDecoder.newInstance(it.path,false))}
             val w=decoders.first().width;val h=decoders.first().height
-            require(w in 32..4096&&h in 32..4096&&decoders.last().width==w&&decoders.last().height==h&&cx<w&&cy<h){
-                "Provide matching rectified frames of 32–4096 pixels per side with the principal point inside."
+            // owned_stereo_window admits 16-bit chart coordinates. Native
+            // working regions stay at their original bounded subchart sizes.
+            require(w in 32..65536&&h in 32..65536&&decoders.last().width==w&&decoders.last().height==h&&cx<w&&cy<h){
+                "Provide matching rectified frames within the native 32–65,536 pixel chart, with the principal point inside."
             }
+            val area=NexusCanvasCapacity.pixels(w,h)
+            val image=NexusCanvasCapacity.encoded(w,h)
             val cols=(w-11)/spacing+1;val rows=(h-11)/spacing+1
-            require(cols>=2&&rows>=2&&cols.toLong()*rows*4<Runtime.getRuntime().maxMemory()/6){"Choose a suitable sampling interval for this image and memory budget"}
+            require(cols>=2&&rows>=2){"Use smaller sample spacing for this pair"}
+            val runtime=Runtime.getRuntime()
+            val available=runtime.maxMemory()-(runtime.totalMemory()-runtime.freeMemory())
+            val band=if(fraction==null)cols*minOf(rows,17)*4L else w*49L*8L+w*32L*4L
+            require(band+(12L shl 20)<available/3){"Not enough free app memory for this scanline band"}
+            val geometry=cols.toLong()*rows*20+24L*(cols-1)*(rows-1)
+            val output=if(fraction==null)minOf(maximumBytes,0xffff_ffffL,geometry+image+(1L shl 20))
+                else minOf(maximumBytes,image)
+            val working=if(fraction==null)minOf(geometry,output)else area*4
+            val tail=if(fraction==null)minOf(image,output)+maxOf(area*4,2*output)else 2*output
             val record=JSONObject().put("schema","nexus.rectified-surface/2").put("revision",pin.revision).put("executable",pin.sha)
                 .put("originals",JSONArray(files.map{it.nameWithoutExtension})).put("fullWidth",w).put("fullHeight",h)
                 .put("spacing",spacing).put("camera",JSONArray(calibration)).put("cameraOrder","fPx baselineM cxPx cyPx nearM farM maxEdgeM")
@@ -182,8 +217,15 @@ internal object NexusStereoSurface {
                     val dx=minOf(32,128/spacing)
                     val dy=minOf(16,maxOf(1,48/spacing))
                     val pages=((cols-2)/dx+1)*((rows-2)/dy+1)
-                    require(dir.usableSpace>cols.toLong()*rows*220+pages*2048L+w.toLong()*h*12+(32L shl 20)){
-                        "Insufficient private space. Increase sample spacing or free storage."
+                    // Charge the actual growing journal in bounded groups;
+                    // a verified retained prefix already consumes disk space.
+                    fun reserve(){
+                        val built=mesh.points.length()+mesh.faces.length()
+                        require(projection!=null||built<output){"The supported mesh exceeds the output allowance. Raise it and resume."}
+                        val need=maxOf(0L,working-built)+tail+(25L shl 20)
+                        require(need<=NexusPhoneBudget.spendable(dir)){
+                            "Free space for the next regions, encoding and retained copy. Completed regions can be resumed."
+                        }
                     }
                     var completed=0
                     NexusVisualKnowledge.read(c,pin,signal){native->
@@ -192,6 +234,8 @@ internal object NexusStereoSurface {
                             stream(mesh.faces).use{faces->
                                 for(j in 0 until rows-1 step dy)for(i in 0 until cols-1 step dx){
                                     signal.throwIfCanceled()
+                                    if(completed%16==0)reserve()
+                                    if(completed%32==0)NexusPhoneBudget.ready(c,signal)
                                     val nx=minOf(cols-i,dx+1);val ny=minOf(rows-j,dy+1)
                                     val x=5+i*spacing;val y=5+j*spacing
                                     val crop=Rect(maxOf(0,x-pad),y-5,minOf(w,x+(nx-1)*spacing+pad+1),y+(ny-1)*spacing+6)
@@ -223,25 +267,32 @@ internal object NexusStereoSurface {
                     if(projection!=null){
                         val withheld=witness?.let{NexusRasterSurvey.capture(c,it,signal)}
                         require(withheld==null||withheld !in files){"Supply a separate camera for measurement"}
+                        reserve()
                         val detail=projection.finish(mesh.points,withheld,record)
                         progress("Encoding the projected view")
-                        val output=File(dir,"view.png")
-                        NexusProgressiveCanvas.encodeRaw(mesh.points,output,w,h,signal)
+                        val view=File(dir,"view.png")
+                        record.put("maximumPngBytes",output)
+                        NexusProgressiveCanvas.encodeRaw(mesh.points,view,w,h,signal,output)
                         signal.throwIfCanceled()
-                        NexusIntegratedResults.retainCanvas(c,pin,output,record)
+                        NexusIntegratedResults.retainCanvas(c,pin,view,record,signal)
                         journal.setLength(0)
-                        listOf(mesh.points,mesh.faces,output).forEach{it.delete()}
+                        listOf(mesh.points,mesh.faces,view).forEach{it.delete()}
                         return "Saved a calibrated view. $detail"
                     }
                     require(mesh.triangles>0){"No reciprocal surface survived the depth and interior checks. Verify calibration and capture texture."}
                     val texture=File(dir,"left.png")
                     progress("Embedding the left display texture")
-                    NexusProgressiveCanvas.texture(files[0],texture,w,h,signal)
+                    reserve()
+                    val textureLimit=minOf(image,output-mesh.points.length()-mesh.faces.length())
+                    NexusProgressiveCanvas.texture(files[0],texture,w,h,signal,textureLimit)
+                    // The save ceiling is not an input to geometry or the
+                    // journal key. Raising it need not repeat native matches.
+                    record.put("maximumGlbBytes",output)
                     record.put("vertices",mesh.vertices).put("triangles",mesh.triangles).put("gridSites",cols*rows)
                         .put("minimumVertexCorrelation",mesh.minimumCorrelation)
                     val result=mesh.glb(texture,record,signal)
                     signal.throwIfCanceled()
-                    NexusIntegratedResults.retainSurface(c,pin,result,record)
+                    NexusIntegratedResults.retainSurface(c,pin,result,record,signal)
                     journal.setLength(0)
                     listOf(result,texture,mesh.faces,mesh.points).forEach{it.delete()}
                     return "Saved ${mesh.vertices} vertices and ${mesh.triangles} faces. Unobserved regions remain open."

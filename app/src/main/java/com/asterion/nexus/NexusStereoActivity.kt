@@ -32,6 +32,7 @@ class NexusStereoActivity:ComponentActivity(){
             val third=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){it?.let{u->witness=u}}
             var status by remember{mutableStateOf("")}
             var spacing by remember{mutableStateOf("8")}
+            var maximum by remember{mutableStateOf("256")}
             val fields=remember{mutableStateListOf("","","","","","","")}
             val labels=listOf("Focal length in pixels","Camera separation in metres","Principal point X","Principal point Y",
                 "Nearest search depth in metres","Farthest search depth in metres","Maximum triangle edge in metres")
@@ -56,8 +57,12 @@ class NexusStereoActivity:ComponentActivity(){
                 }
                 for(i in labels.indices)OutlinedTextField(fields[i],{fields[i]=it.take(24)},enabled=running==null,label={Text(labels[i])})
                 OutlinedTextField(spacing,{spacing=it.take(2)},enabled=running==null,label={Text("Sample spacing · 2–32 px")})
+                val ceiling=maximum.toLongOrNull()?.takeIf{it in 1L..4096L}
+                OutlinedTextField(maximum,{maximum=it.take(4)},enabled=running==null,
+                    label={Text((if(projection)"PNG" else "GLB")+" limit in MiB · 1–4096")})
+                Text("The working files and retained copy share available storage. You can raise the output limit when resuming verified regions.")
                 Text("Smaller spacing increases surface density and work. Repeat the same pair and settings to resume. Calibration is supplied by you. Hidden surfaces and rigging remain unresolved.")
-                if(running==null)Button(enabled=left!=null&&right!=null&&fields.none{it.isBlank()},onClick={
+                if(running==null)Button(enabled=ceiling!=null&&left!=null&&right!=null&&fields.none{it.isBlank()},onClick={
                     val signal=CancellationSignal()
                     running=signal
                     status="Reading original views"
@@ -69,7 +74,7 @@ class NexusStereoActivity:ComponentActivity(){
                             val camera=if(projection)fraction.toDouble() else null
                             val reference=witness
                             status=withContext(Dispatchers.IO){
-                                NexusStereoSurface.reconstruct(applicationContext,pin,pair,calibration,step,camera,reference,signal){detail->
+                                NexusStereoSurface.reconstruct(applicationContext,pin,pair,calibration,step,camera,reference,signal,checkNotNull(ceiling) shl 20){detail->
                                     scope.launch(Dispatchers.Main){if(running===signal)status=detail}
                                 }
                             }

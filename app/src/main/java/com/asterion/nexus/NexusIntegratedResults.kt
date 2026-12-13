@@ -249,6 +249,13 @@ internal object NexusIntegratedResults {
             val expected=NexusCanvasCapacity.encoded(record.getInt("width"),record.getInt("height"))
             return p.integer(record,"maximumPngBytes",expected,expected)
         }
+        if(profile=="E02"&&mime=="image/png"&&record.optString("schema")=="nexus.stereo-projection/2"&&record.has("maximumPngBytes")){
+            val expected=NexusCanvasCapacity.encoded(record.getInt("width"),record.getInt("height"))
+            return p.integer(record,"maximumPngBytes",1,expected)
+        }
+        if(profile=="E03"&&mime=="model/gltf-binary"&&record.optString("schema")=="nexus.rectified-surface/2"&&record.has("maximumGlbBytes")){
+            return p.integer(record,"maximumGlbBytes",1,0xffff_ffffL)
+        }
         val wave=(profile=="E05"&&record.optString("schema")=="nexus.sound-arrangement/3")||
             (profile=="E06"&&record.optString("schema")=="nexus.vocal-phrases/1")
         if(wave&&mime=="audio/wav"&&record.has("maximumWaveBytes"))
@@ -263,9 +270,9 @@ internal object NexusIntegratedResults {
         require(pin.kind=="integrated"&&pin.profile=="E06"&&record.getString("schema")=="nexus.vocal-phrases/1")
         retainStream(c,pin,source,record,"wav","audio/wav","Voice · ${record.getJSONArray("phrases").length()} phrases",signal)
     }
-    fun retainSurface(c:Context,pin:NexusPrivateReviewSource.Binding,source:File,record:JSONObject){
+    fun retainSurface(c:Context,pin:NexusPrivateReviewSource.Binding,source:File,record:JSONObject,signal:CancellationSignal?=null){
         require(pin.kind=="integrated"&&pin.profile=="E03")
-        retainStream(c,pin,source,record,"glb","model/gltf-binary","Stereo surface · "+record.getInt("triangles")+" triangles")
+        retainStream(c,pin,source,record,"glb","model/gltf-binary","Stereo surface · "+record.getInt("triangles")+" triangles",signal)
     }
     private fun retainStream(c:Context,pin:NexusPrivateReviewSource.Binding,source:File,record:JSONObject,
                              suffix:String,mime:String,title:String,signal:CancellationSignal?=null){

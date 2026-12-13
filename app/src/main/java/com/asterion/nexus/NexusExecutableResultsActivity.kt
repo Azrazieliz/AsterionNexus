@@ -17,7 +17,6 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.security.MessageDigest
 
 class NexusExecutableResultsActivity:ComponentActivity(){
     companion object{
@@ -38,6 +37,8 @@ class NexusExecutableResultsActivity:ComponentActivity(){
             var selectedKnowledge by remember{mutableStateOf<org.json.JSONObject?>(null)}
             var selected by remember{mutableStateOf<NexusIntegratedResults.Saved?>(null)}
             var busy by remember{mutableStateOf(false)}
+            var exportSignal by remember{mutableStateOf<android.os.CancellationSignal?>(null)}
+            DisposableEffect(profile){onDispose{exportSignal?.cancel()}}
             var message by remember{mutableStateOf("")}
             LaunchedEffect(profile){
                 try{
@@ -52,31 +53,38 @@ class NexusExecutableResultsActivity:ComponentActivity(){
                 val knowledgeFile=selectedKnowledge;selectedKnowledge=null
                 val uri=result.data?.data
                 if(result.resultCode==RESULT_OK&&(file!=null||knowledgeFile!=null)&&uri!=null){
+                    val signal=android.os.CancellationSignal()
+                    exportSignal=signal
                     busy=true
+                    message="Checking export…"
                     scope.launch{
                         try{withContext(Dispatchers.IO){
+                            val required=Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                            require(NexusNativeOutputGrant.admitted(result.data?.flags?:0,required,
+                                NexusNativeOutputGrant.identity(applicationContext,uri),emptyList())){
+                                "Select a new readable and writable document"
+                            }
+                            fun progress(text:String){
+                                scope.launch(Dispatchers.Main){
+                                    if(exportSignal===signal&&!signal.isCanceled)message=text
+                                }
+                            }
                             if(knowledgeFile!=null){
-                                NexusKnowledgeFiles.export(applicationContext,knowledgeFile,uri)
+                                NexusKnowledgeFiles.export(applicationContext,knowledgeFile,uri,signal,::progress)
                             }else{
-                            val media=checkNotNull(file)
-                            val source=NexusIntegratedResults.resolve(applicationContext,NexusIntegratedResults.uri(applicationContext,media)).second
-                            NexusIntegratedResults.verify(source,media)
-                            contentResolver.openOutputStream(uri,"wt").use{out->
-                                checkNotNull(out){"Export destination unavailable"}
-                                source.inputStream().use{it.copyTo(out,65536)}
-                            }
-                            val hash=MessageDigest.getInstance("SHA-256");var size=0L
-                            checkNotNull(contentResolver.openInputStream(uri)).use{input->
-                                val block=ByteArray(65536)
-                                while(true){val count=input.read(block);if(count<0)break
-                                    size+=count;require(size<=media.bytes);hash.update(block,0,count)}
-                            }
-                            require(size==media.bytes&&NexusCorpusProtocol.hex(hash.digest())==media.sha){"Export readback differs"}
+                                val media=checkNotNull(file)
+                                val (current,source)=NexusIntegratedResults.resolve(applicationContext,
+                                    NexusIntegratedResults.uri(applicationContext,media))
+                                require(current==media){"The selected result changed. Reopen it before exporting."}
+                                NexusNativeOutputGrant.export(applicationContext,source,media.bytes,media.sha,uri,signal,::progress)
                             }
                         };message="Exported and read back"}
                         catch(cancel:kotlinx.coroutines.CancellationException){throw cancel}
-                        catch(problem:Exception){message="Export could not be verified: "+problem.message}
-                        finally{busy=false}
+                        catch(problem:Exception){
+                            message=if(signal.isCanceled)"Stopped. The original is safe. The destination may be incomplete."
+                                else "Export could not be verified: "+problem.message
+                        }
+                        finally{exportSignal=null;busy=false}
                     }
                 }
             }
@@ -89,6 +97,9 @@ class NexusExecutableResultsActivity:ComponentActivity(){
                         Text(NexusInitialBaselines.profiles.getValue(profile))
                         if(message.isNotEmpty())Text(message)
                         if(files==null||busy)LinearProgressIndicator(Modifier.fillMaxWidth())
+                        exportSignal?.let{signal->
+                            TextButton(onClick={signal.cancel()}){Text("Stop export")}
+                        }
                         if(files?.isEmpty()==true&&knowledge.isEmpty()&&candidates.isEmpty())Text("No generated results retained yet.")
                     }
                     if(candidates.isEmpty())item{NexusEditionHistory(profile,candidates.size)}

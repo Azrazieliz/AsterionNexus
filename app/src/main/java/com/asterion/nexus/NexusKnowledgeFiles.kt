@@ -101,18 +101,10 @@ internal object NexusKnowledgeFiles {
         return Intent(c,NexusNativeAsterionActivity::class.java).setData(NexusPrivateReviewSource.uri(c,pin))
             .putExtra("title",NexusInitialBaselines.profiles.getValue(pin.profile)+" Knowledge")
     }
-    fun export(c:Context,row:JSONObject,destination:android.net.Uri){
-        val pin=binding(row);val source=file(c,pin)
-        fun read(input:java.io.InputStream,out:java.io.OutputStream?=null){
-            val hash=java.security.MessageDigest.getInstance("SHA-256");val block=ByteArray(65536);var bytes=0L
-            input.use{stream->while(true){val n=stream.read(block);if(n<0)break
-                bytes+=n;require(bytes<=pin.bytes);hash.update(block,0,n);out?.write(block,0,n)}}
-            require(bytes==pin.bytes&&p.hex(hash.digest())==pin.sha){"Knowledge export differs from the retained native revision"}
-        }
-        // Verify before writing, then verify the destination's actual bytes.
-        read(source.inputStream())
-        checkNotNull(c.contentResolver.openOutputStream(destination,"wt")).use{out->read(source.inputStream(),out)}
-        read(checkNotNull(c.contentResolver.openInputStream(destination)))
+    fun export(c:Context,row:JSONObject,destination:android.net.Uri,signal:CancellationSignal=CancellationSignal(),
+               progress:(String)->Unit={}){
+        val pin=binding(row)
+        NexusNativeOutputGrant.export(c,file(c,pin),pin.bytes,pin.sha,destination,signal,progress)
     }
     /** Producer results contain handles. Read the actual retained semantic
      * object through the pinned native session, never a UI projection. */
