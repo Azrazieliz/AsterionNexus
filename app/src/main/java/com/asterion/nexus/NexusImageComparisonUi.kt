@@ -77,9 +77,9 @@ internal fun NexusImageComparisonUi(profile:String){
             TextButton(enabled=active==null,onClick={edit{NexusImageComparison.configure(c,profile,data,false)}}){
                 Text(if(frozen)"Unlock before training" else "Remove last new case")
             }
-            Text("Two matched seeds per instruction. New references also require full-size canvas comparison at 16–4096 pixels per side. Large cases can take many windows. Activation requires no measured regression and a repeatable gain on two unfamiliar works. Both seeds must improve the same channel by one mean level at 32 × 32 or resolve the same explicit canvas constraint. Free-form semantics remain unverified.")
+            Text("Two matched seeds per instruction. Original-size canvases measure fidelity and explicit scene constraints. These probes are retained as workload evidence. Replacing an operational revision also requires independent qualification covering affected capabilities, shared dependencies and resources.")
             if(!frozen)Button(enabled=active==null,onClick={edit{NexusImageComparison.configure(c,profile,data,true)}}){
-                Text("Freeze cases and enable automatic activation for measured gains")
+                Text("Freeze cases for comparison and qualified activation")
             }
         }
         if(error.isNotBlank())Text(error)
@@ -113,6 +113,19 @@ internal fun NexusTrialDecision(candidate:NexusIntegratedExecutables.Revision,re
             }catch(cancel:CancellationException){throw cancel}
             catch(problem:Exception){message=problem.message?:"Decision unavailable"}
             finally{active=null}
+        }
+    }
+    val qualificationPicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
+        if(uri!=null){
+            val signal=CancellationSignal();active=signal
+            scope.launch{
+                try{
+                    val qualification=withContext(Dispatchers.IO){NexusCompetenceQualification.import(c,pin,uri,signal)}
+                    message="Independent qualification verified for ${qualification.getJSONArray("scope").length()} capabilities. Compare the retained trial to apply the frozen activation decision."
+                }catch(cancel:CancellationException){throw cancel}
+                catch(problem:Exception){message=problem.message?:"Qualification could not be authenticated"}
+                finally{active=null}
+            }
         }
     }
     Text(report?.let{it.getString("state")+" · "+it.getString("reason")} ?: "Independent evaluation pending")
@@ -159,7 +172,10 @@ internal fun NexusTrialDecision(candidate:NexusIntegratedExecutables.Revision,re
             }
         }){Text("Archive trial and isolate "+data.getString("retryComponent")+" in next approved job")}
         data.optJSONObject("assessment")?.let{
-            Text("Unfamiliar wins "+it.getInt("novelWins")+" · critical defects "+it.getJSONArray("critical").length())
+            if(it.has("novelWins"))Text("Unfamiliar wins "+it.getInt("novelWins")+" · critical defects "+it.getJSONArray("critical").length())
+        }
+        data.optJSONObject("qualification")?.getJSONObject("verification")?.let{q->
+            Text("Independent qualification · "+q.getJSONArray("scope").length()+" capabilities · "+q.getString("activation").replace('_',' '))
         }
         if(data.has("independence"))Text(data.getString("independence"))
         val results=data.optJSONArray("measurements")
@@ -197,6 +213,7 @@ internal fun NexusTrialDecision(candidate:NexusIntegratedExecutables.Revision,re
     }
     if(message.isNotEmpty())Text(message)
     if(active==null){
+        TextButton(onClick={qualificationPicker.launch(arrayOf("application/json","application/octet-stream","text/plain"))}){Text("Attach independent qualification")}
         TextButton(onClick={run(true)}){Text("Compare with frozen cases")}
         TextButton(onClick={run(false)}){Text("Keep trial inactive and return learning to the baseline")}
     }else TextButton(onClick={active?.cancel()}){Text("Cancel comparison")}

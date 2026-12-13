@@ -75,9 +75,9 @@ internal object NexusImageComparison {
 
     private fun provenance(row:JSONObject):Set<String> = (row.getJSONArray("lineage").texts()+
         listOf("sha256","source","identity","work").map{row.getString(it)}).toSet()
-    private fun independent(before:JSONObject,after:JSONObject,cases:List<JSONObject>){
+    private fun independent(before:JSONObject,after:JSONObject,cases:List<JSONObject>,qualifiedDependencies:Boolean=false){
         require(after.getString("parent")==before.getString("checkpoint")){"Direct cumulative parent required"}
-        require(after.getString("resolver")==before.getString("resolver")){"The request interpreter changed too"}
+        require(after.getString("resolver")==before.getString("resolver")||qualifiedDependencies){"The request interpreter changed without matched independent qualification"}
         val excluded=mutableSetOf<String>()
         val briefs=mutableSetOf<String>()
         val roots=after.getJSONArray("roots").texts().toSet()
@@ -277,6 +277,7 @@ internal object NexusImageComparison {
         val current=checkNotNull(store.current(c,pin.profile,signal))
         if(current.binding.sha!=baseline||current.binding.namespace!=pin.namespace)
             return verdict("incomplete","The active revision or signing namespace differs from the trial baseline.")
+        NexusCompetenceQualification.attach(c,pin,report,signal)
         try{
             require(cases.size in 4..32&&cases.count{it.getString("purpose")=="novel"}>=2&&cases.count{it.getString("purpose")=="preserve"}>=2)
             if(migration!=null)require(cases.all{it.has("width")&&it.has("height")}){
@@ -284,7 +285,7 @@ internal object NexusImageComparison {
             }
             val evidence=row.getJSONObject("imageEvidence")
             require(evidence.optBoolean("knownHistory")&&evidence.getString("comparison")==p.digest(spec)){"Missing prospective comparison binding or acquisition history"}
-            independent(store.evidence(c,current.binding).getJSONObject("imageEvidence"),row.getJSONObject("imageEvidence"),roster)
+            independent(store.evidence(c,current.binding).getJSONObject("imageEvidence"),row.getJSONObject("imageEvidence"),roster,NexusCompetenceQualification.covers(report))
         }catch(problem:Exception){return verdict("incomplete",problem.message?:"Could not establish independent evidence")}
         val measured=report.getJSONArray("measurements")
         val regression:String?
@@ -330,7 +331,7 @@ internal object NexusImageComparison {
         return when{
             regression!=null->verdict("regression",regression)
             uncertain->verdict("inconclusive","Unresolved visual supports or constraints need review.")
-            migration!=null->verdict("inconclusive","Fidelity compared across architectures. Structural competence and resource fit require separate acceptance.")
+            !NexusCompetenceQualification.covers(report)->verdict("inconclusive","Fidelity comparison recorded. Independent qualification of affected capabilities, dependencies and resources is required before replacing the operational revision.")
             wins<2->verdict("inconclusive","Fewer than two novel works showed a repeatable gain on the same axis.")
             else->verdict("beneficial","No measured regression. At least two unfamiliar works improved in the same dimension on both seeds per work.")
         }

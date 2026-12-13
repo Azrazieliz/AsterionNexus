@@ -23,7 +23,7 @@ internal object NexusIntegratedExecutables {
                         val admission: NexusNativeTaskOptions.Admission, val manifest: String, val candidate:Boolean=false)
     private val p = NexusCorpusProtocol
     private const val CONTROL = 1024 * 1024
-    private fun limit(file:File)=if(file.name.endsWith(".comparison.json"))4*CONTROL else CONTROL
+    private fun limit(file:File)=if(file.name.endsWith(".comparison.json")||file.name.endsWith(".competence.json"))8*CONTROL else CONTROL
     private val monitors=profiles.associateWith{Any()}
     private val trainingLocks=profiles.associateWith{java.util.concurrent.locks.ReentrantLock()}
 
@@ -592,6 +592,22 @@ internal object NexusIntegratedExecutables {
         val f=File(dir,pin.sha+".comparison.json")
         if(f.exists()||File(f.path+".bak").exists())read(f) else null
     }
+    fun qualification(c:Context,pin:NexusPrivateReviewSource.Binding):JSONObject?=locked(c,pin.profile){dir->
+        require(revision(dir,pin.sha,pin.profile).binding==pin)
+        val f=File(dir,pin.sha+".competence.json")
+        if(f.exists()||File(f.path+".bak").exists())read(f)else null
+    }
+    fun attachQualification(c:Context,pin:NexusPrivateReviewSource.Binding,certificate:JSONObject,verified:JSONObject,
+                            signal:CancellationSignal)=locked(c,pin.profile){dir->
+        val trial=revision(dir,pin.sha,pin.profile)
+        require(trial.binding==pin&&trial.candidate)
+        val row=read(File(dir,pin.sha+".json"))
+        require(row.getString("baselineSha256")==verified.getString("baselineSha256")&&verified.getString("candidateSha256")==pin.sha)
+        val s=state(dir,pin.profile);val active=s.getJSONArray("revisions")
+        require(active.getString(active.length()-1)==verified.getString("baselineSha256")){"The qualified predecessor is no longer operational"}
+        signal.throwIfCanceled()
+        write(File(dir,pin.sha+".competence.json"),JSONObject().put("certificate",certificate).put("verification",verified))
+    }
     /** One durable identity write commits the evaluation, the active revision
      * and its continued-learning source. A report alone never selects a file. */
     fun decide(c:Context,pin:NexusPrivateReviewSource.Binding,report:JSONObject,signal:CancellationSignal)=locked(c,pin.profile){dir->
@@ -616,8 +632,10 @@ internal object NexusIntegratedExecutables {
                 next.getBoolean("automatic")&&next.getString("baseline")==baseline&&pin.namespace==current.binding.namespace&&
                 journal.getString("checkpointSha256")==identity.getJSONObject("acquisition").getString("checkpointSha256")&&
                 learning.getString("state")=="learned"&&learning.getString("job")==journal.getString("job")&&candidates.length()==1)
-            require(journal.getString("comparison")==p.digest(next)&&journal.getBoolean("complete")&&!journal.has("capacityMigration"))
-            val prior=read(File(dir,"$baseline.json")).getJSONObject("journal")
+            require(journal.getString("comparison")==p.digest(next)&&journal.getBoolean("complete"))
+            val predecessor=read(File(dir,"$baseline.json"))
+            val prior=predecessor.getJSONObject("journal")
+            val competence=NexusCompetenceQualification.requireActivation(c,pin,report,predecessor,row,signal)
             require(journal.getString("parentCheckpoint")==prior.getString("checkpointSha256"))
             require(journal.has("optimizerRestart")==prior.optBoolean("weightsOnly"))
             NexusPairedDecision.verify(report)
@@ -643,7 +661,8 @@ internal object NexusIntegratedExecutables {
             revisions.put(pin.sha)
             candidates.remove(index)
             identity.put("learning",JSONObject.NULL).put("activation",JSONObject()
-                .put("candidate",pin.sha).put("baseline",baseline).put("reportDigest",p.digest(report)))
+                .put("candidate",pin.sha).put("baseline",baseline).put("reportDigest",p.digest(report))
+                .put("competenceProfile",competence.getString("certificateDigest")))
             // Preserve all prior probes as regression cases on the next round.
             identity.put("acquisition",journal)
             identity.remove("refinementFocus")

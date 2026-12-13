@@ -42,7 +42,7 @@ internal object NexusProductionComparison {
         val start=checkNotNull(data)
         val v=JSONArray()
         for(c in 0..1)for(i in 0 until n)v.put(bytes.getShort(start+4*i+c*2).toDouble()/32768.0)
-        return JSONObject().put("shape",JSONArray(listOf(1,2,n))).put("values",v)
+        return JSONObject().put("shape",JSONArray(listOf(1,2,n))).put("values",v).put("sampleRate",rate)
     }
     private fun image(c:Context,file:File,signal:CancellationSignal):JSONObject{
         val view=NexusVisualKnowledge.projection(c,Uri.fromFile(file),signal)
@@ -241,6 +241,7 @@ internal object NexusProductionComparison {
         val current=checkNotNull(store.current(c,pin.profile,signal)).binding
         if(current.sha!=baseline||current.namespace!=pin.namespace)
             return verdict("incomplete","The active revision or signing namespace differs from the trial baseline.")
+        NexusCompetenceQualification.attach(c,pin,report,signal)
         val prior=store.evidence(c,current).optJSONObject("journal")
         if(prior==null||prior.getString("checkpointSha256")!=journal.optString("parentCheckpoint"))
             return verdict("incomplete","The exact learning parent could not be established.")
@@ -250,7 +251,7 @@ internal object NexusProductionComparison {
             return verdict("incomplete","Reserve a fresh suite with the current measurement policy.")
         val cases=spec.getJSONArray("cases").rows()
         if(!journal.optBoolean("lineageComplete")||!prior.has("acquiredRoots")||
-            prior.optString("resolverCheckpoint")!=journal.optString("resolverCheckpoint"))
+            prior.optString("resolverCheckpoint")!=journal.optString("resolverCheckpoint")&&!NexusCompetenceQualification.covers(report))
             return verdict("incomplete","Incomplete cumulative lineage or a changed request interpreter.")
         report.put("beforeRevision",current.revision).put("afterRevision",pin.revision)
             .put("checkpoint",journal.getString("checkpointSha256")).put("profile",pin.profile)
@@ -310,7 +311,7 @@ internal object NexusProductionComparison {
         return verdict("inconclusive",when{
             result.getJSONArray("critical").length()>0->"Critical defects remain."
             !result.getBoolean("coverage")->"Need two cases of each kind and modality coverage."
-            journal.has("capacityMigration")->"Capacity change requires additional qualification."
+            !NexusCompetenceQualification.covers(report)->"Workload comparison recorded. Independent qualification of the affected capabilities, resources and dependencies is still required for activation."
             !spec.optBoolean("activate")->"Comparison only. Activation was not authorized in this frozen suite."
             else->"Insufficient repeatable improvement beyond the uncertainty bands."
         })

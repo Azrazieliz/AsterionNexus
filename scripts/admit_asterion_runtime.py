@@ -30,8 +30,8 @@ RUNTIME = {"libasterion_store.so", "libasterion_accel.so"}
 QAIRT_SHA = "e821833cff67b0c55a413c920658cf9132a92e06309b6c26900149fd1a8809da"
 MAX_META = 1024 * 1024
 # Reviewed isolated Files source, not a floating branch, build or product acceptance result.
-FILES_COMMIT = "64cb9a8f1f2222cd6a5e2a6fcef6dfce675aae54"
-FILES_TREE = "62900ed6c4926231bd3e4e58b9d9fbf0e49812d5"
+FILES_COMMIT = "6734bf251a44a40efb56f5a6ea09db8f265dbd9c"
+FILES_TREE = "b5ca1f1ceb2bd5982eb439e1c10dae8c81871c04"
 LOCK_SHA = "280b0bb21feed6441b97d1e7eccf16bc96c9e47ca6127313ec7539fa78ac73b7"
 MANIFEST_SHA = "fe23393a1eac639d85c70881be1647dc3adb15c16ad653cbbd9af3cee5c16a86"
 RECEIPT_ASSET = "assets/asterion/native-build-receipt.json"
@@ -135,6 +135,7 @@ INITIAL_CLASS = b"org/asterion/runtime/InitialAcquisition"
 INITIAL_KEY = b"[B[B[B[BLjava/security/PublicKey;"
 INITIAL_DIR = INITIAL_KEY + b"Ljava/io/File;J"
 INITIAL_PUBLIC = {
+    b"expandArchitecture": b"([B[B)[B",
     b"advance": b"(" + INITIAL_KEY + b")[B",
     b"advanceStored": b"(" + INITIAL_DIR + b")[B",
     b"advanceRefinedStored": b"(" + INITIAL_DIR + b"[B[B[B[BLjava/io/File;)[B",
@@ -145,6 +146,7 @@ INITIAL_PUBLIC = {
     b"verifyFirstStored": b"(" + INITIAL_DIR + b"[B[B[B[BLjava/security/PublicKey;[B[BLjava/security/PublicKey;)[B",
 }
 INITIAL_NATIVE = {
+    b"expand0": b"([B[B)[B",
     b"advance0": b"([B[B[B)[B",
     b"stored0": b"([B[B[B[BJZ)[B",
     b"refined0": b"([B[B[B[BJ[B[B[B)[B",
@@ -163,7 +165,7 @@ RESOLVER_VERIFY_NATIVE = {b"verify0": b"([B[B[BJ[B[B[BJ[B[B[B[B[B)[B"}
 
 # Deliberately unavailable until an exact, independently reviewed Files
 # commit AND tree enable the Creator bridge. Never infer it from input bytes.
-CREATOR_PAIR = ("64cb9a8f1f2222cd6a5e2a6fcef6dfce675aae54", "62900ed6c4926231bd3e4e58b9d9fbf0e49812d5")
+CREATOR_PAIR = ("6734bf251a44a40efb56f5a6ea09db8f265dbd9c", "b5ca1f1ceb2bd5982eb439e1c10dae8c81871c04")
 CREATOR_INPUTS = PAIR_INPUTS + b"[B[B[BLjava/security/PublicKey;"
 RESOLVER_CREATOR = {
     b"lowerOperationalCreatorStored": PAIR_INPUTS + b"Ljava/io/OutputStream;)[B",

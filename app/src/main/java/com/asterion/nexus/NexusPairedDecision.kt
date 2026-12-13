@@ -110,7 +110,7 @@ internal object NexusPairedDecision {
             }
         val result=when{
             adverse.length()>0->"regression"
-            veto.length()>0||!coverage||qualified.size<2||report.has("capacityMigration")||
+            veto.length()>0||!coverage||qualified.size<2||!NexusCompetenceQualification.covers(report)||
                 spec.optString("policy")!=policy||!spec.optBoolean("activate")->"inconclusive"
             else->"beneficial"
         }
