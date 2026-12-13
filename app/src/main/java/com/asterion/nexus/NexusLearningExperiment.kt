@@ -14,11 +14,12 @@ import org.json.JSONObject
  * On resume only the signed copy is consulted. */
 internal object NexusLearningExperiment {
     const val MODE="paired-step/1"
+    private const val COMPONENT="component-step/1"
     private const val FIELD="optimizerInvestigation"
     private const val WORK="maximumSliceWork"
     private const val BASE=16_000_000_000L
     private val pending=MutableStateFlow<Map<String,Long>>(emptyMap())
-    private val paired=MutableStateFlow<Set<String>>(emptySet())
+    private val paired=MutableStateFlow<Map<String,String>>(emptyMap())
     @Composable fun choices(profile:String){
         val budgets by pending.collectAsState()
         val investigations by paired.collectAsState()
@@ -35,14 +36,18 @@ internal object NexusLearningExperiment {
         }
         Text("Compare optimizer steps on the next new acquisition")
         Switch(checked=profile in investigations,onCheckedChange={arm(profile,it)})
+        if(profile in investigations){
+            Text("Also compare slowing one tensor. Rotate through the tensors with gradients, keeping clipping and every other rate unchanged. This costs up to one more update and two more observations per slice.")
+            Switch(checked=investigations[profile]==COMPONENT,onCheckedChange={arm(profile,true,it)})
+        }
     }
     @Synchronized fun work(profile:String,units:Long?){
         require(profile in NexusIntegratedExecutables.profiles)
         pending.value=if(units==null)pending.value-profile else pending.value+(profile to units)
     }
-    @Synchronized fun arm(profile:String,on:Boolean){
+    @Synchronized fun arm(profile:String,on:Boolean,component:Boolean=false){
         require(profile in NexusIntegratedExecutables.profiles)
-        paired.value=if(on)paired.value+profile else paired.value-profile
+        paired.value=if(on)paired.value+(profile to if(component)COMPONENT else MODE) else paired.value-profile
     }
     @Synchronized fun bind(request:JSONObject,signed:JSONObject?){
         val auth=request.getJSONObject("authority")
@@ -54,14 +59,14 @@ internal object NexusLearningExperiment {
             for(key in listOf(WORK,FIELD))if(existing.has(key))auth.put(key,existing.get(key))
             return
         }
-        if(profile in paired.value)auth.put(FIELD,MODE)
+        paired.value[profile]?.let{auth.put(FIELD,it)}
         pending.value[profile]?.let{auth.put(WORK,it)}
         validate(auth)
         work(profile,null)
         arm(profile,false)
     }
     fun validate(auth:JSONObject){
-        if(auth.has(FIELD))require(auth.get(FIELD)==MODE)
+        if(auth.has(FIELD))require(auth.get(FIELD)==MODE||auth.get(FIELD)==COMPONENT)
         if(auth.has(WORK)){
             val maximum=if(auth.has("maximumStorageBytes"))NexusCreatorSpans.scopeMaximum(auth) else NexusCreatorSpans.LEGACY_BYTES
             val ceiling=minOf(NexusCreatorSpans.STORAGE_LIMIT,BASE+64L*maximum)
@@ -92,7 +97,34 @@ internal object NexusLearningExperiment {
             val prefer=reduced!=null && reduced.getDouble(0)+margin(fit)<minOf(fit,declared.getDouble(0))&&
                 (if(observation.isNull("guard"))control.isNull(1)&&declared.isNull(1)&&reduced.isNull(1)
                 else reduced.getDouble(1)<=minOf(control.getDouble(1),declared.getDouble(1))+margin(control.getDouble(1)))
-            require(chosen==(if(prefer)0.5 else 1.0))
+            val isolated=if(auth.getString(FIELD)==COMPONENT){
+                val probe=observation.getJSONObject("component")
+                val cadence=request.getJSONObject("proposal").getJSONObject("acquisition").getLong("checkpoint_every")
+                require(cadence>0&&probe.getLong("rotation")==(observation.getLong("step")-1)/cadence&&
+                    probe.getString("protocol")==COMPONENT&&probe.getDouble("factor")==0.5&&
+                    probe.getString("clipping")=="whole-gradient")
+                val arm=probe.optJSONArray("arm")
+                val selected=if(arm==null){
+                    require(probe.isNull("parameter")&&probe.isNull("arm"))
+                    false
+                }else{
+                    val half=requireNotNull(reduced)
+                    val key=probe.getString("parameter")
+                    require(receipt.getJSONObject("checkpoint").getJSONObject("parameters").has(key)&&
+                        arm.length()==2&&arm.getDouble(0).isFinite())
+                    val guardOk=if(observation.isNull("guard")){
+                        require(arm.isNull(1))
+                        true
+                    }else arm.getDouble(1)<=minOf(control.getDouble(1),declared.getDouble(1),half.getDouble(1))+margin(control.getDouble(1))
+                    guardOk&&arm.getDouble(0)+margin(fit)<minOf(fit,declared.getDouble(0),half.getDouble(0))
+                }
+                require(probe.get("selected")==selected)
+                selected
+            }else{
+                require(!observation.has("component"))
+                false
+            }
+            require(chosen==(if(prefer&&!isolated)0.5 else 1.0))
         }
         return observation
     }
@@ -122,7 +154,8 @@ internal fun NexusLearningExperimentUi(profile:String){
             val learned=NexusIntegratedExecutables.acquisition(c,profile)
             val summary=learned?.optJSONObject("optimizerExperiments")
             val transfer=learned?.optJSONObject("responseSummary")
-            listOfNotNull(summary?.let{"Last acquisition · ${it.getInt("observed")} paired experiments · ${it.getInt("reduced")} smaller updates · ${it.getInt("guarded")} cross-role checks"},
+            listOfNotNull(summary?.let{"Last acquisition · ${it.getInt("observed")} paired experiments · ${it.getInt("reduced")} whole updates slowed · ${it.getInt("guarded")} cross-role checks"+
+                (if(it.optInt("isolatedTrials")>0)"\nSingle tensor · ${it.getInt("isolatedChosen")} selected from ${it.getInt("isolatedTrials")} comparisons · latest ${it.getString("latestParameter")}" else "")},
                 transfer?.let{"${it.getString("graph")} · ${it.getLong("visits")} response matches against ${it.getString("operator")} · total weighted loss ${it.getDouble("sumWeightedLoss")}. Independent preservation remains unverified."}
             ).joinToString("\n")
         }

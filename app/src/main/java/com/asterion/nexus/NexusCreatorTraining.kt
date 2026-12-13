@@ -234,6 +234,7 @@ internal object NexusCreatorTraining {
         fun experiments(request:JSONObject,end:Int):JSONObject? {
             if(!request.getJSONObject("authority").has("optimizerInvestigation"))return null
             var measured=0;var reduced=0;var guarded=0
+            var isolated=0;var selected=0;var latest=""
             for(step in steps){
                 if(step==0||step>end)continue
                 val arm=checkNotNull(NexusLearningExperiment.record(request,step,read(step).json()))
@@ -241,9 +242,15 @@ internal object NexusCreatorTraining {
                     measured++
                     if(arm.getDouble("selectedFactor")==0.5)reduced++
                     if(!arm.isNull("guard"))guarded++
+                    arm.optJSONObject("component")?.takeUnless{it.isNull("arm")}?.let{
+                        isolated++
+                        latest=it.getString("parameter")
+                        if(it.getBoolean("selected"))selected++
+                    }
                 }
             }
             return JSONObject().put("observed",measured).put("reduced",reduced).put("guarded",guarded)
+                .put("isolatedTrials",isolated).put("isolatedChosen",selected).put("latestParameter",latest)
                 .put("qualification",false)
         }
 
