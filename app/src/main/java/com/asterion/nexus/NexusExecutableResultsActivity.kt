@@ -33,11 +33,15 @@ class NexusExecutableResultsActivity:ComponentActivity(){
         setContent{MaterialTheme{
             val scope=rememberCoroutineScope()
             var files by remember{mutableStateOf<List<NexusIntegratedResults.Saved>?>(null)}
+            var knowledge by remember{mutableStateOf<List<org.json.JSONObject>>(emptyList())}
             var selected by remember{mutableStateOf<NexusIntegratedResults.Saved?>(null)}
             var busy by remember{mutableStateOf(false)}
             var message by remember{mutableStateOf("")}
             LaunchedEffect(profile){
-                try{files=withContext(Dispatchers.IO){NexusIntegratedResults.list(applicationContext,profile)}}
+                try{
+                    files=withContext(Dispatchers.IO){NexusIntegratedResults.list(applicationContext,profile)}
+                    if(profile=="E09")knowledge=withContext(Dispatchers.IO){NexusKnowledgeFiles.entries(applicationContext)}
+                }
                 catch(problem:Exception){message=problem.message?:"Results unavailable";files=emptyList()}
             }
             val destination=rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()){result->
@@ -76,7 +80,16 @@ class NexusExecutableResultsActivity:ComponentActivity(){
                         Text(NexusInitialBaselines.profiles.getValue(profile))
                         if(message.isNotEmpty())Text(message)
                         if(files==null||busy)LinearProgressIndicator(Modifier.fillMaxWidth())
-                        if(files?.isEmpty()==true)Text("No generated results retained yet.")
+                        if(files?.isEmpty()==true&&knowledge.isEmpty())Text("No generated results retained yet.")
+                    }
+                    items(knowledge,key={it.getString("namespace")+it.getString("revision")}){row->
+                        HorizontalDivider()
+                        Text(NexusInitialBaselines.profiles.getValue(row.getString("profile"))+" Knowledge",
+                            style=MaterialTheme.typography.titleMedium)
+                        Text("Computational .asterion · quality acceptance pending",style=MaterialTheme.typography.bodySmall)
+                        TextButton(onClick={startActivity(NexusKnowledgeFiles.opening(this@NexusExecutableResultsActivity,row))}){
+                            Text("Open and operate Knowledge")
+                        }
                     }
                     items(files.orEmpty(),key={it.id+it.file}){file->
                         HorizontalDivider()

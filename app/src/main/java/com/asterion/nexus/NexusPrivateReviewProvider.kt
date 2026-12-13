@@ -36,16 +36,18 @@ internal object NexusPrivateReviewSource {
             uri.getQueryParameter("profile")?:error("Missing profile"),p[2],p[3],p[4].toLong()).also(::validate)
     }
     fun validate(b:Binding){
-        require(b.kind in setOf("candidate","published","first","pack","integrated")&&P.sha.matches(b.key)&&P.sha.matches(b.sha)&&P.sha.matches(b.revision)&&
-            b.namespace.isNotBlank()&&b.namespace.length<=256&&b.profile.matches(Regex("[KE][0-9]{2}"))&&(b.kind=="first"||b.profile!="K07")&&b.bytes>0)
+        require(b.kind in setOf("candidate","published","first","pack","integrated","knowledge")&&P.sha.matches(b.key)&&P.sha.matches(b.sha)&&P.sha.matches(b.revision)&&
+            b.namespace.isNotBlank()&&b.namespace.length<=256&&b.profile.matches(Regex("[KE][0-9]{2}"))&&(b.kind in setOf("first","knowledge")||b.profile!="K07")&&b.bytes>0)
         if(b.kind=="first")require(b.profile in NexusFirstPlan.profiles&&b.key==P.digest(b.namespace))
         if(b.kind=="pack")require(b.profile in NexusExecutableStream.roles&&P.uuid.matches(b.namespace)&&b.bytes>=200)
         if(b.kind=="integrated")require(b.profile in NexusExecutableStream.roles&&b.key==b.sha&&P.uuid.matches(b.namespace))
+        if(b.kind=="knowledge")require(b.profile.matches(Regex("K0[1-7]"))&&b.key==b.sha&&P.uuid.matches(b.namespace))
         if(b.kind=="published")require(b.key==P.digest(b.namespace))
     }
     fun file(c:Context,b:Binding):File{
         validate(b)
         if(b.kind=="integrated")return NexusIntegratedExecutables.file(c,b)
+        if(b.kind=="knowledge")return NexusKnowledgeFiles.file(c,b)
         if(b.kind=="pack")return NexusExecutablePack.file(c,b)
         if(b.kind=="first")return checkNotNull(NexusFirstFiles.baseline(c,b.profile,b.namespace,b.revision,b.sha,b.bytes))
         val directory=if(b.kind=="candidate")File(c.noBackupFilesDir,"nexus-e09-private-candidates")

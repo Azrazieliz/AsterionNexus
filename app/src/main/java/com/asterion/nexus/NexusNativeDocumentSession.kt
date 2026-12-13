@@ -37,10 +37,11 @@ internal class NexusNativeDocumentSession private constructor(
                  signal:CancellationSignal,durable:Boolean=false,dependencies:List<Uri> = emptyList(),
                  inspectionTrust:JSONObject?=null,productionProject:String?=null):NexusNativeDocumentSession{
             val integrated=if(uri.authority==context.packageName+".native-review")
-                NexusPrivateReviewSource.parse(context,uri).takeIf{it.kind=="integrated"} else null
+                NexusPrivateReviewSource.parse(context,uri).takeIf{it.kind in setOf("integrated","knowledge")} else null
             val owner=if(integrated!=null){
                 require(grant==null&&inspectionTrust==null&&!durable&&expectedRevision==integrated.revision)
-                NexusIntegratedExecutables.retained(context,integrated).admission
+                if(integrated.kind=="knowledge")NexusKnowledgeFiles.admission(context,integrated)
+                else NexusIntegratedExecutables.retained(context,integrated).admission
             }else grant
             require(inspectionTrust==null||owner==null&&!durable&&dependencies.isEmpty()&&
                 uri.authority==context.packageName+".native-review"&&expectedRevision!=null){"Private review is inspection-only"}
@@ -54,7 +55,7 @@ internal class NexusNativeDocumentSession private constructor(
                 require(inspectionTrust!=null || (b.kind=="pack" && owner!=null && !durable) || integrated!=null) {
                     "Private documents require explicit inspection or a separate pack computation grant"
                 }
-                if(b.kind=="first" || b.kind=="pack" || b.kind=="integrated"){
+                if(b.kind in setOf("first","pack","integrated","knowledge")){
                     require(expectedRevision==b.revision)
                     options.put("preservedBaselineSha256",b.sha)
                     if(b.kind=="pack"&&inspectionTrust!=null)
