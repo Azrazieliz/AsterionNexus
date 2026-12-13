@@ -385,15 +385,15 @@ internal object NexusImprovementCampaign {
                 }
                 origin(c,s)
                 var checkpoint=store.acquisition(c,profile)
-                if(profile=="E07"&&(checkpoint==null||!matches(s,checkpoint))){
-                    // Writing's intake cannot submit a completed curriculum a
-                    // second time. Rebuild only its missing hand-off receipt.
+                if(checkpoint==null||!matches(s,checkpoint)){
+                    // Reconstruct only a terminal receipt from the original signed
+                    // journal. No further source access or optimizer updates.
                     val recovered=NexusPhoneBudget.exclusive(c,signal){
-                        NexusCreatorTraining.campaignWritingReceipt(c,s.getString("job"),s.getJSONObject("origin").getString("parent"),signal)
+                        NexusCreatorTraining.campaignReceipt(c,profile,s.getString("job"),s.getJSONObject("origin").getString("parent"),signal)
                     }
                     if(recovered!=null){
                         require(matches(s,recovered))
-                        store.learning(c,profile,s.getString("job"),"learned","Recovered signed Writing completion",recovered)
+                        store.learning(c,profile,s.getString("job"),"learned","Recovered signed $profile completion",recovered)
                         checkpoint=recovered
                     }
                 }

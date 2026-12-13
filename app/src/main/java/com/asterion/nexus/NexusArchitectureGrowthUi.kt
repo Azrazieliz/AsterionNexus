@@ -21,6 +21,7 @@ internal fun NexusArchitectureGrowthUi(profile:String){
     var edge by remember(profile){mutableStateOf<NexusArchitectureEvolution.Edge?>(null)}
     var mirrors by remember(profile){mutableStateOf(emptyList<NexusArchitectureEvolution.Edge>())}
     var matchResponse by remember(profile){mutableStateOf(false)}
+    var gated by remember(profile){mutableStateOf(false)}
     var replace by remember(profile){mutableStateOf(false)}
     var width by remember(profile){mutableStateOf("64")}
     var depth by remember(profile){mutableStateOf("1")}
@@ -35,7 +36,7 @@ internal fun NexusArchitectureGrowthUi(profile:String){
         try{
             val source=withContext(Dispatchers.IO){NexusCreatorTraining.architectureSource(c,profile)}
             parent=source;edges=NexusArchitectureEvolution.edges(source)
-            edge=edges.firstOrNull();edge?.let{width=it.channels.toString();spatialKernel=if(it.rank==4&&minOf(it.spatialWidth,it.spatialHeight)==1)"1" else "3"}
+            edge=edges.firstOrNull();edge?.let{width=(if(it.matrix!=null)it.maximumRank else it.channels).toString();spatialKernel=if(it.rank==4&&minOf(it.spatialWidth,it.spatialHeight)==1)"1" else "3"}
         }catch(cancel:CancellationException){throw cancel}
         catch(_:Exception){parent=null}
     }
@@ -43,25 +44,38 @@ internal fun NexusArchitectureGrowthUi(profile:String){
         if(retained)Text("If the original learning journal is unavailable, the next approved learning run can recover embedded weights. It retains their provenance and starts new optimizer history.",style=MaterialTheme.typography.bodySmall)
         return
     }
-    TextButton(onClick={expanded=!expanded}){Text(if(selected==null)"Extend learned capacity" else "Capacity extension selected")}
+    TextButton(onClick={expanded=!expanded}){Text(if(selected==null)"Change learned architecture" else "Successor selected")}
     if(!expanded)return
-    Text("Add a trainable residual branch while retaining existing parameters. The selected width, depth and attention must fit the native resource grant. A learned successor requires independent qualification before activation.")
-    selected?.let{Text("${it.getLong("parametersAdded")} additional parameters · ${it.getString("description")}")}
+    Text("Choose a learned branch, replace an activation or reduce a private matrix. The selected width, depth and attention must fit the native resource grant. A learned successor requires independent qualification before activation.")
+    selected?.let{Text("${it.getLong("parametersAdded")} new parameters · ${it.getString("description")}")}
     Box{
         TextButton(onClick={menu=true},enabled=!busy){Text(edge?.label?:"No eligible learned feature edge")}
         DropdownMenu(expanded=menu,onDismissRequest={menu=false},modifier=Modifier.heightIn(max=300.dp)){
             for(item in edges)DropdownMenuItem(text={Text(item.label+" · "+item.id)},onClick={
-                edge=item;replace=false;matchResponse=false;width=item.channels.toString();heads="0";mirrors=emptyList();menu=false
+                edge=item;replace=false;matchResponse=false;gated=false;depth="1";width=(if(item.matrix!=null)item.maximumRank else item.channels).toString();heads="0";mirrors=emptyList();menu=false
                 spatialKernel=if(item.rank==4&&minOf(item.spatialWidth,item.spatialHeight)==1)"1" else "3"
             })
         }
     }
-    OutlinedTextField(width,{width=it},label={Text("Branch width")},singleLine=true,enabled=!busy)
-    OutlinedTextField(depth,{depth=it},label={Text("Layers")},singleLine=true,enabled=!busy)
+    val factor=edge?.matrix!=null
+    OutlinedTextField(width,{width=it},label={Text(if(factor)"Factor rank" else "Branch width")},singleLine=true,enabled=!busy)
+    if(!factor)OutlinedTextField(depth,{depth=it},label={Text("Layers")},singleLine=true,enabled=!busy)
     if(edge?.rank==4)OutlinedTextField(spatialKernel,{spatialKernel=it},label={Text("Spatial kernel · positive odd size")},singleLine=true,enabled=!busy)
-    else OutlinedTextField(heads,{heads=it},label={Text("Attention heads · 0 disables attention")},singleLine=true,enabled=!busy)
+    else if(!factor)OutlinedTextField(heads,{heads=it},label={Text("Attention heads · 0 disables attention")},singleLine=true,enabled=!busy)
     val current=edge
     if(current!=null){
+        if(factor){
+            Text("Two new linear maps replace one private matrix. Rank 1 to ${current.maximumRank} reduces weight and optimizer storage. Both maps learn from new approved evidence. The old map stays in the prior edition.")
+            width.toIntOrNull()?.takeIf{it in 1..current.maximumRank}?.let{r->
+                val saved=current.channels.toLong()*current.inputChannels-r.toLong()*(current.channels.toLong()+current.inputChannels)
+                Text("$saved fewer weights · ${saved*4} fewer FP32 bytes · ${saved*16} fewer dense moment bytes per generation")
+            }
+        }else{
+            Row{
+                Checkbox(gated,{gated=it},enabled=!busy)
+                Text("Learn a separate sigmoid gate for each hidden response")
+            }
+        }
         val nonlinear=setOf("silu","relu","softplus","sigmoid","tanh")
         if(current.operator in nonlinear){
             Row{
@@ -94,9 +108,9 @@ internal fun NexusArchitectureGrowthUi(profile:String){
         busy=true;message=""
         try{
             withContext(Dispatchers.IO){NexusArchitectureEvolution.select(c,profile,checkNotNull(parent),checkNotNull(current),
-                width.toInt(),depth.toInt(),heads.toInt(),mirrors,spatialKernel.toInt(),replace,matchResponse)}
+                width.toInt(),depth.toInt(),heads.toInt(),mirrors,spatialKernel.toInt(),replace,matchResponse,gated)}
             selected=withContext(Dispatchers.IO){NexusIntegratedExecutables.expansion(c,profile)}
-            message="The constructed extension will be enrolled with the next approved originals."
+            message="The constructed successor will be enrolled with the next approved originals."
         }catch(cancel:CancellationException){throw cancel}
         catch(problem:Exception){message=problem.message?:"The extension could not be admitted"}
         finally{busy=false}

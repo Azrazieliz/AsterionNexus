@@ -219,6 +219,28 @@ internal object NexusCreatorTraining {
             return result
         }
 
+        // A terminal receipt needs the exact visual scope. The digest already
+        // belongs to the signed request. This copy grants no future URI access.
+        fun visualScope(binding:String,approved:String?=null):String?{
+            val target=File(dir,"visual-scope.utf8")
+            require(target.canonicalFile==target)
+            val file=AtomicFile(target)
+            if(approved!=null){
+                val data=p.utf8(approved)
+                require(data.size in 1..(1 shl 20)&&sha(data)==binding)
+                val stream=file.startWrite()
+                try{stream.write(data);file.finishWrite(stream)}
+                catch(e:Throwable){file.failWrite(stream);throw e}
+            }
+            if(!target.exists()&&!File(target.path+".bak").exists())return null
+            return file.openRead().use{
+                require(it.channel.size() in 1L..(1L shl 20))
+                val raw=it.readBytes()
+                require(sha(raw)==binding)
+                NexusGenesisInput.exact(raw,1 shl 20)
+            }
+        }
+
         fun responseSummary(latest:Signed?,end:Int):JSONObject? {
             val last=latest?.json()?.optJSONObject("responseTransfer")?:return null
             var visits=0L
@@ -964,6 +986,7 @@ internal object NexusCreatorTraining {
             }
             refinement(c,journal,route.profile,signal){parent->
             val head = fullHead(journal, route, id, signal, expected)
+            if(intake is NexusVisualForeground)journal.visualScope(binding,intake.approvalScope)
             val signer = journal.publicKey()
             val signerSha = sha(signer.encoded)
             val requestSha = sha(head.approved.raw)
@@ -995,24 +1018,53 @@ internal object NexusCreatorTraining {
             val checked = fullHead(journal, route, id, signal, expected)
             require(checked.step == step && checkNotNull(checked.previous).raw.contentEquals(checkNotNull(previous).raw))
             authorize()
-            JSONObject().put("job",id).put("profile",route.profile).put("approvalBinding",binding)
+            fullReceipt(journal,checked,route,id,parent?.checkpointSha,(intake as? NexusVisualForeground)?.approvalScope)
+            }
+        }
+    }
+
+    private fun fullReceipt(journal:Journal,checked:WritingHead,route:NexusFullAcquisition.Route,
+                            id:String,parentSha:String?,scope:String?):JSONObject{
+        val step=checked.step
+        val previous=checked.previous
+        val requestSha=sha(checked.approved.raw)
+        val binding=checked.request.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source").getString("approvalBinding")
+        val maximum=NexusCreatorSpans.maximum(checked.request)
+        val focus=checked.request.getJSONObject("authority").optString("refinementFocus").takeIf{it.isNotBlank()}
+        return JSONObject().put("job",id).put("profile",route.profile).put("approvalBinding",binding)
                 .put("maximumStorageBytes",maximum)
                 .put("step",step).put("steps",route.steps).put("complete",step == route.steps)
                 .put("requestSha256",requestSha).put("checkpointSha256",sha(checkNotNull(previous).raw))
                 .put("packageCreated",false).put("qualityVerified",false).put("accepted",false)
-                .put("cumulative",parent!=null)
+                .put("cumulative",parentSha!=null)
                 .apply{
                     if(focus!=null)put("refinementFocus",focus)
                     checked.previous?.json()?.optJSONObject("recoveryBase")?.let{NexusLearningRecovery.annotate(this,it)}
                     checked.previous?.json()?.optJSONObject("refinementBase")?.optString("optimizerRestart")?.takeIf{it.isNotBlank()}?.let{put("optimizerRestart",it)}
                     checked.previous?.json()?.optJSONObject("refinementBase")?.optJSONObject("capacityMigration")?.let{put("capacityMigration",it)}
-                    if(intake is NexusVisualForeground)put("visualScope",intake.approvalScope)
+                    if(scope!=null)put("visualScope",scope)
                     put("comparison",journal.frozenComparison())
-                    put("optimizerExperiments",journal.experiments(head.request,step))
+                    put("optimizerExperiments",journal.experiments(checked.request,step))
                     put("responseSummary",journal.responseSummary(checked.previous,step))
-                    if(parent!=null)put("parentCheckpoint",parent.checkpointSha)
+                    if(parentSha!=null)put("parentCheckpoint",parentSha)
                 }
-            }
+    }
+
+    internal fun campaignReceipt(c:Context,profile:String,id:String,parent:String,signal:CancellationSignal):JSONObject?{
+        if(profile=="E07")return campaignWritingReceipt(c,id,parent,signal)
+        val route=requireNotNull(NexusFullAcquisition.route(profile))
+        return NexusCreatorDrafts(c,id).exclusive{
+            val journal=Journal(c,id,full=route)
+            if(journal.head()!=route.steps)return@exclusive null
+            NexusNativeHost.initialize(c)
+            val checked=fullHead(journal,route,id,signal)
+            require(checked.step==route.steps&&checked.previous!=null)
+            journal.requireBinding(profile,parent,journal.frozenComparison(),independent=true)
+            val scope=if(profile in setOf("E01","E02")){
+                val source=checked.request.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source")
+                journal.visualScope(source.getString("approvalBinding"))?:return@exclusive null
+            }else null
+            fullReceipt(journal,checked,route,id,parent,scope)
         }
     }
 

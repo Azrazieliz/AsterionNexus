@@ -13,15 +13,38 @@ import java.util.UUID
 internal object NexusArchitectureEvolution {
     private val p=NexusCorpusProtocol
     data class Edge(val graph:String,val id:String,val channels:Int,val positions:Long,val rank:Int,
-                    val spatialHeight:Int=0,val spatialWidth:Int=0,val operator:String="") {
+                    val spatialHeight:Int=0,val spatialWidth:Int=0,val operator:String="",
+                    val matrix:String?=null,val inputChannels:Int=0) {
+        val maximumRank get()=if(matrix==null)0 else ((channels.toLong()*inputChannels-1)/(channels.toLong()+inputChannels)).toInt()
         val label get()=graph.replace('-',' ')+" · "+channels+" features · "+
-            if(rank==4)"$spatialWidth × $spatialHeight" else "$positions positions"
+            if(matrix!=null)"reduce $inputChannels → $channels" else if(rank==4)"$spatialWidth × $spatialHeight" else "$positions positions"
     }
     private fun copy(value:JSONObject)=JSONObject(NexusSymbolicRequest.value(value).toString(Charsets.UTF_8))
 
     fun edges(parent:JSONObject,serving:Boolean=false):List<Edge>{
         val programs=parent.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("programs")
         val result=mutableListOf<Edge>()
+        val factors=mutableListOf<Edge>()
+        val uses=mutableMapOf<String,Int>()
+        val shared=mutableSetOf<String>()
+        val declared=mutableSetOf<String>()
+        val architecture=parent.getJSONObject("proposal").getJSONObject("architecture")
+        val stages=parent.getJSONObject("proposal").getJSONObject("acquisition").getJSONArray("stages")
+        val teaching=(0 until stages.length()).map{stages.getJSONObject(it).getString("entry")}.toSet()
+        for(name in programs.keys()){
+            val program=programs.getJSONObject(name)
+            for(key in program.getJSONObject("parameters").keys())if(!declared.add(key))shared.add(key)
+            val outputs=program.getJSONObject("outputs")
+            for(key in outputs.keys())shared.add(outputs.getString(key))
+            val nodes=program.getJSONArray("nodes")
+            for(i in 0 until nodes.length()){
+                val args=nodes.getJSONObject(i).getJSONArray("inputs")
+                for(j in 0 until args.length()){
+                    val key=args.getString(j)
+                    uses[key]=(uses[key]?:0)+1
+                }
+            }
+        }
         for(name in programs.keys()){
             // Serving-only heads do not have acquisition objectives of their
             // own. A native migration must retain every production boundary.
@@ -31,6 +54,20 @@ internal object NexusArchitectureEvolution {
                 val node=nodes.getJSONObject(i);val shape=node.getJSONArray("shape")
                 val spatial=shape.length()==4&&parent.getString("profile") in setOf("E01","E02")&&
                     node.optString("op") in setOf("conv","conv_transpose")
+                if(!serving&&name in teaching&&shape.length() in 2..3&&node.optString("op")=="linear"){
+                    val args=node.getJSONArray("inputs")
+                    val key=args.optString(1)
+                    val d=architecture.getJSONObject("parameters").optJSONObject(key)
+                    if(args.length() in 2..3&&key !in shared&&uses[key]==1&&d!=null&&d.optBoolean("trainable")&&d.optString("dtype")=="f32le"){
+                        val dims=d.getJSONArray("shape")
+                        if(dims.length()==2&&dims.getInt(0)>1&&dims.getInt(1)>1){
+                            val item=Edge(name,node.getString("id"),dims.getInt(0),shape.getLong(0),shape.length(),
+                                operator="linear",matrix=key,inputChannels=dims.getInt(1))
+                            if(item.maximumRank>0)factors.add(item)
+                        }
+                    }
+                    continue
+                }
                 if(!spatial&&(shape.length() !in 2..3||node.optString("op") !in setOf("silu","relu","softplus","sigmoid","tanh","add")))continue
                 val channels=shape.getInt(if(spatial)1 else shape.length()-1)
                 var positions=1L
@@ -40,20 +77,27 @@ internal object NexusArchitectureEvolution {
                     if(spatial)shape.getInt(2)else 0,if(spatial)shape.getInt(3)else 0,node.getString("op")))
             }
         }
-        return result
+        return result+factors.sortedByDescending{it.channels.toLong()*it.inputChannels}
     }
 
     fun mirrorEdges(parent:JSONObject,edge:Edge):List<Edge> = (edges(parent)+edges(parent,true))
-        .filter{it.graph!=edge.graph&&it.channels==edge.channels&&it.rank==edge.rank}
+        .filter{edge.matrix==null&&it.matrix==null&&it.graph!=edge.graph&&it.channels==edge.channels&&it.rank==edge.rank}
 
     fun select(c:Context,profile:String,parent:JSONObject,edge:Edge,width:Int,depth:Int,heads:Int,
-               mirrors:List<Edge> = emptyList(),spatialKernel:Int=3,replace:Boolean=false,matchResponse:Boolean=false){
+               mirrors:List<Edge> = emptyList(),spatialKernel:Int=3,replace:Boolean=false,matchResponse:Boolean=false,gated:Boolean=false){
         require(width>0&&depth>0&&heads>=0&&(heads==0||width%heads==0))
         require(edge in edges(parent))
         require(mirrors.all{it in mirrorEdges(parent,edge)}&&
             mirrors.map{it.graph}.distinct().size==mirrors.size)
         val component=JSONObject().put("id",UUID.randomUUID().toString()).put("graph",edge.graph).put("edge",edge.id)
             .put("width",width).put("depth",depth).put("attentionHeads",heads).put("causal",edge.rank!=4)
+        if(gated)component.put("gate","sigmoid-projection/1")
+        if(edge.matrix!=null){
+            require(!gated&&!matchResponse&&!replace&&depth==1&&heads==0&&width<=edge.maximumRank&&mirrors.isEmpty()){
+                "Use one factorization with rank up to ${edge.maximumRank}."
+            }
+            component.put("representation","factor-linear/1").put("retire",edge.matrix)
+        }
         if(matchResponse){
             require(replace&&edge.operator in setOf("silu","relu","softplus","sigmoid","tanh"))
             component.put("matchResponse",edge.operator)
@@ -73,7 +117,11 @@ internal object NexusArchitectureEvolution {
             NexusSymbolicRequest.value(plan)).toString(Charsets.UTF_8))
         val growth=expanded.getJSONObject("architecture").getJSONObject("source").getJSONObject("nativeEvolution")
         val selected=JSONObject().put("plan",plan).put("parentRequest",NexusCreatorTraining.architectureSourceDigest(c,profile))
-            .put("parametersAdded",growth.getLong("newLearnedParameters")).put("description",if(matchResponse)"Replace and match "+edge.operator+" on approved inputs · "+edge.label else if(replace)"Replace "+edge.operator+" · "+edge.label else edge.label)
+            .put("parametersAdded",growth.getLong("newLearnedParameters")).put("description",if(edge.matrix!=null){
+                val saved=edge.channels.toLong()*edge.inputChannels-growth.getLong("newLearnedParameters")
+                require(saved>0)
+                "Rank $width · $saved fewer weights · "+edge.label
+            }else (if(gated)"Learned gate · " else "")+if(matchResponse)"Replace and match "+edge.operator+" on approved inputs · "+edge.label else if(replace)"Replace "+edge.operator+" · "+edge.label else edge.label)
         NexusIntegratedExecutables.selectExpansion(c,profile,selected)
     }
 
