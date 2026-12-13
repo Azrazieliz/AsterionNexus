@@ -158,9 +158,6 @@ internal object NexusJointActivation {
         val next=arm(candidate,"after")
         val before=old.getJSONObject("dependencies")
         val after=next.getJSONObject("dependencies")
-        require(before.getString("E07")==after.getString("E07")){
-            "The interpreter is embedded. Both cross-lowered producer packages are required."
-        }
         if(p.same(before,after))require(p.same(old,next)){"Same pins produced different Knowledge operators"}
         return JSONObject().put("baseline",old).put("candidate",next).put("suite",p.digest(spec))
     }

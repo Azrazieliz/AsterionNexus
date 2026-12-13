@@ -195,7 +195,9 @@ internal object NexusSealedCases {
         val parsed = mutableListOf<Case>()
         for (line in text.lineSequence().filter { it.isNotBlank() }) {
             signal.throwIfCanceled()
-            val f = line.split('\t').map(::normalized)
+            val columns = line.split('\t').map(::normalized)
+            val utterance = if(whole)requiredText(columns.getOrElse(1){""},MIB.toInt())else null
+            val f = if(utterance==null)columns else columns.filterIndexed{index,_->index!=1}
             val extent = when (profile) {
                 "E01", "E02" -> 3..3
                 "E03", "E04", "E05", "E08" -> 4..4
@@ -211,6 +213,7 @@ internal object NexusSealedCases {
             // E08 item names can recur for genuinely different original images.
             if (profile != "E08") require(instructions.add(identity(brief))) { "Use distinct instructions for the sealed cases" }
             val input = JSONObject().put("brief", brief)
+            if(utterance!=null)input.put("utterance",utterance)
             val row = JSONObject().put("family", family).put("case", input)
             when (profile) {
                 "E01", "E02" -> Unit

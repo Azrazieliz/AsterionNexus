@@ -73,7 +73,7 @@ internal object NexusPhoneReview {
     private fun JSONArray.rows()=(0 until length()).map{getJSONObject(it)}
     private data class History(val excluded:JSONArray,val holds:Map<String,List<String>>)
     private fun history(c:Context,pin:NexusPrivateReviewSource.Binding,base:NexusPrivateReviewSource.Binding,
-                        signal:CancellationSignal):History{
+                        signal:CancellationSignal,edition:Boolean):History{
         val evidence=store.evidence(c,pin)
         require(evidence.getString("baselineSha256")==base.sha&&base.namespace==pin.namespace&&base.profile==pin.profile)
         val journal=evidence.getJSONObject("journal")
@@ -129,7 +129,8 @@ internal object NexusPhoneReview {
             require(excluded.isNotEmpty()&&earlier.strings().all{it in excluded})
             if(pin.profile!="E07"){
                 val resolver=journal.getString("resolverCheckpoint")
-                require(p.sha.matches(resolver)&&resolver==prior.getString("resolverCheckpoint")){
+                require(p.sha.matches(resolver)&&p.sha.matches(prior.getString("resolverCheckpoint"))&&
+                    (resolver==prior.getString("resolverCheckpoint")||edition&&pin.profile in setOf("E03","E06"))){
                     "Interpreter changed. This pair needs a joint comparison, not a local operation certificate."
                 }
             }
@@ -506,7 +507,7 @@ internal object NexusPhoneReview {
             require(previous==null||text==null){"A review is already frozen. Resume that exact review instead."}
             val key=enrolled(c,pin.profile)
             val base=checkNotNull(store.current(c,pin.profile,signal)).binding
-            val history=history(c,pin,base,signal)
+            val history=history(c,pin,base,signal,previous?.getJSONObject("request")?.has("edition")?:whole)
             val state=previous?:kotlin.run{
                 val memory=Math.multiplyExact(memoryMiB,MIB)
                 available(c,memory)
@@ -649,12 +650,12 @@ internal fun NexusPhoneReviewUi(pin:NexusPrivateReviewSource.Binding,refresh:sus
     OutlinedButton(enabled=active==null,onClick={launch(true)}){Text("Enroll on this phone")}
     if(profile in setOf("E03","E06")){
         Switch(checked=whole,onCheckedChange={whole=it},enabled=active==null)
-        Text("Review the complete single-operation edition and its frozen Knowledge. Requires a production workload approved before learning. Changed Knowledge runs four combinations. Only the original workload authorization can permit activation.")
+        Text("Review the complete single-operation edition and its frozen Knowledge. Requires a production workload approved before learning. A changed interpreter or Knowledge set runs four combinations. Each resolver must produce the expected fields from the request alone. Only the original workload authorization can permit activation.")
     }
     Text("Paste or choose one tab-separated row per case. "+
         if(profile=="E07")"Family ⇥ premise ⇥ plan ⇥ statement ⇥ entailed / contradicted / unknown. Include all labels."
-        else if(whole&&profile=="E03")"Family ⇥ instruction ⇥ construction ⇥ width height depth cx cy cz area. Subtract the bounding minimum from the vertex centroid and divide by the longest side. Divide surface area by that side squared."
-        else if(whole&&profile=="E06")"Family ⇥ words ⇥ supplied phone IDs ⇥ notes in Hz/samples ⇥ expected phone IDs ⇥ WAV name. Include automatic speech (blank supplied IDs), corrected speech and singing. Use 8 kHz stereo PCM16."
+        else if(whole&&profile=="E03")"Family ⇥ original request ⇥ expected instruction ⇥ construction ⇥ width height depth cx cy cz area. Subtract the bounding minimum from the vertex centroid and divide by the longest side. Divide surface area by that side squared."
+        else if(whole&&profile=="E06")"Family ⇥ original request ⇥ expected words ⇥ supplied phone IDs ⇥ notes in Hz/samples ⇥ expected phone IDs ⇥ WAV name. Include automatic speech (blank supplied IDs), corrected speech and singing. Use 8 kHz stereo PCM16."
         else NexusSealedCases.guide(profile))
     Text(when(profile){
         "E01","E02"->"Choose unused references committed in the approved image holdout roster. Checks the 32 × 32 projection and native-resolution contrast, directional edges and chroma throughout the finished PNG."
@@ -677,7 +678,7 @@ internal fun NexusPhoneReviewUi(pin:NexusPrivateReviewSource.Binding,refresh:sus
         if(text.isBlank())null else{
             val rows=text.lineSequence().filter{it.isNotBlank()}.map{it.split('\t')}.toList()
             val counts=rows.groupBy{parts->when(profile){
-                "E06"->if(whole&&parts.getOrNull(2).isNullOrBlank())"automatic-speech" else if(parts.getOrNull(3).isNullOrBlank())"speech" else "singing"
+                "E06"->if(whole&&parts.getOrNull(3).isNullOrBlank())"automatic-speech" else if(parts.getOrNull(if(whole)4 else 3).isNullOrBlank())"speech" else "singing"
                 "E09"->parts.getOrNull(2)?.trim().orEmpty()
                 else->"families"
             }}.mapValues{(_,cases)->cases.map{it.first().trim().lowercase().replace(Regex("\\s+")," ")}.distinct().size}
