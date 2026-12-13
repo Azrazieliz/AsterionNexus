@@ -501,6 +501,14 @@ internal object NexusCreatorTraining {
         val id = NexusGenesisWriting.admit(reviewed, false)
         approve()
         val journal = Journal(c, id, fullWriting = true)
+        val signed=journal.staged(0)?.json()
+        val previousRequest=if(signed!=null)null else NexusIntegratedExecutables.acquisition(c,"E07")?.let{parent->
+            Journal(c,parent.getString("job"),fullWriting=true).read(0).also{
+                require(sha(it.raw)==parent.getString("requestSha256"))
+            }.json()
+        }
+        NexusWritingWindows.adapt(c,reviewed,signed,previousRequest)
+        NexusGenesisWriting.admit(reviewed,false)
         if (journal.head() == null) {
             val orphan = journal.staged(0)
             if (orphan != null) {
@@ -545,7 +553,13 @@ internal object NexusCreatorTraining {
             previous = signed
             step = next
         }
-        writingResult(journal, head.copy(step = step, previous = previous), signal).put("cumulative",parent!=null)
+        writingResult(journal, head.copy(step = step, previous = previous), signal).put("cumulative",parent!=null).apply{
+            if(parent!=null)put("parentCheckpoint",parent.checkpointSha)
+            val window=NexusWritingWindows.dimensions(head.request)
+            put("contextWindow",window.first).put("decoderWindow",window.second)
+            put("comparison",journal.frozenComparison())
+            previous?.json()?.optJSONObject("refinementBase")?.optJSONObject("capacityMigration")?.let{put("capacityMigration",it)}
+        }
         }
     }
 

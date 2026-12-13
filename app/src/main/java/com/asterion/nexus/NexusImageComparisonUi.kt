@@ -99,7 +99,7 @@ internal fun NexusTrialDecision(candidate:NexusIntegratedExecutables.Revision,re
 
 @Composable
 internal fun NexusComponentFocus(profile:String){
-    val route=NexusFullAcquisition.route(profile)?:return
+    val roles=if(profile=="E07")NexusGenesisWriting.focuses else NexusFullAcquisition.route(profile)?.roles?:return
     val store=NexusIntegratedExecutables
     val c=LocalContext.current.applicationContext
     val scope=rememberCoroutineScope()
@@ -122,7 +122,7 @@ internal fun NexusComponentFocus(profile:String){
     if(expanded){
         Text("Choose the capability to correct with the next approved examples. Only tensors exclusive to the selected component can change. Resumed jobs keep their original selection.")
         if(suggestion.isNotBlank())Text("Suggested after a measured regression · $suggestion")
-        for(role in listOf<String?>(null)+route.roles){
+        for(role in listOf<String?>(null)+roles){
             TextButton(onClick={
                 scope.launch{
                     try{
@@ -135,5 +135,30 @@ internal fun NexusComponentFocus(profile:String){
             }){Text(role?.replace('-',' ')?:"All components")}
         }
         if(message.isNotEmpty())Text(message)
+    }
+}
+
+@Composable
+internal fun NexusWritingCapacity(){
+    val c=LocalContext.current.applicationContext
+    val scope=rememberCoroutineScope()
+    var choice by remember{mutableStateOf(0)}
+    var expanded by remember{mutableStateOf(false)}
+    var problem by remember{mutableStateOf("")}
+    LaunchedEffect(Unit){choice=withContext(Dispatchers.IO){NexusIntegratedExecutables.writingExtent(c)}}
+    val pair=NexusWritingWindows.choices[choice]
+    TextButton(onClick={expanded=!expanded}){Text("Minimum request window · ${pair.first} in / ${pair.second} out")}
+    if(expanded){
+        Text("For a new learning job only. Existing windows never shrink. Larger attention windows cost more memory and time. The seven teaching stages keep their original sample lengths.")
+        for((i,limits) in NexusWritingWindows.choices.withIndex()){
+            TextButton(onClick={scope.launch{
+                try{
+                    withContext(Dispatchers.IO){NexusIntegratedExecutables.selectWritingExtent(c,i)}
+                    choice=i;expanded=false
+                }catch(e:CancellationException){throw e}
+                catch(e:Exception){problem=e.message?:"Cannot change the window during learning"}
+            }}){Text("${limits.first} context tokens · ${limits.second} decoder positions")}
+        }
+        if(problem.isNotBlank())Text(problem)
     }
 }

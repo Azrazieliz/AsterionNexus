@@ -103,6 +103,13 @@ internal object NexusIntegratedExecutables {
             !row.has("journal")&&!it.optBoolean("cumulative")&&(identity.optJSONArray("candidates")?.length()?:0)==0
         }
     }
+    fun writingExtent(c:Context)=locked(c,"E07"){dir->state(dir,"E07").optInt("requestExtent",0)}
+    fun selectWritingExtent(c:Context,index:Int)=locked(c,"E07"){dir->
+        val s=state(dir,"E07")
+        require(index in NexusWritingWindows.choices.indices&&s.optJSONObject("learning")?.optString("state")!="running")
+        s.put("requestExtent",index)
+        write(File(dir,"identity.json"),s)
+    }
     fun suggestedFocus(c:Context,profile:String)=locked(c,profile){dir->state(dir,profile).optString("suggestedFocus")}
     fun focus(c:Context,profile:String):String?=locked(c,profile){dir->
         state(dir,profile).optString("refinementFocus").takeIf{it.isNotBlank()}
@@ -110,7 +117,7 @@ internal object NexusIntegratedExecutables {
     fun selectFocus(c:Context,profile:String,component:String?)=locked(c,profile){dir->
         val state=state(dir,profile)
         require(state.getJSONArray("revisions").length()>0&&state.optJSONObject("learning")?.optString("state")!="running")
-        require(component==null||component in checkNotNull(NexusFullAcquisition.route(profile)).roles)
+        require(component==null||component in (if(profile=="E07")NexusGenesisWriting.focuses else checkNotNull(NexusFullAcquisition.route(profile)).roles))
         if(component==null)state.remove("refinementFocus")else state.put("refinementFocus",component)
         write(File(dir,"identity.json"),state)
     }

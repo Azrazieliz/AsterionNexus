@@ -12,6 +12,7 @@ internal object NexusGenesisWriting {
     private val p=NexusCorpusProtocol
     private val roles=listOf("discourse-plan","discourse-revision","language-realization","document-revision",
         "semantic-repair","duplex-semantic-parser","semantic-entailment")
+    val focuses=listOf("planning","revision","language-realization","duplex-semantic-parser","semantic-entailment")
     private val stages=roles.indices.map{"stage-"+it}
     private val studies=listOf("language","narrative","continuity","revision")
     private val rootsByStage=listOf(listOf(1),listOf(1),listOf(0,1),listOf(1,3),
@@ -30,7 +31,9 @@ internal object NexusGenesisWriting {
             (if(stored)NexusCreatorSpans.SCHEMA else "asterion.initial-native-acquisition/1"))
         val auth=request.getJSONObject("authority")
         require(keys(auth)==setOf("partition","learningAllowed","sealedTruth","originals")+
-            (if(stored)setOf("maximumStorageBytes")else emptySet()))
+            (if(stored)setOf("maximumStorageBytes")else emptySet())+
+            (if(auth.has("refinementFocus"))setOf("refinementFocus")else emptySet()))
+        if(auth.has("refinementFocus"))require(auth.getString("refinementFocus") in focuses)
         require(auth.get("partition")=="construction"&&auth.get("learningAllowed")==true&&auth.get("sealedTruth")==false)
         if(stored)p.integer(auth,"maximumStorageBytes",NexusCreatorSpans.MAX_BYTES,NexusCreatorSpans.MAX_BYTES)
         val proposal=request.getJSONObject("proposal")
