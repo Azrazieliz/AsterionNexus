@@ -70,6 +70,10 @@ internal object NexusIntegratedExecutables {
     fun initialize(c: Context) {
         for (profile in profiles) locked(c, profile) { directory -> state(directory, profile) }
     }
+    fun identity(c: Context, profile: String): String = locked(c, profile) { state(it, profile).getString("identity") }
+    fun acquisition(c: Context, profile: String): JSONObject? = locked(c, profile) {
+        state(it, profile).optJSONObject("acquisition")?.let(p::copy)
+    }
     private fun binding(row: JSONObject) = NexusPrivateReviewSource.Binding("integrated",
         row.getString("sha256"), row.getString("namespace"), row.getString("profile"),
         row.getString("revision"), row.getString("sha256"), row.getLong("bytes"))
@@ -110,6 +114,25 @@ internal object NexusIntegratedExecutables {
         }
         return p.hex(hash.digest())
     }
+    private fun observe(native:NativePackage,file:File,profile:String,namespace:String,revision:String,
+                        maximum:Long):String {
+        val request=JSONObject().put("method","verifyClosure").put("namespace",namespace).put("revision",revision)
+            .put("semanticTables",true).put("history",false).put("includeOptional",false)
+            .put("maximumClosureBytes",maximum)
+        val observed=JSONObject(native.request(request.toString()))
+        val report=observed.getJSONObject("report")
+        val closure=observed.getJSONObject("closure")
+        val tables=observed.getJSONObject("semanticTables")
+        require(observed.getBoolean("complete")&&report.getString("profile")==profile&&
+            report.getString("namespace")==namespace&&report.getString("revision")==revision&&
+            report.getString("authority")=="authorized-for-observation"&&
+            report.getLong("committedBytes")==file.length()&&report.getLong("physicalBytes")==file.length()&&
+            report.getLong("ignoredTailBytes")==0L&&!report.getBoolean("retainedLogicalRevision")&&
+            !report.getBoolean("mechanismsExecuted")&&closure.getBoolean("complete")&&
+            listOf("objects","mechanisms").all{tables.getJSONObject(it).getBoolean("complete")&&
+                tables.getJSONObject(it).getLong("entries")>0}) {"Learned revision closure is incomplete"}
+        return report.getString("signedManifestChunk").also{require(p.sha.matches(it))}
+    }
     private fun inspect(c: Context, file: File, selected: Revision, signal: CancellationSignal) {
         val pin = selected.binding
         require(file.canonicalFile == file && file.isFile && file.length() == pin.bytes &&
@@ -126,7 +149,8 @@ internal object NexusIntegratedExecutables {
                     capabilities.getString("profile") == pin.profile &&
                     capabilities.getString("namespace") == pin.namespace &&
                     capabilities.getString("revision") == pin.revision)
-                native.request("{\"method\":\"verifyClosure\"}")
+                require(observe(native,file,pin.profile,pin.namespace,pin.revision,
+                    selected.admission.maximumStoreBytes)==selected.manifest)
                 require(JSONObject(native.request("{\"method\":\"derivativeValidate\"}"))
                     .getString("state") == "structurally-admissible")
                 NexusInitialRoutes.read(JSONObject().put("profile", pin.profile).put("namespace", pin.namespace)
@@ -155,6 +179,7 @@ internal object NexusIntegratedExecutables {
     fun status(c: Context, profile: String, signal: CancellationSignal): Status {
         val identity = locked(c, profile) { directory -> state(directory, profile) }
         return try {
+            NexusNativeHost.initialize(c)
             val selected = current(c, profile, signal)
             val learning = identity.optJSONObject("learning")
             val phase = when {
@@ -202,7 +227,11 @@ internal object NexusIntegratedExecutables {
         NexusNativeTaskOptions.applyOpeningGrant(options, opening)
         val observed = NativePackage.openEmbedded(target, options.toString(), NexusNativeHost.workspaceLibrary(c)).use { native ->
             signal.setOnCancelListener(native::cancel)
-            try { JSONObject(native.request("{\"method\":\"inspect\"}")) }
+            try {
+                val actual=JSONObject(native.request("{\"method\":\"inspect\"}"))
+                actual.put("manifestChunk",observe(native,target,profile,actual.getString("namespace"),
+                    actual.getString("revision"),opening.maximumStoreBytes))
+            }
             finally { signal.setOnCancelListener(null) }
         }
         require(observed.getString("profile") == profile)
@@ -227,6 +256,7 @@ internal object NexusIntegratedExecutables {
     /** Reconcile existing trusted editions without requiring a user to import
      * them a second time. No ordinary Library file is adopted automatically. */
     fun reconcile(c: Context, profile: String, signal: CancellationSignal): Revision? {
+        NexusIntegratedLearning.reconcile(c,profile,signal)
         current(c, profile, signal)?.let { return it }
         for (edition in NexusExecutablePack.installed(c)) {
             signal.throwIfCanceled()
@@ -259,6 +289,11 @@ internal object NexusIntegratedExecutables {
             if (checkpoint != null) run.put("checkpoint", p.copy(checkpoint))
             else prior?.takeIf { it.optString("job") == job }?.optJSONObject("checkpoint")?.let { run.put("checkpoint", it) }
             identity.put("learning", run)
+            if (phase=="learned" && checkpoint!=null) {
+                require(checkpoint.getBoolean("complete") && checkpoint.getString("job")==job &&
+                    checkpoint.getString("profile")==profile)
+                identity.put("acquisition",p.copy(checkpoint))
+            }
             write(File(directory, "identity.json"), identity)
         }
     }

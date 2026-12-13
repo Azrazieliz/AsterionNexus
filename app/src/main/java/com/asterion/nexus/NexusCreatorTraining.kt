@@ -537,6 +537,7 @@ internal object NexusCreatorTraining {
             NexusIntegratedExecutables.learning(c,intake.profile,intake.job,
                 if(result.getBoolean("complete"))"learned" else "paused",
                 if(result.getBoolean("complete"))"Learned checkpoint retained" else "Paused at a signed checkpoint",result)
+            if(result.getBoolean("complete"))NexusIntegratedLearning.completed(c,intake.profile,signal)
             return result
         } catch(failure:Throwable) {
             runCatching { NexusIntegratedExecutables.learning(c,intake.profile,intake.job,

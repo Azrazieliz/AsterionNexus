@@ -21,6 +21,19 @@ import kotlinx.serialization.json.jsonObject
 internal object NexusFirstFiles {
     private val p=NexusCorpusProtocol
     private external fun construct0(request:ByteArray):ByteArray
+    /** App-owned serialization uses the same native writer, without the
+     * historical external first-edition issuance form. No learned plan may
+     * supply this envelope's paths, key descriptor or resource grant. */
+    internal fun constructIntegrated(request:String,s:CancellationSignal):JSONObject{
+        val raw=p.utf8(request)
+        require(raw.size in 1..8*1024*1024)
+        s.throwIfCanceled()
+        System.loadLibrary("asterion_store")
+        System.loadLibrary("nexus_first_files")
+        val result=JSONObject(construct0(raw).toString(Charsets.UTF_8))
+        s.throwIfCanceled()
+        return result
+    }
     private fun root(c:Context)=File(c.noBackupFilesDir,"nexus-first-files").absoluteFile.also{
         require(it.canonicalFile==it&&(it.isDirectory||it.mkdirs()||it.isDirectory))
     }

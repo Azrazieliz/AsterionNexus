@@ -1,0 +1,117 @@
+package com.asterion.nexus
+
+import android.content.Context
+import android.os.ParcelFileDescriptor
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.system.Os
+import android.system.OsConstants
+import android.util.AtomicFile
+import org.json.JSONObject
+import java.io.File
+import java.security.KeyPairGenerator
+import java.security.KeyStore
+import java.security.PrivateKey
+import java.security.PublicKey
+import java.security.Signature
+import java.security.spec.ECGenParameterSpec
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+
+/** Host cryptographic identity, not a user-visible Executable artifact. The
+ * native writer consumes its existing 32-byte Ed25519 seed ABI through an
+ * unlinked descriptor. Only Keystore-encrypted material survives a process. */
+internal object NexusExecutableKeys {
+    private const val OPERATOR = "nexus.integrated.operator.v1"
+    private const val WRAPPING = "nexus.integrated.signer.v1"
+    private val p = NexusCorpusProtocol
+    private fun store() = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+    @Synchronized fun operator(): PublicKey {
+        if (!store().containsAlias(OPERATOR)) {
+            val spec = KeyGenParameterSpec.Builder(OPERATOR, KeyProperties.PURPOSE_SIGN or KeyProperties.PURPOSE_VERIFY)
+                .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
+                .setDigests(KeyProperties.DIGEST_SHA256).build()
+            KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore").apply {
+                initialize(spec); generateKeyPair()
+            }
+        }
+        return checkNotNull(store().getCertificate(OPERATOR)).publicKey
+    }
+    fun sign(bytes: ByteArray): ByteArray {
+        operator()
+        return Signature.getInstance("SHA256withECDSA").run {
+            initSign(store().getKey(OPERATOR, null) as PrivateKey); update(bytes); sign()
+        }
+    }
+    private fun wrapping(create: Boolean): SecretKey {
+        if (!store().containsAlias(WRAPPING)) {
+            check(create) { "Original device signing key is unavailable" }
+            KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").apply {
+                init(KeyGenParameterSpec.Builder(WRAPPING, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+                    .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                    .setKeySize(256).build())
+                generateKey()
+            }
+        }
+        return store().getKey(WRAPPING, null) as SecretKey
+    }
+    private fun decode(hex: String): ByteArray {
+        require(hex.length % 2 == 0 && hex.length <= 2048 && hex.all { it in "0123456789abcdef" })
+        return ByteArray(hex.length / 2) { hex.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
+    }
+    private fun root(c: Context) = File(c.noBackupFilesDir.canonicalFile, "nexus-integrated-keys").also {
+        require(it.canonicalFile == it && (it.isDirectory || it.mkdirs() || it.isDirectory))
+    }
+    @Synchronized private fun seed(c: Context): Pair<String, ByteArray> {
+        val file = AtomicFile(File(root(c), "signer.json"))
+        if (file.baseFile.exists() || File(file.baseFile.path + ".bak").exists()) {
+            val row = file.openRead().use {
+                require(it.channel.size() in 1..4096)
+                JSONObject(it.readBytes().toString(Charsets.UTF_8))
+            }
+            val public = row.getString("publicKey")
+            require(row.getString("schema") == "nexus.integrated-signer/1" && p.sha.matches(public))
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE, wrapping(false), GCMParameterSpec(128, decode(row.getString("nonce"))))
+            cipher.updateAAD(p.utf8(public))
+            return public to cipher.doFinal(decode(row.getString("encryptedSeed"))).also { require(it.size == 32) }
+        }
+        val pair = KeyPairGenerator.getInstance("Ed25519").generateKeyPair()
+        val encoded = pair.private.encoded
+        val public = pair.public.encoded
+        require(encoded.size == 48 && p.hex(encoded.copyOfRange(0, 16)) == "302e020100300506032b657004220420" &&
+            public.size == 44 && p.hex(public.copyOfRange(0, 12)) == "302a300506032b6570032100") {
+            "Native Ed25519 seed serialization is unavailable on this installation"
+        }
+        val raw = encoded.copyOfRange(16, 48)
+        encoded.fill(0)
+        try {
+            val key = p.hex(public.copyOfRange(12, 44))
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.ENCRYPT_MODE, wrapping(true)); cipher.updateAAD(p.utf8(key))
+            val row = JSONObject().put("schema", "nexus.integrated-signer/1").put("publicKey", key)
+                .put("nonce", p.hex(cipher.iv)).put("encryptedSeed", p.hex(cipher.doFinal(raw)))
+            val out = file.startWrite()
+            try { out.write(p.utf8(row.toString())); file.finishWrite(out) }
+            catch (failure: Throwable) { file.failWrite(out); throw failure }
+            return key to raw.clone()
+        } finally { raw.fill(0) }
+    }
+    fun publicKey(c: Context): String = seed(c).let { (public, raw) -> raw.fill(0); public }
+    fun <T> withSigner(c: Context, action: (File) -> T): T {
+        val (_, raw) = seed(c)
+        try {
+            val path = File(root(c), "descriptor-" + java.util.UUID.randomUUID())
+            val fd = Os.open(path.path, OsConstants.O_CREAT or OsConstants.O_EXCL or OsConstants.O_RDWR or OsConstants.O_CLOEXEC, 384)
+            try {
+                Os.unlink(path.path)
+                var offset = 0
+                while (offset < raw.size) offset += Os.write(fd, raw, offset, raw.size - offset)
+                Os.lseek(fd, 0, OsConstants.SEEK_SET)
+                return ParcelFileDescriptor.dup(fd).use { action(File("/proc/self/fd/" + it.fd)) }
+            } finally { Os.close(fd); path.delete() }
+        } finally { raw.fill(0) }
+    }
+}
