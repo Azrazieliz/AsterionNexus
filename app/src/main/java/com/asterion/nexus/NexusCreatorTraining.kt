@@ -226,6 +226,12 @@ internal object NexusCreatorTraining {
                     .setDigests(KeyProperties.DIGEST_SHA256).build()
                 KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_HMAC_SHA256,"AndroidKeyStore").apply{init(spec);generateKey()}
             }
+            if(NexusIntegratedExecutables.hasRetainedState(c,profile)){
+                val active=NexusIntegratedExecutables.operationalJournal(c,profile)
+                require(active!=null&&active.getString("checkpointSha256")==row.optJSONObject("parent")?.optString("checkpointSha256")){
+                    "The learning parent is no longer active. Restore its edition before resuming."
+                }
+            }
             return row.optJSONObject("parent")
         }
         fun frozenComparison():String{

@@ -150,7 +150,8 @@ internal object NexusImageComparison {
         val migration=row.getJSONObject("journal").optJSONObject("capacityMigration")
         if(migration!=null)report.put("capacityMigration",migration)
         val current=checkNotNull(store.current(c,pin.profile,signal))
-        require(current.binding.sha==baseline&&current.binding.namespace==pin.namespace)
+        if(current.binding.sha!=baseline||current.binding.namespace!=pin.namespace)
+            return verdict("incomplete","The active revision or signing namespace differs from the trial baseline.")
         try{
             require(cases.size in 4..32&&cases.count{it.getString("purpose")=="novel"}>=2&&cases.count{it.getString("purpose")=="preserve"}>=2)
             if(migration!=null)require(cases.all{it.has("width")&&it.has("height")}){

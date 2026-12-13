@@ -163,7 +163,8 @@ internal object NexusProductionComparison {
         if(spec==null||!spec.optBoolean("automatic")||spec.getString("baseline")!=baseline||
             journal.optString("comparison")!=p.digest(spec))return verdict("incomplete","No matching prospective comparison was frozen before learning.")
         val current=checkNotNull(store.current(c,pin.profile,signal)).binding
-        require(current.sha==baseline&&current.namespace==pin.namespace)
+        if(current.sha!=baseline||current.namespace!=pin.namespace)
+            return verdict("incomplete","The active revision or signing namespace differs from the trial baseline.")
         val prior=store.evidence(c,current).optJSONObject("journal")
         if(prior==null||prior.getString("checkpointSha256")!=journal.optString("parentCheckpoint"))
             return verdict("incomplete","The exact learning parent could not be established.")

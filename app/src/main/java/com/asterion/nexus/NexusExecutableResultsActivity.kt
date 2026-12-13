@@ -91,6 +91,7 @@ class NexusExecutableResultsActivity:ComponentActivity(){
                         if(files==null||busy)LinearProgressIndicator(Modifier.fillMaxWidth())
                         if(files?.isEmpty()==true&&knowledge.isEmpty()&&candidates.isEmpty())Text("No generated results retained yet.")
                     }
+                    if(candidates.isEmpty())item{NexusEditionHistory(profile,candidates.size)}
                     items(candidates,key={it.binding.sha}){candidate->
                         HorizontalDivider()
                         Text("Learned candidate",style=MaterialTheme.typography.titleMedium)

@@ -99,8 +99,99 @@ internal object NexusIntegratedExecutables {
         val list=identity.getJSONArray("revisions")
         if(list.length()==0)return@locked null
         val row=read(File(dir,list.getString(list.length()-1)+".json"))
-        row.optJSONObject("journal")?:identity.optJSONObject("acquisition")?.takeIf{
-            !row.has("journal")&&!it.optBoolean("cumulative")&&(identity.optJSONArray("candidates")?.length()?:0)==0
+        row.optJSONObject("journal")
+    }
+
+    data class Edition(val sha:String,val revision:String,val attached:Boolean)
+    fun editions(c:Context,profile:String):List<Edition> = locked(c,profile){dir->
+        val s=state(dir,profile)
+        val list=s.getJSONArray("revisions")
+        (list.length()-1 downTo 0).map{i->
+            val sha=list.getString(i)
+            require(p.sha.matches(sha))
+            val row=runCatching{read(File(dir,"$sha.json"))}.getOrNull()
+            val checkpoint=row?.optJSONObject("journal")?.optString("checkpointSha256")
+            Edition(sha,row?.optString("revision").orEmpty(),checkpoint!=null&&
+                (i!=list.length()-1||s.optJSONObject("acquisition")?.optString("checkpointSha256")==checkpoint))
+        }
+    }
+
+    private fun stable(s:JSONObject,expected:String):JSONArray{
+        val list=s.getJSONArray("revisions")
+        require(list.length()>0&&list.getString(list.length()-1)==expected){"The selected revision changed. Reopen results."}
+        require((s.optJSONArray("candidates")?.length()?:0)==0&&s.optJSONObject("learning")?.optString("state") !in setOf("running","learned")){
+            "Finish learning and resolve pending candidates first."
+        }
+        return list
+    }
+
+    /** Reorder only earlier active editions. Revocation and epoch floors are
+     * those in force today. Pending or archived trials are never eligible. */
+    fun restore(c:Context,profile:String,expected:String,target:String,signal:CancellationSignal)=learningLease(c,profile){
+        locked(c,profile){dir->
+            val s=state(dir,profile)
+            val list=stable(s,expected)
+            val index=(0 until list.length()-1).single{list.getString(it)==target}
+            val selected=revision(dir,target,profile)
+            require(!selected.candidate)
+            inspect(c,File(dir,"$target.asterion"),selected,signal)
+            val row=read(File(dir,"$target.json"))
+            // Keep the cases and require a new prospective decision for this baseline.
+            for(key in listOf("probeReview","imageReview"))s.optJSONObject(key)?.apply{
+                put("baseline",target).put("automatic",false)
+            }
+            s.remove("activation")
+            s.remove("suggestedFocus")
+            s.remove("refinementFocus")
+            s.put("learning",JSONObject.NULL).put("acquisition",row.optJSONObject("journal")?:JSONObject.NULL)
+            list.remove(index)
+            list.put(target)
+            signal.throwIfCanceled()
+            write(File(dir,"identity.json"),s)
+        }
+    }
+
+    fun reconnect(c:Context,profile:String,expected:String,signal:CancellationSignal)=learningLease(c,profile){
+        val pin=checkNotNull(current(c,profile,signal)).binding
+        require(pin.sha==expected)
+        val origin=NexusVisualKnowledge.read(c,pin,signal){native->
+            JSONObject(native.request(JSONObject().put("method","nativeLearningOrigin").put("expected",pin.revision).toString()))
+        }
+        val claim=origin.getJSONArray("lineage").getJSONObject(0)
+        val id=claim.getString("job")
+        require(p.uuid.matches(id))
+        NexusCreatorDrafts(c,id).exclusive{
+            val source=try{checkNotNull(NexusCreatorTraining.fullTerminal(c,id,profile,signal))}
+            catch(e:android.os.OperationCanceledException){throw e}
+            catch(e:Exception){throw IllegalStateException("The original signed journal and optimizer spans are unavailable or incomplete on this device.",e)}
+            val reg=source.inspect()
+            val model=reg.getJSONObject("manifest")
+            require(source.job==id&&source.profile==profile&&reg.getBoolean("productionSourceBound")&&
+                source.requestSha==claim.getString("requestSha256")&&source.checkpointSha==claim.getString("checkpointSha256")&&
+                source.approval==claim.getString("approvalBinding")&&source.signer==claim.getString("signerSha256")&&
+                reg.getString("modelRevision")==origin.getString("modelRevision")&&
+                listOf("parameters","parameter_acquisition","lineage","evidence_roots").all{
+                    p.canonical(model.get(it))==p.canonical(origin.get(it))
+                }){"Signed acquisition, graph weights or evidence differ from this edition"}
+            val journal=JSONObject().put("job",id).put("profile",profile).put("approvalBinding",source.approval)
+                .put("requestSha256",source.requestSha).put("checkpointSha256",source.checkpointSha)
+                .put("complete",true).put("step",source.step).put("steps",source.step)
+                .put("recoveredEdition",expected).put("acquiredRoots",model.getJSONArray("evidence_roots"))
+            locked(c,profile){dir->
+                val s=state(dir,profile)
+                stable(s,expected)
+                val selected=revision(dir,expected,profile)
+                require(selected.binding==pin&&!selected.candidate)
+                inspect(c,File(dir,"$expected.asterion"),selected,signal)
+                val file=File(dir,"$expected.json")
+                val row=read(file)
+                val old=row.optJSONObject("journal")
+                require(old==null||old.getString("checkpointSha256")==source.checkpointSha)
+                signal.throwIfCanceled()
+                if(old==null)write(file,row.put("journal",journal))
+                s.put("acquisition",old?:journal)
+                write(File(dir,"identity.json"),s)
+            }
         }
     }
     fun writingExtent(c:Context)=locked(c,"E07"){dir->state(dir,"E07").optInt("requestExtent",0)}
@@ -372,8 +463,16 @@ internal object NexusIntegratedExecutables {
             write(File(directory,"identity.json"),identity)
             return@locked selected.copy(candidate=true)
         }
+        val index=(0 until revisions.length()).firstOrNull{revisions.getString(it)==sha}
+        if(index!=null){
+            val old=read(File(directory,"$sha.json"))
+            for(key in listOf("journal","imageEvidence","baselineSha256"))
+                if(!row.has(key)&&old.has(key))row.put(key,old.get(key))
+            revisions.remove(index)
+        }
         write(File(directory, "$sha.json"), row)
-        if ((0 until revisions.length()).none { revisions.getString(it) == sha }) revisions.put(sha)
+        revisions.put(sha)
+        identity.put("acquisition",row.optJSONObject("journal")?:JSONObject.NULL)
         identity.put("learning", JSONObject.NULL)
         identity.put("security",JSONObject().put("revokedKeys",opening.trust.optJSONArray("revokedKeys")?:JSONArray())
             .put("minimumEpochs",opening.trust.optJSONObject("minimumEpochs")?:JSONObject()))
@@ -532,6 +631,9 @@ internal object NexusIntegratedExecutables {
         locked(c, profile) { directory ->
             val identity = state(directory, profile)
             val prior = identity.optJSONObject("learning")
+            if(phase=="running")require((identity.optJSONArray("candidates")?.length()?:0)==0&&prior?.optString("state")!="learned"){
+                "Finish preparing and reviewing the retained candidate before starting another refinement."
+            }
             require(prior == null || prior.optString("state") != "running" || prior.optString("job") == job)
             val run = JSONObject().put("job", job).put("state", phase).put("detail", detail)
             if (checkpoint != null) run.put("checkpoint", p.copy(checkpoint))
