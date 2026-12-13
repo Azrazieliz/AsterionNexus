@@ -171,6 +171,7 @@ internal object NexusProductionComparison {
                 if(profile=="E06")require(a.rows().map{it.getJSONArray("notes").length()>0}.toSet().size==2){"Include speech and singing"}
                 if(profile=="E09")require(a.rows().any{it.getJSONArray("truth").rows().any{f->f.has("related")}}){"Include a relational assertion"}
             }
+            if(NexusPairedDecision.structural(profile))spec.put("observationPolicy",NexusPairedDecision.structure)
             spec.put("policy",NexusPairedDecision.policy).put("activate",activate)
         }
         spec.put("automatic",freeze)
@@ -179,17 +180,18 @@ internal object NexusProductionComparison {
         "E03"->"geometry"
         "E04"->if(field=="motionResidual")"temporal-codec" else "temporal-flow"
         "E05"->if(field=="scaleBands"||field=="dcOffset")"audio-codec" else "audio-flow"
-        "E06"->when(field){"durationSamples"->"performance";"scaleBands","dcOffset"->"waveform-codec";else->"waveform-flow"}
+        "E06"->when(field){"durationSamples","relativeTimingDrift"->"performance";"scaleBands","dcOffset","vocalBandPath"->"waveform-codec";else->"waveform-flow"}
         "E07"->"semantic-entailment"
         "E08"->"perception"
         "E09"->"native-construction"
         else->error("Unsupported comparison")
     }
     private fun probe(c:Context,revision:NexusPrivateReviewSource.Binding,native:org.asterion.runtime.NativePackage,
-                      case:JSONObject,seed:String,signal:CancellationSignal):JSONObject{
+                      case:JSONObject,seed:String,signal:CancellationSignal,spec:JSONObject):JSONObject{
         val request=JSONObject().put("method","nativeProductionProbe").put("expected",revision.revision)
             .put("seed",JSONArray(seed.chunked(2).map{it.toInt(16)}))
             .put("case",p.copy(case).apply{remove("truth");remove("source");remove("purpose");remove("caseId")}).put("target",case.opt("truth"))
+        if(spec.has("observationPolicy"))request.put("observationPolicy",spec.getString("observationPolicy"))
         if(case.has("source")){
             val f=NexusRasterSurvey.original(c,case.getString("source"),signal)
             if(revision.profile=="E08")request.put("image",image(c,f,signal))
@@ -207,7 +209,7 @@ internal object NexusProductionComparison {
         NexusVisualKnowledge.read(c,pin,signal){native->
             for(row in replay.getJSONArray("measurements").rows()){
                 signal.throwIfCanceled()
-                val observed=probe(c,pin,native,cases.getValue(row.getString("case")),row.getString("seed"),signal)
+                val observed=probe(c,pin,native,cases.getValue(row.getString("case")),row.getString("seed"),signal,suite)
                 val expected=row.getJSONObject("after")
                 if(observed.getString("outputDigest")!=expected.getString("outputDigest"))changed++
                 row.put("before",expected).put("after",observed)
@@ -280,7 +282,7 @@ internal object NexusProductionComparison {
                         signal.throwIfCanceled()
                         val seed=m.getString("seed")
                         val case=cases.single{it.getString("caseId")==m.getString("case")}
-                        val output=probe(c,revision,native,case,seed,signal)
+                        val output=probe(c,revision,native,case,seed,signal,spec)
                         m.put(name,output)
                     }
                 }

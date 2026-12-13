@@ -412,10 +412,10 @@ internal fun NexusProbeUi(profile:String){
     }){Text("Replay the active revision against its acceptance evidence")}
     Text("Use independent cases outside training. For scoped activation reserve two of each kind. "+
         when(profile){
-            "E03"->"Mesh validity, binding and proportions only."
+            "E03"->"Check vertex neighborhoods for disconnected or branching sheets, binding and proportions. Hidden anatomy remains unverified."
             "E04"->"Short-range screen motion only. Contact mechanics unverified."
-            "E05"->"Short acoustic structure only. Long arrangements unverified."
-            "E06"->"Include speech and singing. Acoustic contours only. Intelligibility and speaker identity unverified."
+            "E05"->"Compare spectral returns, timing and octave-pooled pitch patterns in short clips. Long arrangements remain unverified."
+            "E06"->"Include speech and singing. Time-aligned spectral bands and timing help detect acoustic changes. Intelligibility and speaker identity remain unverified."
             "E07"->"Include all three answers. Entailment only. Long-form writing unverified."
             "E08"->"Annotated foreground only. Canonical decisions unchanged."
             else->"Include a cross-path assertion. Numeric dependencies can use total=@sum a b, @product or @ratio with two paths. Proposal trees only. Downstream use unverified."

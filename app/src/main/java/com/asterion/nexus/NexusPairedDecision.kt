@@ -9,6 +9,8 @@ import kotlin.math.*
  * are engineering deadbands, not estimates of population confidence. */
 internal object NexusPairedDecision {
     const val policy="nexus.paired-preservation/2"
+    const val structure="nexus.production-structure/1"
+    fun structural(profile:String)=profile in setOf("E03","E05","E06")
     private val p=NexusCorpusProtocol
     private data class Limit(val gain:Double,val noise:Double,val veto:Double=Double.POSITIVE_INFINITY)
     private fun limits(profile:String):Map<String,Limit>{
@@ -47,7 +49,20 @@ internal object NexusPairedDecision {
     fun adjudicate(profile:String,spec:JSONObject,report:JSONObject):JSONObject{
         val cases=spec.getJSONArray("cases").rows()
         val measured=report.getJSONArray("measurements").rows()
-        val axes=limits(profile)
+        val axes=limits(profile).toMutableMap()
+        if(spec.has("observationPolicy")){
+            require(structural(profile)&&spec.getString("observationPolicy")==structure)
+            // Additional guards cannot by themselves produce a release win.
+            if(profile=="E03"){
+                val validLink=Limit(Double.POSITIVE_INFINITY,0.0,0.0)
+                axes["disconnectedVertexLinks"]=validLink
+                axes["branchedVertexLinks"]=validLink
+            }else{
+                axes[if(profile=="E06")"vocalBandPath" else "octavePooledPath"]=Limit(Double.POSITIVE_INFINITY,0.008)
+                axes["relativeTimingDrift"]=Limit(Double.POSITIVE_INFINITY,0.005)
+                axes["spectralRecurrence"]=Limit(Double.POSITIVE_INFINITY,0.008)
+            }
+        }
         val repeats=streams(profile)
         require(cases.size in 3..24&&cases.map{it.getString("caseId")}.distinct().size==cases.size)
         require(measured.size==cases.size*repeats)
