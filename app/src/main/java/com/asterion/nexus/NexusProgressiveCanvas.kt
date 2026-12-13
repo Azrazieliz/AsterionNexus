@@ -167,6 +167,11 @@ internal object NexusProgressiveCanvas {
         try{original(source,layer,signal);png(layer,destination,signal)}finally{raw.delete()}
     }
 
+    fun encodeRaw(source:File,file:File,width:Int,height:Int,signal:CancellationSignal){
+        require(source.length()==width.toLong()*height*4)
+        png(Layer(source,width,height),file,signal)
+    }
+
     private fun png(layer:Layer,file:File,signal:CancellationSignal){
         DataOutputStream(file.outputStream().buffered(131072)).use{out->
             fun chunk(name:String,data:ByteArray,off:Int=0,len:Int=data.size){

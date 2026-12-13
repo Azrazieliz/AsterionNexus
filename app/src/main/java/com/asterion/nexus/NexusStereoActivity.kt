@@ -20,12 +20,16 @@ class NexusStereoActivity:ComponentActivity(){
     override fun onCreate(savedInstanceState:Bundle?){
         super.onCreate(savedInstanceState)
         val pin=NexusPrivateReviewSource.parse(this,requireNotNull(intent.data))
-        require(pin.kind=="integrated"&&pin.profile=="E03")
+        require(pin.kind=="integrated"&&pin.profile in setOf("E02","E03"))
+        val projection=pin.profile=="E02"
         setContent{MaterialTheme{Surface(Modifier.fillMaxSize()){
             val scope=rememberCoroutineScope()
             var left by remember{mutableStateOf<Uri?>(null)}
             var right by remember{mutableStateOf<Uri?>(null)}
             var running by remember{mutableStateOf<CancellationSignal?>(null)}
+            var fraction by remember{mutableStateOf("0.5")}
+            var witness by remember{mutableStateOf<Uri?>(null)}
+            val third=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){it?.let{u->witness=u}}
             var status by remember{mutableStateOf("")}
             var spacing by remember{mutableStateOf("8")}
             val fields=remember{mutableStateListOf("","","","","","","")}
@@ -37,10 +41,19 @@ class NexusStereoActivity:ComponentActivity(){
             Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(18.dp),
                 verticalArrangement=Arrangement.spacedBy(10.dp)){
                 TextButton(onClick={finish()}){Text("‹  Workspace")}
-                Text("Stereo reconstruction",style=MaterialTheme.typography.headlineSmall)
-                Text("Use a calibrated, rectified pair with identical intrinsics and horizontal baseline. Coordinates start at the top left pixel centre of the stored raster. The export embeds the entire left image as a display texture.")
+                Text(if(projection)"New camera view" else "Stereo reconstruction",style=MaterialTheme.typography.headlineSmall)
+                Text("Use a calibrated, rectified pair with identical intrinsics and horizontal baseline. Coordinates start at the top left pixel centre of the stored raster.")
+                if(projection)Text("Place a parallel camera between the two captures. Geometry controls visibility and projection. Unresolved regions stay transparent.")
+                else Text("The export embeds the entire left image as a display texture.")
                 OutlinedButton(enabled=running==null,onClick={a.launch(arrayOf("image/*"))}){Text(if(left==null)"Choose left view" else "Change left view")}
                 OutlinedButton(enabled=running==null,onClick={b.launch(arrayOf("image/*"))}){Text(if(right==null)"Choose right view" else "Change right view")}
+                if(projection){
+                    OutlinedTextField(fraction,{fraction=it.take(12)},enabled=running==null,label={Text("Baseline fraction · between 0 and 1")})
+                    OutlinedButton(enabled=running==null,onClick={third.launch(arrayOf("image/*"))}){
+                        Text(if(witness==null)"Compare with a real view at this position" else "Change held-out camera")
+                    }
+                    if(witness!=null)TextButton(enabled=running==null,onClick={witness=null}){Text("Remove held-out view")}
+                }
                 for(i in labels.indices)OutlinedTextField(fields[i],{fields[i]=it.take(24)},enabled=running==null,label={Text(labels[i])})
                 OutlinedTextField(spacing,{spacing=it.take(2)},enabled=running==null,label={Text("Sample spacing · 2–32 px")})
                 Text("Smaller spacing increases surface density and work. Repeat the same pair and settings to resume. Calibration is supplied by you. Hidden surfaces and rigging remain unresolved.")
@@ -53,8 +66,10 @@ class NexusStereoActivity:ComponentActivity(){
                             val pair=listOf(checkNotNull(left),checkNotNull(right))
                             val calibration=fields.map{it.trim().toDouble()}
                             val step=spacing.toInt()
+                            val camera=if(projection)fraction.toDouble() else null
+                            val reference=witness
                             status=withContext(Dispatchers.IO){
-                                NexusStereoSurface.reconstruct(applicationContext,pin,pair,calibration,step,signal){detail->
+                                NexusStereoSurface.reconstruct(applicationContext,pin,pair,calibration,step,camera,reference,signal){detail->
                                     scope.launch(Dispatchers.Main){if(running===signal)status=detail}
                                 }
                             }
@@ -64,7 +79,7 @@ class NexusStereoActivity:ComponentActivity(){
                         catch(_:LinkageError){status="Native runtime unavailable"}
                         finally{running=null}
                     }
-                }){Text("Reconstruct visible surface")}
+                }){Text(if(projection)"Construct camera view" else "Reconstruct visible surface")}
                 else OutlinedButton(onClick={running?.cancel()}){Text("Pause")}
                 Text(status)
             }

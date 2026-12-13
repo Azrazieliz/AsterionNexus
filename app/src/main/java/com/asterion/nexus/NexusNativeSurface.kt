@@ -452,10 +452,10 @@ internal class NexusNativeSurface(
             }
         }
         view=surface
-        if(integratedExecutable&&privateReview?.profile=="E03"){
+        if(integratedExecutable&&privateReview?.profile in setOf("E02","E03")){
             val sourcePin=checkNotNull(privateReview)
             panel.addView(Button(activity).apply{
-                text="Reconstruct from a calibrated stereo pair"
+                text=if(sourcePin.profile=="E02")"New view from calibrated cameras" else "Reconstruct from a calibrated stereo pair"
                 setOnClickListener{activity.startActivity(Intent(activity,NexusStereoActivity::class.java)
                     .setData(NexusPrivateReviewSource.uri(activity,sourcePin)))}
             })

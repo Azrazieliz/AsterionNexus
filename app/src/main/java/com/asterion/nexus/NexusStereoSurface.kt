@@ -145,8 +145,9 @@ internal object NexusStereoSurface {
 
     @Suppress("DEPRECATION")
     fun reconstruct(c:Context,pin:NexusPrivateReviewSource.Binding,uris:List<Uri>,calibration:List<Double>,spacing:Int,
-                    signal:CancellationSignal,progress:(String)->Unit):String{
-        require(pin.profile=="E03"&&pin.kind=="integrated"&&uris.size==2&&calibration.size==7)
+                    fraction:Double?,witness:Uri?,signal:CancellationSignal,progress:(String)->Unit):String{
+        require(if(fraction==null)pin.profile=="E03"&&witness==null else pin.profile=="E02"&&fraction>0&&fraction<1)
+        require(pin.kind=="integrated"&&uris.size==2&&calibration.size==7)
         val (f,b,cx,cy,near)=calibration
         val far=calibration[5]
         require(calibration.all{it.isFinite()&&it>=0}&&f>0&&b>0&&near>0&&far>near&&calibration[6]>0)
@@ -168,10 +169,13 @@ internal object NexusStereoSurface {
                 .put("spacing",spacing).put("camera",JSONArray(calibration)).put("cameraOrder","fPx baselineM cxPx cyPx nearM farM maxEdgeM")
                 .put("calibration","user supplied, parallel pinholes").put("texture","left display image, includes lighting")
                 .put("hiddenGeometryConstructed",false).put("independentlyVerified",false)
+            if(fraction!=null)record.put("schema","nexus.stereo-projection/1").put("fraction",fraction)
+                .put("width",w).put("height",h).put("texture","linear-light reprojection of two rectified display images")
             val revision=p.digest(record)
             val dir=File(c.noBackupFilesDir,"nexus-stereo/$revision")
             require(dir.isDirectory||dir.mkdirs()||dir.isDirectory)
-            val mesh=Mesh(cols,rows,dir)
+            val mesh=Mesh(if(fraction==null)cols else 1,if(fraction==null)rows else 1,dir)
+            val projection=fraction?.let{NexusStereoProjection(w,h,signal)}
             RandomAccessFile(File(dir,"observations"),"rw").use{journal->
                 (journal.channel.tryLock()?:error("Already reconstructing this pair")).use{
                     val pad=ceil(f*b/near).toInt()+6
@@ -206,15 +210,29 @@ internal object NexusStereoSurface {
                                         native.request(q.toString())
                                     }
                                     require(result.getString("revision")==pin.revision)
-                                    mesh.append(result,i,j,nx,ny,points,faces)
+                                    if(projection==null)mesh.append(result,i,j,nx,ny,points,faces)
+                                    else projection.append(result,crop.left,y,crop.width(),(ny-1)*spacing+1,points)
                                     completed++
                                     if(completed%32==0)journal.fd.sync()
-                                    if(completed%8==0||completed==pages)progress("$completed / $pages regions · ${mesh.triangles} supported faces")
+                                    if(completed%8==0||completed==pages)progress("$completed / $pages regions · ${projection?.triangles?:mesh.triangles} supported faces")
                                 }
                             }
                         }
                     }
                     journal.fd.sync()
+                    if(projection!=null){
+                        val withheld=witness?.let{NexusRasterSurvey.capture(c,it,signal)}
+                        require(withheld==null||withheld !in files){"Supply a separate camera for measurement"}
+                        val detail=projection.finish(mesh.points,withheld,record)
+                        progress("Encoding the projected view")
+                        val output=File(dir,"view.png")
+                        NexusProgressiveCanvas.encodeRaw(mesh.points,output,w,h,signal)
+                        signal.throwIfCanceled()
+                        NexusIntegratedResults.retainCanvas(c,pin,output,record)
+                        journal.setLength(0)
+                        listOf(mesh.points,mesh.faces,output).forEach{it.delete()}
+                        return "Saved a calibrated view. $detail"
+                    }
                     require(mesh.triangles>0){"No reciprocal surface survived the depth and interior checks. Verify calibration and capture texture."}
                     val texture=File(dir,"left.png")
                     progress("Embedding the left display texture")
