@@ -52,22 +52,36 @@ internal object NexusPhoneBudget {
     }
     fun reserve(base:File)=maxOf(64*MIB,base.usableSpace/20)
     fun spendable(base:File)=(base.usableSpace-reserve(base)).coerceAtLeast(0)
-    data class Edition(val source:Long,val candidate:Long,val work:Long=1_000_000_000L) {
-        // Source pack, signed staging file, independent verified install copy.
-        val peak=Math.addExact(source,Math.multiplyExact(candidate,2L))
-        val reads=maxOf(1024*MIB,Math.multiplyExact(peak,4L))
-        val workCeiling=minOf(NexusCreatorSpans.STORAGE_LIMIT,Math.addExact(1_000_000_000L,Math.multiplyExact(64L,peak)))
+    data class Edition(val source:Long,val candidate:Long,val work:Long=1_000_000_000L,
+                       val memory:Long=256*MIB,val output:Long=256*MIB,
+                       val scratch:Long=minOf(candidate,256*MIB)) {
+        // The private writer already durably stages its result. Installation
+        // independently reopens that inode, then links it without overwriting.
+        // A smaller disk peak must NOT lower the separate verification grant:
+        // parent materialization, closure walks and candidate rehash still run.
+        val peak=Math.addExact(source,candidate)
+        private val verificationVolume=Math.addExact(peak,candidate)
+        val reads=maxOf(1024*MIB,Math.multiplyExact(verificationVolume,4L))
+        val workCeiling=minOf(NexusCreatorSpans.STORAGE_LIMIT,Math.addExact(1_000_000_000L,Math.multiplyExact(64L,verificationVolume)))
         init {
             NexusCreatorSpans.range(source)
             NexusCreatorSpans.range(candidate)
+            NexusCreatorSpans.range(memory)
+            NexusCreatorSpans.range(output)
+            NexusCreatorSpans.range(scratch)
             require(reads<=NexusCreatorSpans.STORAGE_LIMIT)
             require(work in 1..workCeiling)
         }
+        // These are independent per-session limits, not reservations. No
+        // session gets RAM proportional to a package, journal or result.
         fun resources()=NexusNativeTaskOptions.defaultResources().put("read_bytes",reads).put("work",work)
+            .put("memory_bytes",memory).put("output_bytes",output)
         // The staging meter charges the retained file AND its receipt.
         // Do not confer that extra output on a reopened production session.
         fun stagingBudget(admission:NexusNativeTaskOptions.Admission):JSONObject {
-            require(admission.maximumStoreBytes==candidate && admission.resources.getLong("work")==work)
+            require(admission.maximumStoreBytes==candidate&&admission.resources.getLong("work")==work&&
+                admission.resources.getLong("memory_bytes")==memory&&admission.resources.getLong("output_bytes")==output&&
+                admission.resources.getLong("read_bytes")==reads)
             return NexusNativeTaskOptions.sessionBudget(admission).put("output_bytes",Math.addExact(candidate,2*MIB))
         }
         fun check(dir:File){
@@ -114,27 +128,47 @@ internal fun NexusEditionBudgetUi(profile:String){
     var pack by remember(profile){mutableStateOf("128")}
     var size by remember(profile){mutableStateOf("256")}
     var work by remember(profile){mutableStateOf("1000000000")}
+    var memory by remember(profile){mutableStateOf("256")}
+    var output by remember(profile){mutableStateOf("256")}
+    var scratch by remember(profile){mutableStateOf("256")}
+    var advanced by remember(profile){mutableStateOf(false)}
     var status by remember(profile){mutableStateOf("")}
     var task by remember(profile){mutableStateOf<CancellationSignal?>(null)}
     DisposableEffect(profile){onDispose{task?.cancel()}}
     LaunchedEffect(profile,NexusPhoneBudget.version(profile)){
         checkpoint=withContext(Dispatchers.IO){
             NexusIntegratedExecutables.acquisition(c,profile)?.takeIf{it.optBoolean("complete")}?.getString("checkpointSha256")
+                ?.takeUnless{NexusIntegratedExecutables.isCurrentCheckpoint(c,profile,it)||
+                    NexusIntegratedExecutables.candidates(c,profile).isNotEmpty()}
         }
     }
     val digest=checkpoint?:return
     val fixed=runCatching{NexusPhoneBudget.Edition(requireNotNull(NexusCreatorSpans.fromMiB(pack)),
         requireNotNull(NexusCreatorSpans.fromMiB(size)))}.getOrNull()
-    val budget=runCatching { requireNotNull(fixed).copy(work=work.toLong()) }.getOrNull()
+    val budget=runCatching {
+        requireNotNull(fixed).copy(work=work.toLong(),memory=requireNotNull(NexusCreatorSpans.fromMiB(memory)),
+            output=requireNotNull(NexusCreatorSpans.fromMiB(output)),scratch=requireNotNull(NexusCreatorSpans.fromMiB(scratch)))
+    }.getOrNull()
+    val capacity=NexusResidentBudget.capacity(c)
     Text("Prepare retained checkpoint "+digest.take(12))
     OutlinedTextField(pack,{pack=it.take(10)},label={Text("Temporary source pack (MiB)")},enabled=task==null)
-    OutlinedTextField(size,{size=it.take(10)},label={Text("Candidate per copy (MiB)")},enabled=task==null)
+    OutlinedTextField(size,{size=it.take(10)},label={Text("Signed candidate including parent (MiB)")},enabled=task==null)
     OutlinedTextField(work,{work=it.take(16)},label={Text("Work units per native session")},enabled=task==null)
+    TextButton(onClick={advanced=!advanced},enabled=task==null){
+        Text(if(advanced)"Hide session limits" else "Adjust memory, output and scratch")
+    }
+    if(advanced){
+        OutlinedTextField(memory,{memory=it.take(10)},label={Text("Working memory (MiB)")},enabled=task==null)
+        OutlinedTextField(output,{output=it.take(10)},label={Text("Production output (MiB)")},enabled=task==null)
+        OutlinedTextField(scratch,{scratch=it.take(10)},label={Text("Scratch space and cumulative writes (MiB)")},enabled=task==null)
+    }
     if(fixed!=null){
-        Text("Work range 1–${fixed.workCeiling}. Staging also allows a 2 MiB receipt. The installed edition retains its work and read limits. Production output stays at 256 MiB.")
+        Text("Work range 1–${fixed.workCeiling}. Staging also allows a 2 MiB receipt. Current working memory estimate: ${capacity shr 20} MiB. The runtime checks available resources again at use.")
     }
     if(budget!=null){
-        Text("Peak extra ${budget.peak shr 20} MiB including the verified copy. Keep ${NexusPhoneBudget.reserve(c.noBackupFilesDir) shr 20} MiB free. Read limit ${budget.reads shr 20} MiB per session. Existing editions stay retained.")
+        Text("This edition only: ${budget.memory shr 20} MiB working memory, ${budget.output shr 20} MiB production output and ${budget.scratch shr 20} MiB scratch per session. Limits are not preallocated.")
+        if(budget.memory>capacity)Text("Reduce the working memory limit or free memory, then retry.")
+        Text("Peak extra ${budget.peak shr 20} MiB for source and one independently checked candidate. Keep ${NexusPhoneBudget.reserve(c.noBackupFilesDir) shr 20} MiB free. Read limit ${budget.reads shr 20} MiB per session. Existing editions stay retained.")
         Button(enabled=task==null,onClick={
             val signal=CancellationSignal()
             task=signal
@@ -146,11 +180,12 @@ internal fun NexusEditionBudgetUi(profile:String){
                         }
                     }
                     status="Preparation checked. Review the retained edition and qualification status."
+                    NexusPhoneBudget.changed(profile)
                 }catch(e:Exception){status=e.message?:"Preparation stopped"}
                 finally{task=null}
             }
         }){Text("Authorize preparation and edition limits")}
-    }
+    }else Text("Enter whole MiB limits of at least 4 and a work value within the displayed range.")
     if(task!=null)TextButton(onClick={task?.cancel()}){Text("Stop preparation")}
     if(status.isNotBlank())Text(status)
 }

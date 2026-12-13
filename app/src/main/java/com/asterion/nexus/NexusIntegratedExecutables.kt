@@ -8,6 +8,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.RandomAccessFile
+import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.security.MessageDigest
 import java.util.UUID
 
@@ -211,6 +213,7 @@ internal object NexusIntegratedExecutables {
             var registry:JSONObject?=null
             val source=try{checkNotNull(NexusCreatorTraining.fullTerminal(c,id,profile,signal)).also{registry=it.inspect()}}
             catch(e:android.os.OperationCanceledException){throw e}
+            catch(e:NexusResidentBudget.MemoryPressure){throw e}
             catch(e:Exception){
                 val recovered=NexusCreatorTraining.weightParent(c,id,profile,origin,signal)
                 weightsOnly=true
@@ -457,6 +460,7 @@ internal object NexusIntegratedExecutables {
         val options = p.copy(selected.admission.trust).put("revision", pin.revision)
             .put("preservedBaselineSha256", pin.sha).put("compute", false).put("edit", false)
         NexusNativeTaskOptions.applyOpeningGrant(options, selected.admission)
+        NexusResidentBudget.requireOpening(c,options)
         NativePackage.openEmbedded(file, options.toString(), NexusNativeHost.workspaceLibrary(c)).use { native ->
             signal.setOnCancelListener(native::cancel)
             try {
@@ -536,7 +540,13 @@ internal object NexusIntegratedExecutables {
                 }
                 return@locked selected
             } catch (cancel: android.os.OperationCanceledException) { throw cancel }
-            catch (_: Exception) { damaged = true }
+            catch (pressure:NexusResidentBudget.MemoryPressure) { throw pressure }
+            catch (failure: Exception) {
+                // A competing native lease can win after our live check.
+                // A resource refusal is not a damaged signed edition.
+                if(failure.message.orEmpty().contains("E_RESOURCE_EXHAUSTED"))throw NexusResidentBudget.MemoryPressure()
+                damaged = true
+            }
         }
         check(!damaged) { "No retained learned revision passed integrity checks" }
         null
@@ -562,16 +572,84 @@ internal object NexusIntegratedExecutables {
         catch (_: LinkageError) { Status(profile, identity.getString("identity"), Phase.UNAVAILABLE, detail = "Native runtime unavailable") }
         catch (failure: Exception) { Status(profile, identity.getString("identity"), Phase.UNAVAILABLE, detail = failure.message.orEmpty()) }
     }
+    /** A process can die between the durable identity update and the lowering
+     * marker. Never sign a second candidate for an already retained trial. */
+    fun preparedTrial(c:Context,profile:String,learned:JSONObject,signal:CancellationSignal):Revision?=locked(c,profile){dir->
+        val identity=state(dir,profile)
+        val pending=identity.optJSONArray("candidates")?:return@locked null
+        val revisions=identity.getJSONArray("revisions")
+        for(i in 0 until pending.length()){
+            signal.throwIfCanceled()
+            val sha=pending.getString(i)
+            require(p.sha.matches(sha))
+            val row=read(File(dir,"$sha.json"))
+            val prior=row.optJSONObject("journal")?:continue
+            if(prior.optString("checkpointSha256")!=learned.getString("checkpointSha256"))continue
+            require(listOf("job","profile","requestSha256").all{prior.getString(it)==learned.getString(it)}&&
+                row.getString("baselineSha256")==revisions.getString(revisions.length()-1))
+            val selected=revision(dir,sha,profile)
+            require(selected.candidate)
+            inspect(c,File(dir,"$sha.asterion"),selected,signal)
+            return@locked selected
+        }
+        null
+    }
+
+    private fun loweringFile(c:Context,profile:String)=
+        File(c.noBackupFilesDir.canonicalFile,"nexus-integrated-lowering/$profile/candidate.pending.asterion")
+    // Called only under the lowering lease. A crash can leave two links to
+    // the same private inode. Remove an uncommitted install link only when
+    // its source is still present, identical and not retained by any index.
+    fun releaseStage(c:Context,profile:String,stage:File,signal:CancellationSignal){
+        require(profile in profiles&&stage==loweringFile(c,profile)&&stage.canonicalFile==stage)
+        if(!stage.exists())return
+        require(Files.isRegularFile(stage.toPath(),LinkOption.NOFOLLOW_LINKS))
+        if(android.system.Os.lstat(stage.path).st_nlink>1L){
+            val sha=digest(stage,signal)
+            locked(c,profile){dir->
+                val target=File(dir,"$sha.asterion")
+                require(File(dir,"identity.json").isFile||File(dir,"identity.json.bak").isFile)
+                val s=state(dir,profile)
+                val retained=listOf("revisions","candidates","retainedTrials").any{key->
+                    s.optJSONArray(key)?.let{rows->(0 until rows.length()).any{rows.getString(it)==sha}}==true
+                }
+                if(!retained&&target.canonicalFile==target&&Files.isRegularFile(target.toPath(),LinkOption.NOFOLLOW_LINKS)&&
+                    Files.isSameFile(stage.toPath(),target.toPath()))Files.delete(target.toPath())
+            }
+        }
+        Files.delete(stage.toPath())
+    }
+
     /** Publication is an atomic index change after native verification. Files
      * from an incomplete transaction are never selected by directory ordering. */
     fun install(c: Context, profile: String, source: File, granted: NexusNativeTaskOptions.Admission,
-                signal: CancellationSignal, candidateBaseline:String? = null, evidence:JSONObject?=null, journal:JSONObject?=null): Revision = locked(c, profile) { directory ->
+                signal: CancellationSignal, candidateBaseline:String? = null, evidence:JSONObject?=null, journal:JSONObject?=null,
+                prepared:JSONObject?=null): Revision = locked(c, profile) { directory ->
         val identity = state(directory, profile)
         val opening=attenuate(granted,identity)
         require(source.isFile && source.length() in 1..opening.maximumStoreBytes)
+        if(prepared!=null){
+            // External imports must retain the independent copy below. Only
+            // this profile's exact app-owned private staging path is eligible.
+            require(journal!=null&&source==loweringFile(c,profile)&&source.canonicalFile==source&&
+                Files.isRegularFile(source.toPath(),LinkOption.NOFOLLOW_LINKS)&&
+                android.system.Os.lstat(source.path).st_nlink==1L&&source.setReadOnly())
+            val bound=identity.getJSONObject("acquisition")
+            require(bound.getBoolean("complete")&&listOf("job","profile","requestSha256","checkpointSha256").all{
+                journal.getString(it)==bound.getString(it)
+            }){"Learning changed during edition preparation"}
+            require(prepared.getString("candidateFile")==source.path&&prepared.getString("profile")==profile&&
+                prepared.getString("namespace")==identity.getString("identity")&&
+                prepared.getString("state")=="private_unpublished_candidate"&&prepared.get("published")==false&&
+                prepared.get("empiricalReleaseVerified")==false&&prepared.get("nativeProfileValid")==true&&
+                prepared.get("closureVerified")==true&&prepared.getLong("candidateBytes")==source.length())
+        }
         val sha = digest(source, signal)
+        if(prepared!=null)require(prepared.getString("candidateSha256")==sha){"Signed candidate changed before installation"}
         val target = File(directory, "$sha.asterion")
-        if (!target.exists()) {
+        require(target.canonicalFile==target)
+        val adopt=prepared!=null&&!target.exists()
+        if (prepared==null&&!target.exists()) {
             val staged = File(directory, "$sha.pending")
             try {
                 source.inputStream().use { input -> staged.outputStream().use { out ->
@@ -595,20 +673,25 @@ internal object NexusIntegratedExecutables {
         // then requires both the exact discovered revision and the file SHA.
         val options = p.copy(opening.trust).put("compute", false).put("edit", false)
         NexusNativeTaskOptions.applyOpeningGrant(options, opening)
-        val observed = NativePackage.openEmbedded(target, options.toString(), NexusNativeHost.workspaceLibrary(c)).use { native ->
+        NexusResidentBudget.requireOpening(c,options)
+        val checkedFile=if(adopt)source else target
+        val observed = NativePackage.openEmbedded(checkedFile, options.toString(), NexusNativeHost.workspaceLibrary(c)).use { native ->
             signal.setOnCancelListener(native::cancel)
             try {
                 val actual=JSONObject(native.request("{\"method\":\"inspect\"}"))
-                actual.put("manifestChunk",observe(native,target,profile,actual.getString("namespace"),
+                actual.put("manifestChunk",observe(native,checkedFile,profile,actual.getString("namespace"),
                     actual.getString("revision"),opening.maximumStoreBytes))
             }
             finally { signal.setOnCancelListener(null) }
         }
         require(observed.getString("profile") == profile)
+        if(prepared!=null)require(listOf("namespace","revision","manifestChunk").all{
+            observed.getString(it)==prepared.getString(it)
+        }){"Reopened edition differs from the native writer receipt"}
         val row = JSONObject().put("schema", "nexus.integrated-revision/1").put("profile", profile)
             .put("identity", identity.getString("identity")).put("namespace", observed.getString("namespace"))
             .put("revision", observed.getString("revision")).put("manifestChunk", observed.getString("manifestChunk"))
-            .put("sha256", sha).put("bytes", target.length()).put("opening", opening(opening))
+            .put("sha256", sha).put("bytes", checkedFile.length()).put("opening", opening(opening))
         if(evidence!=null){
             val prior=candidateBaseline?.let{read(File(directory,"$it.json")).optJSONObject("imageEvidence")}
             val history=JSONArray()
@@ -634,8 +717,21 @@ internal object NexusIntegratedExecutables {
         }
         if(journal!=null)row.put("journal",p.copy(journal).apply{remove("visualScope")})
         val selected = Revision(binding(row), opening, row.getString("manifestChunk"))
-        inspect(c, target, selected, signal)
+        inspect(c, checkedFile, selected, signal)
         val revisions = identity.getJSONArray("revisions")
+        if(prepared!=null&&candidateBaseline==null)require(revisions.length()==0){"Initial baseline changed during preparation"}
+        fun commitIdentity(){
+            signal.throwIfCanceled()
+            if(adopt){
+                // Create-only and same-volume. Never fall back to another
+                // candidate-sized allocation or move a provider-owned inode.
+                Files.createLink(target.toPath(),source.toPath())
+                require(Files.isSameFile(source.toPath(),target.toPath())&&target.length()==selected.binding.bytes)
+                val fd=android.system.Os.open(directory.path,android.system.OsConstants.O_RDONLY,0)
+                try{android.system.Os.fsync(fd)}finally{android.system.Os.close(fd)}
+            }
+            write(File(directory,"identity.json"),identity)
+        }
         if(candidateBaseline!=null){
             require(p.sha.matches(candidateBaseline)&&candidateBaseline!=sha&&revisions.length()>0&&
                 revisions.getString(revisions.length()-1)==candidateBaseline){"Operational baseline changed during refinement"}
@@ -650,7 +746,7 @@ internal object NexusIntegratedExecutables {
             identity.put("candidates",candidates)
             identity.optJSONObject("learning")?.put("detail",
                 "Cumulative candidate retained. Independent comparison is pending; the operational revision remains available.")
-            write(File(directory,"identity.json"),identity)
+            commitIdentity()
             return@locked selected.copy(candidate=true)
         }
         val index=(0 until revisions.length()).firstOrNull{revisions.getString(it)==sha}
@@ -667,7 +763,7 @@ internal object NexusIntegratedExecutables {
         identity.put("learning", JSONObject.NULL)
         identity.put("security",JSONObject().put("revokedKeys",opening.trust.optJSONArray("revokedKeys")?:JSONArray())
             .put("minimumEpochs",opening.trust.optJSONObject("minimumEpochs")?:JSONObject()))
-        write(File(directory, "identity.json"), identity)
+        commitIdentity()
         selected
     }
     fun updateProbeReview(c:Context,profile:String,baseline:String,change:(JSONObject)->Unit)=locked(c,profile){dir->
@@ -1146,6 +1242,7 @@ internal object NexusIntegratedExecutables {
         catch(_:LinkageError){/* A current revision still must pass native admission below. */}
         try{current(c, profile, signal)?.let { return it }}
         catch(cancel:android.os.OperationCanceledException){throw cancel}
+        catch(pressure:NexusResidentBudget.MemoryPressure){throw pressure}
         catch(_:Exception){/* Recover through existing authenticated originals below. */}
         for (edition in NexusExecutablePack.installed(c)) {
             signal.throwIfCanceled()
@@ -1154,6 +1251,7 @@ internal object NexusIntegratedExecutables {
                 entry.revision, entry.sha256, entry.bytes)
             try { return install(c, profile, NexusPrivateReviewSource.file(c, pin), NexusExecutablePack.admission(c, pin), signal) }
             catch (cancel: android.os.OperationCanceledException) { throw cancel }
+            catch (pressure:NexusResidentBudget.MemoryPressure) { throw pressure }
             catch (_: Exception) { /* Another independently valid retained edition may recover this role. */ }
         }
         for (row in NexusFirstFiles.entries(c)) {
@@ -1164,6 +1262,7 @@ internal object NexusIntegratedExecutables {
                 .put("maximumStoreBytes", maxOf(pin.bytes, 256L shl 20))
             try { return install(c, profile, NexusPrivateReviewSource.file(c, pin), NexusNativeTaskOptions.parse(grant.toString()), signal) }
             catch (cancel: android.os.OperationCanceledException) { throw cancel }
+            catch (pressure:NexusResidentBudget.MemoryPressure) { throw pressure }
             catch (_: Exception) { }
         }
         return null
