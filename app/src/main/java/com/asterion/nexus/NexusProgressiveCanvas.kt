@@ -187,7 +187,7 @@ internal object NexusProgressiveCanvas {
     }
 
     fun run(c:Context,pin:NexusPrivateReviewSource.Binding,brief:String,width:Int,height:Int,seed:String,
-            selected:List<JSONObject>,uri:Uri?,rect:Rect?,signal:CancellationSignal,progress:(String)->Unit){
+            selected:List<JSONObject>,uri:Uri?,rect:Rect?,signal:CancellationSignal,measurement:((File)->Unit)?=null,progress:(String)->Unit){
         require(pin.profile in setOf("E01","E02")&&width in 16..4096&&height in 16..4096&&brief.isNotBlank()&&seed.isNotBlank())
         val source=uri?.let{NexusRasterSurvey.capture(c,it,signal)}
         require((source==null)==(rect==null))
@@ -199,7 +199,7 @@ internal object NexusProgressiveCanvas {
             // Identity and absolute theme position belong to the whole frame.
             if(r.getString("profile") in setOf("K02","K04"))regional.put(r)
         }
-        val record=JSONObject().put("schema","nexus.progressive-canvas/1").put("revision",pin.revision)
+        val record=JSONObject().put("schema","nexus.progressive-canvas/2").put("comparison",measurement!=null).put("revision",pin.revision)
             .put("executable",pin.sha).put("width",width).put("height",height).put("brief",brief)
             .put("seed",p.digest(seed)).put("rules",rules).put("edit",rect?.flattenToString()).put("source",source?.nameWithoutExtension)
         val dir=File(c.noBackupFilesDir,"nexus-canvas/"+p.digest(record.toString()))
@@ -250,13 +250,15 @@ internal object NexusProgressiveCanvas {
                             layer=next
                         }
                         f.fd.sync()
-                        val target=File(dir,"output.png")
-                        png(layer,target,signal)
-                        val bounds=BitmapFactory.Options().apply{inJustDecodeBounds=true}
-                        BitmapFactory.decodeFile(target.path,bounds)
-                        require(bounds.outWidth==width&&bounds.outHeight==height)
-                        signal.throwIfCanceled()
-                        NexusIntegratedResults.retainCanvas(c,pin,target,record.put("levels",levels).put("window",spec))
+                        if(measurement!=null)measurement(layer.file)else{
+                            val target=File(dir,"output.png")
+                            png(layer,target,signal)
+                            val bounds=BitmapFactory.Options().apply{inJustDecodeBounds=true}
+                            BitmapFactory.decodeFile(target.path,bounds)
+                            require(bounds.outWidth==width&&bounds.outHeight==height)
+                            signal.throwIfCanceled()
+                            NexusIntegratedResults.retainCanvas(c,pin,target,record.put("levels",levels).put("window",spec))
+                        }
                         // Keep incomplete journals for recovery. A retained PNG is independent.
                         f.setLength(0)
                         for(name in listOf("level-0.rgba","level-1.rgba","base.rgba","output.png"))File(dir,name).delete()

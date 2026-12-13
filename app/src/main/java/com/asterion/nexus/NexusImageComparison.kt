@@ -22,7 +22,12 @@ internal object NexusImageComparison {
     private fun normalized(s:String)=s.trim().lowercase().replace(Regex("\\s+")," ")
     fun reserve(c:Context,profile:String,brief:String,preserve:Boolean,uri:Uri,signal:CancellationSignal):JSONObject{
         val baseline=checkNotNull(store.current(c,profile,signal)){"Learn a baseline first"}
-        val row=NexusVisualKnowledge.projection(c,uri,signal)
+        val file=NexusRasterSurvey.capture(c,uri,signal)
+        val row=NexusVisualKnowledge.projection(c,Uri.fromFile(file),signal)
+        val bounds=BitmapFactory.Options().apply{inJustDecodeBounds=true}
+        BitmapFactory.decodeFile(file.path,bounds)
+        require(bounds.outWidth in 16..4096&&bounds.outHeight in 16..4096&&file.nameWithoutExtension==row.getString("sha256"))
+        row.put("width",bounds.outWidth).put("height",bounds.outHeight)
         require(brief.isNotBlank()&&p.utf8(brief).size<=46)
         row.put("brief",brief.trim()).put("purpose",if(preserve)"preserve" else "novel")
         require(row.getString("rgba").chunked(8).all{it.endsWith("ff")}){"Opaque references required"}
@@ -129,7 +134,7 @@ internal object NexusImageComparison {
         val row=store.evidence(c,pin)
         val baseline=row.getString("baselineSha256")
         val report=JSONObject().put("schema","nexus.image-fidelity-decision/1").put("baseline",baseline)
-            .put("candidate",pin.sha).put("qualityScope","32x32 reference colour, alpha, gradients and peak error")
+            .put("candidate",pin.sha).put("qualityScope","Reference colour, alpha, edges and peak error. New cases also compare whole canvases, curvature, chroma and detail layout.")
             .put("semanticQuality","unevaluated").put("measurements",JSONArray())
         fun verdict(state:String,why:String):JSONObject{
             signal.throwIfCanceled()
@@ -168,11 +173,29 @@ internal object NexusImageComparison {
                         m.put(name,render(native,revision,cases[i/2],m.getString("seed")))
                     }
                 }
+                // Compare at the exact reference size, without keeping two
+                // native sessions resident or feeding truth to the producer.
+                for((i,m) in measured.rows().withIndex()){
+                    val case=cases[i/2]
+                    if(case.has("width")){
+                        val canvas=NexusCanvasFidelity.run(c,revision,case,m.getString("seed"),signal)
+                        m.getJSONObject(name).put("canvas",canvas)
+                    }
+                }
             }
             for(m in measured.rows()){
                 val a=m.getJSONObject("before")
                 val z=m.getJSONObject("after")
                 require(a.getInt("width")==z.getInt("width")&&a.getInt("height")==z.getInt("height"))
+                if(a.has("canvas")||z.has("canvas")){
+                    val prior=a.getJSONObject("canvas");val next=z.getJSONObject("canvas")
+                    require(prior.getInt("width")==next.getInt("width")&&prior.getInt("height")==next.getInt("height"))
+                    for(d in NexusCanvasFidelity.dimensions){
+                        val old=prior.getJSONObject("errors").getLong(d)
+                        val updated=next.getJSONObject("errors").getLong(d)
+                        if(updated>old&&regression==null)regression=d+" worsened on "+m.getString("case").take(12)
+                    }
+                }
                 for(d in dimensions){
                     val delta=a.getJSONObject("absoluteErrors").getLong(d)-z.getJSONObject("absoluteErrors").getLong(d)
                     if(delta<0&&regression==null)regression=d+" worsened on "+m.getString("case").take(12)

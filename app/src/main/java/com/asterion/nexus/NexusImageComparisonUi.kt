@@ -52,7 +52,7 @@ internal fun NexusImageComparisonUi(profile:String){
             TextButton(enabled=active==null,onClick={edit{NexusImageComparison.configure(c,profile,data,false)}}){
                 Text(if(frozen)"Unlock before training" else "Remove last new case")
             }
-            Text("Two matched seeds per instruction. Activation requires no regression in any measured 32 × 32 colour, alpha, edge or peak error, and a mean gain of one channel level on at least two unfamiliar works. Semantic quality remains unevaluated.")
+            Text("Two matched seeds per instruction. New references also require full-size canvas comparison at 16–4096 pixels per side. Large cases can take many windows. Activation requires no regression in measured dimensions and a mean gain of one channel level on two unfamiliar works in the 32 × 32 comparison. Semantics remain unevaluated.")
             if(!frozen)Button(enabled=active==null,onClick={edit{NexusImageComparison.configure(c,profile,data,true)}}){
                 Text("Freeze cases and enable automatic activation for fidelity")
             }
@@ -109,6 +109,20 @@ internal fun NexusTrialDecision(candidate:NexusIntegratedExecutables.Revision,re
                     for(k in before.keys())Text(k+" · "+before.get(k)+" → "+after.get(k))
                 }
             }
+        }
+    }
+    report?.optJSONArray("measurements")?.let{cases->
+        if(pin.profile in setOf("E01","E02")&&cases.length()>0){
+            var show by remember(pin.sha){mutableStateOf(0)}
+            val i=show.coerceIn(0,cases.length()-1)
+            val row=cases.getJSONObject(i)
+            val a=row.optJSONObject("before")?.optJSONObject("canvas")
+            val z=row.optJSONObject("after")?.optJSONObject("canvas")
+            TextButton(onClick={show=(i+1)%cases.length()}){Text("Render ${i+1} of ${cases.length()} · next")}
+            if(a!=null&&z!=null){
+                Text("Original-size errors · ${a.getInt("width")} × ${a.getInt("height")} · "+row.getString("purpose"))
+                for(k in NexusCanvasFidelity.dimensions)Text(k+" · "+a.getJSONObject("errors").getLong(k)+" → "+z.getJSONObject("errors").getLong(k))
+            }else Text("Original-size measurement unavailable")
         }
     }
     if(message.isNotEmpty())Text(message)
