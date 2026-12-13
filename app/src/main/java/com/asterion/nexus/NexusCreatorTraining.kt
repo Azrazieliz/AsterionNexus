@@ -154,9 +154,7 @@ internal object NexusCreatorTraining {
                 catch(failure:Exception){
                     // An unavailable journal window is not a damaged parent.
                     // Never restart optimizer history on a pressure refusal.
-                    val reason=(failure as? java.lang.reflect.InvocationTargetException)?.targetException?:failure
-                    if(reason is NexusResidentBudget.MemoryPressure||
-                        reason.message?.let{it.startsWith("E_RESOURCE")||it.startsWith("E_LIMIT")}==true)throw failure
+                    NexusResidentBudget.preserveJournal(failure)
                     false
                 }
                 if(intact)return null
@@ -353,7 +351,7 @@ internal object NexusCreatorTraining {
             val row=readSigned(AtomicFile(File(dir,"refinement.signed")),0).json()
             require(store().containsAlias(prefix+"refinement")&&row.getString("job")==id&&
                 row.getString("profile")==profile&&
-                (if(independent&&profile=="E07"&&comparison.isEmpty())!row.has("comparison") else row.getString("comparison")==comparison)&&
+                (if(independent&&comparison.isEmpty())!row.has("comparison") else row.getString("comparison")==comparison)&&
                 row.getJSONObject("parent").getString("checkpointSha256")==parent)
         }
         fun frozenComparison():String{
@@ -725,7 +723,8 @@ internal object NexusCreatorTraining {
         val journal = Journal(c, id, fullWriting = true)
         val recovered=journal.recover(c,"E07",maximum,signal)
         val signed=journal.staged(0)?.json()
-        NexusLearningExperiment.bind(reviewed,signed)
+        val campaign=NexusImprovementCampaign.claim(c,reviewed,signed,signal)
+        NexusLearningExperiment.bind(reviewed,signed,campaign)
         val previousRequest=if(signed!=null||recovered!=null)null else NexusIntegratedExecutables.acquisition(c,"E07")?.let{parent->
             Journal(c,parent.getString("job"),fullWriting=true).read(0).also{
                 require(sha(it.raw)==parent.getString("requestSha256"))
@@ -762,7 +761,9 @@ internal object NexusCreatorTraining {
         val requestSha = sha(head.approved.raw)
         val signer = sha(key.encoded)
         val deadline = android.os.SystemClock.elapsedRealtime() + 180000L
-        while (step < NexusGenesisWriting.STEPS && android.os.SystemClock.elapsedRealtime() < deadline) {
+        val window=if(campaign==null)null else NexusImprovementCampaign.authorize(c,head.request,requestSha,
+            parent?.checkpointSha,journal.frozenComparison(),signal)
+        while (step < NexusGenesisWriting.STEPS && (if(window==null)android.os.SystemClock.elapsedRealtime()<deadline else System.currentTimeMillis() in window)) {
             progress("Private Writing curriculum · step " + step + "/" + NexusGenesisWriting.STEPS)
             approve()
             val next = step + NexusGenesisWriting.SLICE
@@ -781,8 +782,15 @@ internal object NexusCreatorTraining {
             previous = signed
             step = next
         }
-        writingResult(journal, head.copy(step = step, previous = previous), signal).put("cumulative",parent!=null).apply{
-            if(parent!=null)put("parentCheckpoint",parent.checkpointSha)
+        writingReceipt(journal,head.copy(step=step,previous=previous),parent?.checkpointSha,signal)
+        }
+    }
+
+    private fun writingReceipt(journal:Journal,head:WritingHead,parentSha:String?,signal:CancellationSignal):JSONObject{
+        val step=head.step
+        val previous=head.previous
+        return writingResult(journal,head,signal).put("cumulative",parentSha!=null).apply{
+            if(parentSha!=null)put("parentCheckpoint",parentSha)
             val window=NexusWritingWindows.dimensions(head.request)
             put("contextWindow",window.first).put("decoderWindow",window.second)
             put("comparison",journal.frozenComparison())
@@ -792,6 +800,30 @@ internal object NexusCreatorTraining {
             previous?.json()?.optJSONObject("refinementBase")?.optJSONObject("capacityMigration")?.let{put("capacityMigration",it)}
             previous?.json()?.optJSONObject("recoveryBase")?.let{NexusLearningRecovery.annotate(this,it)}
         }
+    }
+
+    /** Rejoin a terminal, witnessed Writing transaction after process death
+     * between its last checkpoint and the integrated identity write. No
+     * enrollment, optimizer dispatch or URI access is permitted here. */
+    internal fun campaignWritingReceipt(c:Context,id:String,parent:String,signal:CancellationSignal):JSONObject?=
+        NexusCreatorDrafts(c,id).exclusive{
+            val journal=Journal(c,id,fullWriting=true)
+            if(journal.head()!=NexusGenesisWriting.STEPS)return@exclusive null
+            NexusNativeHost.initialize(c)
+            val state=writingHead(journal,id,null,signal)
+            journal.requireBinding("E07",parent,journal.frozenComparison(),independent=true)
+            writingReceipt(journal,state,parent,signal)
+        }
+
+    internal fun campaignOriginals(c:Context,profile:String,origin:JSONObject):org.json.JSONArray{
+        val id=origin.getString("job")
+        return NexusCreatorDrafts(c,id).exclusive{
+            val journal=Journal(c,id,fullWriting=profile=="E07",full=NexusFullAcquisition.route(profile))
+            val source=journal.read(0)
+            require(sha(source.raw)==origin.getString("requestSha256"))
+            val q=source.json()
+            require(q.getString("job")==id&&q.getString("profile")==profile)
+            q.getJSONObject("authority").getJSONArray("originals")
         }
     }
 
@@ -904,7 +936,9 @@ internal object NexusCreatorTraining {
                 require(NexusIntegratedExecutables.acquisition(c,route.profile)!=null){"Component refinement needs an authenticated acquisition journal"}
                 reviewed.getJSONObject("authority").put("refinementFocus",focus)
             }
-            NexusLearningExperiment.bind(reviewed,signedRequest?.json())
+            val storedSelection=signedRequest?.json()
+            val campaign=NexusImprovementCampaign.claim(c,reviewed,storedSelection,signal)
+            NexusLearningExperiment.bind(reviewed,storedSelection,campaign)
             NexusFullAcquisition.admit(reviewed, route, id, false, binding)
             progress(NexusPhoneBudget.estimate(reviewed))
             val expected = NexusFullAcquisition.manifest(reviewed)
@@ -936,7 +970,9 @@ internal object NexusCreatorTraining {
             val deadline = android.os.SystemClock.elapsedRealtime() + 180000L
             var previous = head.previous
             var step = head.step
-            while (step < route.steps && android.os.SystemClock.elapsedRealtime() < deadline) {
+            val window=if(campaign==null)null else NexusImprovementCampaign.authorize(c,head.request,requestSha,
+                parent?.checkpointSha,journal.frozenComparison(),signal)
+            while (step < route.steps && (if(window==null)android.os.SystemClock.elapsedRealtime()<deadline else System.currentTimeMillis() in window)) {
                 val next = step + route.slice
                 progress(route.profile + " · step " + next + "/" + route.steps + " · " +
                     route.roles[(next - 1) % route.roles.size].replace('-', ' '))

@@ -241,7 +241,7 @@ internal fun NexusFirstWritingPage(protect: (Uri) -> Unit, exit: (NexusGenesisJo
                         Text(when {
                             progress?.complete != true -> "Seven stages: plan, revise a plan, write, edit, repair, recover a plan from text and check continuity. This does not issue a file."
                             progress.candidate() == null -> "Training ended without a verified production source. This run cannot supply a first edition."
-                            else -> "Training finished. No file was issued or evaluated. First-edition creation needs an independent run check, predecessor chain and owner authorization."
+                            else -> "Training finished. Check Results for preparation and trial status. A saved checkpoint does not establish independent qualification."
                         }, style = type.bodyMedium)
                         if (progress?.complete == true)
                             Button(enabled = idle, onClick = { exit(progress.candidate()) }) { Text("Check saved E07 runs") }
@@ -281,10 +281,10 @@ internal fun NexusFirstWritingPage(protect: (Uri) -> Unit, exit: (NexusGenesisJo
                         Text("Nexus will retain read access to these four documents, check their complete text and look for this exact run. This does not start learning.")
                     } else {
                         Text("Authorize up to " + (NexusFirstWriting.STEPS - (progress?.step ?: 0)) +
-                            " remaining steps in groups of four. Stop at a checkpoint on request or after about three minutes of learning.")
+                            " remaining steps in groups of four. Stop at a checkpoint on request. The usual three-minute pause applies unless you separately authorized a continuous improvement campaign.")
                         Text("Nexus retains the original texts, stated limits and signed learning records privately. A later authorized first edition includes these originals. Private learning storage limit: "+
                             NexusCreatorSpans.label(checkNotNull(viewed).selection.maximumStorageBytes)+".")
-                        Text("This consent covers only this run. No automatic retry, first-edition creation, publication or evaluation.")
+                        Text("This consent covers only this run. Any independent review and activation need separate approval.")
                         CreatorPin("Exact selection", checkNotNull(viewed).source.binding)
                     }
                 }

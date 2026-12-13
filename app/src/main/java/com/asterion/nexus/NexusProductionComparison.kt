@@ -198,10 +198,12 @@ internal object NexusProductionComparison {
         else->error("Unsupported comparison")
     }
     private fun probe(c:Context,revision:NexusPrivateReviewSource.Binding,native:org.asterion.runtime.NativePackage,
-                      case:JSONObject,seed:String,signal:CancellationSignal,spec:JSONObject):JSONObject{
+                      case:JSONObject,seed:String,signal:CancellationSignal,spec:JSONObject,knowledge:JSONArray):JSONObject{
         val request=JSONObject().put("method","nativeProductionProbe").put("expected",revision.revision)
             .put("seed",JSONArray(seed.chunked(2).map{it.toInt(16)}))
             .put("case",p.copy(case).apply{remove("truth");remove("source");remove("purpose");remove("caseId")}).put("target",case.opt("truth"))
+        if(knowledge.length()>0)request.put("visualKnowledge",knowledge)
+            .put("producerNamespace",revision.namespace).put("producerSha256",revision.sha)
         if(spec.has("observationPolicy"))request.put("observationPolicy",spec.getString("observationPolicy"))
         if(case.has("source")){
             val f=NexusRasterSurvey.original(c,case.getString("source"),signal)
@@ -209,6 +211,7 @@ internal object NexusProductionComparison {
             else request.put("target",wave(f,if(revision.profile=="E05")16000 else 8000,signal))
         }
         val output=JSONObject(native.request(request.toString()))
+        if(knowledge.length()>0)require(output.getString("jointProducerSha256")==revision.sha)
         require(output.getString("revision")==revision.revision&&!output.getBoolean("canonicalWrite")&&!output.getBoolean("qualityAccepted"))
         return output
     }
@@ -217,10 +220,12 @@ internal object NexusProductionComparison {
         val replay=p.copy(report)
         replay.remove("proof")
         var changed=0
+        val selected=NexusJointActivation.development(c,pin.profile,suite,"after")
+        val knowledge=NexusVisualKnowledge.production(c,pin.profile,selected,signal)
         NexusVisualKnowledge.read(c,pin,signal){native->
             for(row in replay.getJSONArray("measurements").rows()){
                 signal.throwIfCanceled()
-                val observed=probe(c,pin,native,cases.getValue(row.getString("case")),row.getString("seed"),signal,suite)
+                val observed=probe(c,pin,native,cases.getValue(row.getString("case")),row.getString("seed"),signal,suite,knowledge)
                 val expected=row.getJSONObject("after")
                 if(observed.getString("outputDigest")!=expected.getString("outputDigest"))changed++
                 row.put("before",expected).put("after",observed)
@@ -229,12 +234,18 @@ internal object NexusProductionComparison {
         replay.put("beforeRevision",pin.revision)
         val result=NexusPairedDecision.adjudicate(pin.profile,suite,replay)
         val losses=result.getJSONArray("regressions")
+        val limit=when(pin.profile){
+            "E07"->"Entailment only, not document production. "
+            "E08"->"Foreground localization only, not identification. "
+            else->""
+        }
         return JSONObject().put("revision",pin.revision).put("time",System.currentTimeMillis())
-            .put("regressions",losses).put("changed",changed).put("summary",
+            .put("regressions",losses).put("changed",changed).put("summary",limit+
                 if(losses.length()==0)"No measured regression on replay. $changed output digests changed."
                 else "Replay found ${losses.length()} regressions. Review retained revision "+report.getString("baseline").take(12)+" for restoration.")
     }
-    fun evaluate(c:Context,pin:NexusPrivateReviewSource.Binding,signal:CancellationSignal):JSONObject{
+    fun evaluate(c:Context,pin:NexusPrivateReviewSource.Binding,signal:CancellationSignal,
+                 expectedCertificate:String?=null,progress:NexusCampaignMeasures?=null):JSONObject{
         val candidate=store.evidence(c,pin)
         val baseline=candidate.getString("baselineSha256")
         val report=JSONObject().put("schema","nexus.production-comparison/2").put("baseline",baseline)
@@ -255,6 +266,8 @@ internal object NexusProductionComparison {
         if(current.sha!=baseline||current.namespace!=pin.namespace)
             return verdict("incomplete","The active revision or signing namespace differs from the trial baseline.")
         NexusCompetenceQualification.attach(c,pin,report,signal)
+        if(expectedCertificate!=null)require(report.getJSONObject("qualification").getJSONObject("verification")
+            .getString("certificateDigest")==expectedCertificate){"The campaign qualification changed before measurement"}
         val prior=store.learningEvidence(store.evidence(c,current))
         if(prior==null||prior.getString("checkpointSha256")!=journal.optString("parentCheckpoint"))
             return verdict("incomplete","The exact learning parent could not be established.")
@@ -287,17 +300,23 @@ internal object NexusProductionComparison {
                 measured.put(JSONObject().put("case",id).put("purpose",case.getString("purpose"))
                     .put("seed",NexusPairedDecision.seed(id,stream)))
             }
+            progress?.start(spec,2*measured.length())
             for((name,revision) in listOf("before" to current,"after" to pin)){
+                val selected=NexusJointActivation.development(c,pin.profile,spec,name)
+                val knowledge=NexusVisualKnowledge.production(c,pin.profile,selected,signal)
                 NexusVisualKnowledge.read(c,revision,signal){native->
                     for(m in measured.rows()){
                         signal.throwIfCanceled()
                         val seed=m.getString("seed")
                         val case=cases.single{it.getString("caseId")==m.getString("case")}
-                        val output=probe(c,revision,native,case,seed,signal,spec)
+                        val output=progress?.observe(name,"probe",revision,case,seed){
+                            probe(c,revision,native,case,seed,signal,spec,knowledge)
+                        }?:probe(c,revision,native,case,seed,signal,spec,knowledge)
                         m.put(name,output)
                     }
                 }
             }
+            progress?.complete()
             val assessment=NexusPairedDecision.adjudicate(pin.profile,spec,report)
             report.put("assessment",assessment)
         }catch(e:OperationCanceledException){throw e}

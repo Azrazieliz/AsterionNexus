@@ -19,7 +19,8 @@ internal object NexusCompetenceQualification {
         val selected=store.retained(c,pin)
         val options=p.copy(selected.admission.trust).put("compute",true).put("edit",false)
             .put("revision",pin.revision).put("preservedBaselineSha256",pin.sha)
-        store.evaluatorTrust(c,pin.profile)?.let{options.put("competenceAuthorities",it)}
+        val authority=checkNotNull(store.evaluatorTrust(c,pin.profile)){"Enroll an independent evaluator before accepting its observations"}
+        options.put("competenceAuthorities",authority)
         NexusNativeTaskOptions.applyOpeningGrant(options,selected.admission)
         NexusNativeHost.initialize(c)
         return NativePackage.openEmbedded(store.file(c,pin),options.toString(),NexusNativeHost.workspaceLibrary(c)).use{native->
@@ -111,16 +112,15 @@ internal object NexusCompetenceQualification {
         val retained=report.getJSONObject("qualification")
         val verified=verify(c,pin,retained.getJSONObject("certificate"),signal,prior)
         require(p.same(verified,retained.getJSONObject("verification"))&&verified.getString("baseline")==current.getString("revision"))
-        val old=checkNotNull(store.learningEvidence(current));val next=candidate.getJSONObject("journal")
+        val contract=retained.getJSONObject("certificate").getJSONObject("body").getJSONObject("contract")
+        require(contract.isNull("predecessorProfile")== (prior==null)){
+            "The exact preceding qualification must be available for this promotion"
+        }
+        val next=candidate.getJSONObject("journal")
         if(next.has("capacityMigration"))require(verified.getBoolean("architectureChanged")){
             "The qualification must include the actual architecture migration"
         }
-        for((side,journal) in listOf("Before" to old,"After" to next)){
-            val resolver=journal.optString("resolverCheckpoint")
-            if(resolver.isNotEmpty())require(verified.getJSONObject("dependencies$side").optString("E07")==resolver){
-                "Qualification does not bind the exact shared request interpreter"
-            }
-        }
+        NexusJointActivation.requirePair(c,pin.profile,report,current,candidate,verified,signal)
         return verified
     }
 }

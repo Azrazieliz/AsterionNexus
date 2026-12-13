@@ -1,0 +1,478 @@
+package com.asterion.nexus
+
+import android.content.Context
+import android.os.CancellationSignal
+import android.util.AtomicFile
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.*
+import org.json.JSONObject
+import java.io.File
+import java.io.RandomAccessFile
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * A bounded foreground continuation of the existing learning / review transactions.
+ * No document paths, reference labels, evaluator keys or training examples live
+ * here. The operator signs control state; it is never evidence of competence.
+ * Only intake can start a numerical step. Only the evaluator can release a
+ * qualification. Neither permission is inferred from this authorization.
+ */
+internal object NexusImprovementCampaign {
+    private const val SCHEMA="nexus.improvement-campaign/1"
+    private const val WEEK=7L*24*60*60*1000
+    private val store=NexusIntegratedExecutables
+    private val p=NexusCorpusProtocol
+    private class Gate{
+        val busy=AtomicBoolean(false)
+        val dirty=AtomicBoolean(false)
+        @Volatile var display:Status?=null
+    }
+    private val guards=store.profiles.associateWith{Gate()}
+
+    private fun directory(c:Context)=File(c.noBackupFilesDir.canonicalFile,"nexus-improvement").also{
+        require(it.canonicalFile==it&&(it.isDirectory||it.mkdirs()||it.isDirectory))
+    }
+    private fun file(c:Context,profile:String):AtomicFile {
+        require(profile in store.profiles)
+        return AtomicFile(File(directory(c),"$profile.signed").also{require(it.canonicalFile==it)})
+    }
+    // Never block a learning or memory lease on another owner. Readers use
+    // this same short transaction; AtomicFile is not a concurrent reader.
+    private fun <T> transaction(c:Context,profile:String,operation:(AtomicFile,JSONObject?)->T):T {
+        val guard=guards.getValue(profile)
+        val message="An improvement action is running. Stop it or wait for the next checkpoint."
+        // Only a short UI read can hold this monitor. Never wait here
+        // for an acquisition, comparison, or another lease holder.
+        synchronized(guard){check(guard.busy.compareAndSet(false,true)){message}}
+        try{
+            val f=file(c,profile)
+            val lock=File(directory(c),"$profile.lock")
+            require(lock.canonicalFile==lock)
+            return RandomAccessFile(lock,"rw").use{channel->
+                checkNotNull(channel.channel.tryLock()){message}.use{
+                    val state=NexusPhoneReview.load(f)
+                    if(state!=null)require(state.getString("schema")==SCHEMA&&
+                        state.getString("profile")==profile&&p.uuid.matches(state.getString("id")))
+                    guard.display=snapshot(state)
+                    operation(f,state)
+                }
+            }
+        }finally{
+            val update=guard.dirty.getAndSet(false)
+            guard.busy.set(false)
+            if(update)NexusPhoneBudget.changed(profile)
+        }
+    }
+    private fun save(f:AtomicFile,s:JSONObject,phase:String,message:String):String{
+        s.put("phase",phase).put("message",message.take(500))
+        NexusPhoneReview.save(f,s)
+        require(p.same(s,checkNotNull(NexusPhoneReview.load(f)))){"Campaign checkpoint was not saved"}
+        val guard=guards.getValue(s.getString("profile"))
+        guard.display=snapshot(s)
+        guard.dirty.set(true)
+        return s.getString("message")
+    }
+    private fun live(s:JSONObject){
+        val start=s.getLong("created")
+        require(System.currentTimeMillis() in start..Math.addExact(start,WEEK)){
+            "This campaign expired. Close it before approving another one."
+        }
+    }
+    private fun current(s:JSONObject?)=s?.takeUnless{it.getString("phase") in setOf("closed","finished")}
+    private fun source(c:Context,profile:String):JSONObject {
+        val active=checkNotNull(store.editions(c,profile).firstOrNull()){"Learn an operational baseline first."}
+        val journal=checkNotNull(store.operationalJournal(c,profile)){"Recover the private learning origin first."}
+        require(!journal.optBoolean("weightsOnly")&&journal.getBoolean("complete"))
+        val pin=store.retainedBinding(c,profile,active.sha)
+        val basis=JSONObject().put("identity",store.identity(c,profile)).put("namespace",pin.namespace)
+            .put("baseline",pin.sha).put("revision",pin.revision)
+            .put("parent",journal.getString("checkpointSha256")).put("request",journal.getString("requestSha256"))
+            .put("trust",p.digest(store.retained(c,pin).admission.trust))
+            .put("focus",store.focus(c,profile)?:"").put("expansion",store.expansion(c,profile)?.let{p.digest(it)}?:"")
+            .put("intervention",store.retryBasis(c,profile)?.let{p.digest(it)}?:"")
+        if(profile=="E07")basis.put("window",store.writingExtent(c))
+        else basis.put("interpreter",checkNotNull(store.operationalJournal(c,"E07")){
+            "Prepare the learned Writing interpreter first."
+        }.getString("checkpointSha256"))
+        return basis
+    }
+    private fun suite(c:Context,profile:String):String {
+        val spec=if(profile in setOf("E01","E02"))store.imageReview(c,profile)else store.probeReview(c,profile)
+        return spec?.takeIf{it.optBoolean("automatic")}?.let{p.digest(it)}?:""
+    }
+    private fun origin(c:Context,s:JSONObject){
+        val profile=s.getString("profile")
+        require(p.same(source(c,profile),s.getJSONObject("origin"))){
+            "The baseline, intervention, request window or interpreter changed. The campaign was not transferred."
+        }
+    }
+
+    data class Status(val id:String,val active:Boolean,val phase:String,val message:String)
+    private fun snapshot(s:JSONObject?)=s?.let{
+        Status(it.getString("id"),current(it)!=null,it.getString("phase"),it.getString("message"))
+    }
+    fun status(c:Context,profile:String):Status?{
+        val guard=guards.getValue(profile)
+        return synchronized(guard){
+            // A reactive screen refresh must not fail the next learning
+            // checkpoint. Cached status is never consulted for authority.
+            if(guard.busy.get())guard.display else transaction(c,profile){_,s->snapshot(s)}
+        }
+    }
+    fun begin(c:Context,profile:String,follow:Boolean,settings:JSONObject,signal:CancellationSignal):String=
+        store.learningLease(c,profile){
+            transaction(c,profile){file,old->
+                require(current(old)==null){"Close the active campaign first."}
+                require(store.candidates(c,profile).isEmpty()){"Review the pending trial first."}
+                val baseline=checkNotNull(store.current(c,profile,signal)){"Learn an operational baseline first."}
+                require(NexusLearningDiagnosis.sourceAvailable(c,profile)){"Recover the private learning journal first."}
+                NexusLearningDiagnosis.requireSelection(c,profile,signal)
+                val origin=source(c,profile)
+                require(origin.getString("baseline")==baseline.binding.sha&&
+                    store.acquisition(c,profile)?.optString("checkpointSha256")==origin.getString("parent"))
+                val state=JSONObject().put("schema",SCHEMA).put("profile",profile).put("id",UUID.randomUUID().toString())
+                    .put("created",System.currentTimeMillis()).put("origin",origin).put("settings",p.copy(settings))
+                    .put("follow",follow).put("round",1).put("maximumMeasureBytes",NexusCampaignMeasures.MAX)
+                signal.throwIfCanceled()
+                save(file,state,"ready","Baseline "+baseline.binding.revision.take(12)+
+                    " pinned. Freeze any workload cases, then approve fresh teaching originals.")
+            }
+        }
+    fun close(c:Context,profile:String,id:String):String=store.learningLease(c,profile){
+        transaction(c,profile){file,row->
+            val s=checkNotNull(current(row))
+            require(s.getString("id")==id)
+            save(file,s,"closed","Campaign closed. Signed checkpoints, trials and existing routes were kept.")
+        }
+    }
+
+    /** Called under the original learning lease, after explicit source approval
+     * and before signing. An old journal cannot take a new campaign's grant. */
+    fun claim(c:Context,q:JSONObject,signed:JSONObject?,signal:CancellationSignal):JSONObject?{
+        val profile=q.getString("profile")
+        return transaction(c,profile){f,row->
+            val s=current(row)?:return@transaction null
+            live(s)
+            val job=q.getString("job")
+            val auth=q.getJSONObject("authority")
+            val approval=q.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source")
+                .getString("approvalBinding")
+            val maximum=NexusCreatorSpans.approvedMaximum(q)
+            origin(c,s)
+            val originals=auth.getJSONArray("originals")
+            if(s.getString("phase")=="ready"){
+                require(signed==null){"This campaign requires a new job, not an earlier approved journal."}
+                require(auth.get("learningAllowed")==true&&auth.get("sealedTruth")==false&&
+                    auth.getString("partition")=="construction"&&p.uuid.matches(job)&&p.sha.matches(approval))
+                val excluded=mutableSetOf<String>()
+                fun exclude(a:org.json.JSONArray){for(i in 0 until a.length())excluded.add(a.getString(i))}
+                exclude(NexusCreatorTraining.architectureSource(c,profile).getJSONObject("authority").getJSONArray("originals"))
+                store.operationalJournal(c,profile)?.optJSONArray("acquiredRoots")?.let(::exclude)
+                s.optJSONArray("used")?.let(::exclude)
+                store.interventionSelection(c,profile)?.let{basis->
+                    val trial=store.retainedBinding(c,profile,basis.getString("trial"))
+                    val journal=store.evidence(c,trial).getJSONObject("journal")
+                    exclude(NexusCreatorTraining.campaignOriginals(c,profile,journal))
+                }
+                require(originals.length()>0&&(0 until originals.length()).none{originals.getString(it) in excluded}){
+                    "Use fresh teaching originals outside the earlier experiment."
+                }
+                // One-use optimizer and larger-work grants cannot spill
+                // into a second acquisition, even inside one campaign.
+                if(s.getInt("round")==2)s.put("settings",NexusLearningExperiment.settings(profile))
+                s.put("job",job).put("approval",approval).put("storage",maximum).put("originals",originals)
+                    .put("comparison",suite(c,profile))
+                signal.throwIfCanceled()
+                save(f,s,"claimed","Approved originals pinned. Reopen this same job after an interruption.")
+            }else{
+                require(s.getString("phase") in setOf("claimed","learning")&&s.getString("job")==job&&
+                    s.getString("approval")==approval&&s.getLong("storage")==maximum&&
+                    p.canonical(s.getJSONArray("originals"))==p.canonical(originals)&&suite(c,profile)==s.getString("comparison")){
+                    "Resume the exact campaign job and its frozen comparison, or close the campaign."
+                }
+            }
+            s.getJSONObject("settings")
+        }
+    }
+
+    /** Immediately before the first numerical step. Both the parent and
+     * comparison have now been independently witnessed by the training journal.
+     * The grant permits only the remaining, fixed curriculum in the foreground. */
+    fun authorize(c:Context,q:JSONObject,sha:String,parent:String?,comparison:String,signal:CancellationSignal):LongRange=
+        transaction(c,q.getString("profile")){f,row->
+            val s=checkNotNull(current(row))
+            live(s);origin(c,s)
+            val profile=q.getString("profile")
+            val origin=s.getJSONObject("origin")
+            val auth=q.getJSONObject("authority")
+            val settings=s.getJSONObject("settings")
+            for(key in listOf("optimizerInvestigation","maximumSliceWork"))require(auth.opt(key)==settings.opt(key))
+            require(s.getString("phase") in setOf("claimed","learning")&&s.getString("job")==q.getString("job")&&
+                s.getString("approval")==q.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source").getString("approvalBinding")&&
+                auth.optString("refinementFocus")==origin.getString("focus")&&s.getLong("storage")==NexusCreatorSpans.maximum(q)&&
+                parent==origin.getString("parent")&&comparison==s.getString("comparison")&&comparison==suite(c,profile)&&
+                p.sha.matches(sha)&&(!s.has("request")||s.getString("request")==sha)){
+                "The signed learning request or its predecessor does not match the campaign."
+            }
+            signal.throwIfCanceled()
+            if(!s.has("request"))save(f,s.put("request",sha),"learning",
+                "Learning under the approved limits. Resume with the same files or continue the retained checkpoint.")
+            val start=s.getLong("created")
+            start..Math.addExact(start,WEEK)
+        }
+
+    private fun matches(s:JSONObject,learned:JSONObject)=s.has("request")&&
+        s.getString("job")==learned.optString("job")&&s.getString("profile")==learned.optString("profile")&&
+        s.getString("request")==learned.optString("requestSha256")&&s.getString("approval")==learned.optString("approvalBinding")&&
+        s.getLong("storage")==learned.optLong("maximumStorageBytes")&&s.getString("comparison")==learned.optString("comparison")&&
+        s.getJSONObject("origin").getString("parent")==learned.optString("parentCheckpoint")&&learned.optBoolean("complete")
+
+    // Campaigns compare just once under the verified release outcome, rather
+    // than spending the same development budget before and after qualification.
+    fun defersComparison(c:Context,profile:String,learned:JSONObject):Boolean=transaction(c,profile){f,row->
+        val s=current(row)?:return@transaction false
+        if(!matches(s,learned))return@transaction false
+        val candidate=store.candidates(c,profile).single().binding
+        trial(c,s,candidate)
+        require(s.getString("checkpoint")==learned.getString("checkpointSha256"))
+        if(s.getString("phase")=="learning"){
+            save(f,s,"review","Trial "+candidate.revision.take(12)+" retained. Approve an independent review in Results.")
+        }
+        true
+    }
+
+    private fun complete(f:AtomicFile,s:JSONObject,text:String)=save(f,s,"finished",text)
+    private fun trial(c:Context,s:JSONObject,pin:NexusPrivateReviewSource.Binding){
+        val row=store.evidence(c,pin)
+        val journal=row.getJSONObject("journal")
+        val owner=s.getJSONObject("origin")
+        require(pin.kind=="integrated"&&pin.namespace==owner.getString("namespace")&&pin.profile==s.getString("profile")&&
+            row.getString("baselineSha256")==owner.getString("baseline")&&matches(s,journal)&&
+            (!s.has("trial")||pin.sha==s.getString("trial"))&&
+            (!s.has("checkpoint")||journal.getString("checkpointSha256")==s.getString("checkpoint"))){
+            "The reviewed trial is not the signed campaign successor."
+        }
+        if(pin.profile!="E07")require(journal.getString("resolverCheckpoint")==owner.getString("interpreter"))
+        else require(!journal.has("resolverCheckpoint"))
+        s.put("trial",pin.sha).put("checkpoint",journal.getString("checkpointSha256"))
+    }
+
+    /** At most one controlled successor. The identity transaction already
+     * archives the old trial and fixes the expansion/focus together. A crash
+     * between that write and ours must not select the same experiment twice. */
+    private fun select(c:Context,f:AtomicFile,s:JSONObject,pin:NexusPrivateReviewSource.Binding,signal:CancellationSignal):String{
+        val profile=pin.profile
+        val expected=s.getString("diagnosis")
+        val action=s.getString("action")
+        fun applied():Boolean{
+            val basis=store.interventionSelection(c,profile)?:return false
+            return basis.getString("trial")==pin.sha&&basis.getString("action")==action&&
+                basis.getString("diagnosisDigest")==expected&&basis.getString("baseline")==s.getJSONObject("origin").getString("baseline")
+        }
+        if(!applied()){
+            origin(c,s)
+            NexusPhoneBudget.ready(c,signal)
+            NexusLearningDiagnosis.select(c,pin,action,signal,expected)
+        }
+        require(applied())
+        val old=s.getJSONObject("origin")
+        val next=source(c,profile)
+        for(field in listOf("baseline","parent","identity","namespace","request","trust","interpreter"))
+            require(next.opt(field)==old.opt(field))
+        val prior=JSONObject()
+        for(field in listOf("job","request","checkpoint","comparison","approval","trial","diagnosis","action")){
+            prior.put(field,s.get(field))
+            s.remove(field)
+        }
+        s.put("prior",prior).put("used",s.getJSONArray("originals")).put("origin",next).put("round",2)
+        s.remove("originals");s.remove("storage")
+        return save(f,s,"ready","One controlled intervention selected from the unchanged parent. Approve fresh teaching originals and a new review for round two.")
+    }
+
+    private fun follow(c:Context,f:AtomicFile,s:JSONObject,pin:NexusPrivateReviewSource.Binding,signal:CancellationSignal):String{
+        val diagnosis=checkNotNull(NexusLearningDiagnosis.replay(c,pin,signal))
+        require(diagnosis.getString("candidateSha256")==pin.sha&&
+            diagnosis.getString("baselineSha256")==s.getJSONObject("origin").getString("baseline"))
+        s.put("diagnosis",diagnosis.getString("diagnosisDigest"))
+        val action=NexusLearningDiagnosis.actions(diagnosis).filter{
+            it.optJSONObject("basis")?.optString("kind")=="prospectively-controlled-intervention-benefit"
+        }.singleOrNull()?.takeIf{NexusLearningDiagnosis.executable(pin.profile,it)}
+        if(!s.getBoolean("follow")||s.getInt("round")!=1||action==null)
+            return complete(f,s,"Independent diagnosis retained. No authorized, uniquely supported next intervention. Current edition kept.")
+        require(action.getBoolean("candidateOnly")&&action.getBoolean("qualificationRequired")&&
+            action.getBoolean("requiresFreshEvidence")&&!action.getBoolean("causalClaim"))
+        save(f,s.put("action",action.getString("id")),"selecting","Applying the independently supported intervention.")
+        return select(c,f,s,pin,signal)
+    }
+
+    private fun monitor(c:Context,f:AtomicFile,s:JSONObject,pin:NexusPrivateReviewSource.Binding,signal:CancellationSignal):String{
+        val profile=pin.profile
+        val token=p.digest(s.getString("id")+"/"+pin.sha+"/"+s.getString("certificate"))
+        store.campaignReplay(c,profile,token)?.let{return complete(f,s,it)}
+        val accepted=checkNotNull(store.comparison(c,pin))
+        NexusPairedDecision.verify(accepted)
+        require(accepted.getString("state")=="beneficial"&&accepted.getString("candidate")==pin.sha&&
+            accepted.getString("baseline")==s.getJSONObject("origin").getString("baseline")&&
+            accepted.getJSONObject("qualification").getJSONObject("verification").getString("certificateDigest")==s.getString("certificate"))
+        if(s.getString("phase")!="monitoring")save(f,s,"monitoring","Accepted. Replaying the frozen workload to detect regression.")
+        val result=NexusPhoneBudget.exclusive(c,signal){store.monitor(c,profile,signal,pin.sha,token)}
+        return complete(f,s,result)
+    }
+
+    /** Called after release of evaluator leases. A scoped certificate never
+     * becomes whole-edition authority; its owner route choice stays in the
+     * evaluator session. Delivery itself never grants permission to train. */
+    fun delivered(c:Context,pin:NexusPrivateReviewSource.Binding,signal:CancellationSignal):String?=
+        transaction(c,pin.profile){file,row->
+            val s=current(row)?:return@transaction null
+            val phase=s.getString("phase")
+            if(phase in setOf("ready","claimed")||s.has("trial")&&s.getString("trial")!=pin.sha)return@transaction null
+            live(s);signal.throwIfCanceled()
+            trial(c,s,pin)
+            if(phase=="selecting")return@transaction NexusPhoneBudget.exclusive(c,signal){
+                select(c,file,s,pin,signal)
+            }
+            if(phase=="monitoring"||phase=="comparing"&&store.editions(c,pin.profile).firstOrNull()?.sha==pin.sha)
+                return@transaction monitor(c,file,s,pin,signal)
+            val qualification=store.qualification(c,pin)
+            if(qualification==null){
+                require(phase!="comparing"){"The bound qualification was removed."}
+                origin(c,s)
+                if(store.diagnosis(c,pin)==null)return@transaction save(file,s,"review",
+                    "Approve a sealed review in Results. No independent outcome has been released.")
+                return@transaction NexusPhoneBudget.exclusive(c,signal){follow(c,file,s,pin,signal)}
+            }
+            val verified=NexusPhoneBudget.exclusive(c,signal){
+                NexusCompetenceQualification.verify(c,pin,qualification.getJSONObject("certificate"),signal)
+            }
+            require(p.same(verified,qualification.getJSONObject("verification"))&&
+                verified.getString("baselineSha256")==s.getJSONObject("origin").getString("baseline")&&
+                verified.getString("candidateSha256")==pin.sha)
+            val certificate=verified.getString("certificateDigest")
+            require(!s.has("certificate")||s.getString("certificate")==certificate)
+            s.put("certificate",certificate)
+            if(verified.getString("activation")!="whole_revision")return@transaction complete(file,s,
+                "Scoped qualification retained. Only the separately authorized capability route can change.")
+            origin(c,s)
+            if(s.getString("comparison").isEmpty())return@transaction complete(file,s,
+                "Qualification retained. No prospective workload was approved for whole-edition replacement.")
+            require(suite(c,pin.profile)==s.getString("comparison"))
+            save(file,s,"comparing","Comparing the independently qualified trial under the frozen workload.")
+            val progress=NexusCampaignMeasures(c,pin,verified,s,signal)
+            val report=NexusLearningExperiment.compare(c,pin,signal,certificate,progress)
+            if(report.getString("state") in setOf("failed","incomplete"))
+                return@transaction save(file,s,"comparing","Comparison paused: "+report.getString("reason"))
+            if(report.getString("state")!="beneficial")return@transaction complete(file,s,report.getString("reason"))
+            monitor(c,file,s,pin,signal)
+        }
+
+    /** Rejoin only an existing signed job. Never reopen a document, synthesize
+     * a label or perform a training step from a saved campaign. */
+    fun resume(c:Context,profile:String,id:String,signal:CancellationSignal):String {
+        val s=transaction(c,profile){_,row->
+            checkNotNull(current(row)).also{require(it.getString("id")==id);live(it)}
+        }
+        val phase=s.getString("phase")
+        if(phase in setOf("ready","claimed"))return s.getString("message")
+        if(phase=="learning"&&store.candidates(c,profile).isEmpty()){
+            store.learningLease(c,profile){
+                transaction(c,profile){_,row->
+                    require(p.same(s,checkNotNull(current(row))))
+                    live(s)
+                }
+                origin(c,s)
+                var checkpoint=store.acquisition(c,profile)
+                if(profile=="E07"&&(checkpoint==null||!matches(s,checkpoint))){
+                    // Writing's intake cannot submit a completed curriculum a
+                    // second time. Rebuild only its missing hand-off receipt.
+                    val recovered=NexusPhoneBudget.exclusive(c,signal){
+                        NexusCreatorTraining.campaignWritingReceipt(c,s.getString("job"),s.getJSONObject("origin").getString("parent"),signal)
+                    }
+                    if(recovered!=null){
+                        require(matches(s,recovered))
+                        store.learning(c,profile,s.getString("job"),"learned","Recovered signed Writing completion",recovered)
+                        checkpoint=recovered
+                    }
+                }
+                val ready=checkpoint
+                if(ready!=null&&matches(s,ready)){
+                    NexusIntegratedLearning.reconcile(c,profile,signal,expectedCheckpoint=ready.getString("checkpointSha256"))
+                }
+            }
+        }
+        val pin=if(s.has("trial"))store.retainedBinding(c,profile,s.getString("trial"))
+            else store.candidates(c,profile).singleOrNull()?.binding
+                ?:return "Resume the same approved originals if learning is incomplete. Otherwise check the edition allowance."
+        if(phase in setOf("learning","review"))transaction(c,profile){file,row->
+            val currentState=checkNotNull(current(row))
+            require(currentState.getString("id")==id&&currentState.getString("phase") in setOf("learning","review"))
+            live(currentState)
+            trial(c,currentState,pin)
+            // Recover an interrupted post-install handoff before an
+            // independently authorized route can retire the candidate.
+            if(currentState.getString("phase")=="learning")
+                save(file,currentState,"review","Trial retained. Resume its independent review in Results.")
+            if(NexusPhoneReview.resumable(c,pin)){
+                signal.throwIfCanceled()
+                NexusPhoneReview.run(c,pin,null,signal,false){}
+            }
+        }
+        return delivered(c,pin,signal)?:"No pending work for this campaign."
+    }
+}
+
+@Composable
+internal fun NexusImprovementCampaignUi(profile:String){
+    val c=LocalContext.current.applicationContext
+    val scope=rememberCoroutineScope()
+    var state by remember(profile){mutableStateOf<NexusImprovementCampaign.Status?>(null)}
+    var follow by remember(profile){mutableStateOf(false)}
+    var expanded by remember(profile){mutableStateOf(false)}
+    var operation by remember(profile){mutableStateOf<CancellationSignal?>(null)}
+    var message by remember(profile){mutableStateOf("")}
+    val campaign=NexusImprovementCampaign
+    DisposableEffect(profile){onDispose{operation?.cancel()}}
+    LaunchedEffect(profile,NexusPhoneBudget.version(profile),operation){
+        if(operation==null)try{
+            state=withContext(Dispatchers.IO){campaign.status(c,profile)}
+        }catch(e:CancellationException){throw e}
+        catch(_:Exception){message="Campaign state busy or unavailable. Reopen this training screen."}
+    }
+    fun run(action:(CancellationSignal)->String){
+        val signal=CancellationSignal()
+        operation=signal
+        scope.launch{
+            try{message=withContext(Dispatchers.IO){action(signal)}}
+            catch(e:CancellationException){throw e}
+            catch(e:Exception){message=if(signal.isCanceled)"Stopped at a durable boundary." else e.message?:"Campaign paused"}
+            finally{operation=null}
+        }
+    }
+    val current=state
+    TextButton(onClick={expanded=!expanded}){
+        Text("Improvement campaign"+(if(current?.active==true)" · "+current.phase else ""))
+    }
+    if(!expanded&&current?.active!=true)return
+    if(current!=null)Text(current.message)
+    if(operation!=null)TextButton(onClick={operation?.cancel()}){Text("Stop at boundary")}
+    else if(current?.active==true){
+        if(current.phase !in setOf("ready","claimed"))OutlinedButton(onClick={run{campaign.resume(c,profile,current.id,it)}}){
+            Text("Continue from signed records")
+        }
+        TextButton(onClick={run{campaign.close(c,profile,current.id)}}){Text("End campaign and keep results")}
+    }else{
+        Text("For seven days, link the next new approved acquisition to this baseline, the selected optimizer settings and the frozen workload. Keep this page open: the exact curriculum can continue past three minutes, with the same power, heat and storage checks. Stop at any checkpoint.")
+        Text("Approve teaching material and independent review separately. A verified whole-edition certificate triggers the frozen comparison, activation only on authorized gains, then one regression replay with rollback. Allow up to 8 MiB of private workload recovery records for this intelligence. Scoped review keeps its own route choice.")
+        Switch(checked=follow,onCheckedChange={follow=it})
+        Text("If exactly one controlled intervention is supported, archive the failed trial and select that refinement or expansion. Allow one follow-up round with fresh approval. Originals and one-use optimizer settings are not reused.")
+        Button(onClick={
+            val options=NexusLearningExperiment.settings(profile)
+            val retry=follow
+            run{campaign.begin(c,profile,retry,options,it)}
+        }){Text("Authorize bounded campaign")}
+    }
+    if(message.isNotEmpty()&&message!=current?.message)Text(message)
+}

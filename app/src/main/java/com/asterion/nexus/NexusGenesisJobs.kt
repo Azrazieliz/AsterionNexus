@@ -594,11 +594,19 @@ internal object NexusGenesisJobs {
     }
 
     internal fun verifyStream(stream:InputStream,size:Long,chunks:JSONArray,nativeOnly:Boolean,check:()->Unit){
-        require(size>0&&chunks.length() in 1..100000)
+        verifyStream(stream,size,chunks.length(),nativeOnly,check){chunks.getJSONObject(it)}
+    }
+
+    // Integrated lowering already has an exact JSON tree. Convert just the
+    // current descriptor for the same independent byte and type checks.
+    internal fun verifyStream(stream:InputStream,size:Long,count:Int,nativeOnly:Boolean,check:()->Unit,
+                              descriptor:(Int)->JSONObject){
+        require(size>0&&count in 1..100000)
         val buffer=ByteArray(128*1024)
         var cursor=0L
-        for(i in 0 until chunks.length()){
-            val row=chunks.getJSONObject(i)
+        for(i in 0 until count){
+            check()
+            val row=descriptor(i)
             require(row.getLong("offset")==cursor)
             var left=NexusNativeTaskOptions.positiveInteger(row,"length")
             require(left<=size-cursor)

@@ -41,6 +41,25 @@ internal object NexusIntegratedResults {
         val resources=NexusIntegratedExecutables.retained(c,pin).admission.resources
         return minOf(NexusCreatorSpans.STORAGE_LIMIT,NexusNativeTaskOptions.positiveInteger(resources,"output_bytes"))
     }
+    /** One native callback can retain several E09 files AND the raw
+     * production observation. These outputs share one ceiling even if a
+     * later object fails and the observer falls back to retaining the raw
+     * result. Never take the producer or numerical allowance from its JSON. */
+    class Delivery(private val owner:NexusPrivateReviewSource.Binding){
+        var knowledgeBytes=0L
+            private set
+        private var ceiling=Long.MAX_VALUE
+        fun remaining(c:Context,pin:NexusPrivateReviewSource.Binding):Long{
+            require(pin==owner&&pin.kind=="integrated")
+            ceiling=minOf(ceiling,grant(c,pin))
+            require(knowledgeBytes<=ceiling)
+            return ceiling-knowledgeBytes
+        }
+        fun charge(c:Context,pin:NexusPrivateReviewSource.Binding,bytes:Long){
+            require(pin.profile=="E09"&&bytes in 1..remaining(c,pin))
+            knowledgeBytes+=bytes
+        }
+    }
     private fun room(dir:File,bytes:Long){
         require(bytes>=0&&bytes<=NexusPhoneBudget.spendable(dir)-METADATA){
             "Not enough private space for the result, receipt and recovery reserve"
@@ -58,16 +77,17 @@ internal object NexusIntegratedResults {
         sync(root(c))
     }
     fun retain(c:Context,pin:NexusPrivateReviewSource.Binding,native:NativePackage,raw:String,
-               signal:CancellationSignal=CancellationSignal()){
-        try{retainChecked(c,pin,native,raw,signal)}catch(failure:IOException){throw failure}
+               signal:CancellationSignal=CancellationSignal(),delivery:Delivery=Delivery(pin)){
+        try{retainChecked(c,pin,native,raw,signal,delivery)}catch(failure:IOException){throw failure}
         catch(failure:Exception){throw IOException("The output was generated, but could not be retained: "+failure.message,failure)}
     }
-    private fun retainChecked(c:Context,pin:NexusPrivateReviewSource.Binding,native:NativePackage,raw:String,signal:CancellationSignal){
+    private fun retainChecked(c:Context,pin:NexusPrivateReviewSource.Binding,native:NativePackage,raw:String,signal:CancellationSignal,
+                              delivery:Delivery){
         signal.throwIfCanceled()
         require(pin.kind=="integrated"&&pin.profile in NexusIntegratedExecutables.profiles&&raw.length<=METADATA&&p.utf8(raw).size<=METADATA)
         val output=JSONObject(raw)
         val id=UUID.randomUUID().toString()
-        val maximum=grant(c,pin)
+        val maximum=delivery.remaining(c,pin)
         val directory=File(root(c),"pending-$id");check(directory.mkdir())
         val files=JSONArray()
         val created=System.currentTimeMillis()
@@ -192,7 +212,7 @@ internal object NexusIntegratedResults {
                 .put("namespace",pin.namespace).put("revision",pin.revision).put("executableSha256",pin.sha)
                 .put("created",created).put("files",files).put("nativeResult",output)
                 .put("retention",JSONObject().put("schema","nexus.edition-output/1")
-                    .put("maximum",maximum).put("written",maximum-left))
+                    .put("maximum",maximum).put("written",maximum-left).put("knowledgeBytes",delivery.knowledgeBytes))
                 .put("qualityAccepted",false).put("knowledgeFile",false)
             val bytes=p.utf8(receipt.toString());require(bytes.size<=8*1024*1024)
             signal.throwIfCanceled()
@@ -350,7 +370,10 @@ internal object NexusIntegratedResults {
                     require(retained.getString("schema")=="nexus.edition-output/1")
                     val pin=NexusIntegratedExecutables.retainedBinding(c,row.getString("profile"),row.getString("executableSha256"))
                     require(pin.namespace==row.getString("namespace")&&pin.revision==row.getString("revision"))
-                    p.integer(retained,"maximum",1,grant(c,pin))
+                    val approved=grant(c,pin)
+                    val knowledge=if(retained.has("knowledgeBytes"))p.integer(retained,"knowledgeBytes",0,approved)else 0L
+                    require(knowledge==0L||pin.profile=="E09")
+                    p.integer(retained,"maximum",1,approved-knowledge)
                 }else if(files.length()==1)streamLimit(row.getString("profile"),files.getJSONObject(0).getString("mime"),
                     row.optJSONObject("nativeResult")?:JSONObject())else MAX
                 var left=maximum

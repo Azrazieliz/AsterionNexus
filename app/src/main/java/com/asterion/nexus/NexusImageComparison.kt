@@ -113,9 +113,10 @@ internal object NexusImageComparison {
     }
 
     internal class Completed(val sha:String,val width:Int,val height:Int,val pixels:IntArray)
-    internal fun complete(native:NativePackage,pin:NexusPrivateReviewSource.Binding,instruction:String,seed:String):Completed{
+    internal fun complete(native:NativePackage,pin:NexusPrivateReviewSource.Binding,instruction:String,seed:String,knowledge:JSONArray=JSONArray()):Completed{
         val rng=JSONArray((0 until 32).map{seed.substring(it*2,it*2+2).toInt(16)})
         val inputs=JSONObject().put("instruction",instruction).put("revision",pin.revision).put("seed",rng)
+        if(knowledge.length()>0)inputs.put("visualKnowledge",knowledge)
         val q=JSONObject().put("method","nativeInvoke").put("operation","produce/image")
             .put("revision",pin.revision).put("seed",rng).put("inputs",inputs)
         val raw=native.request(q.toString())
@@ -140,8 +141,8 @@ internal object NexusImageComparison {
         }finally{bitmap.recycle()}
         return Completed(sha,options.outWidth,options.outHeight,values)
     }
-    private fun render(native:NativePackage,pin:NexusPrivateReviewSource.Binding,case:JSONObject,seed:String):JSONObject{
-        val image=complete(native,pin,case.getString("brief"),seed)
+    private fun render(native:NativePackage,pin:NexusPrivateReviewSource.Binding,case:JSONObject,seed:String,knowledge:JSONArray):JSONObject{
+        val image=complete(native,pin,case.getString("brief"),seed,knowledge)
         return JSONObject().put("outputSha256",image.sha).put("width",image.width).put("height",image.height)
             .put("absoluteErrors",errors(image.pixels,case.getString("rgba")))
     }
@@ -231,10 +232,12 @@ internal object NexusImageComparison {
         val cases=suite.getJSONArray("cases").rows().filter{it.getString("purpose")!="diagnostic"}
         val measured=replay.getJSONArray("measurements").rows()
         var changed=0
+        val selected=NexusJointActivation.development(c,pin.profile,suite,"after")
+        val knowledge=NexusVisualKnowledge.production(c,pin.profile,selected,signal)
         NexusVisualKnowledge.read(c,pin,signal){native->
             for((i,row) in measured.withIndex()){
                 signal.throwIfCanceled()
-                val observed=render(native,pin,cases[i/2],row.getString("seed"))
+                val observed=render(native,pin,cases[i/2],row.getString("seed"),knowledge)
                 row.put("before",row.getJSONObject("after")).put("after",observed)
             }
         }
@@ -242,7 +245,7 @@ internal object NexusImageComparison {
             signal.throwIfCanceled()
             val case=cases[i/2]
             val now=row.getJSONObject("after");val old=row.getJSONObject("before")
-            if(case.has("width"))now.put("canvas",NexusCanvasFidelity.run(c,pin,case,row.getString("seed"),signal,true))
+            if(case.has("width"))now.put("canvas",NexusCanvasFidelity.run(c,pin,case,row.getString("seed"),signal,true,selected))
             if(now.getString("outputSha256")!=old.getString("outputSha256")||
                 now.optJSONObject("canvas")?.getString("rgbaSha256")!=old.optJSONObject("canvas")?.getString("rgbaSha256"))changed++
         }
@@ -256,7 +259,8 @@ internal object NexusImageComparison {
         return evaluation.put("revision",pin.revision).put("changed",changed).put("time",System.currentTimeMillis())
             .put("summary","$summary $changed paired outputs changed.")
     }
-    fun evaluate(c:Context,pin:NexusPrivateReviewSource.Binding,signal:CancellationSignal):JSONObject{
+    fun evaluate(c:Context,pin:NexusPrivateReviewSource.Binding,signal:CancellationSignal,
+                 expectedCertificate:String?=null,progress:NexusCampaignMeasures?=null):JSONObject{
         val row=store.evidence(c,pin)
         val baseline=row.getString("baselineSha256")
         val report=JSONObject().put("schema","nexus.image-fidelity-decision/1").put("baseline",baseline)
@@ -286,6 +290,8 @@ internal object NexusImageComparison {
         if(current.binding.sha!=baseline||current.binding.namespace!=pin.namespace)
             return verdict("incomplete","The active revision or signing namespace differs from the trial baseline.")
         NexusCompetenceQualification.attach(c,pin,report,signal)
+        if(expectedCertificate!=null)require(report.getJSONObject("qualification").getJSONObject("verification")
+            .getString("certificateDigest")==expectedCertificate){"The campaign qualification changed before measurement"}
         try{
             require(cases.size in 4..32&&cases.count{it.getString("purpose")=="novel"}>=2&&cases.count{it.getString("purpose")=="preserve"}>=2)
             if(migration!=null)require(cases.all{it.has("width")&&it.has("height")}){
@@ -313,13 +319,21 @@ internal object NexusImageComparison {
                 val seed=p.digest("nexus.image-fidelity/1/"+case.getString("sha256")+"/"+stream)
                 measured.put(JSONObject().put("case",case.getString("sha256")).put("purpose",case.getString("purpose")).put("seed",seed))
             }
+            progress?.start(spec,2*(measured.length()+2*cases.count{it.has("width")}))
             // Separate native sessions keep the simultaneous parameter working
             // set at one revision. Both executions use identical input bytes.
             for((name,revision) in listOf("before" to current.binding,"after" to pin)){
+                val selected=NexusJointActivation.development(c,pin.profile,spec,name)
+                val knowledge=NexusVisualKnowledge.production(c,pin.profile,selected,signal)
                 NexusVisualKnowledge.read(c,revision,signal){native->
                     for((i,m) in measured.rows().withIndex()){
                         signal.throwIfCanceled()
-                        m.put(name,render(native,revision,cases[i/2],m.getString("seed")))
+                        val case=cases[i/2]
+                        val seed=m.getString("seed")
+                        val output=progress?.observe(name,"raster",revision,case,seed){
+                            render(native,revision,case,seed,knowledge)
+                        }?:render(native,revision,case,seed,knowledge)
+                        m.put(name,output)
                     }
                 }
                 // Compare at the exact reference size, without keeping two
@@ -327,11 +341,15 @@ internal object NexusImageComparison {
                 for((i,m) in measured.rows().withIndex()){
                     val case=cases[i/2]
                     if(case.has("width")){
-                        val canvas=NexusCanvasFidelity.run(c,revision,case,m.getString("seed"),signal)
+                        val seed=m.getString("seed")
+                        val canvas=progress?.observe(name,"canvas",revision,case,seed){
+                            NexusCanvasFidelity.run(c,revision,case,seed,signal,fresh=true,selected=selected)
+                        }?:NexusCanvasFidelity.run(c,revision,case,seed,signal,selected=selected)
                         m.getJSONObject(name).put("canvas",canvas)
                     }
                 }
             }
+            progress?.complete()
             val assessment=assess(spec,report)
             report.put("assessment",assessment)
             regression=assessment.optString("regression").takeIf{it.isNotBlank()}

@@ -49,7 +49,11 @@ internal object NexusLearningExperiment {
         require(profile in NexusIntegratedExecutables.profiles)
         paired.value=if(on)paired.value+(profile to if(component)COMPONENT else MODE) else paired.value-profile
     }
-    @Synchronized fun bind(request:JSONObject,signed:JSONObject?){
+    @Synchronized fun settings(profile:String)=JSONObject().apply{
+        paired.value[profile]?.let{put(FIELD,it)}
+        pending.value[profile]?.let{put(WORK,it)}
+    }
+    @Synchronized fun bind(request:JSONObject,signed:JSONObject?,campaign:JSONObject?=null){
         val auth=request.getJSONObject("authority")
         require(!auth.has(FIELD)&&!auth.has(WORK))
         val profile=request.getString("profile")
@@ -59,8 +63,8 @@ internal object NexusLearningExperiment {
             for(key in listOf(WORK,FIELD))if(existing.has(key))auth.put(key,existing.get(key))
             return
         }
-        paired.value[profile]?.let{auth.put(FIELD,it)}
-        pending.value[profile]?.let{auth.put(WORK,it)}
+        val granted=campaign?:settings(profile)
+        for(key in listOf(WORK,FIELD))if(granted.has(key))auth.put(key,granted.get(key))
         validate(auth)
         work(profile,null)
         arm(profile,false)
@@ -128,16 +132,37 @@ internal object NexusLearningExperiment {
         }
         return observation
     }
-    /** Called only by the explicit combined evaluator action. A missing or
-     * unrelated certificate cannot authorize either publication or rollback. */
+    /** A campaign reuses only a finalized comparison of this exact certificate.
+     * If process death followed the signed verdict but preceded the identity
+     * write, decide rechecks its evidence before finishing that same write. */
+    fun compare(c:Context,pin:NexusPrivateReviewSource.Binding,signal:CancellationSignal,
+                certificate:String?=null,progress:NexusCampaignMeasures?=null):JSONObject{
+        val store=NexusIntegratedExecutables
+        return store.learningLease(c,pin.profile){
+            NexusPhoneBudget.exclusive(c,signal){
+                val proof=checkNotNull(store.qualification(c,pin))
+                if(certificate!=null){
+                    require(proof.getJSONObject("verification").getString("certificateDigest")==certificate)
+                    require(store.candidates(c,pin.profile).single().binding==pin)
+                    val report=store.comparison(c,pin)
+                    if(report!=null&&report.getString("candidate")==pin.sha&&
+                        report.optJSONObject("qualification")?.getJSONObject("verification")?.getString("certificateDigest")==certificate&&
+                        report.getString("state") in setOf("beneficial","inconclusive","regression")){
+                        if(report.getString("state")=="beneficial"){
+                            NexusPairedDecision.verify(report)
+                            store.decide(c,pin,report,signal)
+                        }
+                        return@exclusive report
+                    }
+                }
+                if(pin.profile in setOf("E01","E02")) NexusImageComparison.evaluate(c,pin,signal,certificate,progress)
+                else NexusProductionComparison.evaluate(c,pin,signal,certificate,progress)
+            }
+        }
+    }
     fun adjudicate(c:Context,pin:NexusPrivateReviewSource.Binding,signal:CancellationSignal):String{
         val store=NexusIntegratedExecutables
-        val report=store.learningLease(c,pin.profile){
-            NexusPhoneBudget.ready(c,signal)
-            require(store.qualification(c,pin)!=null)
-            if(pin.profile in setOf("E01","E02")) NexusImageComparison.evaluate(c,pin,signal)
-            else NexusProductionComparison.evaluate(c,pin,signal)
-        }
+        val report=compare(c,pin,signal)
         if(report.getString("state")!="beneficial")return report.getString("reason")
         signal.throwIfCanceled()
         return store.monitor(c,pin.profile,signal,pin.sha)
@@ -163,4 +188,5 @@ internal fun NexusLearningExperimentUi(profile:String){
     NexusLearningExperiment.choices(profile)
     Text("Once per signed slice, compare no change, the declared rate and a half step on teaching data. Check another shared role when available. Extra computation uses the same limits and may exhaust them. Resuming keeps the signed choice. Independent evaluation is still required.")
     if(history.isNotBlank())Text(history)
+    NexusImprovementCampaignUi(profile)
 }

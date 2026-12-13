@@ -62,7 +62,11 @@ internal object NexusPhoneBudget {
         val peak=Math.addExact(source,candidate)
         private val verificationVolume=Math.addExact(peak,candidate)
         val reads=maxOf(1024*MIB,Math.multiplyExact(verificationVolume,4L))
-        val workCeiling=minOf(NexusCreatorSpans.STORAGE_LIMIT,Math.addExact(1_000_000_000L,Math.multiplyExact(64L,verificationVolume)))
+        // A retained parent can occupy nearly all of the candidate. Planning,
+        // copying and committing it precede the two new closure passes. This
+        // bounds what an owner can choose, not a larger automatic grant.
+        private val meteredVolume=Math.addExact(verificationVolume,Math.multiplyExact(3L,candidate))
+        val workCeiling=minOf(NexusCreatorSpans.STORAGE_LIMIT,Math.addExact(1_000_000_000L,Math.multiplyExact(64L,meteredVolume)))
         init {
             NexusCreatorSpans.range(source)
             NexusCreatorSpans.range(candidate)
@@ -163,6 +167,9 @@ internal fun NexusEditionBudgetUi(profile:String){
         OutlinedTextField(scratch,{scratch=it.take(10)},label={Text("Scratch space and cumulative writes (MiB)")},enabled=task==null)
     }
     if(fixed!=null){
+        if(work!=fixed.workCeiling.toString())TextButton(enabled=task==null,onClick={work=fixed.workCeiling.toString()}){
+            Text("Set work for full parent verification (${fixed.workCeiling})")
+        }
         Text("Work range 1–${fixed.workCeiling}. Staging also allows a 2 MiB receipt. Current working memory estimate: ${capacity shr 20} MiB. The runtime checks available resources again at use.")
     }
     if(budget!=null){

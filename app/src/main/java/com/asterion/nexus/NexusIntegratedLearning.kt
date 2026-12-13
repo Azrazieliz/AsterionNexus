@@ -5,11 +5,16 @@ import android.os.CancellationSignal
 import android.util.AtomicFile
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.RandomAccessFile
+import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
+import java.nio.file.Path
 
 /** Transfer committed native parameters into the permanent intelligence.
  * There is no user issuance step. Lowering reads the actual authenticated
@@ -19,6 +24,9 @@ internal object NexusIntegratedLearning {
     private val p = NexusCorpusProtocol
     private const val MAX_SOURCE = 128L shl 20
     private const val MAX_CANDIDATE = 256L shl 20
+    private val writers=java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val nativeStage=Regex("""\.asterion-stage-[a-zA-Z0-9]{6}""")
+    private val nativePortable=Regex("""\.tmp[a-zA-Z0-9]{6}""")
     private fun directory(c: Context, profile: String) =
         File(c.noBackupFilesDir.canonicalFile, "nexus-integrated-lowering/$profile").also {
             require(profile in NexusIntegratedExecutables.profiles && it.canonicalFile == it &&
@@ -57,6 +65,49 @@ internal object NexusIntegratedLearning {
         catch(failure:Throwable){file.failWrite(out);throw failure}
     }
 
+    /** Do not open a second descriptor for this process's POSIX lease. */
+    private inline fun serialized(dir:File,action:()->Unit){
+        if(!writers.add(dir.path))return
+        try {
+            RandomAccessFile(File(dir,"serialization.lock"),"rw").use{handle->
+                (handle.channel.tryLock()?:return).use{action()}
+            }
+        }finally{writers.remove(dir.path)}
+    }
+
+    /** Process death can bypass native TempDir cleanup. Only the exact
+     * unpublished filenames of the private stage writer are disposable.
+     * Never walk a link, remove an unknown entry, or visit the edition store. */
+    private fun releaseScratch(dir:File,signal:CancellationSignal){
+        fun directory(path:Path)=Files.isDirectory(path,NOFOLLOW_LINKS)&&path.toFile().canonicalFile==path.toFile()
+        fun unlink(path:Path){
+            if(Files.isRegularFile(path,NOFOLLOW_LINKS)&&path.toFile().canonicalFile==path.toFile())Files.delete(path)
+        }
+        fun empty(path:Path){
+            try{Files.delete(path)}catch(_:java.nio.file.DirectoryNotEmptyException){/* Unknown file: leave in place. */}
+        }
+        Files.newDirectoryStream(dir.toPath()).use{entries->
+            for(stage in entries){
+                signal.throwIfCanceled()
+                if(!nativeStage.matches(stage.fileName.toString())||!directory(stage))continue
+                Files.newDirectoryStream(stage).use{items->
+                    for(item in items){
+                        signal.throwIfCanceled()
+                        val name=item.fileName.toString()
+                        if(name=="candidate.asterion"||
+                            name.startsWith(".asterion-create-")&&p.uuid.matches(name.removePrefix(".asterion-create-"))){
+                            unlink(item)
+                        }else if(nativePortable.matches(name)&&directory(item)){
+                            unlink(item.resolve("portable.asterion"))
+                            empty(item)
+                        }
+                    }
+                }
+                empty(stage)
+            }
+        }
+    }
+
     /** Called only after the training runner has released its draft lease.
      * Replaying this handoff never performs another optimizer step. */
     fun completed(c: Context, profile: String, signal: CancellationSignal) {
@@ -80,7 +131,7 @@ internal object NexusIntegratedLearning {
      * nor a completed workload report needs to be produced a second time. */
     private fun reviewCandidate(c:Context,profile:String,learned:JSONObject,
                                 retained:NexusIntegratedExecutables.Revision,signal:CancellationSignal){
-        if(retained.candidate){
+        if(retained.candidate&&!NexusImprovementCampaign.defersComparison(c,profile,learned)){
             val stored=NexusIntegratedExecutables.comparison(c,retained.binding)
             if(stored!=null){
                 // A report may outlive its interrupted identity transition.
@@ -107,8 +158,8 @@ internal object NexusIntegratedLearning {
         require(p.sha.matches(digest)&& (expectedCheckpoint==null||expectedCheckpoint==digest))
         val dir=directory(c,profile)
         val marker=AtomicFile(File(dir,"committed.json"))
-        RandomAccessFile(File(dir,"serialization.lock"),"rw").use{handle->
-            (handle.channel.tryLock()?:return).use{
+        serialized(dir){
+                releaseScratch(dir,signal)
                 val candidate=File(dir,"candidate.pending.asterion")
                 NexusIntegratedExecutables.releaseStage(c,profile,candidate,signal)
                 val source=File(dir,"chunks.pending")
@@ -163,14 +214,16 @@ internal object NexusIntegratedLearning {
                             bytes
                         }
                         signal.throwIfCanceled()
-                        val raw=NexusGenesisInput.exact(plan,6 shl 20)
-                        val literal=Json.parseToJsonElement(raw).jsonObject
-                        val metadata=JSONObject(raw)
-                        require(metadata.getString("schema")=="nexus.first-file-plan/1"&&
-                            metadata.getString("profile")==profile&&metadata.getString("namespace")==namespace&&
-                            metadata.getLong("authorityEpoch")==epoch&&metadata.getJSONArray("dependencies").length()==0)
-                        val chunks=metadata.getJSONArray("chunks")
-                        source.inputStream().use { NexusGenesisJobs.verifyStream(it,source.length(),chunks,true,signal::throwIfCanceled) }
+                        val literal=Json.parseToJsonElement(NexusGenesisInput.exact(plan,6 shl 20)).jsonObject
+                        require(literal["schema"]==JsonPrimitive("nexus.first-file-plan/1")&&
+                            literal["profile"]==JsonPrimitive(profile)&&literal["namespace"]==JsonPrimitive(namespace)&&
+                            literal["authorityEpoch"]==JsonPrimitive(epoch)&&literal.getValue("dependencies").jsonArray.isEmpty())
+                        val chunks=literal.getValue("chunks").jsonArray
+                        source.inputStream().use { stream ->
+                            NexusGenesisJobs.verifyStream(stream,source.length(),chunks.size,true,signal::throwIfCanceled){i->
+                                JSONObject(chunks[i].jsonObject.toString())
+                            }
+                        }
                         val public=NexusExecutableKeys.publicKey(c)
                         val baseline=NexusIntegratedExecutables.current(c,profile,signal)
                         val old=baseline?.takeIf{it.binding.namespace==namespace}
@@ -191,11 +244,11 @@ internal object NexusIntegratedLearning {
                                 .put("namespace",namespace).put("profile",profile).put("authorityEpoch",epoch)
                                 .put("maximumCandidateBytes",allowance.candidate).put("budget",allowance.stagingBudget(admission))
                                 .put("path",unusedTarget.path).put("stagingPath",candidate.path).put("signingKeyFile",signer.path)
-                                .put("chunks",chunks).put("sourcePack",JSONObject().put("path",source.path).put("bytes",source.length()))
+                                .put("sourcePack",JSONObject().put("path",source.path).put("bytes",source.length()))
                             if(old!=null)envelope.put("baseFile",NexusIntegratedExecutables.file(c,old.binding).path)
                                 .put("expectedRevision",old.binding.revision)
                             val fields=Json.parseToJsonElement(envelope.toString()).jsonObject.toMutableMap()
-                            for(name in listOf("records","exports","ownedRoots","evidenceRoots","dependencies","discovery"))
+                            for(name in listOf("chunks","records","exports","ownedRoots","evidenceRoots","dependencies","discovery"))
                                 fields[name]=literal.getValue(name)
                             NexusResidentBudget.requireOpening(c,envelope)
                             val receipt=NexusFirstFiles.constructIntegrated(JsonObject(fields).toString(),signal)
@@ -242,7 +295,6 @@ internal object NexusIntegratedLearning {
                         if(candidate.exists())NexusIntegratedExecutables.releaseStage(c,profile,candidate,signal)
                     }
                 }}
-            }
         }
     }
 }

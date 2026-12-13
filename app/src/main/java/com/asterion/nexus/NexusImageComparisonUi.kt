@@ -75,6 +75,7 @@ internal fun NexusImageComparisonUi(profile:String){
         }
         spec?.let{data->
             val frozen=data.optBoolean("automatic")
+            NexusJointActivationUi(profile,data,active==null){change->edit{signal->change(signal)}}
             TextButton(enabled=active==null,onClick={edit{NexusImageComparison.configure(c,profile,data,false)}}){
                 Text(if(frozen)"Unlock before training" else "Remove last new case")
             }
@@ -92,7 +93,7 @@ internal fun NexusTrialDecision(candidate:NexusIntegratedExecutables.Revision,re
     val c=LocalContext.current.applicationContext
     val scope=rememberCoroutineScope()
     val pin=candidate.binding
-    if(pin.profile=="E07")NexusPhoneReviewUi(pin,refresh)
+    if(NexusIntegratedExecutables.scopedCapability(pin.profile)!=null)NexusPhoneReviewUi(pin,refresh)
     var report by remember{mutableStateOf<JSONObject?>(null)}
     var diagnosis by remember(pin.sha){mutableStateOf<JSONObject?>(null)}
     var interventionSource by remember(pin.sha){mutableStateOf(false)}
@@ -141,7 +142,11 @@ internal fun NexusTrialDecision(candidate:NexusIntegratedExecutables.Revision,re
                     val outcome=withContext(Dispatchers.IO){NexusCompetenceQualification.receive(c,pin,uri,signal)}
                     val qualification=outcome.qualification
                     outcome.diagnosis?.let{diagnosis=it}
-                    if(qualification==null){
+                    val campaign=withContext(Dispatchers.IO){NexusImprovementCampaign.delivered(c,pin,signal)}
+                    if(campaign!=null){
+                        message=campaign
+                        refresh()
+                    }else if(qualification==null){
                         message=if(follow)withContext(Dispatchers.IO){
                             NexusLearningDiagnosis.followControlled(c,pin,checkNotNull(outcome.diagnosis),signal)
                         }else "Independent diagnosis retained. No release certificate issued."
@@ -163,7 +168,9 @@ internal fun NexusTrialDecision(candidate:NexusIntegratedExecutables.Revision,re
                 try{
                     diagnosis=withContext(Dispatchers.IO){NexusLearningDiagnosis.importDiagnosis(c,pin,uri,signal)}
                     interventionSource=withContext(Dispatchers.IO){NexusLearningDiagnosis.sourceAvailable(c,pin.profile)}
-                    message="Independent diagnosis authenticated. Selecting an intervention prepares a separate next experiment."
+                    val campaign=withContext(Dispatchers.IO){NexusImprovementCampaign.delivered(c,pin,signal)}
+                    message=campaign?:"Independent diagnosis authenticated. Selecting an intervention prepares a separate next experiment."
+                    if(campaign!=null)refresh()
                 }catch(cancel:CancellationException){throw cancel}
                 catch(problem:Exception){message=problem.message?:"Diagnosis could not be authenticated"}
                 finally{active=null}
@@ -458,6 +465,7 @@ internal fun NexusProbeUi(profile:String){
         })}
     }
     spec?.let{old->
+        NexusJointActivationUi(profile,old,pending==null){change->update(change)}
         TextButton(enabled=pending==null,onClick={update{NexusProductionComparison.configure(c,profile,old,false)}}){
             Text(if(frozen)"Unlock before learning" else "Remove last case")
         }

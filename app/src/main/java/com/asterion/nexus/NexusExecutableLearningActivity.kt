@@ -43,6 +43,8 @@ class NexusExecutableLearningActivity : ComponentActivity() {
                         Text("Train " + NexusInitialBaselines.profiles.getValue(profile),
                             style = MaterialTheme.typography.headlineSmall)
                         Text("Approve originals and learning limits. Nexus retains the intelligence’s identity and the last usable learned state while saving progress.")
+                        if(profile!="E07"&&NexusIntegratedExecutables.scopedCapability(profile)!=null)
+                            NexusScopedOperationsUi(profile)
                         NexusComponentFocus(profile)
                         NexusArchitectureGrowthUi(profile)
                         NexusEditionBudgetUi(profile)

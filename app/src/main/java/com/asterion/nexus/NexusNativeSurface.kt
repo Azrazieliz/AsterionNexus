@@ -84,6 +84,7 @@ internal class NexusNativeSurface(
     private val integratedExecutable get()=privateReview?.kind=="integrated"
     private val ownedKnowledge get()=privateReview?.kind=="knowledge"
     private var pendingImprovement=false
+    @Volatile private var approvedKnowledge:JSONObject?=null
     private var busy=false
     private var compute=false
     private var productionTrust:NexusNativeOpeningSettings.Saved?=null
@@ -298,6 +299,10 @@ internal class NexusNativeSurface(
                 val previous=active;active=null
                 previous?.close()
                 cancellation.throwIfCanceled()
+                approvedKnowledge=privateReview?.takeIf{it.kind=="integrated"}?.let{pin->
+                    NexusIntegratedExecutables.productionKnowledge(applicationContext,pin)
+                }
+                cancellation.throwIfCanceled()
                 val next=NexusNativeDocumentSession.open(applicationContext,source,grant,expected,cancellation,durable,dependencies,if(grant==null)privateTrust else null,productionProject)
                 val binding=privateReview
                 if(binding!=null&&(next.inspection.optString("namespace")!=binding.namespace||
@@ -341,6 +346,8 @@ internal class NexusNativeSurface(
                 action.text=if(compute)"Disable computation" else if(session==null)"Retry" else "Enable computation"
                 status.text=failure?.message?:when{
                     integratedExecutable&&pendingImprovement->if(compute)"Trial learned revision · comparison pending" else "Candidate runtime unavailable"
+                    integratedExecutable&&compute&&approvedKnowledge!=null->"Ready · "+privateReview?.profile+
+                        " · pinned Knowledge in compatible forms ("+approvedKnowledge?.length()+")"
                     integratedExecutable->if(compute)"Ready · "+privateReview?.profile else "Intelligence unavailable"
                     ownedKnowledge->"Operational Knowledge · empirical quality acceptance pending"
                     packedExecutable->if(compute)"Executable · trusted computation · read-only original" else "Executable · inspection only · computation disabled"
@@ -490,18 +497,22 @@ internal class NexusNativeSurface(
         if(integratedExecutable){
             val pin=checkNotNull(privateReview)
             if(pin.profile in listOf("E01","E02","E03","E04","E05","E06","E07","E08")){
+                val approved=approvedKnowledge
                 surface.setVisualKnowledge(object:PackageView.VisualKnowledge{
-                    @Volatile private var choice=emptyList<JSONObject>() to false
+                    // Null means the operator-approved default. An explicit
+                    // empty selection is custom work without Knowledge.
+                    @Volatile private var choice:Pair<List<JSONObject>,Boolean>?=null
                     override fun select(summary:Button){
                         io.execute{
                             val entries=NexusVisualKnowledge.list(applicationContext,pin.profile)
                             runOnUiThread{
                                 if(disposed.get()||view!==surface)return@runOnUiThread
-                                val checked=BooleanArray(entries.size){i->choice.first.any{
+                                val checked=BooleanArray(entries.size){i->choice?.first?.any{
                                     it.getString("sha256")==entries[i].getString("sha256")
-                                }}
+                                }?:false}
                                 AlertDialog.Builder(activity)
-                                    .setTitle(if(entries.isEmpty())"No compatible Knowledge retained" else when(pin.profile){
+                                    .setTitle(if(approved!=null)"Custom inputs · outside the qualified combination"
+                                    else if(entries.isEmpty())"No compatible Knowledge retained" else when(pin.profile){
                                         "E08"->"Character comparisons and optional K07 reference"
                                         "E07"->"Writing memory · full or focused proof groups"
                                         "E05"->"Artist spectral and dynamic contrast"
@@ -511,12 +522,18 @@ internal class NexusNativeSurface(
                                         else->"Character, Theme, Art Style and Methodology"
                                     })
                                     .setMultiChoiceItems(entries.map(NexusVisualKnowledge::label).toTypedArray(),checked){_,i,on->checked[i]=on}
-                                    .setNegativeButton("Cancel",null)
                                     .apply{
+                                        if(approved==null)setNegativeButton("Cancel",null)
+                                        else setNegativeButton("Use pinned set"){_,_->
+                                            choice=null
+                                            summary.text="Approved Knowledge · "+approved.keys().asSequence().sorted()
+                                                .joinToString{role->role.substringBefore(':')+" "+approved.getString(role).take(12)}
+                                        }
                                         fun choose(focus:Boolean){
                                             val selected=entries.filterIndexed{i,_->checked[i]}
                                             choice=selected to focus
-                                            summary.text=if(selected.isEmpty())"Select compatible Knowledge" else
+                                            summary.text=(if(approved!=null)"Custom inputs · not jointly qualified\n" else "")+
+                                                if(selected.isEmpty())"No Knowledge selected" else
                                                 (if(focus)"Focus on relevant claims and their premises. Check the result against full memory.\n" else "")+
                                                 selected.joinToString("\n"){NexusVisualKnowledge.label(it)}
                                         }
@@ -527,9 +544,11 @@ internal class NexusNativeSurface(
                         }
                     }
                     override fun resolve():String=try{
-                        val (selected,focus)=choice
-                        val operators=NexusVisualKnowledge.production(applicationContext,pin.profile,selected,CancellationSignal())
-                        if(pin.profile=="E07"&&focus)for(i in 0 until operators.length())
+                        val custom=choice
+                        val operators=if(custom==null&&approved!=null)
+                            NexusJointActivation.production(applicationContext,pin,approved,CancellationSignal())
+                        else NexusVisualKnowledge.production(applicationContext,pin.profile,custom?.first.orEmpty(),CancellationSignal())
+                        if(pin.profile=="E07"&&custom?.second==true)for(i in 0 until operators.length())
                             operators.getJSONObject(i).put("writingContext","proof-focus/1")
                         operators.toString()
                     }catch(e:Exception){throw IOException(e.message?:"Knowledge unavailable",e)}
@@ -537,10 +556,11 @@ internal class NexusNativeSurface(
             }
             val outputSignal=CancellationSignal().also{retentionSignal=it}
             surface.setProductionObserver{native,result->
+                val delivery=NexusIntegratedResults.Delivery(pin)
                 try{
-                    if(pin.profile=="E09")NexusKnowledgeFiles.retain(applicationContext,pin,native,result)
+                    if(pin.profile=="E09")NexusKnowledgeFiles.retain(applicationContext,pin,native,result,outputSignal,delivery)
                 }finally{
-                    NexusIntegratedResults.retain(applicationContext,pin,native,result,outputSignal)
+                    NexusIntegratedResults.retain(applicationContext,pin,native,result,outputSignal,delivery)
                 }
             }
             surface.openIntegratedProduction(pin.profile,NexusIntegratedExecutables.retained(this,pin).manifest,

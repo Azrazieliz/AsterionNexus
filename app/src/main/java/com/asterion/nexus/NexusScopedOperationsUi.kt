@@ -1,0 +1,182 @@
+package com.asterion.nexus
+
+import android.graphics.Bitmap
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioTrack
+import android.net.Uri
+import android.os.CancellationSignal
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.*
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** A scoped result never replaces a whole producer. Each supported action
+ * uses the exact zero-seed operation observed by independent qualification.
+ * No comparison target, shared operator or Knowledge input is accepted. */
+private object ScopedProduction {
+    fun input(profile:String,request:String,argument:String,notes:String):JSONObject{
+        fun bounded(text:String,limit:Int)=text.trim().also{
+            require(it.isNotBlank()&&NexusCorpusProtocol.utf8(it).size<=limit){"Enter 1–$limit UTF-8 bytes"}
+        }
+        fun words(raw:String)=if(raw.isBlank())emptyList()else raw.trim().split(Regex("\\s+"))
+        val row=JSONObject().put("brief",bounded(request,when(profile){
+            "E01","E02","E03","E04"->46
+            "E05"->94
+            "E06"->456
+            "E08"->32
+            "E09"->90
+            else->error("Unsupported operation")
+        }))
+        when(profile){
+            "E03"->row.put("argument",bounded(argument,126))
+            "E04"->row.put("argument",argument.trim().toInt().also{require(it in 1..65535)})
+            "E05"->row.put("argument",bounded(argument,254))
+            "E06"->{
+                val phones=words(argument).map(String::toInt)
+                require(phones.size<=4&&phones.all{it>=0})
+                val score=JSONArray()
+                for(word in words(notes)){
+                    val fields=word.split('/')
+                    require(fields.size==2)
+                    score.put(JSONObject().put("frequency_hz",fields[0].toDouble().also{require(it in 1.0..4000.0)})
+                        .put("samples",fields[1].toInt().also{require(it in 1..1536)}))
+                }
+                require(score.length()==0||score.length()==phones.size)
+                row.put("argument",JSONArray(phones)).put("notes",score)
+            }
+            "E09"->row.put("argument",argument.trim().also{require(it.matches(Regex("K0[1-7]")))})
+        }
+        return row
+    }
+    class Result(val text:String,val bitmap:Bitmap?,val pcm:ShortArray?,val rate:Int)
+    fun read(value:JSONObject):Result{
+        val image=value.optJSONArray("pixels")?.let{data->
+            val w=value.getInt("width");val h=value.getInt("height")
+            require(w in 1..144&&h in 1..128&&w*h==data.length())
+            Bitmap.createBitmap(IntArray(data.length()){data.getLong(it).toInt()},w,h,Bitmap.Config.ARGB_8888)
+        }
+        val rate=value.optInt("sampleRate",0)
+        val samples=value.optJSONArray("pcm")?.let{data->
+            require(rate in 4000..192000&&data.length() in 2..2*rate&&data.length()%2==0)
+            ShortArray(data.length()){index->data.getInt(index).also{require(it in -32768..32767)}.toShort()}
+        }
+        return Result(value.getString("route")+"\n"+value.getString("summary"),image,samples,rate)
+    }
+    suspend fun listen(output:Result){
+        val samples=checkNotNull(output.pcm)
+        val track=AudioTrack.Builder().setAudioAttributes(AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
+            .setAudioFormat(AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO).setSampleRate(output.rate).build())
+            .setBufferSizeInBytes(samples.size*2).setTransferMode(AudioTrack.MODE_STATIC).build()
+        try{
+            check(track.write(samples,0,samples.size)==samples.size)
+            track.play()
+            delay(samples.size*500L/output.rate+100L)
+        }finally{track.release()}
+    }
+}
+
+@Composable
+internal fun NexusScopedOperationsUi(profile:String){
+    val capability=NexusIntegratedExecutables.scopedCapability(profile)?:return
+    if(profile=="E07")return
+    val c=LocalContext.current.applicationContext
+    val scope=rememberCoroutineScope()
+    var expanded by remember(profile){mutableStateOf(false)}
+    var brief by remember(profile){mutableStateOf("")}
+    var argument by remember(profile){mutableStateOf(when(profile){"E04"->"24";"E09"->"K01";else->""})}
+    var notes by remember(profile){mutableStateOf("")}
+    var image by remember(profile){mutableStateOf<Uri?>(null)}
+    var message by remember(profile){mutableStateOf("")}
+    var output by remember(profile){mutableStateOf<ScopedProduction.Result?>(null)}
+    var active by remember(profile){mutableStateOf<CancellationSignal?>(null)}
+    var playing by remember(profile){mutableStateOf<Job?>(null)}
+    var routed by remember(profile){mutableStateOf(false)}
+    val picker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){if(it!=null)image=it}
+    DisposableEffect(profile){onDispose{active?.cancel();playing?.cancel()}}
+    val version=NexusPhoneBudget.version(profile)
+    LaunchedEffect(profile,version,message,expanded){
+        routed=withContext(Dispatchers.IO){
+            try{NexusIntegratedExecutables.scopedRoute(c,profile,capability)!=null}
+            catch(e:Exception){false}
+        }
+    }
+    fun produce(restore:Boolean){
+        val signal=CancellationSignal()
+        active=signal
+        playing?.cancel()
+        output=null
+        val source=image
+        val input=brief
+        val arg=argument
+        val score=notes
+        message=if(restore)"Restoring the original operation…" else if(routed)"Checking historical output…" else "Producing…"
+        scope.launch{
+            try{
+                if(restore)message=withContext(Dispatchers.IO){NexusPhoneReview.restore(c,profile)}
+                else{
+                    val result=withContext(Dispatchers.IO){
+                        val row=ScopedProduction.input(profile,input,arg,score)
+                        ScopedProduction.read(NexusPhoneReview.preview(c,profile,row,source,signal))
+                    }
+                    output=result
+                    message=result.text
+                }
+            }catch(e:CancellationException){throw e}
+            catch(e:Exception){message=if(signal.isCanceled)"Stopped." else e.message?:"Operation unavailable"}
+            finally{active=null}
+        }
+    }
+    TextButton(onClick={expanded=!expanded}){
+        Text("Preview · "+capability.replace('-',' ')+if(routed)" · independently routed" else "")
+    }
+    if(!expanded)return
+    Text("One fixed-seed operation with no extra Knowledge. Other workspaces stay on the original edition.")
+    if(routed){
+        Text("Each request first replays one retired case privately. Changed output restores the original edition.")
+        TextButton(enabled=active==null,onClick={produce(true)}){Text("Restore original operation")}
+    }
+    OutlinedTextField(brief,{brief=it.take(456)},enabled=active==null,label={Text(if(profile=="E08")"What to locate" else "Instruction")})
+    val label=when(profile){
+        "E03"->"Construction request"
+        "E04"->"Frames per second"
+        "E05"->"Score"
+        "E06"->"Phone IDs · up to four"
+        "E09"->"Knowledge kind · K01–K07"
+        else->null
+    }
+    if(label!=null)OutlinedTextField(argument,{argument=it.take(254)},enabled=active==null,label={Text(label)})
+    if(profile=="E06")OutlinedTextField(notes,{notes=it.take(180)},enabled=active==null,label={Text("Hz/samples per phone · blank for speech")})
+    if(profile=="E08")OutlinedButton(enabled=active==null,onClick={picker.launch(arrayOf("image/*"))}){
+        Text(if(image==null)"Choose an opaque image" else "Change image")
+    }
+    Button(enabled=active==null&&brief.isNotBlank()&&(profile!="E08"||image!=null),onClick={produce(false)}){
+        Text(if(routed)"Replay and preview" else "Preview")
+    }
+    if(active!=null)TextButton(onClick={active?.cancel()}){Text("Stop")}
+    if(message.isNotEmpty())Text(message)
+    output?.let{result->
+        result.bitmap?.let{bitmap->
+            Image(bitmap.asImageBitmap(),contentDescription=capability,modifier=Modifier.fillMaxWidth().aspectRatio(bitmap.width.toFloat()/bitmap.height))
+        }
+        if(result.pcm!=null)OutlinedButton(enabled=playing==null,onClick={
+            playing=scope.launch{
+                try{withContext(Dispatchers.IO){ScopedProduction.listen(result)}}
+                catch(e:CancellationException){throw e}
+                catch(e:Exception){message=e.message?:"Playback unavailable"}
+                finally{playing=null}
+            }
+        }){Text("Audition up to one second")}
+    }
+}

@@ -1,0 +1,210 @@
+package com.asterion.nexus
+
+import android.content.Context
+import android.os.CancellationSignal
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * A combination is local to one producer. The interpreter is physically
+ * lowered into its immutable package. Knowledge is referenced by immutable
+ * package SHA (including its signed parent pins), NOT by the mutable Library
+ * head. A producer switch must never change another consumer's Library.
+ *
+ * The evaluator contract reserves E07 for the exact embedded checkpoint,
+ * Kxx:namespace for each selected root, and parent:Kxx:namespace for each
+ * additional transitive dependency. A signed hash for some other dependency
+ * cannot authorize a different execution path. These receipts don't certify
+ * any result made with custom inputs or outside the measured conditions.
+ */
+internal object NexusJointActivation {
+    private val p=NexusCorpusProtocol
+    private val store=NexusIntegratedExecutables
+    private const val FIELD="jointKnowledge"
+    private const val SCHEMA="nexus.production-knowledge-pair/1"
+    fun key(row:JSONObject)=row.getString("profile")+":"+row.getString("namespace")
+
+    fun operation(profile:String):String=when(profile){
+        "E01","E02"->"produce/image"
+        "E03"->"produce/geometry"
+        "E04"->"produce/animation"
+        "E05"->"produce/sound"
+        "E06"->"produce/voice"
+        "E07"->"produce/document"
+        "E08"->"produce/identification"
+        "E09"->"produce/knowledge-proposal"
+        else->error("Unsupported producer")
+    }
+
+    private fun pair(spec:JSONObject):JSONObject?{
+        if(!spec.has(FIELD))return null
+        return spec.getJSONObject(FIELD).also{value->
+            val old=value.getJSONObject("before")
+            val next=value.getJSONObject("after")
+            require(value.getString("schema")==SCHEMA&&old.length()>0&&
+                old.keys().asSequence().toSet()==next.keys().asSequence().toSet()){
+                "The two arms must contain the same Knowledge identities"
+            }
+        }
+    }
+
+    // Only token-sized pins cross the approval and identity files.
+    private fun roots(c:Context,profile:String,pins:JSONObject):List<JSONObject>{
+        require(profile!="E09"&&pins.length() in 1..(if(profile=="E08")13 else 6))
+        return pins.keys().asSequence().sorted().map{role->
+            val namespace=role.substringAfter(':')
+            val sha=pins.getString(role)
+            require(p.uuid.matches(namespace)&&p.sha.matches(sha))
+            val row=if(role.startsWith("K07:"))NexusFirstFiles.receipt(c,p.digest(namespace))
+                else NexusKnowledgeFiles.resolve(c,namespace,sha)
+            require(key(row)==role&&row.getString("sha256")==sha&&NexusVisualKnowledge.accepts(row,profile)){
+                "The pinned Knowledge is unavailable or incompatible with this producer"
+            }
+            row
+        }.toList()
+    }
+
+    /** Reopen exact native rules, rather than copying the unsigned history
+     * projections into the evaluator or production request. Resolve also
+     * checks embedded model payload, revision, namespace and manifest pins.
+     * E08 permits several K01 roots; inspect their closures individually. */
+    private fun open(c:Context,profile:String,pins:JSONObject,signal:CancellationSignal):JSONObject{
+        val selected=roots(c,profile,pins)
+        val vector=p.copy(pins)
+        val seen=mutableMapOf<String,String>()
+        fun remember(role:String,sha:String){
+            val prior=seen.put(role,sha)
+            require(prior==null||prior==sha){"A dependency resolves to incompatible revisions"}
+            if(!pins.has(role))vector.put("parent:$role",sha)
+        }
+        for(row in selected){
+            signal.throwIfCanceled()
+            remember(key(row),row.getString("sha256"))
+            if(row.optBoolean("visual")){
+                val closure=NexusVisualKnowledge.resolve(c,listOf(row),signal)
+                for(i in 0 until closure.length()){
+                    val rule=closure.getJSONObject(i)
+                    remember(key(rule),rule.getString("sha256"))
+                }
+            }
+        }
+        // Also verify the actual consumer-specific projection: voice,
+        // comparison/taxonomy, semantic memory, or the combined visual rules.
+        require(NexusVisualKnowledge.production(c,profile,selected,signal).length()>0)
+        return vector
+    }
+
+    private fun expected(c:Context,profile:String,owner:JSONObject,pins:JSONObject?,signal:CancellationSignal):JSONObject{
+        val vector=if(pins==null)JSONObject() else open(c,profile,pins,signal)
+        if(profile!="E07"){
+            val checkpoint=store.learningEvidence(owner)?.optString("resolverCheckpoint").orEmpty()
+            // Earlier image rows recorded only the signed resolver model
+            // revision. It is an exact pin, not a license to use today's E07.
+            val resolver=checkpoint.ifBlank{owner.optJSONObject("imageEvidence")?.optString("resolver").orEmpty()}
+            require(p.sha.matches(resolver)){"No exact provenance for this edition’s embedded interpreter"}
+            vector.put("E07",resolver)
+        }
+        return vector
+    }
+
+    /** Called with an authenticated native certificate and owner-signed
+     * prospective workload. Reject both missing and extra dependencies. */
+    fun requirePair(c:Context,profile:String,report:JSONObject,old:JSONObject,next:JSONObject,
+                    verified:JSONObject,signal:CancellationSignal){
+        val scope=verified.getJSONArray("scope")
+        require((0 until scope.length()).any{scope.getString(it)==operation(profile)}){
+            "A qualified specialist check cannot activate the complete production operation"
+        }
+        val selection=pair(report.getJSONObject("frozenCases"))
+        for((side,row) in listOf("Before" to old,"After" to next)){
+            val actual=expected(c,profile,row,selection?.getJSONObject(side.lowercase()),signal)
+            require(p.same(actual,verified.getJSONObject("dependencies$side"))){
+                "Qualification does not bind the exact embedded interpreter and approved Knowledge closure"
+            }
+        }
+    }
+
+    /** The development suite can exercise the actual production request for
+     * raster, geometry, animation and audio. The E07/E08 probes are isolated
+     * tasks, not document/identification production or joint qualification. */
+    fun development(c:Context,profile:String,spec:JSONObject,side:String):List<JSONObject>{
+        require(side=="before"||side=="after")
+        val selection=pair(spec)?:return emptyList()
+        if(profile=="E07"||profile=="E08")return emptyList()
+        require(profile in setOf("E01","E02","E03","E04","E05","E06"))
+        return roots(c,profile,selection.getJSONObject(side))
+    }
+
+    fun proposals(c:Context,profile:String):List<JSONObject>{
+        val available=NexusKnowledgeFiles.history(c).filter{NexusVisualKnowledge.accepts(it,profile)}
+        if(profile!="E08")return available
+        return available+NexusFirstFiles.entries(c).filter{it.optString("profile")=="K07"}.map{it.put("selected",true)}
+    }
+
+    /** Save only an editable draft. Existing suite freeze, candidate
+     * comparison digest and selection signature cover the actual approval. */
+    fun propose(c:Context,profile:String,old:JSONObject,before:JSONObject,after:JSONObject,signal:CancellationSignal):JSONObject{
+        val draft=p.copy(old)
+        if(before.length()==0&&after.length()==0)draft.remove(FIELD)
+        else{
+            draft.put(FIELD,JSONObject().put("schema",SCHEMA).put("before",before).put("after",after))
+            pair(draft)
+            val previous=open(c,profile,before,signal)
+            val proposed=open(c,profile,after,signal)
+            require(previous.keys().asSequence().toSet()==proposed.keys().asSequence().toSet()){
+                "Use the same dependency identities on both sides of the comparison"
+            }
+        }
+        val baseline=old.getString("baseline")
+        fun change(spec:JSONObject){
+            require(!spec.optBoolean("automatic")&&p.same(spec,old)){"The prospective comparison changed"}
+            signal.throwIfCanceled()
+            spec.put(FIELD,draft.optJSONObject(FIELD))
+        }
+        return if(profile in setOf("E01","E02"))store.updateImageReview(c,profile,baseline,::change)
+            else store.updateProbeReview(c,profile,baseline,::change)
+    }
+
+    /** A later restoration reuses the already signed report. Authority
+     * revocation is checked at run time, not just at initial promotion. */
+    fun active(report:JSONObject,authorities:JSONObject?):JSONObject?{
+        val frozen=report.optJSONObject("frozenCases")?:return null
+        val approved=pair(frozen)
+        if(approved==null&&!report.has("qualification"))return null // older owner-only evidence
+        val proof=report.getJSONObject("qualification").getJSONObject("certificate")
+        val trust=checkNotNull(authorities){"The independent evaluator is not enrolled"}
+        for(statement in listOf(proof,proof.getJSONObject("body").getJSONObject("review"))){
+            val key=statement.getJSONObject("proof").getString("publicKey")
+            val accepted=trust.getJSONObject("trustedKeys").getJSONArray(statement.getString("issuer"))
+            val revoked=trust.getJSONArray("revokedKeys")
+            require((0 until accepted.length()).any{accepted.getString(it).equals(key,true)}&&
+                (0 until revoked.length()).none{revoked.getString(it).equals(key,true)}){
+                "The joint evaluator is no longer authorized"
+            }
+        }
+        val pins=approved?.getJSONObject("after")?:return null
+        val dependencies=proof.getJSONObject("body").getJSONObject("contract").getJSONObject("dependenciesAfter")
+        require(pins.keys().asSequence().all{dependencies.getString(it)==pins.getString(it)})
+        return p.copy(pins)
+    }
+    fun preserveForNext(spec:JSONObject,pins:JSONObject?){
+        if(pins==null)spec.remove(FIELD)
+        else spec.put(FIELD,JSONObject().put("schema",SCHEMA).put("before",p.copy(pins)).put("after",p.copy(pins)))
+    }
+    fun validate(c:Context,profile:String,pins:JSONObject,signal:CancellationSignal){
+        open(c,profile,pins,signal)
+    }
+    fun production(c:Context,pin:NexusPrivateReviewSource.Binding,approved:JSONObject,signal:CancellationSignal):JSONArray{
+        fun current(){
+            require(p.same(approved,checkNotNull(store.productionKnowledge(c,pin)))){
+                "The approved combination changed. Reopen this workspace."
+            }
+        }
+        current()
+        val operators=NexusVisualKnowledge.production(c,pin.profile,roots(c,pin.profile,approved),signal)
+        signal.throwIfCanceled()
+        require(operators.length()>0)
+        current()
+        return operators
+    }
+}

@@ -96,12 +96,12 @@ internal object NexusCreatorConstruction {
     fun derive(link: Source, requestBytes: ByteArray, resultBytes: ByteArray, root: File,
                signerSha256: String, previousDigest: String, check: () -> Unit): Corpus {
         check()
-        require(requestBytes.size in 1..(1 shl 20) && resultBytes.size in 1..(2 shl 20) &&
+        require(requestBytes.size in 1..NexusJournalWire.request && resultBytes.size in 1..NexusJournalWire.progress &&
             hash(requestBytes) == link.operatorRequest && hash(resultBytes) == link.operatorDigest &&
             root.isDirectory && root.canonicalFile == root && root.name == "spans" &&
             root.parentFile?.name == link.parent.child && root.parentFile?.parentFile?.name == "nexus-creator-components")
-        val request = JSONObject(requestBytes.toString(Charsets.UTF_8))
-        val receipt = JSONObject(resultBytes.toString(Charsets.UTF_8))
+        val request = NexusJournalWire.decode(requestBytes,NexusJournalWire.request)
+        val receipt = NexusJournalWire.decode(resultBytes,NexusJournalWire.progress)
         require(p.sha.matches(signerSha256) && p.sha.matches(previousDigest) && NexusCreatorOperator.matches(link.parent,request))
         val checked = NexusCreatorTraining.checkProgress(request,receipt,link.operatorRequest,
             signerSha256,previousDigest,STEPS)

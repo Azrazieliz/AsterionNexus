@@ -14,6 +14,22 @@ internal object NexusResidentBudget {
         "Not enough working memory for this session. Close other tasks and retry the same edition."
     )
 
+    /** Reflection wraps JNI errors, sometimes more than once. A transient
+     * refusal must not turn a verified optimizer into a weights-only parent
+     * or select an older signed edition. Preserve the underlying diagnostic. */
+    fun preserveJournal(failure: Exception) {
+        var next: Throwable? = failure
+        repeat(12) {
+            val cause = next ?: return
+            if (cause is MemoryPressure || cause is android.os.OperationCanceledException) throw cause
+            val message = cause.message.orEmpty()
+            if (message.startsWith("E_RESOURCE") || message.startsWith("E_LIMIT")) throw failure
+            next = cause.cause
+        }
+        // A cyclic or abnormally deep cause chain is not proof of damage.
+        if (next != null) throw failure
+    }
+
     /** The UI can use this estimate before the native runtime has started.
      * Leave Android's low-memory reserve untouched, share at most half the
      * remainder, and leave one eighth of the process envelope for SQLite. */

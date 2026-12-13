@@ -2,6 +2,9 @@ package com.asterion.nexus
 
 import android.content.Context
 import android.os.CancellationSignal
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import android.util.AtomicFile
 import android.util.Base64
 import androidx.compose.material3.*
@@ -30,14 +33,15 @@ internal object NexusPhoneReview {
         return id.take(8)+"-"+id.substring(8,12)+"-4"+id.substring(13,16)+"-"+
             "89ab"[id[16].digitToInt(16) and 3]+id.substring(17,20)+"-"+id.substring(20,32)
     }
-    fun enroll(c:Context):String{
+    fun enroll(c:Context,profile:String="E07"):String{
+        checkNotNull(store.scopedCapability(profile))
         val key=keys.evaluatorKey(c)
-        store.evaluator(c,"E07",issuer(key),key)
+        store.evaluator(c,profile,issuer(key),key)
         return issuer(key)
     }
-    private fun enrolled(c:Context):String{
+    private fun enrolled(c:Context,profile:String="E07"):String{
         val key=keys.evaluatorKey(c)
-        val trust=checkNotNull(store.evaluatorTrust(c,"E07")){"Enroll the independent evaluator first"}
+        val trust=checkNotNull(store.evaluatorTrust(c,profile)){"Enroll the independent evaluator first"}
         val accepted=trust.getJSONObject("trustedKeys").getJSONArray(issuer(key))
         val revoked=trust.getJSONArray("revokedKeys")
         require((0 until accepted.length()).any{accepted.getString(it)==key}&&
@@ -64,33 +68,139 @@ internal object NexusPhoneReview {
         require(families.size>=12&&labels.size==3){"Include at least 12 independent families and all three labels"}
         return rows
     }
-    private fun exclusions(c:Context,pin:NexusPrivateReviewSource.Binding,base:NexusPrivateReviewSource.Binding,
-                           signal:CancellationSignal):JSONArray{
+    private fun JSONArray.strings()=(0 until length()).map{getString(it)}
+    private fun JSONArray.rows()=(0 until length()).map{getJSONObject(it)}
+    private data class History(val excluded:JSONArray,val holds:Map<String,List<String>>)
+    private fun history(c:Context,pin:NexusPrivateReviewSource.Binding,base:NexusPrivateReviewSource.Binding,
+                        signal:CancellationSignal):History{
         val evidence=store.evidence(c,pin)
-        require(evidence.getString("baselineSha256")==base.sha&&base.namespace==pin.namespace)
+        require(evidence.getString("baselineSha256")==base.sha&&base.namespace==pin.namespace&&base.profile==pin.profile)
         val journal=evidence.getJSONObject("journal")
-        val prior=checkNotNull(store.learningEvidence(store.evidence(c,base)))
-        require(journal.getBoolean("lineageComplete")&&prior.getString("checkpointSha256")==journal.getString("parentCheckpoint"))
-        NexusCreatorTraining.verifyTrial(c,journal,"E07",signal,independent=true)
+        val predecessor=store.evidence(c,base)
+        val prior=checkNotNull(store.learningEvidence(predecessor))
+        require(prior.getString("checkpointSha256")==journal.getString("parentCheckpoint"))
+        NexusCreatorTraining.verifyTrial(c,journal,pin.profile,signal,independent=true)
         val excluded=sortedSetOf<String>()
-        fun insert(a:JSONArray){for(i in 0 until a.length())excluded.add(a.getString(i))}
-        insert(journal.getJSONArray("acquiredRoots"))
-        val earlier=prior.getJSONArray("acquiredRoots")
-        require(excluded.isNotEmpty()&&(0 until earlier.length()).all{earlier.getString(it) in excluded})
-        for(spec in listOfNotNull(store.probeReview(c,"E07"),store.comparison(c,pin)?.optJSONObject("frozenCases"))){
-            spec.optJSONArray("used")?.let(::insert)
-            val cases=spec.getJSONArray("cases")
-            for(i in 0 until cases.length())for(name in listOf("brief","argument","statement")){
-                val text=cases.getJSONObject(i).opt(name) as? String?:continue
-                excluded.add(p.digest(text))
-                excluded.add(p.digest(text.trim().lowercase().replace(Regex("\\s+")," ")))
+        val holds=mutableMapOf<String,List<String>>()
+        fun insert(a:JSONArray){excluded.addAll(a.strings())}
+        fun protect(text:String){
+            excluded.add(p.digest(text))
+            excluded.add(p.digest(text.trim().lowercase().replace(Regex("\\s+")," ")))
+            if(pin.profile=="E07")return // retain the exact v1 exclusion fingerprint
+            val nfc=java.text.Normalizer.normalize(text,java.text.Normalizer.Form.NFC)
+            excluded.add(p.digest(nfc.trim().replace(Regex("\\s+")," ").lowercase()))
+        }
+        val visual=pin.profile=="E01"||pin.profile=="E02"
+        if(visual){
+            val before=predecessor.getJSONObject("imageEvidence")
+            val after=evidence.getJSONObject("imageEvidence")
+            require(before.getBoolean("knownHistory")&&after.getBoolean("knownHistory")&&
+                before.getString("checkpoint")==after.getString("parent")&&
+                before.getString("checkpoint")==prior.getString("checkpointSha256")&&
+                after.getString("checkpoint")==journal.getString("checkpointSha256")&&
+                after.getString("resolver")==before.getString("resolver")&&
+                after.getJSONArray("roots").strings().containsAll(before.getJSONArray("roots").strings())){
+                "Complete image history and an unchanged interpreter are required"
+            }
+            fun lineage(row:JSONObject)=listOf("source","identity","work").map{row.getString(it)}+
+                row.getJSONArray("lineage").strings()
+            for((record,auth) in listOf(before to prior,after to journal)){
+                val raw=record.getString("scope")
+                require(p.digest(raw)==record.getString("approval")&&record.getString("approval")==auth.getString("approvalBinding"))
+                val scope=JSONObject(raw)
+                require(scope.getString("profile")==pin.profile)
+                insert(record.getJSONArray("roots"));insert(record.getJSONArray("resolverRoots"))
+                insert(record.getJSONArray("previousSources"))
+                protect(record.getString("brief"))
+                record.getJSONArray("previousBriefs").strings().forEach(::protect)
+                for(row in scope.getJSONArray("selection").rows()){
+                    excluded.add(row.getString("sha256"));excluded.addAll(lineage(row))
+                }
+                if(record===after)for(row in scope.getJSONArray("heldOut").rows()){
+                    require(p.sha.matches(row.getString("rightsReceipt")))
+                    require(holds.put(row.getString("sha256"),lineage(row))==null)
+                }
+            }
+        }else{
+            require(journal.getBoolean("lineageComplete"))
+            insert(journal.getJSONArray("acquiredRoots"))
+            val earlier=prior.getJSONArray("acquiredRoots")
+            require(excluded.isNotEmpty()&&earlier.strings().all{it in excluded})
+            if(pin.profile!="E07"){
+                val resolver=journal.getString("resolverCheckpoint")
+                require(p.sha.matches(resolver)&&resolver==prior.getString("resolverCheckpoint")){
+                    "Interpreter changed. This pair needs a joint comparison, not a local operation certificate."
+                }
             }
         }
-        return JSONArray(excluded.toList())
+        val suite=if(visual)store.imageReview(c,pin.profile)else store.probeReview(c,pin.profile)
+        for(spec in listOfNotNull(suite,store.comparison(c,pin)?.optJSONObject("frozenCases"))){
+            spec.optJSONArray("used")?.let(::insert)
+            for(row in spec.getJSONArray("cases").rows()){
+                for(name in listOf("brief","argument","statement")){
+                    val text=row.opt(name) as? String?:continue
+                    protect(text)
+                }
+                if(pin.profile=="E07") continue
+                if(row.has("sceneBrief"))protect(row.getString("sceneBrief"))
+                for(name in listOf("source","sha256"))if(row.has(name)){
+                    val original=row.getString(name)
+                    excluded.add(original);holds[original]?.let{excluded.addAll(it)}
+                }
+                if(row.has("rgba"))excluded.add(p.digest(row.getString("rgba")))
+            }
+        }
+        // Never reinterpret a previously opened development image or another
+        // member of its committed source/identity/work as a fresh holdout.
+        for((sha,roots) in holds)if(sha in excluded)excluded.addAll(roots)
+        require(excluded.isNotEmpty())
+        return History(JSONArray(excluded.toList()),holds)
+    }
+    private fun protectCases(profile:String,rows:JSONArray,history:History,bind:Boolean){
+        if(profile=="E07")return
+        val excluded=history.excluded.strings().toSet()
+        val byCondition=mutableMapOf<String,MutableSet<String>>()
+        val relational=mutableSetOf<String>()
+        val used=mutableMapOf<String,String>()
+        for(row in rows.rows()){
+            val case=row.getJSONObject("case")
+            val family=row.getString("family").lowercase().replace(Regex("\\s+")," ")
+            for(name in listOf("source","media"))if(row.has(name)){
+                val sha=row.getString(name)
+                require(p.sha.matches(sha)&&sha !in excluded){"A selected reference overlaps learning or earlier comparisons"}
+            }
+            if(profile=="E01"||profile=="E02"){
+                val lineage=checkNotNull(history.holds[row.getString("source")]){
+                    "Choose only previously unopened references from this candidate’s approved image holdout roster"
+                }
+                require(lineage.none{it in excluded}){"An image family overlaps learning or development"}
+                for(k in lineage)require(used.put(k,family)?.let{it==family}!=false){"Keep related images in the same family"}
+                if(bind)row.put("lineage",JSONArray(lineage))
+                else require(row.getJSONArray("lineage").strings()==lineage){"The approved holdout lineage changed"}
+            }
+            val condition=when(profile){
+                "E06"->if(case.getJSONArray("notes").length()==0)"speech" else "singing"
+                "E09"->case.getString("argument")
+                else->"independent-family"
+            }
+            byCondition.getOrPut(condition){linkedSetOf()}.add(family)
+            if(profile=="E09"&&row.getJSONArray("target").rows().any{it.has("related")})relational.add(condition)
+        }
+        if(profile=="E06")require(byCondition.keys==setOf("speech","singing"))
+        if(profile=="E09")require(relational==byCondition.keys){"Include a relational assertion for each chosen Knowledge kind"}
+        require(byCondition.isNotEmpty()&&byCondition.values.all{it.size>=12}){"Use at least 12 independent families per condition"}
     }
     private fun job(c:Context,sha:String):AtomicFile{
         require(p.sha.matches(sha))
         return AtomicFile(File(root(c),"$sha.grant"))
+    }
+    internal fun resumable(c:Context,pin:NexusPrivateReviewSource.Binding):Boolean=store.learningLease(c,pin.profile){
+        val state=load(job(c,pin.sha))?:return@learningLease false
+        val request=state.getJSONObject("request")
+        state.getString("schema")=="nexus.phone-qualification/1"&&request.getString("profile")==pin.profile&&
+            request.getJSONObject("target").getString("candidateSha256")==pin.sha&&
+            state.getString("phase") !in setOf("routed","restored")&&
+            (state.getString("phase")=="delivered"||state.getInt("remaining")>0)
     }
     internal fun save(file:AtomicFile,body:JSONObject){
         val bytes=NexusSymbolicRequest.signed(body)
@@ -114,7 +224,7 @@ internal object NexusPhoneReview {
         return JSONObject(String(bytes,split+1,bytes.size-split-1,Charsets.UTF_8))
     }
     private fun grant(c:Context,pin:NexusPrivateReviewSource.Binding,base:NexusPrivateReviewSource.Binding,
-                      text:String,key:String,excluded:JSONArray):JSONObject{
+                      text:String,key:String,history:History,files:List<Uri>,signal:CancellationSignal,memory:Long):JSONObject{
         val source=store.retained(c,pin)
         val old=store.retained(c,base)
         require(source.candidate&&p.same(source.admission.trust,old.admission.trust))
@@ -125,34 +235,36 @@ internal object NexusPhoneReview {
         val target=JSONObject().put("namespace",pin.namespace).put("candidate",pin.revision).put("baseline",base.revision)
             .put("candidateSha256",pin.sha).put("baselineSha256",base.sha)
             .put("candidateFile",store.file(c,pin).path).put("baselineFile",store.file(c,base).path)
-        val rows=originals(text)
-        val reads=Math.addExact(128*MIB,Math.multiplyExact(Math.addExact(pin.bytes,base.bytes),6L))
+        val rows=if(pin.profile=="E07")originals(text) else NexusSealedCases.originals(c,pin.profile,text,files,signal)
+        protectCases(pin.profile,rows,history,true)
+        val pages=rows.rows().count{it.has("media")}
+        val reads=Math.addExact(128*MIB+pages*2*MIB,Math.multiplyExact(Math.addExact(pin.bytes,base.bytes),6L))
         val work=Math.addExact(16_000_000_000L,Math.multiplyExact(reads,32L))
-        val limits=JSONObject().put("work",work).put("read_bytes",reads).put("memory_bytes",256*MIB)
+        val limits=JSONObject().put("work",work).put("read_bytes",reads).put("memory_bytes",memory)
             .put("output_bytes",16*MIB).put("depth",128).put("branches",100000)
         q.put("target",target).put("producerTrust",source.admission.trust).put("budget",limits)
-            .put("profile","E07").put("operation","phoneReview").put("independentCustody",true)
+            .put("profile",pin.profile).put("operation","phoneReview").put("independentCustody",true)
             .put("evaluatorNamespace",issuer(key)).put("ledger",File(root(c),"ledger").path)
-            .put("cases",rows).put("excluded",excluded).put("predecessor",prior?:JSONObject.NULL)
+            .put("cases",rows).put("excluded",history.excluded).put("predecessor",prior?:JSONObject.NULL)
             .put("executionAuthorized",true).put("evaluationGrant",true)
         return JSONObject().put("schema","nexus.phone-qualification/1").put("request",q)
             .put("remaining",rows.length()*2+8).put("phase","approved")
     }
     private fun qualified(c:Context,pin:NexusPrivateReviewSource.Binding,state:JSONObject,signal:CancellationSignal):JSONObject{
         val q=state.getJSONObject("request")
-        val base=checkNotNull(store.current(c,"E07",signal)).binding
+        val base=checkNotNull(store.current(c,pin.profile,signal)).binding
         val attested=checkNotNull(store.qualification(c,pin))
         val cert=attested.getJSONObject("certificate")
-        val key=enrolled(c)
+        val key=enrolled(c,pin.profile)
         require(state.getString("phase") in setOf("delivered","routed")&&state.getBoolean("routeIfQualified")&&
-            q.getString("evaluatorNamespace")==issuer(key)&&q.getJSONObject("target").getString("baselineSha256")==base.sha&&
+            q.getString("profile")==pin.profile&&q.getString("evaluatorNamespace")==issuer(key)&&q.getJSONObject("target").getString("baselineSha256")==base.sha&&
             q.getJSONObject("target").getString("candidateSha256")==pin.sha&&
             p.same(q.getJSONObject("producerTrust"),store.retained(c,pin).admission.trust)&&
             p.same(q.getJSONObject("producerTrust"),store.retained(c,base).admission.trust))
         val prior=store.qualification(c,base)?.getJSONObject("certificate")
         val verified=NexusCompetenceQualification.verify(c,pin,cert,signal,prior)
         val scope=verified.getJSONArray("scope")
-        require(verified.getString("activation")=="scoped_components"&&scope.length()==1&&scope.getString(0)=="semantic-entailment"&&
+        require(verified.getString("activation")=="scoped_components"&&scope.length()==1&&scope.getString(0)==store.scopedCapability(pin.profile)&&
             verified.getString("issuer")==issuer(key)&&verified.getString("baseline")==base.revision&&
             verified.getString("baselineSha256")==base.sha&&verified.getString("reviewDigest")==state.getString("reviewDigest")&&
             verified.getJSONObject("dependenciesBefore").length()==0&&verified.getJSONObject("dependenciesAfter").length()==0&&
@@ -163,84 +275,145 @@ internal object NexusPhoneReview {
     private fun activate(c:Context,pin:NexusPrivateReviewSource.Binding,state:JSONObject,signal:CancellationSignal):String{
         if(!state.optBoolean("eligible")||!state.getBoolean("routeIfQualified"))return state.getString("result")
         val verified=qualified(c,pin,state,signal)
-        store.installEntailment(c,pin,verified,state.getString("allocation"),signal)
-        state.put("phase","routed").put("result","Entailment active. Other Writing operations are unchanged.")
+        val capability=checkNotNull(store.scopedCapability(pin.profile))
+        store.installScoped(c,pin,capability,verified,state.getString("allocation"),signal)
+        state.put("phase","routed").put("result","Active for "+capability+". Other operations are unchanged.")
         save(job(c,pin.sha),state)
         return state.getString("result")
     }
-    fun restore(c:Context)=store.learningLease(c,"E07"){
-        store.stopEntailment(c,checkNotNull(store.entailmentRoute(c)),"owner restored baseline")
-        "Restored the original Writing operation."
+    private fun available(c:Context,memory:Long){
+        val info=android.app.ActivityManager.MemoryInfo()
+        checkNotNull(c.getSystemService(android.app.ActivityManager::class.java)).getMemoryInfo(info)
+        require(memory>=MIB&&!info.lowMemory&&memory<=(info.availMem-info.threshold).coerceAtLeast(0L)/2){
+            "Not enough working memory for the approved review. Resume after freeing memory."
+        }
     }
-    /** Each production action authorizes at most one replay, with no transfer
-     * of historical inputs or targets to the product or the acquisition UI. */
-    fun decide(c:Context,input:JSONObject,signal:CancellationSignal):String=store.learningLease(c,"E07"){
+    fun restore(c:Context,profile:String="E07")=store.learningLease(c,profile){
+        val capability=checkNotNull(store.scopedCapability(profile))
+        val route=checkNotNull(store.scopedRoute(c,profile,capability))
+        store.stopScoped(c,profile,capability,route,"owner restored baseline")
+        val message="Restored the original "+capability+" operation."
+        val file=job(c,route.getString("candidate"))
+        load(file)?.let{state->
+            if(state.optString("allocation")==route.getString("allocation")){
+                save(file,state.put("phase","restored").put("result",message))
+            }
+        }
+        message
+    }
+    /** The caller supplies only an ordinary production request. The retired
+     * historical input remains in its signed grant, never in the preview.
+     * Each user action permits one historical replay, not a new experiment. */
+    private fun <T> routed(c:Context,profile:String,signal:CancellationSignal,condition:String?,
+                           invoke:(NexusPrivateReviewSource.Binding,String)->T):T=store.learningLease(c,profile){
         NexusPhoneBudget.exclusive(c,signal){
-            val route=store.entailmentRoute(c)
-            val base=checkNotNull(store.current(c,"E07",signal)).binding
+            val capability=checkNotNull(store.scopedCapability(profile))
+            val route=store.scopedRoute(c,profile,capability)
+            val base=checkNotNull(store.current(c,profile,signal)).binding
             var selected=base
-            var note="Original Writing edition"
+            var note="Original "+profile+" edition"
             if(route!=null){
-                val pin=store.retainedBinding(c,"E07",route.getString("candidate"))
+                val pin=store.retainedBinding(c,profile,route.getString("candidate"))
                 val file=job(c,pin.sha)
                 val state=checkNotNull(load(file))
                 val certificate=qualified(c,pin,state,signal)
                 require(certificate.getString("certificateDigest")==route.getString("certificate")&&
                     route.getString("allocation")==state.getString("allocation"))
-                val q=state.getJSONObject("request")
-                val index=state.optInt("nextHistorical",0)
-                val check=JSONObject().put("allocation",route.getString("allocation")).put("index",index)
-                    .put("certificate",route.getString("certificate"))
-                require(NexusPhoneBudget.spendable(root(c))>=48*MIB)
-                val replay=try{keys.observe(c,q.put("historicalReplay",check),signal)}finally{q.remove("historicalReplay")}
-                require(replay.getString("schema")=="asterion.retired-replay/1"&&replay.getInt("index")==index&&
-                    replay.getString("allocation")==route.getString("allocation"))
-                state.put("lastReplay",replay.getString("receipt")).put("nextHistorical",(index+1)%q.getJSONArray("cases").length())
-                if(replay.getBoolean("matched")){
-                    selected=pin
-                    note="Qualified entailment · historical replay matched"
-                    state.put("phase","routed")
+                val covered=certificate.getJSONObject("capabilities").getJSONObject(capability).getJSONArray("conditions")
+                if(condition!=null&&condition !in covered.strings()){
+                    note="Outside the qualified conditions · original edition"
                 }else{
-                    store.stopEntailment(c,route,replay.getString("receipt"))
-                    state.put("phase","restored")
-                    note="Historical output changed · original Writing edition restored"
+                    val q=state.getJSONObject("request")
+                    val index=state.optInt("nextHistorical",0)
+                    val check=JSONObject().put("allocation",route.getString("allocation")).put("index",index)
+                        .put("certificate",route.getString("certificate"))
+                    require(NexusPhoneBudget.spendable(root(c))>=48*MIB)
+                    available(c,q.getJSONObject("budget").getLong("memory_bytes"))
+                    val replay=try{keys.observe(c,q.put("historicalReplay",check),signal)}finally{q.remove("historicalReplay")}
+                    require(replay.getString("schema")=="asterion.retired-replay/1"&&replay.getInt("index")==index&&
+                        replay.getString("allocation")==route.getString("allocation")&&!replay.getBoolean("published"))
+                    state.put("lastReplay",replay.getString("receipt")).put("nextHistorical",(index+1)%q.getJSONArray("cases").length())
+                    if(replay.getBoolean("matched")){
+                        selected=pin
+                        note="Qualified "+capability+" · historical replay matched"
+                        state.put("phase","routed")
+                    }else{
+                        store.stopScoped(c,profile,capability,route,replay.getString("receipt"))
+                        note="Historical output changed · original "+profile+" edition restored"
+                        state.put("phase","restored").put("result",note)
+                    }
+                    save(file,state)
                 }
-                save(file,state)
             }
             NexusPhoneBudget.ready(c,signal)
-            val result=NexusVisualKnowledge.read(c,selected,signal){native->
-                JSONObject(native.request(JSONObject().put("method","nativeRoutedEntailment").put("expected",selected.revision)
-                    .put("case",input).toString()))
-            }
-            require(result.getString("revision")==selected.revision)
+            val result=invoke(selected,note)
+            signal.throwIfCanceled()
             if(selected!=base){
-                enrolled(c)
-                require(p.same(checkNotNull(route),checkNotNull(store.entailmentRoute(c))))
+                enrolled(c,profile)
+                require(p.same(checkNotNull(route),checkNotNull(store.scopedRoute(c,profile,capability))))
             }
-            note+" · "+selected.revision.take(12)+"\n"+result.getString("label")
+            result
         }
     }
+    fun decide(c:Context,input:JSONObject,signal:CancellationSignal):String=routed(c,"E07",signal,null){selected,note->
+        val result=NexusVisualKnowledge.read(c,selected,signal){native->
+            JSONObject(native.request(JSONObject().put("method","nativeRoutedEntailment").put("expected",selected.revision)
+                .put("case",input).toString()))
+        }
+        require(result.getString("revision")==selected.revision)
+        note+" · "+selected.revision.take(12)+"\n"+result.getString("label")
+    }
+    fun preview(c:Context,profile:String,input:JSONObject,image:Uri?,signal:CancellationSignal):JSONObject{
+        require(profile!="E07")
+        val condition=when(profile){
+            "E06"->if(input.getJSONArray("notes").length()==0)"speech" else "singing"
+            "E09"->input.getString("argument")
+            else->"independent-family"
+        }
+        return routed(c,profile,signal,condition){selected,note->
+            val request=JSONObject().put("method","nativeProductionProbe").put("profile",profile)
+                .put("expected",selected.revision).put("seed",JSONArray(List(32){0}))
+                .put("routedPreview",true).put("case",input)
+            if(profile=="E08")request.put("image",NexusSealedCases.localizationInput(c,checkNotNull(image),signal))
+            val result=NexusVisualKnowledge.read(c,selected,signal){native->JSONObject(native.request(request.toString()))}
+            require(result.getString("revision")==selected.revision&&p.sha.matches(result.getString("outputDigest"))&&
+                !result.getBoolean("canonicalWrite")&&!result.getBoolean("qualityAccepted"))
+            result.getJSONObject("preview").put("route",note+" · "+selected.revision.take(12))
+        }
+    }
+
     fun run(c:Context,pin:NexusPrivateReviewSource.Binding,text:String?,signal:CancellationSignal,routeIfQualified:Boolean,
-            progress:(String)->Unit):String=store.learningLease(c,"E07"){
+            progress:(String)->Unit):String=runWithReferences(c,pin,text,signal,routeIfQualified,emptyList(),256L,progress)
+    internal fun runWithReferences(c:Context,pin:NexusPrivateReviewSource.Binding,text:String?,signal:CancellationSignal,
+            routeIfQualified:Boolean,files:List<Uri>,memoryMiB:Long,progress:(String)->Unit):String=store.learningLease(c,pin.profile){
         NexusPhoneBudget.exclusive(c,signal){
-            require(pin.profile=="E07"&&pin.kind=="integrated")
+            val capability=checkNotNull(store.scopedCapability(pin.profile))
+            require(pin.kind=="integrated")
             val file=job(c,pin.sha)
             val previous=load(file)
             if(previous?.optString("phase")=="delivered")return@exclusive activate(c,pin,previous,signal)
-            if(previous?.optString("phase")=="routed")return@exclusive previous.getString("result")
-            val key=enrolled(c)
-            val base=checkNotNull(store.current(c,"E07",signal)).binding
-            val excluded=exclusions(c,pin,base,signal)
-            val state=previous?:grant(c,pin,base,checkNotNull(text){"No outstanding authorization"},key,excluded).put("routeIfQualified",routeIfQualified).also{save(file,it)}
+            if(previous?.optString("phase") in setOf("routed","restored"))return@exclusive checkNotNull(previous).getString("result")
+            require(previous==null||text==null){"A review is already frozen. Resume that exact review instead."}
+            val key=enrolled(c,pin.profile)
+            val base=checkNotNull(store.current(c,pin.profile,signal)).binding
+            val history=history(c,pin,base,signal)
+            val state=previous?:kotlin.run{
+                val memory=Math.multiplyExact(memoryMiB,MIB)
+                available(c,memory)
+                grant(c,pin,base,checkNotNull(text){"No outstanding authorization"},key,history,files,signal,memory)
+                    .put("routeIfQualified",routeIfQualified).also{save(file,it)}
+            }
             val q=state.getJSONObject("request")
-            require(state.getString("schema")=="nexus.phone-qualification/1"&&q.getString("evaluatorNamespace")==issuer(key)&&
+            protectCases(pin.profile,q.getJSONArray("cases"),history,false)
+            require(state.getString("schema")=="nexus.phone-qualification/1"&&q.getString("profile")==pin.profile&&q.getString("evaluatorNamespace")==issuer(key)&&
                 q.getJSONObject("target").getString("baselineSha256")==base.sha&&q.getJSONObject("target").getString("candidateSha256")==pin.sha&&
-                q.getJSONArray("excluded").toString()==excluded.toString()){"The producer, acquired roots or development history changed"}
+                q.getJSONArray("excluded").toString()==history.excluded.toString()){"The producer, acquired roots or development history changed"}
             NexusNativeHost.initialize(c)
             while(state.getInt("remaining")>0){
                 NexusPhoneBudget.ready(c,signal)
-                require(enrolled(c)==key&&p.same(q.getJSONObject("producerTrust"),store.retained(c,pin).admission.trust)&&
+                require(enrolled(c,pin.profile)==key&&p.same(q.getJSONObject("producerTrust"),store.retained(c,pin).admission.trust)&&
                     p.same(q.getJSONObject("producerTrust"),store.retained(c,base).admission.trust))
+                available(c,q.getJSONObject("budget").getLong("memory_bytes"))
                 check(NexusPhoneBudget.spendable(root(c))>=48*MIB){"Preserve space for the next ledger transaction"}
                 state.put("remaining",state.getInt("remaining")-1)
                 save(file,state)
@@ -248,11 +421,11 @@ internal object NexusPhoneReview {
                 if(result.getString("schema")=="asterion.independent-outcome/1"){
                     require(result.getJSONObject("diagnosis").getJSONObject("body").getJSONObject("review")
                         .getJSONObject("body").getString("allocation")==state.getString("allocation"))
-                    require(enrolled(c)==key&&p.same(q.getJSONObject("producerTrust"),store.retained(c,pin).admission.trust)&&
+                    require(enrolled(c,pin.profile)==key&&p.same(q.getJSONObject("producerTrust"),store.retained(c,pin).admission.trust)&&
                     p.same(q.getJSONObject("producerTrust"),store.retained(c,base).admission.trust))
                     val review=NexusCompetenceQualification.accept(c,pin,result,signal)
-                    val status=if(review.qualification==null)"Diagnosis retained. Entailment remains unqualified."
-                        else "Entailment qualified. Other Writing operations are unchanged."
+                    val status=if(review.qualification==null)"Diagnosis retained. "+capability+" remains unqualified."
+                        else "Qualified for "+capability+" only. No whole-edition change."
                     state.put("phase","delivered").put("eligible",review.qualification!=null).put("result",status).put("reviewDigest",result.getString("reviewDigest"))
                     save(file,state)
                     return@exclusive activate(c,pin,state,signal)
@@ -261,6 +434,7 @@ internal object NexusPhoneReview {
                 val id=result.getString("allocation")
                 require(!state.has("allocation")||state.getString("allocation")==id)
                 state.put("allocation",id).put("phase",result.getString("phase"))
+                save(file,state)
                 progress(result.getString("phase")+" · "+result.getInt("finishedArms")+" / "+result.getInt("arms"))
             }
             error("Evaluation authorization exhausted. No further work started.")
@@ -272,37 +446,116 @@ internal object NexusPhoneReview {
 internal fun NexusPhoneReviewUi(pin:NexusPrivateReviewSource.Binding,refresh:suspend ()->Unit){
     val c=LocalContext.current.applicationContext
     val scope=rememberCoroutineScope()
+    val profile=pin.profile
+    val capability=checkNotNull(NexusIntegratedExecutables.scopedCapability(profile))
+    val media=profile in setOf("E01","E02","E05","E06","E08")
     var route by remember(pin.sha){mutableStateOf(false)}
     var text by remember(pin.sha){mutableStateOf("")}
+    var references by remember(pin.sha){mutableStateOf(emptyList<Uri>())}
+    var memory by remember(pin.sha){mutableStateOf("256")}
     var message by remember(pin.sha){mutableStateOf("")}
     var active by remember(pin.sha){mutableStateOf<CancellationSignal?>(null)}
     DisposableEffect(pin.sha){onDispose{active?.cancel()}}
+    val picker=rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()){files->
+        if(files.isNotEmpty())references=files
+    }
+    val sheet=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
+        if(uri!=null&&active==null){
+            val signal=CancellationSignal()
+            active=signal
+            scope.launch{
+                try{
+                    text=withContext(Dispatchers.IO){
+                        val out=java.io.ByteArrayOutputStream()
+                        checkNotNull(c.contentResolver.openInputStream(uri)).use{input->
+                            val block=ByteArray(8192)
+                            while(true){
+                                signal.throwIfCanceled()
+                                val n=input.read(block)
+                                if(n<0)break
+                                require(out.size()+n<=1048576){"Choose a reference list up to one MiB"}
+                                out.write(block,0,n)
+                            }
+                        }
+                        NexusGenesisInput.exact(out.toByteArray(),1048576).removePrefix("\uFEFF")
+                    }
+                }catch(e:Exception){message=e.message?:"Could not read the selected list"}
+                finally{active=null}
+            }
+        }
+    }
     fun launch(enroll:Boolean,resume:Boolean=false){
         val signal=CancellationSignal()
         active=signal
         val input=if(resume)null else text
         val allowRoute=route
+        val files=if(resume)emptyList()else references
+        val grant=if(resume)256L else memory.toLongOrNull()?:0L
         scope.launch{
             try{
                 message=withContext(Dispatchers.IO){
-                    if(enroll)"Independent evaluator "+NexusPhoneReview.enroll(c)
-                    else NexusPhoneReview.run(c,pin,input,signal,allowRoute){update->scope.launch{message=update}}
+                    if(enroll)"Independent evaluator "+NexusPhoneReview.enroll(c,profile)
+                    else{
+                        val result=NexusPhoneReview.runWithReferences(c,pin,input,signal,allowRoute,files,grant){update->
+                            scope.launch{if(active===signal)message=update}
+                        }
+                        val continuation=NexusImprovementCampaign.delivered(c,pin,signal)
+                        listOfNotNull(result,continuation).joinToString("\n")
+                    }
                 }
-                if(!enroll){text="";refresh()}
+                if(!enroll){text="";references=emptyList();refresh()}
             }catch(e:Exception){message=if(signal.isCanceled)"Stopped. Resume the same observation ledger." else e.message?:"Review unavailable"}
             finally{active=null}
         }
     }
-    Text("Independent entailment qualification",style=MaterialTheme.typography.titleMedium)
-    Text("Enroll a separate device signing key. Only the evaluator can use these originals. Keep related material in one family.")
+    Text("Independent qualification · "+capability,style=MaterialTheme.typography.titleMedium)
+    Text("Enroll a separate device signing key. Keep all related works in one family. Only fresh independent references may be used here.")
     OutlinedButton(enabled=active==null,onClick={launch(true)}){Text("Enroll on this phone")}
-    Text("Paste one tab-separated row per case. Use family, premise, plan, statement and entailed / contradicted / unknown. Include 12 or more independent families and all labels.")
+    Text("Paste or choose one tab-separated row per case. "+
+        if(profile=="E07")"Family ⇥ premise ⇥ plan ⇥ statement ⇥ entailed / contradicted / unknown. Include all labels."
+        else NexusSealedCases.guide(profile))
+    Text(when(profile){
+        "E01","E02"->"Choose unused references committed in the approved image holdout roster. Measures the finished PNG at 32 × 32 only."
+        "E03"->"Measures mesh proportions, with topology, winding and skinning guards."
+        "E04"->"Use horizontal and vertical travel as fractions of the frame. Measures screen motion, not physical joints."
+        "E05"->"Checks measured sound against the reference, not musical intent."
+        "E06"->"Include both speech and singing. Acoustic checks do not certify words or speaker identity."
+        "E07"->"Requires no loss of a correct answer and compares half Brier loss."
+        "E08"->"Checks foreground support against the annotated rectangle, not identity."
+        else->"Include a relational assertion for each chosen Knowledge kind. Checks proposals, not downstream Knowledge behavior."
+    })
+    OutlinedButton(enabled=active==null,onClick={sheet.launch(arrayOf("text/*","application/octet-stream"))}){
+        Text("Choose case list")
+    }
     OutlinedTextField(text,{if(it.length<=1048576)text=it},enabled=active==null,maxLines=6,label={Text("Independent originals")})
-    Text("Requires complete pairs, no loss of a correct answer and ≥0.01 confidence-adjusted gain in half Brier loss. Family error budget 5%.")
-    Text("By approving I confirm these original labels are authorized and independent of learning and development. Two runs per row plus eight ledger or recovery steps. Each step allows 256 MiB memory, 16 MiB output, reads up to six times both files plus 128 MiB, and 16 billion work units plus 32 per authorized read byte.")
-    Text("Automatically use a qualified result for the entailment checker only. Leave off to retain the trial for inspection.")
+    if(media)OutlinedButton(enabled=active==null,onClick={
+        picker.launch(if(profile=="E05"||profile=="E06")arrayOf("audio/*","application/octet-stream")else arrayOf("image/*"))
+    }){Text("Choose matching references · "+references.size+" selected")}
+    val projection=remember(text,profile){
+        if(text.isBlank())null else{
+            val rows=text.lineSequence().filter{it.isNotBlank()}.take(513).map{it.split('\t')}.toList()
+            val counts=rows.groupBy{parts->when(profile){
+                "E06"->if(parts.getOrNull(3).isNullOrBlank())"speech" else "singing"
+                "E09"->parts.getOrNull(2)?.trim().orEmpty()
+                else->"families"
+            }}.mapValues{(_,cases)->cases.map{it.first().trim().lowercase().replace(Regex("\\s+")," ")}.distinct().size}
+            val least=counts.values.minOrNull()?:0
+            if(least==0)null else{
+                val lower=0.01+kotlin.math.sqrt(2.0*kotlin.math.ln(80.0*counts.size)/least)
+                counts.entries.joinToString{it.key+": "+it.value}+" · first-trial gain needed in the smallest group: at least "+
+                    String.format(java.util.Locale.ROOT,"%.3f",lower)+". Later trials require more."
+            }
+        }
+    }
+    Text("At least 12 independent families per condition. This is an intake minimum, not a pass. Complete pairs, all preservation guards and ≥0.01 confidence-adjusted gain are required. Family error budget 5%.")
+    if(projection!=null)Text(projection)
+    OutlinedTextField(memory,{if(it.length<=7&&it.all(Char::isDigit))memory=it},enabled=active==null,
+        label={Text("Memory limit per step · MiB")})
+    Text("By approving I confirm these references are permitted for independent review and separate from learning and development. Freeze now, before either arm runs. Cases retire before observation. Two runs per row plus eight ledger or recovery steps. Per step: 16 MiB output, reads up to six times both files plus 128 MiB and 2 MiB per media row, 16 billion work units plus 32 per authorized read byte.")
+    Text("Use a qualified result only for "+capability+". Leave off to retain the trial for inspection.")
     Switch(checked=route,onCheckedChange={route=it},enabled=active==null)
-    Button(enabled=active==null&&text.isNotBlank(),onClick={launch(false)}){Text("Freeze and evaluate this pair")}
+    Button(enabled=active==null&&text.isNotBlank()&&(!media||references.isNotEmpty())&&(memory.toLongOrNull()?:0)>0,
+        onClick={launch(false)}){Text("Freeze and evaluate this pair")}
     if(active==null)TextButton(onClick={launch(false,true)}){Text("Resume sealed review")}
     else TextButton(onClick={active?.cancel()}){Text("Stop review")}
     if(message.isNotEmpty())Text(message)

@@ -22,10 +22,9 @@ internal object NexusVisualKnowledge {
     private fun writingRelations(value:JSONObject?):Boolean=value!=null&&
         ((value.optJSONArray("rules")?.length()?:0)>0||
             (value.optJSONObject("semanticMemory")?.optJSONObject("signatures")?.length()?:0)>0)
-    fun list(c:Context,consumer:String="E09"):List<JSONObject>{
-        val available=files.entries(c).filter{row->
-        if(consumer=="E09"&&row.optString("profile")=="K01")row.has("title")
-        else if(consumer=="E08")row.optString("profile")=="K01"&&row.optBoolean("visual")
+    fun accepts(row:JSONObject,consumer:String):Boolean{
+        return if(consumer=="E09"&&row.optString("profile")=="K01")row.has("title")
+        else if(consumer=="E08")row.optString("profile")=="K07"||row.optString("profile")=="K01"&&row.optBoolean("visual")
         else if(consumer=="E06")row.optString("profile")=="K01"&&row.optBoolean("vocalEvidence")
         else row.optBoolean("visual")&&when(consumer){
             "E01","E02"->row.optString("profile") in setOf("K01","K02","K03","K04")
@@ -36,7 +35,9 @@ internal object NexusVisualKnowledge {
             "E09"->row.optString("profile") in roles
             else->false
         }
-        }
+    }
+    fun list(c:Context,consumer:String="E09"):List<JSONObject>{
+        val available=files.entries(c).filter{row->row.optString("profile")!="K07"&&accepts(row,consumer)}
         return if(consumer=="E08")available+NexusFirstFiles.entries(c).filter{it.optString("profile")=="K07"} else available
     }
     fun label(row:JSONObject)=row.getString("profile")+" · "+row.optString("title",row.getString("namespace")).take(80)+" · "+row.getString("revision").take(10)

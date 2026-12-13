@@ -1,0 +1,73 @@
+package com.asterion.nexus
+
+import android.os.CancellationSignal
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.runtime.*
+import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+
+/** The approval goes into the same prospective suite the learning request
+ * signs. No editable manifest, signer path or evaluator JSON is exposed. */
+@Composable
+internal fun NexusJointActivationUi(profile:String,spec:JSONObject,idle:Boolean,
+                                  persist:((CancellationSignal)->JSONObject)->Unit){
+    if(profile=="E09")return // Creator emits Knowledge; it does not consume this form input.
+    val c=LocalContext.current.applicationContext
+    val binding=spec.optJSONObject("jointKnowledge")
+    fun pins(side:String):Map<String,String>{
+        val vector=binding?.optJSONObject(side)?:return emptyMap()
+        return vector.keys().asSequence().associateWith{vector.getString(it)}
+    }
+    val original=pins("before")
+    val proposed=pins("after")
+    var show by remember(profile,spec){mutableStateOf(false)}
+    if(original.isNotEmpty()){
+        Text("Default Knowledge if independently qualified",style=MaterialTheme.typography.titleSmall)
+        for((role,sha) in original)Text(role.substringBefore(':')+" · "+sha.take(12)+" → "+proposed.getValue(role).take(12))
+        Text("Applies to compatible direct production forms only. The Library and other tools keep their own editions.")
+    }
+    if(spec.optBoolean("automatic"))return
+    TextButton(enabled=idle,onClick={show=!show}){Text(if(show)"Close Knowledge selection" else "Bind Knowledge to this comparison")}
+    if(!show)return
+    var candidates by remember(spec){mutableStateOf<List<JSONObject>?>(null)}
+    var error by remember(spec){mutableStateOf("")}
+    var before by remember(spec){mutableStateOf(original)}
+    var after by remember(spec){mutableStateOf(proposed)}
+    var page by remember(spec){mutableIntStateOf(0)}
+    LaunchedEffect(profile,spec){
+        try{candidates=withContext(Dispatchers.IO){NexusJointActivation.proposals(c,profile)}}
+        catch(cancel:CancellationException){throw cancel}
+        catch(e:Exception){error=e.message?:"Retained Knowledge is unavailable"}
+    }
+    Text("Choose the exact revisions to compare. The baseline uses the existing binding or the selected Library edition. The new edition must be independently measured with this producer and its embedded interpreter. A local probe alone cannot authorize it.")
+    if(error.isNotEmpty())Text(error)
+    val rows=candidates
+    if(rows!=null){
+        val heads=rows.filter{it.optBoolean("selected")}.associate{NexusJointActivation.key(it) to it.getString("sha256")}
+        if(rows.isEmpty())Text("No compatible Knowledge yet.")
+        if(page>0)TextButton(onClick={page--}){Text("Previous editions")}
+        for(row in rows.drop(page*8).take(8)){
+            val role=NexusJointActivation.key(row)
+            val sha=row.getString("sha256")
+            val baseline=original[role]?:heads[role]
+            val chosen=after[role]==sha
+            TextButton(enabled=idle&&baseline!=null,onClick={
+                if(chosen){before=before-role;after=after-role}
+                else{before=before+(role to checkNotNull(baseline));after=after+(role to sha)}
+            }){Text((if(chosen)"Remove · " else "Use · ")+NexusVisualKnowledge.label(row)+" · "+sha.take(12))}
+        }
+        if((page+1)*8<rows.size)TextButton(onClick={page++}){Text("More editions")}
+        if(after.isNotEmpty())TextButton(enabled=idle,onClick={before=emptyMap();after=emptyMap()}){Text("Clear proposed defaults")}
+        if(before!=original||after!=proposed)Text("Unsaved selections are not included when freezing cases.")
+        OutlinedButton(enabled=idle&&(before!=original||after!=proposed),onClick={
+            val old=JSONObject(before);val next=JSONObject(after)
+            persist{signal->NexusJointActivation.propose(c,profile,spec,old,next,signal)}
+        }){Text("Save selection before freezing")}
+    }
+}
