@@ -367,6 +367,53 @@ internal object NexusPhoneReview {
         require(result.getString("revision")==selected.revision)
         note+" · "+selected.revision.take(12)+"\n"+result.getString("label")
     }
+    fun produce(c:Context,profile:String,input:JSONObject,image:Uri?,signal:CancellationSignal):String{
+        require(profile!="E07")
+        val condition=when(profile){
+            "E06"->if(input.getJSONArray("notes").length()==0)"speech" else "singing"
+            "E09"->input.getString("argument")
+            else->"independent-family"
+        }
+        return routed(c,profile,signal,condition){selected,note->
+            val route=store.scopedRoute(c,profile,checkNotNull(store.scopedCapability(profile)))
+                ?.takeIf{it.getString("candidate")==selected.sha}
+            val provenance=JSONObject().put("schema","nexus.fixed-production/1").put("producer",selected.sha)
+                .put("revision",selected.revision).put("condition",condition).put("zeroSeed",true)
+                .put("operation",store.scopedCapability(profile)).put("instructionDigest",p.digest(input))
+            if(route!=null)provenance.put("certificate",route.getString("certificate")).put("allocation",route.getString("allocation"))
+                .put("baseline",route.getString("baseline"))
+            val request=JSONObject().put("method","nativeScopedProduction").put("profile",profile)
+                .put("expected",selected.revision).put("case",input)
+            if(profile=="E08"){
+                val view=NexusVisualKnowledge.projection(c,checkNotNull(image),signal)
+                request.put("image",NexusProductionComparison.localizationTensor(view))
+                provenance.put("source",view.getString("sha256"))
+            }
+            NexusVisualKnowledge.read(c,selected,signal){native->
+                val output=JSONObject(native.request(request.toString()))
+                signal.throwIfCanceled()
+                if(route!=null){
+                    enrolled(c,profile)
+                    require(p.same(route,checkNotNull(store.scopedRoute(c,profile,checkNotNull(store.scopedCapability(profile))))))
+                }
+                if(profile=="E08"){
+                    require(output.getString("revision")==selected.revision&&!output.getBoolean("canonicalWrite")&&
+                        !output.getBoolean("qualityAccepted")&&p.sha.matches(output.getString("outputDigest")))
+                    provenance.put("outputDigest",output.getString("outputDigest"))
+                    NexusIntegratedResults.retainMask(c,selected,output.getJSONObject("maskLogits"),provenance,signal)
+                }else{
+                    require(output.getString("sourceRevision")==selected.revision&&p.sha.matches(output.getString("operationDigest")))
+                    require((output.optJSONArray("artifacts")?.length()?:0)>0||
+                        profile=="E09"&&(output.optJSONArray("objects")?.length()?:0)>0){"The producer returned no retainable output"}
+                    // E09 delivers a proposal record only. Knowledge signing
+                    // and K07 decisions remain in their normal owner flows.
+                    NexusIntegratedResults.retain(c,selected,native,output.put("scopedProduction",provenance).toString(),signal)
+                }
+            }
+            note+" · "+selected.revision.take(12)+"\nSaved in Results."
+        }
+    }
+
     fun preview(c:Context,profile:String,input:JSONObject,image:Uri?,signal:CancellationSignal):JSONObject{
         require(profile!="E07")
         val condition=when(profile){

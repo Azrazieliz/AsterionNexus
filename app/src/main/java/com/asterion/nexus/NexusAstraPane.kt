@@ -276,6 +276,9 @@ internal object NexusAstraProfiles {
             if(projectId.isNotBlank())TextButton(onClick={showProjectFiles=true}){Text("Files")}
             if(integrated)TextButton(onClick={activity.startActivity(NexusExecutableLearningActivity.intent(activity,mode.profile))}){Text("Learn")}
             else if(selectedUri.isNotEmpty())TextButton(onClick={chooseFile()}){Text("Change file")}
+            if(integrated)TextButton(onClick={activity.startActivity(NexusExecutableLearningActivity.production(activity,mode.profile))}){
+                Text(if(mode.profile=="E07")"Check statement" else "Fixed-seed production")
+            }
             if(integrated)TextButton(onClick={activity.startActivity(NexusExecutableResultsActivity.intent(activity,mode.profile))}){Text("Results")}
         }
         if(failure.isNotEmpty())Text(failure,color=MaterialTheme.colorScheme.error,modifier=Modifier.padding(8.dp))

@@ -260,6 +260,19 @@ internal object NexusIntegratedResults {
         if(spans!=null)require(spans.length() in 1..256&&spans.length()==handles?.length())
         return ObservationPages(source,saved.bytes,spans,handles)
     }
+    fun retainMask(c:Context,pin:NexusPrivateReviewSource.Binding,mask:JSONObject,provenance:JSONObject,signal:CancellationSignal){
+        require(pin.profile=="E08")
+        val tmp=File.createTempFile("foreground-", ".pending", c.cacheDir)
+        try{
+            val observation=JSONObject().put("type","foreground-localization").put("maskLogits",mask)
+                .put("classification",JSONObject.NULL).put("canonicalWrite",false).put("provenance",provenance)
+            val bytes=p.utf8(JSONObject().put("schema","nexus.retained-semantic-output/1")
+                .put("records",JSONArray().put(observation)).toString())
+            require(bytes.size.toLong()<=minOf(METADATA,grant(c,pin)))
+            tmp.writeBytes(bytes)
+            retainStream(c,pin,tmp,p.copy(provenance).put("executable",pin.sha),"json","application/json","Foreground mask · no identification",signal)
+        }finally{tmp.delete()}
+    }
     fun retainCanvas(c:Context,pin:NexusPrivateReviewSource.Binding,source:File,record:JSONObject,signal:CancellationSignal?=null){
         require(pin.kind=="integrated"&&pin.profile in setOf("E01","E02"))
         retainStream(c,pin,source,record,"png","image/png","Canvas ${record.getInt("width")} × ${record.getInt("height")}",signal)

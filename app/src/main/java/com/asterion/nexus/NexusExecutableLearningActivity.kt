@@ -19,6 +19,8 @@ import androidx.compose.ui.unit.dp
  * are reused; no file, package signing key or issuance grant is requested. */
 class NexusExecutableLearningActivity : ComponentActivity() {
     companion object {
+        private const val PRODUCTION="nexus.fixed-production"
+        fun production(c:Context,profile:String)=intent(c,profile).putExtra(PRODUCTION,true)
         private const val PROFILE = "nexus.integrated.learning-profile"
         fun intent(c: Context, profile: String): Intent {
             require(profile in NexusIntegratedExecutables.profiles)
@@ -34,7 +36,17 @@ class NexusExecutableLearningActivity : ComponentActivity() {
                 val protected = remember { mutableSetOf<Uri>() }
                 val protect: (Uri) -> Unit = { protected.add(it) }
                 var writing by remember { mutableStateOf(profile == "E07") }
-                if (writing) {
+                if(intent.getBooleanExtra(PRODUCTION,false)){
+                    Surface(Modifier.fillMaxSize()){
+                        Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(18.dp),
+                            verticalArrangement=Arrangement.spacedBy(12.dp)){
+                            TextButton(onClick={finish()}){Text("‹  Workspace")}
+                            Text(NexusInitialBaselines.profiles.getValue(profile),style=MaterialTheme.typography.headlineSmall)
+                            if(profile=="E07")NexusEntailmentUi() else NexusScopedOperationsUi(profile,true)
+                            TextButton(onClick={startActivity(NexusExecutableResultsActivity.intent(this@NexusExecutableLearningActivity,profile))}){Text("Open Results")}
+                        }
+                    }
+                } else if (writing) {
                     NexusFirstWritingPage(protect) { writing = false }
                 } else Surface(Modifier.fillMaxSize()) {
                     Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState())

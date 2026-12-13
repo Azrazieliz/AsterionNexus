@@ -81,12 +81,12 @@ private object ScopedProduction {
 }
 
 @Composable
-internal fun NexusScopedOperationsUi(profile:String){
+internal fun NexusScopedOperationsUi(profile:String,workspace:Boolean=false){
     val capability=NexusIntegratedExecutables.scopedCapability(profile)?:return
     if(profile=="E07")return
     val c=LocalContext.current.applicationContext
     val scope=rememberCoroutineScope()
-    var expanded by remember(profile){mutableStateOf(false)}
+    var expanded by remember(profile){mutableStateOf(workspace)}
     var brief by remember(profile){mutableStateOf("")}
     var argument by remember(profile){mutableStateOf(when(profile){"E04"->"24";"E09"->"K01";else->""})}
     var notes by remember(profile){mutableStateOf("")}
@@ -105,7 +105,7 @@ internal fun NexusScopedOperationsUi(profile:String){
             catch(e:Exception){false}
         }
     }
-    fun produce(restore:Boolean){
+    fun produce(restore:Boolean,save:Boolean=false){
         val signal=CancellationSignal()
         active=signal
         playing?.cancel()
@@ -118,6 +118,9 @@ internal fun NexusScopedOperationsUi(profile:String){
         scope.launch{
             try{
                 if(restore)message=withContext(Dispatchers.IO){NexusPhoneReview.restore(c,profile)}
+                else if(save)message=withContext(Dispatchers.IO){
+                    NexusPhoneReview.produce(c,profile,ScopedProduction.input(profile,input,arg,score),source,signal)
+                }
                 else{
                     val result=withContext(Dispatchers.IO){
                         val row=ScopedProduction.input(profile,input,arg,score)
@@ -132,10 +135,12 @@ internal fun NexusScopedOperationsUi(profile:String){
         }
     }
     TextButton(onClick={expanded=!expanded}){
-        Text("Preview · "+capability.replace('-',' ')+if(routed)" · independently routed" else "")
+        Text("Create · "+capability.replace('-',' ')+if(routed)" · independently routed" else "")
     }
     if(!expanded)return
-    Text("One fixed-seed operation with no extra Knowledge. Other workspaces stay on the original edition.")
+    Text("Uses the reviewed fixed seed without additional Knowledge. The full edition remains available for custom work.")
+    if(profile=="E09")Text("Saves the complete proposal. Issue Knowledge separately.")
+    if(profile=="E08")Text("Saves all foreground mask logits. Identity and taxonomy are unchanged.")
     if(routed){
         Text("Each request first replays one retired case privately. Changed output restores the original edition.")
         TextButton(enabled=active==null,onClick={produce(true)}){Text("Restore original operation")}
@@ -154,7 +159,10 @@ internal fun NexusScopedOperationsUi(profile:String){
     if(profile=="E08")OutlinedButton(enabled=active==null,onClick={picker.launch(arrayOf("image/*"))}){
         Text(if(image==null)"Choose an opaque image" else "Change image")
     }
-    Button(enabled=active==null&&brief.isNotBlank()&&(profile!="E08"||image!=null),onClick={produce(false)}){
+    Button(enabled=active==null&&brief.isNotBlank()&&(profile!="E08"||image!=null),onClick={produce(false,true)}){
+        Text(if(routed)"Replay, create and save" else "Create and save")
+    }
+    OutlinedButton(enabled=active==null&&brief.isNotBlank()&&(profile!="E08"||image!=null),onClick={produce(false)}){
         Text(if(routed)"Replay and preview" else "Preview")
     }
     if(active!=null)TextButton(onClick={active?.cancel()}){Text("Stop")}
