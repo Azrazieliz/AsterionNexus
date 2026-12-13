@@ -84,7 +84,7 @@ internal object NexusCreatorWriting {
         return NexusIntegratedExecutables.learningLease(c,"E07") {
             NexusIntegratedExecutables.learning(c,"E07",selection.job,"running","Learning from approved Writing originals")
             try {
-                val result=advance(c,selection,signal,progress)
+                val result=NexusPhoneBudget.exclusive(c,signal){advance(c,selection,signal,progress)}
                 NexusIntegratedExecutables.learning(c,"E07",selection.job,
                     if(result.getBoolean("complete"))"learned" else "paused",
                     if(result.getBoolean("complete"))"Learned checkpoint retained" else "Paused at a signed checkpoint",result)

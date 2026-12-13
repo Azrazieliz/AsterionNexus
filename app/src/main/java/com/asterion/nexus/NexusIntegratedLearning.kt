@@ -100,7 +100,7 @@ internal object NexusIntegratedLearning {
                     if(index==jobs.size)operation()
                     else NexusCreatorDrafts(c,jobs[index]).exclusive{leased(index+1,operation)}
                 }
-                leased(0){
+                leased(0){ NexusPhoneBudget.exclusive(c,signal){
                     val target=input(c,learned,signal)
                     val writing=resolver?.let{input(c,it,signal)}
                     val namespace=NexusIntegratedExecutables.identity(c,profile)
@@ -199,7 +199,7 @@ internal object NexusIntegratedLearning {
                             else if(profile !in setOf("E01","E02"))NexusProductionComparison.evaluate(c,retained.binding,signal)
                         }
                     } finally {source.delete();candidate.delete()}
-                }
+                }}
             }
         }
     }

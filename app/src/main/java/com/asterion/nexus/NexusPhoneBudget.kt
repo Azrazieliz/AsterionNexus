@@ -12,11 +12,44 @@ import androidx.compose.ui.platform.LocalContext
 import kotlinx.coroutines.*
 import org.json.JSONObject
 import java.io.File
+import java.io.RandomAccessFile
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.flow.MutableStateFlow
 
 /** Existing volumes and immutable checkpoints are already reflected in usableSpace.
  * No disk estimate is used to size a native tensor or enable a backend. */
 internal object NexusPhoneBudget {
     private const val MIB=1L shl 20
+    private val busy=AtomicBoolean(false)
+    private val versions=MutableStateFlow<Map<String,Long>>(emptyMap())
+    @Synchronized fun changed(profile:String){
+        versions.value=versions.value+(profile to ((versions.value[profile]?:0L)+1L))
+    }
+    @Composable fun version(profile:String):Long=versions.collectAsState().value[profile]?:0L
+
+    // Fail without waiting while a caller holds a profile or draft lease.
+    // The local guard also prevents closing a competing descriptor for
+    // this process's POSIX lock. Process death releases both reservations.
+    fun <T> exclusive(c:Context,signal:CancellationSignal,action:()->T):T {
+        signal.throwIfCanceled()
+        val message="Another learning or preparation job is using the phone. Resume when it finishes."
+        check(busy.compareAndSet(false,true)){message}
+        try{
+            val file=File(c.noBackupFilesDir.canonicalFile,"nexus-learning-capacity.lock")
+            require(file.canonicalFile==file&&(!file.exists()||file.isFile))
+            return RandomAccessFile(file,"rw").use { handle ->
+                checkNotNull(handle.channel.tryLock()){message}.use {
+                    ready(c,signal)
+                    action()
+                }
+            }
+        }finally{busy.set(false)}
+    }
+    fun beforeSlice(c:Context,signal:CancellationSignal,job:String,maximum:Long){
+        ready(c,signal)
+        NexusCreatorSpans.admit(c.noBackupFilesDir.canonicalFile,job,maximum,signal)
+        signal.throwIfCanceled()
+    }
     fun reserve(base:File)=maxOf(64*MIB,base.usableSpace/20)
     fun spendable(base:File)=(base.usableSpace-reserve(base)).coerceAtLeast(0)
     data class Edition(val source:Long,val candidate:Long) {
@@ -75,7 +108,7 @@ internal fun NexusEditionBudgetUi(profile:String){
     var status by remember(profile){mutableStateOf("")}
     var task by remember(profile){mutableStateOf<CancellationSignal?>(null)}
     DisposableEffect(profile){onDispose{task?.cancel()}}
-    LaunchedEffect(profile){
+    LaunchedEffect(profile,NexusPhoneBudget.version(profile)){
         checkpoint=withContext(Dispatchers.IO){
             NexusIntegratedExecutables.acquisition(c,profile)?.takeIf{it.optBoolean("complete")}?.getString("checkpointSha256")
         }

@@ -48,18 +48,20 @@ internal class NexusCreatorSpans(private val root: File, create: Boolean = true)
         /** Current free space admits work; it never changes the approved cap.
          * Already retained spans count towards the same job's fixed grant so
          * reopening a partially completed job does not require a second copy. */
-        fun admit(base: File, job: String, maximum: Long) {
+        fun admit(base: File, job: String, maximum: Long, signal:android.os.CancellationSignal?=null) {
             range(maximum)
             require(NexusCorpusProtocol.uuid.matches(job) && base.canonicalFile == base && base.isDirectory)
             val retained = File(base, "nexus-creator-components/$job/spans")
             require(retained.canonicalFile == retained)
             var occupied = 0L
-            var files = 0
+            var files = 0L
+            val entryLimit=maxOf(100_000L,maximum shr 16)
             if (retained.exists()) {
                 require(Files.isDirectory(retained.toPath(), LinkOption.NOFOLLOW_LINKS))
                 Files.newDirectoryStream(retained.toPath()).use { entries ->
                     for (entry in entries) {
-                        require(++files <= 100_000) { "The retained learning directory exceeds the native file index limit" }
+                        signal?.throwIfCanceled()
+                        require(++files <= entryLimit) { "The retained learning directory exceeds the native file index limit" }
                         require(Files.isRegularFile(entry, LinkOption.NOFOLLOW_LINKS))
                         occupied = Math.addExact(occupied, Files.size(entry))
                     }

@@ -687,7 +687,7 @@ internal object NexusCreatorTraining {
         val id = NexusGenesisWriting.admit(reviewed, false)
         approve()
         val maximum=NexusCreatorSpans.approvedMaximum(reviewed)
-        NexusCreatorSpans.admit(c.noBackupFilesDir.canonicalFile,id,maximum)
+        NexusCreatorSpans.admit(c.noBackupFilesDir.canonicalFile,id,maximum,signal)
         val journal = Journal(c, id, fullWriting = true)
         val recovered=journal.recover(c,"E07",maximum,signal)
         val signed=journal.staged(0)?.json()
@@ -733,7 +733,7 @@ internal object NexusCreatorTraining {
             approve()
             val next = step + NexusGenesisWriting.SLICE
             val pending = journal.staged(next)
-            val bytes = pending?.raw ?: run { NexusPhoneBudget.ready(c,signal); advanceStored(journal,head.approved,previous,parent) }
+            val bytes = pending?.raw ?: run { NexusPhoneBudget.beforeSlice(c,signal,id,maximum); advanceStored(journal,head.approved,previous,parent) }
             require(bytes.size in 1..RESULT)
             signal.throwIfCanceled()
             NexusGenesisWriting.checkpoint(head.request, JSONObject(NexusGenesisInput.exact(bytes, RESULT)),
@@ -810,7 +810,7 @@ internal object NexusCreatorTraining {
         return NexusIntegratedExecutables.learningLease(c,intake.profile) {
             NexusIntegratedExecutables.learning(c,intake.profile,intake.job,"running","Learning from approved originals")
             try {
-                val result=advanceFull(c,intake,signal,progress)
+                val result=NexusPhoneBudget.exclusive(c,signal){advanceFull(c,intake,signal,progress)}
                 NexusIntegratedExecutables.learning(c,intake.profile,intake.job,
                     if(result.getBoolean("complete"))"learned" else "paused",
                     if(result.getBoolean("complete"))"Learned checkpoint retained" else "Paused at a signed checkpoint",result)
@@ -840,7 +840,7 @@ internal object NexusCreatorTraining {
             signal.throwIfCanceled()
         }
         authorize()
-        NexusCreatorSpans.admit(c.noBackupFilesDir.canonicalFile,id,maximum)
+        NexusCreatorSpans.admit(c.noBackupFilesDir.canonicalFile,id,maximum,signal)
         val drafts = NexusCreatorDrafts(c, id)
         return drafts.exclusive {
             val journal = Journal(c,id,full=route)
@@ -907,7 +907,7 @@ internal object NexusCreatorTraining {
                     route.roles[(next - 1) % route.roles.size].replace('-', ' '))
                 authorize()
                 val pending = journal.staged(next)
-                val bytes = pending?.raw ?: run { NexusPhoneBudget.ready(c,signal); advanceStored(journal,head.approved,previous,parent) }
+                val bytes = pending?.raw ?: run { NexusPhoneBudget.beforeSlice(c,signal,id,maximum); advanceStored(journal,head.approved,previous,parent) }
                 signal.throwIfCanceled()
                 NexusFullAcquisition.checkpoint(route, head.request, JSONObject(NexusGenesisInput.exact(bytes, RESULT)),
                     next, requestSha, signerSha, previous?.let { sha(it.raw) })

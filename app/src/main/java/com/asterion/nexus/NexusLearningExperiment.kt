@@ -117,7 +117,7 @@ internal fun NexusLearningExperimentUi(profile:String){
     val c=LocalContext.current.applicationContext
     var history by remember(profile){mutableStateOf("")}
     DisposableEffect(profile){onDispose{NexusLearningExperiment.arm(profile,false);NexusLearningExperiment.work(profile,null)}}
-    LaunchedEffect(profile){
+    LaunchedEffect(profile,NexusPhoneBudget.version(profile)){
         history=withContext(Dispatchers.IO){
             val summary=NexusIntegratedExecutables.acquisition(c,profile)?.optJSONObject("optimizerExperiments")
             if(summary==null)"" else "Last acquisition · ${summary.getInt("observed")} paired experiments · ${summary.getInt("reduced")} smaller updates · ${summary.getInt("guarded")} cross-role checks"

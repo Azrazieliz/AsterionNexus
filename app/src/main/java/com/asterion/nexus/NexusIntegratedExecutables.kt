@@ -1075,6 +1075,7 @@ internal object NexusIntegratedExecutables {
             }
             write(File(directory, "identity.json"), identity)
         }
+        if(phase=="learned"&&checkpoint!=null)NexusPhoneBudget.changed(profile)
     }
     fun recover(c: Context) {
         initialize(c)
