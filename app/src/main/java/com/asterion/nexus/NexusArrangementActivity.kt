@@ -25,6 +25,8 @@ class NexusArrangementActivity:ComponentActivity(){
         val scope=rememberCoroutineScope()
         var brief by remember{mutableStateOf("")}
         var score by remember{mutableStateOf("")}
+        var search by remember{mutableStateOf(false)}
+        var maximum by remember{mutableStateOf("256")}
         var tempo by remember{mutableStateOf("120")}
         var beats by remember{mutableStateOf("4")}
         var bars by remember{mutableStateOf("1")}
@@ -54,8 +56,15 @@ class NexusArrangementActivity:ComponentActivity(){
                     Checkbox(chosen===a,{chosen=if(it)a else null},enabled=idle)
                     Text(NexusVisualKnowledge.label(a))
                 }
-                Text("Repeat identical settings to resume. Each new window reads the prior 512 stereo frames. The retained WAV uses 16 kHz, 24-bit PCM.")
-                if(idle)Button(enabled=brief.isNotBlank()&&score.isNotBlank()&&seed.isNotBlank(),onClick={
+                Row{
+                    Checkbox(search,{search=it},enabled=idle)
+                    Text("Reconsider earlier sections across the whole score. Keep up to four paths including the original. This can take up to 16 scoring calls per section.")
+                }
+                OutlinedTextField(maximum,{maximum=it.take(4)},enabled=idle,label={Text("Limit per WAV in MiB · 1–4096")})
+                Text("Repeat identical settings to resume. Allow space for two copies, the window journal and recovery reserve. Audio uses the acquired sample rate and channel count with 24-bit PCM.")
+                val approved=maximum.toLongOrNull()?.takeIf{it in 1L..4096L}
+                if(approved!=null)Text("Up to ${approved*2} MiB for both copies before journal space.")
+                if(idle)Button(enabled=approved!=null&&brief.isNotBlank()&&score.isNotBlank()&&seed.isNotBlank(),onClick={
                     val signal=CancellationSignal()
                     job=signal;status="Opening the acquired Sound edition"
                     scope.launch{
@@ -63,7 +72,7 @@ class NexusArrangementActivity:ComponentActivity(){
                             val lines=score.lines().filter{it.isNotBlank()}
                             val options=listOf(tempo,beats,bars).map{it.trim().toInt()}
                             withContext(Dispatchers.IO){
-                                NexusArrangement.run(applicationContext,pin,brief.trim(),lines,options[0],options[1],options[2],seed,chosen,signal){step->
+                                NexusArrangement.run(applicationContext,pin,brief.trim(),lines,options[0],options[1],options[2],seed,chosen,signal,search,requireNotNull(approved) shl 20){step->
                                     scope.launch(Dispatchers.Main){if(job===signal)status=step}
                                 }
                             }

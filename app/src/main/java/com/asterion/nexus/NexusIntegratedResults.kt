@@ -140,16 +140,20 @@ internal object NexusIntegratedResults {
         require(pin.kind=="integrated"&&pin.profile in setOf("E01","E02"))
         retainStream(c,pin,source,record,"png","image/png","Canvas ${record.getInt("width")} × ${record.getInt("height")}")
     }
-    fun retainSound(c:Context,pin:NexusPrivateReviewSource.Binding,source:File,record:JSONObject){
+    private fun streamLimit(profile:String,mime:String,record:JSONObject):Long{
+        if(profile!="E05"||mime!="audio/wav"||record.optString("schema")!="nexus.sound-arrangement/3"||!record.has("maximumWaveBytes"))return MAX
+        return p.integer(record,"maximumWaveBytes",1L shl 20,1L shl 32)
+    }
+    fun retainSound(c:Context,pin:NexusPrivateReviewSource.Binding,source:File,record:JSONObject,signal:CancellationSignal?=null){
         require(pin.kind=="integrated"&&pin.profile=="E05")
-        retainStream(c,pin,source,record,"wav","audio/wav","Arrangement · ${record.getInt("bars")} bars")
+        retainStream(c,pin,source,record,"wav","audio/wav","Arrangement · ${record.getInt("bars")} bars",signal)
     }
     fun retainSurface(c:Context,pin:NexusPrivateReviewSource.Binding,source:File,record:JSONObject){
         require(pin.kind=="integrated"&&pin.profile=="E03")
         retainStream(c,pin,source,record,"glb","model/gltf-binary","Stereo surface · "+record.getInt("triangles")+" triangles")
     }
     private fun retainStream(c:Context,pin:NexusPrivateReviewSource.Binding,source:File,record:JSONObject,
-                             suffix:String,mime:String,title:String){
+                             suffix:String,mime:String,title:String,signal:CancellationSignal?=null){
         require(record.getString("revision")==pin.revision&&record.getString("executable")==pin.sha)
         NexusIntegratedExecutables.retained(c,pin)
         val id=UUID.randomUUID().toString()
@@ -158,13 +162,18 @@ internal object NexusIntegratedResults {
         try{
             val target=File(dir,"output-0.$suffix")
             val digest=MessageDigest.getInstance("SHA-256")
-            require(source.length() in 1..MAX)
+            val maximum=streamLimit(pin.profile,mime,record)
+            require(source.length() in 1..maximum)
             target.outputStream().use{out->
                 source.inputStream().use{input->
                     val buf=ByteArray(131072)
+                    var copied=0L
                     while(true){
+                        signal?.throwIfCanceled()
                         val n=input.read(buf)
                         if(n<0)break
+                        copied+=n
+                        require(copied<=maximum)
                         digest.update(buf,0,n);out.write(buf,0,n)
                     }
                 }
@@ -211,7 +220,8 @@ internal object NexusIntegratedResults {
                 require(row.getString("schema")=="nexus.generated-content/1"&&row.getString("id")==id&&
                     row.getString("profile") in NexusIntegratedExecutables.profiles)
                 val files=row.getJSONArray("files");require(files.length() in 1..256)
-                var left=MAX
+                var left=if(files.length()==1)streamLimit(row.getString("profile"),files.getJSONObject(0).getString("mime"),
+                    row.optJSONObject("nativeResult")?:JSONObject())else MAX
                 for(i in 0 until files.length()){
                     val f=files.getJSONObject(i);val name=f.getString("file")
                     require(name.matches(Regex("output-[0-9]+\\.(png|apng|wav|glb|txt|json)")))

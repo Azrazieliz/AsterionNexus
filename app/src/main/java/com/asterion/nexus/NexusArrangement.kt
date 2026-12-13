@@ -17,10 +17,11 @@ internal object NexusArrangement {
     private val p=NexusCorpusProtocol
     private fun header(frames:Int,rate:Int,channels:Int)=ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN).apply{
         val stride=Math.multiplyExact(3,channels)
-        val bytes=Math.multiplyExact(stride,frames)
-        put("RIFF".toByteArray());putInt(Math.addExact(36,bytes));put("WAVEfmt ".toByteArray());putInt(16)
+        val bytes=Math.multiplyExact(stride.toLong(),frames.toLong())
+        require(bytes<=0xffff_ffffL-36)
+        put("RIFF".toByteArray());putInt((36L+bytes).toInt());put("WAVEfmt ".toByteArray());putInt(16)
         putShort(1);putShort(channels.toShort());putInt(rate);putInt(Math.multiplyExact(stride,rate));putShort(stride.toShort());putShort(24)
-        put("data".toByteArray());putInt(bytes)
+        put("data".toByteArray());putInt(bytes.toInt())
     }.array()
     private fun prefix(file:RandomAccessFile,frames:Int,extent:Int,channels:Int):JSONArray{
         require(frames>=0&&extent>0&&channels>0)
@@ -37,7 +38,7 @@ internal object NexusArrangement {
     }
 
     fun run(c:Context,pin:NexusPrivateReviewSource.Binding,brief:String,lines:List<String>,bpm:Int,beats:Int,bars:Int,
-            seed:String,artist:JSONObject?,signal:CancellationSignal,progress:(String)->Unit){
+            seed:String,artist:JSONObject?,signal:CancellationSignal,search:Boolean=false,maximumWave:Long=256L shl 20,progress:(String)->Unit){
         require(pin.profile=="E05"&&pin.kind=="integrated")
         require(brief.isNotBlank()&&seed.isNotBlank())
         require(bpm in 30..300&&beats in 1..16&&bars in 1..128&&lines.size in 1..128)
@@ -69,13 +70,24 @@ internal object NexusArrangement {
             }
             fun end(i:Int)=(i.toLong()*bars*beats*60*rate+bpm/2)/bpm
             val frames=end(sections.size);val stride=Math.multiplyExact(3,channels)
-            require(frames in 1..minOf(rate*1800L,(Int.MAX_VALUE-36L)/stride)){
-                "Keep this arrangement within the duration and PCM container resource allowance"
+            require(maximumWave in (1L shl 20)..(1L shl 32))
+            require(frames in 1..minOf(Int.MAX_VALUE.toLong(),(0xffff_ffffL-36)/stride)){
+                "The arrangement exceeds this RIFF data field. Shorten it or reduce the channel count."
             }
+            val waveBytes=44L+frames*stride
+            require(waveBytes<=maximumWave){"Allow at least ${(waveBytes+1048575) shr 20} MiB per WAV"}
+            val minWindow=(window-prefixFrames-minOf(prefixFrames/4,(window-prefixFrames-2)/2)).coerceAtLeast(1)
+            val records=(frames+minWindow-1)/minWindow+sections.size
+            val peak=2*waveBytes+36L*records+(8L shl 20)
+            progress("WAV $waveBytes bytes · peak including journal and retained copy $peak bytes")
+            if(maximumWave!=(256L shl 20))record.put("maximumWaveBytes",maximumWave)
+            NexusPhoneBudget.ready(c,signal)
             record.put("layout",layout).put("frames",frames).put("sampleRate",rate).put("channels",channels)
             val planned=mutableListOf<String>()
             val comparisons=JSONArray()
-            for((i,options) in sections.withIndex()){
+            if(search){
+                planned.addAll(NexusArrangementSearch.plan(sections,formCapacity,record,signal,progress,::invoke))
+            }else for((i,options) in sections.withIndex()){
                 progress("Considering section ${i+1} of ${sections.size}")
                 var retained=options.first()
                 var formLoss=Double.POSITIVE_INFINITY
@@ -106,7 +118,9 @@ internal object NexusArrangement {
             RandomAccessFile(journal,"rw").use{log->
                 (log.channel.tryLock()?:error("Arrangement in use")).use{
                     RandomAccessFile(wave,"rw").use{pcm->
-                        require(dir.usableSpace+pcm.length()>2L*stride*frames+(64L shl 20)){"Insufficient working space"}
+                        require(NexusPhoneBudget.spendable(dir)+minOf(pcm.length(),waveBytes)+minOf(log.length(),36L*records)>=peak){
+                            "Insufficient working space for the WAV, journal, retained copy and recovery reserve"
+                        }
                         pcm.seek(0);pcm.write(header(frames.toInt(),rate,channels))
                         var position=0;var section=0;var ordinal=0
                         var chain=MessageDigest.getInstance("SHA-256").digest(p.utf8(key))
@@ -130,6 +144,7 @@ internal object NexusArrangement {
                                 require(chain.contentEquals(expected)){"Arrangement journal differs from recorded samples"}
                                 position+=n
                             }else{
+                                if(ordinal%16==0)NexusPhoneBudget.ready(c,signal)
                                 val q=JSONObject().put("mode","continue").put("score",planned[section])
                                     .put("seed",p.digest("$key/$position")).put("knowledge",knowledge)
                                 if(position>0)q.put("prefix",prefix(pcm,position,prefixFrames,channels))
@@ -168,7 +183,8 @@ internal object NexusArrangement {
                         pcm.setLength(44+stride*frames);pcm.fd.sync();log.fd.sync()
                         signal.throwIfCanceled()
                         record.put("chain",p.hex(chain)).put("windows",ordinal)
-                        NexusIntegratedResults.retainSound(c,pin,wave,record)
+                        require(NexusPhoneBudget.spendable(dir)>=waveBytes+(8L shl 20)){"Keep the completed journal and free space for the retained WAV"}
+                        NexusIntegratedResults.retainSound(c,pin,wave,record,signal)
                         log.setLength(0);log.fd.sync();pcm.setLength(0)
                     }
                 }
