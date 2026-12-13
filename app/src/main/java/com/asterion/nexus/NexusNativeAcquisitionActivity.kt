@@ -809,6 +809,11 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                         actual.optJSONObject("verification")?.optJSONObject("downstream")?.takeIf{it.has("matchedComparisons")}?.let{result->
                             Text("Consumer output changed in "+result.getLong("changedOutputs")+" of "+result.getLong("matchedComparisons")+
                                 " matched comparisons. Unmatched attempts · "+result.getLong("unmatchedAttempts"))
+                            result.optJSONObject("referenceCases")?.let { measures ->
+                                Text("Independent reference floor met in "+measures.getInt("metFloor")+" of "+
+                                    measures.getInt("required")+" consumer cases · "+measures.getInt("incomplete")+" incomplete")
+                                Text("Each measured case must preserve every labelled outcome and meet its minimum mean gain against every control.")
+                            }
                             Text("A changed output alone establishes no improvement. The independent utility verdict still applies.")
                             NexusNativeReceiptDetails(result,"Observed consumer contrasts")
                         }
