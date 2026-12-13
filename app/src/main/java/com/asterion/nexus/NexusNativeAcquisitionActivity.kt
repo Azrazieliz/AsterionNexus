@@ -777,6 +777,12 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                     }
                     creatorReceipt?.let{actual->
                         NexusNativeReceiptCard(actual)
+                        actual.optJSONObject("verification")?.optJSONObject("downstream")?.takeIf{it.has("matchedComparisons")}?.let{result->
+                            Text("Consumer output changed in "+result.getLong("changedOutputs")+" of "+result.getLong("matchedComparisons")+
+                                " matched comparisons. Unmatched attempts · "+result.getLong("unmatchedAttempts"))
+                            Text("A changed output alone establishes no improvement. The independent utility verdict still applies.")
+                            NexusNativeReceiptDetails(result,"Observed consumer contrasts")
+                        }
                         if(actual.optBoolean("published")&&actual.optBoolean("publicationReadbackVerified")&&actual.optString("phase")=="complete"){
                             val g=grant
                             Button(enabled=!busy&&g!=null,onClick={
