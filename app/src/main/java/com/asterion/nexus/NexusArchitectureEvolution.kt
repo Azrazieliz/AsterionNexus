@@ -12,8 +12,10 @@ import java.util.UUID
  * normal learning, lowering and qualification retain their original roles. */
 internal object NexusArchitectureEvolution {
     private val p=NexusCorpusProtocol
-    data class Edge(val graph:String,val id:String,val channels:Int,val positions:Long,val rank:Int) {
-        val label get()=graph.replace('-',' ')+" · "+channels+" features · "+positions+" positions"
+    data class Edge(val graph:String,val id:String,val channels:Int,val positions:Long,val rank:Int,
+                    val spatialHeight:Int=0,val spatialWidth:Int=0) {
+        val label get()=graph.replace('-',' ')+" · "+channels+" features · "+
+            if(rank==4)"$spatialWidth × $spatialHeight" else "$positions positions"
     }
     private fun copy(value:JSONObject)=JSONObject(NexusSymbolicRequest.value(value).toString(Charsets.UTF_8))
 
@@ -27,23 +29,32 @@ internal object NexusArchitectureEvolution {
             val nodes=programs.getJSONObject(name).getJSONArray("nodes")
             for(i in 0 until nodes.length()){
                 val node=nodes.getJSONObject(i);val shape=node.getJSONArray("shape")
-                if(shape.length() !in 2..3||node.optString("op") !in setOf("silu","gelu","tanh","add"))continue
-                val channels=shape.getInt(shape.length()-1)
+                val spatial=shape.length()==4&&parent.getString("profile") in setOf("E01","E02")&&
+                    node.optString("op") in setOf("conv","conv_transpose")
+                if(!spatial&&(shape.length() !in 2..3||node.optString("op") !in setOf("silu","gelu","tanh","add")))continue
+                val channels=shape.getInt(if(spatial)1 else shape.length()-1)
                 var positions=1L
-                for(axis in 0 until shape.length()-1)positions=Math.multiplyExact(positions,shape.getLong(axis))
-                if(channels>0&&positions>0)result.add(Edge(name,node.getString("id"),channels,positions,shape.length()))
+                for(axis in 0 until shape.length())if(axis!=if(spatial)1 else shape.length()-1)
+                    positions=Math.multiplyExact(positions,shape.getLong(axis))
+                if(channels>0&&positions>0)result.add(Edge(name,node.getString("id"),channels,positions,shape.length(),
+                    if(spatial)shape.getInt(2)else 0,if(spatial)shape.getInt(3)else 0))
             }
         }
         return result
     }
 
-    fun select(c:Context,profile:String,parent:JSONObject,edge:Edge,width:Int,depth:Int,heads:Int,mirrors:List<Edge> = emptyList()){
+    fun mirrorEdges(parent:JSONObject,edge:Edge):List<Edge>=(edges(parent)+edges(parent,true))
+        .filter{it.graph!=edge.graph&&it.channels==edge.channels&&it.rank==edge.rank}
+
+    fun select(c:Context,profile:String,parent:JSONObject,edge:Edge,width:Int,depth:Int,heads:Int,
+               mirrors:List<Edge> = emptyList(),spatialKernel:Int=3){
         require(width>0&&depth>0&&heads>=0&&(heads==0||width%heads==0))
         require(edge in edges(parent))
-        require(mirrors.all{it in edges(parent,true)&&it.channels==edge.channels&&it.rank==edge.rank}&&
+        require(mirrors.all{it in mirrorEdges(parent,edge)}&&
             mirrors.map{it.graph}.distinct().size==mirrors.size)
         val component=JSONObject().put("id",UUID.randomUUID().toString()).put("graph",edge.graph).put("edge",edge.id)
-            .put("width",width).put("depth",depth).put("attentionHeads",heads).put("causal",true)
+            .put("width",width).put("depth",depth).put("attentionHeads",heads).put("causal",edge.rank!=4)
+        if(edge.rank==4){require(heads==0&&spatialKernel>0&&spatialKernel%2==1);component.put("spatialKernel",spatialKernel)}
         if(mirrors.isNotEmpty())component.put("mirrors",JSONArray().apply{
             for(mirror in mirrors)put(JSONObject().put("graph",mirror.graph).put("edge",mirror.id))
         })

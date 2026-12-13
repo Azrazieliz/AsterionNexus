@@ -23,6 +23,7 @@ internal fun NexusArchitectureGrowthUi(profile:String){
     var width by remember(profile){mutableStateOf("64")}
     var depth by remember(profile){mutableStateOf("1")}
     var heads by remember(profile){mutableStateOf("0")}
+    var spatialKernel by remember(profile){mutableStateOf("3")}
     var message by remember(profile){mutableStateOf("")}
     var busy by remember(profile){mutableStateOf(false)}
     var menu by remember(profile){mutableStateOf(false)}
@@ -32,7 +33,7 @@ internal fun NexusArchitectureGrowthUi(profile:String){
         try{
             val source=withContext(Dispatchers.IO){NexusCreatorTraining.architectureSource(c,profile)}
             parent=source;edges=NexusArchitectureEvolution.edges(source)
-            edge=edges.firstOrNull();edge?.let{width=it.channels.toString()}
+            edge=edges.firstOrNull();edge?.let{width=it.channels.toString();spatialKernel=if(it.rank==4&&minOf(it.spatialWidth,it.spatialHeight)==1)"1" else "3"}
         }catch(cancel:CancellationException){throw cancel}
         catch(_:Exception){parent=null}
     }
@@ -48,18 +49,20 @@ internal fun NexusArchitectureGrowthUi(profile:String){
         TextButton(onClick={menu=true},enabled=!busy){Text(edge?.label?:"No eligible learned feature edge")}
         DropdownMenu(expanded=menu,onDismissRequest={menu=false},modifier=Modifier.heightIn(max=300.dp)){
             for(item in edges)DropdownMenuItem(text={Text(item.label+" · "+item.id)},onClick={
-                edge=item;width=item.channels.toString();mirrors=emptyList();menu=false
+                edge=item;width=item.channels.toString();heads="0";mirrors=emptyList();menu=false
+                spatialKernel=if(item.rank==4&&minOf(item.spatialWidth,item.spatialHeight)==1)"1" else "3"
             })
         }
     }
     OutlinedTextField(width,{width=it},label={Text("Branch width")},singleLine=true,enabled=!busy)
     OutlinedTextField(depth,{depth=it},label={Text("Residual layers")},singleLine=true,enabled=!busy)
-    OutlinedTextField(heads,{heads=it},label={Text("Attention heads · 0 disables attention")},singleLine=true,enabled=!busy)
+    if(edge?.rank==4)OutlinedTextField(spatialKernel,{spatialKernel=it},label={Text("Spatial kernel · positive odd size")},singleLine=true,enabled=!busy)
+    else OutlinedTextField(heads,{heads=it},label={Text("Attention heads · 0 disables attention")},singleLine=true,enabled=!busy)
     val current=edge
-    if(current!=null&&profile=="E07"){
-        val available=NexusArchitectureEvolution.edges(checkNotNull(parent),true).filter{it.channels==current.channels&&it.rank==current.rank}
+    if(current!=null){
+        val available=NexusArchitectureEvolution.mirrorEdges(checkNotNull(parent),current)
         if(available.isNotEmpty()){
-            Text("Optional request-interpreter connections share the same trained branch. Select at most one edge in each graph.")
+            Text("Shared graph connections use the same trained branch. Select at most one matching edge in each graph. Shared visual encoders and decoders must include every corresponding teaching path; native admission checks the complete production layout.")
             for(item in available){
                 Row{
                     Checkbox(item in mirrors,onCheckedChange={on->
@@ -74,7 +77,7 @@ internal fun NexusArchitectureGrowthUi(profile:String){
         busy=true;message=""
         try{
             withContext(Dispatchers.IO){NexusArchitectureEvolution.select(c,profile,checkNotNull(parent),checkNotNull(current),
-                width.toInt(),depth.toInt(),heads.toInt(),mirrors)}
+                width.toInt(),depth.toInt(),heads.toInt(),mirrors,spatialKernel.toInt())}
             selected=withContext(Dispatchers.IO){NexusIntegratedExecutables.expansion(c,profile)}
             message="The constructed extension will be enrolled with the next approved originals."
         }catch(cancel:CancellationException){throw cancel}
