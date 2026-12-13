@@ -115,7 +115,7 @@ private fun VisualSelection(mode: Profile, protect: (Uri) -> Unit, exit: (Boolea
                     val step = result.getInt("step")
                     require(step in 1..NexusVisualIntake.STEPS && result.get("complete") == (step == NexusVisualIntake.STEPS))
                     complete = step == NexusVisualIntake.STEPS
-                    status = if (complete) "12 steps saved. Pair this private checkpoint with a separate Writing run. No Executable was issued."
+                    status = if (complete) "Learning checkpoint saved. Open retained results for the comparison decision and trial state."
                         else "Paused at step $step of 12. Confirm the same scope to resume."
                 }
             } catch (e: CancellationException) { throw e }

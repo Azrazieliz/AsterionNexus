@@ -17,6 +17,7 @@ internal class NexusVisualForeground private constructor(
     override val profile = review.mode.code
     override val job = review.pin.job
     override val binding = review.pin.binding
+    val approvalScope get()=review.pin.scope
 
     class Review internal constructor(
         val mode: Profile, val documents: List<Uri>, val trusted: String,

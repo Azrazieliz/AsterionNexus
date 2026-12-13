@@ -83,8 +83,8 @@ internal object NexusIntegratedLearning {
         require(p.sha.matches(digest))
         val dir=directory(c,profile)
         val marker=AtomicFile(File(dir,"committed.json"))
-        if(committed(marker,digest))return
-        val resolver=if(profile=="E07")null else checkpoint(c,"E07")
+        if(committed(marker,digest)||NexusIntegratedExecutables.isCurrentCheckpoint(c,profile,digest))return
+        val resolver=if(profile=="E07")null else NexusIntegratedExecutables.operationalJournal(c,"E07")
         if(profile!="E07"&&resolver==null){
             NexusIntegratedExecutables.learning(c,profile,learned.getString("job"),"learned",
                 "Checkpoint retained. Waiting for the integrated Writing interpreter’s learned state.",learned)
@@ -161,8 +161,10 @@ internal object NexusIntegratedLearning {
                                 receipt.getBoolean("closureVerified")&&!receipt.getBoolean("published"))
                         }
                         signal.throwIfCanceled()
-                        NexusIntegratedExecutables.install(c,profile,candidate,admission,signal,baseline?.binding?.sha)
+                        val image=if(profile in setOf("E01","E02"))target.imageEvidence(learned,checkNotNull(writing))else null
+                        val retained=NexusIntegratedExecutables.install(c,profile,candidate,admission,signal,baseline?.binding?.sha,image,learned)
                         mark(marker,digest)
+                        if(image!=null&&retained.candidate)NexusImageComparison.evaluate(c,retained.binding,signal)
                     } finally {source.delete();candidate.delete()}
                 }
             }

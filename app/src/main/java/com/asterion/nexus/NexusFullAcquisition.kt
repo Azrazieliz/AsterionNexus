@@ -40,8 +40,13 @@ internal object NexusFullAcquisition {
         require(keys(request) == setOf("schema","job","profile","proposal","authority","samples") &&
             request.get("schema") == if (stored) NexusCreatorSpans.SCHEMA else "asterion.initial-native-acquisition/1")
         val auth = request.getJSONObject("authority")
-        require(keys(auth) == setOf("partition","learningAllowed","sealedTruth","originals") +
-            if (stored) setOf("maximumStorageBytes") else emptySet())
+        val fields=mutableSetOf("partition","learningAllowed","sealedTruth","originals")
+        if(stored)fields.add("maximumStorageBytes")
+        if(auth.has("refinementFocus")){
+            require(auth.getString("refinementFocus") in route.roles)
+            fields.add("refinementFocus")
+        }
+        require(keys(auth)==fields)
         require(auth.get("partition") == "construction" && auth.get("sealedTruth") == false && auth.get("learningAllowed") == true)
         if (stored) p.integer(auth,"maximumStorageBytes",NexusCreatorSpans.MAX_BYTES,NexusCreatorSpans.MAX_BYTES)
         val originals = auth.getJSONArray("originals").texts()
@@ -200,5 +205,13 @@ internal object NexusFullAcquisition {
             names.all { p.sha.matches(tensor.getString(it)) } && moved.distinct() == moved && changed.distinct() == changed &&
             names.containsAll(moved) && names.containsAll(changed) && row.get("gradientMovement") == moved.isNotEmpty())
         if (step == route.steps) require(moved.isNotEmpty() && changed.toSet() == names)
+        val focus=request.getJSONObject("authority").optString("refinementFocus")
+        if(focus.isNotEmpty()){
+            val base=row.getJSONObject("refinementBase").getJSONObject("parameters")
+            require((route.roles[index]!=focus)==last.optBoolean("optimizerSkipped"))
+            val selected=row.getJSONArray("refinementMovedParameters").texts().toSet()
+            require(selected==names.filter{base.getJSONObject(it).getString("tensorSha256")!=tensor.getString(it)}.toSet())
+            if(step==route.steps)require(selected.isNotEmpty()){"The selected component did not change"}
+        }
     }
 }

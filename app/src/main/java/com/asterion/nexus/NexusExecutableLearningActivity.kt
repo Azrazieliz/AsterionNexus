@@ -43,6 +43,8 @@ class NexusExecutableLearningActivity : ComponentActivity() {
                         Text("Train " + NexusInitialBaselines.profiles.getValue(profile),
                             style = MaterialTheme.typography.headlineSmall)
                         Text("Approve originals and learning limits. Nexus retains the intelligence’s identity and the last usable learned state while saving progress.")
+                        NexusComponentFocus(profile)
+                        if(profile in setOf("E01","E02"))NexusImageComparisonUi(profile)
                         when (profile) {
                             "E01", "E02" -> NexusVisualIntakeUi(profile, protect) { }
                             "E03", "E04" -> NexusSpatialIntakeUi(profile, protect) { }

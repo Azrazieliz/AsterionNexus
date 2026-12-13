@@ -1,0 +1,189 @@
+package com.asterion.nexus
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.os.CancellationSignal
+import org.asterion.runtime.NativePackage
+import org.json.JSONArray
+import org.json.JSONObject
+import java.security.MessageDigest
+import kotlin.math.abs
+
+/** Prospective, reference-based fidelity evaluation. Never sends the reference,
+ * an error, a case or a selection result to the acquisition machinery. */
+internal object NexusImageComparison {
+    private val store=NexusIntegratedExecutables
+    private val p=NexusCorpusProtocol
+    private val dimensions=listOf("red","green","blue","alpha","horizontalEdges","verticalEdges","worstPixel")
+    private fun JSONArray.rows()=(0 until length()).map{getJSONObject(it)}
+    private fun JSONArray.texts()=(0 until length()).map{getString(it)}
+    private fun normalized(s:String)=s.trim().lowercase().replace(Regex("\\s+")," ")
+    fun reserve(c:Context,profile:String,brief:String,preserve:Boolean,uri:Uri,signal:CancellationSignal):JSONObject{
+        val baseline=checkNotNull(store.current(c,profile,signal)){"Learn a baseline first"}
+        val row=NexusVisualKnowledge.projection(c,uri,signal)
+        require(brief.isNotBlank()&&p.utf8(brief).size<=46)
+        row.put("brief",brief.trim()).put("purpose",if(preserve)"preserve" else "novel")
+        require(row.getString("rgba").chunked(8).all{it.endsWith("ff")}){"Opaque references required"}
+        return store.updateImageReview(c,profile,baseline.binding.sha){spec->
+            val cases=spec.getJSONArray("cases")
+            require(!spec.optBoolean("automatic")&&cases.length()<32){"The comparison is already frozen or full"}
+            require(cases.rows().none{it.getString("sha256")==row.getString("sha256")||
+                it.getString("rgba")==row.getString("rgba")||normalized(it.getString("brief"))==normalized(brief)}){"Duplicate comparison case"}
+            cases.put(row)
+        }
+    }
+    fun configure(c:Context,profile:String,spec:JSONObject,freeze:Boolean)=store.updateImageReview(c,profile,spec.getString("baseline")){current->
+        require(p.digest(spec)==p.digest(current))
+        val cases=current.getJSONArray("cases")
+        if(freeze){
+            require(cases.rows().count{it.getString("purpose")=="preserve"}>=2&&cases.rows().count{it.getString("purpose")=="novel"}>=2)
+        }else if(!current.optBoolean("automatic")&&cases.length()>current.optInt("protectedCases")){
+            cases.remove(cases.length()-1)
+        }
+        current.put("automatic",freeze)
+    }
+
+    private fun provenance(row:JSONObject):Set<String> = (row.getJSONArray("lineage").texts()+
+        listOf("sha256","source","identity","work").map{row.getString(it)}).toSet()
+    private fun independent(before:JSONObject,after:JSONObject,cases:List<JSONObject>){
+        require(after.getString("parent")==before.getString("checkpoint")){"Direct cumulative parent required"}
+        require(after.getString("resolver")==before.getString("resolver")){"The request interpreter changed too"}
+        val excluded=mutableSetOf<String>()
+        val briefs=mutableSetOf<String>()
+        val roots=after.getJSONArray("roots").texts().toSet()
+        require(roots.containsAll(before.getJSONArray("roots").texts())){"Acquisition lineage is incomplete"}
+        for(edition in listOf(before,after)){
+            val raw=edition.getString("scope")
+            require(p.digest(raw)==edition.getString("approval"))
+            val scope=JSONObject(raw)
+            for(row in scope.getJSONArray("selection").rows())excluded.addAll(provenance(row))
+            excluded.addAll(edition.getJSONArray("roots").texts())
+            excluded.addAll(edition.getJSONArray("resolverRoots").texts())
+            briefs.add(normalized(edition.getString("brief")))
+            briefs.addAll(edition.getJSONArray("previousBriefs").texts().map(::normalized))
+            excluded.addAll(edition.getJSONArray("previousSources").texts())
+        }
+        val held=JSONObject(after.getString("scope")).getJSONArray("heldOut").rows().associateBy{it.getString("sha256")}
+        val known=mutableSetOf<String>()
+        for(case in cases){
+            val ref=checkNotNull(held[case.getString("sha256")]){"Comparison original missing from the approved held-out roster"}
+            val lineage=provenance(ref)
+            require(lineage.intersect(excluded).isEmpty()){"Evaluation overlaps acquisition evidence or its lineage"}
+            require(ref.getString("work") !in known&&ref.getString("sha256") !in known){"Comparison cases must represent distinct works"}
+            known.addAll(lineage)
+            require(normalized(case.getString("brief")) !in briefs){"An evaluation instruction was used for acquisition"}
+        }
+    }
+
+    private fun render(native:NativePackage,pin:NexusPrivateReviewSource.Binding,case:JSONObject,seed:String):JSONObject{
+        val rng=JSONArray((0 until 32).map{seed.substring(it*2,it*2+2).toInt(16)})
+        val inputs=JSONObject().put("instruction",case.getString("brief")).put("revision",pin.revision).put("seed",rng)
+        val q=JSONObject().put("method","nativeInvoke").put("operation","produce/image")
+            .put("revision",pin.revision).put("seed",rng).put("inputs",inputs)
+        val raw=native.request(q.toString())
+        require(raw.length<=12*1024*1024){"Evaluation output exceeds comparison memory grant"}
+        val reply=JSONObject(raw)
+        require(reply.getString("revision")==pin.revision&&reply.getString("namespace")==pin.namespace)
+        val artifact=reply.getJSONObject("result").getJSONArray("artifacts").rows().single()
+        require(artifact.getString("mime")=="image/png")
+        val bytes=artifact.getJSONArray("bytes")
+        require(bytes.length() in 1..2*1024*1024)
+        val png=ByteArray(bytes.length()){i->bytes.getInt(i).also{require(it in 0..255)}.toByte()}
+        val sha=p.hex(MessageDigest.getInstance("SHA-256").digest(png))
+        require(sha==artifact.getString("sha256"))
+        val options=BitmapFactory.Options().apply{inJustDecodeBounds=true}
+        BitmapFactory.decodeByteArray(png,0,png.size,options)
+        require(options.outWidth in 2..2048&&options.outHeight in 2..2048)
+        val bitmap=checkNotNull(BitmapFactory.decodeByteArray(png,0,png.size))
+        val values=IntArray(1024)
+        try{
+            val small=Bitmap.createScaledBitmap(bitmap,32,32,true)
+            try{small.getPixels(values,0,32,0,0,32,32)}finally{if(small!==bitmap)small.recycle()}
+        }finally{bitmap.recycle()}
+        val target=case.getString("rgba")
+        val error=LongArray(dimensions.size)
+        val last=IntArray(1024*3)
+        for(i in values.indices){
+            var peak=0
+            for(ch in 0..3){
+                val offset=8*i+2*ch
+                val delta=((values[i] ushr intArrayOf(16,8,0,24)[ch]) and 255)-target.substring(offset,offset+2).toInt(16)
+                error[ch]=error[ch]+abs(delta)
+                peak=maxOf(peak,abs(delta))
+                if(ch<3){
+                    val k=i*3+ch
+                    if(i%32>0)error[4]=error[4]+abs(delta-last[k-3])
+                    if(i>=32)error[5]=error[5]+abs(delta-last[k-96])
+                    last[k]=delta
+                }
+            }
+            error[6]=maxOf(error[6],peak.toLong())
+        }
+        return JSONObject().put("outputSha256",sha).put("width",options.outWidth).put("height",options.outHeight)
+            .put("absoluteErrors",JSONObject().apply{dimensions.forEachIndexed{i,name->put(name,error[i])}})
+    }
+
+    fun evaluate(c:Context,pin:NexusPrivateReviewSource.Binding,signal:CancellationSignal):JSONObject{
+        val row=store.evidence(c,pin)
+        val baseline=row.getString("baselineSha256")
+        val report=JSONObject().put("schema","nexus.image-fidelity-decision/1").put("baseline",baseline)
+            .put("candidate",pin.sha).put("qualityScope","32x32 reference colour, alpha, gradients and peak error")
+            .put("semanticQuality","unevaluated").put("measurements",JSONArray())
+        fun verdict(state:String,why:String):JSONObject{
+            signal.throwIfCanceled()
+            report.put("state",state).put("reason",why)
+            store.decide(c,pin,report,signal)
+            return report
+        }
+        val spec=store.imageReview(c,pin.profile)
+        if(spec==null||!spec.optBoolean("automatic")||spec.getString("baseline")!=baseline)
+            return verdict("incomplete","No independent suite was frozen for this baseline before learning.")
+        report.put("specification",p.digest(spec))
+        val cases=spec.getJSONArray("cases").rows()
+        val current=checkNotNull(store.current(c,pin.profile,signal))
+        require(current.binding.sha==baseline&&current.binding.namespace==pin.namespace)
+        try{
+            require(cases.size in 4..32&&cases.count{it.getString("purpose")=="novel"}>=2&&cases.count{it.getString("purpose")=="preserve"}>=2)
+            val evidence=row.getJSONObject("imageEvidence")
+            require(evidence.optBoolean("knownHistory")&&evidence.getString("comparison")==p.digest(spec)){"Missing prospective comparison binding or acquisition history"}
+            independent(store.evidence(c,current.binding).getJSONObject("imageEvidence"),row.getJSONObject("imageEvidence"),cases)
+        }catch(problem:Exception){return verdict("incomplete",problem.message?:"Could not establish independent evidence")}
+        val measured=report.getJSONArray("measurements")
+        var regression:String?=null
+        val wins=mutableSetOf<String>()
+        try{
+            for(case in cases)for(stream in 0..1){
+                val seed=p.digest("nexus.image-fidelity/1/"+case.getString("sha256")+"/"+stream)
+                measured.put(JSONObject().put("case",case.getString("sha256")).put("purpose",case.getString("purpose")).put("seed",seed))
+            }
+            // Separate native sessions keep the simultaneous parameter working
+            // set at one revision. Both executions use identical input bytes.
+            for((name,revision) in listOf("before" to current.binding,"after" to pin)){
+                NexusVisualKnowledge.read(c,revision,signal){native->
+                    for((i,m) in measured.rows().withIndex()){
+                        signal.throwIfCanceled()
+                        m.put(name,render(native,revision,cases[i/2],m.getString("seed")))
+                    }
+                }
+            }
+            for(m in measured.rows()){
+                val a=m.getJSONObject("before")
+                val z=m.getJSONObject("after")
+                require(a.getInt("width")==z.getInt("width")&&a.getInt("height")==z.getInt("height"))
+                for(d in dimensions){
+                    val delta=a.getJSONObject("absoluteErrors").getLong(d)-z.getJSONObject("absoluteErrors").getLong(d)
+                    if(delta<0&&regression==null)regression=d+" worsened on "+m.getString("case").take(12)
+                    if(d in dimensions.take(3)&&delta>=1024&&m.getString("purpose")=="novel")wins.add(m.getString("case"))
+                }
+            }
+        }catch(cancel:android.os.OperationCanceledException){throw cancel}
+        catch(problem:Exception){return verdict("failed",problem.message?.take(320)?:"Native comparison failed")}
+        return when{
+            regression!=null->verdict("regression",regression)
+            wins.size<2->verdict("inconclusive","Fewer than two new cases improved by one mean channel level.")
+            else->verdict("beneficial","No measured regression. At least two novel cases improved in reference fidelity.")
+        }
+    }
+}

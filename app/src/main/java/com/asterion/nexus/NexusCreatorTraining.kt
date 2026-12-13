@@ -201,6 +201,11 @@ internal object NexusCreatorTraining {
                 }
                 val row=JSONObject().put("schema","nexus.refinement-selection/1").put("job",id).put("profile",profile)
                     .put("parent",parent?:JSONObject.NULL)
+                if(profile=="E01"||profile=="E02"){
+                    NexusIntegratedExecutables.imageReview(c,profile)?.takeIf{it.optBoolean("automatic")}?.let{
+                        row.put("comparison",p.digest(it))
+                    }
+                }
                 val signed=sign(p.utf8(p.canonical(row)))
                 val out=file.startWrite()
                 try{
@@ -217,6 +222,11 @@ internal object NexusCreatorTraining {
                 KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_HMAC_SHA256,"AndroidKeyStore").apply{init(spec);generateKey()}
             }
             return row.optJSONObject("parent")
+        }
+        fun frozenComparison():String{
+            val row=readSigned(AtomicFile(File(dir,"refinement.signed")),0).json()
+            require(row.getString("job")==id)
+            return row.optString("comparison")
         }
 
         private fun mark(alias: String, step: Int) {
@@ -620,12 +630,19 @@ internal object NexusCreatorTraining {
         val drafts = NexusCreatorDrafts(c, id)
         return drafts.exclusive {
             val reviewed = intake.prepare(c, signal)
+            val journal = Journal(c,id,full=route)
+            val selection=journal.staged(0)?.json()?.getJSONObject("authority")
+            val focus=if(selection==null)NexusIntegratedExecutables.focus(c,route.profile)
+                else selection.optString("refinementFocus").takeIf{it.isNotBlank()}
+            if(focus!=null){
+                require(NexusIntegratedExecutables.acquisition(c,route.profile)!=null){"Component refinement needs an authenticated acquisition journal"}
+                reviewed.getJSONObject("authority").put("refinementFocus",focus)
+            }
             NexusFullAcquisition.admit(reviewed, route, id, false, binding)
             val expected = NexusFullAcquisition.manifest(reviewed)
             authorize()
             NexusNativeHost.initialize(c)
             drafts.open(binding)
-            val journal = Journal(c, id, full = route)
             if (journal.head() == null) {
                 val staged = journal.staged(0)
                 if (staged != null) {
@@ -678,6 +695,11 @@ internal object NexusCreatorTraining {
                 .put("requestSha256",requestSha).put("checkpointSha256",sha(checkNotNull(previous).raw))
                 .put("packageCreated",false).put("qualityVerified",false).put("accepted",false)
                 .put("cumulative",parent!=null)
+                .apply{
+                    if(focus!=null)put("refinementFocus",focus)
+                    if(intake is NexusVisualForeground)put("visualScope",intake.approvalScope).put("comparison",journal.frozenComparison())
+                    if(parent!=null)put("parentCheckpoint",parent.checkpointSha)
+                }
             }
         }
     }

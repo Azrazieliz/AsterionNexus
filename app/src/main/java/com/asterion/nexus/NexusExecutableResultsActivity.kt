@@ -93,7 +93,10 @@ class NexusExecutableResultsActivity:ComponentActivity(){
                     }
                     items(candidates,key={it.binding.sha}){candidate->
                         HorizontalDivider()
-                        Text("Learned candidate · comparison pending",style=MaterialTheme.typography.titleMedium)
+                        Text("Learned candidate",style=MaterialTheme.typography.titleMedium)
+                        NexusTrialDecision(candidate){
+                            candidates=withContext(Dispatchers.IO){NexusIntegratedExecutables.candidates(applicationContext,profile)}
+                        }
                         Text("The operational revision remains selected. Trial outputs do not establish improvement.",style=MaterialTheme.typography.bodySmall)
                         TextButton(enabled=!busy,onClick={
                             startActivity(Intent(this@NexusExecutableResultsActivity,NexusNativeAsterionActivity::class.java)

@@ -123,6 +123,20 @@ internal class NexusGenesisInput(private val request:ByteArray,private val reque
             targetRequest,targetSignature,previous,previousSignature,targetKey,targetSpans,NexusCreatorSpans.MAX_BYTES,
             request,requestSignature,progress,progressSignature,spans) as ByteArray
     }
+    fun imageEvidence(checkpoint:JSONObject,resolver:NexusGenesisInput):JSONObject?{
+        val raw=checkpoint.optString("visualScope")
+        if(raw.isBlank())return null
+        require(p.digest(raw)==approval)
+        val registry=inspect()
+        val writing=resolver.inspect()
+        val roots=registry.getJSONObject("manifest").getJSONArray("evidence_roots")
+        val related=writing.getJSONObject("manifest").getJSONArray("evidence_roots")
+        val note=JSONObject(source.getJSONObject("ownedAssets").getString("initialImageSupervision"))
+        return JSONObject().put("scope",raw).put("approval",approval).put("roots",roots)
+            .put("brief",note.getString("brief")).put("resolver",writing.getString("modelRevision"))
+            .put("resolverRoots",related).put("checkpoint",checkpointSha)
+            .put("parent",checkpoint.optString("parentCheckpoint")).put("comparison",checkpoint.optString("comparison"))
+    }
     val requestSha=sha(request)
     val checkpointSha=sha(progress)
     val components=source.getJSONArray("acquisitionComponents").let{a->
