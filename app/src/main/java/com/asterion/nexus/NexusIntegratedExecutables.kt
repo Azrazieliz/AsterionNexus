@@ -673,7 +673,8 @@ internal object NexusIntegratedExecutables {
         write(File(dir,"identity.json"),identity)
         review
     }
-    fun monitor(c:Context,profile:String,signal:CancellationSignal):String=learningLease(c,profile){
+    fun monitor(c:Context,profile:String,signal:CancellationSignal,expected:String?=null):String=learningLease(c,profile){
+        if(expected!=null)require(current(c,profile,signal)?.binding?.sha==expected){"The edition changed before monitoring"}
         val active=checkNotNull(current(c,profile,signal)).binding
         val (suite,report)=locked(c,profile){dir->
             val state=state(dir,profile)

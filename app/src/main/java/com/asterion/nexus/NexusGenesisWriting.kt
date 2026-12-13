@@ -30,8 +30,10 @@ internal object NexusGenesisWriting {
         require(request.get("profile")=="E07"&&request.get("schema")==
             (if(stored)NexusCreatorSpans.SCHEMA else "asterion.initial-native-acquisition/1"))
         val auth=request.getJSONObject("authority")
+        NexusLearningExperiment.validate(auth)
         require(keys(auth)==setOf("partition","learningAllowed","sealedTruth","originals")+
             (if(stored||auth.has("maximumStorageBytes"))setOf("maximumStorageBytes")else emptySet())+
+            (if(auth.has("optimizerInvestigation"))setOf("optimizerInvestigation")else emptySet())+
             (if(auth.has("refinementFocus"))setOf("refinementFocus")else emptySet()))
         if(auth.has("refinementFocus"))require(auth.getString("refinementFocus") in focuses)
         require(auth.get("partition")=="construction"&&auth.get("learningAllowed")==true&&auth.get("sealedTruth")==false)

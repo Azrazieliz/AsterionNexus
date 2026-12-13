@@ -212,6 +212,22 @@ internal object NexusCreatorTraining {
             return result
         }
 
+        fun experiments(request:JSONObject,end:Int):JSONObject? {
+            if(!request.getJSONObject("authority").has("optimizerInvestigation"))return null
+            var measured=0;var reduced=0;var guarded=0
+            for(step in steps){
+                if(step==0||step>end)continue
+                val arm=checkNotNull(NexusLearningExperiment.record(request,step,read(step).json()))
+                if(arm.has("selectedFactor")){
+                    measured++
+                    if(arm.getDouble("selectedFactor")==0.5)reduced++
+                    if(!arm.isNull("guard"))guarded++
+                }
+            }
+            return JSONObject().put("observed",measured).put("reduced",reduced).put("guarded",guarded)
+                .put("qualification",false)
+        }
+
         fun commit(step: Int, signed: Signed) {
             require(signed.raw.size in 1..limit(step) && signed.proof.size in 1..128)
             signed.verify(publicKey())
@@ -669,6 +685,7 @@ internal object NexusCreatorTraining {
         val journal = Journal(c, id, fullWriting = true)
         val recovered=journal.recover(c,"E07",maximum,signal)
         val signed=journal.staged(0)?.json()
+        NexusLearningExperiment.bind(reviewed,signed)
         val previousRequest=if(signed!=null||recovered!=null)null else NexusIntegratedExecutables.acquisition(c,"E07")?.let{parent->
             Journal(c,parent.getString("job"),fullWriting=true).read(0).also{
                 require(sha(it.raw)==parent.getString("requestSha256"))
@@ -717,6 +734,7 @@ internal object NexusCreatorTraining {
                 next, requestSha, signer, previous?.let { sha(it.raw) })
             approve()
             val signed = pending ?: sign(bytes)
+            NexusLearningExperiment.record(head.request,next,signed.json())
             verifyStored(journal, head.approved, signed)
             approve()
             journal.commit(next, signed)
@@ -728,6 +746,7 @@ internal object NexusCreatorTraining {
             val window=NexusWritingWindows.dimensions(head.request)
             put("contextWindow",window.first).put("decoderWindow",window.second)
             put("comparison",journal.frozenComparison())
+            put("optimizerExperiments",journal.experiments(head.request,step))
             previous?.json()?.optJSONObject("refinementBase")?.optString("optimizerRestart")?.takeIf{it.isNotBlank()}?.let{put("optimizerRestart",it)}
             previous?.json()?.optJSONObject("refinementBase")?.optJSONObject("capacityMigration")?.let{put("capacityMigration",it)}
             previous?.json()?.optJSONObject("recoveryBase")?.let{NexusLearningRecovery.annotate(this,it)}
@@ -844,6 +863,7 @@ internal object NexusCreatorTraining {
                 require(NexusIntegratedExecutables.acquisition(c,route.profile)!=null){"Component refinement needs an authenticated acquisition journal"}
                 reviewed.getJSONObject("authority").put("refinementFocus",focus)
             }
+            NexusLearningExperiment.bind(reviewed,signedRequest?.json())
             NexusFullAcquisition.admit(reviewed, route, id, false, binding)
             progress(NexusPhoneBudget.estimate(reviewed))
             val expected = NexusFullAcquisition.manifest(reviewed)
@@ -887,6 +907,7 @@ internal object NexusCreatorTraining {
                     next, requestSha, signerSha, previous?.let { sha(it.raw) })
                 authorize()
                 val signed = pending ?: sign(bytes)
+                NexusLearningExperiment.record(head.request,next,signed.json())
                 verifyStored(journal, head.approved, signed)
                 authorize()
                 journal.commit(next, signed)
@@ -910,6 +931,7 @@ internal object NexusCreatorTraining {
                     checked.previous?.json()?.optJSONObject("refinementBase")?.optJSONObject("capacityMigration")?.let{put("capacityMigration",it)}
                     if(intake is NexusVisualForeground)put("visualScope",intake.approvalScope)
                     put("comparison",journal.frozenComparison())
+                    put("optimizerExperiments",journal.experiments(head.request,step))
                     if(parent!=null)put("parentCheckpoint",parent.checkpointSha)
                 }
             }

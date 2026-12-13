@@ -46,6 +46,7 @@ class NexusExecutableLearningActivity : ComponentActivity() {
                         NexusComponentFocus(profile)
                         NexusArchitectureGrowthUi(profile)
                         NexusEditionBudgetUi(profile)
+                        NexusLearningExperimentUi(profile)
                         NexusPortableLearningUi(profile)
                         if(profile in setOf("E01","E02"))NexusImageComparisonUi(profile)
                         else if(profile!="E07")NexusProbeUi(profile)

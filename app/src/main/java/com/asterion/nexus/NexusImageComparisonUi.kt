@@ -121,13 +121,21 @@ internal fun NexusTrialDecision(candidate:NexusIntegratedExecutables.Revision,re
             finally{active=null}
         }
     }
+    var adjudicate by remember(pin.sha){mutableStateOf(false)}
+    Row {
+        Checkbox(adjudicate,{adjudicate=it},enabled=active==null)
+        Text("After certificate import, run the frozen comparison, activate only on qualification and replay for regression rollback.")
+    }
     val qualificationPicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
         if(uri!=null){
             val signal=CancellationSignal();active=signal
             scope.launch{
                 try{
                     val qualification=withContext(Dispatchers.IO){NexusCompetenceQualification.import(c,pin,uri,signal)}
-                    message="Independent qualification verified for ${qualification.getJSONArray("scope").length()} capabilities. Compare the retained trial to apply the frozen activation decision."
+                    if(adjudicate){
+                        message=withContext(Dispatchers.IO){NexusLearningExperiment.adjudicate(c,pin,signal)}
+                        refresh()
+                    }else message="Independent qualification verified for ${qualification.getJSONArray("scope").length()} capabilities. Compare the retained trial to apply the frozen activation decision."
                 }catch(cancel:CancellationException){throw cancel}
                 catch(problem:Exception){message=problem.message?:"Qualification could not be authenticated"}
                 finally{active=null}
