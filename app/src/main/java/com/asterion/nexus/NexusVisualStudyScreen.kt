@@ -60,7 +60,7 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
             Text(when(type){
                 "K01"->"Select an existing Character and add 2–512 opaque alternate views. Original pixels stay on this device. Identification compares regional variation across distinct views. File Creator anchors the comparison to its signed canonical illustration. Use the full workspace to construct a new Character."
                 "K05"->"Add three or four pairs of comparable WAV recordings, up to 64 KiB each. Choose a control followed by an attributed work with matched material and medium. The final pair is for comparison."
-                "K06"->"Add 4–16 consecutive frames in time order. Learn movement and pauses from reversible 32 × 32 block matches."
+                "K06"->"Add 4–16 consecutive frames in time order. Learn screen movement, pauses and direction changes from reversible 32 × 32 block matches. Timing adapts to matching activity in a new clip."
                 "K02"->"Learn colour and local detail corrections. Add three or more aligned before and after pairs, in alternating order."
                 "K03"->"Learn spatial hierarchy, light and colour relationships from at least three compositions."
                 else->"Learn edge, shading and tonal behaviour from at least three examples of the same rendering style."
@@ -272,6 +272,9 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
                     Text("The difference may include recording conditions and genre conventions.")
                 }
                 report.optJSONObject("appearance")?.let{study->
+                    study.optJSONArray("contrasts")?.let{links->
+                        Text("${links.length()} recurring colour relationships guide generation and comparison.")
+                    }
                     Text("Recurring appearance · ${study.getInt("supported")} of ${study.getInt("regions")} regions")
                     Text("${study.getJSONArray("contacts").length()} contacts in the canonical image. Body part labels and hidden surfaces remain unresolved.")
                 }
@@ -359,6 +362,12 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
                             val drift=record.getJSONArray("medianDisplacement")
                             Text(String.format("Median shift %.2f, %.2f px · %d connected movement groups",
                                 32*drift.getDouble(0),32*drift.getDouble(1),record.getJSONArray("adjacentGroups").length()))
+                        }
+                        motion.optJSONArray("activity")?.optJSONObject(i-1)?.let{event->
+                            if(event.optBoolean("moving"))Text(String.format("Activity centre %.2f, %.2f · directional agreement %.2f",
+                                event.getJSONArray("centre").getDouble(0),event.getJSONArray("centre").getDouble(1),event.getDouble("directionalAgreement")))
+                            else Text("No travel on supported regions")
+                            if(event.optInt("sharedMotion")>=2)Text("${event.optInt("opposingDirections")} of ${event.optInt("sharedMotion")} moving regions reverse direction")
                         }
                         Text("Interval $i · ${motion.getJSONArray("unresolvedTiles").getInt(i-1)} of 16 regions uncertain")
                         LinearProgressIndicator(progress={phase.getDouble(i).toFloat()},modifier=Modifier.fillMaxWidth())
