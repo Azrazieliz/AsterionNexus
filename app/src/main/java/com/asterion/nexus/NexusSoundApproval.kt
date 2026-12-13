@@ -13,7 +13,8 @@ import java.security.MessageDigest
  * Held-out entries are commitments, never files, annotations or examples. */
 internal class NexusSoundApproval private constructor(
     val scopeSha: String, val sheetSha: String, val boundaries: String,
-    val start: Long, val end: Long, private val rows: List<Row>, val heldOut: Set<String>
+    val start: Long, val end: Long, private val rows: List<Row>, val heldOut: Set<String>,
+    val maximumStorageBytes: Long
 ) {
     private data class Row(val role: Role, val sha: String, val receipt: String, val guide: Guide?, val event: Event?)
     data class Source(val reference: String, val bytes: ByteArray)
@@ -82,8 +83,8 @@ internal class NexusSoundApproval private constructor(
                 q.get("scope") == "unsealed-private-construction-and-study-retention" &&
                 q.pin("ownerSpkiPin") == independentOwnerPin && q.pin("template") == NexusSoundIntake.TEMPLATE &&
                 q.integer("steps") == NexusSoundIntake.STEPS.toLong() &&
-                q.integer("checkpoint") == NexusSoundIntake.SLICE.toLong() &&
-                q.integer("maximumStorageBytes") == NexusCreatorSpans.MAX_BYTES)
+                q.integer("checkpoint") == NexusSoundIntake.SLICE.toLong())
+            val maximum = NexusCreatorSpans.scopeMaximum(q)
             val start = q.integer("notBeforeUtcMs")
             val end = q.integer("expiresAtUtcMs")
             require(start > 0 && now >= start && now < end)
@@ -126,7 +127,7 @@ internal class NexusSoundApproval private constructor(
             require(rows.map { it.sha }.distinct().size == rows.size && protected.distinct().size == protected.size &&
                 train.none { it in excluded }) { "Study and held-out source, work, identity or lineage overlap." }
             return NexusSoundApproval(p.digest(signed), sha(bytes), q.get("boundaries") as String,
-                start, end, rows, protected.toSet())
+                start, end, rows, protected.toSet(), maximum)
         }
     }
 }

@@ -18,7 +18,8 @@ internal object NexusRecognitionIntake {
     const val LABEL_LIMIT = 32 * 1024
     private val p = NexusCorpusProtocol
     private val roles = listOf("perception", "native-observation", "native-conditioning", "observation-correction")
-    data class Pin(val job: String, val binding: String, val original: String, val labels: String, val codec: String)
+    data class Pin(val job: String, val binding: String, val original: String, val labels: String, val codec: String,
+                   val maximumStorageBytes:Long=NexusCreatorSpans.LEGACY_BYTES)
     private data class Study(val pin: Pin, val fields: List<JSONObject>)
 
     private fun hash(bytes: ByteArray) = p.hex(MessageDigest.getInstance("SHA-256").digest(bytes))
@@ -128,7 +129,8 @@ internal object NexusRecognitionIntake {
         }
     }
 
-    private fun study(refs: List<String>, raw: List<ByteArray>, limits: String): Study {
+    private fun study(refs: List<String>, raw: List<ByteArray>, limits: String, maximum:Long): Study {
+        NexusCreatorSpans.range(maximum)
         require(refs.size == 2 && refs.distinct().size == 2 && raw.size == 2)
         refs.forEach { plain(it, 8192) }
         plain(limits, 2048)
@@ -142,19 +144,20 @@ internal object NexusRecognitionIntake {
         val binding = p.digest(JSONObject().put("protocol", "nexus.recognition.local-evidence/1").put("profile", "E08")
             .put("source", image).put("annotation", labels).put("references", JSONArray(refs.map { p.digest(it) }))
             .put("template", TEMPLATE).put("boundaries", limits).put("steps", 16).put("checkpoint", 4)
-            .put("maximumStorageBytes", NexusCreatorSpans.MAX_BYTES)
+            .put("maximumStorageBytes", maximum)
             .put("scope", "unsealed-private-construction-and-study-retention"))
         val id = ByteArray(16) { i -> binding.substring(2 * i, 2 * i + 2).toInt(16).toByte() }
         id[6] = ((id[6].toInt() and 15) or 64).toByte()
         id[8] = ((id[8].toInt() and 63) or 128).toByte()
-        return Study(Pin(ByteBuffer.wrap(id).run { UUID(long, long) }.toString(), binding, image, labels, codec), observed)
+        return Study(Pin(ByteBuffer.wrap(id).run { UUID(long, long) }.toString(), binding, image, labels, codec,maximum), observed)
     }
 
-    fun inspect(refs: List<String>, raw: List<ByteArray>, limits: String) = study(refs, raw, limits).pin
+    fun inspect(refs: List<String>, raw: List<ByteArray>, limits: String,
+                maximumStorageBytes:Long=NexusCreatorSpans.LEGACY_BYTES) = study(refs, raw, limits,maximumStorageBytes).pin
 
     fun request(asset: ByteArray, refs: List<String>, raw: List<ByteArray>, limits: String, approved: Pin): JSONObject {
         require(asset.size == TEMPLATE_SIZE && hash(asset) == TEMPLATE)
-        val checked = study(refs, raw, limits)
+        val checked = study(refs, raw, limits,approved.maximumStorageBytes)
         require(checked.pin == approved)
         val template = JSONObject(asset.toString(Charsets.UTF_8))
         val architecture = template.getJSONObject("architecture")
@@ -169,7 +172,7 @@ internal object NexusRecognitionIntake {
         // annotation is bound via approvalBinding and all four signed pages.
         val roots = JSONArray(listOf(approved.original))
         val authority = JSONObject().put("partition", "construction").put("learningAllowed", true)
-            .put("sealedTruth", false).put("originals", roots)
+            .put("sealedTruth", false).put("originals", roots).put("maximumStorageBytes",approved.maximumStorageBytes)
         val digits = "0123456789abcdef"
         val original = buildString(raw[0].size * 2) {
             for (v in raw[0]) { append(digits[(v.toInt() and 255) ushr 4]); append(digits[v.toInt() and 15]) }

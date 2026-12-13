@@ -94,9 +94,10 @@ internal fun NexusVoiceIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit) 
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (_: Exception) {
+            } catch (failure: Exception) {
                 message = when {
                     signal.isCanceled -> "Stopped. Review the same inputs to resume."
+                    failure is NexusCreatorSpans.StorageUnavailable -> checkNotNull(failure.message)
                     approved == null -> "Check the owner fingerprint, performer permissions, WAVE clock and signed labels."
                     else -> "Could not verify or advance Voice. Review the recordings and current permission before resuming."
                 }
@@ -129,6 +130,7 @@ internal fun NexusVoiceIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit) 
             Text("Speech SHA-256: " + current.pin.speech)
             Text("Singing SHA-256: " + current.pin.singing)
             Text("Authorized limits: " + current.approval.boundaries)
+            Text("Approved private learning storage: "+NexusCreatorSpans.label(current.approval.maximumStorageBytes))
             Text("Start or resume 16 local steps across nine Voice roles. Retains the authorized recordings, labels and learned parameters privately. No publication or identity certification.")
             Button(onClick = { run(current) }) { Text("Approve and acquire E06") }
             OutlinedButton(onClick = { review = null }) { Text("Edit inputs") }

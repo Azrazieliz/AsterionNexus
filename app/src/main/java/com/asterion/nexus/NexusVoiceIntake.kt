@@ -207,7 +207,8 @@ internal object NexusVoiceIntake {
         return JSONObject().put("schema", "asterion.initial-native-acquisition/1").put("profile", "E06")
             .put("job", approved.job).put("samples", bank.pages)
             .put("authority", JSONObject().put("partition", "construction").put("learningAllowed", true)
-                .put("sealedTruth", false).put("originals", bank.roots))
+                .put("sealedTruth", false).put("originals", bank.roots)
+                .put("maximumStorageBytes",permit.maximumStorageBytes))
             .put("proposal", JSONObject().put("architecture", architecture).put("acquisition", plan))
     }
 }

@@ -14,6 +14,7 @@ internal class NexusVoiceForeground private constructor(
     override val profile = "E06"
     override val job = reviewed.pin.job
     override val binding = reviewed.pin.binding
+    override val maximumStorageBytes = reviewed.approval.maximumStorageBytes
 
     class Review internal constructor(
         val owner: String, val sheet: Uri, val speech: Uri, val singing: Uri,
@@ -60,6 +61,7 @@ internal class NexusVoiceForeground private constructor(
             }
             val sources = read(c, speech, singing, permission, signal)
             val pin = NexusVoiceIntake.inspect(sources, permission)
+            NexusCreatorSpans.admit(c.noBackupFilesDir.canonicalFile,pin.job,permission.maximumStorageBytes)
             signal.throwIfCanceled()
             require(permission.current(System.currentTimeMillis()))
             return Review(owner, sheet, speech, singing, permission, pin)

@@ -12,10 +12,61 @@ import java.security.MessageDigest
 /** Host-produced sample pages, distinct from native tensor/optimizer pages.
  * No document URI, caller path or path supplied by a sample crosses JNI. */
 internal class NexusCreatorSpans(private val root: File, create: Boolean = true) {
+    class StorageUnavailable : IllegalArgumentException(
+        "The approved learning storage limit exceeds available private storage. Free space to resume this exact job, or review a separate smaller run."
+    )
     companion object {
+        // Historical approvals use exactly this value. It is not the native
+        // storage envelope and must never be substituted for a signed grant.
         const val MAX_BYTES = 128L * 1024 * 1024
+        const val LEGACY_BYTES = MAX_BYTES
+        const val MIN_BYTES = 4L shl 20
+        const val STORAGE_LIMIT = 8L shl 30
         const val SCHEMA = "asterion.initial-native-acquisition/2"
         private const val PAGE = 1024 * 1024
+
+        fun range(value: Long): Long = value.also { require(it in MIN_BYTES..STORAGE_LIMIT) }
+        fun scopeMaximum(scope: JSONObject): Long =
+            NexusCorpusProtocol.integer(scope, "maximumStorageBytes", MIN_BYTES, STORAGE_LIMIT)
+        fun maximum(request: JSONObject): Long {
+            require(request.getString("schema") == SCHEMA)
+            return scopeMaximum(request.getJSONObject("authority"))
+        }
+        /** Only the old in-process V1 container may omit a storage field.
+         * Every signed V2 request carries its immutable numerical allowance. */
+        fun approvedMaximum(request: JSONObject): Long {
+            if (request.getString("schema") == SCHEMA) return maximum(request)
+            require(request.getString("schema") == "asterion.initial-native-acquisition/1")
+            val authority = request.getJSONObject("authority")
+            return if (authority.has("maximumStorageBytes")) scopeMaximum(authority) else LEGACY_BYTES
+        }
+        fun fromMiB(text: String): Long? = text.toLongOrNull()?.takeIf {
+            text.isNotEmpty() && text.all { c -> c in '0'..'9' } && it in 4L..8192L
+        }?.let { it * (1L shl 20) }
+        fun label(bytes: Long): String = if (bytes % (1L shl 20) == 0L) "${bytes / (1L shl 20)} MiB" else "$bytes bytes"
+
+        /** Current free space admits work; it never changes the approved cap.
+         * Already retained spans count towards the same job's fixed grant so
+         * reopening a partially completed job does not require a second copy. */
+        fun admit(base: File, job: String, maximum: Long) {
+            range(maximum)
+            require(NexusCorpusProtocol.uuid.matches(job) && base.canonicalFile == base && base.isDirectory)
+            val retained = File(base, "nexus-creator-components/$job/spans")
+            require(retained.canonicalFile == retained)
+            var occupied = 0L
+            var files = 0
+            if (retained.exists()) {
+                require(Files.isDirectory(retained.toPath(), LinkOption.NOFOLLOW_LINKS))
+                Files.newDirectoryStream(retained.toPath()).use { entries ->
+                    for (entry in entries) {
+                        require(++files <= 100_000) { "The retained learning directory exceeds the native file index limit" }
+                        require(Files.isRegularFile(entry, LinkOption.NOFOLLOW_LINKS))
+                        occupied = Math.addExact(occupied, Files.size(entry))
+                    }
+                }
+            }
+            if (occupied > maximum || maximum - occupied > base.usableSpace) throw StorageUnavailable()
+        }
 
         /** Only the caller's verified native observation names a sample.
          * No directory creation, discovery, tensor read or provider access. */
@@ -71,7 +122,8 @@ internal class NexusCreatorSpans(private val root: File, create: Boolean = true)
         require(source.getString("schema") == "asterion.initial-native-acquisition/1")
         val rows = source.getJSONArray("samples")
         require(rows.length() in 1..4096)
-        var budget = MAX_BYTES
+        val maximum = approvedMaximum(source)
+        var budget = maximum
         val manifest = JSONArray()
         for (i in 0 until rows.length()) {
             check()
@@ -83,18 +135,17 @@ internal class NexusCreatorSpans(private val root: File, create: Boolean = true)
             manifest.put(JSONObject().put("stage", sample.getString("stage")).put("evidence", sample.getJSONArray("evidence"))
                 .put("sampleSha256", sha).put("sampleBytes", bytes.size))
         }
-        val authority = p.copy(source.getJSONObject("authority")).put("maximumStorageBytes", MAX_BYTES)
+        val authority = p.copy(source.getJSONObject("authority")).put("maximumStorageBytes", maximum)
         return JSONObject().put("schema", SCHEMA).put("job", source.getString("job"))
             .put("profile", source.getString("profile")).put("authority", authority)
             .put("proposal", source.getJSONObject("proposal")).put("samples", manifest)
     }
 
     fun recheck(request: JSONObject) {
-        require(request.getString("schema") == SCHEMA &&
-            request.getJSONObject("authority").getLong("maximumStorageBytes") == MAX_BYTES)
+        val storage = maximum(request)
         val rows = request.getJSONArray("samples")
         require(rows.length() in 1..4096)
-        var budget = MAX_BYTES
+        var budget = storage
         for (i in 0 until rows.length()) {
             val ref = rows.getJSONObject(i)
             require(!ref.has("fields"))

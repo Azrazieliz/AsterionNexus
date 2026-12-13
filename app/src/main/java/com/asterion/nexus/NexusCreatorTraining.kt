@@ -138,8 +138,10 @@ internal object NexusCreatorTraining {
             return signed
         }
 
-        fun recover(c:Context,profile:String,signal:CancellationSignal):Signed?{
-            recovery()?.let{return it.also{require(it.json().getString("profile")==profile)}}
+        fun recover(c:Context,profile:String,maximum:Long,signal:CancellationSignal):Signed?{
+            NexusCreatorSpans.range(maximum)
+            recovery()?.let{return it.also{require(it.json().getString("profile")==profile&&
+                it.json().getLong("maximumStorageBytes")==maximum)}}
             if(staged(0)!=null||!NexusIntegratedExecutables.hasRetainedState(c,profile))return null
             val prior=NexusIntegratedExecutables.operationalJournal(c,profile)
             if(prior!=null){
@@ -152,7 +154,7 @@ internal object NexusCreatorTraining {
                 if(intact)return null
             }
             enroll()
-            val raw=NexusLearningRecovery.recover(c,profile,id,spans,publicKey(),signal)
+            val raw=NexusLearningRecovery.recover(c,profile,id,spans,publicKey(),maximum,signal)
             signal.throwIfCanceled();val signed=sign(raw)
             val file=AtomicFile(File(dir,"recovery.signed"));val out=file.startWrite()
             try{
@@ -367,7 +369,7 @@ internal object NexusCreatorTraining {
         val stored = request.getString("schema") == NexusCreatorSpans.SCHEMA
         val expected = if (stored) "asterion.initial-native-progress/2" else "asterion.initial-native-progress/1"
         require(result.getString("schema") == expected && (!stored ||
-            result.getString("storage") == "native-spans" && result.getLong("maximumStorageBytes") == NexusCreatorSpans.MAX_BYTES) &&
+            result.getString("storage") == "native-spans" && result.getLong("maximumStorageBytes") == NexusCreatorSpans.maximum(request)) &&
             result.getString("phase") == "private-component-acquisition" &&
             result.getString("profile") == profile && result.getString("job") == request.getString("job") &&
             result.getString("requestSha256") == requestSha && result.getString("sourceRevision") == requestSha &&
@@ -399,7 +401,8 @@ internal object NexusCreatorTraining {
             .put("profile", profile).put("objective", objective).put("loss", latest.getDouble("loss"))
             .put("originalCount", roots.length()).put("originalDigests", roots)
             .put("parameterCount", p.integer(result, "parameterElements", 1, 1_000_000))
-            .apply { if (stored) put("lastObservation", observation(request, result, step)) }
+            .apply { if (stored) put("lastObservation", observation(request, result, step))
+                .put("maximumStorageBytes",NexusCreatorSpans.maximum(request)) }
     }
 
     private data class Head(val request: Signed, val previous: Signed?, val summary: JSONObject?)
@@ -551,21 +554,22 @@ internal object NexusCreatorTraining {
         }
     }
     private fun advanceStored(journal:Journal,request:Signed,previous:Signed?,parent:NexusGenesisInput?):ByteArray {
+        val maximum=NexusCreatorSpans.maximum(request.json())
         val recovered=journal.recovery()
         if(recovered!=null){
             require(parent==null)
             return org.asterion.runtime.InitialAcquisition.advanceRecoveredStored(request.raw,request.proof,
-                previous?.raw,previous?.proof,journal.publicKey(),journal.spans,NexusCreatorSpans.MAX_BYTES,
+                previous?.raw,previous?.proof,journal.publicKey(),journal.spans,maximum,
                 recovered.raw,recovered.proof)
         }
         return if(parent==null)storedBridge("advanceStored").invoke(null,request.raw,request.proof,previous?.raw,previous?.proof,
-            journal.publicKey(),journal.spans,NexusCreatorSpans.MAX_BYTES) as ByteArray
+            journal.publicKey(),journal.spans,maximum) as ByteArray
         else parent.refine(request.raw,request.proof,previous?.raw,previous?.proof,journal.publicKey(),journal.spans)
     }
 
     private fun verifyStored(journal: Journal, request: Signed, checkpoint: Signed) {
         storedBridge("verifyStored").invoke(null, request.raw, request.proof, checkpoint.raw, checkpoint.proof,
-            journal.publicKey(), journal.spans, NexusCreatorSpans.MAX_BYTES)
+            journal.publicKey(), journal.spans, NexusCreatorSpans.maximum(request.json()))
     }
 
     // Unlike a component study this path accepts exactly the complete
@@ -619,6 +623,7 @@ internal object NexusCreatorTraining {
         val complete = head.step == NexusGenesisWriting.STEPS
         val production = complete && NexusGenesisJobs.writingBound(writingInput(journal, head), signal)
         return JSONObject().put("job", id).put("profile", "E07")
+            .put("maximumStorageBytes",NexusCreatorSpans.maximum(head.request))
             .put("requestSha256", request).put("checkpointSha256", checkpoint)
             .put("approvalBinding", NexusGenesisWriting.approval(head.request))
             .put("step", head.step).put("steps", NexusGenesisWriting.STEPS)
@@ -659,8 +664,10 @@ internal object NexusCreatorTraining {
         val reviewed = p.copy(request)
         val id = NexusGenesisWriting.admit(reviewed, false)
         approve()
+        val maximum=NexusCreatorSpans.approvedMaximum(reviewed)
+        NexusCreatorSpans.admit(c.noBackupFilesDir.canonicalFile,id,maximum)
         val journal = Journal(c, id, fullWriting = true)
-        val recovered=journal.recover(c,"E07",signal)
+        val recovered=journal.recover(c,"E07",maximum,signal)
         val signed=journal.staged(0)?.json()
         val previousRequest=if(signed!=null||recovered!=null)null else NexusIntegratedExecutables.acquisition(c,"E07")?.let{parent->
             Journal(c,parent.getString("job"),fullWriting=true).read(0).also{
@@ -798,17 +805,20 @@ internal object NexusCreatorTraining {
         check(fullAvailable(route.profile))
         val id = intake.job
         val binding = NexusGenesisInput.hash(intake.binding)
+        val maximum=NexusCreatorSpans.range(intake.maximumStorageBytes)
         fun authorize() {
             signal.throwIfCanceled()
-            require(intake.profile == route.profile && intake.job == id && intake.binding == binding)
+            require(intake.profile == route.profile && intake.job == id && intake.binding == binding&&
+                intake.maximumStorageBytes==maximum)
             intake.recheck(c, signal)
             signal.throwIfCanceled()
         }
         authorize()
+        NexusCreatorSpans.admit(c.noBackupFilesDir.canonicalFile,id,maximum)
         val drafts = NexusCreatorDrafts(c, id)
         return drafts.exclusive {
             val journal = Journal(c,id,full=route)
-            val recovered=journal.recover(c,route.profile,signal)
+            val recovered=journal.recover(c,route.profile,maximum,signal)
             val signedRequest=journal.staged(0)
             val selection=signedRequest?.json()?.getJSONObject("authority")
             val reviewed=if(intake is NexusVisualForeground){
@@ -821,6 +831,8 @@ internal object NexusCreatorTraining {
                     ?:recovered?.json()?.optJSONObject("proposal")?.optJSONObject("architecture")?.optJSONObject("source")
                 intake.prepareVisual(c,signal,source)
             }else intake.prepare(c,signal)
+            require(NexusCreatorSpans.approvedMaximum(reviewed)==maximum)
+            signedRequest?.let{require(NexusCreatorSpans.maximum(it.json())==maximum)}
             val architectureParent=if(signedRequest==null&&recovered==null&&NexusIntegratedExecutables.operationalJournal(c,route.profile)!=null)
                 architectureSource(c,route.profile)else null
             NexusArchitectureEvolution.adapt(c,route.profile,reviewed,signedRequest?.json(),architectureParent,signal)
@@ -884,6 +896,7 @@ internal object NexusCreatorTraining {
             require(checked.step == step && checkNotNull(checked.previous).raw.contentEquals(checkNotNull(previous).raw))
             authorize()
             JSONObject().put("job",id).put("profile",route.profile).put("approvalBinding",binding)
+                .put("maximumStorageBytes",maximum)
                 .put("step",step).put("steps",route.steps).put("complete",step == route.steps)
                 .put("requestSha256",requestSha).put("checkpointSha256",sha(checkNotNull(previous).raw))
                 .put("packageCreated",false).put("qualityVerified",false).put("accepted",false)
@@ -907,13 +920,14 @@ internal object NexusCreatorTraining {
     internal fun sameSelection(approved: JSONObject, incoming: JSONObject): Boolean {
         fun source(q: JSONObject) = q.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source")
         val original = p.copy(approved.getJSONObject("authority"))
-        if (approved.getString("schema") == NexusCreatorSpans.SCHEMA)
-            require(original.remove("maximumStorageBytes")?.toString() == NexusCreatorSpans.MAX_BYTES.toString())
+            .put("maximumStorageBytes",NexusCreatorSpans.approvedMaximum(approved))
+        val current = p.copy(incoming.getJSONObject("authority"))
+            .put("maximumStorageBytes",NexusCreatorSpans.approvedMaximum(incoming))
         return approved.getString("job") == incoming.getString("job") &&
             approved.getString("profile") == incoming.getString("profile") &&
             source(approved).getString("approvalBinding") == source(incoming).getString("approvalBinding") &&
             source(approved).getString("task") == source(incoming).getString("task") &&
-            p.same(original, incoming.getJSONObject("authority"))
+            p.same(original, current)
     }
 
     fun inspect(c: Context, id: String): JSONObject? {
@@ -1095,6 +1109,7 @@ internal object NexusCreatorTraining {
     fun run(c: Context, request: JSONObject, signal: CancellationSignal, beforeSlice: () -> Unit,
             progress: (String) -> Unit): JSONObject {
         val id = request.getString("job")
+        if(storedAvailable())NexusCreatorSpans.admit(c.noBackupFilesDir.canonicalFile,id,NexusCreatorSpans.approvedMaximum(request))
         val journal = Journal(c, id)
         signal.throwIfCanceled()
         if (journal.head() == null) {
@@ -1133,7 +1148,7 @@ internal object NexusCreatorTraining {
             val pending = journal.staged(next)
             val bytes = pending?.raw ?: if (stored) {
                 method.invoke(null, raw, head.request.proof, previous?.raw, previous?.proof, key,
-                    journal.spans, NexusCreatorSpans.MAX_BYTES) as ByteArray
+                    journal.spans, NexusCreatorSpans.maximum(approved)) as ByteArray
             } else method.invoke(null, raw, head.request.proof, previous?.raw, previous?.proof, key) as ByteArray
             require(bytes.size in 1..RESULT)
             signal.throwIfCanceled()

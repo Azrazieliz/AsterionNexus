@@ -54,6 +54,7 @@ private fun VisualSelection(mode: Profile, protect: (Uri) -> Unit, exit: (Boolea
     var documents by remember { mutableStateOf<Map<String, Uri>>(emptyMap()) }
     var third by remember { mutableStateOf(false) }
     var trusted by remember { mutableStateOf("") }
+    var storageMiB by remember { mutableStateOf((NexusCreatorSpans.LEGACY_BYTES/(1L shl 20)).toString()) }
     var choosing by remember { mutableStateOf<String?>(null) }
     var review by remember { mutableStateOf<NexusVisualForeground.Review?>(null) }
     var active by remember { mutableStateOf<CancellationSignal?>(null) }
@@ -88,7 +89,9 @@ private fun VisualSelection(mode: Profile, protect: (Uri) -> Unit, exit: (Boolea
         val files = roles.map { documents[it] ?: return }
         val permit = documents["signature"]
         val fingerprint = trusted
-        if (approved != null && (permit == null || files != approved.documents || fingerprint != approved.trusted)) return
+        val maximum=NexusCreatorSpans.fromMiB(storageMiB)?:return
+        if (approved != null && (permit == null || files != approved.documents || fingerprint != approved.trusted||
+            approved.pin.maximumStorageBytes!=maximum)) return
         val signal = CancellationSignal()
         active = signal
         status = if (approved == null) "Checking originals and rights…" else "Rechecking the signed scope…"
@@ -96,7 +99,7 @@ private fun VisualSelection(mode: Profile, protect: (Uri) -> Unit, exit: (Boolea
             try {
                 if (approved == null) {
                     val inspected = withContext(Dispatchers.IO) {
-                        NexusVisualForeground.inspect(app, mode, files, fingerprint, signal)
+                        NexusVisualForeground.inspect(app, mode, files, fingerprint, signal,maximum)
                     }
                     signal.throwIfCanceled()
                     review = inspected
@@ -120,9 +123,10 @@ private fun VisualSelection(mode: Profile, protect: (Uri) -> Unit, exit: (Boolea
                 }
             } catch (e: CancellationException) { throw e }
             catch (_: LinkageError) { status = "The matching visual runtime could not load." }
-            catch (_: Exception) {
+            catch (failure: Exception) {
                 status = when {
                     signal.isCanceled -> "Stopped. Use the same files and permission to resume at a verified checkpoint."
+                    failure is NexusCreatorSpans.StorageUnavailable -> checkNotNull(failure.message)
                     approved == null -> "Check local read access, owner fingerprint, rights roster, image grid and teaching data."
                     else -> "Could not verify or advance this run. Check the signature, time limits and exact original bytes."
                 }
@@ -174,7 +178,9 @@ private fun VisualSelection(mode: Profile, protect: (Uri) -> Unit, exit: (Boolea
                                 Text(if (role in documents) "Change · $title" else title)
                             }
                         }
-                        Button(enabled = idle && trusted.length == 64 && roles.all { it in documents }, onClick = { run(null) }) {
+                        NexusLearningStorageUi(storageMiB,{storageMiB=it},idle)
+                        Button(enabled = idle && trusted.length == 64 && roles.all { it in documents }&&
+                            NexusCreatorSpans.fromMiB(storageMiB)!=null, onClick = { run(null) }) {
                             Text("Retain local access and inspect")
                         }
                     } else {
@@ -194,7 +200,8 @@ private fun VisualSelection(mode: Profile, protect: (Uri) -> Unit, exit: (Boolea
                             choosing = "signature"
                             picker.launch(arrayOf("*/*"))
                         }) { Text(if ("signature" in documents) "Change signature" else "Select owner signature · DER") }
-                        Text("Authorize up to 12 local updates and 128 MiB of private sample storage. The owner signature grants neither publication nor acceptance.")
+                        Text("Authorize up to 12 local updates and "+NexusCreatorSpans.label(current.pin.maximumStorageBytes)+
+                            " of private learning storage. This exact limit is in the owner-signed scope.")
                         Button(enabled = idle && "signature" in documents, onClick = { run(current) }) {
                             Text("Approve and start or resume")
                         }

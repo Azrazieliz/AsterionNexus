@@ -58,7 +58,8 @@ internal object NexusLearningRecovery {
             reenrollment(base.getJSONObject("reenrollment"),base.getJSONArray("sourceLineage").getJSONObject(0),base.getString("signerSha256"))}
         return portable
     }
-    fun recover(c:Context,profile:String,job:String,spans:File,enrolledKey:PublicKey,signal:CancellationSignal):ByteArray{
+    fun recover(c:Context,profile:String,job:String,spans:File,enrolledKey:PublicKey,maximum:Long,signal:CancellationSignal):ByteArray{
+        NexusCreatorSpans.admit(c.noBackupFilesDir.canonicalFile,job,maximum)
         val current=checkNotNull(NexusIntegratedExecutables.current(c,profile,signal)){
             "No authenticated embedded learned edition is available for recovery"
         }
@@ -67,12 +68,12 @@ internal object NexusLearningRecovery {
         val expected=File(File(base,job),"spans")
         require(NexusCorpusProtocol.uuid.matches(job)&&spans==expected&&spans.canonicalFile==expected)
         require(spans.isDirectory||spans.mkdirs()||spans.isDirectory)
-        val portable=NexusPortableLearning.prepare(c,current,job,spans,enrolledKey,signal)
+        val portable=NexusPortableLearning.prepare(c,current,job,spans,enrolledKey,maximum,signal)
         val grant=JSONObject().put("schema",if(portable==null)"asterion.embedded-learning-recovery-grant/1"
                 else "asterion.portable-learning-recovery-grant/1")
             .put("directory",spans.absolutePath).put("job",job).put("profile",profile)
             .put("sourceRevision",current.binding.revision)
-            .put("maximumStorageBytes",NexusCreatorSpans.MAX_BYTES)
+            .put("maximumStorageBytes",maximum)
         if(portable==null)grant.put("allowNewOptimizer",true)
         else grant.put("restoreOptimizer",true).put("portable",portable)
         NexusNativeHost.initialize(c)
@@ -92,7 +93,8 @@ internal object NexusLearningRecovery {
                 require(requireReceipt(receipt)==(portable!=null)&&
                     receipt.getString("sourceNamespace")==current.binding.namespace&&
                     receipt.getString("sourceRevision")==current.binding.revision&&
-                    receipt.getString("job")==job&&receipt.getString("profile")==profile)
+                    receipt.getString("job")==job&&receipt.getString("profile")==profile&&
+                    receipt.getLong("maximumStorageBytes")==maximum)
                 if(portable!=null)require(receipt.getJSONObject("reenrollment").getString("enrolledSignerSha256")==
                     NexusGenesisInput.sha(enrolledKey.encoded))
                 NexusIntegratedExecutables.recoveredOrigin(c,current.binding,receipt,signal)

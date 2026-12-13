@@ -31,11 +31,11 @@ internal object NexusGenesisWriting {
             (if(stored)NexusCreatorSpans.SCHEMA else "asterion.initial-native-acquisition/1"))
         val auth=request.getJSONObject("authority")
         require(keys(auth)==setOf("partition","learningAllowed","sealedTruth","originals")+
-            (if(stored)setOf("maximumStorageBytes")else emptySet())+
+            (if(stored||auth.has("maximumStorageBytes"))setOf("maximumStorageBytes")else emptySet())+
             (if(auth.has("refinementFocus"))setOf("refinementFocus")else emptySet()))
         if(auth.has("refinementFocus"))require(auth.getString("refinementFocus") in focuses)
         require(auth.get("partition")=="construction"&&auth.get("learningAllowed")==true&&auth.get("sealedTruth")==false)
-        if(stored)p.integer(auth,"maximumStorageBytes",NexusCreatorSpans.MAX_BYTES,NexusCreatorSpans.MAX_BYTES)
+        if(stored)NexusCreatorSpans.maximum(request)else NexusCreatorSpans.approvedMaximum(request)
         val proposal=request.getJSONObject("proposal")
         val arch=proposal.getJSONObject("architecture")
         val source=source(request)
@@ -91,7 +91,7 @@ internal object NexusGenesisWriting {
      * No sample files are recreated to repair a mismatched checkpoint. */
     fun same(stored:JSONObject,reviewed:JSONObject){
         require(admit(stored,true)==admit(reviewed,false))
-        val bounded=p.copy(reviewed.getJSONObject("authority")).put("maximumStorageBytes",NexusCreatorSpans.MAX_BYTES)
+        val bounded=p.copy(reviewed.getJSONObject("authority")).put("maximumStorageBytes",NexusCreatorSpans.approvedMaximum(reviewed))
         require(p.same(bounded,stored.getJSONObject("authority"))&&
             p.same(reviewed.getJSONObject("proposal"),stored.getJSONObject("proposal")))
         val rows=reviewed.getJSONArray("samples")
@@ -117,7 +117,7 @@ internal object NexusGenesisWriting {
         val counts=cursors(step)
         require(row.get("schema")=="asterion.initial-native-progress/2"&&row.get("storage")=="native-spans"&&
             row.get("phase")=="private-component-acquisition"&&row.get("profile")=="E07"&&row.get("job")==q.get("job")&&
-            row.getLong("maximumStorageBytes")==NexusCreatorSpans.MAX_BYTES&&row.get("acquisitionPerformed")==true&&
+            row.getLong("maximumStorageBytes")==NexusCreatorSpans.maximum(q)&&row.get("acquisitionPerformed")==true&&
             row.get("complete")== (step==STEPS)&&row.get("signerSha256")==signer&&row.get("requestSha256")==requestSha&&
             row.get("sourceRevision")==requestSha&&row.get("previousSha256")== (prior?:JSONObject.NULL))
         for(field in listOf("qualityVerified","packageCreated","accepted","canonicalWrite","sealedTruthConsumed"))

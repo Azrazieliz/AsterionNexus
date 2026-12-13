@@ -14,6 +14,7 @@ internal class NexusCreatorForeground private constructor(
     override val profile = "E09"
     override val job = reviewed.pin.job
     override val binding = reviewed.pin.binding
+    override val maximumStorageBytes = reviewed.approval.maximumStorageBytes
 
     class Review internal constructor(
         val owner: String, val sheet: Uri, val media: List<Uri>,
@@ -63,6 +64,7 @@ internal class NexusCreatorForeground private constructor(
             }
             val sources = read(c, media, permission, signal)
             val pin = NexusCreatorIntake.inspect(sources, permission)
+            NexusCreatorSpans.admit(c.noBackupFilesDir.canonicalFile,pin.job,permission.maximumStorageBytes)
             signal.throwIfCanceled()
             require(permission.current(System.currentTimeMillis()))
             return Review(owner, sheet, media, permission, pin)

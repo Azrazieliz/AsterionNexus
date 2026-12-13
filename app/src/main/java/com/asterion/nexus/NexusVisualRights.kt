@@ -38,7 +38,9 @@ internal object NexusVisualRights {
             item.get("work") as String, List(history.length()) { history.get(it) as String }, item.get("rightsReceipt") as String)
     }
 
-    fun open(profile: Profile, files: List<Source>, raw: ByteArray, trusted: String): Open {
+    fun open(profile: Profile, files: List<Source>, raw: ByteArray, trusted: String,
+             maximumStorageBytes:Long=NexusCreatorSpans.LEGACY_BYTES): Open {
+        NexusCreatorSpans.range(maximumStorageBytes)
         require(raw.size in 1..LIMIT && files.map { it.role } == roles(profile, files.size == 7))
         val roster = NexusVisualIntake.document(raw)
         require(roster.keys().asSequence().toSet() == setOf("schema", "profile", "ownerSpkiHex", "notBeforeUtcMs",
@@ -61,7 +63,7 @@ internal object NexusVisualRights {
             return p.integer(roster, field, 1, 253402300799999L)
         }
         val selection = Selection(profile, allowed, List(excluded.length()) { record(excluded.getJSONObject(it)) },
-            roster.get("boundaries") as String, time("notBeforeUtcMs"), time("expiresAtUtcMs"))
+            roster.get("boundaries") as String, time("notBeforeUtcMs"), time("expiresAtUtcMs"),maximumStorageBytes)
         return Open(selection, owner, hash(raw), NexusVisualIntake.inspect(selection, owner))
     }
 }

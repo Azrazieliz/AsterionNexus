@@ -14,6 +14,7 @@ internal class NexusSpatialForeground private constructor(
     override val profile = reviewed.profile
     override val job = reviewed.job
     override val binding = reviewed.binding
+    override val maximumStorageBytes = reviewed.maximumStorageBytes
 
     companion object {
         private val s = NexusSpatialIntake
@@ -38,6 +39,7 @@ internal class NexusSpatialForeground private constructor(
             documents.forEach { signal.throwIfCanceled(); NexusRetainedRead.retain(c,it) }
             val inputs = read(c,profile,documents,signal)
             val reviewed = s.inspect(profile,documents.map(Uri::toString),inputs,owner,System.currentTimeMillis())
+            NexusCreatorSpans.admit(c.noBackupFilesDir.canonicalFile,reviewed.job,reviewed.maximumStorageBytes)
             signal.throwIfCanceled()
             return NexusSpatialForeground(documents,reviewed)
         }

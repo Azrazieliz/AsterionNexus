@@ -129,10 +129,11 @@ internal fun NexusSoundIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit) 
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
+            } catch (error: Exception) {
                 status = ""
                 failure = when {
                     signal.isCanceled -> "Stopped. Recheck the same inputs to reopen a saved checkpoint."
+                    error is NexusCreatorSpans.StorageUnavailable -> checkNotNull(error.message)
                     checked == null -> "Check the owner fingerprint, signed study dates, recording hashes and WAVE format. No training started."
                     else -> "Sound could not verify the next step. Recheck the same inputs and current permission before resuming."
                 }
@@ -190,6 +191,7 @@ internal fun NexusSoundIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit) 
                         }
                     }
                     Text("Study limits: " + permit.boundaries, style = type.bodyMedium)
+                    Text("Approved private learning storage: "+NexusCreatorSpans.label(permit.maximumStorageBytes),style=type.bodyMedium)
                     Text("Valid until " + java.text.DateFormat.getDateTimeInstance().format(java.util.Date(permit.end)) +
                         " · " + permit.heldOut.size + " held-out commitments", style = type.bodySmall)
                     SelectionContainer { Text("Sound run: " + checked.pin.job, style = type.bodySmall) }

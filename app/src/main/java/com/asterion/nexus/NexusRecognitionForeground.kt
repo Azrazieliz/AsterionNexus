@@ -14,6 +14,7 @@ internal class NexusRecognitionForeground private constructor(
     override val profile = "E08"
     override val job = review.pin.job
     override val binding = review.pin.binding
+    override val maximumStorageBytes = review.pin.maximumStorageBytes
 
     class Review internal constructor(
         val image: Uri, val observations: Uri, val limits: String, val pin: NexusRecognitionIntake.Pin
@@ -35,12 +36,14 @@ internal class NexusRecognitionForeground private constructor(
             }
         }
 
-        fun inspect(c: Context, image: Uri, observations: Uri, limits: String, signal: CancellationSignal): Review {
+        fun inspect(c: Context, image: Uri, observations: Uri, limits: String, signal: CancellationSignal,
+                    maximumStorageBytes:Long=NexusCreatorSpans.LEGACY_BYTES): Review {
             val files = listOf(image, observations)
             require(image != observations && files.all { NexusCreatorWriting.local(c, it) })
             files.forEach { signal.throwIfCanceled(); NexusRetainedRead.retain(c, it) }
             val raw = read(c, image, observations, signal)
-            val pin = NexusRecognitionIntake.inspect(files.map { it.toString() }, raw, limits)
+            val pin = NexusRecognitionIntake.inspect(files.map { it.toString() }, raw, limits,maximumStorageBytes)
+            NexusCreatorSpans.admit(c.noBackupFilesDir.canonicalFile,pin.job,maximumStorageBytes)
             signal.throwIfCanceled()
             return Review(image, observations, limits, pin)
         }
@@ -56,7 +59,7 @@ internal class NexusRecognitionForeground private constructor(
 
     override fun recheck(c: Context, signal: CancellationSignal) {
         val raw = reopen(c, signal)
-        require(review.pin == NexusRecognitionIntake.inspect(review.references(), raw, review.limits)) {
+        require(review.pin == NexusRecognitionIntake.inspect(review.references(), raw, review.limits,maximumStorageBytes)) {
             "The original image or its observation sheet changed. Review both again."
         }
         signal.throwIfCanceled()

@@ -7,7 +7,8 @@ import org.json.JSONObject
  * sheet, identifies the approver. No prior-file, observer or issuance grant. */
 internal class NexusCreatorApproval private constructor(
     val scopeSha: String, val sheetSha: String, val limits: String, val start: Long, val end: Long,
-    val roots: Map<String, String>, val lessons: Map<String, String>, val heldCount: Int
+    val roots: Map<String, String>, val lessons: Map<String, String>, val heldCount: Int,
+    val maximumStorageBytes: Long
 ) {
     fun current(now: Long) = now >= start && now < end
 
@@ -57,7 +58,7 @@ internal class NexusCreatorApproval private constructor(
                 q.digest("ownerSpkiPin") == independentOwnerPin && q.digest("template") == NexusCreatorIntake.TEMPLATE)
             p.integer(q, "steps", 16, 16)
             p.integer(q, "checkpoint", 4, 4)
-            p.integer(q, "maximumStorageBytes", NexusCreatorSpans.MAX_BYTES, NexusCreatorSpans.MAX_BYTES)
+            val maximum = NexusCreatorSpans.scopeMaximum(q)
             val start = p.integer(q, "notBeforeUtcMs", 1, 9007199254740991L)
             val end = p.integer(q, "expiresAtUtcMs", 1, 9007199254740991L)
             require(now >= start && now < end)
@@ -109,7 +110,7 @@ internal class NexusCreatorApproval private constructor(
             }
             require(protected.distinct() == protected && train.none { it in excluded })
             return NexusCreatorApproval(p.digest(signed), p.digest(text), limits, start, end,
-                hashes.toMap(), observations, protected.size)
+                hashes.toMap(), observations, protected.size, maximum)
         }
     }
 }

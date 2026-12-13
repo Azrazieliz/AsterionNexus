@@ -103,9 +103,10 @@ internal fun NexusCreatorIntakeUi(protect: (Uri) -> Unit) {
                 throw cancelled
             } catch (_: LinkageError) {
                 message = "The native Creator runtime could not load."
-            } catch (_: Exception) {
+            } catch (failure: Exception) {
                 message = when {
                     signal.isCanceled -> "Stopped. Review the same inputs to resume."
+                    failure is NexusCreatorSpans.StorageUnavailable -> checkNotNull(failure.message)
                     approved == null -> "Check the owner key, signed lessons, permission dates and exact raw file sizes."
                     else -> "Could not verify or advance Creator. Restore the exact files and check permission before resuming."
                 }
@@ -138,6 +139,7 @@ internal fun NexusCreatorIntakeUi(protect: (Uri) -> Unit) {
         } else {
             Text("Construction · " + current.pin.derivative + " · 13 original sources")
             Text("Limits: " + current.approval.limits)
+            Text("Approved private learning storage: "+NexusCreatorSpans.label(current.approval.maximumStorageBytes))
             Text("Expires " + DateFormat.getDateTimeInstance().format(Date(current.approval.end)) +
                 " · excluded sources: " + current.approval.heldCount)
             Text("Selection SHA-256: " + current.approval.scopeSha, style = MaterialTheme.typography.bodySmall)

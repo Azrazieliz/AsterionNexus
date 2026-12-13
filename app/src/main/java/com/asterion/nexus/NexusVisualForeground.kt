@@ -17,6 +17,7 @@ internal class NexusVisualForeground private constructor(
     override val profile = review.mode.code
     override val job = review.pin.job
     override val binding = review.pin.binding
+    override val maximumStorageBytes = review.pin.maximumStorageBytes
     val approvalScope get()=review.pin.scope
 
     class Review internal constructor(
@@ -36,7 +37,7 @@ internal class NexusVisualForeground private constructor(
         }
 
         private fun open(c: Context, mode: Profile, documents: List<Uri>, trusted: String,
-                         signal: CancellationSignal): NexusVisualRights.Open {
+                         signal: CancellationSignal,maximumStorageBytes:Long): NexusVisualRights.Open {
             val roles = NexusVisualRights.roles(mode, documents.size == 8)
             require(documents.size == roles.size + 1 && documents.distinct().size == documents.size)
             val raw = read(c, documents.last(), NexusVisualRights.LIMIT, signal)
@@ -48,16 +49,18 @@ internal class NexusVisualForeground private constructor(
                 }
                 NexusVisualRights.Source(role, documents[i].toString(), read(c, documents[i], max, signal))
             }
-            return NexusVisualRights.open(mode, originals, raw, trusted).also { signal.throwIfCanceled() }
+            return NexusVisualRights.open(mode, originals, raw, trusted,maximumStorageBytes).also { signal.throwIfCanceled() }
         }
 
-        fun inspect(c: Context, mode: Profile, documents: List<Uri>, trusted: String, signal: CancellationSignal): Review {
+        fun inspect(c: Context, mode: Profile, documents: List<Uri>, trusted: String, signal: CancellationSignal,
+                    maximumStorageBytes:Long=NexusCreatorSpans.LEGACY_BYTES): Review {
             check(NexusCreatorTraining.fullAvailable(mode.code))
             val chosen = documents.toList()
             require(chosen.size == NexusVisualRights.roles(mode, chosen.size == 8).size + 1 &&
                 chosen.distinct().size == chosen.size && chosen.all { NexusCreatorWriting.local(c, it) })
             chosen.forEach { signal.throwIfCanceled(); NexusRetainedRead.retain(c, it) }
-            val opened = open(c, mode, chosen, trusted, signal)
+            val opened = open(c, mode, chosen, trusted, signal,maximumStorageBytes)
+            NexusCreatorSpans.admit(c.noBackupFilesDir.canonicalFile,opened.pin.job,maximumStorageBytes)
             return Review(mode, chosen, trusted, opened.roster, opened.pin, opened.selection.boundaries,
                 opened.selection.notBefore, opened.selection.expires)
         }
@@ -76,7 +79,7 @@ internal class NexusVisualForeground private constructor(
         require(signal === active)
         signal.throwIfCanceled()
         check(NexusCreatorTraining.fullAvailable(profile))
-        val input = open(c, review.mode, review.documents, review.trusted, signal)
+        val input = open(c, review.mode, review.documents, review.trusted, signal,maximumStorageBytes)
         require(input.roster == review.roster && input.pin == review.pin)
         val signature = read(c, permit, 128, signal)
         require(NexusVisualRights.hash(signature) == proof)

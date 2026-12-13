@@ -26,11 +26,15 @@ import java.security.spec.X509EncodedKeySpec
 internal object NexusPortableLearning {
     private val p=NexusCorpusProtocol
     private const val SCHEMA="nexus.portable-learning-capsule/1"
-    private const val MAX_STORAGE=8L shl 30
+    private const val MAX_STORAGE=NexusCreatorSpans.STORAGE_LIMIT
     private const val META=16 shl 10
     private data class Span(val sha:String,val native:String,val bytes:Long)
     private data class Packet(val metadata:JSONObject,val request:ByteArray,val progress:ByteArray,
                               val approval:ByteArray?,val spans:List<Span>)
+    /** Native recovery inventories metadata and optimizer spans together. */
+    private fun inventory(packet:Packet):Long = packet.spans.fold(
+        packet.request.size.toLong()+packet.progress.size+(packet.approval?.size?:0)
+    ){total,span->Math.addExact(total,span.bytes)}
     private fun root(c:Context)=File(c.noBackupFilesDir.canonicalFile,"nexus-portable-learning").also {
         require(it.canonicalFile==it&&(it.isDirectory||it.mkdirs()||it.isDirectory))
     }
@@ -85,12 +89,13 @@ internal object NexusPortableLearning {
     private fun transfer(input:InputStream,output:OutputStream?,span:Span,signal:CancellationSignal,whole:Boolean) {
         val raw=MessageDigest.getInstance("SHA-256");val native=NexusGenesisInput.nativeDigest(span.bytes)
         val buffer=ByteArray(65536);var left=span.bytes
-        while(left>0){signal.throwIfCanceled();val n=input.read(buffer,0,minOf(left,buffer.size.toLong()).toInt())
-            require(n>0){"Truncated portable optimizer span"};raw.update(buffer,0,n);native.update(buffer,0,n)
-            output?.write(buffer,0,n);left-=n}
-        if(whole)require(input.read()==-1){"Optimizer span length changed"}
-        require(p.hex(raw.digest())==span.sha&&p.hex(native.digest())==span.native){"Portable optimizer span digest differs"}
-        buffer.fill(0)
+        try{
+            while(left>0){signal.throwIfCanceled();val n=input.read(buffer,0,minOf(left,buffer.size.toLong()).toInt())
+                require(n>0){"Truncated portable optimizer span"};raw.update(buffer,0,n);native.update(buffer,0,n)
+                output?.write(buffer,0,n);left-=n}
+            if(whole)require(input.read()==-1){"Optimizer span length changed"}
+            require(p.hex(raw.digest())==span.sha&&p.hex(native.digest())==span.native){"Portable optimizer span digest differs"}
+        }finally{buffer.fill(0)}
     }
     private fun validate(packet:Packet,current:NexusIntegratedExecutables.Revision,origin:JSONObject) {
         val row=packet.metadata;val pin=current.binding;val old=origin.getJSONArray("lineage").getJSONObject(0)
@@ -108,6 +113,7 @@ internal object NexusPortableLearning {
         require(verified.size==2&&verified[0].contentEquals(packet.request)&&verified[1].contentEquals(packet.progress))
         val request=JSONObject(NexusGenesisInput.exact(packet.request,1 shl 20))
         val progress=JSONObject(NexusGenesisInput.exact(packet.progress,2 shl 20))
+        require(NexusCreatorSpans.scopeMaximum(progress)==NexusCreatorSpans.maximum(request))
         val job=request.getString("job");require(p.uuid.matches(job)&&job==row.getString("historicalJob")&&
             progress.getString("job")==job&&request.getString("profile")==pin.profile&&progress.getString("profile")==pin.profile&&
             progress.getBoolean("complete")&&progress.getString("requestSha256")==row.getString("requestSha256")&&
@@ -117,6 +123,7 @@ internal object NexusPortableLearning {
         require(row.getBoolean("approvalAvailable")==(packet.approval!=null))
         packet.approval?.let{require(digest(it)==old.getString("approvalBinding"))}
         require(packet.spans==spans(packet.progress))
+        require(inventory(packet)<=MAX_STORAGE){"The exact optimizer checkpoint and signed metadata exceed the native recovery storage envelope"}
     }
     private fun readPacket(dir:File):Packet {
         val metadata=JSONObject(NexusGenesisInput.exact(bounded(file(dir,"capsule.json"),META),META))
@@ -186,7 +193,8 @@ internal object NexusPortableLearning {
                     val approval=if(n==0)null else ByteArray(n).also(source::readFully)
                     val packet=Packet(metadata,request,progress,approval,spans(progress));validate(packet,current,origin)
                     require(source.readInt()==packet.spans.size)
-                    val extent=packet.spans.sumOf{it.bytes};require(base.usableSpace>extent+(4L shl 20)){"Insufficient private storage for the optimizer checkpoint"}
+                    val extent=inventory(packet)
+                    require(base.usableSpace>extent+META){"Insufficient private storage for the optimizer checkpoint"}
                     persist(file(stage,"capsule.json"),p.utf8(metadata.toString()));persist(file(stage,"request.json"),request)
                     persist(file(stage,"progress.json"),progress);approval?.let{persist(file(stage,"approval.json"),it)}
                     for(span in packet.spans){
@@ -218,7 +226,8 @@ internal object NexusPortableLearning {
     /** Caller already owns the learning lease. Only fixed names enter a fresh
      * job's sibling import directory; archive metadata never chooses a path. */
     internal fun prepare(c:Context,current:NexusIntegratedExecutables.Revision,job:String,spans:File,
-                         enrolledKey:PublicKey,signal:CancellationSignal):JSONObject? {
+                         enrolledKey:PublicKey,maximum:Long,signal:CancellationSignal):JSONObject? {
+        NexusCreatorSpans.range(maximum)
         val selected=selection(c,current.binding.profile)?:return null
         require(selected.getString("sourceRevision")==current.binding.revision&&selected.getString("sourceSha256")==current.binding.sha){
             "The selected portable checkpoint belongs to a different edition; explicitly clear it or restore its source edition"
@@ -227,8 +236,8 @@ internal object NexusPortableLearning {
         val packet=readPacket(vault);val origin=NexusLearningRecovery.origin(c,current,signal);validate(packet,current,origin)
         val base=File(c.noBackupFilesDir.canonicalFile,"nexus-creator-components/$job")
         require(p.uuid.matches(job)&&base.canonicalFile==base&&spans==File(base,"spans")&&spans.canonicalFile==spans)
-        val extent=packet.spans.sumOf{it.bytes}
-        require(extent<=NexusCreatorSpans.MAX_BYTES){"This host's learning-storage grant cannot contain the imported optimizer checkpoint"}
+        val extent=inventory(packet)
+        require(extent<=maximum){"This job's approved storage limit cannot contain the imported optimizer checkpoint and its signed metadata"}
         val target=file(base,"portable-import")
         if(!target.exists()){
             require(base.usableSpace>Math.multiplyExact(extent,2L)+(4L shl 20)){"Insufficient private storage for portable learning recovery"}

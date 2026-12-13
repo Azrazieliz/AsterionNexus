@@ -41,8 +41,10 @@ internal object NexusVisualIntake {
     }
     data class Original(val role: String, val reference: String, val data: ByteArray, val provenance: Provenance)
     data class Selection(val profile: Profile, val originals: List<Original>, val heldOut: List<Provenance>,
-                         val boundaries: String, val notBefore: Long, val expires: Long)
-    data class Pin(val job: String, val scope: String, val binding: String)
+                         val boundaries: String, val notBefore: Long, val expires: Long,
+                         val maximumStorageBytes:Long=NexusCreatorSpans.LEGACY_BYTES)
+    data class Pin(val job: String, val scope: String, val binding: String,
+                   val maximumStorageBytes:Long=NexusCreatorSpans.LEGACY_BYTES)
     private data class Open(val pin: Pin, val entries: Map<String, Original>, val fit: List<String>)
 
     private fun hash(raw: ByteArray) = p.hex(MessageDigest.getInstance("SHA-256").digest(raw))
@@ -187,13 +189,13 @@ internal object NexusVisualIntake {
             .put("selection", permitted).put("heldOut", excluded).put("boundaries", selection.boundaries)
             .put("notBeforeUtcMs", selection.notBefore).put("expiresAtUtcMs", selection.expires)
             .put("projection", FLOW).put("steps", STEPS).put("checkpoint", 1)
-            .put("maximumStorageBytes", NexusCreatorSpans.MAX_BYTES)
+            .put("maximumStorageBytes", NexusCreatorSpans.range(selection.maximumStorageBytes))
             .put("scope", "unsealed-private-construction-and-study-retention"))
         val binding = p.digest(scope)
         val id = ByteArray(16) { i -> binding.substring(2 * i, 2 * i + 2).toInt(16).toByte() }
         id[6] = ((id[6].toInt() and 15) or 64).toByte()
         id[8] = ((id[8].toInt() and 63) or 128).toByte()
-        return Open(Pin(ByteBuffer.wrap(id).run { UUID(long, long) }.toString(), scope, binding), map, fit)
+        return Open(Pin(ByteBuffer.wrap(id).run { UUID(long, long) }.toString(), scope, binding,selection.maximumStorageBytes), map, fit)
     }
 
     /** Inspection never learns merges, stages pages or grants training. */
@@ -347,6 +349,7 @@ internal object NexusVisualIntake {
             .put("device", "cpu").put("stages", stages)
         val authority = JSONObject().put("partition", "construction").put("learningAllowed", true)
             .put("sealedTruth", false).put("originals", JSONArray(inputs.values.map { it.provenance.sha256 }))
+            .put("maximumStorageBytes",approved.maximumStorageBytes)
         check()
         return JSONObject().put("schema", "asterion.initial-native-acquisition/1")
             .put("job", approved.job).put("profile", profile.code).put("authority", authority)

@@ -47,6 +47,7 @@ internal fun NexusFirstWritingPage(protect: (Uri) -> Unit, exit: (NexusGenesisJo
     val type = MaterialTheme.typography
     var documents by remember { mutableStateOf(List<Uri?>(Role.entries.size) { null }) }
     var limits by remember { mutableStateOf("") }
+    var storageMiB by remember { mutableStateOf((NexusCreatorSpans.LEGACY_BYTES/(1L shl 20)).toString()) }
     var picking by remember { mutableStateOf<Role?>(null) }
     var consent by remember { mutableStateOf<WritingConsent?>(null) }
     var checked by remember { mutableStateOf<WritingReview?>(null) }
@@ -94,6 +95,7 @@ internal fun NexusFirstWritingPage(protect: (Uri) -> Unit, exit: (NexusGenesisJo
         if (inspecting != (reviewed == null) || reviewed?.progress?.complete == true) return
         val originals = documents.filterNotNull()
         val boundaries = limits.trim()
+        val maximum=NexusCreatorSpans.fromMiB(storageMiB)?:return
         if (originals.distinct().size != Role.entries.size || !NexusFirstWriting.validLimits(boundaries)) return
         val signal = CancellationSignal()
         active = signal
@@ -111,13 +113,13 @@ internal fun NexusFirstWritingPage(protect: (Uri) -> Unit, exit: (NexusGenesisJo
                             signal.throwIfCanceled()
                             NexusRetainedRead.retain(app, uri)
                         }
-                        val selection = NexusCreatorWriting.inspect(app, originals, boundaries, signal)
+                        val selection = NexusCreatorWriting.inspect(app, originals, boundaries, signal,maximum)
                         require(selection.originals == originals && selection.boundaries == boundaries)
                         val source = Source(selection.job, selection.hashes.toList(), selection.records, selection.binding)
                         WritingReview(selection, source, statusOf(source, signal))
                     } else {
                         val selection = reviewed.selection
-                        require(selection.originals == originals && selection.boundaries == boundaries &&
+                        require(selection.originals == originals && selection.boundaries == boundaries &&selection.maximumStorageBytes==maximum&&
                             reviewed.source == Source(selection.job, selection.hashes, selection.records, selection.binding))
                         require(statusOf(reviewed.source, signal) == reviewed.progress)
                         signal.throwIfCanceled()
@@ -137,9 +139,10 @@ internal fun NexusFirstWritingPage(protect: (Uri) -> Unit, exit: (NexusGenesisJo
             } catch (e: CancellationException) { throw e }
             catch (e: NexusCreatorWriting.Invalid) { error = e.message ?: "Check the four writing records." }
             catch (_: LinkageError) { error = "The native writing runtime could not load." }
-            catch (_: Exception) {
+            catch (failure: Exception) {
                 error = when {
                     signal.isCanceled -> "Stopped. Inspect the same originals and limits again to check the last saved step."
+                    failure is NexusCreatorSpans.StorageUnavailable -> checkNotNull(failure.message)
                     inspecting -> "Could not verify the local documents or retained run. Check read access, file roles and record alignment."
                     else -> "This exact run could not be confirmed. Reinspect the same four originals and limits before resuming."
                 }
@@ -166,7 +169,7 @@ internal fun NexusFirstWritingPage(protect: (Uri) -> Unit, exit: (NexusGenesisJo
     val idle = active == null && picking == null
     val viewed = checked
     val progress = viewed?.progress
-    val allowed = documents.all { it != null } && NexusFirstWriting.validLimits(limits)
+    val allowed = documents.all { it != null } && NexusFirstWriting.validLimits(limits)&&NexusCreatorSpans.fromMiB(storageMiB)!=null
     Surface(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding().padding(horizontal = 18.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -221,7 +224,8 @@ internal fun NexusFirstWritingPage(protect: (Uri) -> Unit, exit: (NexusGenesisJo
                             label = { Text("Known limits of these examples") },
                             supportingText = { Text("One line · " + NexusCorpusProtocol.utf8(limits.trim()).size + " / 2048 UTF-8 bytes") },
                             isError = limits.isNotEmpty() && !NexusFirstWriting.validLimits(limits))
-                        Text("To find a previous run, reselect the same files in the same roles and enter the same limits. No automatic resume.",
+                        NexusLearningStorageUi(storageMiB,{storageMiB=it},idle&&consent==null)
+                        Text("To find a previous run, reselect the same files in the same roles and enter the same limits and storage allowance. No automatic resume.",
                             style = type.bodySmall)
                     }
                     item {
@@ -244,6 +248,7 @@ internal fun NexusFirstWritingPage(protect: (Uri) -> Unit, exit: (NexusGenesisJo
                     item {
                         Text("Aligned examples per task · " + viewed.source.records, style = type.titleMedium)
                         Text(viewed.selection.boundaries, style = type.bodyMedium)
+                        Text("Private learning storage · "+NexusCreatorSpans.label(viewed.selection.maximumStorageBytes),style=type.bodyMedium)
                         Text("Run · " + viewed.source.job, style = type.bodySmall)
                         CreatorPin("Selection", viewed.source.binding)
                         if (progress != null) {
@@ -276,7 +281,8 @@ internal fun NexusFirstWritingPage(protect: (Uri) -> Unit, exit: (NexusGenesisJo
                     } else {
                         Text("Authorize up to " + (NexusFirstWriting.STEPS - (progress?.step ?: 0)) +
                             " remaining steps in groups of four. Stop at a checkpoint on request or after about three minutes of learning.")
-                        Text("Nexus retains the original texts, stated limits and signed learning records privately. A later authorized first edition includes these originals. Native storage limit: 128 MiB.")
+                        Text("Nexus retains the original texts, stated limits and signed learning records privately. A later authorized first edition includes these originals. Private learning storage limit: "+
+                            NexusCreatorSpans.label(checkNotNull(viewed).selection.maximumStorageBytes)+".")
                         Text("This consent covers only this run. No automatic retry, first-edition creation, publication or evaluation.")
                         CreatorPin("Exact selection", checkNotNull(viewed).source.binding)
                     }

@@ -41,14 +41,14 @@ internal object NexusFullAcquisition {
             request.get("schema") == if (stored) NexusCreatorSpans.SCHEMA else "asterion.initial-native-acquisition/1")
         val auth = request.getJSONObject("authority")
         val fields=mutableSetOf("partition","learningAllowed","sealedTruth","originals")
-        if(stored)fields.add("maximumStorageBytes")
+        if(stored||auth.has("maximumStorageBytes"))fields.add("maximumStorageBytes")
         if(auth.has("refinementFocus")){
             require(auth.getString("refinementFocus") in route.roles)
             fields.add("refinementFocus")
         }
         require(keys(auth)==fields)
         require(auth.get("partition") == "construction" && auth.get("sealedTruth") == false && auth.get("learningAllowed") == true)
-        if (stored) p.integer(auth,"maximumStorageBytes",NexusCreatorSpans.MAX_BYTES,NexusCreatorSpans.MAX_BYTES)
+        if (stored) NexusCreatorSpans.maximum(request) else NexusCreatorSpans.approvedMaximum(request)
         val originals = auth.getJSONArray("originals").texts()
         require(originals.size in 1..16 && originals.distinct() == originals)
         originals.forEach { hash(it) }
@@ -155,7 +155,8 @@ internal object NexusFullAcquisition {
     fun manifest(reviewed: JSONObject): ByteArray {
         val refs = JSONArray()
         val rows = reviewed.getJSONArray("samples")
-        var remaining = NexusCreatorSpans.MAX_BYTES
+        val maximum = NexusCreatorSpans.approvedMaximum(reviewed)
+        var remaining = maximum
         for (i in 0 until rows.length()) {
             val row = rows.getJSONObject(i)
             val data = NexusSymbolicRequest.sampleBytes(reviewed,row)
@@ -166,7 +167,7 @@ internal object NexusFullAcquisition {
         }
         return NexusSymbolicRequest.encode(JSONObject().put("schema",NexusCreatorSpans.SCHEMA)
             .put("profile",reviewed.get("profile")).put("job",reviewed.get("job"))
-            .put("authority",p.copy(reviewed.getJSONObject("authority")).put("maximumStorageBytes",NexusCreatorSpans.MAX_BYTES))
+            .put("authority",p.copy(reviewed.getJSONObject("authority")).put("maximumStorageBytes",maximum))
             .put("proposal",reviewed.getJSONObject("proposal")).put("samples",refs))
     }
 
@@ -181,7 +182,8 @@ internal object NexusFullAcquisition {
             row.get("requestSha256") == requestSha && row.get("sourceRevision") == requestSha &&
             row.get("previousSha256") == (previous ?: JSONObject.NULL) && row.get("complete") == (step == route.steps) &&
             row.get("acquisitionPerformed") == true)
-        p.integer(row,"maximumStorageBytes",NexusCreatorSpans.MAX_BYTES,NexusCreatorSpans.MAX_BYTES)
+        val maximum = NexusCreatorSpans.maximum(request)
+        p.integer(row,"maximumStorageBytes",maximum,maximum)
         for (flag in listOf("qualityVerified","packageCreated","accepted","canonicalWrite","sealedTruthConsumed"))
             require(row.get(flag) == false)
         val checked = row.getJSONObject("checkpoint")

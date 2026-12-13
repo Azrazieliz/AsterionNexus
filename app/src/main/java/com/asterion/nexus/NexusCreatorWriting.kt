@@ -20,6 +20,7 @@ internal object NexusCreatorWriting {
         val job = inspected.job
         val records = inspected.records
         val binding = inspected.binding
+        val maximumStorageBytes = inspected.maximumStorageBytes
         internal val pin = inspected.copy(hashes = hashes)
     }
 
@@ -59,11 +60,13 @@ internal object NexusCreatorWriting {
 
     /** Inspect exact bytes for the confirmation screen. No journal, signing
      * key, native call or background task is created by inspection. */
-    fun inspect(c: Context, originals: List<Uri>, boundaries: String, signal: CancellationSignal): Selection {
+    fun inspect(c: Context, originals: List<Uri>, boundaries: String, signal: CancellationSignal,
+                maximumStorageBytes:Long=NexusCreatorSpans.LEGACY_BYTES): Selection {
         NexusWritingIntake.boundary(boundaries)
         val selected = originals.toList()
         val raw = read(c, selected, signal).map { checkNotNull(it.sample) }
-        val pin = NexusWritingIntake.inspect(selected.map { it.toString() }, raw, boundaries)
+        val pin = NexusWritingIntake.inspect(selected.map { it.toString() }, raw, boundaries,maximumStorageBytes)
+        NexusCreatorSpans.admit(c.noBackupFilesDir.canonicalFile,pin.job,maximumStorageBytes)
         signal.throwIfCanceled()
         return Selection(selected, boundaries, pin)
     }

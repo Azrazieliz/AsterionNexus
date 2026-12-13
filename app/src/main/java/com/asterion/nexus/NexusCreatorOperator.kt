@@ -72,8 +72,9 @@ internal object NexusCreatorOperator {
         if (request.getString("schema") != NexusCreatorSpans.SCHEMA ||
             request.getString("profile") !in (1..8).map { "E0" + it }) return false
         val authority = request.getJSONObject("authority")
+        NexusCreatorSpans.maximum(request)
         if (authority.optString("partition") != "construction" || authority.opt("learningAllowed") != true ||
-            authority.opt("sealedTruth") != false || authority.getLong("maximumStorageBytes") != NexusCreatorSpans.MAX_BYTES)
+            authority.opt("sealedTruth") != false)
             return false
         val arch = request.getJSONObject("proposal").getJSONObject("architecture")
         val src = arch.getJSONObject("source")
@@ -386,7 +387,7 @@ internal object NexusCreatorOperator {
             p.same(source.getJSONObject("traceSource"),parent.identity()) && arch.getString("profile") == "E09" &&
             arch.getJSONObject("programs").getJSONObject(TASK).getString("entry") == "creator" &&
             authority.getString("partition") == "construction" && authority.get("learningAllowed") == true &&
-            authority.get("sealedTruth") == false && authority.getLong("maximumStorageBytes") == NexusCreatorSpans.MAX_BYTES &&
+            authority.get("sealedTruth") == false && NexusCreatorSpans.maximum(enrollment) == NexusCreatorSpans.LEGACY_BYTES &&
             p.canonical(authority.getJSONArray("originals")) == p.canonical(evidence) &&
             rows.length() == NexusCreatorCurriculum.STEPS && (0 until rows.length()).all {
                 val row = rows.getJSONObject(it)

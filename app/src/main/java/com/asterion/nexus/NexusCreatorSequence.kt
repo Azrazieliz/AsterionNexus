@@ -52,8 +52,9 @@ internal object NexusCreatorSequence {
     fun invoke(request: ByteArray, requestProof: ByteArray, committed: ByteArray, proof: ByteArray,
                key: PublicKey, spans: File, prompt: String): ByteArray {
         require(valid(prompt))
+        val maximum=NexusCreatorSpans.maximum(JSONObject(NexusGenesisInput.exact(request,1 shl 20)))
         return bridge().invoke(null, request, requestProof, committed, proof,
-            key, spans, NexusCreatorSpans.MAX_BYTES, p.utf8(prompt)) as ByteArray
+            key, spans, maximum, p.utf8(prompt)) as ByteArray
     }
 
     fun check(bytes: ByteArray, id: String, profile: String, binding: String, digest: String,

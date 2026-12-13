@@ -25,7 +25,8 @@ internal object NexusSpatialIntake {
     const val SCOPE = "unsealed-private-construction-and-study-retention"
     data class Source(val role: String, val label: String, val limit: Int)
     data class Pin(val profile: String, val binding: String, val job: String, val owner: String,
-                   val expires: Long, val limits: String, val hashes: List<String>)
+                   val expires: Long, val limits: String, val hashes: List<String>,
+                   val maximumStorageBytes: Long = NexusCreatorSpans.LEGACY_BYTES)
     private val checks = listOf(Source("owner", "Trusted owner public key · P-256 SPKI", 91),
         Source("approval", "Signed study scope and rights roster · JSON", 65536),
         Source("signature", "Owner signature · DER", 128))
@@ -95,7 +96,7 @@ internal object NexusSpatialIntake {
         require(auth.get("schema") == "nexus.spatial-study-approval/1" && auth.get("profile") == profile &&
             auth.get("scope") == SCOPE && auth.get("ownerSpkiPin") == owner && auth.get("template") == template(profile) &&
             auth.get("steps") == 16 && auth.get("checkpoint") == 4)
-        p.integer(auth, "maximumStorageBytes", NexusCreatorSpans.MAX_BYTES, NexusCreatorSpans.MAX_BYTES)
+        NexusCreatorSpans.scopeMaximum(auth)
         val start = p.integer(auth,"notBeforeUtcMs",1,Long.MAX_VALUE)
         val end = p.integer(auth,"expiresAtUtcMs",1,Long.MAX_VALUE)
         require(now >= start && now < end) { "This approval is not currently valid." }
@@ -137,7 +138,7 @@ internal object NexusSpatialIntake {
         id[6] = ((id[6].toInt() and 15) or 64).toByte()
         id[8] = ((id[8].toInt() and 63) or 128).toByte()
         return Pin(profile,binding,ByteBuffer.wrap(id).run { UUID(long,long) }.toString(), owner,
-            auth.getLong("expiresAtUtcMs"), auth.getString("boundaries"), hashes)
+            auth.getLong("expiresAtUtcMs"), auth.getString("boundaries"), hashes, NexusCreatorSpans.scopeMaximum(auth))
     }
 
     fun request(asset: ByteArray, refs: List<String>, raw: Map<String, ByteArray>, approved: Pin, now: Long,
@@ -162,6 +163,7 @@ internal object NexusSpatialIntake {
             .put("maximum_sample_bytes",1 shl 20).put("device","cpu").put("stages",stages)
         val authority = JSONObject().put("partition","construction").put("learningAllowed",true)
             .put("sealedTruth",false).put("originals",JSONArray(approved.hashes.drop(checks.size)))
+            .put("maximumStorageBytes",approved.maximumStorageBytes)
         check()
         return JSONObject().put("schema","asterion.initial-native-acquisition/1").put("job",approved.job)
             .put("profile",profile).put("authority",authority).put("samples",samples)

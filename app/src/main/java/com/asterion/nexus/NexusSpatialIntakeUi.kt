@@ -93,8 +93,9 @@ internal fun NexusSpatialIntakeUi(profile: String, protect: (Uri) -> Unit, onAcq
                         if (complete) onAcquired()
                     }
                 } catch (e: CancellationException) { throw e }
-                catch (_: Exception) {
+                catch (failure: Exception) {
                     status = if (signal.isCanceled) "Stopped. Recheck the same sources to resume."
+                        else if (failure is NexusCreatorSpans.StorageUnavailable) checkNotNull(failure.message)
                         else if (source == null) "Check local read access, the owner fingerprint, signed scope, expiry and source hashes."
                         else "No new result confirmed. Check source dimensions, labels, permissions and the installed runtime."
                     reviewed = null
@@ -120,6 +121,7 @@ internal fun NexusSpatialIntakeUi(profile: String, protect: (Uri) -> Unit, onAcq
                 }
             } else {
                 Text("Signed limits: " + current.reviewed.limits)
+                Text("Approved private learning storage: "+NexusCreatorSpans.label(current.maximumStorageBytes))
                 Text("Assignment " + current.binding.take(16) + " · valid until " +
                     java.util.Date(current.reviewed.expires).toString(),style = MaterialTheme.typography.bodySmall)
                 sources.indices.drop(3).forEach { index ->

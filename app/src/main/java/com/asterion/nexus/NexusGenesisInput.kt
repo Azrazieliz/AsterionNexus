@@ -109,7 +109,7 @@ internal class NexusGenesisInput(private val request:ByteArray,private val reque
     private val requestRow=JSONObject(exact(request,1 shl 20))
     private val authority=requestRow.getJSONObject("authority")
     private val proposal=requestRow.getJSONObject("proposal")
-    private val storage=p.integer(authority,"maximumStorageBytes",4L shl 20,8L shl 30)
+    private val storage=NexusCreatorSpans.maximum(requestRow)
     private val source=proposal.getJSONObject("architecture").getJSONObject("source")
     val approval=hash(source.getString("approvalBinding"))
     val signer=sha(key.encoded)
@@ -119,8 +119,9 @@ internal class NexusGenesisInput(private val request:ByteArray,private val reque
     fun refine(targetRequest:ByteArray,targetSignature:ByteArray,previous:ByteArray?,previousSignature:ByteArray?,
                targetKey:PublicKey,targetSpans:File):ByteArray{
         require(key.encoded.contentEquals(targetKey.encoded)){"Refinement requires the same enrolled learning key"}
+        val targetStorage=NexusCreatorSpans.maximum(JSONObject(exact(targetRequest,1 shl 20)))
         return bridge("advanceRefinedStored",bytes,bytes,bytes,bytes,File::class.java).invoke(null,
-            targetRequest,targetSignature,previous,previousSignature,targetKey,targetSpans,NexusCreatorSpans.MAX_BYTES,
+            targetRequest,targetSignature,previous,previousSignature,targetKey,targetSpans,targetStorage,
             request,requestSignature,progress,progressSignature,spans) as ByteArray
     }
     fun imageEvidence(checkpoint:JSONObject,resolver:NexusGenesisInput):JSONObject?{

@@ -13,6 +13,7 @@ internal class NexusSoundForeground private constructor(private val selected: Re
     override val profile = "E05"
     override val job = selected.pin.job
     override val binding = selected.pin.binding
+    override val maximumStorageBytes = selected.permission.maximumStorageBytes
     private val active = AtomicBoolean(true)
     fun stop() { active.set(false) }
 
@@ -57,7 +58,8 @@ internal class NexusSoundForeground private constructor(private val selected: Re
                 NexusRetainedRead.retain(c, uri)
             }
             val sources = studies(c, selected, permit, signal)
-            val pin = NexusSoundIntake.inspect(sources, permit.boundaries, permit.heldOut, permit.scopeSha)
+            val pin = NexusSoundIntake.inspect(sources, permit.boundaries, permit.heldOut, permit.scopeSha,permit.maximumStorageBytes)
+            NexusCreatorSpans.admit(c.noBackupFilesDir.canonicalFile,pin.job,permit.maximumStorageBytes)
             signal.throwIfCanceled()
             require(permit.current(System.currentTimeMillis()))
             return Review(owner, sheet, selected, sources.map { it.reference }, permit, pin)

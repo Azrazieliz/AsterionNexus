@@ -29,6 +29,7 @@ internal fun NexusRecognitionIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> 
     var sheet by remember { mutableStateOf<Uri?>(null) }
     var choosing by remember { mutableStateOf<String?>(null) }
     var limits by remember { mutableStateOf("") }
+    var storageMiB by remember { mutableStateOf((NexusCreatorSpans.LEGACY_BYTES/(1L shl 20)).toString()) }
     var review by remember { mutableStateOf<NexusRecognitionForeground.Review?>(null) }
     var active by remember { mutableStateOf<CancellationSignal?>(null) }
     var message by remember { mutableStateOf("") }
@@ -60,6 +61,7 @@ internal fun NexusRecognitionIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> 
         val original = image ?: return
         val annotations = sheet ?: return
         val boundary = limits
+        val maximum=NexusCreatorSpans.fromMiB(storageMiB)?:return
         if (approved !== review || active != null || choosing != null ||
             !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
         val signal = CancellationSignal()
@@ -70,14 +72,15 @@ internal fun NexusRecognitionIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> 
             try {
                 if (approved == null) {
                     val checked = withContext(Dispatchers.IO) {
-                        NexusRecognitionForeground.inspect(app, original, annotations, boundary, signal)
+                        NexusRecognitionForeground.inspect(app, original, annotations, boundary, signal,maximum)
                     }
                     signal.throwIfCanceled()
                     review = checked
                     message = ""
                 } else {
                     val result = withContext(Dispatchers.IO) {
-                        require(approved.image == original && approved.observations == annotations && approved.limits == boundary)
+                        require(approved.image == original && approved.observations == annotations && approved.limits == boundary&&
+                            approved.pin.maximumStorageBytes==maximum)
                         NexusCreatorTraining.runFull(app, NexusRecognitionForeground.approve(approved, signal), signal) { label ->
                             scope.launch { if (active === signal && !signal.isCanceled) message = label }
                         }
@@ -95,9 +98,10 @@ internal fun NexusRecognitionIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> 
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (_: Exception) {
+            } catch (failure: Exception) {
                 message = when {
                     signal.isCanceled -> "Stopped. Review the same pair to resume from a verified checkpoint."
+                    failure is NexusCreatorSpans.StorageUnavailable -> checkNotNull(failure.message)
                     approved == null -> "Check local access, image hash, observation shapes and permission scope."
                     else -> "Could not verify or advance this pair. Recheck both originals before resuming."
                 }
@@ -126,13 +130,16 @@ internal fun NexusRecognitionIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> 
             }) { Text(if (sheet == null) "Choose observations" else "Change observations") }
             OutlinedTextField(value = limits, onValueChange = { limits = it }, enabled = free, singleLine = true,
                 label = { Text("Permission and retention limits") })
-            Button(enabled = free && image != null && sheet != null && limits.isNotBlank(), onClick = { run(null) }) {
+            NexusLearningStorageUi(storageMiB,{storageMiB=it},free)
+            Button(enabled = free && image != null && sheet != null && limits.isNotBlank()&&
+                NexusCreatorSpans.fromMiB(storageMiB)!=null, onClick = { run(null) }) {
                 Text("Inspect both files")
             }
         } else {
             Text("Original SHA-256: " + current.pin.original)
             Text("Observation sheet SHA-256: " + current.pin.labels)
             Text("Your limits: " + current.limits)
+            Text("Private learning storage: "+NexusCreatorSpans.label(current.pin.maximumStorageBytes))
             Text("Approve local learning and private retention for 16 steps, including masks, shape, cue and correction labels. No identity assignment or publication.")
             Button(onClick = { run(current) }) { Text("Approve and acquire E08") }
             OutlinedButton(onClick = { review = null }) { Text("Edit inputs") }

@@ -47,7 +47,8 @@ internal object NexusSoundIntake {
     data class Event(val name: String, val onsetFrame: Int, val endFrameExclusive: Int)
     data class Study(val role: Role, val reference: String, val wave: ByteArray,
         val waveSha256: String, val rightsReceiptSha256: String, val guide: Guide? = null, val event: Event? = null)
-    data class Pin(val job: String, val binding: String, val hashes: List<String>, val rightsReceipts: List<String>)
+    data class Pin(val job: String, val binding: String, val hashes: List<String>, val rightsReceipts: List<String>,
+                   val maximumStorageBytes: Long = NexusCreatorSpans.LEGACY_BYTES)
 
     private fun text(value: String, limit: Int): ByteArray {
         require(value.isNotBlank() && value.length <= limit && value.trim() == value && value.none {
@@ -182,7 +183,9 @@ internal object NexusSoundIntake {
 
     private data class Bank(val pin: Pin, val sources: JSONObject, val provenance: JSONObject, val pages: JSONArray)
 
-    private fun open(inputs: List<Study>, boundaries: String, heldOut: Set<String>, approvalScopeSha256: String?): Bank {
+    private fun open(inputs: List<Study>, boundaries: String, heldOut: Set<String>, approvalScopeSha256: String?,
+                     maximumStorageBytes: Long): Bank {
+        NexusCreatorSpans.range(maximumStorageBytes)
         text(boundaries, 2048)
         require(inputs.size == Role.entries.size && inputs.map { it.role } == Role.entries)
         require(inputs.map { it.reference }.distinct().size == inputs.size &&
@@ -212,7 +215,7 @@ internal object NexusSoundIntake {
             .put("selections", selection).put("template", TEMPLATE).put("seed", seed)
             .put("projection", "initial-audio-codec-detached-flow/1").put("conditioning", "owned-typed-fields/1")
             .put("boundaries", boundaries).put("steps", STEPS).put("checkpoint", SLICE)
-            .put("maximumStorageBytes", NexusCreatorSpans.MAX_BYTES)
+            .put("maximumStorageBytes", maximumStorageBytes)
             .put("scope", "unsealed-private-construction-and-study-retention")
         if (approvalScopeSha256 != null) {
             require(p.sha.matches(approvalScopeSha256) && approvalScopeSha256.any { it != '0' })
@@ -223,12 +226,13 @@ internal object NexusSoundIntake {
         id[6] = ((id[6].toInt() and 15) or 64).toByte()
         id[8] = ((id[8].toInt() and 63) or 128).toByte()
         val job = ByteBuffer.wrap(id).run { UUID(long, long).toString() }
-        val pin = Pin(job, binding, inputs.map { it.waveSha256 }, inputs.map { it.rightsReceiptSha256 })
+        val pin = Pin(job, binding, inputs.map { it.waveSha256 }, inputs.map { it.rightsReceiptSha256 },maximumStorageBytes)
         return Bank(pin, sources, provenance, pages)
     }
 
-    fun inspect(inputs: List<Study>, boundaries: String, heldOut: Set<String>, approvalScopeSha256: String? = null): Pin =
-        open(inputs.toList(), boundaries, heldOut, approvalScopeSha256).pin
+    fun inspect(inputs: List<Study>, boundaries: String, heldOut: Set<String>, approvalScopeSha256: String? = null,
+                maximumStorageBytes: Long = NexusCreatorSpans.LEGACY_BYTES): Pin =
+        open(inputs.toList(), boundaries, heldOut, approvalScopeSha256,maximumStorageBytes).pin
 
     /** Inspecting bytes alone grants nothing. The caller must enforce live
      * rights, disjoint source/identity/work groups and approval of this exact
@@ -240,7 +244,7 @@ internal object NexusSoundIntake {
         require(asset.size == GRAPH_BYTES)
         val graph = asset.copyOf()
         require(hash(graph) == TEMPLATE)
-        val bank = open(inputs.toList(), boundaries, heldOut, approvalScopeSha256)
+        val bank = open(inputs.toList(), boundaries, heldOut, approvalScopeSha256,approved.maximumStorageBytes)
         require(bank.pin == approved && permits(bank.pin)) { "Selection or authorization changed." }
         val template = JSONObject(graph.toString(Charsets.UTF_8))
         val architecture = template.getJSONObject("architecture")
@@ -256,6 +260,7 @@ internal object NexusSoundIntake {
             .put("maximum_sample_bytes", 1 shl 20).put("device", "cpu").put("stages", stages)
         val authority = JSONObject().put("partition", "construction").put("learningAllowed", true)
             .put("sealedTruth", false).put("originals", JSONArray(bank.pin.hashes))
+            .put("maximumStorageBytes",approved.maximumStorageBytes)
         return JSONObject().put("schema", "asterion.initial-native-acquisition/1")
             .put("job", bank.pin.job).put("profile", "E05").put("authority", authority)
             .put("proposal", JSONObject().put("architecture", architecture).put("acquisition", plan))

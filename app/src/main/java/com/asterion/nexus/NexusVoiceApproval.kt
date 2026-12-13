@@ -11,7 +11,8 @@ import org.json.JSONObject
 internal class NexusVoiceApproval private constructor(
     val scopeSha: String, val sheetSha: String, val boundaries: String,
     val start: Long, val end: Long, val speech: String, val singing: String,
-    val inventory: String, val phones: Set<Int>, val hop: Int, val observations: Map<String, String>
+    val inventory: String, val phones: Set<Int>, val hop: Int, val observations: Map<String, String>,
+    val maximumStorageBytes: Long
 ) {
     fun current(now: Long) = now >= start && now < end
 
@@ -60,7 +61,7 @@ internal class NexusVoiceApproval private constructor(
                 q.pin("ownerSpkiPin") == independentOwnerPin && q.pin("template") == NexusVoiceIntake.TEMPLATE)
             p.integer(q, "steps", 16, 16)
             p.integer(q, "checkpoint", 4, 4)
-            p.integer(q, "maximumStorageBytes", NexusCreatorSpans.MAX_BYTES, NexusCreatorSpans.MAX_BYTES)
+            val maximum = NexusCreatorSpans.scopeMaximum(q)
             val start = p.integer(q, "notBeforeUtcMs", 1, 9007199254740991L)
             val end = p.integer(q, "expiresAtUtcMs", 1, 9007199254740991L)
             require(now >= start && now < end)
@@ -139,7 +140,7 @@ internal class NexusVoiceApproval private constructor(
             }.toSet()
             require(phones.size == inventory.length())
             return NexusVoiceApproval(p.digest(signed), p.digest(text), limits, start, end, speech, singing,
-                inventory.toString(), phones, hop, labels.toMap())
+                inventory.toString(), phones, hop, labels.toMap(), maximum)
         }
     }
 }
