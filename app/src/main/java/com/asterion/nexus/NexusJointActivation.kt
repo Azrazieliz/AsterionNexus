@@ -22,6 +22,21 @@ internal object NexusJointActivation {
     private val store=NexusIntegratedExecutables
     private const val FIELD="jointKnowledge"
     private const val SCHEMA="nexus.production-knowledge-pair/1"
+    private const val CHANGED="nexus.production-knowledge-pair/2"
+    internal fun changesAllowed(profile:String)=profile=="E03"||profile=="E06"
+    private fun matched(profile:String,selection:JSONObject?,old:JSONObject,next:JSONObject){
+        if(selection?.optString("schema")!=CHANGED)return
+        require(changesAllowed(profile))
+        val roles=old.keys().asSequence().toSet()+next.keys().asSequence().toSet()
+        require(old.has("E07")&&next.has("E07"))
+        for(role in roles)if(role!="E07"){
+            val absent=p.digest("asterion.knowledge.absent/1/"+role)
+            for(vector in listOf(old,next)){
+                if(vector.has(role))require(vector.getString(role)!=absent)
+                else vector.put(role,absent)
+            }
+        }
+    }
     fun key(row:JSONObject)=row.getString("profile")+":"+row.getString("namespace")
 
     fun operation(profile:String):String=when(profile){
@@ -41,7 +56,8 @@ internal object NexusJointActivation {
         return spec.getJSONObject(FIELD).also{value->
             val old=value.getJSONObject("before")
             val next=value.getJSONObject("after")
-            require(value.getString("schema")==SCHEMA&&old.length()>0&&
+            if(value.getString("schema")==CHANGED)require(old.length()+next.length()>0)
+            else require(value.getString("schema")==SCHEMA&&old.length()>0&&
                 old.keys().asSequence().toSet()==next.keys().asSequence().toSet()){
                 "The two arms must contain the same Knowledge identities"
             }
@@ -50,6 +66,7 @@ internal object NexusJointActivation {
 
     // Only token-sized pins cross the approval and identity files.
     private fun roots(c:Context,profile:String,pins:JSONObject):List<JSONObject>{
+        if(changesAllowed(profile)&&pins.length()==0)return emptyList()
         require(profile!="E09"&&pins.length() in 1..(if(profile=="E08")13 else 6))
         return pins.keys().asSequence().sorted().map{role->
             val namespace=role.substringAfter(':')
@@ -70,6 +87,7 @@ internal object NexusJointActivation {
      * E08 permits several K01 roots; inspect their closures individually. */
     private fun open(c:Context,profile:String,pins:JSONObject,signal:CancellationSignal):JSONObject{
         val selected=roots(c,profile,pins)
+        if(selected.isEmpty())return JSONObject()
         val vector=p.copy(pins)
         val seen=mutableMapOf<String,String>()
         fun remember(role:String,sha:String){
@@ -116,8 +134,10 @@ internal object NexusJointActivation {
             "A qualified specialist check cannot activate the complete production operation"
         }
         val selection=pair(report.getJSONObject("frozenCases"))
-        for((side,row) in listOf("Before" to old,"After" to next)){
-            val actual=expected(c,profile,row,selection?.getJSONObject(side.lowercase()),signal)
+        val left=expected(c,profile,old,selection?.getJSONObject("before"),signal)
+        val right=expected(c,profile,next,selection?.getJSONObject("after"),signal)
+        matched(profile,selection,left,right)
+        for((side,actual) in listOf("Before" to left,"After" to right)){
             require(p.same(actual,verified.getJSONObject("dependencies$side"))){
                 "Qualification does not bind the exact embedded interpreter and approved Knowledge closure"
             }
@@ -148,6 +168,10 @@ internal object NexusJointActivation {
             "This trial does not have a matching prospective production workload"
         }
         val selection=pair(spec)
+        val actual=store.productionKnowledge(c,base)?:JSONObject()
+        require(p.same(actual,selection?.getJSONObject("before")?:JSONObject())){
+            "The previous arm must use the exact operational Knowledge selection"
+        }
         fun arm(owner:JSONObject,side:String):JSONObject{
             val pins=selection?.getJSONObject(side)
             val vector=expected(c,profile,owner,pins,signal)
@@ -158,6 +182,7 @@ internal object NexusJointActivation {
         val next=arm(candidate,"after")
         val before=old.getJSONObject("dependencies")
         val after=next.getJSONObject("dependencies")
+        matched(profile,selection,before,after)
         if(p.same(before,after))require(p.same(old,next)){"Same pins produced different Knowledge operators"}
         return JSONObject().put("baseline",old).put("candidate",next).put("suite",p.digest(spec))
     }
@@ -172,13 +197,20 @@ internal object NexusJointActivation {
      * comparison digest and selection signature cover the actual approval. */
     fun propose(c:Context,profile:String,old:JSONObject,before:JSONObject,after:JSONObject,signal:CancellationSignal):JSONObject{
         val draft=p.copy(old)
+        val flexible=changesAllowed(profile)
+        if(flexible){
+            val current=checkNotNull(store.current(c,profile,signal)).binding
+            require(current.sha==old.getString("baseline")&&p.same(before,store.productionKnowledge(c,current)?:JSONObject())){
+                "The production selection changed. Reopen this comparison."
+            }
+        }
         if(before.length()==0&&after.length()==0)draft.remove(FIELD)
         else{
-            draft.put(FIELD,JSONObject().put("schema",SCHEMA).put("before",before).put("after",after))
+            draft.put(FIELD,JSONObject().put("schema",if(flexible)CHANGED else SCHEMA).put("before",before).put("after",after))
             pair(draft)
             val previous=open(c,profile,before,signal)
             val proposed=open(c,profile,after,signal)
-            require(previous.keys().asSequence().toSet()==proposed.keys().asSequence().toSet()){
+            require(flexible||previous.keys().asSequence().toSet()==proposed.keys().asSequence().toSet()){
                 "Use the same dependency identities on both sides of the comparison"
             }
         }
@@ -212,7 +244,7 @@ internal object NexusJointActivation {
         val pins=approved?.getJSONObject("after")?:return null
         val dependencies=proof.getJSONObject("body").getJSONObject("contract").getJSONObject("dependenciesAfter")
         require(pins.keys().asSequence().all{dependencies.getString(it)==pins.getString(it)})
-        return p.copy(pins)
+        return if(pins.length()==0)null else p.copy(pins)
     }
     fun preserveForNext(spec:JSONObject,pins:JSONObject?){
         if(pins==null)spec.remove(FIELD)

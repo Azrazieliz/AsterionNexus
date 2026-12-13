@@ -27,9 +27,12 @@ internal fun NexusJointActivationUi(profile:String,spec:JSONObject,idle:Boolean,
     val original=pins("before")
     val proposed=pins("after")
     var show by remember(profile,spec){mutableStateOf(false)}
-    if(original.isNotEmpty()){
+    val flexible=NexusJointActivation.changesAllowed(profile)
+    if(original.isNotEmpty()||proposed.isNotEmpty()){
         Text("Default Knowledge if independently qualified",style=MaterialTheme.typography.titleSmall)
-        for((role,sha) in original)Text(role.substringBefore(':')+" · "+sha.take(12)+" → "+proposed.getValue(role).take(12))
+        for(role in (original.keys+proposed.keys).sorted()){
+            Text(role.substringBefore(':')+" · "+(original[role]?.take(12)?:"absent")+" → "+(proposed[role]?.take(12)?:"absent"))
+        }
         Text("Applies to compatible direct production forms only. The Library and other tools keep their own editions.")
     }
     if(spec.optBoolean("automatic"))return
@@ -41,11 +44,23 @@ internal fun NexusJointActivationUi(profile:String,spec:JSONObject,idle:Boolean,
     var after by remember(spec){mutableStateOf(proposed)}
     var page by remember(spec){mutableIntStateOf(0)}
     LaunchedEffect(profile,spec){
-        try{candidates=withContext(Dispatchers.IO){NexusJointActivation.proposals(c,profile)}}
+        try{
+            val (available,active)=withContext(Dispatchers.IO){
+                val installed=if(flexible){
+                    val current=checkNotNull(NexusIntegratedExecutables.current(c,profile,android.os.CancellationSignal())).binding
+                    require(current.sha==spec.getString("baseline"))
+                    NexusIntegratedExecutables.productionKnowledge(c,current)?:JSONObject()
+                }else null
+                NexusJointActivation.proposals(c,profile) to installed
+            }
+            if(active!=null)before=active.keys().asSequence().associateWith{active.getString(it)}
+            candidates=available
+        }
         catch(cancel:CancellationException){throw cancel}
         catch(e:Exception){error=e.message?:"Retained Knowledge is unavailable"}
     }
-    Text("Choose the exact revisions to compare. The baseline uses the existing binding or the selected Library edition. The new edition must be independently measured with this producer and its embedded interpreter. A local probe alone cannot authorize it.")
+    if(flexible)Text("The previous producer keeps its actual defaults. Adding or removing a file compares both producers with and without that file. Changes are qualified as one set.")
+    else Text("Choose the exact revisions to compare. The baseline uses the existing binding or the selected Library edition. The new edition must be independently measured with this producer and its embedded interpreter. A local probe alone cannot authorize it.")
     if(error.isNotEmpty())Text(error)
     val rows=candidates
     if(rows!=null){
@@ -57,13 +72,14 @@ internal fun NexusJointActivationUi(profile:String,spec:JSONObject,idle:Boolean,
             val sha=row.getString("sha256")
             val baseline=original[role]?:heads[role]
             val chosen=after[role]==sha
-            TextButton(enabled=idle&&baseline!=null,onClick={
-                if(chosen){before=before-role;after=after-role}
+            TextButton(enabled=idle&&(flexible||baseline!=null),onClick={
+                if(flexible)after=if(chosen)after-role else after+(role to sha)
+                else if(chosen){before=before-role;after=after-role}
                 else{before=before+(role to checkNotNull(baseline));after=after+(role to sha)}
             }){Text((if(chosen)"Remove · " else "Use · ")+NexusVisualKnowledge.label(row)+" · "+sha.take(12))}
         }
         if((page+1)*8<rows.size)TextButton(onClick={page++}){Text("More editions")}
-        if(after.isNotEmpty())TextButton(enabled=idle,onClick={before=emptyMap();after=emptyMap()}){Text("Clear proposed defaults")}
+        if(after.isNotEmpty())TextButton(enabled=idle,onClick={if(!flexible)before=emptyMap();after=emptyMap()}){Text("Clear proposed defaults")}
         if(before!=original||after!=proposed)Text("Unsaved selections are not included when freezing cases.")
         OutlinedButton(enabled=idle&&(before!=original||after!=proposed),onClick={
             val old=JSONObject(before);val next=JSONObject(after)

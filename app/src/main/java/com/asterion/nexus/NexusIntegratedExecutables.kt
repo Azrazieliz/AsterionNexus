@@ -565,7 +565,8 @@ internal object NexusIntegratedExecutables {
             require(p.same(checked,qualification.getJSONObject("verification"))&&
                 checked.getString("baseline")==old.getString("revision"))
             pins=NexusJointActivation.active(report,s.optJSONObject("competenceAuthorities"))
-            if(pins!=null)NexusJointActivation.requirePair(c,pin.profile,report,old,row,checked,signal)
+            if(pins!=null||report.getJSONObject("frozenCases").has("jointKnowledge"))
+                NexusJointActivation.requirePair(c,pin.profile,report,old,row,checked,signal)
             link=activationLink(report,checked,pins)
         }
         signal.throwIfCanceled()
