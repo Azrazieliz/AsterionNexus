@@ -139,6 +139,12 @@ internal class NexusGenesisInput(private val request:ByteArray,private val reque
     }
     val requestSha=sha(request)
     val checkpointSha=sha(progress)
+    /** Exact public proof material only. Private enrollment keys and original
+     * sample pages are never part of a portable learning capsule. */
+    internal data class PortableJournal(val request:ByteArray,val requestSignature:ByteArray,
+        val progress:ByteArray,val progressSignature:ByteArray,val key:PublicKey,val spans:File)
+    internal fun portableJournal()=PortableJournal(request.clone(),requestSignature.clone(),
+        progress.clone(),progressSignature.clone(),key,spans)
     val components=source.getJSONArray("acquisitionComponents").let{a->
         (0 until a.length()).map{a.getJSONObject(it).getString("component")}.distinct()
     }

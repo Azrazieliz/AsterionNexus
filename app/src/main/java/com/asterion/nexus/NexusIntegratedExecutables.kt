@@ -334,23 +334,32 @@ internal object NexusIntegratedExecutables {
     /** Authenticated embedded provenance is retained separately from a private
      * optimizer journal. This does not invent a completed historical job. */
     fun recoveredOrigin(c:Context,pin:NexusPrivateReviewSource.Binding,receipt:JSONObject,signal:CancellationSignal)=locked(c,pin.profile){dir->
-        require(receipt.getString("schema")=="asterion.embedded-learning-recovery/1"&&
-            receipt.getString("sourceNamespace")==pin.namespace&&receipt.getString("sourceRevision")==pin.revision&&
-            !receipt.getBoolean("optimizerHistoryPreserved"))
+        val portable=NexusLearningRecovery.requireReceipt(receipt)
+        require(receipt.getString("sourceNamespace")==pin.namespace&&receipt.getString("sourceRevision")==pin.revision)
         val identity=state(dir,pin.profile);val active=identity.getJSONArray("revisions")
         require(active.length()>0&&active.getString(active.length()-1)==pin.sha&&revision(dir,pin.sha,pin.profile).binding==pin)
         val lineage=receipt.getJSONArray("sourceLineage");val first=lineage.getJSONObject(0)
         val roots=receipt.getJSONArray("sourceEvidence")
         require(roots.length()>0&&p.sha.matches(first.getString("checkpointSha256")))
-        val origin=JSONObject().put("schema","nexus.embedded-learning-origin/1")
+        val origin=JSONObject().put("schema","nexus.embedded-learning-origin/2")
             .put("sourceRevision",pin.revision).put("sourceSha256",pin.sha).put("namespace",pin.namespace)
             .put("modelRevision",receipt.getString("modelRevision")).put("lineage",lineage)
             .put("checkpointSha256",first.getString("checkpointSha256")).put("checkpoint",first.getString("checkpointSha256"))
             .put("acquiredRoots",roots).put("roots",roots).put("lineageComplete",true)
-            .put("privateJournalAvailable",false).put("optimizerHistoryPreserved",false)
+            .put("privateJournalAvailable",false).put("embeddedOptimizerHistoryAvailable",false)
         val file=File(dir,pin.sha+".json");val row=read(file)
-        row.optJSONObject("embeddedLearningOrigin")?.let{require(p.same(it,origin)){"Embedded origin changed for a fixed edition"}}
+        row.optJSONObject("embeddedLearningOrigin")?.let{old->
+            for(key in listOf("sourceRevision","sourceSha256","namespace","modelRevision","lineage","checkpointSha256","acquiredRoots"))
+                require(p.canonical(old.get(key))==p.canonical(origin.get(key))){"Embedded origin changed for a fixed edition"}
+        }
         row.put("embeddedLearningOrigin",origin)
+        // The signed file's embedded provenance is immutable. Availability of
+        // separately imported optimizer history belongs to this new recovery,
+        // not to a fabricated completed private journal for the old edition.
+        row.put("learningRecoveryAvailability",JSONObject().put("schema","nexus.learning-recovery-availability/1")
+            .put("job",receipt.getString("job")).put("recoveryClass",receipt.getString("recoveryClass"))
+            .put("optimizerHistoryPreserved",portable).put("qualificationRequired",true)
+            .put("reenrollment",receipt.opt("reenrollment")?:JSONObject.NULL))
         signal.throwIfCanceled();write(file,row)
     }
 
@@ -755,9 +764,9 @@ internal object NexusIntegratedExecutables {
             val competence=NexusCompetenceQualification.requireActivation(c,pin,report,predecessor,row,signal)
             require(journal.getString("parentCheckpoint")==prior.getString("checkpointSha256"))
             val recovered=journal.optJSONObject("recoveryBase")
-            if(recovered!=null)require(recovered.getString("sourceRevision")==current.binding.revision&&
-                recovered.getString("sourceNamespace")==current.binding.namespace&&
-                !recovered.getBoolean("optimizerHistoryPreserved")&&recovered.getBoolean("qualificationRequired"))
+            if(recovered!=null){NexusLearningRecovery.requireBase(recovered)
+                require(recovered.getString("sourceRevision")==current.binding.revision&&
+                    recovered.getString("sourceNamespace")==current.binding.namespace)}
             else require(journal.has("optimizerRestart")==prior.optBoolean("weightsOnly"))
             NexusPairedDecision.verify(report)
             require(p.same(next,report.getJSONObject("frozenCases")))

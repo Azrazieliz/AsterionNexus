@@ -5,11 +5,60 @@ import android.os.CancellationSignal
 import org.asterion.runtime.NativePackage
 import org.json.JSONObject
 import java.io.File
+import java.security.PublicKey
 
 /** Recover only an independently retained embedded edition into the host's
  * new private acquisition directory. File content never supplies a path. */
 internal object NexusLearningRecovery {
-    fun recover(c:Context,profile:String,job:String,spans:File,signal:CancellationSignal):ByteArray{
+    internal fun origin(c:Context,current:NexusIntegratedExecutables.Revision,signal:CancellationSignal):JSONObject {
+        require(!current.candidate)
+        NexusNativeHost.initialize(c)
+        val options=NexusCorpusProtocol.copy(current.admission.trust).put("compute",true).put("edit",false)
+            .put("revision",current.binding.revision).put("preservedBaselineSha256",current.binding.sha)
+        NexusNativeTaskOptions.applyOpeningGrant(options,current.admission)
+        return NativePackage.openEmbedded(NexusIntegratedExecutables.file(c,current.binding),options.toString(),
+            NexusNativeHost.workspaceLibrary(c)).use { native ->
+            signal.setOnCancelListener(native::cancel)
+            try {
+                signal.throwIfCanceled()
+                val raw=native.request(JSONObject().put("method","nativeLearningOrigin")
+                    .put("expected",current.binding.revision).toString()).toByteArray(Charsets.UTF_8)
+                require(raw.size in 1..(2 shl 20))
+                JSONObject(NexusGenesisInput.exact(raw,2 shl 20)).also { require(it.getJSONArray("lineage").length()>0) }
+            } finally { signal.setOnCancelListener(null) }
+        }
+    }
+    private fun reenrollment(row:JSONObject,lineage:JSONObject,signer:String?=null){
+        require(row.getString("schema")=="asterion.historical-optimizer-reenrollment/1"&&
+            !row.getBoolean("historicalSourceAccessAuthorized")&&!row.getBoolean("historicalCompletionCopied"))
+        for(key in listOf("requestSha256","checkpointSha256"))require(row.getString(key)==lineage.getString(key))
+        require(row.getString("historicalSignerSha256")==lineage.getString("signerSha256"))
+        require(NexusCorpusProtocol.uuid.matches(row.getString("historicalJob"))&&row.getLong("historicalSteps")>0)
+        for(key in listOf("historicalSignerSha256","enrolledSignerSha256","approvalBinding"))
+            NexusGenesisInput.hash(row.getString(key))
+        if(signer!=null)require(row.getString("enrolledSignerSha256")==signer)
+        require(if(row.getBoolean("approvalScopeAvailable"))row.getString("approvalScopeSha256")==row.getString("approvalBinding")
+            else row.isNull("approvalScopeSha256"))
+    }
+    internal fun requireReceipt(receipt:JSONObject):Boolean {
+        require(receipt.getString("schema")=="asterion.embedded-learning-recovery/1"&&
+            receipt.getBoolean("historicalParameterValuesPreserved")&&!receipt.getBoolean("complete")&&
+            !receipt.getBoolean("accepted")&&!receipt.getBoolean("empiricallyQualified"))
+        val portable=receipt.getBoolean("optimizerHistoryPreserved")
+        require(receipt.getString("recoveryClass")==if(portable)"verified-embedded-weights-exact-optimizer"
+            else "verified-embedded-weights-new-optimizer")
+        if(portable)reenrollment(receipt.getJSONObject("reenrollment"),receipt.getJSONArray("sourceLineage").getJSONObject(0))
+        return portable
+    }
+    internal fun requireBase(base:JSONObject):Boolean {
+        val portable=base.getBoolean("optimizerHistoryPreserved")
+        require(base.getString("schema")==if(portable)"asterion.native-portable-recovery-base/1" else "asterion.native-recovery-base/1")
+        require(base.getBoolean("qualificationRequired"))
+        if(portable){require(base.getBoolean("representationPreserved"))
+            reenrollment(base.getJSONObject("reenrollment"),base.getJSONArray("sourceLineage").getJSONObject(0),base.getString("signerSha256"))}
+        return portable
+    }
+    fun recover(c:Context,profile:String,job:String,spans:File,enrolledKey:PublicKey,signal:CancellationSignal):ByteArray{
         val current=checkNotNull(NexusIntegratedExecutables.current(c,profile,signal)){
             "No authenticated embedded learned edition is available for recovery"
         }
@@ -18,10 +67,14 @@ internal object NexusLearningRecovery {
         val expected=File(File(base,job),"spans")
         require(NexusCorpusProtocol.uuid.matches(job)&&spans==expected&&spans.canonicalFile==expected)
         require(spans.isDirectory||spans.mkdirs()||spans.isDirectory)
-        val grant=JSONObject().put("schema","asterion.embedded-learning-recovery-grant/1")
+        val portable=NexusPortableLearning.prepare(c,current,job,spans,enrolledKey,signal)
+        val grant=JSONObject().put("schema",if(portable==null)"asterion.embedded-learning-recovery-grant/1"
+                else "asterion.portable-learning-recovery-grant/1")
             .put("directory",spans.absolutePath).put("job",job).put("profile",profile)
-            .put("sourceRevision",current.binding.revision).put("allowNewOptimizer",true)
+            .put("sourceRevision",current.binding.revision)
             .put("maximumStorageBytes",NexusCreatorSpans.MAX_BYTES)
+        if(portable==null)grant.put("allowNewOptimizer",true)
+        else grant.put("restoreOptimizer",true).put("portable",portable)
         NexusNativeHost.initialize(c)
         val options=NexusCorpusProtocol.copy(current.admission.trust).put("compute",true).put("edit",false)
             .put("revision",current.binding.revision).put("preservedBaselineSha256",current.binding.sha)
@@ -36,11 +89,12 @@ internal object NexusLearningRecovery {
                     .put("expected",current.binding.revision).toString()).toByteArray(Charsets.UTF_8)
                 require(raw.size in 1..(2 shl 20))
                 val receipt=JSONObject(raw.toString(Charsets.UTF_8))
-                require(receipt.getString("schema")=="asterion.embedded-learning-recovery/1"&&
+                require(requireReceipt(receipt)==(portable!=null)&&
                     receipt.getString("sourceNamespace")==current.binding.namespace&&
                     receipt.getString("sourceRevision")==current.binding.revision&&
-                    receipt.getString("job")==job&&receipt.getString("profile")==profile&&
-                    !receipt.getBoolean("optimizerHistoryPreserved")&&!receipt.getBoolean("accepted"))
+                    receipt.getString("job")==job&&receipt.getString("profile")==profile)
+                if(portable!=null)require(receipt.getJSONObject("reenrollment").getString("enrolledSignerSha256")==
+                    NexusGenesisInput.sha(enrolledKey.encoded))
                 NexusIntegratedExecutables.recoveredOrigin(c,current.binding,receipt,signal)
                 signal.throwIfCanceled();raw
             }finally{signal.setOnCancelListener(null)}
@@ -48,9 +102,11 @@ internal object NexusLearningRecovery {
     }
 
     fun summary(base:JSONObject):JSONObject=JSONObject().apply{
+        requireBase(base)
         for(key in listOf("schema","receiptSha256","sourceNamespace","sourceRevision","modelRevision",
             "sourceEvidence","sourceLineage","representationPreserved","optimizerHistoryPreserved","qualificationRequired"))
             put(key,base.get(key))
+        for(key in listOf("signerSha256","reenrollment","optimizer"))if(base.has(key))put(key,base.get(key))
     }
 
     fun annotate(result:JSONObject,base:JSONObject){
@@ -60,7 +116,9 @@ internal object NexusLearningRecovery {
         require(NexusCorpusProtocol.sha.matches(checkpoint))
         result.put("recoveryBase",origin).put("parentCheckpoint",checkpoint)
             .put("recoveredEdition",origin.getString("sourceRevision"))
-            .put("optimizerRestart","Fresh optimizer from verified embedded parameters")
+        if(origin.getBoolean("optimizerHistoryPreserved"))result.put("optimizerContinuation",
+            "Exact authenticated historical optimizer re-enrolled under the current local key")
+        else result.put("optimizerRestart","Fresh optimizer from verified embedded parameters")
     }
 
     fun restoreArchitecture(reviewed:JSONObject,recovered:JSONObject){

@@ -151,8 +151,9 @@ internal object NexusCreatorTraining {
                 catch(_:Exception){false}
                 if(intact)return null
             }
-            val raw=NexusLearningRecovery.recover(c,profile,id,spans,signal)
-            signal.throwIfCanceled();enroll();val signed=sign(raw)
+            enroll()
+            val raw=NexusLearningRecovery.recover(c,profile,id,spans,publicKey(),signal)
+            signal.throwIfCanceled();val signed=sign(raw)
             val file=AtomicFile(File(dir,"recovery.signed"));val out=file.startWrite()
             try{
                 DataOutputStream(out).apply{writeInt(signed.raw.size);writeInt(signed.proof.size)

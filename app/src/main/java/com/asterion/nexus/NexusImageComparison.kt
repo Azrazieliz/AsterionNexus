@@ -77,7 +77,7 @@ internal object NexusImageComparison {
         listOf("sha256","source","identity","work").map{row.getString(it)}).toSet()
     private fun independent(before:JSONObject,after:JSONObject,cases:List<JSONObject>,qualifiedDependencies:Boolean=false){
         require(after.getString("parent")==before.getString("checkpoint")){"Direct cumulative parent required"}
-        val embedded=before.optString("schema")=="nexus.embedded-learning-origin/1"
+        val embedded=before.optString("schema") in setOf("nexus.embedded-learning-origin/1","nexus.embedded-learning-origin/2")
         require(!embedded||qualifiedDependencies){"Recovered provenance needs independently qualified completed-output evidence"}
         require(after.getString("resolver")==before.optString("resolver")||qualifiedDependencies){"The request interpreter changed without matched independent qualification"}
         val excluded=mutableSetOf<String>()
