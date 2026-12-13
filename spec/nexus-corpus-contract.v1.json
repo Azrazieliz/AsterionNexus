@@ -4,7 +4,7 @@
   "completeContractAdmission": false,
   "reviewedConsumer": {
     "repository": "Azrazieliz/.asterion",
-    "branch": "work/nexus-production-scale-20261213",
+    "branch": "work/nexus-isolated-compilation-20261214",
     "latestInspected": "40437fb808acee607e7e8305a0265ed21675a9af",
     "firstContractInspected": "f5a66222c04f5e8526db542a8b15c7dee50e6efb",
     "readOnly": true,

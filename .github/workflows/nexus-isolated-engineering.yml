@@ -46,6 +46,20 @@ jobs:
           for sym in ast_abi_version ast_request ast_construct ast_phone_review Java_org_asterion_runtime_InitialResolverBinding_creator0; do
             nm -D --defined-only native/target/debug/libasterion_store.so | grep -F " $sym"
           done
+      - name: Inspect all admitted Initial JNI exports in the actual host ELF
+        if: ${{ !cancelled() && steps.host-link.outcome == 'success' }}
+        run: |
+          set -euxo pipefail
+          python3 - <<'PY'
+          import sys
+          from pathlib import Path
+          sys.path.insert(0, "scripts")
+          import admit_asterion_runtime as admission
+          store = Path("vendor/asterion-format/native/target/debug/libasterion_store.so")
+          with store.open("rb") as stream:
+              admission.verify_initial_exports(stream, store.stat().st_size, 62)
+          print("PASS: actual linked host ELF exposes the complete admitted Initial JNI contract")
+          PY
       - name: C host ABI smoke
         if: ${{ !cancelled() && steps.host-link.outcome == 'success' }}
         working-directory: vendor/asterion-format
@@ -97,6 +111,30 @@ jobs:
           export AR_aarch64_linux_android="$bin/llvm-ar"
           export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$CC_aarch64_linux_android"
           cargo +1.100.1 check --manifest-path vendor/asterion-format/native/Cargo.toml --locked --lib --target aarch64-linux-android -j 2
+      - name: Android ARM64 Rust code generation (unlinked rlib, no SDK substitution)
+        if: success()
+        env:
+          CARGO_PROFILE_DEV_DEBUG: "0"
+          CARGO_PROFILE_DEV_INCREMENTAL: "false"
+          MALLOC_ARENA_MAX: "1"
+        run: |
+          set -euxo pipefail
+          bin="$ANDROID_HOME/ndk/27.3.13750724/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export CC_aarch64_linux_android="$bin/aarch64-linux-android26-clang"
+          export CXX_aarch64_linux_android="$bin/aarch64-linux-android26-clang++"
+          export AR_aarch64_linux_android="$bin/llvm-ar"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$CC_aarch64_linux_android"
+          cargo +1.100.1 rustc --manifest-path vendor/asterion-format/native/Cargo.toml --locked --lib --crate-type rlib --target aarch64-linux-android -j 1 -- -C codegen-units=256 -C debuginfo=0
+          rlib=vendor/asterion-format/native/target/aarch64-linux-android/debug/libasterion_store.rlib
+          test -s "$rlib"
+          sha256sum "$rlib"
+          "$bin/llvm-ar" t "$rlib" > "$RUNNER_TEMP/asterion-arm64-members.txt"
+          member=$(awk '/\.o$/ {print; exit}' "$RUNNER_TEMP/asterion-arm64-members.txt")
+          test -n "$member"
+          "$bin/llvm-ar" p "$rlib" "$member" > "$RUNNER_TEMP/asterion-arm64-member.o"
+          "$bin/llvm-readelf" -h "$RUNNER_TEMP/asterion-arm64-member.o"
+          "$bin/llvm-readelf" -h "$RUNNER_TEMP/asterion-arm64-member.o" | grep -F AArch64
+          echo "Compiled real AArch64 objects; the licensed linked Android runtime is a separate gate."
       - name: Acquire only the exact existing SentencePiece source pin
         if: ${{ !cancelled() }}
         run: |
