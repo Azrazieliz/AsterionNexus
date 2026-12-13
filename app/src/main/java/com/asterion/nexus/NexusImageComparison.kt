@@ -112,9 +112,10 @@ internal object NexusImageComparison {
         }
     }
 
-    private fun render(native:NativePackage,pin:NexusPrivateReviewSource.Binding,case:JSONObject,seed:String):JSONObject{
+    internal class Completed(val sha:String,val width:Int,val height:Int,val pixels:IntArray)
+    internal fun complete(native:NativePackage,pin:NexusPrivateReviewSource.Binding,instruction:String,seed:String):Completed{
         val rng=JSONArray((0 until 32).map{seed.substring(it*2,it*2+2).toInt(16)})
-        val inputs=JSONObject().put("instruction",case.getString("brief")).put("revision",pin.revision).put("seed",rng)
+        val inputs=JSONObject().put("instruction",instruction).put("revision",pin.revision).put("seed",rng)
         val q=JSONObject().put("method","nativeInvoke").put("operation","produce/image")
             .put("revision",pin.revision).put("seed",rng).put("inputs",inputs)
         val raw=native.request(q.toString())
@@ -137,8 +138,12 @@ internal object NexusImageComparison {
             val small=Bitmap.createScaledBitmap(bitmap,32,32,true)
             try{small.getPixels(values,0,32,0,0,32,32)}finally{if(small!==bitmap)small.recycle()}
         }finally{bitmap.recycle()}
-        return JSONObject().put("outputSha256",sha).put("width",options.outWidth).put("height",options.outHeight)
-            .put("absoluteErrors",errors(values,case.getString("rgba")))
+        return Completed(sha,options.outWidth,options.outHeight,values)
+    }
+    private fun render(native:NativePackage,pin:NexusPrivateReviewSource.Binding,case:JSONObject,seed:String):JSONObject{
+        val image=complete(native,pin,case.getString("brief"),seed)
+        return JSONObject().put("outputSha256",image.sha).put("width",image.width).put("height",image.height)
+            .put("absoluteErrors",errors(image.pixels,case.getString("rgba")))
     }
     fun errors(values:IntArray,target:String):JSONObject{
         val error=LongArray(dimensions.size)

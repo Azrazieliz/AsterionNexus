@@ -41,6 +41,7 @@ internal fun NexusImageComparisonUi(profile:String){
     val picker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
         if(uri!=null)edit{NexusImageComparison.reserve(c,profile,brief,preserve,uri,it,diagnostic)}
     }
+    NexusArtComparisonUi(profile)
     TextButton(onClick={expanded=!expanded}){Text("Independent reference comparison"+if(spec?.optBoolean("automatic")==true)" · frozen" else "")}
     if(expanded){
         if(replay)TextButton(enabled=active==null,onClick={
