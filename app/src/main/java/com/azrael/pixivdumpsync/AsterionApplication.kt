@@ -66,6 +66,12 @@ class AsterionApplication:Application() {
             kotlin.concurrent.thread(name="nexus-gallery-geometry",isDaemon=true){
                 runCatching{com.asterion.nexus.NexusGalleryRows.restore(applicationContext)}
             }
+            kotlin.concurrent.thread(name="nexus-executables-initialization",isDaemon=true){
+                for(profile in com.asterion.nexus.NexusIntegratedExecutables.profiles){
+                    runCatching{com.asterion.nexus.NexusIntegratedExecutables.reconcile(applicationContext,profile,android.os.CancellationSignal())}
+                        .onFailure{Log.w("NexusExecutables","State initialization deferred for "+profile,it)}
+                }
+            }
         }
         com.asterion.nexus.NexusArtworkOrganization.install(this)
         com.asterion.nexus.NexusArtworkCatalogBridge.install(this)

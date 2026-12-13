@@ -41,6 +41,13 @@
         android:theme="@android:style/Theme.Material.NoActionBar">
         <activity android:name="com.asterion.nexus.NexusExecutableLearningActivity"
             android:exported="false"/>
+        <activity android:name="com.asterion.nexus.NexusExecutableResultsActivity"
+            android:exported="false"/>
+        <activity android:name="com.asterion.nexus.NexusKnowledgeCreationActivity"
+            android:exported="false"/>
+        <provider android:name="com.asterion.nexus.NexusGeneratedContentProvider"
+            android:authorities="${applicationId}.generated-content"
+            android:exported="false" android:grantUriPermissions="false"/>
         <!-- Public, optional FastRPC libraries only. Never copy vendor/system libraries. -->
         <uses-native-library android:name="libcdsprpc.so" android:required="false"/>
         <uses-native-library android:name="libadsprpc.so" android:required="false"/>

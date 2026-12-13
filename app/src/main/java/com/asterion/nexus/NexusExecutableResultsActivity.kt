@@ -1,0 +1,103 @@
+package com.asterion.nexus
+
+import android.content.Context
+import android.content.Intent
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.security.MessageDigest
+
+class NexusExecutableResultsActivity:ComponentActivity(){
+    companion object{
+        private const val PROFILE="nexus.results.profile"
+        fun intent(c:Context,profile:String):Intent{
+            require(profile in NexusIntegratedExecutables.profiles)
+            return Intent(c,NexusExecutableResultsActivity::class.java).putExtra(PROFILE,profile)
+        }
+    }
+    override fun onCreate(savedInstanceState:Bundle?){
+        super.onCreate(savedInstanceState)
+        val profile=intent.getStringExtra(PROFILE)?.takeIf{it in NexusIntegratedExecutables.profiles}?:run{finish();return}
+        setContent{MaterialTheme{
+            val scope=rememberCoroutineScope()
+            var files by remember{mutableStateOf<List<NexusIntegratedResults.Saved>?>(null)}
+            var selected by remember{mutableStateOf<NexusIntegratedResults.Saved?>(null)}
+            var busy by remember{mutableStateOf(false)}
+            var message by remember{mutableStateOf("")}
+            LaunchedEffect(profile){
+                try{files=withContext(Dispatchers.IO){NexusIntegratedResults.list(applicationContext,profile)}}
+                catch(problem:Exception){message=problem.message?:"Results unavailable";files=emptyList()}
+            }
+            val destination=rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()){result->
+                val file=selected;selected=null
+                val uri=result.data?.data
+                if(result.resultCode==RESULT_OK&&file!=null&&uri!=null){
+                    busy=true
+                    scope.launch{
+                        try{withContext(Dispatchers.IO){
+                            val source=NexusIntegratedResults.resolve(applicationContext,NexusIntegratedResults.uri(applicationContext,file)).second
+                            NexusIntegratedResults.verify(source,file)
+                            contentResolver.openOutputStream(uri,"wt").use{out->
+                                checkNotNull(out){"Export destination unavailable"}
+                                source.inputStream().use{it.copyTo(out,65536)}
+                            }
+                            val hash=MessageDigest.getInstance("SHA-256");var size=0L
+                            checkNotNull(contentResolver.openInputStream(uri)).use{input->
+                                val block=ByteArray(65536)
+                                while(true){val count=input.read(block);if(count<0)break
+                                    size+=count;require(size<=file.bytes);hash.update(block,0,count)}
+                            }
+                            require(size==file.bytes&&NexusCorpusProtocol.hex(hash.digest())==file.sha){"Export readback differs"}
+                        };message="Exported and read back"}
+                        catch(cancel:kotlinx.coroutines.CancellationException){throw cancel}
+                        catch(problem:Exception){message="Export could not be verified: "+problem.message}
+                        finally{busy=false}
+                    }
+                }
+            }
+            Surface(Modifier.fillMaxSize()){
+                LazyColumn(Modifier.fillMaxSize().safeDrawingPadding(),contentPadding=PaddingValues(18.dp),
+                    verticalArrangement=Arrangement.spacedBy(12.dp)){
+                    item{
+                        TextButton(onClick={finish()}){Text("‹  Workspace")}
+                        Text("Retained results",style=MaterialTheme.typography.headlineSmall)
+                        Text(NexusInitialBaselines.profiles.getValue(profile))
+                        if(message.isNotEmpty())Text(message)
+                        if(files==null||busy)LinearProgressIndicator(Modifier.fillMaxWidth())
+                        if(files?.isEmpty()==true)Text("No generated results retained yet.")
+                    }
+                    items(files.orEmpty(),key={it.id+it.file}){file->
+                        HorizontalDivider()
+                        Text(file.name,style=MaterialTheme.typography.titleMedium)
+                        Text(file.mime+" · "+file.bytes+" bytes",style=MaterialTheme.typography.bodySmall)
+                        Row{
+                            TextButton(enabled=!busy&&selected==null,onClick={
+                                val uri=NexusIntegratedResults.uri(this@NexusExecutableResultsActivity,file)
+                                NexusFileOpen.open(this@NexusExecutableResultsActivity,uri,
+                                    if(file.mime=="application/json")"text/plain"else file.mime,file.name+"."+file.file.substringAfterLast('.'))
+                            }){Text("Open")}
+                            TextButton(enabled=!busy&&selected==null,onClick={
+                                selected=file
+                                destination.launch(Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                                    .setType(file.mime).putExtra(Intent.EXTRA_TITLE,file.name+"."+file.file.substringAfterLast('.'))
+                                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION))
+                            }){Text("Export")}
+                        }
+                    }
+                }
+            }
+        }}
+    }
+}

@@ -497,7 +497,7 @@ private fun NexusCreatorTask.jobMessage() = if (acquire && stage == Stage.PREPAR
 @Composable private fun Roles(activity: NexusCreatorActivity, choose: (String) -> Unit, close: () -> Unit) {
     AlertDialog(onDismissRequest = close, title = { Text("File type") }, text = {
         LazyColumn(Modifier.heightIn(max = 440.dp)) {
-            for ((prefix, name) in listOf("K" to "Knowledge", "E" to "Executables")) {
+            for ((prefix, name) in listOf("K" to "Knowledge")) {
                 item { Text(name, Modifier.padding(vertical = 8.dp), style = MaterialTheme.typography.labelLarge) }
                 items(NexusInitialBaselines.profiles.keys.filter { it.startsWith(prefix) }) { role ->
                     if (!NexusCreatorEntry.draft(role)) NexusTaxonomyActions(activity, close)

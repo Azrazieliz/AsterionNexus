@@ -23,6 +23,7 @@ internal object NexusIntegratedExecutables {
                         val admission: NexusNativeTaskOptions.Admission, val manifest: String)
     private val p = NexusCorpusProtocol
     private const val CONTROL = 1024 * 1024
+    private val monitors=profiles.associateWith{Any()}
 
     private fun root(c: Context) = File(c.noBackupFilesDir.canonicalFile, "nexus-integrated-executables").also {
         check(it.canonicalFile == it && (it.isDirectory || it.mkdirs() || it.isDirectory))
@@ -35,8 +36,9 @@ internal object NexusIntegratedExecutables {
     }
     private fun <T> locked(c: Context, profile: String, action: (File) -> T): T {
         val directory = slot(c, profile)
-        return RandomAccessFile(File(directory, "state.lock"), "rw").use { handle ->
+        return synchronized(monitors.getValue(profile)) { RandomAccessFile(File(directory, "state.lock"), "rw").use { handle ->
             (handle.channel.tryLock() ?: error("This intelligence is updating its state")).use { action(directory) }
+        }
         }
     }
     private fun read(file: File): JSONObject {
@@ -252,6 +254,7 @@ internal object NexusIntegratedExecutables {
         .put("resources", p.copy(admission.resources)).put("maximumStoreBytes", admission.maximumStoreBytes)
         .put("maximumScratchStorageBytes", admission.maximumScratchStorageBytes)
         .put("maximumScratchWriteBytes", admission.maximumScratchWriteBytes)
+        .apply{admission.accelerationQualifications?.let{put("accelerationQualifications",p.copy(it))}}
 
     /** Reconcile existing trusted editions without requiring a user to import
      * them a second time. No ordinary Library file is adopted automatically. */

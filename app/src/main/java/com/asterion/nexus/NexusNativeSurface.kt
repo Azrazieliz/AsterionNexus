@@ -448,6 +448,12 @@ internal class NexusNativeSurface(
         }
         view=surface
         panel.addView(surface,LinearLayout.LayoutParams(-1,-1))
+        if(integratedExecutable){
+            val pin=checkNotNull(privateReview)
+            surface.setProductionObserver{native,result->NexusIntegratedResults.retain(applicationContext,pin,native,result)}
+            surface.openIntegratedProduction(pin.profile,NexusIntegratedExecutables.retained(this,pin).manifest,
+                intent.getStringExtra("nexus.knowledge-type"))
+        }
         val original=selectedArtwork
         if(original!=null&&session.durableTasks&&session.compute&&session.inspection.optString("profile")=="E08"){
             recognitionAction.visibility=android.view.View.VISIBLE

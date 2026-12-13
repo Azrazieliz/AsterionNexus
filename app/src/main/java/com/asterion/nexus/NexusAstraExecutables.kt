@@ -145,7 +145,7 @@ internal fun NexusKnowledgeChoices(activity: Activity, close: () -> Unit) {
     AlertDialog(onDismissRequest = close, title = { Text("New Knowledge") }, text = {
         LazyColumn(Modifier.heightIn(max = 440.dp)) {
             item {
-                Text("Choose a type to prepare in File Creator. No personal content is prefilled. The shared Identification Taxonomy has its own review tools.",
+                Text("Choose the Knowledge type for File Creator. The shared Identification Taxonomy has its own review and admission tools.",
                     style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(bottom = 10.dp))
             }
             items(NexusAstraExecutables.knowledge.entries.toList(), key = { it.key }) { (code, name) ->
@@ -153,7 +153,7 @@ internal fun NexusKnowledgeChoices(activity: Activity, close: () -> Unit) {
                 if (!NexusCreatorEntry.draft(code)) NexusTaxonomyActions(activity, close)
                 else Row(Modifier.fillMaxWidth().clickable {
                     close()
-                    activity.startActivity(NexusCreatorActivity.forType(activity, code))
+                    activity.startActivity(NexusKnowledgeCreationActivity.intent(activity, code))
                 }.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(code, fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.primary)
                     Text(name, Modifier.padding(start = 14.dp), style = MaterialTheme.typography.titleMedium)
@@ -218,6 +218,9 @@ internal fun NexusExecutableCommands(mode: NexusAstraProfiles.Mode, project: Str
         OutlinedButton(onClick = {
             activity.startActivity(NexusExecutableLearningActivity.intent(activity, profile))
         }, enabled = idle, modifier = Modifier.fillMaxWidth()) { Text("Learn from approved originals") }
+        TextButton(onClick = {
+            activity.startActivity(NexusExecutableResultsActivity.intent(activity, profile))
+        }, enabled = idle) { Text("Retained results") }
         if (profile == "E08") TextButton(onClick = {
             activity.startActivity(Intent(activity, NexusNativeReferenceActivity::class.java))
         }, enabled = idle) { Text("Review reference pairs") }
