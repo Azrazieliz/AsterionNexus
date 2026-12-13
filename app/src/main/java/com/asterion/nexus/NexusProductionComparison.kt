@@ -18,7 +18,7 @@ internal object NexusProductionComparison {
     private fun JSONArray.rows()=(0 until length()).map{getJSONObject(it)}
     private fun JSONArray.strings()=(0 until length()).map{getString(it)}
     private fun normalized(s:String)=s.trim().lowercase().replace(Regex("\\s+")," ")
-    private fun wave(source:File,rate:Int):JSONObject{
+    internal fun wave(source:File,rate:Int,signal:CancellationSignal):JSONObject{
         require(source.length() in 44..524288){"Choose a short PCM reference under 512 KiB"}
         val raw=source.readBytes()
         val bytes=ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN)
@@ -28,8 +28,9 @@ internal object NexusProductionComparison {
         var n=0
         var format=false
         while(bytes.remaining()>=8){
+            signal.throwIfCanceled()
             val key=tag();val size=bytes.int;val start=bytes.position()
-            require(size in 0..bytes.remaining())
+            require(size in 0..bytes.remaining()&&size+(size and 1)<=bytes.remaining())
             if(key=="fmt "){
                 require(!format&&size>=16&&bytes.short.toInt()==1&&bytes.short.toInt()==2&&bytes.int==rate&&
                     bytes.int==4*rate&&bytes.short.toInt()==4&&bytes.short.toInt()==16){"Use stereo 16-bit PCM WAV at $rate Hz"}
@@ -41,12 +42,18 @@ internal object NexusProductionComparison {
         require(format&&n in 128..32768&&bytes.remaining()==0){"Use 128–32768 samples per channel"}
         val start=checkNotNull(data)
         val v=JSONArray()
-        for(c in 0..1)for(i in 0 until n)v.put(bytes.getShort(start+4*i+c*2).toDouble()/32768.0)
+        for(c in 0..1)for(i in 0 until n){
+            if(i%1024==0)signal.throwIfCanceled()
+            v.put(bytes.getShort(start+4*i+c*2).toDouble()/32768.0)
+        }
         return JSONObject().put("shape",JSONArray(listOf(1,2,n))).put("values",v).put("sampleRate",rate)
     }
     private fun image(c:Context,file:File,signal:CancellationSignal):JSONObject{
         val view=NexusVisualKnowledge.projection(c,Uri.fromFile(file),signal)
         require(view.getString("sha256")==file.nameWithoutExtension)
+        return localizationTensor(view)
+    }
+    internal fun localizationTensor(view:JSONObject):JSONObject{
         val rgba=view.getString("rgba")
         val v=JSONArray()
         for(channel in 0..2)for(y in 0..15)for(x in 0..15){
@@ -59,6 +66,29 @@ internal object NexusProductionComparison {
             v.put(n/510.0-1.0)
         }
         return JSONObject().put("shape",JSONArray(listOf(1,3,16,16))).put("values",v).put("dtype","f32le")
+    }
+    internal fun knowledgeAssertions(lines:List<String>):JSONArray{
+        val facts=JSONArray()
+        for(line in lines){
+            require('=' in line)
+            val path=line.substringBefore('=').trim().split('/')
+            require(path.size in 1..32&&path.none{it.isBlank()})
+            val literal=line.substringAfter('=').trim()
+            val fact=JSONObject().put("path",JSONArray(path))
+            val op=literal.substringBefore(' ')
+            if(op in setOf("@sum","@product","@ratio")){
+                val operands=literal.split(' ').drop(1).map{it.split('/')}
+                require(operands.size==2&&operands.all{keys->keys.size in 1..32&&keys.none{it.isBlank()}&&keys!=path})
+                fact.put("operator",op.drop(1)).put("related",JSONArray(operands[0])).put("operand",JSONArray(operands[1]))
+            }else if(op in setOf("@same","@different","@less")&&' ' in literal){
+                val other=literal.substringAfter(' ').trim().split('/')
+                require(other.size in 1..32&&other.none{it.isBlank()}&&other!=path)
+                fact.put("operator",op.drop(1)).put("related",JSONArray(other))
+            }else fact.put("literal",literal)
+            facts.put(fact)
+        }
+        require(facts.length() in 1..32)
+        return facts
     }
     fun reserve(c:Context,profile:String,purpose:String,brief:String,arg:String,truth:String,statement:String,
                 uri:Uri?,signal:CancellationSignal):JSONObject{
@@ -101,33 +131,14 @@ internal object NexusProductionComparison {
             }
             "E09"->{
                 require(arg.trim().matches(Regex("K0[1-7]")))
-                val facts=JSONArray()
-                for(line in text(truth,2048).lines()){
-                    require('=' in line)
-                    val path=line.substringBefore('=').trim().split('/')
-                    require(path.size in 1..32&&path.none{it.isBlank()})
-                    val literal=line.substringAfter('=').trim()
-                    val fact=JSONObject().put("path",JSONArray(path))
-                    val op=literal.substringBefore(' ')
-                    if(op in setOf("@sum","@product","@ratio")){
-                        val operands=literal.split(' ').drop(1).map{it.split('/')}
-                        require(operands.size==2&&operands.all{keys->keys.size in 1..32&&keys.none{it.isBlank()}&&keys!=path})
-                        fact.put("operator",op.drop(1)).put("related",JSONArray(operands[0])).put("operand",JSONArray(operands[1]))
-                    }else if(op in setOf("@same","@different","@less")&&' ' in literal){
-                        val other=literal.substringAfter(' ').trim().split('/')
-                        require(other.size in 1..32&&other.none{it.isBlank()}&&other!=path)
-                        fact.put("operator",op.drop(1)).put("related",JSONArray(other))
-                    }else fact.put("literal",literal)
-                    facts.put(fact)
-                }
-                require(facts.length() in 1..32)
+                val facts=knowledgeAssertions(text(truth,2048).lines())
                 row.put("argument",arg.trim()).put("truth",facts)
             }
             else->error("Unsupported comparison")
         }
         if(profile in setOf("E05","E06","E08")){
             val source=NexusRasterSurvey.capture(c,checkNotNull(uri),signal)
-            if(profile=="E08")image(c,source,signal)else wave(source,if(profile=="E05")16000 else 8000)
+            if(profile=="E08")image(c,source,signal)else wave(source,if(profile=="E05")16000 else 8000,signal)
             row.put("source",source.nameWithoutExtension)
         }
         row.put("caseId",NexusPairedDecision.caseId(row))
@@ -195,7 +206,7 @@ internal object NexusProductionComparison {
         if(case.has("source")){
             val f=NexusRasterSurvey.original(c,case.getString("source"),signal)
             if(revision.profile=="E08")request.put("image",image(c,f,signal))
-            else request.put("target",wave(f,if(revision.profile=="E05")16000 else 8000))
+            else request.put("target",wave(f,if(revision.profile=="E05")16000 else 8000,signal))
         }
         val output=JSONObject(native.request(request.toString()))
         require(output.getString("revision")==revision.revision&&!output.getBoolean("canonicalWrite")&&!output.getBoolean("qualityAccepted"))

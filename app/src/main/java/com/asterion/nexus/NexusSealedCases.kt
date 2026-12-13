@@ -1,0 +1,265 @@
+package com.asterion.nexus
+
+import android.content.Context
+import android.net.Uri
+import android.os.CancellationSignal
+import android.provider.OpenableColumns
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
+import java.security.MessageDigest
+import java.text.Normalizer
+import java.util.Locale
+
+/** Builds the evaluator's inputs, never the learner's intake. Raw originals
+ * are only opened in this flow. The ledger reuses immutable, hashed projections
+ * so replay does not rely on the document provider continuing to serve a URI. */
+internal object NexusSealedCases {
+    private const val MIB = 1048576L
+    private const val MAX_MEDIA = 2L * MIB
+    private val p = NexusCorpusProtocol
+    private val withMedia = setOf("E01", "E02", "E05", "E06", "E08")
+
+    fun guide(profile: String): String = when (profile) {
+        "E01", "E02" -> "Family ⇥ instruction ⇥ opaque image filename"
+        "E03" -> "Family ⇥ instruction ⇥ construction request ⇥ width height depth"
+        "E04" -> "Family ⇥ instruction ⇥ frames per second ⇥ x y"
+        "E05" -> "Family ⇥ instruction ⇥ score ⇥ reference WAV filename (stereo PCM16, 16 kHz)"
+        "E06" -> "Family ⇥ instruction ⇥ phone IDs ⇥ notes as Hz/samples (empty for speech) ⇥ reference WAV filename (stereo PCM16, 8 kHz)"
+        "E08" -> "Family ⇥ item to locate ⇥ left top right bottom (0–1) ⇥ opaque image filename"
+        "E09" -> "Family ⇥ instruction ⇥ Knowledge kind (K01–K07) ⇥ path=value; use additional tabs for additional assertions"
+        else -> error("No sealed input adapter for $profile")
+    }
+
+    private fun normalized(s: String) = Normalizer.normalize(s.trim(), Normalizer.Form.NFC)
+    private fun identity(s: String) = normalized(s).lowercase(Locale.ROOT).replace(Regex("\\s+"), " ")
+    private fun words(s: String) = if (s.isBlank()) emptyList() else s.trim().split(Regex("\\s+"))
+    private fun requiredText(s: String, bytes: Int): String = s.also {
+        require(it.isNotBlank() && p.utf8(it).size <= bytes) { "A required field is empty or exceeds $bytes UTF-8 bytes" }
+    }
+    private fun numbers(s: String, count: Int): List<Double> = words(s).map(String::toDouble).also {
+        require(it.size == count && it.all { x -> x.isFinite() && kotlin.math.abs(x) <= 1000000.0 }) {
+            "Expected $count finite coordinates"
+        }
+    }
+
+    private fun documentName(c: Context, uri: Uri): String {
+        require(uri.scheme == "content") { "Select references with the Android document picker" }
+        return c.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null).use { cursor ->
+            require(cursor != null && cursor.moveToFirst() && !cursor.isNull(0)) { "Reference has no filename" }
+            requiredText(normalized(cursor.getString(0)), 254)
+        }
+    }
+
+    private fun mediaDirectory(c: Context): File {
+        var dir = c.noBackupFilesDir.canonicalFile
+        for (name in listOf("independent-review", "ledger", "media")) {
+            dir = File(dir, name)
+            require(dir.canonicalFile == dir && (dir.isDirectory || dir.mkdir() || dir.isDirectory))
+        }
+        return dir
+    }
+
+    private fun hash(file: File, cap: Long, signal: CancellationSignal): String {
+        require(file.length() in 1..cap && file.canonicalFile == file.absoluteFile)
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val block = ByteArray(65536)
+            var remaining = cap
+            while (true) {
+                signal.throwIfCanceled()
+                val count = input.read(block)
+                if (count < 0) break
+                require(count.toLong() <= remaining)
+                remaining -= count
+                digest.update(block, 0, count)
+            }
+        }
+        return p.hex(digest.digest())
+    }
+
+    private fun persist(dir: File, body: JSONObject, signal: CancellationSignal): String {
+        val wire = body.toString()
+        val bytes = p.utf8(wire)
+        require(bytes.size.toLong() in 1..MAX_MEDIA)
+        val digest = p.digest(wire)
+        val target = File(dir, "$digest.json")
+        signal.throwIfCanceled()
+        synchronized(this) {
+            if (!target.exists()) {
+                require(NexusPhoneBudget.spendable(dir) >= bytes.size) { "Not enough private storage for a sealed reference" }
+                val temporary = File.createTempFile("sealed-", ".pending", dir)
+                try {
+                    FileOutputStream(temporary).use { out -> out.write(bytes); out.fd.sync() }
+                    signal.throwIfCanceled()
+                    require(temporary.renameTo(target))
+                    val fd = android.system.Os.open(dir.path, android.system.OsConstants.O_RDONLY, 0)
+                    try { android.system.Os.fsync(fd) } finally { android.system.Os.close(fd) }
+                } finally { temporary.delete() }
+            }
+        }
+        require(hash(target, MAX_MEDIA, signal) == digest) { "A sealed reference changed" }
+        return digest
+    }
+
+    private fun wave(c: Context, uri: Uri, rate: Int, signal: CancellationSignal): Pair<String, JSONObject> {
+        val digest = MessageDigest.getInstance("SHA-256")
+        val tmp = File.createTempFile("sealed-audio-", ".wav", c.cacheDir)
+        try {
+            tmp.outputStream().use { out ->
+                requireNotNull(c.contentResolver.openInputStream(uri)).use { input ->
+                    val block = ByteArray(32768)
+                    var size = 0
+                    while (true) {
+                        signal.throwIfCanceled()
+                        val n = input.read(block)
+                        if (n < 0) break
+                        size += n
+                        require(size <= 512 * 1024) { "Choose a reference WAV under 512 KiB" }
+                        digest.update(block, 0, n)
+                        out.write(block, 0, n)
+                    }
+                }
+            }
+            return p.hex(digest.digest()) to NexusProductionComparison.wave(tmp, rate, signal)
+        } finally { tmp.delete() }
+    }
+
+    fun localizationInput(c: Context, uri: Uri, signal: CancellationSignal): JSONObject =
+        NexusProductionComparison.localizationTensor(NexusVisualKnowledge.projection(c, uri, signal))
+
+    private data class Case(val row: JSONObject, val filename: String?)
+
+    fun originals(c: Context, profile: String, text: String, files: List<Uri>, signal: CancellationSignal): JSONArray {
+        require(p.utf8(text).size <= MIB && files.size <= 512)
+        val filesByName = mutableMapOf<String, Uri>()
+        require(profile in withMedia || files.isEmpty())
+        for (uri in files) {
+            signal.throwIfCanceled()
+            require(filesByName.put(documentName(c, uri), uri) == null) { "Choose references with distinct filenames" }
+        }
+        val families = mutableSetOf<String>()
+        val instructions = mutableSetOf<String>()
+        var speech = false
+        var singing = false
+        var relational = false
+        val parsed = mutableListOf<Case>()
+        for (line in text.lineSequence().filter { it.isNotBlank() }) {
+            signal.throwIfCanceled()
+            val f = line.split('\t').map(::normalized)
+            val extent = when (profile) {
+                "E01", "E02" -> 3..3
+                "E03", "E04", "E05", "E08" -> 4..4
+                "E06" -> 5..5
+                "E09" -> 4..35
+                else -> error("No sealed input adapter for $profile")
+            }
+            require(f.size in extent && parsed.size < 512) { guide(profile) }
+            val family = requiredText(f[0], 254)
+            require(p.utf8(identity(family)).size <= 256) { "Family label is too long after normalization" }
+            families.add(identity(family))
+            val brief = requiredText(f[1], when (profile) {
+                "E01", "E02", "E03", "E04" -> 46
+                "E05" -> 94
+                "E06" -> 456
+                "E08" -> 32
+                else -> 90
+            })
+            // E08 item names can recur for genuinely different original images.
+            if (profile != "E08") require(instructions.add(identity(brief))) { "Use distinct instructions for the sealed cases" }
+            val input = JSONObject().put("brief", brief)
+            val row = JSONObject().put("family", family).put("case", input)
+            when (profile) {
+                "E01", "E02" -> Unit
+                "E03" -> {
+                    val dimensions = numbers(f[3], 3)
+                    require(dimensions.all { it >= 0.0 } && dimensions.any { it > 0.0 })
+                    input.put("argument", requiredText(f[2], 126))
+                    row.put("target", JSONArray(dimensions))
+                }
+                "E04" -> {
+                    val rate = f[2].toInt()
+                    require(rate in 1..65535)
+                    input.put("argument", rate)
+                    row.put("target", JSONArray(numbers(f[3], 2)))
+                }
+                "E05" -> input.put("argument", requiredText(f[2], 254))
+                "E06" -> {
+                    val phones = words(f[2]).map(String::toInt)
+                    require(phones.size <= 4 && phones.all { it >= 0 })
+                    val notes = JSONArray()
+                    for (token in words(f[3])) {
+                        val parts = token.split('/')
+                        require(parts.size == 2)
+                        val hz = parts[0].toDouble()
+                        val samples = parts[1].toInt()
+                        require(hz in 1.0..4000.0 && samples in 1..1536)
+                        notes.put(JSONObject().put("frequency_hz", hz).put("samples", samples))
+                    }
+                    val song = notes.length() > 0
+                    require(!song || notes.length() == phones.size)
+                    singing = singing || song
+                    speech = speech || !song
+                    input.put("argument", JSONArray(phones)).put("notes", notes)
+                }
+                "E08" -> {
+                    val box = numbers(f[2], 4)
+                    require(box.all { it in 0.0..1.0 } && box[0] < box[2] && box[1] < box[3])
+                    row.put("target", JSONArray(box))
+                }
+                "E09" -> {
+                    require(f[2].matches(Regex("K0[1-7]")))
+                    val lines = f.drop(3)
+                    require(p.utf8(lines.joinToString("\n")).size <= 2048)
+                    val facts = NexusProductionComparison.knowledgeAssertions(lines)
+                    relational = relational || (0 until facts.length()).any { facts.getJSONObject(it).has("related") }
+                    input.put("argument", f[2])
+                    row.put("target", facts)
+                }
+            }
+            parsed.add(Case(row, if (profile in withMedia) requiredText(f.last(), 254) else null))
+        }
+        require(families.size >= 12) { "Include at least 12 independent families. This is the intake minimum, not a qualification guarantee." }
+        require(profile != "E06" || (speech && singing)) { "Include both speech and singing" }
+        require(profile != "E09" || relational) { "Include a relational assertion" }
+        val used = parsed.mapNotNull { it.filename }
+        require(used.size == used.toSet().size && used.toSet() == filesByName.keys) {
+            "Select exactly one distinct reference for each row and match its filename"
+        }
+
+        val rows = JSONArray()
+        val originalHashes = mutableSetOf<String>()
+        val projectionHashes = mutableSetOf<String>()
+        val dir = if (used.isNotEmpty()) mediaDirectory(c) else null
+        for ((row, filename) in parsed) {
+            signal.throwIfCanceled()
+            if (filename != null) {
+                val uri = filesByName.getValue(filename)
+                val (source, projection) = if (profile in setOf("E01", "E02", "E08")) {
+                    val view = NexusVisualKnowledge.projection(c, uri, signal)
+                    val projection = if (profile == "E08") {
+                        JSONObject().put("image", NexusProductionComparison.localizationTensor(view))
+                    } else {
+                        require(view.getInt("width") >= 16 && view.getInt("height") >= 16)
+                        val rgba = view.getString("rgba")
+                        require(rgba.length == 8192 && rgba.chunked(8).all { it.endsWith("ff") }) {
+                            "Choose an opaque image reference"
+                        }
+                        JSONObject().put("target", JSONObject().put("rgba", rgba))
+                    }
+                    view.getString("sha256") to projection
+                } else {
+                    val (digest, samples) = wave(c, uri, if (profile == "E05") 16000 else 8000, signal)
+                    digest to JSONObject().put("target", samples)
+                }
+                require(originalHashes.add(source)) { "A reference file is duplicated" }
+                require(projectionHashes.add(p.digest(projection.toString()))) { "Two references have identical observations" }
+                val media = persist(checkNotNull(dir), projection, signal)
+                row.put("source", source).put("media", media)
+            }
+            rows.put(row)
+        }
+        return rows
+    }
+}
