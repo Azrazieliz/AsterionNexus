@@ -33,6 +33,7 @@ internal object NexusGenesisWriting {
         NexusLearningExperiment.validate(auth)
         require(keys(auth)==setOf("partition","learningAllowed","sealedTruth","originals")+
             (if(stored||auth.has("maximumStorageBytes"))setOf("maximumStorageBytes")else emptySet())+
+            (if(auth.has("maximumSliceWork"))setOf("maximumSliceWork")else emptySet())+
             (if(auth.has("optimizerInvestigation"))setOf("optimizerInvestigation")else emptySet())+
             (if(auth.has("refinementFocus"))setOf("refinementFocus")else emptySet()))
         if(auth.has("refinementFocus"))require(auth.getString("refinementFocus") in focuses)

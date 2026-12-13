@@ -6,6 +6,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalContext
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.MutableStateFlow
 import org.json.JSONObject
 
 /** A pending instruction has no access to evidence. One new signed acquisition
@@ -14,23 +15,66 @@ import org.json.JSONObject
 internal object NexusLearningExperiment {
     const val MODE="paired-step/1"
     private const val FIELD="optimizerInvestigation"
-    private val pending=mutableSetOf<String>()
+    private const val WORK="maximumSliceWork"
+    private const val BASE=16_000_000_000L
+    private val pending=MutableStateFlow<Map<String,Long>>(emptyMap())
+    private val paired=MutableStateFlow<Set<String>>(emptySet())
+    @Composable fun choices(profile:String){
+        val budgets by pending.collectAsState()
+        val investigations by paired.collectAsState()
+        var units by remember(profile){mutableStateOf("16")}
+        val increment=units.toLongOrNull()?.takeIf{it in 17L..(NexusCreatorSpans.STORAGE_LIMIT/1_000_000_000L)}
+        val active=budgets[profile]
+        Text("The next new job normally allows 16 billion work units per slice, including reading and verifying state. Larger limits can take longer and use more battery. Each additional GiB of approved storage supports up to 68.7 billion extra work units.")
+        OutlinedTextField(units,{units=it.take(7);work(profile,null)},label={Text("Billions of work units per slice")})
+        if(active!=null){
+            Text("Approved for the next new job, including each checkpoint verification and source export. The same limit applies on resume.")
+            TextButton(onClick={work(profile,null)}){Text("Use default limit")}
+        }else Button(enabled=increment!=null,onClick={work(profile,requireNotNull(increment)*1_000_000_000L)}){
+            Text("Authorize larger work limit once")
+        }
+        Text("Compare optimizer steps on the next new acquisition")
+        Switch(checked=profile in investigations,onCheckedChange={arm(profile,it)})
+    }
+    @Synchronized fun work(profile:String,units:Long?){
+        require(profile in NexusIntegratedExecutables.profiles)
+        pending.value=if(units==null)pending.value-profile else pending.value+(profile to units)
+    }
     @Synchronized fun arm(profile:String,on:Boolean){
         require(profile in NexusIntegratedExecutables.profiles)
-        if(on)pending.add(profile) else pending.remove(profile)
+        paired.value=if(on)paired.value+profile else paired.value-profile
     }
     @Synchronized fun bind(request:JSONObject,signed:JSONObject?){
         val auth=request.getJSONObject("authority")
-        require(!auth.has(FIELD))
-        val enabled=if(signed!=null)signed.getJSONObject("authority").optString(FIELD)==MODE
-            else pending.remove(request.getString("profile"))
-        if(enabled)auth.put(FIELD,MODE)
+        require(!auth.has(FIELD)&&!auth.has(WORK))
+        val profile=request.getString("profile")
+        val existing=signed?.getJSONObject("authority")
+        if(existing!=null){
+            validate(existing)
+            for(key in listOf(WORK,FIELD))if(existing.has(key))auth.put(key,existing.get(key))
+            return
+        }
+        if(profile in paired.value)auth.put(FIELD,MODE)
+        pending.value[profile]?.let{auth.put(WORK,it)}
+        validate(auth)
+        work(profile,null)
+        arm(profile,false)
     }
     fun validate(auth:JSONObject){
         if(auth.has(FIELD))require(auth.get(FIELD)==MODE)
+        if(auth.has(WORK)){
+            val maximum=if(auth.has("maximumStorageBytes"))NexusCreatorSpans.scopeMaximum(auth) else NexusCreatorSpans.LEGACY_BYTES
+            val ceiling=minOf(NexusCreatorSpans.STORAGE_LIMIT,BASE+64L*maximum)
+            require(NexusCorpusProtocol.integer(auth,WORK,BASE,NexusCreatorSpans.STORAGE_LIMIT)<=ceiling){
+                "The work limit exceeds the approved storage envelope. Choose at most ${ceiling/1_000_000_000L} billion units."
+            }
+        }
     }
     fun record(request:JSONObject,step:Int,receipt:JSONObject):JSONObject?{
-        if(!request.getJSONObject("authority").has(FIELD)){
+        val auth=request.getJSONObject("authority")
+        if(auth.has(WORK))require(receipt.getLong(WORK)==auth.getLong(WORK)&&receipt.getLong("work") in 0L..auth.getLong(WORK))
+        else require(!receipt.has(WORK))
+        if(!auth.has(FIELD)){
             require(!receipt.has("optimizerObservation"))
             return null
         }
@@ -71,17 +115,15 @@ internal object NexusLearningExperiment {
 @Composable
 internal fun NexusLearningExperimentUi(profile:String){
     val c=LocalContext.current.applicationContext
-    var armed by remember(profile){mutableStateOf(false)}
     var history by remember(profile){mutableStateOf("")}
-    DisposableEffect(profile){onDispose{NexusLearningExperiment.arm(profile,false)}}
+    DisposableEffect(profile){onDispose{NexusLearningExperiment.arm(profile,false);NexusLearningExperiment.work(profile,null)}}
     LaunchedEffect(profile){
         history=withContext(Dispatchers.IO){
             val summary=NexusIntegratedExecutables.acquisition(c,profile)?.optJSONObject("optimizerExperiments")
             if(summary==null)"" else "Last acquisition · ${summary.getInt("observed")} paired experiments · ${summary.getInt("reduced")} smaller updates · ${summary.getInt("guarded")} cross-role checks"
         }
     }
-    Text("Compare optimizer steps on the next new acquisition")
-    Switch(checked=armed,onCheckedChange={armed=it;NexusLearningExperiment.arm(profile,it)})
+    NexusLearningExperiment.choices(profile)
     Text("Once per signed slice, compare no change, the declared rate and a half step on teaching data. Check another shared role when available. Extra computation uses the same limits and may exhaust them. Resuming keeps the signed choice. Independent evaluation is still required.")
     if(history.isNotBlank())Text(history)
 }

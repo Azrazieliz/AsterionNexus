@@ -43,6 +43,7 @@ internal object NexusFullAcquisition {
         val fields=mutableSetOf("partition","learningAllowed","sealedTruth","originals")
         if(stored||auth.has("maximumStorageBytes"))fields.add("maximumStorageBytes")
         NexusLearningExperiment.validate(auth)
+        if(auth.has("maximumSliceWork"))fields.add("maximumSliceWork")
         if(auth.has("optimizerInvestigation"))fields.add("optimizerInvestigation")
         if(auth.has("refinementFocus")){
             require(auth.getString("refinementFocus") in route.roles)
