@@ -132,7 +132,7 @@ internal object NexusSealedCases {
     private data class Case(val row: JSONObject, val filename: String?)
 
     fun originals(c: Context, profile: String, text: String, files: List<Uri>, signal: CancellationSignal): JSONArray {
-        require(p.utf8(text).size <= MIB && files.size <= 512)
+        require(p.utf8(text).size <= MIB)
         val filesByName = mutableMapOf<String, Uri>()
         require(profile in withMedia || files.isEmpty())
         for (uri in files) {
@@ -155,17 +155,11 @@ internal object NexusSealedCases {
                 "E09" -> 4..35
                 else -> error("No sealed input adapter for $profile")
             }
-            require(f.size in extent && parsed.size < 512) { guide(profile) }
+            require(f.size in extent) { guide(profile) }
             val family = requiredText(f[0], 254)
             require(p.utf8(identity(family)).size <= 256) { "Family label is too long after normalization" }
             families.add(identity(family))
-            val brief = requiredText(f[1], when (profile) {
-                "E01", "E02", "E03", "E04" -> 46
-                "E05" -> 94
-                "E06" -> 456
-                "E08" -> 32
-                else -> 90
-            })
+            val brief = requiredText(f[1], MIB.toInt())
             // E08 item names can recur for genuinely different original images.
             if (profile != "E08") require(instructions.add(identity(brief))) { "Use distinct instructions for the sealed cases" }
             val input = JSONObject().put("brief", brief)
@@ -175,7 +169,7 @@ internal object NexusSealedCases {
                 "E03" -> {
                     val dimensions = numbers(f[3], 3)
                     require(dimensions.all { it >= 0.0 } && dimensions.any { it > 0.0 })
-                    input.put("argument", requiredText(f[2], 126))
+                    input.put("argument", requiredText(f[2], MIB.toInt()))
                     row.put("target", JSONArray(dimensions))
                 }
                 "E04" -> {
@@ -184,7 +178,7 @@ internal object NexusSealedCases {
                     input.put("argument", rate)
                     row.put("target", JSONArray(numbers(f[3], 2)))
                 }
-                "E05" -> input.put("argument", requiredText(f[2], 254))
+                "E05" -> input.put("argument", requiredText(f[2], MIB.toInt()))
                 "E06" -> {
                     val phones = words(f[2]).map(String::toInt)
                     require(phones.size <= 4 && phones.all { it >= 0 })

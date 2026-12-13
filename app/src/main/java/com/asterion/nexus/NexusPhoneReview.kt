@@ -55,8 +55,8 @@ internal object NexusPhoneReview {
         val labels=mutableSetOf<Int>()
         for(line in text.lineSequence().filter{it.isNotBlank()}){
             val fields=line.split('\t').map{java.text.Normalizer.normalize(it.trim(),java.text.Normalizer.Form.NFC)}
-            require(rows.length()<512&&fields.size==5&&fields.all{it.isNotBlank()&&p.utf8(it).size<=254}){
-                "Use five tab-separated fields per line, up to 254 UTF-8 bytes each and 512 lines"
+            require(fields.size==5&&fields.all{it.isNotBlank()}&&p.utf8(fields[0]).size<=254){
+                "Use five tab-separated fields. Family names may use up to 254 UTF-8 bytes"
             }
             families.add(fields[0].lowercase().replace(Regex("\\s+")," "))
             val label=listOf("entailed","contradicted","unknown").indexOf(fields[4].lowercase())
@@ -199,7 +199,7 @@ internal object NexusPhoneReview {
         val request=state.getJSONObject("request")
         state.getString("schema")=="nexus.phone-qualification/1"&&request.getString("profile")==pin.profile&&
             request.getJSONObject("target").getString("candidateSha256")==pin.sha&&
-            state.getString("phase") !in setOf("routed","restored")&&
+            state.getString("phase") !in setOf("routed","restored","withdrawn")&&
             (state.getString("phase")=="delivered"||state.getInt("remaining")>0)
     }
     internal fun save(file:AtomicFile,body:JSONObject){
@@ -247,6 +247,9 @@ internal object NexusPhoneReview {
             .put("evaluatorNamespace",issuer(key)).put("ledger",File(root(c),"ledger").path)
             .put("cases",rows).put("excluded",history.excluded).put("predecessor",prior?:JSONObject.NULL)
             .put("executionAuthorized",true).put("evaluationGrant",true)
+        q.put("generation",p.digest(java.util.UUID.randomUUID().toString()))
+        require(rows.length().toLong()*131072<=memory/2){"Increase the memory allowance or reduce the case list"}
+        require(p.utf8(q.toString()).size<=8*MIB-4096){"Sealed request exceeds the native request window"}
         return JSONObject().put("schema","nexus.phone-qualification/1").put("request",q)
             .put("remaining",rows.length()*2+8).put("phase","approved")
     }
@@ -382,6 +385,42 @@ internal object NexusPhoneReview {
         }
     }
 
+    /** A local "approved" phase can be stale after a process death. Never
+     * replace a grant on the strength of the app journal alone. */
+    fun control(c:Context,pin:NexusPrivateReviewSource.Binding,signal:CancellationSignal,action:String):String=
+        store.learningLease(c,pin.profile){
+            NexusPhoneBudget.exclusive(c,signal){
+                require(action in setOf("withdraw","status","extend"))
+                val file=job(c,pin.sha)
+                val state=load(file)?:return@exclusive "No review has been submitted."
+                val phase=state.getString("phase")
+                if(phase in setOf("routed","restored","delivered","withdrawn"))return@exclusive state.getString("result")
+                val q=state.getJSONObject("request")
+                require(q.getString("profile")==pin.profile&&q.getJSONObject("target").getString("candidateSha256")==pin.sha&&
+                    q.getString("evaluatorNamespace")==issuer(enrolled(c,pin.profile)))
+                NexusNativeHost.initialize(c)
+                val reply=try{
+                    keys.observe(c,q.put("reviewControl",if(action=="withdraw")"withdraw" else "status"),signal)
+                }finally{q.remove("reviewControl")}
+                val id=reply.getString("allocation")
+                require(reply.getString("schema")=="asterion.phone-review/1"&&p.sha.matches(id)&&
+                    (!state.has("allocation")||state.getString("allocation")==id))
+                val actual=reply.getString("phase")
+                if(actual=="withdrawn"||action=="withdraw"&&actual=="unallocated"){
+                    require(actual!="unallocated"||phase=="approved"&&!state.has("allocation")){"Reservation history is missing"}
+                    val message="Unused request withdrawn. You can now submit corrected cases."
+                    save(file,state.put("phase","withdrawn").put("result",message).put("withdrawal",id))
+                    return@exclusive message
+                }
+                if(action=="extend"){
+                    require(state.getInt("remaining")==0){"The approved allowance still has steps remaining"}
+                    save(file,state.put("remaining",8).put("extensions",Math.addExact(state.optInt("extensions"),1)))
+                }
+                val prefix=if(action=="withdraw")"Evidence is locked. Resume this review. " else ""
+                prefix+actual+" · "+reply.getInt("finishedArms")+" / "+reply.getInt("arms")+" arms · "+state.getInt("remaining")+" steps left"
+            }
+        }
+
     fun run(c:Context,pin:NexusPrivateReviewSource.Binding,text:String?,signal:CancellationSignal,routeIfQualified:Boolean,
             progress:(String)->Unit):String=runWithReferences(c,pin,text,signal,routeIfQualified,emptyList(),256L,progress)
     internal fun runWithReferences(c:Context,pin:NexusPrivateReviewSource.Binding,text:String?,signal:CancellationSignal,
@@ -390,7 +429,7 @@ internal object NexusPhoneReview {
             val capability=checkNotNull(store.scopedCapability(pin.profile))
             require(pin.kind=="integrated")
             val file=job(c,pin.sha)
-            val previous=load(file)
+            val previous=load(file)?.takeUnless{it.getString("phase")=="withdrawn"}
             if(previous?.optString("phase")=="delivered")return@exclusive activate(c,pin,previous,signal)
             if(previous?.optString("phase") in setOf("routed","restored"))return@exclusive checkNotNull(previous).getString("result")
             require(previous==null||text==null){"A review is already frozen. Resume that exact review instead."}
@@ -484,7 +523,7 @@ internal fun NexusPhoneReviewUi(pin:NexusPrivateReviewSource.Binding,refresh:sus
             }
         }
     }
-    fun launch(enroll:Boolean,resume:Boolean=false){
+    fun launch(enroll:Boolean,resume:Boolean=false,control:String?=null){
         val signal=CancellationSignal()
         active=signal
         val input=if(resume)null else text
@@ -494,7 +533,8 @@ internal fun NexusPhoneReviewUi(pin:NexusPrivateReviewSource.Binding,refresh:sus
         scope.launch{
             try{
                 message=withContext(Dispatchers.IO){
-                    if(enroll)"Independent evaluator "+NexusPhoneReview.enroll(c,profile)
+                    if(control!=null)NexusPhoneReview.control(c,pin,signal,control)
+                    else if(enroll)"Independent evaluator "+NexusPhoneReview.enroll(c,profile)
                     else{
                         val result=NexusPhoneReview.runWithReferences(c,pin,input,signal,allowRoute,files,grant){update->
                             scope.launch{if(active===signal)message=update}
@@ -503,7 +543,7 @@ internal fun NexusPhoneReviewUi(pin:NexusPrivateReviewSource.Binding,refresh:sus
                         listOfNotNull(result,continuation).joinToString("\n")
                     }
                 }
-                if(!enroll){text="";references=emptyList();refresh()}
+                if(!enroll&&control==null){text="";references=emptyList();refresh()}
             }catch(e:Exception){message=if(signal.isCanceled)"Stopped. Resume the same observation ledger." else e.message?:"Review unavailable"}
             finally{active=null}
         }
@@ -533,7 +573,7 @@ internal fun NexusPhoneReviewUi(pin:NexusPrivateReviewSource.Binding,refresh:sus
     }){Text("Choose matching references · "+references.size+" selected")}
     val projection=remember(text,profile){
         if(text.isBlank())null else{
-            val rows=text.lineSequence().filter{it.isNotBlank()}.take(513).map{it.split('\t')}.toList()
+            val rows=text.lineSequence().filter{it.isNotBlank()}.map{it.split('\t')}.toList()
             val counts=rows.groupBy{parts->when(profile){
                 "E06"->if(parts.getOrNull(3).isNullOrBlank())"speech" else "singing"
                 "E09"->parts.getOrNull(2)?.trim().orEmpty()
@@ -556,7 +596,13 @@ internal fun NexusPhoneReviewUi(pin:NexusPrivateReviewSource.Binding,refresh:sus
     Switch(checked=route,onCheckedChange={route=it},enabled=active==null)
     Button(enabled=active==null&&text.isNotBlank()&&(!media||references.isNotEmpty())&&(memory.toLongOrNull()?:0)>0,
         onClick={launch(false)}){Text("Freeze and evaluate this pair")}
-    if(active==null)TextButton(onClick={launch(false,true)}){Text("Resume sealed review")}
+    if(active==null){
+        TextButton(onClick={launch(false,true)}){Text("Resume sealed review")}
+        TextButton(onClick={launch(false,control="status")}){Text("Check sealed progress")}
+        TextButton(onClick={launch(false,control="withdraw")}){Text("Withdraw unused review for correction")}
+        Text("Only an unused reservation can be withdrawn. Retired evidence stays locked. If interruptions exhausted the allowance, approve eight more steps under the same limits.")
+        TextButton(onClick={launch(false,control="extend")}){Text("Approve eight recovery steps")}
+    }
     else TextButton(onClick={active?.cancel()}){Text("Stop review")}
     if(message.isNotEmpty())Text(message)
 }
@@ -585,9 +631,9 @@ internal fun NexusEntailmentUi(){
         }
     }
     Text("Check a statement",style=MaterialTheme.typography.titleMedium)
-    OutlinedTextField(premise,{premise=it.take(254)},label={Text("Premise")})
-    OutlinedTextField(plan,{plan=it.take(254)},label={Text("Plan")})
-    OutlinedTextField(statement,{statement=it.take(254)},label={Text("Statement")})
+    OutlinedTextField(premise,{premise=it},label={Text("Premise")})
+    OutlinedTextField(plan,{plan=it},label={Text("Plan")})
+    OutlinedTextField(statement,{statement=it},label={Text("Statement")})
     if(routed){
         Text("Includes one independent replay under the original per-step allowance. A changed output restores the original edition.")
         TextButton(enabled=active==null,onClick={run(true)}){Text("Restore original entailment")}
