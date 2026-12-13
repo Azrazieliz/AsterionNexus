@@ -278,8 +278,9 @@ internal object NexusIntegratedExecutables {
             } finally { staged.delete() }
         }
         NexusNativeHost.initialize(c)
+        // Discover the signed revision with read-only trust. inspect() below
+        // then requires both the exact discovered revision and the file SHA.
         val options = p.copy(opening.trust).put("compute", false).put("edit", false)
-            .put("preservedBaselineSha256", sha)
         NexusNativeTaskOptions.applyOpeningGrant(options, opening)
         val observed = NativePackage.openEmbedded(target, options.toString(), NexusNativeHost.workspaceLibrary(c)).use { native ->
             signal.setOnCancelListener(native::cancel)

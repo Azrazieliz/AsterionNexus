@@ -33,6 +33,11 @@ class NexusKnowledgeCreationActivity:ComponentActivity(){
         }
         val type=requested.takeIf{it in NexusAstraExecutables.knowledge&&it!="K07"}?:run{finish();return}
         setContent{MaterialTheme{
+            var visual by remember{mutableStateOf(type in setOf("K02","K03","K04"))}
+            if(visual){
+                NexusVisualStudyScreen(this@NexusKnowledgeCreationActivity,type){visual=false}
+                return@MaterialTheme
+            }
             var message by remember{mutableStateOf("")}
             var loading by remember{mutableStateOf(true)}
             LaunchedEffect(type){

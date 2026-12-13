@@ -44,7 +44,7 @@ internal object NexusKnowledgeFiles {
         require(row.getString("schema")=="nexus.operational-knowledge/1"&&binding(row)==pin)
         return row
     }
-    private fun binding(row:JSONObject)=NexusPrivateReviewSource.Binding("knowledge",row.getString("sha256"),
+    fun binding(row:JSONObject)=NexusPrivateReviewSource.Binding("knowledge",row.getString("sha256"),
         row.getString("namespace"),row.getString("profile"),row.getString("revision"),row.getString("sha256"),row.getLong("bytes"))
     fun file(c:Context,pin:NexusPrivateReviewSource.Binding):File{
         metadata(c,pin)
@@ -100,10 +100,17 @@ internal object NexusKnowledgeFiles {
             materialize(c,producer,candidate,raw)
         }
     }
-    private fun materialize(c:Context,producer:NexusPrivateReviewSource.Binding,literal:JsonObject,receipt:String){
+    fun resolve(c:Context,namespace:String,sha:String):JSONObject{
+        require(p.sha.matches(sha))
+        val row=read(File(folder(c,namespace),"$sha.json"))
+        require(row.getString("namespace")==namespace&&row.getString("sha256")==sha)
+        return metadata(c,binding(row))
+    }
+    fun materialize(c:Context,producer:NexusPrivateReviewSource.Binding,literal:JsonObject,receipt:String,
+                    signal:CancellationSignal=CancellationSignal(),parents:JSONArray?=null):JSONObject{
         val candidate=JSONObject(literal.toString())
         val namespace=candidate.getString("namespace");val profile=candidate.getString("derivative")
-        require(p.uuid.matches(namespace)&&namespace!=producer.namespace&&profile.matches(Regex("K0[1-7]")))
+        require(p.uuid.matches(namespace)&&namespace!=producer.namespace&&profile.matches(Regex("K0[1-6]")))
         val records=candidate.getJSONObject("records")
         require(records.keys().asSequence().toSet()==setOf("objects","assertions","relations","mechanisms"))
         val profileId=candidate.getJSONObject("exports").getJSONObject("asterion.profile").getString("object")
@@ -123,7 +130,7 @@ internal object NexusKnowledgeFiles {
                 .put("resources",NexusNativeTaskOptions.defaultResources()).put("maximumStoreBytes",MAX)
             val admission=NexusNativeTaskOptions.parse(opening.toString())
             val stage=File(directory,"candidate-"+java.util.UUID.randomUUID()+".asterion")
-            val signal=CancellationSignal()
+            signal.throwIfCanceled()
             try{
                 require(directory.usableSpace>MAX*2){"Insufficient space for safe Knowledge construction"}
                 val permitted=setOf("records","exports","chunks","ownedRoots","evidenceRoots","dependencies")
@@ -134,7 +141,7 @@ internal object NexusKnowledgeFiles {
                     put("budget",NexusNativeTaskOptions.sessionBudget(admission));put("stagingPath",stage.path)
                     put("path",File(directory,"operative-target.asterion").path)
                     put("discovery",JSONObject().put("knowledgeProducer",JSONObject().put("namespace",producer.namespace)
-                        .put("revision",producer.revision).put("sha256",producer.sha).put("resultSha256",p.digest(receipt)))
+                        .put("revision",producer.revision).put("sha256",producer.sha).put("resultSha256",p.digest(receipt))))
                 }
                 if(old!=null)request.put("baseFile",file(c,binding(old)).path).put("expectedRevision",expected)
                 // Generated Knowledge can supply bytes, never host files or keys.
@@ -147,10 +154,12 @@ internal object NexusKnowledgeFiles {
                     require(chunk.getInt("kind") in 1..7&&p.sha.matches(chunk.getString("expectedDigest"))&&
                         p.sha.matches(chunk.getString("expectedSha256")))
                 }
-                require(candidate.getJSONArray("dependencies").length()==0){"Compose only fully resolved native dependency closures"}
+                val deps=candidate.getJSONArray("dependencies")
+                if(parents==null)require(deps.length()==0){"Unresolved native dependencies"}
+                else NexusVisualKnowledge.checkPins(deps,parents)
                 val base=Json.parseToJsonElement(request.toString()).jsonObject.toMutableMap()
                 for(field in permitted)base[field]=literal.getValue(field)
-                NexusExecutableKeys.withSigner(c){signer->
+                return NexusExecutableKeys.withSigner(c){signer->
                     val frame=Json.parseToJsonElement(JSONObject().put("signingKeyFile",signer.path).toString()).jsonObject
                     val result=NexusFirstFiles.constructIntegrated(JsonObject(base+frame).toString(),signal)
                     require(result.getString("profile")==profile&&result.getString("namespace")==namespace&&
@@ -159,18 +168,28 @@ internal object NexusKnowledgeFiles {
                     val target=File(directory,sha+".asterion")
                     if(!target.exists())require(stage.renameTo(target))
                     val options=JSONObject(admission.trust.toString()).put("revision",result.getString("revision"))
-                        .put("preservedBaselineSha256",sha).put("compute",false).put("edit",false)
+                        .put("preservedBaselineSha256",sha).put("compute",parents!=null).put("edit",false)
                     NexusNativeTaskOptions.applyOpeningGrant(options,admission)
-                    NativePackage.openEmbedded(target,options.toString(),NexusNativeHost.workspaceLibrary(c)).use{reopened->
+                    val manifest=NativePackage.openEmbedded(target,options.toString(),NexusNativeHost.workspaceLibrary(c)).use{reopened->
                         require(JSONObject(reopened.request("{\"method\":\"derivativeValidate\"}")).getString("state")=="structurally-admissible")
-                        require(JSONObject(reopened.request("{\"method\":\"verifyClosure\"}")).getBoolean("complete"))
+                        val closure=JSONObject(reopened.request("{\"method\":\"verifyClosure\",\"semanticTables\":true}"))
+                        require(closure.getBoolean("complete"))
+                        if(parents!=null)NexusVisualKnowledge.checkOperation(reopened,profile)
+                        closure.getString("signedManifestChunk")
                     }
                     val row=JSONObject().put("schema","nexus.operational-knowledge/1").put("namespace",namespace).put("profile",profile)
                         .put("revision",result.getString("revision")).put("sha256",sha).put("bytes",target.length())
                         .put("opening",JSONObject(admission.trust.toString()).put("resources",admission.resources).put("maximumStoreBytes",MAX))
                         .put("producer",producer.namespace).put("producerRevision",producer.revision)
                         .put("qualityAccepted",false).put("previousRevision",expected?:JSONObject.NULL)
+                    row.put("manifestChunk",manifest).put("producerSha256",producer.sha)
+                    if(parents!=null){
+                        val study=actual.getJSONObject("payload").getJSONObject("data").getJSONObject("visualStudy")
+                        row.put("visual",true).put("title",study.getString("instruction")).put("comparison",study.getJSONObject("evaluation"))
+                    }
+                    signal.throwIfCanceled()
                     save(File(directory,sha+".json"),row);save(head,row)
+                    row
                 }
             }finally{stage.delete()}
         }}

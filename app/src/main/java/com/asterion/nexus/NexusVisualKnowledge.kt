@@ -1,0 +1,196 @@
+package com.asterion.nexus
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.os.CancellationSignal
+import kotlinx.serialization.json.*
+import org.asterion.runtime.NativePackage
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.security.MessageDigest
+import java.util.UUID
+
+/** Acquire one bounded projection at a time. Always hash the same private
+ * snapshot that is decoded, including for non-seekable document providers. */
+internal object NexusVisualKnowledge {
+    private val files=NexusKnowledgeFiles
+    private val p=NexusCorpusProtocol
+    private val roles=mapOf("K03" to "Layout","K04" to "Tone","K02" to "Affine")
+    fun list(c:Context)=files.entries(c).filter{it.optBoolean("visual")&&it.optString("profile") in roles}
+    fun label(row:JSONObject)=row.getString("profile")+" · "+row.getString("title").take(80)+" · "+row.getString("revision").take(10)
+
+    fun projection(c:Context,uri:Uri,signal:CancellationSignal):JSONObject{
+        val tmp=File.createTempFile("study-",null,c.cacheDir)
+        try{
+            val digest=MessageDigest.getInstance("SHA-256")
+            tmp.outputStream().use{output->
+                checkNotNull(c.contentResolver.openInputStream(uri)).use{input->
+                    val block=ByteArray(65536)
+                    var size=0L
+                    while(true){
+                        signal.throwIfCanceled()
+                        val n=input.read(block)
+                        if(n<0)break
+                        size+=n
+                        require(size<=128L*1024*1024){"Original exceeds 128 MiB"}
+                        digest.update(block,0,n)
+                        output.write(block,0,n)
+                    }
+                }
+            }
+            val options=BitmapFactory.Options().apply{inJustDecodeBounds=true}
+            BitmapFactory.decodeFile(tmp.path,options)
+            require(options.outWidth in 1..65536&&options.outHeight in 1..65536){"Unsupported image dimensions"}
+            options.inJustDecodeBounds=false
+            options.inSampleSize=1
+            while(maxOf(options.outWidth,options.outHeight)/options.inSampleSize>512)options.inSampleSize*=2
+            options.inPreferredConfig=Bitmap.Config.ARGB_8888
+            options.inScaled=false
+            val bitmap=requireNotNull(BitmapFactory.decodeFile(tmp.path,options)){"Image decoding failed"}
+            val pixels=IntArray(32*32)
+            try{
+                val reduced=Bitmap.createScaledBitmap(bitmap,32,32,true)
+                try{reduced.getPixels(pixels,0,32,0,0,32,32)}
+                finally{if(reduced!==bitmap)reduced.recycle()}
+            }finally{bitmap.recycle()}
+            val digits="0123456789abcdef"
+            val rgba=buildString(8192){
+                for(argb in pixels){
+                    val v=Integer.rotateLeft(argb,8)
+                    for(shift in 28 downTo 0 step 4)append(digits[(v ushr shift) and 15])
+                }
+            }
+            return JSONObject().put("sha256",p.hex(digest.digest())).put("rgba",rgba)
+                .put("width",options.outWidth).put("height",options.outHeight)
+        }finally{tmp.delete()}
+    }
+
+    fun <T> read(c:Context,pin:NexusPrivateReviewSource.Binding,signal:CancellationSignal,block:(NativePackage)->T):T{
+        signal.throwIfCanceled()
+        NexusNativeHost.initialize(c)
+        val knowledge=pin.kind=="knowledge"
+        require(knowledge||pin.kind=="integrated")
+        val admission=if(knowledge)files.admission(c,pin)else NexusIntegratedExecutables.retained(c,pin).admission
+        val target=if(knowledge)files.file(c,pin)else NexusIntegratedExecutables.file(c,pin)
+        val options=p.copy(admission.trust).put("compute",true).put("edit",false)
+            .put("revision",pin.revision).put("preservedBaselineSha256",pin.sha)
+        NexusNativeTaskOptions.applyOpeningGrant(options,admission)
+        return NativePackage.openEmbedded(target,options.toString(),NexusNativeHost.workspaceLibrary(c)).use{native->
+            signal.setOnCancelListener(native::cancel)
+            try{signal.throwIfCanceled();block(native)}finally{signal.setOnCancelListener(null)}
+        }
+    }
+
+    private fun invoke(native:NativePackage,name:String,inputs:JSONObject)=
+        JSONObject(native.request(JSONObject().put("method","nativeInvoke").put("operation",name)
+            .put("inputs",inputs).toString())).getJSONObject("result")
+    private fun rule(native:NativePackage,profile:String):JSONObject{
+        val r=invoke(native,"visual.condition",JSONObject().put("strength",1)).getJSONObject("condition")
+        require(r.getDouble("strength")==1.0&&r.getJSONObject("model").getString("kind")==roles.getValue(profile))
+        return r
+    }
+    fun checkOperation(native:NativePackage,profile:String){
+        rule(native,profile)
+        val tensor=JSONObject("""{"shape":[1,4,2,2],"values":[-1,1,0,0,0,1,-1,0,1,0,0,-1,1,-1,1,1]}""")
+        val out=invoke(native,"visual.apply",JSONObject().put("strength",1).put("media",tensor)).getJSONObject("media")
+        val samples=out.getJSONArray("values")
+        require(out.getJSONArray("shape").toString()=="[1,4,2,2]"&&samples.length()==16)
+        for(i in 0..15){
+            require(samples.getDouble(i) in -1.0..1.0)
+            if(i>=12||i%4==1)require(samples.getDouble(i)==tensor.getJSONArray("values").getDouble(i))
+        }
+    }
+    fun checkPins(deps:JSONArray,parents:JSONArray){
+        require(deps.length()==parents.length()&&deps.length()<=2)
+        for(i in 0 until parents.length()){
+            val parent=parents.getJSONObject(i)
+            val dep=(0 until deps.length()).map{deps.getJSONObject(it)}.single{it.getString("namespace")==parent.getString("namespace")}
+            val policy=dep.getJSONObject("policy")
+            require(dep.getInt("class")==3&&policy.getBoolean("embeddedVisualRule")&&
+                policy.getString("sha256")==parent.getString("sha256")&&policy.getString("profile")==parent.getString("profile")&&
+                dep.getString("revision")==parent.getString("revision")&&dep.getString("manifestChunk")==parent.getString("manifestChunk"))
+        }
+    }
+
+    private data class Study(val record:JSONObject,val rule:JSONObject)
+    private fun study(c:Context,row:JSONObject,signal:CancellationSignal):Study{
+        val pin=files.binding(row)
+        require(row.getBoolean("visual")&&pin.profile in roles)
+        return read(c,pin,signal){native->
+            fun query(op:String)=JSONObject().put("method","nativeQuery").put("namespace",pin.namespace)
+                .put("revision",pin.revision).put("operation",op)
+            val metadata=JSONObject(native.request(query("manifestMetadata").put("manifestChunk",row.getString("manifestChunk")).toString()))
+            require(metadata.getBoolean("complete")&&metadata.getString("profile")==pin.profile)
+            val root=metadata.getJSONObject("exports").getJSONObject("asterion.profile").getString("object")
+            val objects=JSONObject(native.request(query("get").put("kind","objects").put("id",root).put("limit",1).toString())).getJSONArray("records")
+            require(objects.length()==1)
+            val data=objects.getJSONObject(0).getJSONObject("payload").getJSONObject("data").getJSONObject("visualStudy")
+            require(data.getString("schema")=="asterion.visual-transfer/1")
+            checkPins(metadata.getJSONArray("dependencies"),data.getJSONArray("parents"))
+            val rule=rule(native,pin.profile).put("profile",pin.profile).put("namespace",pin.namespace)
+                .put("revision",pin.revision).put("sha256",pin.sha).put("manifestChunk",metadata.getString("manifestChunk"))
+            Study(data,rule)
+        }
+    }
+
+    // Walk exact revisions, never the latest head. Reopen sequentially to
+    // avoid retaining nested readers or sharing cancellation listeners.
+    fun resolve(c:Context,selected:List<JSONObject>,signal:CancellationSignal):JSONArray{
+        val path=mutableSetOf<String>()
+        val seen=mutableMapOf<String,JSONObject>()
+        val byRole=mutableMapOf<String,JSONObject>()
+        fun visit(row:JSONObject):JSONObject{
+            signal.throwIfCanceled()
+            val pin=files.binding(row)
+            seen[pin.namespace]?.let{
+                require(it.getString("sha256")==pin.sha&&it.getString("revision")==pin.revision){"Incompatible Knowledge revisions"}
+                return it
+            }
+            require(path.size<4&&path.add(pin.namespace)){"Cyclic or excessive Knowledge closure"}
+            val current=study(c,row,signal)
+            val parents=current.record.getJSONArray("parents")
+            for(i in 0 until parents.length()){
+                val exact=parents.getJSONObject(i)
+                val parent=visit(files.resolve(c,exact.getString("namespace"),exact.getString("sha256")))
+                require(parent.getString("manifestChunk")==exact.getString("manifestChunk")&&
+                    parent.getString("revision")==exact.getString("revision")&&parent.getString("profile")==exact.getString("profile")&&
+                    parent.getDouble("strength")==exact.getDouble("strength")&&
+                    Json.parseToJsonElement(parent.getJSONObject("model").toString())==Json.parseToJsonElement(exact.getJSONObject("model").toString())){
+                    "Embedded rule differs from its signed source"
+                }
+            }
+            path.remove(pin.namespace)
+            require(byRole.put(pin.profile,current.rule)==null){"Choose one revision per visual role, including embedded dependencies"}
+            seen[pin.namespace]=current.rule
+            return current.rule
+        }
+        selected.forEach{visit(it)}
+        return JSONArray(roles.keys.mapNotNull{byRole[it]})
+    }
+
+    fun create(c:Context,type:String,brief:String,uris:List<Uri>,prior:JSONObject?,reuse:List<JSONObject>,signal:CancellationSignal):JSONObject{
+        require(type in roles&&brief.isNotBlank()&&brief.length<=4096&&uris.isNotEmpty())
+        val creator=checkNotNull(NexusIntegratedExecutables.reconcile(c,"E09",signal)){"File Creator needs a learned revision"}
+        val previous=prior?.let{require(it.getString("profile")==type);study(c,it,signal).record}
+        val originals=previous?.getJSONArray("originals")?:JSONArray()
+        require(originals.length()+uris.size<=16){"A study holds up to 16 originals"}
+        val inherited=previous?.getJSONArray("parents")?:JSONArray()
+        val parents=resolve(c,reuse+(0 until inherited.length()).map{
+            val r=inherited.getJSONObject(it)
+            files.resolve(c,r.getString("namespace"),r.getString("sha256"))
+        },signal)
+        for(uri in uris)originals.put(projection(c,uri,signal))
+        val namespace=prior?.getString("namespace")?:UUID.randomUUID().toString()
+        val request=JSONObject().put("method","nativeVisualStudy").put("expected",creator.binding.revision)
+            .put("derivative",type).put("target",namespace).put("instruction",brief.trim())
+            .put("originals",originals).put("parents",parents)
+        val raw=read(c,creator.binding,signal){it.request(request.toString())}
+        val candidate=Json.parseToJsonElement(raw).jsonObject.toMutableMap()
+        require(candidate.getValue("namespace").jsonPrimitive.content==namespace&&candidate.getValue("derivative").jsonPrimitive.content==type)
+        if(prior!=null)candidate["expectedRevision"]=JsonPrimitive(prior.getString("revision"))
+        return files.materialize(c,creator.binding,JsonObject(candidate),raw,signal,parents)
+    }
+}

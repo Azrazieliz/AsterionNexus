@@ -455,6 +455,33 @@ internal class NexusNativeSurface(
         panel.addView(surface,LinearLayout.LayoutParams(-1,-1))
         if(integratedExecutable){
             val pin=checkNotNull(privateReview)
+            if(pin.profile in listOf("E01","E02")){
+                surface.setVisualKnowledge(object:PackageView.VisualKnowledge{
+                    @Volatile private var selected=emptyList<JSONObject>()
+                    override fun select(summary:Button){
+                        io.execute{
+                            val entries=NexusVisualKnowledge.list(applicationContext)
+                            runOnUiThread{
+                                if(disposed.get()||view!==surface)return@runOnUiThread
+                                val checked=BooleanArray(entries.size){i->selected.any{
+                                    it.getString("sha256")==entries[i].getString("sha256")
+                                }}
+                                AlertDialog.Builder(activity)
+                                    .setTitle(if(entries.isEmpty())"Create a visual study in File Creator first" else "Theme → Art Style → Methodology")
+                                    .setMultiChoiceItems(entries.map(NexusVisualKnowledge::label).toTypedArray(),checked){_,i,on->checked[i]=on}
+                                    .setNegativeButton("Cancel",null)
+                                    .setPositiveButton("Use"){_,_->
+                                        selected=entries.filterIndexed{i,_->checked[i]}
+                                        summary.text=if(selected.isEmpty())"Select visual Knowledge" else selected.joinToString("\n"){NexusVisualKnowledge.label(it)}
+                                    }.show()
+                            }
+                        }
+                    }
+                    override fun resolve():String=try{
+                        NexusVisualKnowledge.resolve(applicationContext,selected,CancellationSignal()).toString()
+                    }catch(e:Exception){throw IOException(e.message?:"Visual Knowledge unavailable",e)}
+                })
+            }
             surface.setProductionObserver{native,result->
                 try{
                     if(pin.profile=="E09")NexusKnowledgeFiles.retain(applicationContext,pin,native,result)
