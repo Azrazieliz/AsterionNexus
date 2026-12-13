@@ -241,6 +241,23 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
                         Text("${structure.getInt("supported")} of 48 detail groups supported · "+
                             "${structure.getJSONArray("contradictions").length()} conflicting · "+
                             "${structure.getJSONArray("unobserved").length()} insufficiently observed")
+                        structure.optJSONArray("scaleComparison")?.let{choices->
+                            val groups=(0 until choices.length()).map{choices.getJSONObject(it)}
+                            val joint=groups.filter{it.getInt("selected")==2}
+                            val additive=groups.count{it.getInt("selected")==1}
+                            Text("Fine detail across scales · ${joint.size} interacting, $additive additive, ${groups.size-joint.size-additive} constant")
+                            if(groups.isEmpty())Text("No groups with enough samples to compare cross-scale behaviour.")
+                            for(g in joint){
+                                val e=g.getJSONArray("logContrastMSE")
+                                val i=g.getInt("group")
+                                val label=if(type=="K03")"Row ${i/4+1}, column ${i%4+1}" else
+                                    listOf("Horizontal gradient","Vertical gradient","Rising diagonal","Falling diagonal")[i%4]+
+                                        (if(i%8>=4)" · light edge" else " · dark edge")+
+                                        (if(i>=8)" in light areas" else " in dark areas")
+                                Text(label+String.format(" · log contrast MSE %.4f constant, %.4f additive, %.4f interacting",
+                                    e.getDouble(0),e.getDouble(1),e.getDouble(2)))
+                            }
+                        }
                         val values=structure.getJSONArray("detailRms")
                         listOf("Fine","Intermediate","Broad").forEachIndexed{i,name->
                             val energy=(0..15).map{values.getDouble(i*16+it)}.average()
