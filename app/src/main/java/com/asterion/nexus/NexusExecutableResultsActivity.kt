@@ -181,18 +181,35 @@ class NexusExecutableResultsActivity:ComponentActivity(){
 @Composable
 private fun IdentificationEvidence(context:Context,file:NexusIntegratedResults.Saved){
     var expanded by remember(file){mutableStateOf(false)}
-    var comparisons by remember(file){mutableStateOf(emptyList<org.json.JSONObject>())}
-    var detail by remember(file){mutableStateOf("")}
     TextButton(onClick={expanded=!expanded}){Text(if(expanded)"Hide comparisons" else "Review Character comparisons")}
     if(!expanded)return
+    var comparisons by remember(file){mutableStateOf(emptyList<org.json.JSONObject>())}
+    var detail by remember(file){mutableStateOf("")}
+    val signal=remember(file){android.os.CancellationSignal()}
+    DisposableEffect(file){onDispose{signal.cancel()}}
+    var pages by remember(file){mutableStateOf<NexusIntegratedResults.ObservationPages?>(null)}
+    var page by remember(file){mutableStateOf(0)}
     LaunchedEffect(file){
+        detail="Verifying the retained observation…"
+        try{
+            pages=withContext(Dispatchers.IO){NexusIntegratedResults.observations(context,file,signal)}
+        }catch(e:kotlinx.coroutines.CancellationException){throw e}
+        catch(e:Exception){detail=e.message?:"Evidence unavailable"}
+    }
+    val opened=pages
+    if(opened!=null&&opened.count>1)Row{
+        TextButton(enabled=page>0,onClick={page--}){Text("Previous")}
+        Text("Record "+(page+1)+" of "+opened.count)
+        TextButton(enabled=page+1<opened.count,onClick={page++}){Text("Next")}
+    }
+    LaunchedEffect(opened,page){
+        val view=opened?:return@LaunchedEffect
+        val index=page
+        comparisons=emptyList()
+        detail="Reading observation…"
         try{
             comparisons=withContext(Dispatchers.IO){
-                val results=NexusIntegratedResults
-                val source=results.resolve(context,results.uri(context,file)).second
-                require(file.bytes in 1..8L*1024*1024)
-                results.verify(source,file)
-                val records=org.json.JSONObject(source.readText()).getJSONArray("records")
+                val records=view.read(index,signal)
                 buildList{
                     for(i in 0 until records.length()){
                         val evidence=records.getJSONObject(i).optJSONObject("payload")?.optJSONObject("appearanceComparison")?:continue
@@ -202,8 +219,9 @@ private fun IdentificationEvidence(context:Context,file:NexusIntegratedResults.S
                     }
                 }
             }
-            if(comparisons.isEmpty())detail="No Character region comparison retained for this observation."
-        }catch(e:Exception){detail=e.message?:"Evidence unavailable"}
+            detail=if(comparisons.isEmpty())"No Character region comparison retained in this record." else ""
+        }catch(e:kotlinx.coroutines.CancellationException){throw e}
+        catch(e:Exception){detail=e.message?:"Evidence unavailable"}
     }
     if(detail.isNotEmpty())Text(detail)
     for(row in comparisons){

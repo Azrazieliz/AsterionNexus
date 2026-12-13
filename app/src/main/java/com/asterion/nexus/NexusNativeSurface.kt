@@ -49,6 +49,7 @@ internal class NexusNativeSurface(
     private val disposed=AtomicBoolean(false)
     private var active:NexusNativeDocumentSession?=null // worker-owned
     private var signal:CancellationSignal?=null
+    private var retentionSignal:CancellationSignal?=null
     private var view:PackageView?=null
     private data class InputChoice(val surface:PackageView,val multiple:Boolean,val selection:PackageView.InputSelection)
     private var inputChoice:InputChoice?=null
@@ -259,6 +260,7 @@ internal class NexusNativeSurface(
     }
 
     private fun releaseView():CountDownLatch{
+        retentionSignal?.cancel();retentionSignal=null
         recognitionReview?.dismiss();recognitionReview=null
         if(::recognitionAction.isInitialized)recognitionAction.visibility=android.view.View.GONE
         if(::productionAction.isInitialized)productionAction.visibility=android.view.View.GONE
@@ -533,11 +535,12 @@ internal class NexusNativeSurface(
                     }catch(e:Exception){throw IOException(e.message?:"Knowledge unavailable",e)}
                 })
             }
+            val outputSignal=CancellationSignal().also{retentionSignal=it}
             surface.setProductionObserver{native,result->
                 try{
                     if(pin.profile=="E09")NexusKnowledgeFiles.retain(applicationContext,pin,native,result)
                 }finally{
-                    NexusIntegratedResults.retain(applicationContext,pin,native,result)
+                    NexusIntegratedResults.retain(applicationContext,pin,native,result,outputSignal)
                 }
             }
             surface.openIntegratedProduction(pin.profile,NexusIntegratedExecutables.retained(this,pin).manifest,

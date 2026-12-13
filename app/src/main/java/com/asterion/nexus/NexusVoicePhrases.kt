@@ -22,7 +22,6 @@ import java.security.MessageDigest
 internal object NexusVoicePhrases {
     private val p=NexusCorpusProtocol
     private val store=NexusIntegratedExecutables
-    private const val MAX=256L shl 20
     private fun phrase(line:String):JSONObject{
         val fields=line.split('|').map{it.trim()}
         require(fields.size in 1..4)
@@ -42,7 +41,8 @@ internal object NexusVoicePhrases {
         return JSONObject().put("language",locale).put("text",text).put("phones",JSONArray(phones)).put("notes",JSONArray(notes))
     }
     fun produce(c:Context,pin:NexusPrivateReviewSource.Binding,script:String,seed:String,gapMs:Int,character:JSONObject?,listening:Boolean,
-                signal:CancellationSignal,progress:(String)->Unit)=store.learningLease(c,pin.profile){
+                signal:CancellationSignal,maximumWave:Long=256L shl 20,progress:(String)->Unit)=store.learningLease(c,pin.profile){
+        require(maximumWave in (1L shl 20)..(1L shl 32)){"Select a WAV limit between 1 and 4,096 MiB"}
         require(pin.kind=="integrated"&&pin.profile=="E06"&&gapMs in 0..5000&&seed.isNotBlank())
         require(p.utf8(script).size<=131072)
         val lines=script.lines().filter{it.isNotBlank()}.map(::phrase)
@@ -70,15 +70,25 @@ internal object NexusVoicePhrases {
             val capacity=limits.getInt("phoneCapacity")
             val maximum=limits.getLong("maximumSamples")
             val gap=(gapMs*rate.toLong()+500)/1000
-            val highest=Math.addExact(Math.multiplyExact(maximum,lines.size.toLong()),gap*(lines.size-1))
-            require(highest in 1..(MAX-44)/24){"Shorten the script to fit the private 256 MiB WAV allowance at up to eight channels"}
-            val projected=44+highest*24
+            require(maximum>0)
+            // Channel count and actual speech length are known only after
+            // native readback. Do not price every line as eight full channels.
+            var minimumFrames=gap*(lines.size-1)
             for((i,row) in lines.withIndex()){
+                val notes=row.getJSONArray("notes")
+                if(notes.length()==0)minimumFrames++ else for(j in 0 until notes.length()){
+                    minimumFrames=Math.addExact(minimumFrames,notes.getJSONObject(j).getInt("samples").toLong())
+                }
                 require(row.getJSONArray("phones").length()<=capacity&&p.utf8(row.getString("text")).size<=limits.getInt("textBytes")){
                     "Split phrase ${i+1} into shorter lines. This edition allows $capacity phones and ${limits.getInt("textBytes")} UTF-8 bytes."
                 }
             }
-            require(2*projected+(16L shl 20)<=NexusPhoneBudget.spendable(dir)+minOf(projected,wave.length()))
+            require(minimumFrames<=(maximumWave-44)/3){"The pauses and notes alone exceed the WAV limit"}
+            val lower=44+minimumFrames*3
+            require(NexusPhoneBudget.spendable(dir)>=2*lower+(16L shl 20)-minOf(lower,wave.length())){
+                "Not enough private space for both WAVs and the recovery reserve."
+            }
+            val block=ByteArray(48*1024)
             val records=JSONArray()
             var recordBytes=0L
             var channels=0
@@ -110,44 +120,75 @@ internal object NexusVoicePhrases {
                     if(index==0)channels=count
                     require(count==channels){"Vocal channel layout changed"}
                     val pause=if(index==0)0 else gap.toInt()
-                    val size=Math.multiplyExact(Math.addExact(pause,n),3*channels)
-                    require(offset+size<=MAX&&size<=16*1024*1024)
-                    val raw=ByteArray(size)
-                    out.seek(offset)
-                    if(prior!=null){
-                        require(prior.getString("request")==requestId&&prior.getString("previous")==chain&&
-                            prior.getLong("offset")==offset&&prior.getInt("startFrame")==frames+pause)
-                        out.readFully(raw)
-                    }else{
-                        val pcm=record.getJSONArray("pcm24")
-                        require(pcm.length()==n*channels)
-                        for(i in 0 until pcm.length()){
-                            if(i%1024==0)signal.throwIfCanceled()
-                            val x=pcm.getInt(i)
-                            require(x in -8388608..8388607)
-                            for(k in 0..2)raw[3*(pause*channels+i)+k]=(x shr (8*k)).toByte()
-                        }
-                        record.remove("pcm24")
-                        record.put("previous",chain).put("request",requestId).put("offset",offset).put("startFrame",frames+pause)
+                    val firstFrame=Math.addExact(frames,pause)
+                    val lastFrame=Math.addExact(firstFrame,n)
+                    val words=Math.multiplyExact(channels,n)
+                    val silence=pause.toLong()*channels
+                    val next=44L+3L*channels*lastFrame
+                    require(next<=maximumWave){
+                        "WAV exceeds the approved allowance. Increase the WAV limit and resume with the same settings."
                     }
-                    val digest=p.hex(MessageDigest.getInstance("SHA-256").digest(raw))
+                    // Only charge bytes missing from the working file; the
+                    // retained copy, timelines and recovery reserve coexist.
+                    val additional=maxOf(0L,next-out.length())
+                    require(NexusPhoneBudget.spendable(dir)>=additional+next+(16L shl 20)){
+                        "Keep this phrase journal and free space for both WAVs and the recovery reserve."
+                    }
+                    val pcm=if(prior!=null){
+                        require(prior.getString("request")==requestId&&prior.getString("previous")==chain&&
+                            prior.getLong("offset")==offset&&prior.getInt("startFrame")==firstFrame)
+                        null
+                    }else{
+                        val samples=record.getJSONArray("pcm24")
+                        require(samples.length()==words)
+                        record.remove("pcm24")
+                        record.put("previous",chain).put("request",requestId).put("offset",offset).put("startFrame",firstFrame)
+                        samples
+                    }
+                    // The hash covers the pause bytes as well as the actual
+                    // interleaved PCM. The byte order and checkpoint digests
+                    // are identical to the earlier whole-phrase encoding.
+                    val hash=MessageDigest.getInstance("SHA-256")
+                    out.seek(offset)
+                    var at=0L
+                    while(at<silence+words){
+                        signal.throwIfCanceled()
+                        val take=minOf((block.size/3).toLong(),silence+words-at).toInt()
+                        val bytes=3*take
+                        if(pcm==null)out.readFully(block,0,bytes) else{
+                            for(i in 0 until take){
+                                val source=at+i-silence
+                                val x=if(source<0)0 else pcm.getInt(source.toInt())
+                                require(x in -8388608..8388607)
+                                for(k in 0..2)block[3*i+k]=(x shr (8*k)).toByte()
+                            }
+                            out.write(block,0,bytes)
+                        }
+                        hash.update(block,0,bytes)
+                        at+=take
+                    }
+                    require(out.filePointer==next)
+                    val digest=p.hex(hash.digest())
                     if(prior==null)record.put("pcmDigest",digest)else require(record.getString("pcmDigest")==digest){"A completed phrase changed on disk"}
                     val bytes=p.utf8(record.toString())
                     recordBytes+=bytes.size
                     require(bytes.size<=1024*1024&&recordBytes<=6L*1024*1024){"Split this work to fit the retained timeline allowance"}
                     if(prior==null){
                         signal.throwIfCanceled()
-                        out.write(raw);out.fd.sync()
+                        out.fd.sync()
                         val handle=checkpoint.startWrite()
                         try{handle.write(bytes);checkpoint.finishWrite(handle)}catch(e:Throwable){checkpoint.failWrite(handle);throw e}
                     }
                     chain=p.digest(record);records.put(record)
-                    offset+=size;frames+=pause+n
+                    offset=next;frames=lastFrame
                 }
                 out.setLength(offset);out.seek(0)
                 out.write(NexusArrangement.header(frames,rate,channels));out.fd.sync()
             }
             signal.throwIfCanceled()
+            // The grant is for this explicit render, not part of the seeded
+            // synthesis. A larger approved retry can reuse the exact prefix.
+            identity.put("maximumWaveBytes",maximumWave)
             identity.put("chain",chain).put("phrases",records).put("frames",frames).put("sampleRate",rate)
                 .put("channels",channels).put("intelligibility","unverified").put("canonicalIdentity",JSONObject.NULL)
             if(reference!=null)identity.put("listeningReference",reference)
@@ -168,6 +209,7 @@ internal fun NexusVoicePhraseEditor(activity:NexusArrangementActivity,pin:NexusP
     var seed by remember{mutableStateOf("1")}
     var listening by remember{mutableStateOf(false)}
     var gap by remember{mutableStateOf("120")}
+    var maximum by remember{mutableStateOf("256")}
     var status by remember{mutableStateOf("")}
     var inventory by remember{mutableStateOf("")}
     var characters by remember{mutableStateOf(emptyList<JSONObject>())}
@@ -207,13 +249,15 @@ internal fun NexusVoicePhraseEditor(activity:NexusArrangementActivity,pin:NexusP
             Text("Save the intended words privately for one listener transcription. Up to 2,048 normalized characters. Only the WAV is exported.")
         }
         Text("For singing, results also report measured pitch where a central window has a clear period. This cannot verify words.")
-        Text("Repeat identical settings to resume. Completed phrases are retained privately. Allow space for two copies of up to 256 MiB each and 16 MiB for timelines and receipts.")
-        if(idle)Button(enabled=inventory.isNotEmpty()&&script.isNotBlank()&&seed.isNotBlank(),onClick={
+        val limit=maximum.toLongOrNull()?.takeIf{it in 1L..4096L}
+        OutlinedTextField(maximum,{maximum=it.take(4)},enabled=idle,label={Text("WAV limit in MiB · 1–4096")})
+        Text("Only actual phrase and pause bytes are charged. Allow room for the working WAV, retained copy and 16 MiB of timelines and receipts. To resume, repeat the same settings. You can raise the WAV limit without repeating completed phrases.")
+        if(idle)Button(enabled=inventory.isNotEmpty()&&script.isNotBlank()&&seed.isNotBlank()&&limit!=null,onClick={
             val signal=CancellationSignal();active=signal
             scope.launch{
                 try{
                     withContext(Dispatchers.IO){
-                        NexusVoicePhrases.produce(c,pin,script,seed,gap.toInt(),chosen,listening,signal){step->
+                        NexusVoicePhrases.produce(c,pin,script,seed,gap.toInt(),chosen,listening,signal,checkNotNull(limit) shl 20){step->
                             scope.launch(Dispatchers.Main){if(active===signal)status=step}
                         }
                     }

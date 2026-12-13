@@ -23,6 +23,7 @@ import java.util.UUID
  * retention right. No generation is repeated to reconstruct a lost result. */
 internal object NexusIntegratedResults {
     private val p=NexusCorpusProtocol
+    // The historical cap remains authoritative for legacy unmetered receipts.
     private const val MAX=256L shl 20
     data class Saved(val id:String,val profile:String,val name:String,val mime:String,val file:String,
                      val bytes:Long,val sha:String,val created:Long)
@@ -33,31 +34,79 @@ internal object NexusIntegratedResults {
         val fd=Os.open(directory.path,OsConstants.O_RDONLY,0)
         try{Os.fsync(fd)}finally{Os.close(fd)}
     }
-    fun retain(c:Context,pin:NexusPrivateReviewSource.Binding,native:NativePackage,raw:String){
-        try{retainChecked(c,pin,native,raw)}catch(failure:IOException){throw failure}
+    // New direct results are metered against the exact producer's grant, never
+    // the candidate staging limit or the amount of storage a device has.
+    private const val METADATA=8L shl 20
+    private fun grant(c:Context,pin:NexusPrivateReviewSource.Binding):Long {
+        val resources=NexusIntegratedExecutables.retained(c,pin).admission.resources
+        return minOf(NexusCreatorSpans.STORAGE_LIMIT,NexusNativeTaskOptions.positiveInteger(resources,"output_bytes"))
+    }
+    private fun room(dir:File,bytes:Long){
+        require(bytes>=0&&bytes<=NexusPhoneBudget.spendable(dir)-METADATA){
+            "Not enough private space for the result, receipt and recovery reserve"
+        }
+    }
+    // Only a sealed transaction can survive interrupted publication. A receipt
+    // must not be visible to startup recovery while it is still being written.
+    private fun publish(c:Context,dir:File,id:String,bytes:ByteArray){
+        room(dir,0)
+        val pending=File(dir,"receipt.pending")
+        pending.outputStream().use{it.write(bytes);it.fd.sync()}
+        check(pending.renameTo(File(dir,"receipt.json")))
+        sync(dir)
+        check(dir.renameTo(File(root(c),id)))
+        sync(root(c))
+    }
+    fun retain(c:Context,pin:NexusPrivateReviewSource.Binding,native:NativePackage,raw:String,
+               signal:CancellationSignal=CancellationSignal()){
+        try{retainChecked(c,pin,native,raw,signal)}catch(failure:IOException){throw failure}
         catch(failure:Exception){throw IOException("The output was generated, but could not be retained: "+failure.message,failure)}
     }
-    private fun retainChecked(c:Context,pin:NexusPrivateReviewSource.Binding,native:NativePackage,raw:String){
-        require(pin.kind=="integrated"&&pin.profile in NexusIntegratedExecutables.profiles&&p.utf8(raw).size<=8*1024*1024)
+    private fun retainChecked(c:Context,pin:NexusPrivateReviewSource.Binding,native:NativePackage,raw:String,signal:CancellationSignal){
+        signal.throwIfCanceled()
+        require(pin.kind=="integrated"&&pin.profile in NexusIntegratedExecutables.profiles&&raw.length<=METADATA&&p.utf8(raw).size<=METADATA)
         val output=JSONObject(raw)
         val id=UUID.randomUUID().toString()
+        val maximum=grant(c,pin)
         val directory=File(root(c),"pending-$id");check(directory.mkdir())
         val files=JSONArray()
         val created=System.currentTimeMillis()
-        var left=minOf(MAX,directory.usableSpace/4)
-        fun save(name:String,mime:String,expected:String?,extent:Long,write:(java.io.OutputStream,MessageDigest)->Unit){
-            require(extent in 1..left)
+        var left=maximum
+        fun save(name:String,mime:String,expected:String?,extent:Long?,write:((ByteArray)->Unit)->Unit):JSONObject{
+            signal.throwIfCanceled()
+            require(files.length()<256){"Too many outputs in the native transaction"}
+            if(extent!=null){
+                require(extent in 1..left){"The edition's output allowance cannot retain this result"}
+                room(directory,extent)
+            }
             val filename="output-"+files.length()+when(mime){
                 "image/png"->".png";"image/apng"->".apng";"audio/wav","audio/x-wav"->".wav"
                 "model/gltf-binary"->".glb";"text/plain"->".txt";else->".json"
             }
             val file=File(directory,filename)
             val hash=MessageDigest.getInstance("SHA-256")
-            file.outputStream().use{out->write(out,hash);out.fd.sync()}
+            var written=0L
+            file.outputStream().use{out->
+                var checkedAt=0L
+                write { bytes->
+                    signal.throwIfCanceled()
+                    require(bytes.size.toLong()<=left){"The edition's output allowance cannot retain this result"}
+                    // Unknown-length semantic records are checked individually.
+                    // For a known stream periodically re-price the entire tail.
+                    if(extent==null||written-checkedAt>=4L*1024*1024){
+                        room(directory,extent?.minus(written)?:bytes.size.toLong())
+                        checkedAt=written
+                    }
+                    out.write(bytes);hash.update(bytes);left-=bytes.size;written+=bytes.size
+                }
+                out.fd.sync()
+            }
             val digest=p.hex(hash.digest())
-            require(file.length()==extent&&(expected==null||expected==digest)){"Generated result bytes differ from the native receipt"}
-            left-=extent
-            files.put(JSONObject().put("name",name).put("mime",mime).put("file",filename).put("bytes",extent).put("sha256",digest))
+            require(written>0&&file.length()==written&&(extent==null||extent==written)&&(expected==null||expected==digest)){
+                "Generated result bytes differ from the native receipt"
+            }
+            return JSONObject().put("name",name).put("mime",mime).put("file",filename)
+                .put("bytes",written).put("sha256",digest).also{files.put(it)}
         }
         try{
             val artifacts=output.optJSONArray("artifacts")
@@ -72,9 +121,10 @@ internal object NexusIntegratedResults {
                     .put("revision",revision).put("expected",revision).apply{
                         for(field in listOf("hostView","outputView"))if(artifact.has(field))put(field,artifact.get(field))
                     }
-                save(artifact.optString("filename","Generated output"),artifact.getString("mime"),sha,size){out,hash->
+                save(artifact.optString("filename","Generated output"),artifact.getString("mime"),sha,size){emit->
                     var start=0L
                     while(start<size){
+                        signal.throwIfCanceled()
                         val end=start+minOf(32768L,size-start)
                         val packet=JSONObject(native.request(request("nativeResourceRead").put("id",resource)
                             .put("retention","local").put("start",start).put("end",end).toString()))
@@ -83,7 +133,7 @@ internal object NexusIntegratedResults {
                             packet.getLong("start")==start&&packet.getLong("end")==end)
                         val bytes=packet.getJSONArray("bytes");require(bytes.length().toLong()==end-start)
                         val data=ByteArray(bytes.length()){index->bytes.getInt(index).also{require(it in 0..255)}.toByte()}
-                        hash.update(data);out.write(data);start=end
+                        emit(data);start=end
                     }
                 }
             }
@@ -94,47 +144,101 @@ internal object NexusIntegratedResults {
                     val text=values?.getJSONObject(i)?.optJSONObject("value")?.opt("text") as? String?:continue
                     if(text.isEmpty())continue
                     val bytes=p.utf8(text)
-                    save("Writing candidate "+(i+1),"text/plain",null,bytes.size.toLong()){out,hash->out.write(bytes);hash.update(bytes)}
+                    save("Writing candidate "+(i+1),"text/plain",null,bytes.size.toLong()){emit->emit(bytes)}
                 }
             }
             if(files.length()==0&&pin.profile in setOf("E08","E09")&&
                 (output.optJSONArray("objects")?.length()?:0)>0){
                 val handles=output.getJSONArray("objects");require(handles.length()<=256)
-                val retained=mutableListOf<kotlinx.serialization.json.JsonElement>();var extent=0L
-                for(i in 0 until handles.length()){
-                    val handle=handles.getJSONObject(i)
-                    val query=JSONObject().put("method","nativeQuery").put("operation","get").put("kind","objects")
-                        .put("id",handle.getString("object")).put("namespace",handle.getString("namespace"))
-                        .put("revision",handle.getString("revision")).put("limit",1)
-                    for(flag in listOf("hostView","outputView"))if(handle.has(flag))query.put(flag,handle.get(flag))
-                    val answer=Json.parseToJsonElement(native.request(query.toString())).jsonObject
-                    val rows=answer["records"] as? JsonArray?:error("Native output records unavailable")
-                    val actual=rows.singleOrNull()?:error("Native output has no exact semantic record")
-                    require(actual.jsonObject["id"]==JsonPrimitive(handle.getString("object")))
-                    extent+=p.utf8(actual.toString()).size;require(extent<=8L*1024*1024)
-                    retained.add(actual)
-                }
-                // Preserve exact JSON number literals from native computation.
-                // Handles alone cannot survive the source output-view lease.
-                val document=JsonObject(mapOf("schema" to JsonPrimitive("nexus.retained-semantic-output/1"),
+                // One pinned semantic record at a time; no DOM for the whole
+                // result. Preserve exact native number literals and the same
+                // exported schema. Offsets refer to UTF-8 bytes, not chars.
+                val spans=JSONArray()
+                val meta=JsonObject(mapOf("schema" to JsonPrimitive("nexus.retained-semantic-output/1"),
                     "profile" to JsonPrimitive(pin.profile),"sourceNamespace" to JsonPrimitive(pin.namespace),
-                    "sourceRevision" to JsonPrimitive(pin.revision),"records" to JsonArray(retained),
-                    "knowledgeFile" to JsonPrimitive(false),"qualityAccepted" to JsonPrimitive(false)))
-                val bytes=p.utf8(document.toString());require(bytes.size<=8*1024*1024)
+                    "sourceRevision" to JsonPrimitive(pin.revision),"knowledgeFile" to JsonPrimitive(false),
+                    "qualityAccepted" to JsonPrimitive(false)))
                 save(if(pin.profile=="E09")"Native Knowledge construction" else "Identification observations",
-                    "application/json",null,bytes.size.toLong()){out,hash->out.write(bytes);hash.update(bytes)}
+                    "application/json",null,null){emit->
+                    val prefix=p.utf8(meta.toString().dropLast(1)+",\"records\":[")
+                    emit(prefix)
+                    var offset=prefix.size.toLong()
+                    for(i in 0 until handles.length()){
+                        signal.throwIfCanceled()
+                        val handle=handles.getJSONObject(i)
+                        val query=JSONObject().put("method","nativeQuery").put("operation","get").put("kind","objects")
+                            .put("id",handle.getString("object")).put("namespace",handle.getString("namespace"))
+                            .put("revision",handle.getString("revision")).put("limit",1)
+                        for(flag in listOf("hostView","outputView"))if(handle.has(flag))query.put(flag,handle.get(flag))
+                        val response=native.request(query.toString())
+                        require(response.length<=METADATA){"One native observation exceeds the review window"}
+                        val rows=Json.parseToJsonElement(response).jsonObject["records"] as? JsonArray
+                            ?:error("Native output records unavailable")
+                        val actual=rows.singleOrNull()?:error("Native output has no exact semantic record")
+                        require(actual.jsonObject["id"]==JsonPrimitive(handle.getString("object")))
+                        val bytes=p.utf8(actual.toString())
+                        require(bytes.size<=METADATA){"One native observation exceeds the review window"}
+                        if(i!=0){emit(p.utf8(","));offset++}
+                        emit(bytes)
+                        spans.put(JSONObject().put("offset",offset).put("bytes",bytes.size)
+                            .put("sha256",p.hex(MessageDigest.getInstance("SHA-256").digest(bytes))))
+                        offset+=bytes.size
+                    }
+                    emit(p.utf8("]}"))
+                }.put("recordSpans",spans)
             }
             if(files.length()==0)return
             val receipt=JSONObject().put("schema","nexus.generated-content/1").put("id",id).put("profile",pin.profile)
                 .put("namespace",pin.namespace).put("revision",pin.revision).put("executableSha256",pin.sha)
                 .put("created",created).put("files",files).put("nativeResult",output)
+                .put("retention",JSONObject().put("schema","nexus.edition-output/1")
+                    .put("maximum",maximum).put("written",maximum-left))
                 .put("qualityAccepted",false).put("knowledgeFile",false)
             val bytes=p.utf8(receipt.toString());require(bytes.size<=8*1024*1024)
-            File(directory,"receipt.json").outputStream().use{it.write(bytes);it.fd.sync()}
-            sync(directory)
-            check(directory.renameTo(File(root(c),id)))
-            sync(root(c))
-        }finally{if(directory.exists())directory.deleteRecursively()}
+            signal.throwIfCanceled()
+            publish(c,directory,id,bytes)
+        }finally{if(directory.exists()&&!File(directory,"receipt.json").exists())directory.deleteRecursively()}
+    }
+    /** Open the verified result once for a review, then read one bounded
+     * object per page. Always verify its digest and original object ID.
+     * Legacy documents have no index and were capped at one metadata window. */
+    class ObservationPages internal constructor(private val source:File,private val size:Long,
+                                               private val spans:JSONArray?,private val handles:JSONArray?){
+        val count=spans?.length()?:1
+        fun read(page:Int,signal:CancellationSignal):JSONArray {
+            signal.throwIfCanceled()
+            require(page in 0 until count&&source.length()==size)
+            if(spans==null){
+                require(size in 1..METADATA)
+                return JSONObject(source.readText()).getJSONArray("records")
+            }
+            val span=spans.getJSONObject(page)
+            val n=p.integer(span,"bytes",1,METADATA)
+            val start=p.integer(span,"offset",1,size-n)
+            val bytes=ByteArray(n.toInt())
+            java.io.RandomAccessFile(source,"r").use{file->file.seek(start);file.readFully(bytes)}
+            signal.throwIfCanceled()
+            require(p.hex(MessageDigest.getInstance("SHA-256").digest(bytes))==span.getString("sha256"))
+            val record=JSONObject(bytes.toString(Charsets.UTF_8))
+            require(record.getString("id")==checkNotNull(handles).getJSONObject(page).getString("object"))
+            return JSONArray().put(record)
+        }
+    }
+    fun observations(c:Context,saved:Saved,signal:CancellationSignal):ObservationPages {
+        require(saved.profile=="E08"&&saved.mime=="application/json")
+        val (current,source)=resolve(c,uri(c,saved))
+        require(current==saved)
+        verify(source,saved,signal)
+        val meta=File(source.parentFile,"receipt.json")
+        require(meta.isFile&&meta.canonicalFile==meta&&meta.length() in 1..METADATA)
+        val receipt=JSONObject(meta.readText())
+        val files=receipt.getJSONArray("files")
+        val file=(0 until files.length()).map(files::getJSONObject).single{it.getString("file")==saved.file}
+        require(file.getString("sha256")==saved.sha&&file.getLong("bytes")==saved.bytes)
+        val spans=file.optJSONArray("recordSpans")
+        val handles=receipt.getJSONObject("nativeResult").optJSONArray("objects")
+        if(spans!=null)require(spans.length() in 1..256&&spans.length()==handles?.length())
+        return ObservationPages(source,saved.bytes,spans,handles)
     }
     fun retainCanvas(c:Context,pin:NexusPrivateReviewSource.Binding,source:File,record:JSONObject,signal:CancellationSignal?=null){
         require(pin.kind=="integrated"&&pin.profile in setOf("E01","E02"))
@@ -145,8 +249,11 @@ internal object NexusIntegratedResults {
             val expected=NexusCanvasCapacity.encoded(record.getInt("width"),record.getInt("height"))
             return p.integer(record,"maximumPngBytes",expected,expected)
         }
-        if(profile!="E05"||mime!="audio/wav"||record.optString("schema")!="nexus.sound-arrangement/3"||!record.has("maximumWaveBytes"))return MAX
-        return p.integer(record,"maximumWaveBytes",1L shl 20,1L shl 32)
+        val wave=(profile=="E05"&&record.optString("schema")=="nexus.sound-arrangement/3")||
+            (profile=="E06"&&record.optString("schema")=="nexus.vocal-phrases/1")
+        if(wave&&mime=="audio/wav"&&record.has("maximumWaveBytes"))
+            return p.integer(record,"maximumWaveBytes",1L shl 20,1L shl 32)
+        return MAX
     }
     fun retainSound(c:Context,pin:NexusPrivateReviewSource.Binding,source:File,record:JSONObject,signal:CancellationSignal?=null){
         require(pin.kind=="integrated"&&pin.profile=="E05")
@@ -171,7 +278,9 @@ internal object NexusIntegratedResults {
             val target=File(dir,"output-0.$suffix")
             val digest=MessageDigest.getInstance("SHA-256")
             val maximum=streamLimit(pin.profile,mime,record)
-            require(source.length() in 1..maximum)
+            val extent=source.length()
+            require(extent in 1..maximum)
+            room(dir,extent)
             target.outputStream().use{out->
                 source.inputStream().use{input->
                     val buf=ByteArray(131072)
@@ -180,15 +289,16 @@ internal object NexusIntegratedResults {
                         signal?.throwIfCanceled()
                         val n=input.read(buf)
                         if(n<0)break
+                        if(copied%(4L shl 20)<n)room(dir,extent-copied)
                         copied+=n
-                        require(copied<=maximum)
+                        require(copied<=extent)
                         digest.update(buf,0,n);out.write(buf,0,n)
                     }
                 }
                 out.fd.sync()
             }
             val sha=p.hex(digest.digest())
-            require(target.length()==source.length())
+            require(target.length()==extent&&source.length()==extent)
             val asset=JSONObject().put("name",title)
                 .put("mime",mime).put("file",target.name).put("bytes",target.length()).put("sha256",sha)
             val receipt=JSONObject().put("schema","nexus.generated-content/1").put("id",id).put("profile",pin.profile)
@@ -197,9 +307,9 @@ internal object NexusIntegratedResults {
                 .put("qualityAccepted",false).put("knowledgeFile",false)
             val bytes=p.utf8(receipt.toString())
             require(bytes.size<=8*1024*1024)
-            File(dir,"receipt.json").outputStream().use{it.write(bytes);it.fd.sync()}
-            sync(dir);check(dir.renameTo(File(root(c),id)));sync(root(c))
-        }finally{if(dir.exists())dir.deleteRecursively()}
+            signal?.throwIfCanceled()
+            publish(c,dir,id,bytes)
+        }finally{if(dir.exists()&&!File(dir,"receipt.json").exists())dir.deleteRecursively()}
     }
     fun list(c:Context,profile:String):List<Saved>{
         require(profile in NexusIntegratedExecutables.profiles)
@@ -218,7 +328,7 @@ internal object NexusIntegratedResults {
     }
     fun recover(c:Context){
         val base=root(c)
-        for(directory in base.listFiles().orEmpty().filter{it.name.startsWith("pending-")}.take(64)){
+        for(directory in base.listFiles().orEmpty().asSequence().filter{it.name.startsWith("pending-")}){
             val id=directory.name.removePrefix("pending-")
             if(!p.uuid.matches(id)||directory.canonicalFile!=directory||!directory.isDirectory)continue
             runCatching{
@@ -228,8 +338,15 @@ internal object NexusIntegratedResults {
                 require(row.getString("schema")=="nexus.generated-content/1"&&row.getString("id")==id&&
                     row.getString("profile") in NexusIntegratedExecutables.profiles)
                 val files=row.getJSONArray("files");require(files.length() in 1..256)
-                var left=if(files.length()==1)streamLimit(row.getString("profile"),files.getJSONObject(0).getString("mime"),
+                val retained=if(row.has("retention"))row.getJSONObject("retention")else null
+                val maximum=if(retained!=null){
+                    require(retained.getString("schema")=="nexus.edition-output/1")
+                    val pin=NexusIntegratedExecutables.retainedBinding(c,row.getString("profile"),row.getString("executableSha256"))
+                    require(pin.namespace==row.getString("namespace")&&pin.revision==row.getString("revision"))
+                    p.integer(retained,"maximum",1,grant(c,pin))
+                }else if(files.length()==1)streamLimit(row.getString("profile"),files.getJSONObject(0).getString("mime"),
                     row.optJSONObject("nativeResult")?:JSONObject())else MAX
+                var left=maximum
                 for(i in 0 until files.length()){
                     val f=files.getJSONObject(i);val name=f.getString("file")
                     require(name.matches(Regex("output-[0-9]+\\.(png|apng|wav|glb|txt|json)")))
@@ -239,6 +356,7 @@ internal object NexusIntegratedResults {
                     val original=File(directory,name);require(original.canonicalFile==original)
                     verify(original,item)
                 }
+                if(retained!=null)require(p.integer(retained,"written",1,maximum)==maximum-left)
                 sync(directory)
                 val target=File(base,id)
                 require(!target.exists()&&directory.renameTo(target));sync(base)
