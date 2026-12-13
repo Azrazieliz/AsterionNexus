@@ -155,7 +155,7 @@ internal object NexusIntegratedLearning {
                         NexusExecutableKeys.withSigner(c){signer->
                             val envelope=p.copy(admission.trust).put("construct",true).put("edit",true)
                                 .put("namespace",namespace).put("profile",profile).put("authorityEpoch",epoch)
-                                .put("maximumCandidateBytes",allowance.candidate).put("budget",NexusNativeTaskOptions.sessionBudget(admission))
+                                .put("maximumCandidateBytes",allowance.candidate).put("budget",allowance.stagingBudget(admission))
                                 .put("path",unusedTarget.path).put("stagingPath",candidate.path).put("signingKeyFile",signer.path)
                                 .put("chunks",chunks).put("sourcePack",JSONObject().put("path",source.path).put("bytes",source.length()))
                             if(old!=null)envelope.put("baseFile",NexusIntegratedExecutables.file(c,old.binding).path)

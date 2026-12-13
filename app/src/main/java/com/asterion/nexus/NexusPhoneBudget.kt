@@ -52,16 +52,24 @@ internal object NexusPhoneBudget {
     }
     fun reserve(base:File)=maxOf(64*MIB,base.usableSpace/20)
     fun spendable(base:File)=(base.usableSpace-reserve(base)).coerceAtLeast(0)
-    data class Edition(val source:Long,val candidate:Long) {
+    data class Edition(val source:Long,val candidate:Long,val work:Long=1_000_000_000L) {
         // Source pack, signed staging file, independent verified install copy.
         val peak=Math.addExact(source,Math.multiplyExact(candidate,2L))
         val reads=maxOf(1024*MIB,Math.multiplyExact(peak,4L))
+        val workCeiling=minOf(NexusCreatorSpans.STORAGE_LIMIT,Math.addExact(1_000_000_000L,Math.multiplyExact(64L,peak)))
         init {
             NexusCreatorSpans.range(source)
             NexusCreatorSpans.range(candidate)
             require(reads<=NexusCreatorSpans.STORAGE_LIMIT)
+            require(work in 1..workCeiling)
         }
-        fun resources()=NexusNativeTaskOptions.defaultResources().put("read_bytes",reads)
+        fun resources()=NexusNativeTaskOptions.defaultResources().put("read_bytes",reads).put("work",work)
+        // The staging meter charges the retained file AND its receipt.
+        // Do not confer that extra output on a reopened production session.
+        fun stagingBudget(admission:NexusNativeTaskOptions.Admission):JSONObject {
+            require(admission.maximumStoreBytes==candidate && admission.resources.getLong("work")==work)
+            return NexusNativeTaskOptions.sessionBudget(admission).put("output_bytes",Math.addExact(candidate,2*MIB))
+        }
         fun check(dir:File){
             require(peak<=spendable(dir)){"Need up to ${peak/MIB} MiB in addition to retained editions and the recovery reserve"}
         }
@@ -105,6 +113,7 @@ internal fun NexusEditionBudgetUi(profile:String){
     var checkpoint by remember(profile){mutableStateOf<String?>(null)}
     var pack by remember(profile){mutableStateOf("128")}
     var size by remember(profile){mutableStateOf("256")}
+    var work by remember(profile){mutableStateOf("1000000000")}
     var status by remember(profile){mutableStateOf("")}
     var task by remember(profile){mutableStateOf<CancellationSignal?>(null)}
     DisposableEffect(profile){onDispose{task?.cancel()}}
@@ -114,11 +123,16 @@ internal fun NexusEditionBudgetUi(profile:String){
         }
     }
     val digest=checkpoint?:return
-    val budget=runCatching{NexusPhoneBudget.Edition(requireNotNull(NexusCreatorSpans.fromMiB(pack)),
+    val fixed=runCatching{NexusPhoneBudget.Edition(requireNotNull(NexusCreatorSpans.fromMiB(pack)),
         requireNotNull(NexusCreatorSpans.fromMiB(size)))}.getOrNull()
+    val budget=runCatching { requireNotNull(fixed).copy(work=work.toLong()) }.getOrNull()
     Text("Prepare retained checkpoint "+digest.take(12))
     OutlinedTextField(pack,{pack=it.take(10)},label={Text("Temporary source pack (MiB)")},enabled=task==null)
     OutlinedTextField(size,{size=it.take(10)},label={Text("Candidate per copy (MiB)")},enabled=task==null)
+    OutlinedTextField(work,{work=it.take(16)},label={Text("Work units per native session")},enabled=task==null)
+    if(fixed!=null){
+        Text("Work range 1–${fixed.workCeiling}. Staging also allows a 2 MiB receipt. The installed edition retains its work and read limits. Production output stays at 256 MiB.")
+    }
     if(budget!=null){
         Text("Peak extra ${budget.peak shr 20} MiB including the verified copy. Keep ${NexusPhoneBudget.reserve(c.noBackupFilesDir) shr 20} MiB free. Read limit ${budget.reads shr 20} MiB per session. Existing editions stay retained.")
         Button(enabled=task==null,onClick={
@@ -135,7 +149,7 @@ internal fun NexusEditionBudgetUi(profile:String){
                 }catch(e:Exception){status=e.message?:"Preparation stopped"}
                 finally{task=null}
             }
-        }){Text("Authorize this preparation")}
+        }){Text("Authorize preparation and edition limits")}
     }
     if(task!=null)TextButton(onClick={task?.cancel()}){Text("Stop preparation")}
     if(status.isNotBlank())Text(status)

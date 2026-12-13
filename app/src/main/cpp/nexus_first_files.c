@@ -18,9 +18,34 @@ static jbyteArray failed(JNIEnv *env, const char *message) {
     return NULL;
 }
 
-JNIEXPORT jbyteArray JNICALL
-Java_com_asterion_nexus_NexusFirstFiles_construct0(JNIEnv *env, jobject receiver, jbyteArray request) {
+typedef uint64_t (*begin_fn)(void);
+typedef void (*close_fn)(uint64_t);
+typedef AstBuffer (*stage_fn)(uint64_t, const uint8_t *, size_t, uint64_t);
+
+JNIEXPORT jlong JNICALL
+Java_com_asterion_nexus_NexusFirstFiles_begin0(JNIEnv *env, jobject receiver) {
+    (void)env;
     (void)receiver;
+    void *store = dlopen("libasterion_store.so", RTLD_NOW | RTLD_LOCAL | RTLD_NOLOAD);
+    if (!store) return 0;
+    begin_fn begin = (begin_fn)dlsym(store, "ast_stage_begin");
+    uint64_t ticket = begin && dlsym(store, "ast_stage_close") && dlsym(store, "ast_stage_interruptible") ? begin() : 0;
+    dlclose(store);
+    return (jlong)ticket;
+}
+
+JNIEXPORT void JNICALL
+Java_com_asterion_nexus_NexusFirstFiles_close0(JNIEnv *env, jobject receiver, jlong ticket) {
+    (void)env;
+    (void)receiver;
+    void *store = dlopen("libasterion_store.so", RTLD_NOW | RTLD_LOCAL | RTLD_NOLOAD);
+    if (!store) return;
+    close_fn end = (close_fn)dlsym(store, "ast_stage_close");
+    if (end) end((uint64_t)ticket);
+    dlclose(store);
+}
+
+static jbyteArray stage_file(JNIEnv *env, jbyteArray request, uint64_t ticket) {
     const jsize count = request ? (*env)->GetArrayLength(env, request) : 0;
     if (count <= 0 || count > (8 << 20))
         return failed(env, "First-file construction envelope exceeds its limit");
@@ -28,8 +53,9 @@ Java_com_asterion_nexus_NexusFirstFiles_construct0(JNIEnv *env, jobject receiver
     if (!store) return failed(env, "The integrated Files runtime is unavailable");
     version_fn version = (version_fn)dlsym(store, "ast_abi_version");
     construct_fn construct = (construct_fn)dlsym(store, "ast_stage_candidate");
+    stage_fn stage = (stage_fn)dlsym(store, "ast_stage_interruptible");
     release_fn release = (release_fn)dlsym(store, "ast_free");
-    if (!version || version() != 1 || !construct || !release) {
+    if (!version || version() != 1 || !construct || (ticket && !stage) || !release) {
         dlclose(store);
         return failed(env, "Standalone Files construction is unavailable in this runtime");
     }
@@ -44,7 +70,8 @@ Java_com_asterion_nexus_NexusFirstFiles_construct0(JNIEnv *env, jobject receiver
         dlclose(store);
         return NULL;
     }
-    AstBuffer result = construct(argument, (size_t)count);
+    AstBuffer result = ticket ? stage(ticket, argument, (size_t)count, 2u << 20)
+                              : construct(argument, (size_t)count);
     free(argument);
     jbyteArray response = NULL;
     if (result.status == 0 && result.data && result.len && result.len <= (2u << 20)) {
@@ -57,4 +84,17 @@ Java_com_asterion_nexus_NexusFirstFiles_construct0(JNIEnv *env, jobject receiver
         ? "Files returned no complete bounded construction receipt. Reopen the retained first file."
         : "Files rejected construction. Check the signer, exact chunks, operative profile and resource grant.");
     return response;
+}
+
+JNIEXPORT jbyteArray JNICALL
+Java_com_asterion_nexus_NexusFirstFiles_construct0(JNIEnv *env, jobject receiver, jbyteArray request) {
+    (void)receiver;
+    return stage_file(env, request, 0);
+}
+
+JNIEXPORT jbyteArray JNICALL
+Java_com_asterion_nexus_NexusFirstFiles_stage0(JNIEnv *env, jobject receiver, jbyteArray request, jlong ticket) {
+    (void)receiver;
+    if (ticket <= 0) return failed(env, "Invalid construction ticket");
+    return stage_file(env, request, (uint64_t)ticket);
 }

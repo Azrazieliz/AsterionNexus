@@ -20,6 +20,9 @@ import kotlinx.serialization.json.jsonObject
  * bytes are never reused without a complete exact read-only verification. */
 internal object NexusFirstFiles {
     private val p=NexusCorpusProtocol
+    private external fun begin0():Long
+    private external fun close0(ticket:Long)
+    private external fun stage0(request:ByteArray,ticket:Long):ByteArray
     private external fun construct0(request:ByteArray):ByteArray
     /** App-owned serialization uses the same native writer, without the
      * historical external first-edition issuance form. No learned plan may
@@ -30,9 +33,21 @@ internal object NexusFirstFiles {
         s.throwIfCanceled()
         System.loadLibrary("asterion_store")
         System.loadLibrary("nexus_first_files")
-        val result=JSONObject(construct0(raw).toString(Charsets.UTF_8))
-        s.throwIfCanceled()
-        return result
+        val ticket=begin0()
+        check(ticket>0){"Interruptible staging is unavailable in this runtime"}
+        try {
+            s.setOnCancelListener { close0(ticket) }
+            s.throwIfCanceled()
+            val receipt=stage0(raw,ticket)
+            s.throwIfCanceled()
+            return JSONObject(receipt.toString(Charsets.UTF_8))
+        } catch(e:IOException) {
+            s.throwIfCanceled()
+            throw e
+        } finally {
+            s.setOnCancelListener(null)
+            close0(ticket)
+        }
     }
     private fun root(c:Context)=File(c.noBackupFilesDir,"nexus-first-files").absoluteFile.also{
         require(it.canonicalFile==it&&(it.isDirectory||it.mkdirs()||it.isDirectory))
