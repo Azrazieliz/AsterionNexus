@@ -82,6 +82,7 @@ internal class NexusNativeSurface(
     private val packedExecutable get()=privateReview?.kind=="pack"
     private val integratedExecutable get()=privateReview?.kind=="integrated"
     private val ownedKnowledge get()=privateReview?.kind=="knowledge"
+    private var pendingImprovement=false
     private var busy=false
     private var compute=false
     private var productionTrust:NexusNativeOpeningSettings.Saved?=null
@@ -101,7 +102,7 @@ internal class NexusNativeSurface(
                 privateReview=NexusPrivateReviewSource.parse(this,selected)
                 if(integratedExecutable||ownedKnowledge){
                     if(ownedKnowledge)NexusKnowledgeFiles.metadata(this,checkNotNull(privateReview))
-                    else NexusIntegratedExecutables.retained(this,checkNotNull(privateReview))
+                    else pendingImprovement=NexusIntegratedExecutables.retained(this,checkNotNull(privateReview)).candidate
                 }else privateTrust=NexusNativeDocumentSession.validatedTrust(intent.getStringExtra("reviewPublicTrust")
                     ?:throw IOException("Exact public trust is required for private review"))
             }catch(e:Exception){finish();return}
@@ -337,6 +338,7 @@ internal class NexusNativeSurface(
                 dependencyAction.isEnabled=!compute
                 action.text=if(compute)"Disable computation" else if(session==null)"Retry" else "Enable computation"
                 status.text=failure?.message?:when{
+                    integratedExecutable&&pendingImprovement->if(compute)"Trial learned revision · comparison pending" else "Candidate runtime unavailable"
                     integratedExecutable->if(compute)"Ready · "+privateReview?.profile else "Intelligence unavailable"
                     ownedKnowledge->"Operational Knowledge · empirical quality acceptance pending"
                     packedExecutable->if(compute)"Executable · trusted computation · read-only original" else "Executable · inspection only · computation disabled"

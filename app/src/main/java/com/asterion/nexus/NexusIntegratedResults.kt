@@ -5,6 +5,11 @@ import android.net.Uri
 import android.os.CancellationSignal
 import android.system.Os
 import android.system.OsConstants
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
 import org.asterion.runtime.NativePackage
 import org.json.JSONArray
 import org.json.JSONObject
@@ -94,8 +99,29 @@ internal object NexusIntegratedResults {
             }
             if(files.length()==0&&pin.profile in setOf("E08","E09")&&
                 (output.optJSONArray("objects")?.length()?:0)>0){
-                val bytes=p.utf8(raw)
-                save(if(pin.profile=="E09")"Knowledge construction proposal" else "Identification observations",
+                val handles=output.getJSONArray("objects");require(handles.length()<=256)
+                val retained=mutableListOf<kotlinx.serialization.json.JsonElement>();var extent=0L
+                for(i in 0 until handles.length()){
+                    val handle=handles.getJSONObject(i)
+                    val query=JSONObject().put("method","nativeQuery").put("operation","get").put("kind","objects")
+                        .put("id",handle.getString("object")).put("namespace",handle.getString("namespace"))
+                        .put("revision",handle.getString("revision")).put("limit",1)
+                    for(flag in listOf("hostView","outputView"))if(handle.has(flag))query.put(flag,handle.get(flag))
+                    val answer=Json.parseToJsonElement(native.request(query.toString())).jsonObject
+                    val rows=answer["records"] as? JsonArray?:error("Native output records unavailable")
+                    val actual=rows.singleOrNull()?:error("Native output has no exact semantic record")
+                    require(actual.jsonObject["id"]==JsonPrimitive(handle.getString("object")))
+                    extent+=p.utf8(actual.toString()).size;require(extent<=8L*1024*1024)
+                    retained.add(actual)
+                }
+                // Preserve exact JSON number literals from native computation.
+                // Handles alone cannot survive the source output-view lease.
+                val document=JsonObject(mapOf("schema" to JsonPrimitive("nexus.retained-semantic-output/1"),
+                    "profile" to JsonPrimitive(pin.profile),"sourceNamespace" to JsonPrimitive(pin.namespace),
+                    "sourceRevision" to JsonPrimitive(pin.revision),"records" to JsonArray(retained),
+                    "knowledgeFile" to JsonPrimitive(false),"qualityAccepted" to JsonPrimitive(false)))
+                val bytes=p.utf8(document.toString());require(bytes.size<=8*1024*1024)
+                save(if(pin.profile=="E09")"Native Knowledge construction" else "Identification observations",
                     "application/json",null,bytes.size.toLong()){out,hash->out.write(bytes);hash.update(bytes)}
             }
             if(files.length()==0)return

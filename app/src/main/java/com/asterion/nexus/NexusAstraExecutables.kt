@@ -204,6 +204,7 @@ internal fun NexusExecutableCommands(mode: NexusAstraProfiles.Mode, project: Str
                 NexusIntegratedExecutables.Phase.INITIALIZING -> "Initializing…"
                 NexusIntegratedExecutables.Phase.NEEDS_LEARNING -> "Initialized · learned state needed"
                 NexusIntegratedExecutables.Phase.PREPARING -> "Learned checkpoint retained · preparing usable state"
+                NexusIntegratedExecutables.Phase.PENDING_COMPARISON -> "Operational revision ready · improvement comparison pending"
                 NexusIntegratedExecutables.Phase.READY -> "Ready"
                 NexusIntegratedExecutables.Phase.LEARNING -> "Learning · previous usable state retained"
                 NexusIntegratedExecutables.Phase.INTERRUPTED -> "Learning paused · checkpoint retained"

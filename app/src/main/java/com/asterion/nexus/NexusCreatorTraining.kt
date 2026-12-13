@@ -196,6 +196,9 @@ internal object NexusCreatorTraining {
                 val parent=if((head()?:0)>0)null else NexusIntegratedExecutables.acquisition(c,profile)
                     ?.takeIf{it.getString("job")!=id}
                 if(parent!=null)require(parent.getBoolean("complete")&&parent.getString("profile")==profile)
+                require(parent!=null||!NexusIntegratedExecutables.hasRetainedState(c,profile)){
+                    "The retained edition has no recoverable parameter acquisition journal. Cumulative refinement cannot safely initialize replacement parameters."
+                }
                 val row=JSONObject().put("schema","nexus.refinement-selection/1").put("job",id).put("profile",profile)
                     .put("parent",parent?:JSONObject.NULL)
                 val signed=sign(p.utf8(p.canonical(row)))

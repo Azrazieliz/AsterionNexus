@@ -33,26 +33,34 @@ class NexusExecutableResultsActivity:ComponentActivity(){
         setContent{MaterialTheme{
             val scope=rememberCoroutineScope()
             var files by remember{mutableStateOf<List<NexusIntegratedResults.Saved>?>(null)}
+            var candidates by remember{mutableStateOf<List<NexusIntegratedExecutables.Revision>>(emptyList())}
             var knowledge by remember{mutableStateOf<List<org.json.JSONObject>>(emptyList())}
+            var selectedKnowledge by remember{mutableStateOf<org.json.JSONObject?>(null)}
             var selected by remember{mutableStateOf<NexusIntegratedResults.Saved?>(null)}
             var busy by remember{mutableStateOf(false)}
             var message by remember{mutableStateOf("")}
             LaunchedEffect(profile){
                 try{
                     files=withContext(Dispatchers.IO){NexusIntegratedResults.list(applicationContext,profile)}
+                    candidates=withContext(Dispatchers.IO){NexusIntegratedExecutables.candidates(applicationContext,profile)}
                     if(profile=="E09")knowledge=withContext(Dispatchers.IO){NexusKnowledgeFiles.entries(applicationContext)}
                 }
                 catch(problem:Exception){message=problem.message?:"Results unavailable";files=emptyList()}
             }
             val destination=rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()){result->
                 val file=selected;selected=null
+                val knowledgeFile=selectedKnowledge;selectedKnowledge=null
                 val uri=result.data?.data
-                if(result.resultCode==RESULT_OK&&file!=null&&uri!=null){
+                if(result.resultCode==RESULT_OK&&(file!=null||knowledgeFile!=null)&&uri!=null){
                     busy=true
                     scope.launch{
                         try{withContext(Dispatchers.IO){
-                            val source=NexusIntegratedResults.resolve(applicationContext,NexusIntegratedResults.uri(applicationContext,file)).second
-                            NexusIntegratedResults.verify(source,file)
+                            if(knowledgeFile!=null){
+                                NexusKnowledgeFiles.export(applicationContext,knowledgeFile,uri)
+                            }else{
+                            val media=checkNotNull(file)
+                            val source=NexusIntegratedResults.resolve(applicationContext,NexusIntegratedResults.uri(applicationContext,media)).second
+                            NexusIntegratedResults.verify(source,media)
                             contentResolver.openOutputStream(uri,"wt").use{out->
                                 checkNotNull(out){"Export destination unavailable"}
                                 source.inputStream().use{it.copyTo(out,65536)}
@@ -61,9 +69,10 @@ class NexusExecutableResultsActivity:ComponentActivity(){
                             checkNotNull(contentResolver.openInputStream(uri)).use{input->
                                 val block=ByteArray(65536)
                                 while(true){val count=input.read(block);if(count<0)break
-                                    size+=count;require(size<=file.bytes);hash.update(block,0,count)}
+                                    size+=count;require(size<=media.bytes);hash.update(block,0,count)}
                             }
-                            require(size==file.bytes&&NexusCorpusProtocol.hex(hash.digest())==file.sha){"Export readback differs"}
+                            require(size==media.bytes&&NexusCorpusProtocol.hex(hash.digest())==media.sha){"Export readback differs"}
+                            }
                         };message="Exported and read back"}
                         catch(cancel:kotlinx.coroutines.CancellationException){throw cancel}
                         catch(problem:Exception){message="Export could not be verified: "+problem.message}
@@ -80,7 +89,17 @@ class NexusExecutableResultsActivity:ComponentActivity(){
                         Text(NexusInitialBaselines.profiles.getValue(profile))
                         if(message.isNotEmpty())Text(message)
                         if(files==null||busy)LinearProgressIndicator(Modifier.fillMaxWidth())
-                        if(files?.isEmpty()==true&&knowledge.isEmpty())Text("No generated results retained yet.")
+                        if(files?.isEmpty()==true&&knowledge.isEmpty()&&candidates.isEmpty())Text("No generated results retained yet.")
+                    }
+                    items(candidates,key={it.binding.sha}){candidate->
+                        HorizontalDivider()
+                        Text("Learned candidate · comparison pending",style=MaterialTheme.typography.titleMedium)
+                        Text("The operational revision remains selected. Trial outputs do not establish improvement.",style=MaterialTheme.typography.bodySmall)
+                        TextButton(enabled=!busy,onClick={
+                            startActivity(Intent(this@NexusExecutableResultsActivity,NexusNativeAsterionActivity::class.java)
+                                .setData(NexusPrivateReviewSource.uri(this@NexusExecutableResultsActivity,candidate.binding))
+                                .putExtra("title","Trial "+NexusInitialBaselines.profiles.getValue(profile)))
+                        }){Text("Try learned candidate")}
                     }
                     items(knowledge,key={it.getString("namespace")+it.getString("revision")}){row->
                         HorizontalDivider()
@@ -90,18 +109,24 @@ class NexusExecutableResultsActivity:ComponentActivity(){
                         TextButton(onClick={startActivity(NexusKnowledgeFiles.opening(this@NexusExecutableResultsActivity,row))}){
                             Text("Open and operate Knowledge")
                         }
+                        TextButton(enabled=!busy&&selected==null&&selectedKnowledge==null,onClick={
+                            selectedKnowledge=row
+                            destination.launch(Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                                .setType("application/octet-stream").putExtra(Intent.EXTRA_TITLE,row.getString("profile")+"-"+row.getString("namespace")+".asterion")
+                                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION))
+                        }){Text("Export native Knowledge")}
                     }
                     items(files.orEmpty(),key={it.id+it.file}){file->
                         HorizontalDivider()
                         Text(file.name,style=MaterialTheme.typography.titleMedium)
                         Text(file.mime+" · "+file.bytes+" bytes",style=MaterialTheme.typography.bodySmall)
                         Row{
-                            TextButton(enabled=!busy&&selected==null,onClick={
+                            TextButton(enabled=!busy&&selected==null&&selectedKnowledge==null,onClick={
                                 val uri=NexusIntegratedResults.uri(this@NexusExecutableResultsActivity,file)
                                 NexusFileOpen.open(this@NexusExecutableResultsActivity,uri,
                                     if(file.mime=="application/json")"text/plain"else file.mime,file.name+"."+file.file.substringAfterLast('.'))
                             }){Text("Open")}
-                            TextButton(enabled=!busy&&selected==null,onClick={
+                            TextButton(enabled=!busy&&selected==null&&selectedKnowledge==null,onClick={
                                 selected=file
                                 destination.launch(Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
                                     .setType(file.mime).putExtra(Intent.EXTRA_TITLE,file.name+"."+file.file.substringAfterLast('.'))

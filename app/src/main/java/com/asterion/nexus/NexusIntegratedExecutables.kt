@@ -16,11 +16,11 @@ import java.util.UUID
  * revision. The index is a locator, not evidence that an intelligence is ready. */
 internal object NexusIntegratedExecutables {
     val profiles get() = NexusExecutableStream.roles
-    enum class Phase { INITIALIZING, NEEDS_LEARNING, PREPARING, READY, LEARNING, INTERRUPTED, UNAVAILABLE }
+    enum class Phase { INITIALIZING, NEEDS_LEARNING, PREPARING, PENDING_COMPARISON, READY, LEARNING, INTERRUPTED, UNAVAILABLE }
     data class Status(val profile: String, val identity: String, val phase: Phase,
                       val revision: String? = null, val detail: String = "")
     data class Revision(val binding: NexusPrivateReviewSource.Binding,
-                        val admission: NexusNativeTaskOptions.Admission, val manifest: String)
+                        val admission: NexusNativeTaskOptions.Admission, val manifest: String, val candidate:Boolean=false)
     private val p = NexusCorpusProtocol
     private const val CONTROL = 1024 * 1024
     private val monitors=profiles.associateWith{Any()}
@@ -90,6 +90,11 @@ internal object NexusIntegratedExecutables {
     fun acquisition(c: Context, profile: String): JSONObject? = locked(c, profile) {
         state(it, profile).optJSONObject("acquisition")?.let(p::copy)
     }
+    fun hasRetainedState(c:Context,profile:String):Boolean=locked(c,profile){state(it,profile).getJSONArray("revisions").length()>0}
+    fun candidates(c:Context,profile:String):List<Revision> = locked(c,profile){directory->
+        val rows=state(directory,profile).optJSONArray("candidates")?:JSONArray()
+        (0 until rows.length()).mapNotNull{runCatching{revision(directory,rows.getString(it),profile)}.getOrNull()}.filter{it.candidate}.asReversed()
+    }
     private fun binding(row: JSONObject) = NexusPrivateReviewSource.Binding("integrated",
         row.getString("sha256"), row.getString("namespace"), row.getString("profile"),
         row.getString("revision"), row.getString("sha256"), row.getLong("bytes"))
@@ -115,7 +120,7 @@ internal object NexusIntegratedExecutables {
         val pin = binding(row)
         NexusPrivateReviewSource.validate(pin)
         return Revision(pin, attenuate(NexusNativeTaskOptions.parse(row.getJSONObject("opening").toString()),state(directory,profile)),
-            row.getString("manifestChunk"))
+            row.getString("manifestChunk"),row.optString("evaluationState")=="pending-independent-comparison")
     }
     fun file(c: Context, pin: NexusPrivateReviewSource.Binding): File {
         require(pin.kind == "integrated" && pin.key == pin.sha && pin.profile in profiles)
@@ -231,6 +236,8 @@ internal object NexusIntegratedExecutables {
             val learning = identity.optJSONObject("learning")
             val phase = when {
                 learning?.optString("state") == "running" -> Phase.LEARNING
+                learning?.optString("state") == "learned"&&selected!=null&&
+                    (identity.optJSONArray("candidates")?.length()?:0)>0 -> Phase.PENDING_COMPARISON
                 learning?.optString("state") == "learned" -> Phase.PREPARING
                 learning?.optString("state") in setOf("interrupted", "paused", "failed") -> Phase.INTERRUPTED
                 selected != null -> Phase.READY
@@ -298,13 +305,15 @@ internal object NexusIntegratedExecutables {
                 .put("qualityAccepted",false)
             write(File(directory,"$sha.json"),row)
             val candidates=identity.optJSONArray("candidates")?:JSONArray()
-            require(candidates.length()<256){"Pending learned revisions require evaluation before further retention"}
-            if((0 until candidates.length()).none{candidates.getString(it)==sha})candidates.put(sha)
+            if((0 until candidates.length()).none{candidates.getString(it)==sha}){
+                require(candidates.length()<256){"Pending learned revisions require evaluation before further retention"}
+                candidates.put(sha)
+            }
             identity.put("candidates",candidates)
             identity.optJSONObject("learning")?.put("detail",
                 "Cumulative candidate retained. Independent comparison is pending; the operational revision remains available.")
             write(File(directory,"identity.json"),identity)
-            return@locked selected
+            return@locked selected.copy(candidate=true)
         }
         write(File(directory, "$sha.json"), row)
         if ((0 until revisions.length()).none { revisions.getString(it) == sha }) revisions.put(sha)
