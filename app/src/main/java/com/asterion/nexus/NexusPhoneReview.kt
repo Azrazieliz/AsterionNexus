@@ -660,7 +660,7 @@ internal fun NexusPhoneReviewUi(pin:NexusPrivateReviewSource.Binding,refresh:sus
         "E01","E02"->"Choose unused references committed in the approved image holdout roster. Checks the 32 × 32 projection and native-resolution contrast, directional edges and chroma throughout the finished PNG."
         "E03"->"Measures mesh proportions, with topology, winding and skinning guards."
         "E04"->"Use horizontal and vertical travel as fractions of the frame. Measures screen motion, not physical joints."
-        "E05"->"Checks measured sound against the reference, not musical intent."
+        "E05"->"Compares the exported WAV, pitch-class movement, accents and recurrence. Musical intent still needs separate judgment."
         "E06"->"Include both speech and singing. Acoustic checks do not certify words or speaker identity."
         "E07"->"Requires no loss of a correct answer and compares half Brier loss."
         "E08"->"Checks foreground support against the annotated rectangle, not identity."

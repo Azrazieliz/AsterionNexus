@@ -170,7 +170,7 @@ internal object NexusSealedCases {
             }
             require(hash(target, 4L * frames, signal) == digest)
             return p.hex(source.digest()) to JSONObject().put("shape", JSONArray(listOf(1L, 2L, frames)))
-                .put("sampleRate", rate).put("pcm", digest)
+                .put("sampleRate", rate).put("pcm", digest).put("signal","exported-pcm/1")
         } finally { tmp.delete() }
     }
 
@@ -200,7 +200,7 @@ internal object NexusSealedCases {
                 "E01", "E02" -> 3..3
                 "E03", "E04", "E05", "E08" -> 4..4
                 "E06" -> if (whole) 6..6 else 5..5
-                "E09" -> 4..35
+                "E09" -> 4..Int.MAX_VALUE
                 else -> error("No sealed input adapter for $profile")
             }
             require(f.size in extent) { guide(profile) }
@@ -260,7 +260,6 @@ internal object NexusSealedCases {
                 "E09" -> {
                     require(f[2].matches(Regex("K0[1-7]")))
                     val lines = f.drop(3)
-                    require(p.utf8(lines.joinToString("\n")).size <= 2048)
                     val facts = NexusProductionComparison.knowledgeAssertions(lines)
                     relational = relational || (0 until facts.length()).any { facts.getJSONObject(it).has("related") }
                     input.put("argument", f[2])

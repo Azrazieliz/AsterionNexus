@@ -72,22 +72,22 @@ internal object NexusProductionComparison {
         for(line in lines){
             require('=' in line)
             val path=line.substringBefore('=').trim().split('/')
-            require(path.size in 1..32&&path.none{it.isBlank()})
+            require(path.isNotEmpty()&&path.none{it.isBlank()})
             val literal=line.substringAfter('=').trim()
             val fact=JSONObject().put("path",JSONArray(path))
             val op=literal.substringBefore(' ')
             if(op in setOf("@sum","@product","@ratio")){
                 val operands=literal.split(' ').drop(1).map{it.split('/')}
-                require(operands.size==2&&operands.all{keys->keys.size in 1..32&&keys.none{it.isBlank()}&&keys!=path})
+                require(operands.size==2&&operands.all{keys->keys.isNotEmpty()&&keys.none{it.isBlank()}&&keys!=path})
                 fact.put("operator",op.drop(1)).put("related",JSONArray(operands[0])).put("operand",JSONArray(operands[1]))
             }else if(op in setOf("@same","@different","@less")&&' ' in literal){
                 val other=literal.substringAfter(' ').trim().split('/')
-                require(other.size in 1..32&&other.none{it.isBlank()}&&other!=path)
+                require(other.isNotEmpty()&&other.none{it.isBlank()}&&other!=path)
                 fact.put("operator",op.drop(1)).put("related",JSONArray(other))
             }else fact.put("literal",literal)
             facts.put(fact)
         }
-        require(facts.length() in 1..32)
+        require(facts.length()>0)
         return facts
     }
     fun reserve(c:Context,profile:String,purpose:String,brief:String,arg:String,truth:String,statement:String,
