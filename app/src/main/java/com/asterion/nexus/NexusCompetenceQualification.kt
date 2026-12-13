@@ -26,8 +26,8 @@ internal object NexusCompetenceQualification {
             signal.setOnCancelListener(native::cancel)
             try{
             signal.throwIfCanceled()
-            val result=JSONObject(native.request(JSONObject().put("method",method)
-                .put("expected",pin.revision).put(field,value).apply{if(prior!=null)put("predecessorCertificate",prior)}.toString()))
+            val result=JSONObject(native.request(NexusSymbolicRequest.signed(JSONObject().put("method",method)
+                .put("expected",pin.revision).put(field,value).apply{if(prior!=null)put("predecessorCertificate",prior)}).toString(Charsets.UTF_8)))
             require(result.getString("candidate")==pin.revision&&
                 result.getString("candidateSha256")==pin.sha&&result.getString("namespace")==pin.namespace&&
                 result.getString("profile")==pin.profile&&!result.getBoolean("published"))
@@ -60,6 +60,9 @@ internal object NexusCompetenceQualification {
             out.toByteArray()
         }
         val raw=JSONObject(NexusGenesisInput.exact(bytes,3 shl 20))
+        return accept(c,pin,raw,signal)
+    }
+    internal fun accept(c:Context,pin:NexusPrivateReviewSource.Binding,raw:JSONObject,signal:CancellationSignal):Outcome{
         if(raw.optString("schema")=="asterion.independent-outcome/1"){
             require(raw.get("published")==false)
             val envelope=raw.getJSONObject("diagnosis")

@@ -92,6 +92,7 @@ internal fun NexusTrialDecision(candidate:NexusIntegratedExecutables.Revision,re
     val c=LocalContext.current.applicationContext
     val scope=rememberCoroutineScope()
     val pin=candidate.binding
+    if(pin.profile=="E07")NexusPhoneReviewUi(pin,refresh)
     var report by remember{mutableStateOf<JSONObject?>(null)}
     var diagnosis by remember(pin.sha){mutableStateOf<JSONObject?>(null)}
     var interventionSource by remember(pin.sha){mutableStateOf(false)}

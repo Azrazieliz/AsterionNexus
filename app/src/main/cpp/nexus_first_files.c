@@ -45,7 +45,7 @@ Java_com_asterion_nexus_NexusFirstFiles_close0(JNIEnv *env, jobject receiver, jl
     dlclose(store);
 }
 
-static jbyteArray stage_file(JNIEnv *env, jbyteArray request, uint64_t ticket) {
+static jbyteArray stage_file(JNIEnv *env, jbyteArray request, uint64_t ticket, int reviewing) {
     const jsize count = request ? (*env)->GetArrayLength(env, request) : 0;
     if (count <= 0 || count > (8 << 20))
         return failed(env, "First-file construction envelope exceeds its limit");
@@ -53,7 +53,7 @@ static jbyteArray stage_file(JNIEnv *env, jbyteArray request, uint64_t ticket) {
     if (!store) return failed(env, "The integrated Files runtime is unavailable");
     version_fn version = (version_fn)dlsym(store, "ast_abi_version");
     construct_fn construct = (construct_fn)dlsym(store, "ast_stage_candidate");
-    stage_fn stage = (stage_fn)dlsym(store, "ast_stage_interruptible");
+    stage_fn stage = (stage_fn)dlsym(store, reviewing ? "ast_phone_review" : "ast_stage_interruptible");
     release_fn release = (release_fn)dlsym(store, "ast_free");
     if (!version || version() != 1 || !construct || (ticket && !stage) || !release) {
         dlclose(store);
@@ -80,6 +80,7 @@ static jbyteArray stage_file(JNIEnv *env, jbyteArray request, uint64_t ticket) {
     }
     if (result.data) release(result.data, result.len);
     dlclose(store);
+    if (!response && reviewing) return failed(env, "Independent observation stopped. Check original evidence, prior exposure, trust and resource limits.");
     if (!response) return failed(env, result.status == 0
         ? "Files returned no complete bounded construction receipt. Reopen the retained first file."
         : "Files rejected construction. Check the signer, exact chunks, operative profile and resource grant.");
@@ -89,12 +90,19 @@ static jbyteArray stage_file(JNIEnv *env, jbyteArray request, uint64_t ticket) {
 JNIEXPORT jbyteArray JNICALL
 Java_com_asterion_nexus_NexusFirstFiles_construct0(JNIEnv *env, jobject receiver, jbyteArray request) {
     (void)receiver;
-    return stage_file(env, request, 0);
+    return stage_file(env, request, 0, 0);
 }
 
 JNIEXPORT jbyteArray JNICALL
 Java_com_asterion_nexus_NexusFirstFiles_stage0(JNIEnv *env, jobject receiver, jbyteArray request, jlong ticket) {
     (void)receiver;
     if (ticket <= 0) return failed(env, "Invalid construction ticket");
-    return stage_file(env, request, (uint64_t)ticket);
+    return stage_file(env, request, (uint64_t)ticket, 0);
+}
+
+JNIEXPORT jbyteArray JNICALL
+Java_com_asterion_nexus_NexusFirstFiles_review0(JNIEnv *env, jobject receiver, jbyteArray request, jlong ticket) {
+    (void)receiver;
+    if (ticket <= 0) return failed(env, "Invalid evaluator ticket");
+    return stage_file(env, request, (uint64_t)ticket, 1);
 }

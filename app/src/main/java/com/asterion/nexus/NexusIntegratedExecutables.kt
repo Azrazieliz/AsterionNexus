@@ -53,7 +53,7 @@ internal object NexusIntegratedExecutables {
         }
     }
     private fun write(file: File, value: JSONObject) {
-        val bytes = p.utf8(value.toString())
+        val bytes = if(limit(file)>CONTROL)NexusSymbolicRequest.signed(value)else p.utf8(value.toString())
         require(bytes.size in 1..limit(file) && file.canonicalFile == file)
         val target = AtomicFile(file)
         val out = target.startWrite()
@@ -766,6 +766,18 @@ internal object NexusIntegratedExecutables {
             next.put("qualification",JSONObject().put("certificate",certificate).put("verification",qualification))
         }
         signal.throwIfCanceled()
+        val existing=outcome(dir,pin.sha)
+        if(existing!=null){
+            require(p.same(existing,next)){"A different verified outcome is already retained for this trial"}
+            return@locked
+        }
+        if(diagnosis.optString("activation")=="scoped_components"||
+            envelope.getJSONObject("body").getJSONObject("contract").optString("activation")=="scoped_components"){
+            require(listOf(".competence.json",".diagnosis.json").none{suffix->
+                val old=File(dir,pin.sha+suffix)
+                old.exists()||File(old.path+".bak").exists()
+            }){"Keep the earlier independent review for this candidate"}
+        }
         write(File(dir,pin.sha+".outcome.json"),next)
         require(p.same(next,checkNotNull(outcome(dir,pin.sha))))
     }

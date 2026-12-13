@@ -27,7 +27,10 @@ internal object NexusFirstFiles {
     /** App-owned serialization uses the same native writer, without the
      * historical external first-edition issuance form. No learned plan may
      * supply this envelope's paths, key descriptor or resource grant. */
-    internal fun constructIntegrated(request:String,s:CancellationSignal):JSONObject{
+    private external fun review0(request:ByteArray,ticket:Long):ByteArray
+    internal fun constructIntegrated(request:String,s:CancellationSignal)=invokeHost(request,s,false)
+    internal fun reviewLocal(request:String,s:CancellationSignal)=invokeHost(request,s,true)
+    private fun invokeHost(request:String,s:CancellationSignal,review:Boolean):JSONObject{
         val raw=p.utf8(request)
         require(raw.size in 1..8*1024*1024)
         s.throwIfCanceled()
@@ -38,7 +41,7 @@ internal object NexusFirstFiles {
         try {
             s.setOnCancelListener { close0(ticket) }
             s.throwIfCanceled()
-            val receipt=stage0(raw,ticket)
+            val receipt=if(review)review0(raw,ticket)else stage0(raw,ticket)
             s.throwIfCanceled()
             return JSONObject(receipt.toString(Charsets.UTF_8))
         } catch(e:IOException) {

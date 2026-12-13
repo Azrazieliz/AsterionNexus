@@ -45,17 +45,17 @@ internal object NexusExecutableKeys {
             initSign(store().getKey(OPERATOR, null) as PrivateKey); update(bytes); sign()
         }
     }
-    private fun wrapping(create: Boolean): SecretKey {
-        if (!store().containsAlias(WRAPPING)) {
+    private fun wrapping(create: Boolean, alias:String): SecretKey {
+        if (!store().containsAlias(alias)) {
             check(create) { "Original device signing key is unavailable" }
             KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").apply {
-                init(KeyGenParameterSpec.Builder(WRAPPING, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+                init(KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
                     .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
                     .setKeySize(256).build())
                 generateKey()
             }
         }
-        return store().getKey(WRAPPING, null) as SecretKey
+        return store().getKey(alias, null) as SecretKey
     }
     private fun decode(hex: String): ByteArray {
         require(hex.length % 2 == 0 && hex.length <= 2048 && hex.all { it in "0123456789abcdef" })
@@ -64,8 +64,9 @@ internal object NexusExecutableKeys {
     private fun root(c: Context) = File(c.noBackupFilesDir.canonicalFile, "nexus-integrated-keys").also {
         require(it.canonicalFile == it && (it.isDirectory || it.mkdirs() || it.isDirectory))
     }
-    @Synchronized private fun seed(c: Context): Pair<String, ByteArray> {
-        val file = AtomicFile(File(root(c), "signer.json"))
+    @Synchronized private fun seed(c: Context, independent:Boolean=false): Pair<String, ByteArray> {
+        val alias=if(independent)"nexus.independent.wrapper.v1" else WRAPPING
+        val file = AtomicFile(File(root(c), if(independent)"independent.json" else "signer.json"))
         if (file.baseFile.exists() || File(file.baseFile.path + ".bak").exists()) {
             val row = file.openRead().use {
                 require(it.channel.size() in 1..4096)
@@ -74,11 +75,11 @@ internal object NexusExecutableKeys {
             val public = row.getString("publicKey")
             require(row.getString("schema") == "nexus.integrated-signer/1" && p.sha.matches(public))
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-            cipher.init(Cipher.DECRYPT_MODE, wrapping(false), GCMParameterSpec(128, decode(row.getString("nonce"))))
+            cipher.init(Cipher.DECRYPT_MODE, wrapping(false,alias), GCMParameterSpec(128, decode(row.getString("nonce"))))
             cipher.updateAAD(p.utf8(public))
             return public to cipher.doFinal(decode(row.getString("encryptedSeed"))).also { require(it.size == 32) }
         }
-        check(!store().containsAlias(WRAPPING)){"Protected signing material is missing; existing identities were preserved"}
+        check(!store().containsAlias(alias)){"Protected signing material is missing; existing identities were preserved"}
         val pair = KeyPairGenerator.getInstance("Ed25519").generateKeyPair()
         val encoded = pair.private.encoded
         val public = pair.public.encoded
@@ -91,7 +92,7 @@ internal object NexusExecutableKeys {
         try {
             val key = p.hex(public.copyOfRange(12, 44))
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-            cipher.init(Cipher.ENCRYPT_MODE, wrapping(true)); cipher.updateAAD(p.utf8(key))
+            cipher.init(Cipher.ENCRYPT_MODE, wrapping(true,alias)); cipher.updateAAD(p.utf8(key))
             val row = JSONObject().put("schema", "nexus.integrated-signer/1").put("publicKey", key)
                 .put("nonce", p.hex(cipher.iv)).put("encryptedSeed", p.hex(cipher.doFinal(raw)))
             val out = file.startWrite()
@@ -103,8 +104,18 @@ internal object NexusExecutableKeys {
         } finally { raw.fill(0) }
     }
     fun publicKey(c: Context): String = seed(c).let { (public, raw) -> raw.fill(0); public }
-    fun <T> withSigner(c: Context, action: (File) -> T): T {
-        val (_, raw) = seed(c)
+    fun <T> withSigner(c: Context, action: (File) -> T): T = withKey(c,false,action)
+    fun evaluatorKey(c:Context):String=seed(c,true).let{(key,raw)->raw.fill(0);require(key!=publicKey(c));key}
+    // The evaluator has no arbitrary sign operation or caller-supplied callback.
+    fun observe(c:Context,request:JSONObject,signal:android.os.CancellationSignal):JSONObject{
+        require(request.getString("operation")=="phoneReview")
+        return withKey(c,true){fd->
+            try{NexusFirstFiles.reviewLocal(request.put("signingKeyFile",fd.path).toString(),signal)}
+            finally{request.remove("signingKeyFile")}
+        }
+    }
+    private fun <T> withKey(c:Context,independent:Boolean,action:(File)->T):T {
+        val (_, raw) = seed(c,independent)
         try {
             val path = File(root(c), "descriptor-" + java.util.UUID.randomUUID())
             val fd = Os.open(path.path, OsConstants.O_CREAT or OsConstants.O_EXCL or OsConstants.O_RDWR or OsConstants.O_CLOEXEC, 384)

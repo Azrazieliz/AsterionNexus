@@ -42,10 +42,11 @@ internal object NexusSymbolicRequest {
         return NexusCorpusProtocol.utf8(NexusCorpusProtocol.canonical(row))
     }
 
-    private fun exact(staged: JSONObject): ByteArray {
+    fun signed(value:JSONObject)=exact(value,8 shl 20)
+    private fun exact(staged: JSONObject,maximum:Int=1 shl 20): ByteArray {
         val text = StringBuilder()
         fun emit(x: Any, depth: Int) {
-            require(depth <= 128 && text.length <= (1 shl 20))
+            require(depth <= 128 && text.length <= maximum)
             when (x) {
                 is JSONObject -> {
                     text.append('{')
@@ -73,6 +74,6 @@ internal object NexusSymbolicRequest {
             }
         }
         emit(staged, 0)
-        return NexusCorpusProtocol.utf8(text.toString()).also { require(it.size in 1..(1 shl 20)) }
+        return NexusCorpusProtocol.utf8(text.toString()).also { require(it.size in 1..maximum) }
     }
 }
