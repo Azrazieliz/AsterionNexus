@@ -684,12 +684,23 @@ internal fun NexusPhoneReviewUi(pin:NexusPrivateReviewSource.Binding,refresh:sus
         if(text.isBlank())null else{
             val rows=text.lineSequence().filter{it.isNotBlank()}.map{it.split('\t')}.toList()
             val counts=rows.groupBy{parts->when(profile){
+                "E04"->if(parts.getOrNull(3)?.trim()?.startsWith("path ")==true)"tracked-sequence" else "total-travel"
+                "E08"->when{
+                    parts.getOrNull(2)?.trim()=="absent"->"absent-object"
+                    parts.getOrNull(2)?.trim()?.startsWith("mask ")==true->"foreground-mask"
+                    else->"rectangle"
+                }
                 "E06"->if(whole&&parts.getOrNull(3).isNullOrBlank())"automatic-speech" else if(parts.getOrNull(if(whole)4 else 3).isNullOrBlank())"speech" else "singing"
                 "E09"->parts.getOrNull(2)?.trim().orEmpty()
                 else->"families"
-            }}.mapValues{(_,cases)->cases.map{it.first().trim().lowercase().replace(Regex("\\s+")," ")}.distinct().size}
+            }}.mapValues{(_,cases)->cases.map{it.first().trim().lowercase().replace(Regex("\\s+")," ")}.distinct().size}.toMutableMap()
+            if(profile=="E06"){
+                counts.putIfAbsent("speech",0)
+                counts.putIfAbsent("singing",0)
+                if(whole)counts.putIfAbsent("automatic-speech",0)
+            }
             val least=counts.values.minOrNull()?:0
-            if(least==0)null else{
+            if(least==0)"Missing "+counts.filterValues{it==0}.keys.joinToString()+" cases" else{
                 val lower=0.01+kotlin.math.sqrt(2.0*kotlin.math.ln(80.0*counts.size)/least)
                 counts.entries.joinToString{it.key+": "+it.value}+" · first-trial gain needed in the smallest group: at least "+
                     String.format(java.util.Locale.ROOT,"%.3f",lower)+". Later trials require more."
@@ -700,7 +711,7 @@ internal fun NexusPhoneReviewUi(pin:NexusPrivateReviewSource.Binding,refresh:sus
     if(projection!=null)Text(projection)
     OutlinedTextField(memory,{if(it.length<=7&&it.all(Char::isDigit))memory=it},enabled=active==null,
         label={Text("Memory limit per step · MiB")})
-    Text("By approving I confirm these references are permitted for independent review and separate from learning and development. Freeze now, before either arm runs. Cases retire before observation. Two runs per row (four for changed Knowledge) plus eight ledger or recovery steps. Per step: 16 MiB output, reads up to six times both files plus 128 MiB and 2 MiB per media row plus twice the sealed PCM bytes, 16 billion work units plus 32 per authorized read byte and 8192 per PCM byte.")
+    Text("By approving I confirm these references are permitted for independent review and separate from learning and development. Freeze now, before either arm runs. Cases retire before observation. Two runs per row (four for a changed interpreter or Knowledge set) plus eight ledger or recovery steps. Per step: 16 MiB output, reads up to six times both files plus 128 MiB and 2 MiB per media row plus twice the sealed PCM bytes, 16 billion work units plus 32 per authorized read byte and 8192 per PCM byte.")
     if(!whole){
         Text("Use a qualified result only for "+capability+". Leave off to retain the trial for inspection.")
         Switch(checked=route,onCheckedChange={route=it},enabled=active==null)

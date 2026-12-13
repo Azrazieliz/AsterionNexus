@@ -1,97 +1,239 @@
 # Nexus phone-native operations
 
-This is a source contract and handoff, not an Android build receipt or an
-empirical acceptance report. The authoritative Files revision is the
-`vendor/asterion-format` gitlink. The runtime-admission and Creator-admission
-pairs and the corpus specification must name that same revision and tree.
+This handoff describes source as of 13 December 2026. No compilation, training,
+qualification or device execution took place during this campaign. No capability
+in the following inventory has a new physical acceptance result. The authoritative
+Files revision is the `vendor/asterion-format` Git submodule. The runtime and
+Creator admission pairs and the corpus specification must match its commit and tree.
+All calculation and learning paths described here run on Android under local grants.
 
 ## Independent qualification
 
-Open a retained cumulative trial in Results. Enroll the independent evaluator
-and select independent cases and, when requested, references. The app creates
-the qualification request and receives the signed outcome; it does not ask
-for hand-authored qualification JSON. Case labels and provenance still come
-from an authorized human or an independently acquired reference. Approving
-teaching originals never approves them as evaluation cases.
+Open a retained cumulative trial in Results. Enroll the independent evaluator.
+Choose independent cases and, when requested, references. The app creates the
+request and receives the signed outcome. Labels and provenance come from an
+authorized person or an independently acquired reference. Approving teaching
+originals never approves them for evaluation. Human declarations of origin
+and family independence still matter. Hash comparison cannot identify every
+paraphrase, duplicate scene or related source.
 
-Approval freezes the exact producer pair, cases, observations, criteria, and
-allowance before either comparison arm runs. It is not a claim that an
-existing candidate was trained after the comparison was frozen. Case targets
-are not producer inputs. Evaluator media is stored by verified content digest
-in independent custody; production consumes only the input called for by the
-operation. Signed arm progress is retained separately from learning data.
+The comparison freezes the producer pair, observations, criteria, evidence
+identities, dependencies and resource allowance before either arm runs. A
+prospective development workload intended for activation must be frozen before
+learning. Separate reviewer cases can be approved later, before first exposure.
+Keep their targets outside training, producer inputs and development. Only
+the image to be localized goes into the E08 producer.
 
-| Executable | Independently observed scope | Not established by that scope |
+| Executable | Phone observations implemented | Competence still unestablished |
 |---|---|---|
-| E01 | Palette and contours in a completed PNG against an opaque illustration reference | Full-resolution quality or edit preservation |
-| E02 | Linear-light and chroma agreement in a completed PNG against an opaque render reference | Physical or camera calibration |
-| E03 | Measured proportions, topology and skin-binding guards | General 3D fidelity or rig competence |
-| E04 | Tracked screen displacement and motion support | Physical motion or articulated contact |
-| E05 | Completed stereo PCM, energy, periodicity and spectral path | Musical intent or arbitrary arrangements |
-| E06 | Completed speech and singing PCM, separately represented | Language quality, intelligibility or speaker identity |
-| E07 | Three-way semantic entailment; retained historical replay path | General writing quality |
-| E08 | Foreground localization against an annotated rectangle | Identification or identity calibration |
-| E09 | Relational facts and structure for each reviewed proposal kind | General Creator competence, downstream consumers or issuance authority |
+| E01 Anime | Completed PNG, palette, contours, per-channel error, native-resolution local light, contrast, chroma and directional edges | Semantic fit, anatomy, artistic judgment, identity, novel construction and selective editing |
+| E02 Realistic | Completed PNG, linear-light and chroma error plus the full raster detail checks | Camera geometry, occlusion, physical illumination, material behavior, anatomy and identity |
+| E03 Geometry | Extents, topology, vertex links, binding and distortion. Optional whole production review adds interpreted input, reopened GLB geometry, UV, joint weights, material and embedded texture presence, normalized centroid and area | General multiview reconstruction, hidden surfaces, pose and rig behavior, texture quality and fidelity of a particular character |
+| E04 Animation | Bidirectional screen correspondence, total travel, regional jitter, ambiguous support. Optional cumulative path measures synchronized displacement, worst frame, step, acceleration and drift at stops | Articulated movement, physical balance, contacts, collisions, retargeting and persistent identity |
+| E05 Music | Delivered stereo WAV, acoustic path, section dynamics, pitch-class movement, accents and thematic recurrence | Compositional intent, instrumentation, full harmonic analysis and long-form development |
+| E06 Voice | Delivered speech and singing WAV, spectral and temporal path, clipping and note pitch. Optional whole production review adds interpreted input, automatic speech, corrections and expected phone sequence against exported timing | Linguistic intelligibility, independent transcription of audio, multilingual pronunciation, expression and speaker identity |
+| E07 Writing | Three-way entailment under the signed graph's token windows, probability error and protection of correct decisions | Independent assessment of whole documents, sustained reasoning, revision and narrative coherence |
+| E08 Identification | Rectangle localization, labelled foreground grid with unknown cells, boundary error, overlap, probability calibration and absent-object false alarms | Identity decisions, taxonomy changes, general recognition, tracking, cross-view recovery and calibrated open-set identity |
+| E09 Creator | Proposal facts, structural integrity and relational assertions by selected Knowledge kind. Independent downstream consumer qualification is a separate Creator process | General discovery, whole Creator succession, canonical publication and generalization to arbitrary unfamiliar work |
 
-The family count is an intake floor, not the statistical threshold for
-promotion. E06 needs separate speech and singing coverage. E09 needs separate
-coverage and a relational assertion for every selected Knowledge kind.
-E01/E02 require the committed unused visual holdout roster and complete
-provenance; the visual intake limits that roster to 64 entries. Those scopes
-cannot be used to approve a different producer, interpreter, Knowledge
-combination, or entire edition.
+The intake floor is 12 independent families per represented condition. A pass
+also requires full coverage, actual completed results, exact safeguards,
+resource compliance and a confidence-adjusted gain of at least 0.01 under
+the release policy. Repeated trials spend the family error allowance. A small
+admissible roster can still be statistically incapable of establishing gain.
+E09 requires at least one relation per selected Knowledge kind.
 
-An explicitly approved scoped route changes only the measured operation.
-Non-Writing routes are exercised in the dedicated preview; existing full
-production surfaces are not silently redirected. A historical replay can
-check exact retained output and restore the old route on a mismatch. It is not
-a fresh holdout or a second opportunity to issue a certificate.
+### Case formats and boundaries
 
-## Improvement and activation
+- E01 and E02 use the committed unused visual holdout roster with complete
+  provenance. The old 64-entry limit is gone. The roster still has a byte
+  budget. The instrument keeps the 32 × 32 measurement and scans native
+  pixels into 16 × 16 spatial summaries. Local metrics guard regressions.
+  Use opaque, supported images. Orientation changes and unsupported PNG
+  layouts can prevent observation. Reference fidelity is inappropriate for
+  judging unrestricted originality.
+- E04 accepts total x and y travel or a final field beginning with `path `
+  followed by slash-separated cumulative x y offsets, one per frame after
+  the origin. Use fractions of frame width and height. Include repeated
+  positions for pauses. A mismatched frame count is incomplete.
+- E05 and E06 use complete stereo PCM16 reference WAVs at 16 kHz and 8 kHz
+  respectively. The sealed path imports and hashes PCM in blocks. It compares
+  complete durations with windows of at most 32,768 frames. A window needs
+  at least 128 real frames on both sides. E06 needs speech and singing. The
+  graph owns phone, note and signal limits. The four-phone intake rule is gone.
+- E08 accepts a normalized rectangle, `absent`, or a uniform grid such as
+  `mask 000/011/0?1`. Label known foreground 1 and background 0. Question
+  marks are unscored. At least one edge needs adjoining positive and negative
+  cells. Area overlap accounts for differing reference and prediction grids.
+  The current input projection remains 16 × 16 RGB. A finer annotation cannot
+  supply missing producer detail. Each format has a separate evidence stratum.
+- Sealed case text has a 1 MiB window, with a separate 8 MiB request window,
+  arm memory admission, signed output and work ceilings. The old fixed roster
+  of 512 cases is gone. Earlier grants retain their original targets. The
+  development workload uses a separate heap-dependent journal allowance for
+  paired cases and packed PCM. It still needs complete in-memory reference
+  samples. It preserves two anchors and a sliding set of recent cases for
+  subsequent rounds. Older exposure remains recorded and ineligible for novelty.
 
-A foreground improvement grant pins the exact active revision and learning
-parent, interpreter, selected originals, limits, and authorized intervention.
-It continues bounded native work and uses existing adjudication on the exact
-signed result. Learning, independent observation, and activation retain
-separate authorization. Resume uses the same approval and checks the signed
-checkpoints and completed observations before doing more work. A supported
-independent diagnosis may select a successor intervention; a new round still
-needs fresh approved construction evidence. This does not schedule an
-unattended optimizer or invent missing independent originals.
+### Correction, resumption and delivery
 
-Whole-edition activation needs evidence for the full production operation and
-its exact dependency combination. A qualified producer pointer can select the
-embedded interpreter and exact signed Knowledge closure together, without
-changing other consumers' Library selections. Dependency changes require
-matched cross-combinations. The scoped phone reviewer does not issue those
-whole-edition or joint certificates. Unsupported production forms must not be
-treated as covered by a certificate from a different entry point.
+Check sealed progress before replacing a request. Native status and withdrawal
+operate under the same ledger lock as exposure.
 
-## Capacity and release
+| Authoritative state | Permitted action |
+|---|---|
+| Unallocated, no attempt or reservation | Withdraw the unused app grant and submit corrected originals |
+| Reserved, unexposed | Withdraw the exact reservation. Keep its signed history and spent trial budget |
+| Retired, partially observed or adjudicating | Resume that exact request. Never recycle the evidence |
+| Reviewed or delivered | Retrieve the signed result or complete the original authorized route |
+| Interrupted after durable arm intent | Record a failed arm. Never sample again to obtain a better result |
 
-- Learning obtains an aggregate resident grant from available phone memory;
-  the edition, optimizer journal, scratch space and temporary artifacts have
-  separate storage and work allowances. A multi-GB package is not an
-  authorization to keep it resident, or to allocate equally to every role.
-- Private edition staging uses one independently reopened candidate inode.
-  Portable/manual imports remain isolated. The temporary source pack still
-  needs space while staging; native planning, request and proof windows are
-  bounded. Large numerical operations that still require dense working state
-  remain dependent on actual device headroom.
-- Written byte ceilings, format limits, disk reserve, cancellation and
-  authenticated result readback remain in force. No source-level arithmetic
-  establishes that a particular 10 GB edition, training run or output fits a
-  specific phone.
-- Portable restore has a separate 100,000-branch default and still verifies and
-  copies decrypted spans into private storage. The retained vault, isolated
-  import, and destination span bank can coexist. This is separate from
-  single-candidate edition staging.
-- The scoped reviewer has a bounded case inventory. An invalid approval that
-  is rejected before native allocation currently lacks a safe in-app
-  replacement flow for that exact trial; allocated or retired evidence must
-  never be reset or reused to work around that restriction.
-- The next phase is explicitly authorized Android compilation against the
-  exact Files pin, with the licensed QAIRT inputs or a matching admitted AAR
-  and receipt. An in-place phone update also requires the proper APK signer.
-  Compilation, interruption and rollback, measured resource headroom, and
-  physical Samsung acceptance remain separate gates.
+The scheduler locates the next arm by searching the ordered private journal.
+Final adjudication still reopens every signed observation. Approval allows
+eight ledger or recovery steps beyond the observation count. An explicit
+extension can grant eight further calls without altering the frozen evidence.
+An unavailable signer, damaged history, revoked authority or stale producer
+can block resumption. An app restart never creates fresh independence.
+
+## Production activation
+
+An approved scoped operation uses the matched seed and inputs. Enter the
+qualified operation from the permanent workspace to run it and retain the
+result with route provenance. The ordinary full producer remains available.
+E07 has its entailment route. E08 returns localization data without an identity
+decision. E09 produces a proposal without issuing a Knowledge file. A mismatch
+on historical replay can restore the old route. Replay supplies no fresh
+holdout evidence.
+
+Local whole-revision issuance is limited to the supported single-operation
+E03 Geometry and E06 Voice interfaces. This is a technical activation scope
+over the measured workload. It carries no guarantee about all uses of either
+intelligence. Freeze the production comparison, authorization and exact
+Knowledge defaults before learning. Select whole review on the resulting
+trial. Use the extra original-language request column. A resolver must
+produce exactly the independently expected structured fields. Ambiguity,
+incomplete export and invalid evidence prevent a successful result.
+
+- Geometry requires width, height, depth, three normalized centroid components
+  and normalized surface area. Subtract the bounding minimum from the vertex
+  centroid and divide by the longest side. Divide area by that side squared.
+  Reopening currently requires one supported triangulated part and skin.
+- Voice requires separate automatic speech, corrected speech and singing.
+  Include independent phone IDs and the reference WAV. A segment label
+  cannot establish that the sounds are understandable.
+
+Unchanged dependencies require two producer observations per case. A change
+requires four. Both previous and candidate producers consume both the previous
+and candidate interpreter and Knowledge combinations. Each arm invokes the
+selected signed E07 resolver, checks its result and passes only the resolved
+fields to the producer. A combined change treats the interpreter and Knowledge
+as one dependency set. This design cannot isolate each file's individual
+contribution when several change together. Added or removed Knowledge has a
+role-specific signed absence value. The value cannot be invoked as a package.
+The previous selection must match the producer's actual active defaults.
+
+A whole certificate must preserve the predecessor inventory. The frozen
+development workload, owner activation permission and beneficial decision
+are still required. One identity transaction selects the immutable report,
+producer, embedded interpreter and Knowledge defaults. Monitoring and rollback
+use the signed prior combination. Other consumers retain their own selections.
+Custom inputs lie outside that approval. No local whole certificate is issued
+for E01, E02, E04, E05, E07, E08 or E09. In particular, entailment, localization
+and proposal review cannot replace document, identification or Creator review.
+
+## Improvement, migration and recovery
+
+A seven-day campaign binds the operational baseline, learning parent,
+settings, comparison and newly approved originals. A completed signed journal
+can reconstruct its receipt for any profile after an interrupted handoff.
+This never authorizes another optimizer step. Existing checkpoints and measured
+arms are reused under matching identities. One uniquely supported intervention
+can be selected for an authorized second round. Fresh teaching evidence and
+independent review remain separate approvals. Diagnostic correlation alone
+does not establish causation.
+
+Charging-only queued review uses WorkManager with an expiring grant, bounded
+slices, battery and storage constraints, native resource checks, pause and
+retry limits. Android can defer work. Existing permissions may continue into
+comparison, activation and one monitored replay. Acquisition requiring original
+documents still needs its approved foreground path. There is no unattended
+indefinite cycle of retraining and release.
+
+A hidden sigmoid projection can gate a learned branch. Reducing a private
+linear map with input width I and output width O to rank r saves parameters
+only when `r × (I + O) < I × O`. Both factors are learned. Compatible retained
+components keep their supported state. New components have their own
+initialization and optimizer slots. Matching responses on approved examples
+is empirical supervision. It cannot prove equivalence. A zero residual branch
+can preserve finite predecessor responses at initialization under the exact
+graph assumptions. General topology migration, broad pruning, lower precision
+training and unrestricted semantic transfer remain incomplete.
+
+Authenticated portable recovery validates the encrypted stream, signed source
+journal, exact numerical hashes, shapes and clocks. Matching immutable spans
+can be linked into isolated staging, with verified copy fallback. Native
+restore verifies existing destination spans and replaces damaged ones under
+the work lease. The final destination remains independent. Missing optimizer
+history can require an explicit restart. Reacquisition cannot recover lost
+historical numerical values.
+
+## Specialist and Creator operations
+
+K01 can learn reciprocal regional appearance contrasts. K02 through K04
+participate in grounded visual relationships, including contrary evidence.
+K05 gains relative frequency emphasis from observed audio. K06 uses motion
+events and monotonic alignment for supported retiming. K07 retains canonical
+authority. These observations can condition production and reasoning within
+their typed scope. They do not establish complete anatomy, artistic expertise,
+physical motion or universal cross-modal understanding.
+
+In focused E07 production, an optional single revision can run when every
+draft conflicts. The leading draft needs complete, agreeing readings and
+explicitly refuted claims. The existing decoder receives the draft, original
+brief and corrections. Full-memory readback must preserve supported clauses,
+claim order, speaker and commitment and establish the corrected polarities.
+Insufficient context or ambiguous readings can leave no retained result.
+The producer owns both heads. This check grants no independent acceptance.
+
+E09 adds typed relational aggregates, coupled hinge and rational responses
+and discriminating follow-up inputs. The native search remains bounded.
+A proposed discriminating input needs an actual observation. Reuse, production
+and successor qualification still require independent grants and original
+lineage. Repeated autonomous Creator succession remains incomplete.
+
+The separate Creator reviewer can freeze an additional `outcomeMeasure` on
+a downstream task. Use schema `asterion.consumer-reference/1`, a
+`referenceDigest` over the ordered `outcomeReference` array under the
+`native-downstream-reference/1` digest domain and a `minimumGain` in [0, 1].
+The signed evaluator case owns the array. Each row has a distinct JSON
+pointer `path` relative to the completed consumer output, `expected` and
+`metric`. Use `exact`, Boolean-target `brier`, or numeric `absolute` with
+a positive `scale`. The latter uses distance divided by distance plus scale.
+All criteria must avoid regression and the mean gain must meet the floor
+against every control, including absence and the actual predecessor when
+present. Zero allows preservation. The separate independent utility witness
+is mandatory. A changed output or better timing alone proves no task gain.
+
+## Capacity and next authorized phase
+
+- Estimate 4 bytes per dense weight, 16 for two FP64 Adam moments and 40
+  for two complete generations before deduplication. Retained originals,
+  evidence, editions, journals, scratch and resident working sets need
+  separate allowances. There is no automatic 10 GB allocation per role.
+- New zero-filled pages can use sparse files. Logical bytes, signed hashes
+  and resource grants remain unchanged. Actual disk savings depend on data
+  and filesystem behavior. Edition preparation can display reported tensor
+  block allocation. Dense gradients and optimizer state can still dominate.
+- The source pack and one reopened edition candidate still need space.
+  Import may retain an encrypted capsule, private staging and an independent
+  destination. Large JSON records, resident output tensors, proof search
+  and device headroom still limit work. No 10 GB fit or accelerator speed
+  has been established.
+- The next separately authorized phase should compile the pinned Android
+  and native sources, using licensed QAIRT inputs or a matching admitted
+  AAR and receipt. Check Kotlin and Rust types, JNI transport and artifact
+  layouts, WorkManager cancellation and process death, ledger compatibility,
+  four-arm dependency changes, rollback, sparse storage and interrupted
+  recovery. Verify actual CPU, GPU and NPU dispatch and phone resource use.
+  In-place installation also needs the proper APK signer. Physical acceptance,
+  fresh independent acquisition and competence measurements remain outstanding.
