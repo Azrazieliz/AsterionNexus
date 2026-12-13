@@ -6,6 +6,8 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -137,7 +139,15 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
                 TextButton(onClick={active?.cancel()}){Text("Cancel")}
             }
             if(message.isNotEmpty())Text(message)
+            if(type in setOf("K02","K03","K04"))(result?:prior)?.let{row->
+                key(row.getString("sha256")){
+                    KnowledgePreview(activity,row,enabled)
+                }
+            }
             (result?:prior)?.optJSONObject("comparison")?.let{report->
+                report.optJSONArray("contextWindows")?.let{windows->
+                    if(windows.length()>1)Text("Purpose examined in ${windows.length()} context windows. Long-distance relationships may be missed.")
+                }
                 report.optJSONObject("artist")?.let{assessment->
                     Text("Repeatable differences from the controls",style=MaterialTheme.typography.titleMedium)
                     val shift=assessment.getJSONArray("offset")
@@ -269,6 +279,44 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
                 }){Text("Use this revision")}
             }
             result?.let{row->Button(onClick={activity.startActivity(NexusKnowledgeFiles.opening(c,row))}){Text("Inspect Knowledge")}}
+        }
+    }
+}
+
+@Composable
+private fun KnowledgePreview(activity:ComponentActivity,row:JSONObject,enabled:Boolean){
+    var frames by remember{mutableStateOf(emptyList<NexusVisualKnowledge.Preview>())}
+    var detail by remember{mutableStateOf("")}
+    var active by remember{mutableStateOf<CancellationSignal?>(null)}
+    val scope=rememberCoroutineScope()
+    DisposableEffect(Unit){onDispose{active?.cancel()}}
+    val pick=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
+        if(uri!=null&&active==null&&enabled){
+            val signal=CancellationSignal()
+            active=signal
+            frames=emptyList()
+            detail="Applying the signed revision and its dependencies"
+            scope.launch{
+                try{
+                    frames=withContext(Dispatchers.IO){
+                        NexusVisualKnowledge.preview(activity.applicationContext,row,uri,signal)
+                    }
+                    detail="64 × 64 preview. This image was not added to the study."
+                }catch(cancel:CancellationException){throw cancel}
+                catch(_:LinkageError){detail="Native runtime unavailable"}
+                catch(e:Exception){detail=if(signal.isCanceled)"Preview cancelled" else e.message?:"Application incomplete"}
+                finally{active=null}
+            }
+        }
+    }
+    if(active==null)OutlinedButton(enabled=enabled,onClick={pick.launch(arrayOf("image/*"))}){
+        Text("Compare on another image")
+    }else TextButton(onClick={active?.cancel()}){Text("Cancel preview")}
+    if(detail.isNotEmpty())Text(detail)
+    if(frames.isNotEmpty())Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)){
+        for(frame in frames)Column(Modifier.weight(1f)){
+            Image(frame.bitmap.asImageBitmap(),frame.label,Modifier.fillMaxWidth().aspectRatio(1f))
+            Text(frame.label,style=MaterialTheme.typography.labelMedium)
         }
     }
 }

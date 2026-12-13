@@ -5,14 +5,14 @@
   "reviewedConsumer": {
     "repository": "Azrazieliz/.asterion",
     "branch": "work/nexus-knowledge-final-20261213",
-    "latestInspected": "c5799c346101ba4905be83c1c78f75f1cc21ca60",
+    "latestInspected": "1f82e47d2a5a5796d27a6fb655327ad04e3fb136",
     "firstContractInspected": "f5a66222c04f5e8526db542a8b15c7dee50e6efb",
     "readOnly": true,
-    "nexusPinnedRuntime": "c5799c346101ba4905be83c1c78f75f1cc21ca60",
-    "nexusPinnedRuntimeTree": "c957da1e5053f34cbab51ad7a18fddf3e0360a0b",
+    "nexusPinnedRuntime": "1f82e47d2a5a5796d27a6fb655327ad04e3fb136",
+    "nexusPinnedRuntimeTree": "202dff1feeedae9e79b044a18c5a63d4fa48b2af",
     "architectureReconciliationIssue": "https://github.com/Azrazieliz/.asterion/issues/2",
-    "previousNexusPinnedRuntime": "5da2dd6a61afee546f795c0b23b8f61e53c0cc73",
-    "runtimeStatus": "Pre-compilation source with native visual Knowledge studies, exact dependency checks and signed visual rule composition. No execution or empirical qualification is asserted."
+    "previousNexusPinnedRuntime": "c5799c346101ba4905be83c1c78f75f1cc21ca60",
+    "runtimeStatus": "Pre-compilation source with signed visual, motion, audio, appearance and lexical Knowledge operations and pinned composition. No execution or empirical qualification is asserted."
   },
   "authority": {
     "endpoint": "content://${applicationId}.corpus",

@@ -111,11 +111,83 @@ internal object NexusVisualKnowledge {
         require(r.getDouble("strength")==1.0&&r.getJSONObject("model").getString("kind")==roles.getValue(profile))
         return r
     }
+    private fun tensor(rgba:String,side:Int):JSONObject{
+        val n=side*side
+        require(rgba.length==8*n)
+        val data=JSONArray()
+        for(c in 0..3)for(i in 0 until n){
+            val j=8*i+2*c
+            val v=16*rgba[j].digitToInt(16)+rgba[j+1].digitToInt(16)
+            data.put(v/127.5-1.0)
+        }
+        return JSONObject().put("shape",JSONArray().put(1).put(4).put(side).put(side)).put("values",data)
+    }
+
+    private fun render(tensor:JSONObject,side:Int):Bitmap{
+        val n=side*side
+        val samples=tensor.getJSONArray("values")
+        require(tensor.getJSONArray("shape").toString()=="[1,4,$side,$side]"&&samples.length()==4*n)
+        fun byte(index:Int):Int{
+            val v=samples.getDouble(index)
+            require(v.isFinite()&&v in -1.0..1.0)
+            return Math.round((v+1.0)*127.5).toInt()
+        }
+        val pixels=IntArray(n){i->android.graphics.Color.argb(byte(i+3*n),byte(i),byte(i+n),byte(i+2*n))}
+        return Bitmap.createBitmap(pixels,side,side,Bitmap.Config.ARGB_8888)
+    }
+
+    // One external observation, read once and never appended to either
+    // study. Execute the retained apply exports with their own exact pins.
+    data class Preview(val label:String,val bitmap:Bitmap)
+    fun preview(c:Context,row:JSONObject,uri:Uri,signal:CancellationSignal):List<Preview>{
+        val pin=files.binding(row)
+        require(pin.profile in setOf("K02","K03","K04"))
+        val source=projection(c,uri,signal,true)
+        val media=tensor(source.getString("detailRgba"),64)
+        val frames=mutableListOf(Preview("Original",render(media,64)))
+        fun applyRevision(r:JSONObject,label:String){
+            val selected=files.binding(r)
+            require(selected.namespace==pin.namespace&&selected.profile==pin.profile)
+            val rules=resolve(c,listOf(r),signal)
+            var seen=false
+            for(i in 0 until rules.length()){
+                val rule=rules.getJSONObject(i)
+                val exact=files.resolve(c,rule.getString("namespace"),rule.getString("sha256"))
+                val originals=study(c,exact,signal).record.getJSONArray("originals")
+                for(j in 0 until originals.length()){
+                    val v=originals.getJSONObject(j)
+                    if(v.getString("sha256")==source.getString("sha256")||v.getString("rgba")==source.getString("rgba"))seen=true
+                }
+            }
+            val response=read(c,selected,signal){native->
+                invoke(native,"visual.apply",JSONObject().put("media",media).put("strength",1)).getJSONObject("media")
+            }
+            frames.add(Preview(label+if(seen)" · study example" else "",render(response,64)))
+        }
+        val previous=row.optString("previousSha")
+        if(previous.isNotBlank()){
+            val prior=files.resolve(c,pin.namespace,previous)
+            require(prior.getString("revision")==row.getString("previousRevision"))
+            if(prior.optBoolean("visual"))applyRevision(prior,"Previous")
+        }
+        applyRevision(row,"Revision "+pin.revision.take(8))
+        return frames
+    }
+
     fun checkOperation(native:NativePackage,profile:String){
-        rule(native,profile)
+        val operation=rule(native,profile)
         if(profile=="K01"){
             val record=invoke(native,"character.observations",JSONObject()).getJSONObject("observations")
             require(record.getString("schema")=="asterion.character-regions/1"&&record.getJSONArray("originals").length()>=3)
+            val view=record.getJSONArray("originals").getJSONObject(0)
+            val comparison=invoke(native,"character.compare",JSONObject().put("strength",1)
+                .put("media",tensor(view.getString("rgba"),32))).getJSONObject("media")
+            val candidates=comparison.getJSONArray("comparisons")
+            require(!comparison.getBoolean("canonicalWrite")&&comparison.getBoolean("requiresIndependentIdentification")&&candidates.length()==1)
+            val measured=candidates.getJSONObject(0)
+            require(measured.getString("candidate")==operation.getJSONObject("model").getString("identity")&&
+                measured.isNull("identity")&&measured.getJSONArray("missing").length()==0&&
+                measured.getJSONArray("regions").length()==record.getJSONObject("evaluation").getJSONObject("appearance").getInt("supported"))
             return
         }
         if(profile=="K05"){
