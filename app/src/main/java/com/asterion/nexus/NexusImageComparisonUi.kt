@@ -434,7 +434,7 @@ internal fun NexusProbeUi(profile:String){
         when(profile){
             "E03"->"Check vertex neighborhoods for disconnected or branching sheets, binding and proportions. Hidden anatomy remains unverified."
             "E04"->"Short-range screen motion only. Contact mechanics unverified."
-            "E05"->"Compare spectral returns, timing and octave-pooled pitch patterns in short clips. Long arrangements remain unverified."
+            "E05"->"Compare spectral returns, timing and octave-pooled pitch patterns. Complete PCM must fit the comparison window. Long arrangements remain unverified."
             "E06"->"Include speech and singing. Time-aligned spectral bands and timing help detect acoustic changes. Intelligibility and speaker identity remain unverified."
             "E07"->"Include all three answers. Entailment only. Long-form writing unverified."
             "E08"->"Annotated foreground only. Canonical decisions unchanged."

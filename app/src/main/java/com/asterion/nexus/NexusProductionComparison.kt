@@ -7,8 +7,6 @@ import android.os.OperationCanceledException
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
 
 /** Targets stay on the evaluation side of the learning boundary. The
  * signed selection only records the digest of the prospective suite. */
@@ -18,36 +16,57 @@ internal object NexusProductionComparison {
     private fun JSONArray.rows()=(0 until length()).map{getJSONObject(it)}
     private fun JSONArray.strings()=(0 until length()).map{getString(it)}
     private fun normalized(s:String)=s.trim().lowercase().replace(Regex("\\s+")," ")
-    internal fun wave(source:File,rate:Int,signal:CancellationSignal):JSONObject{
-        require(source.length() in 44..524288){"Choose a short PCM reference under 512 KiB"}
-        val raw=source.readBytes()
-        val bytes=ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN)
-        fun tag()=String(ByteArray(4).also{bytes.get(it)},Charsets.US_ASCII)
-        require(tag()=="RIFF"&&bytes.int==raw.size-8&&tag()=="WAVE")
-        var data:Int?=null
-        var n=0
-        var format=false
-        while(bytes.remaining()>=8){
-            signal.throwIfCanceled()
-            val key=tag();val size=bytes.int;val start=bytes.position()
-            require(size in 0..bytes.remaining()&&size+(size and 1)<=bytes.remaining())
-            if(key=="fmt "){
-                require(!format&&size>=16&&bytes.short.toInt()==1&&bytes.short.toInt()==2&&bytes.int==rate&&
-                    bytes.int==4*rate&&bytes.short.toInt()==4&&bytes.short.toInt()==16){"Use stereo 16-bit PCM WAV at $rate Hz"}
-                format=true
+    // Development references stay separate from the independent evaluator.
+    // Walk the RIFF directory without buffering unrelated chunks. Transport
+    // exact interleaved S16 samples instead of a JSON object per sample.
+    internal fun wave(source:File,rate:Int,signal:CancellationSignal):JSONObject=
+        java.io.RandomAccessFile(source,"r").use { audio ->
+            fun tag()=String(ByteArray(4).also{audio.readFully(it)},Charsets.US_ASCII)
+            fun u32()=Integer.reverseBytes(audio.readInt()).toLong() and 0xffffffffL
+            fun u16()=java.lang.Short.reverseBytes(audio.readShort()).toInt() and 65535
+            val length=audio.length()
+            require(length>=44&&tag()=="RIFF"&&u32()==length-8&&tag()=="WAVE")
+            var data=-1L
+            var bytes=0L
+            var format=false
+            while(audio.filePointer<length){
+                signal.throwIfCanceled()
+                require(length-audio.filePointer>=8)
+                val key=tag();val size=u32();val start=audio.filePointer
+                val end=start+size+(size and 1L)
+                require(end<=length)
+                when(key){
+                    "fmt "->{
+                        require(!format&&size>=16&&u16()==1&&u16()==2&&u32()==rate.toLong()&&
+                            u32()==4L*rate&&u16()==4&&u16()==16){"Use stereo 16-bit PCM WAV at $rate Hz"}
+                        format=true
+                    }
+                    "data"->{require(data<0&&size%4L==0L);data=start;bytes=size}
+                }
+                audio.seek(end)
             }
-            if(key=="data"){require(data==null&&size%4==0);data=start;n=size/4}
-            bytes.position(start+size+size%2)
+            require(format&&data>=0&&bytes>=512){"Use at least 128 samples per channel"}
+            val limit=NexusJournalWire.request
+            require(bytes*2<=limit.toLong()){"The complete PCM reference exceeds the $limit byte comparison window"}
+            NexusJournalWire.admit((bytes*2).toInt(),limit,8)
+            audio.seek(data)
+            val alphabet="0123456789abcdef"
+            val buffer=ByteArray(65536)
+            val payload=buildString((bytes*2).toInt()){
+                var remaining=bytes
+                while(remaining>0){
+                    signal.throwIfCanceled()
+                    val n=minOf(remaining,buffer.size.toLong()).toInt()
+                    audio.readFully(buffer,0,n)
+                    for(i in 0 until n){
+                        val x=buffer[i].toInt() and 255
+                        append(alphabet[x ushr 4]);append(alphabet[x and 15])
+                    }
+                    remaining-=n
+                }
+            }
+            JSONObject().put("shape",JSONArray(listOf(1L,2L,bytes/4))).put("pcm16le",payload).put("sampleRate",rate)
         }
-        require(format&&n in 128..32768&&bytes.remaining()==0){"Use 128–32768 samples per channel"}
-        val start=checkNotNull(data)
-        val v=JSONArray()
-        for(c in 0..1)for(i in 0 until n){
-            if(i%1024==0)signal.throwIfCanceled()
-            v.put(bytes.getShort(start+4*i+c*2).toDouble()/32768.0)
-        }
-        return JSONObject().put("shape",JSONArray(listOf(1,2,n))).put("values",v).put("sampleRate",rate)
-    }
     private fun image(c:Context,file:File,signal:CancellationSignal):JSONObject{
         val view=NexusVisualKnowledge.projection(c,Uri.fromFile(file),signal)
         require(view.getString("sha256")==file.nameWithoutExtension)
@@ -101,28 +120,30 @@ internal object NexusProductionComparison {
             require(values.size==n&&values.all{it.isFinite()&&kotlin.math.abs(it)<=1000000})
             return values
         }
-        text(brief,when(profile){"E07"->254;"E06"->456;"E08"->32;"E03","E04"->46;"E09"->90;else->94})
+        val maximum=NexusJournalWire.request/4
+        require(listOf(brief,arg,truth,statement).sumOf{p.utf8(it).size.toLong()}<=maximum){"The complete case exceeds the comparison record allowance"}
+        text(brief,maximum)
         when(profile){
             "E03"->{
                 val dims=numbers(3);require(dims.all{it>=0}&&dims.any{it>0})
-                row.put("argument",text(arg,126)).put("truth",JSONArray(dims))
+                row.put("argument",text(arg,maximum)).put("truth",JSONArray(dims))
             }
             "E04"->row.put("argument",arg.trim().toInt().also{require(it in 1..65535)}).put("truth",JSONArray(numbers(2)))
-            "E05"->row.put("argument",text(arg,254))
+            "E05"->row.put("argument",text(arg,maximum))
             "E06"->{
                 val phones=if(arg.isBlank())emptyList()else arg.trim().split(Regex("\\s+")).map{it.toInt()}
-                require(phones.size<=4&&phones.all{it>=0})
+                require(phones.all{it>=0})
                 val notes=JSONArray()
                 if(truth.isNotBlank())for(pair in truth.trim().split(Regex("\\s+"))){
                     val values=pair.split("/")
                     require(values.size==2)
                     notes.put(JSONObject().put("frequency_hz",values[0].toDouble().also{require(it in 1.0..4000.0)})
-                        .put("samples",values[1].toInt().also{require(it in 1..1536)}))
+                        .put("samples",values[1].toInt().also{require(it>0)}))
                 }
                 require(notes.length()==0||notes.length()==phones.size)
                 row.put("argument",JSONArray(phones)).put("notes",notes)
             }
-            "E07"->row.put("argument",text(arg,254)).put("statement",text(statement,254))
+            "E07"->row.put("argument",text(arg,maximum)).put("statement",text(statement,maximum))
                 .put("truth",listOf("entailed","contradicted","unknown").indexOf(normalized(truth)).also{require(it>=0)})
             "E08"->{
                 val box=numbers(4)
@@ -131,7 +152,7 @@ internal object NexusProductionComparison {
             }
             "E09"->{
                 require(arg.trim().matches(Regex("K0[1-7]")))
-                val facts=knowledgeAssertions(text(truth,2048).lines())
+                val facts=knowledgeAssertions(text(truth,maximum).lines())
                 row.put("argument",arg.trim()).put("truth",facts)
             }
             else->error("Unsupported comparison")
@@ -145,12 +166,20 @@ internal object NexusProductionComparison {
         signal.throwIfCanceled()
         return store.updateProbeReview(c,profile,baseline.binding.sha){spec->
             val cases=spec.getJSONArray("cases")
-            require(!spec.optBoolean("automatic")&&cases.length()<24)
+            require(!spec.optBoolean("automatic"))
             val seen=spec.optJSONArray("used")?.strings()?.toSet().orEmpty()
             require(p.digest(normalized(brief)) !in seen&&row.optString("source") !in seen){"Choose a fresh instruction and reference"}
             require(cases.rows().none{normalized(it.getString("brief"))==normalized(brief)||
                 row.has("source")&&it.optString("source")==row.optString("source")}){"Choose distinct instructions and references"}
             cases.put(row)
+            // Bound the retained report and both per-arm recovery streams.
+            // Admission of actual serialized records is still enforced on write.
+            val arms=2L*cases.length()*NexusPairedDecision.streams(profile)
+            val projected=arms*4096L
+            require(projected<=NexusCampaignMeasures.MAX&&
+                projected+2L*p.utf8(spec.toString()).size<=NexusJournalWire.request){
+                "The planned cases and their matched measurements exceed this phone’s journal window"
+            }
         }
     }
     fun preserve(spec:JSONObject){
@@ -301,6 +330,8 @@ internal object NexusProductionComparison {
                     .put("seed",NexusPairedDecision.seed(id,stream)))
             }
             progress?.start(spec,2*measured.length())
+            val indexed=cases.associateBy{it.getString("caseId")}
+            require(indexed.size==cases.size)
             for((name,revision) in listOf("before" to current,"after" to pin)){
                 val selected=NexusJointActivation.development(c,pin.profile,spec,name)
                 val knowledge=NexusVisualKnowledge.production(c,pin.profile,selected,signal)
@@ -308,7 +339,7 @@ internal object NexusProductionComparison {
                     for(m in measured.rows()){
                         signal.throwIfCanceled()
                         val seed=m.getString("seed")
-                        val case=cases.single{it.getString("caseId")==m.getString("case")}
+                        val case=indexed.getValue(m.getString("case"))
                         val output=progress?.observe(name,"probe",revision,case,seed){
                             probe(c,revision,native,case,seed,signal,spec,knowledge)
                         }?:probe(c,revision,native,case,seed,signal,spec,knowledge)

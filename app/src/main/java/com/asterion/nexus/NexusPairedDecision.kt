@@ -64,7 +64,7 @@ internal object NexusPairedDecision {
             }
         }
         val repeats=streams(profile)
-        require(cases.size in 3..24&&cases.map{it.getString("caseId")}.distinct().size==cases.size)
+        require(cases.size>=3&&cases.size<=Int.MAX_VALUE/repeats&&cases.map{it.getString("caseId")}.distinct().size==cases.size)
         require(measured.size==cases.size*repeats)
         val adverse=JSONArray();val gains=JSONArray();val veto=JSONArray()
         val qualified=mutableSetOf<String>()
