@@ -24,10 +24,10 @@ internal object NexusSealedCases {
     fun guide(profile: String): String = when (profile) {
         "E01", "E02" -> "Family ⇥ instruction ⇥ opaque image filename"
         "E03" -> "Family ⇥ instruction ⇥ construction request ⇥ width height depth"
-        "E04" -> "Family ⇥ instruction ⇥ frames per second ⇥ x y"
+        "E04" -> "Family ⇥ instruction ⇥ frames per second ⇥ x y or path x y / x y / …"
         "E05" -> "Family ⇥ instruction ⇥ score ⇥ reference WAV filename (stereo PCM16, 16 kHz)"
         "E06" -> "Family ⇥ instruction ⇥ phone IDs ⇥ notes as Hz/samples (empty for speech) ⇥ reference WAV filename (stereo PCM16, 8 kHz)"
-        "E08" -> "Family ⇥ item to locate ⇥ left top right bottom (0–1) ⇥ opaque image filename"
+        "E08" -> "Family ⇥ item to locate ⇥ box (left top right bottom), mask or absent ⇥ opaque image filename"
         "E09" -> "Family ⇥ instruction ⇥ Knowledge kind (K01–K07) ⇥ path=value; use additional tabs for additional assertions"
         else -> error("No sealed input adapter for $profile")
     }
@@ -227,7 +227,12 @@ internal object NexusSealedCases {
                     val rate = f[2].toInt()
                     require(rate in 1..65535)
                     input.put("argument", rate)
-                    row.put("target", JSONArray(numbers(f[3], 2)))
+                    if (f[3].startsWith("path ")) {
+                        val samples = JSONArray()
+                        f[3].removePrefix("path ").split('/').forEach { samples.put(JSONArray(numbers(it.trim(), 2))) }
+                        require(samples.length() >= 2) { "Include one cumulative offset for every frame after the first" }
+                        row.put("target", JSONObject().put("path", samples))
+                    } else row.put("target", JSONArray(numbers(f[3], 2)))
                 }
                 "E05" -> input.put("argument", requiredText(f[2], MIB.toInt()))
                 "E06" -> {
@@ -256,9 +261,26 @@ internal object NexusSealedCases {
                     input.put("argument", JSONArray(phones)).put("notes", notes)
                 }
                 "E08" -> {
-                    val box = numbers(f[2], 4)
-                    require(box.all { it in 0.0..1.0 } && box[0] < box[2] && box[1] < box[3])
-                    row.put("target", JSONArray(box))
+                    when {
+                        f[2] == "absent" -> row.put("target", JSONObject().put("absent", true))
+                        f[2].startsWith("mask ") -> {
+                            val grid = f[2].removePrefix("mask ").split('/').map { it.trim() }
+                            require(grid.size >= 2 && grid.first().length >= 2 && grid.all { line ->
+                                line.length == grid.first().length && line.all { it in "01?" }
+                            }) { "Use equal width mask rows of 0, 1 or ? separated by /" }
+                            require(grid.indices.any { y -> grid[y].indices.any { x ->
+                                val value = grid[y][x]
+                                val other = if (value == '1') '0' else '1'
+                                value != '?' && (grid[y].getOrNull(x+1) == other || grid.getOrNull(y+1)?.get(x) == other)
+                            } }) { "Include at least one adjacent background and foreground label" }
+                            row.put("target", JSONObject().put("mask", JSONArray(grid)))
+                        }
+                        else -> {
+                            val box = numbers(f[2], 4)
+                            require(box.all { it in 0.0..1.0 } && box[0] < box[2] && box[1] < box[3])
+                            row.put("target", JSONArray(box))
+                        }
+                    }
                 }
                 "E09" -> {
                     require(f[2].matches(Regex("K0[1-7]")))

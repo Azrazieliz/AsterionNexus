@@ -181,6 +181,12 @@ internal object NexusPhoneReview {
                 else require(row.getJSONArray("lineage").strings()==lineage){"The approved holdout lineage changed"}
             }
             val condition=when(profile){
+                "E04"->if(row.optJSONObject("target")?.has("path")==true)"tracked-sequence" else "independent-family"
+                "E08"->when {
+                    row.optJSONObject("target")?.optBoolean("absent")==true->"absent-object"
+                    row.optJSONObject("target")?.has("mask")==true->"foreground-mask"
+                    else->"independent-family"
+                }
                 "E06"->if(row.has("target")&&case.getJSONArray("argument").length()==0)"automatic-speech" else if(case.getJSONArray("notes").length()==0)"speech" else "singing"
                 "E09"->case.getString("argument")
                 else->"independent-family"
@@ -660,11 +666,11 @@ internal fun NexusPhoneReviewUi(pin:NexusPrivateReviewSource.Binding,refresh:sus
     Text(when(profile){
         "E01","E02"->"Choose unused references committed in the approved image holdout roster. Checks the 32 × 32 projection and native-resolution contrast, directional edges and chroma throughout the finished PNG."
         "E03"->"Measures mesh proportions, with topology, winding and skinning guards."
-        "E04"->"Use horizontal and vertical travel as fractions of the frame. Measures screen motion, not physical joints."
+        "E04"->"Use total travel or start with ‘path ’ and supply a cumulative x y offset after each transition, separated by /. Use fractions of the frame from the first position. Each format needs 12 independent families. This measures screen motion."
         "E05"->"Compares the exported WAV, pitch-class movement, accents and recurrence. Musical intent still needs separate judgment."
         "E06"->"Include both speech and singing. Acoustic checks do not certify words or speaker identity."
         "E07"->"Requires no loss of a correct answer and compares half Brier loss."
-        "E08"->"Checks foreground support against the annotated rectangle, not identity."
+        "E08"->"Enter a normalized box, ‘absent’ for a negative image, or a grid such as ‘mask 000/011/0?1’. Label background 0, foreground 1 and uncertain areas ?. Each format needs 12 independent families. These checks cover localization only."
         else->"Include a relational assertion for each chosen Knowledge kind. Checks proposals, not downstream Knowledge behavior."
     })
     OutlinedButton(enabled=active==null,onClick={sheet.launch(arrayOf("text/*","application/octet-stream"))}){
