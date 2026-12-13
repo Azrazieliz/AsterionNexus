@@ -154,9 +154,16 @@ internal object NexusKnowledgeFiles {
         require(p.uuid.matches(namespace)&&namespace!=producer.namespace&&profile.matches(Regex("K0[1-6]")))
         val records=candidate.getJSONObject("records")
         require(records.keys().asSequence().toSet()==setOf("objects","assertions","relations","mechanisms"))
-        val profileId=candidate.getJSONObject("exports").getJSONObject("asterion.profile").getString("object")
-        val actual=records.getJSONObject("objects").getJSONObject(profileId)
-        require(actual.getString("type")=="asterion:profile"&&actual.getJSONObject("payload").getJSONObject("operations").length()>0)
+        val extension=parents!=null&&profile=="K01"
+        val actual=if(extension){
+            require(candidate.getJSONObject("exports").keys().asSequence().toSet()==setOf("character.appearance","character.compare","character.observations"))
+            JSONObject()
+        }else{
+            val profileId=candidate.getJSONObject("exports").getJSONObject("asterion.profile").getString("object")
+            records.getJSONObject("objects").getJSONObject(profileId).also{
+                require(it.getString("type")=="asterion:profile"&&it.getJSONObject("payload").getJSONObject("operations").length()>0)
+            }
+        }
         val directory=folder(c,namespace)
         RandomAccessFile(File(directory,"write.lock"),"rw").use{handle->(handle.channel.tryLock()?:error("Knowledge revision already in progress")).use{
             val head=File(directory,"head.json")
@@ -183,6 +190,11 @@ internal object NexusKnowledgeFiles {
                     put("path",File(directory,"operative-target.asterion").path)
                     put("discovery",JSONObject().put("knowledgeProducer",JSONObject().put("namespace",producer.namespace)
                         .put("revision",producer.revision).put("sha256",producer.sha).put("resultSha256",p.digest(receipt))))
+                }
+                if(extension){
+                    require(old!=null&&old.has("title"))
+                    request.remove("discovery")
+                    request.put("characterObservation",true)
                 }
                 if(old!=null)request.put("baseFile",file(c,binding(old)).path).put("expectedRevision",expected)
                 // Generated Knowledge can supply bytes, never host files or keys.
@@ -228,13 +240,17 @@ internal object NexusKnowledgeFiles {
                         .put("producer",producer.namespace).put("producerRevision",producer.revision)
                         .put("qualityAccepted",false).put("previousRevision",expected?:JSONObject.NULL)
                     row.put("manifestChunk",manifest).put("producerSha256",producer.sha)
-                    if(profile=="K01"){
+                    if(extension){
+                        val source=checkNotNull(old)
+                        row.put("title",source.getString("title")).put("vocalEvidence",source.optBoolean("vocalEvidence"))
+                            .put("visual",true).put("comparison",candidate.getJSONObject("comparison"))
+                    }else if(profile=="K01"){
                         val payload=actual.getJSONObject("payload")
                         val name=payload.optJSONObject("data")?.optJSONObject("character")?.optJSONObject("identity")?.optString("canonicalForm")
                         if(!name.isNullOrBlank())row.put("title",name).put("vocalEvidence",
                             (payload.optJSONObject("content")?.optJSONArray("character.voice.samples")?.length()?:0)>=2&&deps.length()==0)
                     }
-                    if(parents!=null){
+                    if(parents!=null&&!extension){
                         val study=actual.getJSONObject("payload").getJSONObject("data").getJSONObject("visualStudy")
                         if(profile=="K05")row.put("artist",study.getJSONArray("originals").getJSONObject(1).getString("attribution"))
                         row.put("visual",true).put("title",study.getString("instruction")).put("comparison",study.getJSONObject("evaluation"))

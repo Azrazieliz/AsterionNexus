@@ -18,17 +18,23 @@ import java.util.UUID
 internal object NexusVisualKnowledge {
     private val files=NexusKnowledgeFiles
     private val p=NexusCorpusProtocol
-    private val roles=mapOf("K05" to "ArtistContrast","K06" to "Motion","K03" to "Layout","K04" to "Tone","K02" to "Affine")
-    fun list(c:Context,consumer:String="E09")=files.entries(c).filter{row->
-        if(consumer=="E06")row.optString("profile")=="K01"&&row.optBoolean("vocalEvidence")
+    private val roles=mapOf("K01" to "CharacterRegions","K05" to "ArtistContrast","K06" to "Motion","K03" to "Layout","K04" to "Tone","K02" to "Affine")
+    fun list(c:Context,consumer:String="E09"):List<JSONObject>{
+        val available=files.entries(c).filter{row->
+        if(consumer=="E09"&&row.optString("profile")=="K01")row.has("title")
+        else if(consumer=="E08")row.optString("profile")=="K01"&&row.optBoolean("visual")
+        else if(consumer=="E06")row.optString("profile")=="K01"&&row.optBoolean("vocalEvidence")
         else row.optBoolean("visual")&&when(consumer){
-            "E01","E02","E03"->row.optString("profile") in setOf("K02","K03","K04")
-            "E04"->row.optString("profile") in setOf("K02","K03","K04","K06")
+            "E01","E02"->row.optString("profile") in setOf("K01","K02","K03","K04")
+            "E03"->row.optString("profile") in setOf("K02","K03","K04")
+            "E04"->row.optString("profile") in setOf("K01","K02","K03","K04","K06")
             "E07"->(row.optJSONObject("comparison")?.optJSONObject("relations")?.optJSONArray("rules")?.length()?:0)>0
             "E05"->row.optString("profile")=="K05"
             "E09"->row.optString("profile") in roles
             else->false
         }
+        }
+        return if(consumer=="E08")available+NexusFirstFiles.entries(c).filter{it.optString("profile")=="K07"} else available
     }
     fun label(row:JSONObject)=row.getString("profile")+" · "+row.optString("title",row.getString("namespace")).take(80)+" · "+row.getString("revision").take(10)
 
@@ -101,12 +107,17 @@ internal object NexusVisualKnowledge {
         JSONObject(native.request(JSONObject().put("method","nativeInvoke").put("operation",name)
             .put("inputs",inputs).toString())).getJSONObject("result")
     private fun rule(native:NativePackage,profile:String):JSONObject{
-        val r=invoke(native,when(profile){"K06"->"motion.condition";"K05"->"artist.condition";else->"visual.condition"},JSONObject().put("strength",1)).getJSONObject("condition")
+        val r=invoke(native,when(profile){"K01"->"character.appearance";"K06"->"motion.condition";"K05"->"artist.condition";else->"visual.condition"},JSONObject().put("strength",1)).getJSONObject("condition")
         require(r.getDouble("strength")==1.0&&r.getJSONObject("model").getString("kind")==roles.getValue(profile))
         return r
     }
     fun checkOperation(native:NativePackage,profile:String){
         rule(native,profile)
+        if(profile=="K01"){
+            val record=invoke(native,"character.observations",JSONObject()).getJSONObject("observations")
+            require(record.getString("schema")=="asterion.character-regions/1"&&record.getJSONArray("originals").length()>=3)
+            return
+        }
         if(profile=="K05"){
             val tensor=JSONObject("""{"shape":[1,1,5],"values":[0,0.5,-0.5,0,0]}""")
             val result=invoke(native,"artist.apply",JSONObject().put("strength",1).put("sampleRate",16000).put("media",tensor)).getJSONObject("media")
@@ -158,8 +169,11 @@ internal object NexusVisualKnowledge {
             val root=metadata.getJSONObject("exports").getJSONObject("asterion.profile").getString("object")
             val objects=JSONObject(native.request(query("get").put("kind","objects").put("id",root).put("limit",1).toString())).getJSONArray("records")
             require(objects.length()==1)
-            val data=objects.getJSONObject(0).getJSONObject("payload").getJSONObject("data").getJSONObject("visualStudy")
+            val payload=objects.getJSONObject(0).getJSONObject("payload")
+            val data=if(pin.profile=="K01")invoke(native,"character.observations",JSONObject()).getJSONObject("observations")
+                else payload.getJSONObject("data").getJSONObject("visualStudy")
             require(data.getString("schema") in when(pin.profile){
+                "K01"->setOf("asterion.character-regions/1")
                 "K05"->setOf("asterion.artist-contrast/1")
                 "K06"->setOf("asterion.visual-transfer/1","asterion.motion-phase/1")
                 else->setOf("asterion.visual-transfer/1")
@@ -167,6 +181,11 @@ internal object NexusVisualKnowledge {
             checkPins(metadata.getJSONArray("dependencies"),data.getJSONArray("parents"))
             val rule=rule(native,pin.profile).put("profile",pin.profile).put("namespace",pin.namespace)
                 .put("revision",pin.revision).put("sha256",pin.sha).put("manifestChunk",metadata.getString("manifestChunk"))
+            if(pin.profile=="K01"){
+                val identity=payload.getJSONObject("data").getJSONObject("character").getJSONObject("identity").getString("canonicalForm")
+                require(rule.getJSONObject("model").getString("identity")==identity&&identity==row.getString("title"))
+                rule.put("profileObject",root).put("identityObject",payload.getJSONObject("content").getJSONArray("character.identity").getString(0))
+            }
             Study(data,rule)
         }
     }
@@ -210,8 +229,120 @@ internal object NexusVisualKnowledge {
         return JSONArray(roles.keys.mapNotNull{byRole[it]})
     }
 
+    // The first observation always comes from the signed canonical slot.
+    // User-selected alternates cannot replace it or the identity authority.
+    private fun canonical(c:Context,row:JSONObject,signal:CancellationSignal):JSONObject{
+        val pin=files.binding(row)
+        require(pin.profile=="K01")
+        return read(c,pin,signal){native->
+            fun query(op:String)=JSONObject().put("method","nativeQuery").put("operation",op)
+                .put("namespace",pin.namespace).put("revision",pin.revision)
+            fun get(id:String):JSONObject{
+                val reply=JSONObject(native.request(query("get").put("kind","objects").put("id",id).put("limit",1).toString()))
+                val records=reply.getJSONArray("records")
+                require(records.length()==1&&records.getJSONObject(0).getString("id")==id)
+                return records.getJSONObject(0).getJSONObject("payload")
+            }
+            val metadata=JSONObject(native.request(query("manifestMetadata").put("manifestChunk",row.getString("manifestChunk")).toString()))
+            require(metadata.getBoolean("complete")&&metadata.getString("profile")=="K01"&&metadata.getJSONArray("dependencies").length()==0)
+            val root=get(metadata.getJSONObject("exports").getJSONObject("asterion.profile").getString("object"))
+            val identity=root.getJSONObject("data").getJSONObject("character").getJSONObject("identity").getString("canonicalForm")
+            val content=root.getJSONObject("content")
+            require(identity==row.getString("title")&&get(content.getJSONArray("character.identity").getString(0)).getString("canonicalForm")==identity)
+            val illustration=get(content.getJSONArray("character.canonical").getString(0))
+            val resource=illustration.getString("resource")
+            val descriptor=get(resource)
+            val codec=when(descriptor.getString("mime")){
+                "image/png"->"png"
+                "image/jpeg"->"jpeg"
+                "image/webp"->"webp"
+                else->error("A retained PNG, JPEG or WebP canonical illustration is required")
+            }
+            val projection=JSONObject(native.request(query("conditionImage").put("id",resource).put("codec",codec)
+                .put("conditioningChannels",4).put("conditioningExtent",JSONArray().put(32).put(32))
+                .put("maximumSourceBytes",128*1024*1024).put("maximumPixels",16777216).toString()))
+            val digest=descriptor.getString("sha256")
+            require(projection.getString("sourceSha256")==digest)
+            val pixels=projection.getJSONObject("pixels")
+            require(pixels.getJSONArray("shape").toString()=="[1,4,32,32]")
+            val values=pixels.getJSONArray("values")
+            val bytes=ByteArray(4096){k->
+                val x=values.getDouble((k%4)*1024+k/4)
+                require(x.isFinite())
+                Math.round((x.coerceIn(-1.0,1.0)+1.0)*127.5).toByte()
+            }
+            JSONObject().put("sha256",digest).put("canonicalResourceSha256",digest)
+                .put("rgba",p.hex(bytes)).put("resource",resource)
+        }
+    }
+
+    private fun comparison(c:Context,rows:List<JSONObject>,signal:CancellationSignal):JSONArray{
+        val catalogs=rows.filter{it.optString("profile")=="K07"}
+        val subjects=rows.filter{it.optString("profile")=="K01"}
+        require(subjects.size in 1..12&&catalogs.size<=1){"Choose 1–12 Characters and at most one K07 reference"}
+        val rules=subjects.map{study(c,it,signal).rule}
+        if(catalogs.isEmpty())return JSONArray(rules)
+        // First editions are inspection-only. Read the canonical index in
+        // place, with neither computation nor editing enabled.
+        val catalog=catalogs.single()
+        val pin=NexusFirstFiles.binding(catalog)
+        val receipt=NexusFirstFiles.receipt(c,pin.key)
+        require(NexusFirstFiles.binding(receipt)==pin&&pin.profile=="K07")
+        val admission=NexusNativeTaskOptions.parse(receipt.getJSONObject("opening").toString())
+        val options=p.copy(admission.trust).put("compute",false).put("edit",false).put("revision",pin.revision)
+            .put("preservedBaselineSha256",pin.sha)
+        NexusNativeTaskOptions.applyOpeningGrant(options,admission)
+        NativePackage.openEmbedded(NexusPrivateReviewSource.file(c,pin),options.toString(),NexusNativeHost.workspaceLibrary(c)).use{native->
+            signal.setOnCancelListener(native::cancel)
+            try{
+                for(rule in rules){
+                    signal.throwIfCanceled()
+                    val id=rule.getJSONObject("model").getString("identity")
+                    require(id.matches(Regex("CH[0-9]{6,}"))){"K07 comparison requires an enrolled CH identity"}
+                    val query=JSONObject().put("method","nativeQuery").put("namespace",pin.namespace).put("revision",pin.revision)
+                        .put("operation","canonicalCatalog").put("mode","get").put("canonicalNamespace","CH").put("canonicalId",id)
+                    val response=JSONObject(native.request(query.toString()))
+                    require(response.getString("canonicalAuthority")=="pinned-signed-K07"&&response.getString("revision")==pin.revision&&
+                        response.getString("namespace")==pin.namespace&&response.getBoolean("complete")&&!response.getBoolean("ownerWrite"))
+                    val entries=response.getJSONArray("entries")
+                    require(entries.length()<=1)
+                    val entry=entries.optJSONObject(0)
+                    val source=entry?.optJSONObject("character")
+                    val association=when{
+                        entry==null->"unavailable"
+                        entry.getString("canonicalId")!=id||entry.getString("identity")!=id->error("K07 identity differs")
+                        entry.optString("lifecycle")!="active"->"inactive"
+                        entry.optString("associationStatus")!="associated"->"unconfirmed"
+                        source==null||source.optString("namespace")!=rule.getString("namespace")||
+                            source.optString("revision")!=rule.getString("revision")||
+                            source.optString("object") !in setOf(rule.getString("profileObject"),rule.getString("identityObject"))->"different-revision-or-object"
+                        else->"exact"
+                    }
+                    val result=JSONObject().put("namespace",pin.namespace).put("revision",pin.revision)
+                        .put("sha256",pin.sha).put("association",association).put("entryDigest",entry?.optString("entryDigest"))
+                    if(association=="exact"){
+                        val attributes=checkNotNull(entry).getJSONObject("attributes")
+                        val known=JSONObject()
+                        val disputes=JSONArray()
+                        for(family in attributes.keys()){
+                            val attribute=attributes.getJSONObject(family)
+                            when(attribute.getString("status")){
+                                "known"->if((attribute.optJSONArray("evidence")?.length()?:0)>0)known.put(family,attribute.optJSONArray("values"))
+                                "conflicted"->disputes.put(family)
+                            }
+                        }
+                        result.put("canonicalAttributes",known).put("conflicts",disputes)
+                    }
+                    rule.put("taxonomy",result)
+                }
+            }finally{signal.setOnCancelListener(null)}
+        }
+        return JSONArray(rules)
+    }
+
     fun production(c:Context,consumer:String,selected:List<JSONObject>,signal:CancellationSignal):JSONArray{
         if(selected.isEmpty())return JSONArray()
+        if(consumer=="E08")return comparison(c,selected,signal)
         if(consumer=="E07"){
             val all=resolve(c,selected,signal)
             val rules=JSONArray()
@@ -263,10 +394,16 @@ internal object NexusVisualKnowledge {
     fun create(c:Context,type:String,brief:String,uris:List<Uri>,prior:JSONObject?,reuse:List<JSONObject>,signal:CancellationSignal,fps:Int,artist:String,documents:List<Uri>,progress:(String)->Unit):JSONObject{
         require(type in roles&&brief.isNotBlank()&&brief.length<=4096&&(uris.isNotEmpty()||(prior!=null&&documents.isNotEmpty())))
         val creator=checkNotNull(NexusIntegratedExecutables.reconcile(c,"E09",signal)){"File Creator needs a learned revision"}
-        val predecessor=prior?.let{require(it.getString("profile")==type);study(c,it,signal)}
+        val base=if(type=="K01")canonical(c,requireNotNull(prior){"Select a retained signed Character"},signal)else null
+        val predecessor=prior?.takeIf{it.optBoolean("visual")}?.let{require(it.getString("profile")==type);study(c,it,signal)}
         val previous=predecessor?.record
         require(previous==null||reuse.isEmpty()){"Revisions preserve all existing dependencies"}
         val originals=previous?.getJSONArray("originals")?:JSONArray()
+        if(base!=null){
+            if(originals.length()==0)originals.put(base)
+            else require(originals.getJSONObject(0).getString("rgba")==base.getString("rgba")&&
+                originals.getJSONObject(0).getString("sha256")==base.getString("sha256")){"Canonical appearance changed"}
+        }
         require(originals.length()+uris.size<=16){"A study holds up to 16 originals"}
         if(type=="K06"&&previous!=null)require(previous.getJSONObject("evaluation").getJSONObject("motion").getInt("clockHz")==fps){"Match the existing frame rate"}
         if(type=="K05"){
@@ -310,7 +447,11 @@ internal object NexusVisualKnowledge {
             .put("derivative",type).put("target",namespace).put("instruction",brief.trim())
             .put("fps",fps).put("originals",originals).put("parents",parents)
         if(written.length()>0)request.put("written",written)
-        predecessor?.let{request.put("predecessor",it.rule)}
+        if(type=="K01"){
+            val original=checkNotNull(prior)
+            request.put("identity",original.getString("title")).put("predecessor",JSONObject()
+                .put("profile","K01").put("namespace",namespace).put("revision",original.getString("revision")))
+        }else predecessor?.let{request.put("predecessor",it.rule)}
         val raw=read(c,creator.binding,signal){it.request(request.toString())}
         val candidate=Json.parseToJsonElement(raw).jsonObject.toMutableMap()
         require(candidate.getValue("namespace").jsonPrimitive.content==namespace&&candidate.getValue("derivative").jsonPrimitive.content==type)

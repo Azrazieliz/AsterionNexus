@@ -154,6 +154,7 @@ class NexusExecutableResultsActivity:ComponentActivity(){
                         HorizontalDivider()
                         Text(file.name,style=MaterialTheme.typography.titleMedium)
                         Text(file.mime+" · "+file.bytes+" bytes",style=MaterialTheme.typography.bodySmall)
+                        if(profile=="E08"&&file.mime=="application/json")IdentificationEvidence(applicationContext,file)
                         Row{
                             TextButton(enabled=!busy&&selected==null&&selectedKnowledge==null,onClick={
                                 val uri=NexusIntegratedResults.uri(this@NexusExecutableResultsActivity,file)
@@ -171,5 +172,57 @@ class NexusExecutableResultsActivity:ComponentActivity(){
                 }
             }
         }}
+    }
+}
+
+@Composable
+private fun IdentificationEvidence(context:Context,file:NexusIntegratedResults.Saved){
+    var expanded by remember(file){mutableStateOf(false)}
+    var comparisons by remember(file){mutableStateOf(emptyList<org.json.JSONObject>())}
+    var detail by remember(file){mutableStateOf("")}
+    TextButton(onClick={expanded=!expanded}){Text(if(expanded)"Hide comparisons" else "Review Character comparisons")}
+    if(!expanded)return
+    LaunchedEffect(file){
+        try{
+            comparisons=withContext(Dispatchers.IO){
+                val results=NexusIntegratedResults
+                val source=results.resolve(context,results.uri(context,file)).second
+                require(file.bytes in 1..8L*1024*1024)
+                results.verify(source,file)
+                val records=org.json.JSONObject(source.readText()).getJSONArray("records")
+                buildList{
+                    for(i in 0 until records.length()){
+                        val evidence=records.getJSONObject(i).optJSONObject("payload")?.optJSONObject("appearanceComparison")?:continue
+                        require(!evidence.getBoolean("canonicalWrite")&&evidence.getBoolean("requiresIndependentIdentification"))
+                        val rows=evidence.getJSONArray("comparisons")
+                        for(j in 0 until rows.length())add(rows.getJSONObject(j))
+                    }
+                }
+            }
+            if(comparisons.isEmpty())detail="No Character region comparison retained for this observation."
+        }catch(e:Exception){detail=e.message?:"Evidence unavailable"}
+    }
+    if(detail.isNotEmpty())Text(detail)
+    for(row in comparisons){
+        Text(row.getString("candidate")+" · uncalibrated comparison",style=MaterialTheme.typography.titleMedium)
+        val regions=row.getJSONArray("regions")
+        Text("${regions.length()} corresponding regions · ${row.getJSONArray("missing").length()} unresolved")
+        Text("${row.getInt("preservedContacts")} preserved contacts · ${row.getInt("disruptedContacts")} disrupted")
+        for(i in 0 until regions.length()){
+            val match=regions.getJSONObject(i)
+            val delta=match.getDouble("colorDistance")
+            val spread=match.getDouble("observedSpread")
+            Text("Region ${match.getInt("region")+1} · "+String.format("RGB distance %.3f · source variation %.3f",delta,spread))
+        }
+        row.optJSONObject("taxonomy")?.let{authority->
+            Text("K07 · "+authority.getString("revision").take(12)+" · "+authority.getString("association"))
+            authority.optJSONArray("conflicts")?.let{conflicts->
+                if(conflicts.length()>0)Text("Disputed families · "+(0 until conflicts.length()).joinToString{conflicts.getString(it)})
+            }
+            authority.optJSONObject("canonicalAttributes")?.let{known->
+                Text("Evidence-backed canonical families · ${known.length()}. These describe the candidate only.")
+            }
+        }
+        Text("No identity decision or taxonomy change follows from this comparison.")
     }
 }

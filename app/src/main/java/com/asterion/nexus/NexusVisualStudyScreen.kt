@@ -49,6 +49,7 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
             TextButton(onClick={activity.finish()}){Text("‹  Workspace")}
             Text(NexusAstraExecutables.knowledge.getValue(type),style=MaterialTheme.typography.headlineSmall)
             Text(when(type){
+                "K01"->"Select an existing Character and add at least two opaque alternate views. File Creator anchors the comparison to its signed canonical illustration. Use the full workspace to construct a new Character."
                 "K05"->"Add three or four pairs of comparable WAV recordings, up to 64 KiB each. Choose a control followed by an attributed work with matched material and medium. The final pair is for comparison."
                 "K06"->"Add 4–16 consecutive frames in time order. Learn movement and pauses from reversible 32 × 32 block matches."
                 "K02"->"Learn colour and local detail corrections. Add three or more aligned before and after pairs, in alternating order."
@@ -59,7 +60,7 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
                 label={Text("Artist credited by the supplied source")},enabled=enabled&&prior==null)
             else if(type=="K06")OutlinedTextField(value=fps,onValueChange={fps=it.filter(Char::isDigit).take(3)},
                 label={Text("Source frames per second (1–240)")},enabled=enabled&&prior==null)
-            else Text("Use opaque images. File Creator studies colour at 32 × 32 and structure at up to 64 × 64 and reserves the final example or pair for comparison.")
+            else if(type!="K01")Text("Use opaque images. File Creator studies colour at 32 × 32 and structure at up to 64 × 64 and reserves the final example or pair for comparison.")
             TextButton(enabled=enabled,onClick=other){Text("Open the full File Creator workspace")}
             for(row in available.filter{it.getString("profile")==type}){
                 OutlinedButton(enabled=enabled,onClick={
@@ -97,7 +98,7 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
                 }
             }
             if(enabled){
-                Button(enabled=brief.isNotBlank()&&(uris.isNotEmpty()||(prior!=null&&documents.isNotEmpty()))&&(type!="K05"||artist.isNotBlank())&&(type!="K06"||(fps.toIntOrNull()?:0) in 1..240),onClick={
+                Button(enabled=(type!="K01"||prior!=null)&&brief.isNotBlank()&&(uris.isNotEmpty()||(prior!=null&&documents.isNotEmpty()))&&(type!="K05"||artist.isNotBlank())&&(type!="K06"||(fps.toIntOrNull()?:0) in 1..240),onClick={
                     val signal=CancellationSignal()
                     active=signal
                     message=""
@@ -113,7 +114,8 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
                             documents=emptyList()
                             reuse=emptyList()
                             val comparison=row.getJSONObject("comparison")
-                            if(type=="K05")message="Recorded user attribution. Independent authorship and intent remain unknown."
+                            if(type=="K01")message="Appearance comparison retained. Canonical identity and original representations are unchanged."
+                            else if(type=="K05")message="Recorded user attribution. Independent authorship and intent remain unknown."
                             else if(type=="K06")message="Motion retained. Timing transfer remains unqualified."
                             else{
                             val best=comparison.getJSONArray("alternatives").getJSONObject(comparison.getInt("selected"))
@@ -140,6 +142,10 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
                         Text(band+" · "+if(d==0.0)"insufficient agreement" else String.format("%+.2f dB",d*20/kotlin.math.ln(10.0)))
                     }
                     Text("The difference may include recording conditions and genre conventions.")
+                }
+                report.optJSONObject("appearance")?.let{study->
+                    Text("Recurring appearance · ${study.getInt("supported")} of ${study.getInt("regions")} regions")
+                    Text("${study.getJSONArray("contacts").length()} contacts in the canonical image. Body part labels and hidden surfaces remain unresolved.")
                 }
                 report.optJSONObject("relations")?.let{graph->
                     val rules=graph.getJSONArray("rules")
