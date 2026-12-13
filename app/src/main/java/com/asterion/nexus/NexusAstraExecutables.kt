@@ -87,7 +87,7 @@ internal fun NexusExecutableChooser(modes: List<NexusAstraProfiles.Mode>, modifi
         item {
             Text("Astra", style = type.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Text("Executables", style = type.headlineSmall)
-            Text("Choose a workspace. A file type alone isn’t an acquired Executable.",
+            Text("Choose an integrated intelligence to use or train.",
                 Modifier.padding(vertical = 10.dp), style = type.bodyMedium)
         }
         items(modes, key = { it.profile }) { mode ->
@@ -165,117 +165,62 @@ internal fun NexusKnowledgeChoices(activity: Activity, close: () -> Unit) {
 
 @Composable
 internal fun NexusExecutableCommands(mode: NexusAstraProfiles.Mode, project: String, idle: Boolean,
-                                     all: () -> Unit, pick: () -> Unit) {
+                                     all: () -> Unit, open: (NexusIntegratedExecutables.Revision) -> Unit) {
     val activity = LocalContext.current as Activity
     val app = activity.applicationContext
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    val scope = rememberCoroutineScope()
-    val type = MaterialTheme.typography
     val profile = mode.profile
-    var creating by remember(profile) { mutableStateOf(false) }
     var epoch by remember { mutableIntStateOf(0) }
-    var saved by remember(profile) { mutableStateOf<NexusAstraExecutables.Saved?>(null) }
-    var reading by remember(profile) { mutableStateOf<CancellationSignal?>(null) }
-    var message by remember(profile) { mutableStateOf("") }
-    val ready = idle && reading == null
+    var status by remember(profile) { mutableStateOf<NexusIntegratedExecutables.Status?>(null) }
+    var current by remember(profile) { mutableStateOf<NexusIntegratedExecutables.Revision?>(null) }
+    var failure by remember(profile) { mutableStateOf("") }
+    var knowledge by remember(profile) { mutableStateOf(false) }
+    if (knowledge) NexusKnowledgeChoices(activity) { knowledge = false }
     DisposableEffect(lifecycle, profile) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) epoch++
-            if (event == Lifecycle.Event.ON_STOP) reading?.cancel()
-        }
+        val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_RESUME) epoch++ }
         lifecycle.addObserver(observer)
-        onDispose { lifecycle.removeObserver(observer); reading?.cancel() }
+        onDispose { lifecycle.removeObserver(observer) }
     }
     LaunchedEffect(profile, epoch) {
-        saved = null
-        try { saved = withContext(Dispatchers.IO) { NexusAstraExecutables.index(app, profile) } }
-        catch (e: CancellationException) { throw e }
-        catch (_: Exception) { saved = NexusAstraExecutables.Saved(emptyList(), 1) }
-    }
-
-    fun open(pin: Binding) {
-        if (reading != null || pin.profile != profile || !idle) return
         val signal = CancellationSignal()
-        reading = signal
-        message = "Checking the selected revision…"
-        scope.launch {
-            try {
-                val intent = withContext(Dispatchers.IO) {
-                    NexusAstraExecutables.opening(app, pin, signal) { label ->
-                        activity.runOnUiThread { if (reading === signal && !signal.isCanceled) message = label }
-                    }
-                }
-                signal.throwIfCanceled()
-                if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
-                    activity.startActivity(intent)
-                    message = ""
-                } else message = "Return to the workspace and reopen this revision."
-            } catch (e: CancellationException) { throw e }
-            catch (_: LinkageError) { message = "The native runtime could not load." }
-            catch (_: Exception) {
-                message = if (signal.isCanceled) "Stopped." else "This exact revision couldn’t be verified. No alternate file was opened."
-            } finally { if (reading === signal) reading = null }
-        }
+        status = null
+        try {
+            current = withContext(Dispatchers.IO) { NexusIntegratedExecutables.reconcile(app, profile, signal) }
+            status = withContext(Dispatchers.IO) { NexusIntegratedExecutables.status(app, profile, signal) }
+            failure = ""
+        } catch (cancel: CancellationException) { signal.cancel(); throw cancel }
+        catch (_: LinkageError) { failure = "The native runtime is unavailable." }
+        catch (problem: Exception) { failure = problem.message ?: "This intelligence could not initialize." }
     }
-
-    if (creating) NexusKnowledgeChoices(activity) { creating = false }
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        TextButton(onClick = all, enabled = ready) { Text("‹  All Executables") }
-        Text(profile + "  /  " + mode.title, style = type.titleLarge)
-        Text(project, style = type.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        if (profile == "E09") {
-            Button(onClick = { creating = true }, enabled = ready, modifier = Modifier.fillMaxWidth()) { Text("New Knowledge") }
-            Text("Local evidence can be prepared without E09. Construction through E09 needs a matching signed run.",
-                style = type.bodyMedium)
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        TextButton(onClick = all, enabled = idle) { Text("‹  All Executables") }
+        Text(mode.title, style = MaterialTheme.typography.headlineSmall)
+        Text(project, style = MaterialTheme.typography.bodyMedium)
+        val observed = status
+        if (observed == null && failure.isBlank()) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (failure.isNotBlank()) Text(failure, color = MaterialTheme.colorScheme.error)
+        if (observed != null) {
+            Text(when (observed.phase) {
+                NexusIntegratedExecutables.Phase.INITIALIZING -> "Initializing…"
+                NexusIntegratedExecutables.Phase.NEEDS_LEARNING -> "Initialized · learned state needed"
+                NexusIntegratedExecutables.Phase.READY -> "Ready"
+                NexusIntegratedExecutables.Phase.LEARNING -> "Learning · previous usable state retained"
+                NexusIntegratedExecutables.Phase.INTERRUPTED -> "Learning paused · checkpoint retained"
+                NexusIntegratedExecutables.Phase.UNAVAILABLE -> "Unavailable"
+            }, style = MaterialTheme.typography.titleMedium)
+            if (observed.detail.isNotBlank()) Text(observed.detail)
         }
-        if (profile == "E08") {
-            TextButton(onClick = {
-                activity.startActivity(Intent(activity, NexusNativeReferenceActivity::class.java))
-            }, enabled = ready) { Text("Review retained reference pairs") }
-        }
-        OutlinedButton(onClick = pick, enabled = ready, modifier = Modifier.fillMaxWidth()) {
-            Text("Open " + profile + " .asterion file")
-        }
-        val matches = saved
-        if (matches == null || reading != null) LinearProgressIndicator(Modifier.fillMaxWidth())
-        if (message.isNotBlank()) Text(message, style = type.bodyMedium)
-        if (reading != null) TextButton(onClick = { reading?.cancel() }) { Text("Stop verification") }
-        if (matches != null) {
-            if (matches.unavailable > 0) TextButton(onClick = { epoch++ }, enabled = ready) {
-                Text("Some editions couldn’t be indexed. Retry")
-            }
-            if (matches.files.isEmpty()) Text("No " + profile + " edition indexed in saved packs or first editions.",
-                style = type.bodyMedium)
-            else {
-                Text("Saved editions · independent of projects", style = type.labelLarge)
-                matches.files.forEach { pin ->
-                    TextButton(onClick = { open(pin) }, enabled = ready) {
-                        Text((if (pin.kind == "pack") "Verify pack and open" else "Inspect private edition") +
-                            " · " + pin.revision.take(16))
-                    }
-                }
-            }
-        }
-        TextButton(enabled = ready, onClick = {
-            activity.startActivity(NexusFirstFilesActivity.forExecutable(activity, profile))
-        }) { Text(if (profile == "E07") "Writing acquisition & first edition"
-            else "First edition · check saved " + profile + " runs") }
-        if (matches != null) {
-            if (matches.componentStudy)
-                Text("Private study · " + NexusCreatorFit.component(profile), style = type.bodyMedium)
-            else Text("This runtime cannot train a new component.", style = type.bodyMedium)
-        }
-        if (profile == "E09" && matches?.constructions == true)
-            TextButton(enabled = ready, onClick = {
-                activity.startActivity(NexusCreatorActivity.forConstructions(activity))
-            }) { Text("Inspect construction studies") }
-        if (matches != null && profile in NexusCreatorJobs.studyProfiles && matches.hasStudy != false)
-            TextButton(enabled = ready, onClick = {
-                activity.startActivity(NexusCreatorActivity.forStudies(activity, profile))
-            }) { Text(if (matches.hasStudy == true) "Inspect " + profile + " private studies"
-                else "Couldn’t read all studies. Check jobs") }
-        TextButton(enabled = ready, onClick = {
-            activity.startActivity(NexusCreatorActivity.forType(activity, profile))
-        }) { Text(if (matches?.componentStudy == true) "Prepare inputs for " + profile else "Prepare " + profile + " evidence") }
+        val selected = current
+        if (selected != null) Button(onClick = { open(selected) }, enabled = idle,
+            modifier = Modifier.fillMaxWidth()) { Text("Use " + mode.title) }
+        if (profile == "E09") Button(onClick = { knowledge = true }, enabled = idle,
+            modifier = Modifier.fillMaxWidth()) { Text("Create Knowledge") }
+        OutlinedButton(onClick = {
+            activity.startActivity(NexusExecutableLearningActivity.intent(activity, profile))
+        }, enabled = idle, modifier = Modifier.fillMaxWidth()) { Text("Learn from approved originals") }
+        if (profile == "E08") TextButton(onClick = {
+            activity.startActivity(Intent(activity, NexusNativeReferenceActivity::class.java))
+        }, enabled = idle) { Text("Review reference pairs") }
+        TextButton(onClick = { epoch++ }, enabled = idle) { Text("Refresh state") }
     }
 }

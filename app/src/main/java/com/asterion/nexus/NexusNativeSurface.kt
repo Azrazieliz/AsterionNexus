@@ -80,6 +80,7 @@ internal class NexusNativeSurface(
     private var privateReview:NexusPrivateReviewSource.Binding?=null
     private var privateTrust:JSONObject?=null
     private val packedExecutable get()=privateReview?.kind=="pack"
+    private val integratedExecutable get()=privateReview?.kind=="integrated"
     private var busy=false
     private var compute=false
     private var productionTrust:NexusNativeOpeningSettings.Saved?=null
@@ -97,7 +98,9 @@ internal class NexusNativeSurface(
         if(selected.authority==packageName+".native-review"){
             try{
                 privateReview=NexusPrivateReviewSource.parse(this,selected)
-                privateTrust=NexusNativeDocumentSession.validatedTrust(intent.getStringExtra("reviewPublicTrust")
+                if(integratedExecutable){
+                    NexusIntegratedExecutables.retained(this,checkNotNull(privateReview))
+                }else privateTrust=NexusNativeDocumentSession.validatedTrust(intent.getStringExtra("reviewPublicTrust")
                     ?:throw IOException("Exact public trust is required for private review"))
             }catch(e:Exception){finish();return}
         }
@@ -202,7 +205,11 @@ internal class NexusNativeSurface(
         // A recreated Activity recovers the exact previously displayed
         // revision, not whatever newer revision happens to be available.
         // Never restore trust, signing, task or compute grants from a Bundle.
-        open(null,retainedRevision())
+        if(integratedExecutable){
+            action.visibility=android.view.View.GONE
+            dependencyAction.visibility=android.view.View.GONE
+        }
+        open(null,if(integratedExecutable)privateReview?.revision else retainedRevision())
     }
     // A retry after a transient opening error must not silently open a
     // newer provider revision. A fresh explicit selection owns a new pin.
@@ -328,6 +335,7 @@ internal class NexusNativeSurface(
                 dependencyAction.isEnabled=!compute
                 action.text=if(compute)"Disable computation" else if(session==null)"Retry" else "Enable computation"
                 status.text=failure?.message?:when{
+                    integratedExecutable->if(compute)"Ready · "+privateReview?.profile else "Intelligence unavailable"
                     packedExecutable->if(compute)"Executable · trusted computation · read-only original" else "Executable · inspection only · computation disabled"
                     privateReview?.kind=="first"->"Private first edition · inspection only · benchmark not implied"
                     privateReview?.kind=="candidate"->"Private signed candidate · independent acceptance pending"
@@ -362,7 +370,7 @@ internal class NexusNativeSurface(
                 false
             }
         }
-        if(privateReview!=null&&(!packedExecutable||!session.compute)){
+        if(privateReview!=null&&!integratedExecutable&&(!packedExecutable||!session.compute)){
             view=surface
             panel.addView(surface,LinearLayout.LayoutParams(-1,-1))
             return

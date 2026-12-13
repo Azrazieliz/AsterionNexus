@@ -36,19 +36,25 @@ internal class NexusNativeDocumentSession private constructor(
         fun open(context:Context,uri:Uri,grant:NexusNativeTaskOptions.Admission?,expectedRevision:String?,
                  signal:CancellationSignal,durable:Boolean=false,dependencies:List<Uri> = emptyList(),
                  inspectionTrust:JSONObject?=null,productionProject:String?=null):NexusNativeDocumentSession{
-            require(inspectionTrust==null||grant==null&&!durable&&dependencies.isEmpty()&&
+            val integrated=if(uri.authority==context.packageName+".native-review")
+                NexusPrivateReviewSource.parse(context,uri).takeIf{it.kind=="integrated"} else null
+            val owner=if(integrated!=null){
+                require(grant==null&&inspectionTrust==null&&!durable&&expectedRevision==integrated.revision)
+                NexusIntegratedExecutables.retained(context,integrated).admission
+            }else grant
+            require(inspectionTrust==null||owner==null&&!durable&&dependencies.isEmpty()&&
                 uri.authority==context.packageName+".native-review"&&expectedRevision!=null){"Private review is inspection-only"}
             require(!durable||grant!=null&&expectedRevision!=null){"Inspect and explicitly authorize the exact task receiver first"}
             val options=if(inspectionTrust!=null)validatedTrust(inspectionTrust.toString())
-                else if(grant==null)JSONObject().put("inspectUntrusted",true)
-                else JSONObject(grant.trust.toString()).put("compute",true)
+                else if(owner==null)JSONObject().put("inspectUntrusted",true)
+                else JSONObject(owner.trust.toString()).put("compute",true)
             if(expectedRevision!=null)options.put("revision",expectedRevision)
             if(uri.authority==context.packageName+".native-review"){
                 val b=NexusPrivateReviewSource.parse(context,uri)
-                require(inspectionTrust!=null || (b.kind=="pack" && grant!=null && !durable)) {
+                require(inspectionTrust!=null || (b.kind=="pack" && owner!=null && !durable) || integrated!=null) {
                     "Private documents require explicit inspection or a separate pack computation grant"
                 }
-                if(b.kind=="first" || b.kind=="pack"){
+                if(b.kind=="first" || b.kind=="pack" || b.kind=="integrated"){
                     require(expectedRevision==b.revision)
                     options.put("preservedBaselineSha256",b.sha)
                     if(b.kind=="pack"&&inspectionTrust!=null)
@@ -57,14 +63,14 @@ internal class NexusNativeDocumentSession private constructor(
             }
             signal.throwIfCanceled()
             NexusNativeHost.initialize(context)
-            if(grant!=null)NexusNativeHost.configureTrustedCompute(context,options,grant)
+            if(owner!=null)NexusNativeHost.configureTrustedCompute(context,options,owner)
             val client=NexusCorpusClient.embedded(context.applicationContext)
             var document:DocumentPackage?=null
             var pins:NexusNativeTaskOptions.DependencyPins?=null
             try{
                 signal.throwIfCanceled()
                 client.capabilities()
-                if(grant!=null&&dependencies.isNotEmpty()){
+                if(owner!=null&&dependencies.isNotEmpty()){
                     pins=NexusNativeTaskOptions.DependencyPins.open(context,dependencies,signal)
                     options.put("dependencies",pins.bindings)
                 }
@@ -85,7 +91,7 @@ internal class NexusNativeDocumentSession private constructor(
                     val inspection=JSONObject(native.request("{\"method\":\"inspect\"}"))
                     if(expectedRevision!=null&&inspection.getString("revision")!=expectedRevision)
                         throw IOException("The original changed. Reopen it before enabling computation.")
-                    if(grant!=null&&(!capabilities.optBoolean("compute")||capabilities.optString("authority")!="Authorized"))
+                    if(owner!=null&&(!capabilities.optBoolean("compute")||capabilities.optString("authority")!="Authorized"))
                         throw IOException("Native runtime did not grant independently trusted computation")
                     if(options.has("preservedBaselineSha256"))require(
                         capabilities.get("preservedBaselineSha256")==options.get("preservedBaselineSha256")&&
@@ -95,7 +101,7 @@ internal class NexusNativeDocumentSession private constructor(
                         capabilities.optBoolean("edit")||capabilities.optBoolean("compute")))
                         throw IOException("Private review requires exact trusted read-only native inspection")
                     signal.throwIfCanceled()
-                    return NexusNativeDocumentSession(client,opened,pins,inspection,capabilities.optBoolean("compute"),durable,grant?.resources?.getLong("read_bytes")?:0L)
+                    return NexusNativeDocumentSession(client,opened,pins,inspection,capabilities.optBoolean("compute"),durable,owner?.resources?.getLong("read_bytes")?:0L)
                 }finally{signal.setOnCancelListener(null)}
             }catch(failure:Throwable){
                 try{document?.close()}catch(cleanup:Throwable){failure.addSuppressed(cleanup)}

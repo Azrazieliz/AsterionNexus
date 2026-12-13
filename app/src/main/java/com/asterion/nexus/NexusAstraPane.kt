@@ -63,11 +63,14 @@ internal object NexusAstraProfiles {
         return
     }
     val mode=modes.firstOrNull{it.id==modeId}?:modes.first()
+    val integrated=mode.profile in NexusIntegratedExecutables.profiles
     var projectId by rememberSaveable{mutableStateOf(prefs.getString("project","").orEmpty())}
     val workspace=NexusAstraRecents.workspaceKey(specialist,mode.id,projectId)
     // Preferences own workspace selection; saved composition state cannot
     // restore a different project's file over an explicitly chosen recent.
-    var selectedUri by remember(workspace){mutableStateOf(prefs.getString("file:$workspace","").orEmpty())}
+    var selectedUri by remember(workspace){mutableStateOf(prefs.getString("file:$workspace","").orEmpty().takeIf {
+        !integrated || runCatching { NexusPrivateReviewSource.parse(activity,Uri.parse(it)).kind=="integrated" }.getOrDefault(false)
+    }.orEmpty())}
     var selectedRevision by remember(workspace){mutableStateOf(prefs.getString("revision:$workspace",null))}
     var selectionVersion by remember(workspace){mutableIntStateOf(0)}
     var pendingWorkspace by rememberSaveable{mutableStateOf<String?>(null)}
@@ -107,6 +110,35 @@ internal object NexusAstraProfiles {
     var projects by remember{mutableStateOf<List<ProductionProject>>(emptyList())}
     var failure by remember{mutableStateOf("")}
     var loading by remember{mutableStateOf(false)}
+    var integratedEpoch by remember(workspace){mutableIntStateOf(0)}
+    val lifecycle=androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(lifecycle,workspace){
+        val observer=androidx.lifecycle.LifecycleEventObserver{_,event->
+            if(event==androidx.lifecycle.Lifecycle.Event.ON_RESUME)integratedEpoch++
+        }
+        lifecycle.addObserver(observer)
+        onDispose{lifecycle.removeObserver(observer)}
+    }
+    fun useIntelligence(selected:NexusIntegratedExecutables.Revision){
+        val uri=NexusPrivateReviewSource.uri(activity,selected.binding).toString()
+        if(selectedUri!=uri){
+            selectedUri=uri;selectedRevision=selected.binding.revision;selectionVersion++
+            prefs.edit().putString("file:$workspace",uri).putString("revision:$workspace",selectedRevision).apply()
+        }
+    }
+    LaunchedEffect(workspace,integratedEpoch){
+        if(!integrated)return@LaunchedEffect
+        val signal=android.os.CancellationSignal()
+        loading=true
+        try{
+            val selected=withContext(Dispatchers.IO){NexusIntegratedExecutables.reconcile(activity.applicationContext,mode.profile,signal)}
+            if(selected!=null)useIntelligence(selected)
+            else{selectedUri="";selectedRevision=null}
+        }catch(cancel:kotlinx.coroutines.CancellationException){signal.cancel();throw cancel}
+        catch(_:LinkageError){failure="The native runtime is unavailable.";selectedUri=""}
+        catch(problem:Exception){failure=problem.message?:"Intelligence state unavailable";selectedUri=""}
+        finally{loading=false}
+    }
     // A card is an inspected reference, not a document grant. Recheck it
     // off the UI thread, and never fall back to a different or latest revision.
     LaunchedEffect(workspace,resume){
@@ -242,7 +274,8 @@ internal object NexusAstraProfiles {
                 Text("New Knowledge")
             }
             if(projectId.isNotBlank())TextButton(onClick={showProjectFiles=true}){Text("Files")}
-            if(selectedUri.isNotEmpty())TextButton(onClick={chooseFile()}){Text("Change file")}
+            if(integrated)TextButton(onClick={activity.startActivity(NexusExecutableLearningActivity.intent(activity,mode.profile))}){Text("Learn")}
+            else if(selectedUri.isNotEmpty())TextButton(onClick={chooseFile()}){Text("Change file")}
         }
         if(failure.isNotEmpty())Text(failure,color=MaterialTheme.colorScheme.error,modifier=Modifier.padding(8.dp))
         if(loading)LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -283,8 +316,8 @@ internal object NexusAstraProfiles {
                 contentPadding=PaddingValues(start=16.dp,end=16.dp,top=12.dp,bottom=100.dp),
                 verticalArrangement=Arrangement.spacedBy(10.dp)){
                 item(key="active"){
-                    if(executables){
-                        NexusExecutableCommands(mode,projectTitle,idle,{modeId=""},{chooseFile()})
+                    if(integrated){
+                        NexusExecutableCommands(mode,projectTitle,idle,{if(executables)modeId="" else onSpecialist("Executables")},::useIntelligence)
                         if(projectId.isNotBlank())TextButton(onClick={showProjectFiles=true},enabled=idle){
                             Text("All project files and revisions")
                         }

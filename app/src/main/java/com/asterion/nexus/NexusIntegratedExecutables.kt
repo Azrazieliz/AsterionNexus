@@ -1,0 +1,275 @@
+package com.asterion.nexus
+
+import android.content.Context
+import android.os.CancellationSignal
+import android.util.AtomicFile
+import org.asterion.runtime.NativePackage
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.io.RandomAccessFile
+import java.security.MessageDigest
+import java.util.UUID
+
+/** Application identities outlive learned revisions. Only an authenticated native
+ * closure can become current; interrupted learning never replaces the last usable
+ * revision. The index is a locator, not evidence that an intelligence is ready. */
+internal object NexusIntegratedExecutables {
+    val profiles get() = NexusExecutableStream.roles
+    enum class Phase { INITIALIZING, NEEDS_LEARNING, READY, LEARNING, INTERRUPTED, UNAVAILABLE }
+    data class Status(val profile: String, val identity: String, val phase: Phase,
+                      val revision: String? = null, val detail: String = "")
+    data class Revision(val binding: NexusPrivateReviewSource.Binding,
+                        val admission: NexusNativeTaskOptions.Admission, val manifest: String)
+    private val p = NexusCorpusProtocol
+    private const val CONTROL = 1024 * 1024
+
+    private fun root(c: Context) = File(c.noBackupFilesDir.canonicalFile, "nexus-integrated-executables").also {
+        check(it.canonicalFile == it && (it.isDirectory || it.mkdirs() || it.isDirectory))
+    }
+    private fun slot(c: Context, profile: String): File {
+        require(profile in profiles)
+        return File(root(c), profile).also {
+            check(it.canonicalFile == it && (it.isDirectory || it.mkdirs() || it.isDirectory))
+        }
+    }
+    private fun <T> locked(c: Context, profile: String, action: (File) -> T): T {
+        val directory = slot(c, profile)
+        return RandomAccessFile(File(directory, "state.lock"), "rw").use { handle ->
+            (handle.channel.tryLock() ?: error("This intelligence is updating its state")).use { action(directory) }
+        }
+    }
+    private fun read(file: File): JSONObject {
+        require(file.canonicalFile == file)
+        return AtomicFile(file).openRead().use {
+            require(it.channel.size() in 1..CONTROL.toLong())
+            JSONObject(it.readBytes().toString(Charsets.UTF_8))
+        }
+    }
+    private fun write(file: File, value: JSONObject) {
+        val bytes = p.utf8(value.toString())
+        require(bytes.size in 1..CONTROL && file.canonicalFile == file)
+        val target = AtomicFile(file)
+        val out = target.startWrite()
+        try { out.write(bytes); target.finishWrite(out) }
+        catch (failure: Throwable) { target.failWrite(out); throw failure }
+    }
+    private fun state(directory: File, profile: String): JSONObject {
+        val file = File(directory, "identity.json")
+        if (!file.exists() && !File(file.path + ".bak").exists()) {
+            write(file, JSONObject().put("schema", "nexus.integrated-executable/1")
+                .put("profile", profile).put("identity", UUID.randomUUID().toString())
+                .put("revisions", JSONArray()).put("learning", JSONObject.NULL))
+        }
+        return read(file).also {
+            require(it.getString("schema") == "nexus.integrated-executable/1" &&
+                it.getString("profile") == profile && p.uuid.matches(it.getString("identity")))
+            it.getJSONArray("revisions")
+        }
+    }
+    fun initialize(c: Context) {
+        for (profile in profiles) locked(c, profile) { directory -> state(directory, profile) }
+    }
+    private fun binding(row: JSONObject) = NexusPrivateReviewSource.Binding("integrated",
+        row.getString("sha256"), row.getString("namespace"), row.getString("profile"),
+        row.getString("revision"), row.getString("sha256"), row.getLong("bytes"))
+    private fun revision(directory: File, sha: String, profile: String): Revision {
+        require(p.sha.matches(sha))
+        val row = read(File(directory, "$sha.json"))
+        require(row.getString("schema") == "nexus.integrated-revision/1" &&
+            row.getString("profile") == profile && row.getString("sha256") == sha &&
+            p.sha.matches(row.getString("manifestChunk")))
+        val pin = binding(row)
+        NexusPrivateReviewSource.validate(pin)
+        return Revision(pin, NexusNativeTaskOptions.parse(row.getJSONObject("opening").toString()),
+            row.getString("manifestChunk"))
+    }
+    fun file(c: Context, pin: NexusPrivateReviewSource.Binding): File {
+        require(pin.kind == "integrated" && pin.key == pin.sha && pin.profile in profiles)
+        val directory = slot(c, pin.profile)
+        require(revision(directory, pin.sha, pin.profile).binding == pin)
+        return File(directory, pin.sha + ".asterion").also {
+            require(it.canonicalFile == it && it.isFile && it.length() == pin.bytes)
+        }
+    }
+    fun retained(c: Context, pin: NexusPrivateReviewSource.Binding): Revision {
+        val result = revision(slot(c, pin.profile), pin.sha, pin.profile)
+        require(result.binding == pin)
+        return result
+    }
+    private fun digest(file: File, signal: CancellationSignal): String {
+        val hash = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val block = ByteArray(128 * 1024)
+            while (true) {
+                signal.throwIfCanceled()
+                val count = input.read(block)
+                if (count < 0) break
+                hash.update(block, 0, count)
+            }
+        }
+        return p.hex(hash.digest())
+    }
+    private fun inspect(c: Context, file: File, selected: Revision, signal: CancellationSignal) {
+        val pin = selected.binding
+        require(file.canonicalFile == file && file.isFile && file.length() == pin.bytes &&
+            digest(file, signal) == pin.sha) { "The retained learned state changed" }
+        NexusNativeHost.initialize(c)
+        val options = p.copy(selected.admission.trust).put("revision", pin.revision)
+            .put("preservedBaselineSha256", pin.sha).put("compute", false).put("edit", false)
+        NexusNativeTaskOptions.applyOpeningGrant(options, selected.admission)
+        NativePackage.openEmbedded(file, options.toString(), NexusNativeHost.workspaceLibrary(c)).use { native ->
+            signal.setOnCancelListener(native::cancel)
+            try {
+                val capabilities = JSONObject(native.request("{\"method\":\"capabilities\"}"))
+                require(capabilities.getString("authority") == "Authorized" &&
+                    capabilities.getString("profile") == pin.profile &&
+                    capabilities.getString("namespace") == pin.namespace &&
+                    capabilities.getString("revision") == pin.revision)
+                native.request("{\"method\":\"verifyClosure\"}")
+                require(JSONObject(native.request("{\"method\":\"derivativeValidate\"}"))
+                    .getString("state") == "structurally-admissible")
+                NexusInitialRoutes.read(JSONObject().put("profile", pin.profile).put("namespace", pin.namespace)
+                    .put("revision", pin.revision).put("manifestChunk", selected.manifest), native::request)
+                signal.throwIfCanceled()
+            } finally { signal.setOnCancelListener(null) }
+        }
+    }
+    /** Newest committed valid state, with fallback only among this identity's
+     * retained revisions. An explicit open remains pinned to the returned state. */
+    fun current(c: Context, profile: String, signal: CancellationSignal): Revision? = locked(c, profile) { directory ->
+        val stored = state(directory, profile).getJSONArray("revisions")
+        var damaged = false
+        for (i in stored.length() - 1 downTo 0) {
+            signal.throwIfCanceled()
+            try {
+                val selected = revision(directory, stored.getString(i), profile)
+                inspect(c, File(directory, selected.binding.sha + ".asterion"), selected, signal)
+                return@locked selected
+            } catch (cancel: android.os.OperationCanceledException) { throw cancel }
+            catch (_: Exception) { damaged = true }
+        }
+        check(!damaged) { "No retained learned revision passed integrity checks" }
+        null
+    }
+    fun status(c: Context, profile: String, signal: CancellationSignal): Status {
+        val identity = locked(c, profile) { directory -> state(directory, profile) }
+        return try {
+            val selected = current(c, profile, signal)
+            val learning = identity.optJSONObject("learning")
+            val phase = when {
+                learning?.optString("state") == "running" -> Phase.LEARNING
+                learning?.optString("state") in setOf("interrupted", "paused", "failed") -> Phase.INTERRUPTED
+                selected != null -> Phase.READY
+                else -> Phase.NEEDS_LEARNING
+            }
+            Status(profile, identity.getString("identity"), phase, selected?.binding?.revision,
+                learning?.optString("detail").orEmpty())
+        } catch (cancel: android.os.OperationCanceledException) { throw cancel }
+        catch (_: LinkageError) { Status(profile, identity.getString("identity"), Phase.UNAVAILABLE, detail = "Native runtime unavailable") }
+        catch (failure: Exception) { Status(profile, identity.getString("identity"), Phase.UNAVAILABLE, detail = failure.message.orEmpty()) }
+    }
+    /** Publication is an atomic index change after native verification. Files
+     * from an incomplete transaction are never selected by directory ordering. */
+    fun install(c: Context, profile: String, source: File, opening: NexusNativeTaskOptions.Admission,
+                signal: CancellationSignal): Revision = locked(c, profile) { directory ->
+        val identity = state(directory, profile)
+        require(source.isFile && source.length() in 1..opening.maximumStoreBytes)
+        val sha = digest(source, signal)
+        val target = File(directory, "$sha.asterion")
+        if (!target.exists()) {
+            val staged = File(directory, "$sha.pending")
+            try {
+                source.inputStream().use { input -> staged.outputStream().use { out ->
+                    val buffer = ByteArray(128 * 1024)
+                    var total = 0L
+                    while (true) {
+                        signal.throwIfCanceled()
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        total += count
+                        require(total <= opening.maximumStoreBytes)
+                        out.write(buffer, 0, count)
+                    }
+                    out.fd.sync()
+                } }
+                require(digest(staged, signal) == sha && staged.renameTo(target))
+            } finally { staged.delete() }
+        }
+        NexusNativeHost.initialize(c)
+        val options = p.copy(opening.trust).put("compute", false).put("edit", false)
+            .put("preservedBaselineSha256", sha)
+        NexusNativeTaskOptions.applyOpeningGrant(options, opening)
+        val observed = NativePackage.openEmbedded(target, options.toString(), NexusNativeHost.workspaceLibrary(c)).use { native ->
+            signal.setOnCancelListener(native::cancel)
+            try { JSONObject(native.request("{\"method\":\"inspect\"}")) }
+            finally { signal.setOnCancelListener(null) }
+        }
+        require(observed.getString("profile") == profile)
+        val row = JSONObject().put("schema", "nexus.integrated-revision/1").put("profile", profile)
+            .put("identity", identity.getString("identity")).put("namespace", observed.getString("namespace"))
+            .put("revision", observed.getString("revision")).put("manifestChunk", observed.getString("manifestChunk"))
+            .put("sha256", sha).put("bytes", target.length()).put("opening", opening(opening))
+        val selected = Revision(binding(row), opening, row.getString("manifestChunk"))
+        inspect(c, target, selected, signal)
+        write(File(directory, "$sha.json"), row)
+        val revisions = identity.getJSONArray("revisions")
+        if ((0 until revisions.length()).none { revisions.getString(it) == sha }) revisions.put(sha)
+        identity.put("learning", JSONObject.NULL)
+        write(File(directory, "identity.json"), identity)
+        selected
+    }
+    private fun opening(admission: NexusNativeTaskOptions.Admission) = p.copy(admission.trust)
+        .put("resources", p.copy(admission.resources)).put("maximumStoreBytes", admission.maximumStoreBytes)
+        .put("maximumScratchStorageBytes", admission.maximumScratchStorageBytes)
+        .put("maximumScratchWriteBytes", admission.maximumScratchWriteBytes)
+
+    /** Reconcile existing trusted editions without requiring a user to import
+     * them a second time. No ordinary Library file is adopted automatically. */
+    fun reconcile(c: Context, profile: String, signal: CancellationSignal): Revision? {
+        current(c, profile, signal)?.let { return it }
+        for (edition in NexusExecutablePack.installed(c)) {
+            signal.throwIfCanceled()
+            val entry = edition.files.singleOrNull { it.profile == profile } ?: continue
+            val pin = NexusPrivateReviewSource.Binding("pack", edition.id, entry.namespace, profile,
+                entry.revision, entry.sha256, entry.bytes)
+            try { return install(c, profile, NexusPrivateReviewSource.file(c, pin), NexusExecutablePack.admission(c, pin), signal) }
+            catch (cancel: android.os.OperationCanceledException) { throw cancel }
+            catch (_: Exception) { /* Another independently valid retained edition may recover this role. */ }
+        }
+        for (row in NexusFirstFiles.entries(c)) {
+            if (row.optBoolean("incomplete") || row.optString("profile") != profile) continue
+            val pin = NexusFirstFiles.binding(row)
+            val grant = row.optJSONObject("opening") ?: p.copy(row.getJSONObject("trust"))
+                .put("resources", NexusNativeTaskOptions.defaultResources())
+                .put("maximumStoreBytes", maxOf(pin.bytes, 256L shl 20))
+            try { return install(c, profile, NexusPrivateReviewSource.file(c, pin), NexusNativeTaskOptions.parse(grant.toString()), signal) }
+            catch (cancel: android.os.OperationCanceledException) { throw cancel }
+            catch (_: Exception) { }
+        }
+        return null
+    }
+    fun learning(c: Context, profile: String, job: String, phase: String, detail: String, checkpoint: JSONObject? = null) {
+        require(p.uuid.matches(job) && phase in setOf("running", "paused", "interrupted", "failed", "learned"))
+        locked(c, profile) { directory ->
+            val identity = state(directory, profile)
+            val prior = identity.optJSONObject("learning")
+            require(prior == null || prior.optString("state") != "running" || prior.optString("job") == job)
+            val run = JSONObject().put("job", job).put("state", phase).put("detail", detail)
+            if (checkpoint != null) run.put("checkpoint", p.copy(checkpoint))
+            else prior?.takeIf { it.optString("job") == job }?.optJSONObject("checkpoint")?.let { run.put("checkpoint", it) }
+            identity.put("learning", run)
+            write(File(directory, "identity.json"), identity)
+        }
+    }
+    fun recover(c: Context) {
+        initialize(c)
+        for (profile in profiles) locked(c, profile) { directory ->
+            val identity = state(directory, profile)
+            identity.optJSONObject("learning")?.takeIf { it.optString("state") == "running" }?.let {
+                it.put("state", "interrupted").put("detail", "Learning interrupted. Resume the approved originals from the last checkpoint.")
+                write(File(directory, "identity.json"), identity)
+            }
+        }
+    }
+}

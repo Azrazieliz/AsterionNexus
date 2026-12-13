@@ -289,6 +289,10 @@ internal object NexusExecutablePack {
         return original(dir, pin.profile)
     }
 
+    /** Same-APK migration keeps the original trust, revocations and ceilings. */
+    fun admission(c: Context, pin: NexusPrivateReviewSource.Binding): NexusNativeTaskOptions.Admission =
+        retained(directory(c, pin.key), pin).grant.opening
+
     /** Use only the independently selected sixteen-member baseline manifest.
      * The caller still reopens under its separate trust, budget and exact pins. */
     fun baseline(c: Context, manifestSha256: String, row: JSONObject): File? {

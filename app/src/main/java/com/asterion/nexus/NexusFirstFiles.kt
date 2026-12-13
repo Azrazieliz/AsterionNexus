@@ -206,7 +206,9 @@ internal object NexusFirstFiles {
             .put("sha256",sha).put("bytes",size).put("closureDigest",row.getString("closureDigest"))
             .put("binding",binding(plan)).put("operations",plan.operations)
             .put("seedObservation",plan.proof?:JSONObject.NULL).put("preCreator",plan.checker?:JSONObject.NULL)
-            .put("trust",trust).put("nativeReceiptObserved",native!=null).put("budget",native?.optJSONObject("budget")?:JSONObject.NULL)
+            .put("trust",trust).put("opening",p.copy(trust).put("resources",p.copy(plan.admission.resources))
+                .put("maximumStoreBytes",plan.admission.maximumStoreBytes))
+            .put("nativeReceiptObserved",native!=null).put("budget",native?.optJSONObject("budget")?:JSONObject.NULL)
             .put("published",false).put("qualityAccepted",false)
     }
     fun recovering(c:Context,plan:NexusFirstPlan.Plan):Boolean{
