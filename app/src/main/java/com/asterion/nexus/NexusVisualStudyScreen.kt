@@ -96,7 +96,8 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
                 OutlinedButton(onClick={picker.launch(arrayOf(if(type=="K05")"audio/*" else "image/*"))},enabled=enabled){Text("Add originals")}
                 TextButton(onClick={uris=uris.dropLast(1)},enabled=enabled&&uris.isNotEmpty()){Text("Remove last")}
             }
-            if(type in setOf("K02","K03")){
+            if(type in setOf("K01","K02","K03")){
+                if(type=="K01")Text("Add scenes about this Character. File Creator keeps narrative associations separate from identity and voice.")
                 Text("Optional written examples · one UTF-8 document per observation, up to 8 KiB each. Recurring associations can guide Writing.")
                 Row{
                     OutlinedButton(enabled=enabled,onClick={writings.launch(arrayOf("text/plain"))}){Text("Add texts · ${documents.size}")}
@@ -104,7 +105,7 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
                 }
             }
             if(enabled){
-                Button(enabled=(type!="K01"||prior!=null)&&brief.isNotBlank()&&(uris.isNotEmpty()||(prior!=null&&documents.isNotEmpty()))&&(type!="K05"||artist.isNotBlank())&&(type!="K06"||(fps.toIntOrNull()?:0) in 1..240),onClick={
+                Button(enabled=(type!="K01"||prior!=null)&&brief.isNotBlank()&&(uris.isNotEmpty()||(prior?.optBoolean("visual")==true&&documents.isNotEmpty()))&&(type!="K05"||artist.isNotBlank())&&(type!="K06"||(fps.toIntOrNull()?:0) in 1..240),onClick={
                     val signal=CancellationSignal()
                     active=signal
                     message=""
