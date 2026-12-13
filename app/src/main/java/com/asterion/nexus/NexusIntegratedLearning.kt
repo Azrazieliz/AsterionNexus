@@ -165,6 +165,11 @@ internal object NexusIntegratedLearning {
                         val history=p.copy(learned)
                         if(profile !in setOf("E01","E02")){
                             val known=linkedSetOf<String>()
+                            val prior=baseline?.let{NexusIntegratedExecutables.evidence(c,it.binding).optJSONObject("journal")}
+                            prior?.optJSONArray("acquiredRoots")?.let{for(i in 0 until it.length())known.add(it.getString(i))}
+                            history.put("lineageComplete",baseline==null||prior!=null&&
+                                prior.optBoolean("lineageComplete",!prior.has("parentCheckpoint")&&!prior.has("recoveredEdition"))&&
+                                prior.has("acquiredRoots")&&prior.getString("checkpointSha256")==learned.optString("parentCheckpoint"))
                             for(input in listOfNotNull(target,writing)){
                                 known.addAll(input.originals)
                                 val roots=input.inspect().getJSONObject("manifest").getJSONArray("evidence_roots")

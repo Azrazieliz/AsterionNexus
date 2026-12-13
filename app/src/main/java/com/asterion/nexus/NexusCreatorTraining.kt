@@ -201,8 +201,8 @@ internal object NexusCreatorTraining {
                 }
                 val row=JSONObject().put("schema","nexus.refinement-selection/1").put("job",id).put("profile",profile)
                     .put("parent",parent?:JSONObject.NULL)
+                NexusIntegratedExecutables.retryBasis(c,profile)?.let{row.put("retryBasis",it)}
                 if(profile=="E01"||profile=="E02"){
-                    NexusIntegratedExecutables.retryBasis(c,profile)?.let{row.put("retryBasis",it)}
                     NexusIntegratedExecutables.imageReview(c,profile)?.takeIf{it.optBoolean("automatic")}?.let{
                         row.put("comparison",p.digest(it))
                     }
@@ -234,6 +234,12 @@ internal object NexusCreatorTraining {
                 }
             }
             return row.optJSONObject("parent")
+        }
+        fun requireBinding(profile:String,parent:String,comparison:String){
+            val row=readSigned(AtomicFile(File(dir,"refinement.signed")),0).json()
+            require(store().containsAlias(prefix+"refinement")&&row.getString("job")==id&&
+                row.getString("profile")==profile&&row.getString("comparison")==comparison&&
+                row.getJSONObject("parent").getString("checkpointSha256")==parent)
         }
         fun frozenComparison():String{
             val row=readSigned(AtomicFile(File(dir,"refinement.signed")),0).json()
@@ -371,6 +377,14 @@ internal object NexusCreatorTraining {
 
     /** Caller holds the Creator draft lease throughout verification and handoff.
      * This is a read of committed native state, never an import/enrollment API. */
+    internal fun verifyTrial(c:Context,journal:JSONObject,profile:String,signal:CancellationSignal){
+        val id=journal.getString("job")
+        Journal(c,id).requireBinding(profile,journal.getString("parentCheckpoint"),journal.getString("comparison"))
+        val signed=checkNotNull(fullTerminal(c,id,profile,signal))
+        require(signed.requestSha==journal.getString("requestSha256")&&signed.checkpointSha==journal.getString("checkpointSha256")&&
+            signed.approval==journal.getString("approvalBinding"))
+    }
+
     internal fun fullTerminal(c: Context, id: String, profile: String, signal: CancellationSignal): NexusGenesisInput? {
         val journal = Journal(c,id)
         val signed = journal.read(0)

@@ -106,7 +106,15 @@ internal object NexusProductionComparison {
                     require('=' in line)
                     val path=line.substringBefore('=').trim().split('/')
                     require(path.size in 1..32&&path.none{it.isBlank()})
-                    facts.put(JSONObject().put("path",JSONArray(path)).put("literal",line.substringAfter('=').trim()))
+                    val literal=line.substringAfter('=').trim()
+                    val fact=JSONObject().put("path",JSONArray(path))
+                    val op=literal.substringBefore(' ')
+                    if(op in setOf("@same","@different","@less")&&' ' in literal){
+                        val other=literal.substringAfter(' ').trim().split('/')
+                        require(other.size in 1..32&&other.none{it.isBlank()}&&other!=path)
+                        fact.put("operator",op.drop(1)).put("related",JSONArray(other))
+                    }else fact.put("literal",literal)
+                    facts.put(fact)
                 }
                 require(facts.length() in 1..32)
                 row.put("argument",arg.trim()).put("truth",facts)
@@ -118,22 +126,41 @@ internal object NexusProductionComparison {
             if(profile=="E08")image(c,source,signal)else wave(source,if(profile=="E05")16000 else 8000)
             row.put("source",source.nameWithoutExtension)
         }
-        row.put("caseId",p.digest(row))
+        row.put("caseId",NexusPairedDecision.caseId(row))
         signal.throwIfCanceled()
         return store.updateProbeReview(c,profile,baseline.binding.sha){spec->
             val cases=spec.getJSONArray("cases")
             require(!spec.optBoolean("automatic")&&cases.length()<24)
+            val seen=spec.optJSONArray("used")?.strings()?.toSet().orEmpty()
+            require(p.digest(normalized(brief)) !in seen&&row.optString("source") !in seen){"Choose a fresh instruction and reference"}
             require(cases.rows().none{normalized(it.getString("brief"))==normalized(brief)||
                 row.has("source")&&it.optString("source")==row.optString("source")}){"Choose distinct instructions and references"}
             cases.put(row)
         }
     }
-    fun configure(c:Context,profile:String,old:JSONObject,freeze:Boolean)=store.updateProbeReview(c,profile,old.getString("baseline")){spec->
+    fun preserve(spec:JSONObject){
+        val a=spec.getJSONArray("cases")
+        val seen=spec.optJSONArray("used")?.strings()?.toMutableSet()?:mutableSetOf<String>()
+        for(row in a.rows()){
+            seen.add(p.digest(normalized(row.getString("brief"))))
+            if(row.has("source"))seen.add(row.getString("source"))
+            row.put("purpose","preserve").put("caseId",NexusPairedDecision.caseId(row))
+        }
+        // Keep the first two anchors and a sliding window of recent failures.
+        // Old evidence stays in the revision record, ineligible for novelty.
+        while(a.length()>16)a.remove(2)
+        spec.put("protectedCases",a.length()).put("automatic",false).put("used",JSONArray(seen.toList()))
+    }
+    fun configure(c:Context,profile:String,old:JSONObject,freeze:Boolean,activate:Boolean=false)=store.updateProbeReview(c,profile,old.getString("baseline")){spec->
         require(p.same(old,spec))
         val a=spec.getJSONArray("cases")
         if(freeze)require(a.rows().map{it.getString("purpose")}.toSet()==setOf("preserve","novel","difficult")){
             "Include a preservation case, an unfamiliar case and a difficult or ambiguous case"
-        }else if(!spec.optBoolean("automatic")&&a.length()>0)a.remove(a.length()-1)
+        }else if(!spec.optBoolean("automatic")&&a.length()>spec.optInt("protectedCases"))a.remove(a.length()-1)
+        if(freeze){
+            for(row in a.rows())row.put("caseId",NexusPairedDecision.caseId(row))
+            spec.put("policy",NexusPairedDecision.policy).put("activate",activate)
+        }
         spec.put("automatic",freeze)
     }
     private fun focus(profile:String,field:String):String=when(profile){
@@ -146,15 +173,52 @@ internal object NexusProductionComparison {
         "E09"->"native-construction"
         else->error("Unsupported comparison")
     }
+    private fun probe(c:Context,revision:NexusPrivateReviewSource.Binding,native:org.asterion.runtime.NativePackage,
+                      case:JSONObject,seed:String,signal:CancellationSignal):JSONObject{
+        val request=JSONObject().put("method","nativeProductionProbe").put("expected",revision.revision)
+            .put("seed",JSONArray(seed.chunked(2).map{it.toInt(16)}))
+            .put("case",p.copy(case).apply{remove("truth");remove("source");remove("purpose");remove("caseId")}).put("target",case.opt("truth"))
+        if(case.has("source")){
+            val f=NexusRasterSurvey.original(c,case.getString("source"),signal)
+            if(revision.profile=="E08")request.put("image",image(c,f,signal))
+            else request.put("target",wave(f,if(revision.profile=="E05")16000 else 8000))
+        }
+        val output=JSONObject(native.request(request.toString()))
+        require(output.getString("revision")==revision.revision&&!output.getBoolean("canonicalWrite")&&!output.getBoolean("qualityAccepted"))
+        return output
+    }
+    fun monitor(c:Context,pin:NexusPrivateReviewSource.Binding,suite:JSONObject,report:JSONObject,signal:CancellationSignal):JSONObject{
+        val cases=suite.getJSONArray("cases").rows().associateBy{it.getString("caseId")}
+        val replay=p.copy(report)
+        replay.remove("proof")
+        var changed=0
+        NexusVisualKnowledge.read(c,pin,signal){native->
+            for(row in replay.getJSONArray("measurements").rows()){
+                signal.throwIfCanceled()
+                val observed=probe(c,pin,native,cases.getValue(row.getString("case")),row.getString("seed"),signal)
+                val expected=row.getJSONObject("after")
+                if(observed.getString("outputDigest")!=expected.getString("outputDigest"))changed++
+                row.put("before",expected).put("after",observed)
+            }
+        }
+        replay.put("beforeRevision",pin.revision)
+        val result=NexusPairedDecision.adjudicate(pin.profile,suite,replay)
+        val losses=result.getJSONArray("regressions")
+        return JSONObject().put("revision",pin.revision).put("time",System.currentTimeMillis())
+            .put("regressions",losses).put("changed",changed).put("summary",
+                if(losses.length()==0)"No measured regression on replay. $changed output digests changed."
+                else "Replay found ${losses.length()} regressions. Review retained revision "+report.getString("baseline").take(12)+" for restoration.")
+    }
     fun evaluate(c:Context,pin:NexusPrivateReviewSource.Binding,signal:CancellationSignal):JSONObject{
         val candidate=store.evidence(c,pin)
         val baseline=candidate.getString("baselineSha256")
-        val report=JSONObject().put("schema","nexus.production-comparison/1").put("baseline",baseline)
+        val report=JSONObject().put("schema","nexus.production-comparison/2").put("baseline",baseline)
             .put("candidate",pin.sha).put("qualityAccepted",false)
         val measured=JSONArray();report.put("measurements",measured)
         fun verdict(state:String,why:String):JSONObject{
             signal.throwIfCanceled()
             report.put("state",state).put("reason",why)
+            if(state=="beneficial")NexusPairedDecision.seal(report)
             store.decide(c,pin,report,signal)
             return report
         }
@@ -170,18 +234,30 @@ internal object NexusProductionComparison {
             return verdict("incomplete","The exact learning parent could not be established.")
         report.put("specification",p.digest(spec)).put("parentCheckpoint",journal.getString("parentCheckpoint"))
         report.put("capacityMigration",journal.optJSONObject("capacityMigration"))
+        if(spec.optString("policy")!=NexusPairedDecision.policy)
+            return verdict("incomplete","Reserve a fresh suite with the current measurement policy.")
         val cases=spec.getJSONArray("cases").rows()
+        if(!journal.optBoolean("lineageComplete")||!prior.has("acquiredRoots")||
+            prior.optString("resolverCheckpoint")!=journal.optString("resolverCheckpoint"))
+            return verdict("incomplete","Incomplete cumulative lineage or a changed request interpreter.")
+        report.put("beforeRevision",current.revision).put("afterRevision",pin.revision)
+            .put("checkpoint",journal.getString("checkpointSha256")).put("profile",pin.profile)
+            .put("policy",NexusPairedDecision.policy)
         val excluded=journal.getJSONArray("acquiredRoots").strings().toSet()
-        if(cases.any{it.optString("source") in excluded||p.digest(it.getString("brief")) in excluded})
+        if(excluded.isEmpty()||!excluded.containsAll(prior.getJSONArray("acquiredRoots").strings())||
+            cases.map{normalized(it.getString("brief"))}.distinct().size!=cases.size)
+            return verdict("incomplete","Missing learning roots or duplicate instructions.")
+        if(cases.any{row->row.optString("source") in excluded||listOf("brief","argument","statement").any{key->
+                row.has(key)&&listOf(row.getString(key),normalized(row.getString(key))).any{p.digest(it) in excluded}
+            }})
             return verdict("incomplete","A comparison source overlaps a known learning root.")
-        report.put("independence","Frozen inputs and known source digests checked. Related works, paraphrases and historical overlap are unverified.")
-        val regressions=JSONArray();val gains=JSONArray()
-        report.put("regressions",regressions).put("gains",gains)
+        report.put("frozenCases",p.copy(spec)).put("independence","Frozen inputs and known source digests checked. Related works, paraphrases and historical overlap are unverified.")
         try{
-            for(case in cases)for(stream in 0 until if(pin.profile in setOf("E07","E08"))1 else 2){
+            NexusCreatorTraining.verifyTrial(c,journal,pin.profile,signal)
+            for(case in cases)for(stream in 0 until NexusPairedDecision.streams(pin.profile)){
                 val id=case.getString("caseId")
                 measured.put(JSONObject().put("case",id).put("purpose",case.getString("purpose"))
-                    .put("seed",p.digest("nexus.production-probe/1/$id/$stream")))
+                    .put("seed",NexusPairedDecision.seed(id,stream)))
             }
             for((name,revision) in listOf("before" to current,"after" to pin)){
                 NexusVisualKnowledge.read(c,revision,signal){native->
@@ -189,42 +265,40 @@ internal object NexusProductionComparison {
                         signal.throwIfCanceled()
                         val seed=m.getString("seed")
                         val case=cases.single{it.getString("caseId")==m.getString("case")}
-                        val request=JSONObject().put("method","nativeProductionProbe").put("expected",revision.revision)
-                            .put("seed",JSONArray(seed.chunked(2).map{it.toInt(16)}))
-                            .put("case",p.copy(case).apply{remove("truth");remove("source")}).put("target",case.opt("truth"))
-                        if(case.has("source")){
-                            val f=NexusRasterSurvey.original(c,case.getString("source"),signal)
-                            if(pin.profile=="E08")request.put("image",image(c,f,signal))
-                            else request.put("target",wave(f,if(pin.profile=="E05")16000 else 8000))
-                        }
-                        val output=JSONObject(native.request(request.toString()))
-                        require(output.getString("revision")==revision.revision&&!output.getBoolean("canonicalWrite")&&!output.getBoolean("qualityAccepted"))
+                        val output=probe(c,revision,native,case,seed,signal)
                         m.put(name,output)
                     }
                 }
             }
-            for(m in measured.rows()){
-                val a=m.getJSONObject("before").getJSONObject("errors");val z=m.getJSONObject("after").getJSONObject("errors")
-                require(a.length()>0&&a.keys().asSequence().toSet()==z.keys().asSequence().toSet())
-                for(k in a.keys()){
-                    val before=a.getDouble(k);val after=z.getDouble(k)
-                    require(before.isFinite()&&after.isFinite())
-                    if(before==after)continue
-                    val delta=JSONObject().put("case",m.getString("case")).put("field",k)
-                        .put("before",before).put("after",after).put("seed",m.getString("seed"))
-                    if(after>before)regressions.put(delta)else gains.put(delta)
-                }
-            }
+            val assessment=NexusPairedDecision.adjudicate(pin.profile,spec,report)
+            report.put("assessment",assessment)
         }catch(e:OperationCanceledException){throw e}
         catch(e:Exception){return verdict("failed",e.message?.take(320)?:"Paired execution failed")}
-        if(regressions.length()>0){
-            val first=regressions.getJSONObject(0)
-            val field=first.getString("field")
-            val roles=regressions.rows().groupBy{focus(pin.profile,it.getString("field"))}
-            val suggestion=roles.maxByOrNull{entry->entry.value.map{it.getString("case")}.distinct().size}!!.key
-            report.put("suggestedFocus",suggestion)
-            return verdict("regression","${regressions.length()} measured increases. $field rose on ${first.getString("case").take(12)}. Inspect the paired evidence before refining $suggestion.")
+        val result=report.getJSONObject("assessment")
+        val adverse=result.getJSONArray("regressions").rows()
+        if(adverse.isNotEmpty()){
+            val groups=adverse.groupBy{focus(pin.profile,it.getString("field"))}
+            val ranked=groups.mapValues{(_,rows)->rows.map{it.getString("case")}.distinct().size}
+            val role=ranked.maxByOrNull{it.value}!!
+            report.put("suggestedFocus",role.key).put("affectedCases",JSONObject(ranked))
+            val repeatable=role.value>=2&&ranked.size==1&&journal.optString("refinementFocus")!=role.key
+            report.put("strategy",when{
+                journal.optString("refinementFocus")==role.key->"Inspect representation and obtain independent correction evidence before repeating this intervention."
+                ranked.size>1->"Multiple plausible components. Isolate their effects before selecting a refinement."
+                repeatable->"Controlled single-component retry from the unchanged parent. Attribution remains a hypothesis."
+                else->"Inspect observation and local construction before changing learned parameters."
+            })
+            if(repeatable)report.put("retryComponent",role.key)
+            return verdict("regression","Measured regression on ${adverse.size} paired dimensions. "+report.getString("strategy"))
         }
-        return verdict("inconclusive","${gains.length()} measured decreases and no measured increases. These dimensions alone cannot establish production quality.")
+        if(result.getString("decision")=="beneficial")
+            return verdict("beneficial","Repeated gains on ${result.getInt("novelWins")} unfamiliar cases under the approved workload. Overall quality remains unverified.")
+        return verdict("inconclusive",when{
+            result.getJSONArray("critical").length()>0->"Critical defects remain."
+            !result.getBoolean("coverage")->"Need two cases of each kind and modality coverage."
+            journal.has("capacityMigration")->"Capacity change requires additional qualification."
+            !spec.optBoolean("activate")->"Comparison only. Activation was not authorized in this frozen suite."
+            else->"Insufficient repeatable improvement beyond the uncertainty bands."
+        })
     }
 }

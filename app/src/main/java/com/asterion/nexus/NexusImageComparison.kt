@@ -150,6 +150,10 @@ internal object NexusImageComparison {
         fun verdict(state:String,why:String):JSONObject{
             signal.throwIfCanceled()
             report.put("state",state).put("reason",why)
+            if(state=="beneficial"){
+                NexusCreatorTraining.verifyTrial(c,row.getJSONObject("journal"),pin.profile,signal)
+                NexusPairedDecision.seal(report)
+            }
             store.decide(c,pin,report,signal)
             return report
         }

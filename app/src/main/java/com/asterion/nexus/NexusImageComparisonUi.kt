@@ -129,6 +129,21 @@ internal fun NexusTrialDecision(candidate:NexusIntegratedExecutables.Revision,re
                 }
             }){Text("Archive trial and focus next approved learning on "+result.getString("selectiveRetry"))}
         }
+        if(data.has("retryComponent"))TextButton(enabled=active==null,onClick={
+            val signal=CancellationSignal()
+            active=signal
+            scope.launch{
+                try{
+                    withContext(Dispatchers.IO){NexusIntegratedExecutables.retryFocus(c,pin,data,signal)}
+                    refresh()
+                }catch(e:CancellationException){throw e}
+                catch(e:Exception){message=e.message?:"Retry unavailable"}
+                finally{active=null}
+            }
+        }){Text("Archive trial and isolate "+data.getString("retryComponent")+" in next approved job")}
+        data.optJSONObject("assessment")?.let{
+            Text("Unfamiliar wins "+it.getInt("novelWins")+" · critical defects "+it.getJSONArray("critical").length())
+        }
         if(data.has("independence"))Text(data.getString("independence"))
         val results=data.optJSONArray("measurements")
         var index by remember(pin.sha){mutableStateOf(0)}
@@ -245,6 +260,9 @@ internal fun NexusProbeUi(profile:String){
     var argument by remember(profile){mutableStateOf("")}
     var statement by remember(profile){mutableStateOf("")}
     var truth by remember(profile){mutableStateOf("")}
+    var monitor by remember(profile){mutableStateOf(false)}
+    var allow by remember(profile){mutableStateOf(false)}
+    LaunchedEffect(profile){monitor=withContext(Dispatchers.IO){NexusIntegratedExecutables.hasMonitor(c,profile)}}
     val purposes=listOf("preserve","novel","difficult")
     var purpose by remember(profile){mutableStateOf(0)}
     var pending by remember{mutableStateOf<CancellationSignal?>(null)}
@@ -257,7 +275,7 @@ internal fun NexusProbeUi(profile:String){
         "E06"->"Phone IDs separated by spaces, or leave empty" to "Optional singing notes as Hz/samples pairs"
         "E07"->"Plan" to "entailed, contradicted or unknown"
         "E08"->"" to "Foreground rectangle · left top right bottom, 0 to 1"
-        "E09"->"Derivative K01–K07" to "Expected facts, one path/to/key=value per line"
+        "E09"->"Derivative K01–K07" to "Facts path=value or path=@same other/path, @different or @less"
         else->return
     }
     DisposableEffect(Unit){onDispose{pending?.cancel()}}
@@ -281,7 +299,25 @@ internal fun NexusProbeUi(profile:String){
     val frozen=spec?.optBoolean("automatic")==true
     TextButton(onClick={expanded=!expanded}){Text("Compare learned revisions"+if(frozen)" · frozen" else "")}
     if(!expanded)return
-    Text("Reserve distinct cases before a new learning job. Keep them outside training. A comparison runs on both editions and keeps the trial separate. Review each dimension before deciding what to refine.")
+    if(monitor)TextButton(enabled=pending==null,onClick={
+        val signal=CancellationSignal();pending=signal
+        scope.launch{
+            try{message=withContext(Dispatchers.IO){NexusIntegratedExecutables.monitor(c,profile,signal)}}
+            catch(e:CancellationException){throw e}
+            catch(e:Exception){message=e.message?:"Replay unavailable"}
+            finally{pending=null}
+        }
+    }){Text("Replay the active revision against its acceptance evidence")}
+    Text("Use independent cases outside training. For scoped activation reserve two of each kind. "+
+        when(profile){
+            "E03"->"Mesh validity, binding and proportions only."
+            "E04"->"Short-range screen motion only. Contact mechanics unverified."
+            "E05"->"Short acoustic structure only. Long arrangements unverified."
+            "E06"->"Include speech and singing. Acoustic contours only. Intelligibility and speaker identity unverified."
+            "E07"->"Include all three answers. Entailment only. Long-form writing unverified."
+            "E08"->"Annotated foreground only. Canonical decisions unchanged."
+            else->"Include a cross-path assertion. Proposal trees only. Downstream use unverified."
+        })
     val list=spec?.getJSONArray("cases")
     if(list!=null)for(i in 0 until list.length()){
         val row=list.getJSONObject(i)
@@ -310,7 +346,11 @@ internal fun NexusProbeUi(profile:String){
         TextButton(enabled=pending==null,onClick={update{NexusProductionComparison.configure(c,profile,old,false)}}){
             Text(if(frozen)"Unlock before learning" else "Remove last case")
         }
-        if(!frozen)Button(enabled=pending==null,onClick={update{NexusProductionComparison.configure(c,profile,old,true)}}){
+        if(!frozen)Row{
+            Checkbox(checked=allow,onCheckedChange={allow=it},enabled=pending==null)
+            Text("Make passing trials the active revision based on these limited measurements. Two unfamiliar wins and no measured regressions required.")
+        }
+        if(!frozen)Button(enabled=pending==null,onClick={update{NexusProductionComparison.configure(c,profile,old,true,allow)}}){
             Text("Freeze and compare the next trial")
         }
     }
