@@ -43,7 +43,7 @@ internal object NexusArchitectureEvolution {
         return result
     }
 
-    fun mirrorEdges(parent:JSONObject,edge:Edge):List<Edge>=(edges(parent)+edges(parent,true))
+    fun mirrorEdges(parent:JSONObject,edge:Edge):List<Edge> = (edges(parent)+edges(parent,true))
         .filter{it.graph!=edge.graph&&it.channels==edge.channels&&it.rank==edge.rank}
 
     fun select(c:Context,profile:String,parent:JSONObject,edge:Edge,width:Int,depth:Int,heads:Int,

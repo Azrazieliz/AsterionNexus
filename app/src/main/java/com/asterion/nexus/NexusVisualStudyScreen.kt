@@ -277,8 +277,23 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
                 }
                 report.optJSONObject("relations")?.let{graph->
                     val rules=graph.getJSONArray("rules")
-                    Text("Written associations · ${rules.length()} retained",style=MaterialTheme.typography.titleMedium)
-                    if(rules.length()==0)Text("No recurring distinction yet. Include examples where the cue is absent.")
+                    graph.optJSONObject("grounding")?.let{data->
+                        Text("Semantic evidence · "+data.getInt("observations")+" measurements · "+data.getInt("hypotheses")+" hypotheses")
+                        val patterns=data.optJSONObject("spatial")?.optJSONArray("patterns")
+                        if(patterns!=null)for(i in 0 until patterns.length()){
+                            val row=patterns.getJSONObject(i)
+                            Text("Region "+row.getInt("from")+" · "+row.getString("relation")+" · region "+row.getInt("to")+
+                                " · "+row.getJSONArray("examples").length()+" supporting · "+row.getJSONArray("opposingExamples").length()+" opposing")
+                        }
+                        val links=data.getJSONArray("contextCandidates")
+                        for(i in 0 until links.length()){
+                            val link=links.getJSONObject(i)
+                            Text("Text "+link.getString("document").take(10)+" · closest projection "+link.getString("image").take(10)+
+                                " · alternative "+link.getString("alternative").take(10)+" · identity unresolved")
+                        }
+                    }
+                    if(!graph.optBoolean("semanticOnly"))Text("Written associations · ${rules.length()} retained",style=MaterialTheme.typography.titleMedium)
+                    if(!graph.optBoolean("semanticOnly")&&rules.length()==0)Text("No recurring distinction yet. Include examples where the cue is absent.")
                     if(graph.getInt("omittedTerms")>0)Text("${graph.getInt("omittedTerms")} terms outside this search")
                     for(i in 0 until rules.length()){
                         val rule=rules.getJSONObject(i)
