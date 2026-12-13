@@ -241,13 +241,14 @@ internal object NexusProgressiveCanvas {
         require((source==null)==(rect==null))
         if(rect!=null)require(!rect.isEmpty&&Rect(0,0,width,height).contains(rect))
         val rules=NexusVisualKnowledge.production(c,pin.profile,selected,signal)
+        NexusSceneGoals.compose(scene,rules)
         val regional=JSONArray()
         for(i in 0 until rules.length()){
             val r=rules.getJSONObject(i)
             // Identity and absolute theme position belong to the whole frame.
             if(r.getString("profile") in setOf("K02","K04"))regional.put(r)
         }
-        val record=JSONObject().put("schema","nexus.progressive-canvas/3").put("comparison",measurement!=null).put("revision",pin.revision)
+        val record=JSONObject().put("schema","nexus.progressive-canvas/4").put("comparison",measurement!=null).put("revision",pin.revision)
             .put("executable",pin.sha).put("width",width).put("height",height).put("brief",brief).put("scene",scene)
             .put("seed",p.digest(seed)).put("rules",rules).put("edit",rect?.flattenToString()).put("source",source?.nameWithoutExtension)
         val dir=File(c.noBackupFilesDir,"nexus-canvas/"+p.digest(record.toString()))
@@ -358,6 +359,8 @@ internal object NexusProgressiveCanvas {
                             layer=next
                         }
                         f.fd.sync()
+                        observation.put("appliedLinks",scene.getJSONArray("links"))
+                            .put("withheld",scene.optJSONArray("withheld")?:JSONArray())
                         review?.invoke(observation)
                         record.put("review",observation)
                         if(measurement!=null)measurement(layer.file,observation)else{

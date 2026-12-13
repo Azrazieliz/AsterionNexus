@@ -7,7 +7,7 @@ import kotlin.math.*
 /** The text encoder receives only the natural language brief. Named swatches
  * bind observable parts to explicit spatial and artistic requirements. */
 internal object NexusSceneGoals {
-    const val help="Optional lines after the brief, e.g.\n@part arch aa2233 ring\n@part moon ffeebb any\n@moon inside arch\nShapes: any, tall, wide, solid, ring. Relations: left, above, inside, touch, larger, focus, or @a bridge b c (b joins a to c). Use distinct RGB swatches. Part matches are visual hypotheses."
+    const val help="Optional lines after the brief, e.g.\n@part arch aa2233 ring\n@part moon ffeebb any\n@moon inside arch\nShapes: any, tall, wide, solid, ring. Relations: left, above, inside, touch, larger, focus, or @a bridge b c (b joins a to c). Use distinct RGB swatches. Matching signed Knowledge can add observed relations by part name. Part matches are visual hypotheses."
     fun parse(brief:String):JSONObject{
         val lines=brief.lines().map{it.trim()}
         val words=lines.filter{it.startsWith("@")}.map{it.drop(1).split(Regex("\\s+"))}
@@ -45,6 +45,73 @@ internal object NexusSceneGoals {
         }
         return JSONObject().put("parts",parts).put("links",links).put("text",text)
     }
+    // Resolve only against explicit visible part bindings, after the exact
+    // dependency closure has been reopened. A role gets one vote per edge.
+    fun compose(scene:JSONObject,rules:JSONArray){
+        val parts=scene.getJSONArray("parts")
+        if(parts.length()==0)return
+        val names=(0 until parts.length()).map{parts.getJSONObject(it).getString("name")}
+        val links=scene.getJSONArray("links")
+        val evidence=JSONArray()
+        val proposals=linkedMapOf<Triple<Int,String,Int>,MutableList<String>>()
+        for(i in 0 until rules.length()){
+            val rule=rules.getJSONObject(i)
+            val relations=rule.optJSONObject("relations")?:continue
+            val geometry=relations.optJSONObject("geometry")?:continue
+            require(!geometry.getBoolean("canonical")&&!relations.getBoolean("canonical"))
+            val sources=relations.getJSONArray("originals")
+            require(sources.length() in 3..24)
+            for(status in listOf("active","unresolved")){
+                val group=geometry.getJSONArray(status)
+                for(j in 0 until group.length()){
+                    val row=group.getJSONObject(j)
+                    val terms=row.getJSONArray("terms")
+                    val a=names.indexOf(terms.getString(0));val z=names.indexOf(terms.getString(2))
+                    if(a<0||z<0)continue
+                    val op=terms.getString(1)
+                    require(a!=z&&op in setOf("left","above","inside","larger","touch","focus"))
+                    val positive=row.getInt("support")
+                    val reverse=row.getInt("opposing")
+                    require(positive in 1 until (1 shl sources.length())&&reverse in 0 until (1 shl sources.length()))
+                    val key=Triple(a,op,z)
+                    if(status=="active"){
+                        require(Integer.bitCount(positive)>=3&&reverse==0)
+                        proposals.getOrPut(key){mutableListOf()}.add(rule.getString("revision"))
+                    }
+                    if(reverse!=0)proposals.getOrPut(key){mutableListOf()}
+                    evidence.put(JSONObject().put("terms",terms).put("status",status).put("revision",rule.getString("revision"))
+                        .put("support",positive).put("opposing",reverse))
+                }
+            }
+        }
+        val unresolved=JSONArray()
+        val explicit=(0 until links.length()).map{
+            val e=links.getJSONArray(it)
+            Triple(e.getInt(0),e.getString(1),e.getInt(2))
+        }.toSet()
+        val resolved=explicit.toMutableSet()
+        for((key,origin) in proposals){
+            val (a,kind,z)=key
+            if(key in explicit)continue
+            val inverse=Triple(z,kind,a)
+            if(kind!="touch"&&(inverse in explicit||inverse in proposals)||origin.isEmpty()){
+                unresolved.put(JSONArray(listOf(a,kind,z)))
+                continue
+            }
+            resolved.add(key)
+        }
+        // Eliminate every learned edge in an order cycle simultaneously.
+        val additions=resolved-explicit
+        for((a,kind,z) in additions){
+            val reachable=mutableSetOf(z)
+            if(kind!="touch")repeat(names.size){
+                for((i,op,j) in resolved)if(op==kind&&i in reachable)reachable.add(j)
+            }
+            val edge=JSONArray(listOf(a,kind,z))
+            if(a in reachable||links.length()>=32)unresolved.put(edge)else links.put(edge)
+        }
+        scene.put("knowledgeWitnesses",evidence).put("withheld",unresolved)
+    }
     fun changes(a:JSONObject,z:JSONObject):JSONObject{
         val old=a.getJSONObject("errors");val next=z.getJSONObject("errors")
         val wins=JSONArray();val losses=JSONArray()
@@ -69,7 +136,7 @@ internal object NexusSceneGoals {
         val findings=errors.keys().asSequence().filter{errors.getDouble(it)>0.025}.sorted().map{
             it+" "+String.format(java.util.Locale.ROOT,"%.3f",errors.getDouble(it))
         }.joinToString(", ")
-        return "Part indices start at 0. Ambiguous "+r.getJSONArray("ambiguous")+
+        return "Links "+r.optJSONArray("appliedLinks")+" · withheld "+r.optJSONArray("withheld")+"\nPart indices start at 0. Ambiguous "+r.getJSONArray("ambiguous")+
             " · residuals "+findings.ifEmpty{"none above 0.025"}+
             "\nFine to broad contrast "+r.getJSONArray("scales")+"\nAnatomy, meaning and artistic merit need review."
     }

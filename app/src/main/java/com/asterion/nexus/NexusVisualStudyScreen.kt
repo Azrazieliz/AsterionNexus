@@ -123,7 +123,7 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
             }
             if(type in setOf("K01","K02","K03")){
                 if(type=="K01")Text("Add scenes about this Character. File Creator keeps narrative associations separate from identity and voice.")
-                Text("Optional written examples · one UTF-8 document per observation, up to 8 KiB each. Recurring associations can guide Writing.")
+                Text("Optional written examples · one UTF-8 document per observation, up to 8 KiB each. Recurring associations can guide Writing. For canvas relations include lines like @scene moon inside arch in three distinct observations.")
                 Row{
                     OutlinedButton(enabled=enabled,onClick={writings.launch(arrayOf("text/plain"))}){Text("Add texts · ${documents.size}")}
                     TextButton(enabled=enabled&&documents.isNotEmpty(),onClick={documents=documents.dropLast(1)}){Text("Remove last")}
@@ -182,17 +182,32 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
                 }
             }
             (result?:prior)?.optJSONObject("comparison")?.let{report->
+                report.optJSONObject("relations")?.optJSONObject("geometry")?.let{g->
+                    Text("Canvas relationships · "+g.getJSONArray("active").length()+" supported · "+
+                        g.getJSONArray("unresolved").length()+" unresolved")
+                }
                 report.optJSONObject("survey")?.let{bank->
                     Text("Original-resolution evidence",style=MaterialTheme.typography.titleMedium)
                     if(bank.has("distinct")){
                         Text("${bank.getInt("distinct")} distinct Character views · ${bank.getInt("redundant")} redundant")
                         if(bank.has("landmarks"))Text("${bank.getInt("landmarks")} recurring local details supported by at least three views")
+                        if(bank.has("shapeLinks"))Text("${bank.getInt("shapeLinks")} multiview distance constraints")
                         Text("Use Identification to inspect regions against another Character. Canonical identity is unchanged.")
                     }else{
                         Text("${bank.getInt("originals")} sources · ${bank.getLong("pixels")} pixels · ${bank.getInt("independentGroups")} distinct groups")
                         Text("${bank.getJSONArray("nearDuplicates").length()} redundant observations · ${bank.getJSONArray("conflicts").length()} conflicting groups")
                         Text(if(bank.optBoolean("rejectedOnPreservation"))"Regional correction withheld after comparison" else
                             "${bank.getInt("supported")} supported detail relationships")
+                        bank.optJSONObject("induction")?.let{program->
+                            Text("Conditional detail · "+program.getString("decision"))
+                            program.optJSONArray("selection")?.let{items->
+                                for(i in 0 until items.length()){
+                                    val item=items.getJSONObject(i)
+                                    Text(item.getString("source").take(12)+String.format(" · prior %.4f, proposed %.4f",
+                                        item.getDouble("priorLoss"),item.getDouble("proposalLoss")))
+                                }
+                            }
+                        }
                         bank.optJSONObject("lift")?.let{lift->
                             Text("Direction-specific detail prediction · ${lift.optInt("active")} of 4 active")
                             val rows=lift.getJSONArray("directions")

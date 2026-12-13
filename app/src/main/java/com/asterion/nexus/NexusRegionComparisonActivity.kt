@@ -128,9 +128,14 @@ class NexusRegionComparisonActivity:ComponentActivity(){
                         Text("Preserved contacts ${row.getInt("preservedContacts")} · disrupted ${row.getInt("disruptedContacts")}")
                         row.optJSONObject("taxonomy")?.let{Text("K07 association · "+it.getString("association"))}
                         Text(row.getString("regionalStatus"))
+                        row.optJSONObject("hypothesis")?.let{h->
+                            Text(h.getString("state")+" · favored over "+h.getInt("favors")+" · opposed by "+
+                                h.getInt("opposes")+" · no identity assignment")
+                        }
                         if(row.has("outsideRegionalIntervals"))Text("${row.getInt("outsideRegionalIntervals")} of 144 measurements outside the observed intervals")
                         row.optJSONObject("alignment")?.let{registration->
                             val hits=registration.getJSONArray("aligned")
+                            if(registration.has("within"))Text("${registration.getInt("within")} relative lengths in range · ${registration.getInt("outside")} outside · ${registration.getInt("rigidPairs")} low-variation pairs")
                             Text("${hits.length()} of ${registration.getInt("recurring")} recurring points share a spatial transform")
                             Text("Reference · "+registration.getString("reference").take(12))
                             val w=s.survey.getInt("width")
