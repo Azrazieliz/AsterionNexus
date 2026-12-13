@@ -123,6 +123,11 @@ internal fun NexusTrialDecision(candidate:NexusIntegratedExecutables.Revision,re
         }
     }
     var adjudicate by remember(pin.sha){mutableStateOf(false)}
+    var follow by remember(pin.sha){mutableStateOf(false)}
+    Row{
+        Checkbox(follow,{follow=it},enabled=active==null)
+        Text("On a nonpromoting evaluator outcome, archive this trial and select a next experiment only if one controlled intervention is supported. New learning needs separate approval.")
+    }
     Row {
         Checkbox(adjudicate,{adjudicate=it},enabled=active==null)
         Text("After certificate import, run the frozen comparison, activate only on qualification and replay for regression rollback.")
@@ -132,8 +137,15 @@ internal fun NexusTrialDecision(candidate:NexusIntegratedExecutables.Revision,re
             val signal=CancellationSignal();active=signal
             scope.launch{
                 try{
-                    val qualification=withContext(Dispatchers.IO){NexusCompetenceQualification.import(c,pin,uri,signal)}
-                    if(adjudicate){
+                    val outcome=withContext(Dispatchers.IO){NexusCompetenceQualification.receive(c,pin,uri,signal)}
+                    val qualification=outcome.qualification
+                    outcome.diagnosis?.let{diagnosis=it}
+                    if(qualification==null){
+                        message=if(follow)withContext(Dispatchers.IO){
+                            NexusLearningDiagnosis.followControlled(c,pin,checkNotNull(outcome.diagnosis),signal)
+                        }else "Independent diagnosis retained. No release certificate issued."
+                        refresh()
+                    }else if(adjudicate){
                         message=withContext(Dispatchers.IO){NexusLearningExperiment.adjudicate(c,pin,signal)}
                         refresh()
                     }else message="Independent qualification verified for ${qualification.getJSONArray("scope").length()} capabilities. Compare the retained trial to apply the frozen activation decision."
@@ -274,7 +286,7 @@ internal fun NexusTrialDecision(candidate:NexusIntegratedExecutables.Revision,re
     }
     if(message.isNotEmpty())Text(message)
     if(active==null){
-        TextButton(onClick={qualificationPicker.launch(arrayOf("application/json","application/octet-stream","text/plain"))}){Text("Attach independent qualification")}
+        TextButton(onClick={qualificationPicker.launch(arrayOf("application/json","application/octet-stream","text/plain"))}){Text("Attach evaluator outcome or qualification")}
         TextButton(onClick={diagnosisPicker.launch(arrayOf("application/json","application/octet-stream","text/plain"))}){Text("Attach independent diagnosis")}
         TextButton(onClick={run(true)}){Text("Compare with frozen cases")}
         TextButton(onClick={run(false)}){Text("Keep trial inactive and return learning to the baseline")}

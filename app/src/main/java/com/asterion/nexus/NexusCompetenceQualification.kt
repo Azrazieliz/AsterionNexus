@@ -14,7 +14,7 @@ internal object NexusCompetenceQualification {
     private val store=NexusIntegratedExecutables
 
     private fun independentReview(c:Context,pin:NexusPrivateReviewSource.Binding,method:String,field:String,
-                                  value:JSONObject,signal:CancellationSignal):JSONObject {
+                                  value:JSONObject,signal:CancellationSignal,prior:JSONObject?=null):JSONObject {
         require(pin.kind=="integrated")
         val selected=store.retained(c,pin)
         val options=p.copy(selected.admission.trust).put("compute",true).put("edit",false)
@@ -27,7 +27,7 @@ internal object NexusCompetenceQualification {
             try{
             signal.throwIfCanceled()
             val result=JSONObject(native.request(JSONObject().put("method",method)
-                .put("expected",pin.revision).put(field,value).toString()))
+                .put("expected",pin.revision).put(field,value).apply{if(prior!=null)put("predecessorCertificate",prior)}.toString()))
             require(result.getString("candidate")==pin.revision&&
                 result.getString("candidateSha256")==pin.sha&&result.getString("namespace")==pin.namespace&&
                 result.getString("profile")==pin.profile&&!result.getBoolean("published"))
@@ -36,8 +36,8 @@ internal object NexusCompetenceQualification {
         }
     }
 
-    fun verify(c:Context,pin:NexusPrivateReviewSource.Binding,certificate:JSONObject,signal:CancellationSignal):JSONObject =
-        independentReview(c,pin,"nativeCompetenceReview","certificate",certificate,signal).also {
+    fun verify(c:Context,pin:NexusPrivateReviewSource.Binding,certificate:JSONObject,signal:CancellationSignal,prior:JSONObject?=null):JSONObject =
+        independentReview(c,pin,"nativeCompetenceReview","certificate",certificate,signal,prior).also {
             require(it.getString("schema")=="asterion.verified-competence/1")
         }
 
@@ -48,7 +48,8 @@ internal object NexusCompetenceQualification {
             it.getJSONArray("findings");it.getJSONArray("unknowns");NexusLearningDiagnosis.actions(it)
         }
 
-    fun import(c:Context,pin:NexusPrivateReviewSource.Binding,uri:Uri,signal:CancellationSignal):JSONObject{
+    class Outcome(val qualification:JSONObject?,val diagnosis:JSONObject?)
+    fun receive(c:Context,pin:NexusPrivateReviewSource.Binding,uri:Uri,signal:CancellationSignal):Outcome{
         val bytes=checkNotNull(c.contentResolver.openInputStream(uri)).use{input->
             val out=java.io.ByteArrayOutputStream();val block=ByteArray(65536)
             while(true){
@@ -58,11 +59,34 @@ internal object NexusCompetenceQualification {
             }
             out.toByteArray()
         }
-        val raw=JSONObject(bytes.toString(Charsets.UTF_8))
+        val raw=JSONObject(NexusGenesisInput.exact(bytes,3 shl 20))
+        if(raw.optString("schema")=="asterion.independent-outcome/1"){
+            require(raw.get("published")==false)
+            val envelope=raw.getJSONObject("diagnosis")
+            val diagnosis=verifyDiagnosis(c,pin,envelope,signal)
+            val digest=diagnosis.getString("reviewDigest")
+            val body=envelope.getJSONObject("body")
+            val review=body.getJSONObject("review").getJSONObject("body")
+            require(digest==raw.getString("reviewDigest")&&!review.has("initialComparison"))
+            val eligible=review.getJSONObject("decision").getString("status")=="eligible_for_authorized_atomic_promotion"
+            require(eligible==raw.has("profile"))
+            val certificate=if(eligible)raw.getJSONObject("profile")else null
+            val qualification=certificate?.let{
+                val verified=verify(c,pin,it,signal)
+                for(field in listOf("issuer","profile","contractDigest","reviewDigest","candidateSha256","baselineSha256"))
+                    require(verified.getString(field)==diagnosis.getString(field))
+                for(field in listOf("review","contract","releasePolicy"))require(p.same(body.getJSONObject(field),it.getJSONObject("body").getJSONObject(field)))
+                verified
+            }
+            // No installation is attempted until every delivered signature,
+            // policy and review has been verified against the open producer.
+            store.attachOutcome(c,pin,envelope,diagnosis,certificate,qualification,signal)
+            return Outcome(qualification,diagnosis)
+        }
         val certificate=raw.optJSONObject("profile")?:raw
         val verified=verify(c,pin,certificate,signal)
         store.attachQualification(c,pin,certificate,verified,signal)
-        return verified
+        return Outcome(verified,null)
     }
 
     fun attach(c:Context,pin:NexusPrivateReviewSource.Binding,report:JSONObject,signal:CancellationSignal){
@@ -79,10 +103,10 @@ internal object NexusCompetenceQualification {
     }
 
     fun requireActivation(c:Context,pin:NexusPrivateReviewSource.Binding,report:JSONObject,
-                          current:JSONObject,candidate:JSONObject,signal:CancellationSignal):JSONObject{
+                          current:JSONObject,candidate:JSONObject,signal:CancellationSignal,prior:JSONObject?=null):JSONObject{
         require(covers(report)){"Whole-revision activation needs independent qualification of its affected capabilities"}
         val retained=report.getJSONObject("qualification")
-        val verified=verify(c,pin,retained.getJSONObject("certificate"),signal)
+        val verified=verify(c,pin,retained.getJSONObject("certificate"),signal,prior)
         require(p.same(verified,retained.getJSONObject("verification"))&&verified.getString("baseline")==current.getString("revision"))
         val old=checkNotNull(store.learningEvidence(current));val next=candidate.getJSONObject("journal")
         if(next.has("capacityMigration"))require(verified.getBoolean("architectureChanged")){

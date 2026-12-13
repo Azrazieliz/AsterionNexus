@@ -65,12 +65,25 @@ internal object NexusLearningDiagnosis {
         return JSONObject().put("plan",p.copy(plan)).put("parentRequest",NexusCreatorTraining.architectureSourceDigest(c,profile))
             .put("parametersAdded",growth.getLong("newLearnedParameters")).put("description","Independently observed component expansion experiment")
     }
-    fun select(c:Context,pin:NexusPrivateReviewSource.Binding,id:String,signal:CancellationSignal) {
+    // A prospectively controlled finding can drive a single intervention.
+    // Association-only hints, ambiguous choices and unimplemented arms stop
+    // here. Verify the review again under the same lease used by selection.
+    fun followControlled(c:Context,pin:NexusPrivateReviewSource.Binding,verified:JSONObject,signal:CancellationSignal):String{
+        val supported=actions(verified).filter{
+            it.optJSONObject("basis")?.optString("kind")=="prospectively-controlled-intervention-benefit"
+        }
+        val only=supported.singleOrNull()?.takeIf{executable(pin.profile,it)}
+            ?:return "No unique supported intervention. Trial kept for review."
+        select(c,pin,only.getString("id"),signal,verified.getString("diagnosisDigest"))
+        return "Trial archived. Selected "+only.getString("kind")+" for the next separately approved acquisition."
+    }
+    fun select(c:Context,pin:NexusPrivateReviewSource.Binding,id:String,signal:CancellationSignal,expectedDiagnosis:String?=null) {
         store.learningLease(c,pin.profile){
             require(sourceAvailable(c,pin.profile)){
                 "First establish a recoverable private learning origin through a complete approved recovery job; this baseline has no supported journal for a selective intervention"
             }
             val verified=checkNotNull(replay(c,pin,signal)){"Attach independently authenticated diagnostic evidence first"}
+            if(expectedDiagnosis!=null)require(verified.getString("diagnosisDigest")==expectedDiagnosis){"The reviewed trial changed"}
             val action=actions(verified).single{it.getString("id")==id}
             require(executable(pin.profile,action)){"This diagnosis requires investigation or a separately supported construction path"}
             require(action.getBoolean("candidateOnly")&&action.getBoolean("requiresFreshEvidence")&&

@@ -24,7 +24,7 @@ internal object NexusIntegratedExecutables {
     private val p = NexusCorpusProtocol
     private const val CONTROL = 1024 * 1024
     private fun limit(file:File)=if(file.name.endsWith(".comparison.json")||file.name.endsWith(".competence.json")||
-        file.name.endsWith(".diagnosis.json"))8*CONTROL else CONTROL
+        file.name.endsWith(".diagnosis.json")||file.name.endsWith(".outcome.json"))8*CONTROL else CONTROL
     private val monitors=profiles.associateWith{Any()}
     private val trainingLocks=profiles.associateWith{java.util.concurrent.locks.ReentrantLock()}
 
@@ -262,7 +262,7 @@ internal object NexusIntegratedExecutables {
         val trial=basis.getString("trial")
         require(p.sha.matches(trial)&&basis.getString("baseline")==list.getString(list.length()-1))
         if(basis.optString("schema")=="nexus.independent-intervention-selection/1"){
-            val retained=read(File(dir,"$trial.diagnosis.json")).getJSONObject("verification")
+            val retained=checkNotNull(diagnosisRecord(dir,trial)).getJSONObject("verification")
             require(retained.getString("diagnosisDigest")==basis.getString("diagnosisDigest")&&
                 retained.getString("baselineSha256")==basis.getString("baseline"))
             val action=NexusLearningDiagnosis.actions(retained).single{it.getString("id")==basis.getString("action")}
@@ -747,15 +747,42 @@ internal object NexusIntegratedExecutables {
         val f=File(dir,pin.sha+".comparison.json")
         if(f.exists()||File(f.path+".bak").exists())read(f) else null
     }
+    private fun outcome(dir:File,sha:String):JSONObject?{
+        val f=File(dir,sha+".outcome.json")
+        return if(f.exists()||File(f.path+".bak").exists())read(f)else null
+    }
+    fun attachOutcome(c:Context,pin:NexusPrivateReviewSource.Binding,envelope:JSONObject,diagnosis:JSONObject,
+                      certificate:JSONObject?,qualification:JSONObject?,signal:CancellationSignal)=locked(c,pin.profile){dir->
+        val s=state(dir,pin.profile)
+        val trial=revision(dir,pin.sha,pin.profile)
+        val active=s.getJSONArray("revisions")
+        val baseline=active.getString(active.length()-1)
+        require(trial.binding==pin&&trial.candidate&&read(File(dir,pin.sha+".json")).getString("baselineSha256")==baseline)
+        require(diagnosis.getString("baselineSha256")==baseline&&diagnosis.getString("candidateSha256")==pin.sha)
+        require((certificate==null)==(qualification==null))
+        val next=JSONObject().put("diagnosis",JSONObject().put("envelope",envelope).put("verification",diagnosis))
+        if(qualification!=null){
+            require(qualification.getString("reviewDigest")==diagnosis.getString("reviewDigest"))
+            next.put("qualification",JSONObject().put("certificate",certificate).put("verification",qualification))
+        }
+        signal.throwIfCanceled()
+        write(File(dir,pin.sha+".outcome.json"),next)
+        require(p.same(next,checkNotNull(outcome(dir,pin.sha))))
+    }
+    private fun diagnosisRecord(dir:File,sha:String):JSONObject?{
+        outcome(dir,sha)?.let{return it.getJSONObject("diagnosis")}
+        val f=File(dir,sha+".diagnosis.json")
+        return if(f.exists()||File(f.path+".bak").exists())read(f)else null
+    }
     fun qualification(c:Context,pin:NexusPrivateReviewSource.Binding):JSONObject?=locked(c,pin.profile){dir->
         require(revision(dir,pin.sha,pin.profile).binding==pin)
+        outcome(dir,pin.sha)?.let{return@locked it.optJSONObject("qualification")}
         val f=File(dir,pin.sha+".competence.json")
         if(f.exists()||File(f.path+".bak").exists())read(f)else null
     }
     fun diagnosis(c:Context,pin:NexusPrivateReviewSource.Binding):JSONObject?=locked(c,pin.profile){dir->
         require(revision(dir,pin.sha,pin.profile).binding==pin)
-        val f=File(dir,pin.sha+".diagnosis.json")
-        if(f.exists()||File(f.path+".bak").exists())read(f)else null
+        diagnosisRecord(dir,pin.sha)
     }
     fun attachDiagnosis(c:Context,pin:NexusPrivateReviewSource.Binding,envelope:JSONObject,verified:JSONObject,
                         signal:CancellationSignal)=locked(c,pin.profile){dir->
@@ -767,6 +794,7 @@ internal object NexusIntegratedExecutables {
             "The diagnosed predecessor is no longer operational"
         }
         signal.throwIfCanceled()
+        require(outcome(dir,pin.sha)==null){"This trial has a paired outcome. Replace it with a complete evaluator outcome."}
         write(File(dir,pin.sha+".diagnosis.json"),JSONObject().put("envelope",envelope).put("verification",verified))
     }
     /** A single identity write archives the failed trial and selects only a
@@ -774,7 +802,7 @@ internal object NexusIntegratedExecutables {
     fun selectDiagnosedIntervention(c:Context,pin:NexusPrivateReviewSource.Binding,verified:JSONObject,action:JSONObject,
                                    expansion:JSONObject?,signal:CancellationSignal)=locked(c,pin.profile){dir->
         val s=state(dir,pin.profile);val list=s.getJSONArray("revisions");val baseline=list.getString(list.length()-1)
-        require(p.same(verified,read(File(dir,pin.sha+".diagnosis.json")).getJSONObject("verification")))
+        require(p.same(verified,checkNotNull(diagnosisRecord(dir,pin.sha)).getJSONObject("verification")))
         require(verified.getString("baselineSha256")==baseline&&verified.getString("candidateSha256")==pin.sha&&
             action.getString("baselineSha256")==baseline&&action.getString("baseline")==verified.getString("baseline")&&
             NexusLearningDiagnosis.actions(verified).any{p.same(it,action)}&&NexusLearningDiagnosis.executable(pin.profile,action))
@@ -817,6 +845,7 @@ internal object NexusIntegratedExecutables {
         val s=state(dir,pin.profile);val active=s.getJSONArray("revisions")
         require(active.getString(active.length()-1)==verified.getString("baselineSha256")){"The qualified predecessor is no longer operational"}
         signal.throwIfCanceled()
+        require(outcome(dir,pin.sha)==null){"This trial has a paired outcome. Replace it with a complete evaluator outcome."}
         write(File(dir,pin.sha+".competence.json"),JSONObject().put("certificate",certificate).put("verification",verified))
     }
     /** One durable identity write commits the evaluation, the active revision
@@ -846,7 +875,18 @@ internal object NexusIntegratedExecutables {
             require(journal.getString("comparison")==p.digest(next)&&journal.getBoolean("complete"))
             val predecessor=read(File(dir,"$baseline.json"))
             val prior=checkNotNull(learningEvidence(predecessor)){"The predecessor's acquired provenance is unavailable"}
-            val competence=NexusCompetenceQualification.requireActivation(c,pin,report,predecessor,row,signal)
+            val priorReport=File(dir,baseline+".comparison.json")
+            val installed=identity.optJSONObject("activation")?.takeIf{it.optString("candidate")==baseline}
+            val previous=when{
+                installed?.has("competenceProfile")==true->activation(dir,identity,baseline).getJSONObject("qualification").also{
+                    require(it.getJSONObject("verification").getString("certificateDigest")==installed.getString("competenceProfile"))
+                }
+                priorReport.exists()||File(priorReport.path+".bak").exists()->read(priorReport).takeIf{
+                    it.optString("state")=="beneficial"&&it.has("qualification")
+                }?.let{NexusPairedDecision.verify(it);it.getJSONObject("qualification")}
+                else->null
+            }
+            val competence=NexusCompetenceQualification.requireActivation(c,pin,report,predecessor,row,signal,previous?.getJSONObject("certificate"))
             require(journal.getString("parentCheckpoint")==prior.getString("checkpointSha256"))
             val recovered=journal.optJSONObject("recoveryBase")
             if(recovered!=null){NexusLearningRecovery.requireBase(recovered)
