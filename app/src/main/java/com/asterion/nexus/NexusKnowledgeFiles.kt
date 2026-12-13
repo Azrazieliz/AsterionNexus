@@ -187,8 +187,15 @@ internal object NexusKnowledgeFiles {
                         .put("producer",producer.namespace).put("producerRevision",producer.revision)
                         .put("qualityAccepted",false).put("previousRevision",expected?:JSONObject.NULL)
                     row.put("manifestChunk",manifest).put("producerSha256",producer.sha)
+                    if(profile=="K01"){
+                        val payload=actual.getJSONObject("payload")
+                        val name=payload.optJSONObject("data")?.optJSONObject("character")?.optJSONObject("identity")?.optString("canonicalForm")
+                        if(!name.isNullOrBlank())row.put("title",name).put("vocalEvidence",
+                            (payload.optJSONObject("content")?.optJSONArray("character.voice.samples")?.length()?:0)>=2&&deps.length()==0)
+                    }
                     if(parents!=null){
                         val study=actual.getJSONObject("payload").getJSONObject("data").getJSONObject("visualStudy")
+                        if(profile=="K05")row.put("artist",study.getJSONArray("originals").getJSONObject(1).getString("attribution"))
                         row.put("visual",true).put("title",study.getString("instruction")).put("comparison",study.getJSONObject("evaluation"))
                     }
                     signal.throwIfCanceled()

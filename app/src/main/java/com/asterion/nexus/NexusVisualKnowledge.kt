@@ -18,15 +18,18 @@ import java.util.UUID
 internal object NexusVisualKnowledge {
     private val files=NexusKnowledgeFiles
     private val p=NexusCorpusProtocol
-    private val roles=mapOf("K06" to "Motion","K03" to "Layout","K04" to "Tone","K02" to "Affine")
+    private val roles=mapOf("K05" to "ArtistContrast","K06" to "Motion","K03" to "Layout","K04" to "Tone","K02" to "Affine")
     fun list(c:Context,consumer:String="E09")=files.entries(c).filter{row->
-        row.optBoolean("visual")&&when(consumer){
+        if(consumer=="E06")row.optString("profile")=="K01"&&row.optBoolean("vocalEvidence")
+        else row.optBoolean("visual")&&when(consumer){
             "E01","E02","E03"->row.optString("profile") in setOf("K02","K03","K04")
-            "E04","E09"->row.optString("profile") in roles
+            "E04"->row.optString("profile") in setOf("K02","K03","K04","K06")
+            "E05"->row.optString("profile")=="K05"
+            "E09"->row.optString("profile") in roles
             else->false
         }
     }
-    fun label(row:JSONObject)=row.getString("profile")+" · "+row.getString("title").take(80)+" · "+row.getString("revision").take(10)
+    fun label(row:JSONObject)=row.getString("profile")+" · "+row.optString("title",row.getString("namespace")).take(80)+" · "+row.getString("revision").take(10)
 
     fun projection(c:Context,uri:Uri,signal:CancellationSignal,detail:Boolean=false):JSONObject{
         val tmp=File.createTempFile("study-",null,c.cacheDir)
@@ -97,12 +100,19 @@ internal object NexusVisualKnowledge {
         JSONObject(native.request(JSONObject().put("method","nativeInvoke").put("operation",name)
             .put("inputs",inputs).toString())).getJSONObject("result")
     private fun rule(native:NativePackage,profile:String):JSONObject{
-        val r=invoke(native,if(profile=="K06")"motion.condition" else "visual.condition",JSONObject().put("strength",1)).getJSONObject("condition")
+        val r=invoke(native,when(profile){"K06"->"motion.condition";"K05"->"artist.condition";else->"visual.condition"},JSONObject().put("strength",1)).getJSONObject("condition")
         require(r.getDouble("strength")==1.0&&r.getJSONObject("model").getString("kind")==roles.getValue(profile))
         return r
     }
     fun checkOperation(native:NativePackage,profile:String){
         rule(native,profile)
+        if(profile=="K05"){
+            val tensor=JSONObject("""{"shape":[1,1,5],"values":[0,0.5,-0.5,0,0]}""")
+            val result=invoke(native,"artist.apply",JSONObject().put("strength",1).put("sampleRate",16000).put("media",tensor)).getJSONObject("media")
+            val samples=result.getJSONArray("values")
+            require(result.getJSONArray("shape").toString()=="[1,1,5]"&&samples.length()==5&&(0..4).all{samples.getDouble(it).isFinite()})
+            return
+        }
         if(profile=="K06"){
             val tensor=JSONObject("""{"shape":[1,4,3,1,1],"values":[-1,0,1,-1,0,1,-1,0,1,1,1,1]}""")
             val result=invoke(native,"motion.apply",JSONObject().put("strength",1).put("media",tensor)).getJSONObject("media")
@@ -148,7 +158,11 @@ internal object NexusVisualKnowledge {
             val objects=JSONObject(native.request(query("get").put("kind","objects").put("id",root).put("limit",1).toString())).getJSONArray("records")
             require(objects.length()==1)
             val data=objects.getJSONObject(0).getJSONObject("payload").getJSONObject("data").getJSONObject("visualStudy")
-            require(data.getString("schema")=="asterion.visual-transfer/1")
+            require(data.getString("schema") in when(pin.profile){
+                "K05"->setOf("asterion.artist-contrast/1")
+                "K06"->setOf("asterion.visual-transfer/1","asterion.motion-phase/1")
+                else->setOf("asterion.visual-transfer/1")
+            })
             checkPins(metadata.getJSONArray("dependencies"),data.getJSONArray("parents"))
             val rule=rule(native,pin.profile).put("profile",pin.profile).put("namespace",pin.namespace)
                 .put("revision",pin.revision).put("sha256",pin.sha).put("manifestChunk",metadata.getString("manifestChunk"))
@@ -193,13 +207,53 @@ internal object NexusVisualKnowledge {
         return JSONArray(roles.keys.mapNotNull{byRole[it]})
     }
 
-    fun create(c:Context,type:String,brief:String,uris:List<Uri>,prior:JSONObject?,reuse:List<JSONObject>,signal:CancellationSignal,fps:Int,progress:(String)->Unit):JSONObject{
+    fun production(c:Context,consumer:String,selected:List<JSONObject>,signal:CancellationSignal):JSONArray{
+        if(selected.isEmpty())return JSONArray()
+        if(consumer!="E06")return resolve(c,selected,signal)
+        val row=selected.singleOrNull()?:error("Choose one Character voice")
+        val pin=files.binding(row)
+        require(pin.profile=="K01")
+        return read(c,pin,signal){native->
+            val result=JSONObject(native.request(JSONObject().put("method","nativeCharacterEnvelope")
+                .put("expected",pin.revision).put("manifestChunk",row.getString("manifestChunk")).toString()))
+            require(result.getString("attributedCharacter")==row.getString("title")&&!result.getBoolean("canonicalOutput"))
+            JSONArray().put(result.put("profile",pin.profile).put("namespace",pin.namespace).put("revision",pin.revision)
+                .put("sha256",pin.sha).put("manifestChunk",row.getString("manifestChunk")))
+        }
+    }
+
+    private fun recording(c:Context,uri:Uri,signal:CancellationSignal):JSONObject{
+        val out=java.io.ByteArrayOutputStream()
+        checkNotNull(c.contentResolver.openInputStream(uri)).use{stream->
+            val block=ByteArray(8192)
+            while(true){
+                signal.throwIfCanceled()
+                val count=stream.read(block)
+                if(count<0)break
+                require(out.size()+count<=65536){"Use complete WAV selections of at most 64 KiB"}
+                out.write(block,0,count)
+            }
+        }
+        val bytes=out.toByteArray()
+        val digits="0123456789abcdef"
+        val hex=buildString(bytes.size*2){for(byte in bytes){
+            val n=byte.toInt() and 255
+            append(digits[n ushr 4]);append(digits[n and 15])
+        }}
+        return JSONObject().put("wave",hex).put("sha256",p.hex(MessageDigest.getInstance("SHA-256").digest(bytes)))
+    }
+
+    fun create(c:Context,type:String,brief:String,uris:List<Uri>,prior:JSONObject?,reuse:List<JSONObject>,signal:CancellationSignal,fps:Int,artist:String,progress:(String)->Unit):JSONObject{
         require(type in roles&&brief.isNotBlank()&&brief.length<=4096&&uris.isNotEmpty())
         val creator=checkNotNull(NexusIntegratedExecutables.reconcile(c,"E09",signal)){"File Creator needs a learned revision"}
         val previous=prior?.let{require(it.getString("profile")==type);study(c,it,signal).record}
         val originals=previous?.getJSONArray("originals")?:JSONArray()
         require(originals.length()+uris.size<=16){"A study holds up to 16 originals"}
         if(type=="K06"&&previous!=null)require(previous.getJSONObject("evaluation").getJSONObject("motion").getInt("clockHz")==fps){"Match the existing frame rate"}
+        if(type=="K05"){
+            require(artist.isNotBlank()&&artist.length<=256&&originals.length()+uris.size in setOf(6,8)){"Supply 3 or 4 matched pairs with attribution"}
+            if(previous!=null)require(originals.getJSONObject(1).getString("attribution")==artist.trim()){"Cannot change the attributed artist"}
+        }
         val inherited=previous?.getJSONArray("parents")?:JSONArray()
         val parents=resolve(c,reuse+(0 until inherited.length()).map{
             val r=inherited.getJSONObject(it)
@@ -207,9 +261,11 @@ internal object NexusVisualKnowledge {
         },signal)
         for((i,uri) in uris.withIndex()){
             progress("Reading original ${i+1} of ${uris.size}")
-            originals.put(projection(c,uri,signal,type!="K06"))
+            if(type=="K05")originals.put(recording(c,uri,signal).apply{
+                if(i%2==1)put("attribution",artist.trim())
+            })else originals.put(projection(c,uri,signal,type!="K06"))
         }
-        progress(if(type=="K06")"Tracking displacement and estimating action phases" else "Fitting and comparing visual mechanisms")
+        progress(if(type=="K05")"Comparing spectral differences against matched controls" else if(type=="K06")"Tracking displacement and estimating action phases" else "Fitting and comparing visual mechanisms")
         val namespace=prior?.getString("namespace")?:UUID.randomUUID().toString()
         val request=JSONObject().put("method","nativeVisualStudy").put("expected",creator.binding.revision)
             .put("derivative",type).put("target",namespace).put("instruction",brief.trim())

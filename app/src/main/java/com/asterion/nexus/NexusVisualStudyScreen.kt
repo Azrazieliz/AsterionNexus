@@ -20,6 +20,7 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
     val c=activity.applicationContext
     val studies=NexusVisualKnowledge
     val scope=rememberCoroutineScope()
+    var artist by remember{mutableStateOf("")}
     var fps by remember{mutableStateOf("")}
     var brief by remember{mutableStateOf("")}
     var uris by remember{mutableStateOf(emptyList<Uri>())}
@@ -44,12 +45,15 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
             TextButton(onClick={activity.finish()}){Text("‹  Workspace")}
             Text(NexusAstraExecutables.knowledge.getValue(type),style=MaterialTheme.typography.headlineSmall)
             Text(when(type){
+                "K05"->"Add three or four pairs of comparable WAV recordings, up to 64 KiB each. Choose a control followed by an attributed work with matched material and medium. The final pair is for comparison."
                 "K06"->"Add 4–16 consecutive frames in time order. Learn movement and pauses from reversible 32 × 32 block matches."
                 "K02"->"Learn colour and local detail corrections. Add three or more aligned before and after pairs, in alternating order."
                 "K03"->"Learn spatial hierarchy, light and colour relationships from at least three compositions."
                 else->"Learn edge, shading and tonal behaviour from at least three examples of the same rendering style."
             })
-            if(type=="K06")OutlinedTextField(value=fps,onValueChange={fps=it.filter(Char::isDigit).take(3)},
+            if(type=="K05")OutlinedTextField(value=artist,onValueChange={artist=it.take(256)},
+                label={Text("Artist credited by the supplied source")},enabled=enabled&&prior==null)
+            else if(type=="K06")OutlinedTextField(value=fps,onValueChange={fps=it.filter(Char::isDigit).take(3)},
                 label={Text("Source frames per second (1–240)")},enabled=enabled&&prior==null)
             else Text("Use opaque images. File Creator studies colour at 32 × 32 and structure at up to 64 × 64 and reserves the final example or pair for comparison.")
             TextButton(enabled=enabled,onClick=other){Text("Open the full File Creator workspace")}
@@ -57,6 +61,7 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
                 OutlinedButton(enabled=enabled,onClick={
                     prior=if(prior===row)null else row
                     brief=prior?.getString("title").orEmpty()
+                    if(type=="K05")artist=prior?.getString("artist").orEmpty()
                     if(type=="K06")fps=prior?.getJSONObject("comparison")?.getJSONObject("motion")?.getInt("clockHz")?.toString().orEmpty()
                     reuse=emptyList()
                 }){Text((if(prior===row)"Adding to " else "Improve ")+studies.label(row))}
@@ -71,22 +76,22 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
             }
             OutlinedTextField(value=brief,onValueChange={brief=it},label={Text("Purpose and intended result")},enabled=enabled)
             uris.forEachIndexed{i,uri->
-                val role=if(type=="K06")"Frame" else if(type!="K02")"Example" else if(i%2==0)"Before" else "After"
+                val role=if(type=="K05"){if(i%2==0)"Control" else "Attributed"}else if(type=="K06")"Frame" else if(type!="K02")"Example" else if(i%2==0)"Before" else "After"
                 Text((i+1).toString()+" · $role · "+uri.lastPathSegment.orEmpty().takeLast(60))
             }
             Row{
-                OutlinedButton(onClick={picker.launch(arrayOf("image/*"))},enabled=enabled){Text("Add originals")}
+                OutlinedButton(onClick={picker.launch(arrayOf(if(type=="K05")"audio/*" else "image/*"))},enabled=enabled){Text("Add originals")}
                 TextButton(onClick={uris=uris.dropLast(1)},enabled=enabled&&uris.isNotEmpty()){Text("Remove last")}
             }
             if(enabled){
-                Button(enabled=brief.isNotBlank()&&uris.isNotEmpty()&&(type!="K06"||(fps.toIntOrNull()?:0) in 1..240),onClick={
+                Button(enabled=brief.isNotBlank()&&uris.isNotEmpty()&&(type!="K05"||artist.isNotBlank())&&(type!="K06"||(fps.toIntOrNull()?:0) in 1..240),onClick={
                     val signal=CancellationSignal()
                     active=signal
                     message=""
                     result=null
                     scope.launch{
                         try{
-                            val row=withContext(Dispatchers.IO){studies.create(c,type,brief,uris,prior,reuse,signal,fps.toIntOrNull()?:0){step->
+                            val row=withContext(Dispatchers.IO){studies.create(c,type,brief,uris,prior,reuse,signal,fps.toIntOrNull()?:0,artist){step->
                                 scope.launch(Dispatchers.Main){if(active===signal)message=step}
                             }}
                             result=row
@@ -94,7 +99,8 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
                             uris=emptyList()
                             reuse=emptyList()
                             val comparison=row.getJSONObject("comparison")
-                            if(type=="K06")message="Motion retained. Timing transfer remains unqualified."
+                            if(type=="K05")message="Recorded user attribution. Independent authorship and intent remain unknown."
+                            else if(type=="K06")message="Motion retained. Timing transfer remains unqualified."
                             else{
                             val best=comparison.getJSONArray("alternatives").getJSONObject(comparison.getInt("selected"))
                             message="Saved and reopened. Selected channel errors "+best.getJSONArray("channelMAE")+
@@ -112,6 +118,15 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
             }
             if(message.isNotEmpty())Text(message)
             (result?:prior)?.optJSONObject("comparison")?.let{report->
+                report.optJSONObject("artist")?.let{assessment->
+                    Text("Repeatable differences from the controls",style=MaterialTheme.typography.titleMedium)
+                    val shift=assessment.getJSONArray("offset")
+                    listOf("Below 200 Hz","200–900 Hz","900–3000 Hz","Above 3000 Hz").forEachIndexed{i,band->
+                        val d=shift.getDouble(i)
+                        Text(band+" · "+if(d==0.0)"insufficient agreement" else String.format("%+.2f dB",d*20/kotlin.math.ln(10.0)))
+                    }
+                    Text("The difference may include recording conditions and genre conventions.")
+                }
                 report.optJSONObject("motion")?.let{motion->
                     Text("Observed action phase · ${motion.getInt("clockHz")} fps",style=MaterialTheme.typography.titleMedium)
                     val phase=motion.getJSONArray("phase")

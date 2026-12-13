@@ -455,7 +455,7 @@ internal class NexusNativeSurface(
         panel.addView(surface,LinearLayout.LayoutParams(-1,-1))
         if(integratedExecutable){
             val pin=checkNotNull(privateReview)
-            if(pin.profile in listOf("E01","E02","E03","E04")){
+            if(pin.profile in listOf("E01","E02","E03","E04","E05","E06")){
                 surface.setVisualKnowledge(object:PackageView.VisualKnowledge{
                     @Volatile private var selected=emptyList<JSONObject>()
                     override fun select(summary:Button){
@@ -467,7 +467,9 @@ internal class NexusNativeSurface(
                                     it.getString("sha256")==entries[i].getString("sha256")
                                 }}
                                 AlertDialog.Builder(activity)
-                                    .setTitle(if(entries.isEmpty())"Create a visual study in File Creator first" else when(pin.profile){
+                                    .setTitle(if(entries.isEmpty())"No compatible Knowledge retained" else when(pin.profile){
+                                        "E05"->"Artist spectral contrast"
+                                        "E06"->"Attributed vocal balance · generated identity unverified"
                                         "E03"->"Surface texture Knowledge"
                                         "E04"->"Motion timing and frame rendering"
                                         else->"Theme, Art Style and Methodology"
@@ -476,14 +478,14 @@ internal class NexusNativeSurface(
                                     .setNegativeButton("Cancel",null)
                                     .setPositiveButton("Use"){_,_->
                                         selected=entries.filterIndexed{i,_->checked[i]}
-                                        summary.text=if(selected.isEmpty())"Select visual Knowledge" else selected.joinToString("\n"){NexusVisualKnowledge.label(it)}
+                                        summary.text=if(selected.isEmpty())"Select compatible Knowledge" else selected.joinToString("\n"){NexusVisualKnowledge.label(it)}
                                     }.show()
                             }
                         }
                     }
                     override fun resolve():String=try{
-                        NexusVisualKnowledge.resolve(applicationContext,selected,CancellationSignal()).toString()
-                    }catch(e:Exception){throw IOException(e.message?:"Visual Knowledge unavailable",e)}
+                        NexusVisualKnowledge.production(applicationContext,pin.profile,selected,CancellationSignal()).toString()
+                    }catch(e:Exception){throw IOException(e.message?:"Knowledge unavailable",e)}
                 })
             }
             surface.setProductionObserver{native,result->
