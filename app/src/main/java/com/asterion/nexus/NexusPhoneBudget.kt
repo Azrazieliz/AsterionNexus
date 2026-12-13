@@ -118,7 +118,7 @@ internal object NexusPhoneBudget {
         val weight=Math.multiplyExact(count,4L)
         val slots=Math.multiplyExact(count,16L)
         val overlap=Math.multiplyExact(count,40L)
-        return "Dense estimate · weights $weight B · Adam moments $slots B · two generations $overlap B before deduplication. Evidence and scratch share the job cap."
+        return "Dense estimate · weights $weight B · Adam moments $slots B · two generations $overlap B before deduplication and sparse zero pages. Evidence and scratch share the job cap."
     }
 }
 
@@ -155,6 +155,22 @@ internal fun NexusEditionBudgetUi(profile:String){
     }.getOrNull()
     val capacity=NexusResidentBudget.capacity(c)
     Text("Prepare retained checkpoint "+digest.take(12))
+    TextButton(enabled=task==null,onClick={
+        val check=CancellationSignal()
+        task=check
+        scope.launch{
+            try{
+                status=withContext(Dispatchers.IO){
+                    NexusIntegratedExecutables.learningLease(c,profile){
+                        val learned=checkNotNull(NexusIntegratedExecutables.acquisition(c,profile))
+                        require(learned.getString("checkpointSha256")==digest){"The checkpoint changed"}
+                        NexusCreatorSpans.allocation(c.noBackupFilesDir.canonicalFile,learned.getString("job"),check)
+                    }
+                }
+            }catch(e:Exception){status=e.message?:"Storage measurement unavailable"}
+            finally{task=null}
+        }
+    }){Text("Measure retained tensor storage")}
     OutlinedTextField(pack,{pack=it.take(10)},label={Text("Temporary source pack (MiB)")},enabled=task==null)
     OutlinedTextField(size,{size=it.take(10)},label={Text("Signed candidate including parent (MiB)")},enabled=task==null)
     OutlinedTextField(work,{work=it.take(16)},label={Text("Work units per native session")},enabled=task==null)

@@ -70,6 +70,28 @@ internal class NexusCreatorSpans(private val root: File, create: Boolean = true)
             if (occupied > maximum || maximum - occupied > NexusPhoneBudget.spendable(base)) throw StorageUnavailable()
         }
 
+        /** Filesystem measurements for the selected journal only. Hard
+         * links and filesystem compression can affect actual freed capacity. */
+        fun allocation(base:File,job:String,signal:android.os.CancellationSignal):String {
+            require(NexusCorpusProtocol.uuid.matches(job)&&base.canonicalFile==base)
+            val root=File(base,"nexus-creator-components/$job/spans")
+            require(root.canonicalFile==root&&Files.isDirectory(root.toPath(),LinkOption.NOFOLLOW_LINKS))
+            var pages=0L
+            var length=0L
+            var allocated=0L
+            Files.newDirectoryStream(root.toPath(),"acquisition-span-*").use { entries ->
+                for(entry in entries){
+                    signal.throwIfCanceled()
+                    val stat=android.system.Os.lstat(entry.toString())
+                    require(android.system.OsConstants.S_ISREG(stat.st_mode)&&stat.st_blocks>=0&&stat.st_size>=0)
+                    pages++
+                    length=Math.addExact(length,stat.st_size)
+                    allocated=Math.addExact(allocated,Math.multiplyExact(stat.st_blocks,512L))
+                }
+            }
+            return "$pages retained tensor spans · $length logical bytes · $allocated bytes in reported disk blocks. Includes overlapping generations. Excludes signed editions, samples, metadata and scratch."
+        }
+
         /** Only the caller's verified native observation names a sample.
          * No directory creation, discovery, tensor read or provider access. */
         fun observed(base: File, job: String, sha: String): ByteArray {

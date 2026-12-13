@@ -98,13 +98,42 @@ internal object NexusPortableLearning {
     }
     /** Bounded full hashing while copying. The native continuation also checks
      * f32/f64 values, exact tensor coverage, variance signs and learning clocks. */
-    private fun transfer(input:InputStream,output:OutputStream?,span:Span,signal:CancellationSignal,whole:Boolean) {
+    private fun transfer(input:InputStream,output:OutputStream?,span:Span,signal:CancellationSignal,whole:Boolean,
+                         freshSpan:Boolean=false) {
         val raw=MessageDigest.getInstance("SHA-256");val native=NexusGenesisInput.nativeDigest(span.bytes)
         val buffer=ByteArray(65536);var left=span.bytes
+        // This option is restricted to freshly truncated private files. In
+        // particular the authenticated capsule stream always receives every byte.
+        val sparse=if(freshSpan)(output as FileOutputStream).also{require(it.channel.size()==0L)}else null
         try{
-            while(left>0){signal.throwIfCanceled();val n=input.read(buffer,0,minOf(left,buffer.size.toLong()).toInt())
-                require(n>0){"Truncated portable optimizer span"};raw.update(buffer,0,n);native.update(buffer,0,n)
-                output?.write(buffer,0,n);left-=n}
+            while(left>0){
+                val n=minOf(left,buffer.size.toLong()).toInt()
+                var filled=0
+                while(filled<n){
+                    signal.throwIfCanceled()
+                    val step=input.read(buffer,filled,n-filled)
+                    require(step>0){"Truncated portable optimizer span"}
+                    filled+=step
+                }
+                raw.update(buffer,0,n);native.update(buffer,0,n)
+                if(sparse==null)output?.write(buffer,0,n) else {
+                    var offset=0
+                    var start=0
+                    while(offset+4096<=n){
+                        var i=offset
+                        while(i<offset+4096&&buffer[i]==0.toByte())i++
+                        if(i==offset+4096){
+                            if(offset>start)sparse.write(buffer,start,offset-start)
+                            start=i
+                            sparse.channel.position(span.bytes-left+i)
+                        }
+                        offset+=4096
+                    }
+                    if(n>start)sparse.write(buffer,start,n-start)
+                }
+                left-=n
+            }
+            if(sparse!=null)android.system.Os.ftruncate(sparse.fd,span.bytes)
             if(whole)require(input.read()==-1){"Optimizer span length changed"}
             require(p.hex(raw.digest())==span.sha&&p.hex(native.digest())==span.native){"Portable optimizer span digest differs"}
         }finally{buffer.fill(0)}
@@ -240,7 +269,7 @@ internal object NexusPortableLearning {
 
                         }else{
                             require(NexusPhoneBudget.spendable(base)>span.bytes){"Insufficient private storage for a new checkpoint span"}
-                            FileOutputStream(dst).use{out->transfer(source,out,span,signal,false);out.fd.sync()}
+                            FileOutputStream(dst).use{out->transfer(source,out,span,signal,false,freshSpan=true);out.fd.sync()}
                         }
                     }
                     packet
@@ -298,7 +327,7 @@ internal object NexusPortableLearning {
                     val dest=spanFile(stage,span)
                     if(!link(source,dest)){
                         require(NexusPhoneBudget.spendable(base)>need+span.bytes){"Insufficient storage for isolated import on this filesystem"}
-                        FileOutputStream(dest).use{out->source.inputStream().use{transfer(it,out,span,signal,true)};out.fd.sync()}
+                        FileOutputStream(dest).use{out->source.inputStream().use{transfer(it,out,span,signal,true,freshSpan=true)};out.fd.sync()}
                     }
                 }
                 sync(stage);signal.throwIfCanceled();require(stage.renameTo(target));sync(base)
