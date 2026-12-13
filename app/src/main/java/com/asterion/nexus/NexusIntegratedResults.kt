@@ -136,6 +136,41 @@ internal object NexusIntegratedResults {
             sync(root(c))
         }finally{if(directory.exists())directory.deleteRecursively()}
     }
+    fun retainCanvas(c:Context,pin:NexusPrivateReviewSource.Binding,source:File,record:JSONObject){
+        require(pin.kind=="integrated"&&pin.profile in setOf("E01","E02")&&record.getString("revision")==pin.revision)
+        NexusIntegratedExecutables.retained(c,pin)
+        val id=UUID.randomUUID().toString()
+        val dir=File(root(c),"pending-$id")
+        require(dir.mkdir())
+        try{
+            val target=File(dir,"output-0.png")
+            val digest=MessageDigest.getInstance("SHA-256")
+            require(source.length() in 1..MAX)
+            target.outputStream().use{out->
+                source.inputStream().use{input->
+                    val buf=ByteArray(131072)
+                    while(true){
+                        val n=input.read(buf)
+                        if(n<0)break
+                        digest.update(buf,0,n);out.write(buf,0,n)
+                    }
+                }
+                out.fd.sync()
+            }
+            val sha=p.hex(digest.digest())
+            require(target.length()==source.length())
+            val asset=JSONObject().put("name","Canvas ${record.getInt("width")} × ${record.getInt("height")}")
+                .put("mime","image/png").put("file",target.name).put("bytes",target.length()).put("sha256",sha)
+            val receipt=JSONObject().put("schema","nexus.generated-content/1").put("id",id).put("profile",pin.profile)
+                .put("namespace",pin.namespace).put("revision",pin.revision).put("executableSha256",pin.sha)
+                .put("created",System.currentTimeMillis()).put("files",JSONArray().put(asset)).put("nativeResult",record)
+                .put("qualityAccepted",false).put("knowledgeFile",false)
+            val bytes=p.utf8(receipt.toString())
+            require(bytes.size<=8*1024*1024)
+            File(dir,"receipt.json").outputStream().use{it.write(bytes);it.fd.sync()}
+            sync(dir);check(dir.renameTo(File(root(c),id)));sync(root(c))
+        }finally{if(dir.exists())dir.deleteRecursively()}
+    }
     fun list(c:Context,profile:String):List<Saved>{
         require(profile in NexusIntegratedExecutables.profiles)
         return root(c).listFiles().orEmpty().filter{p.uuid.matches(it.name)&&it.isDirectory&&it.canonicalFile==it}

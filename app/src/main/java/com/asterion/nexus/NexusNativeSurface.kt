@@ -452,6 +452,14 @@ internal class NexusNativeSurface(
             }
         }
         view=surface
+        if(integratedExecutable&&privateReview?.profile in setOf("E01","E02")){
+            val sourcePin=checkNotNull(privateReview)
+            panel.addView(Button(activity).apply{
+                text="Progressive canvas · generate or edit"
+                setOnClickListener{activity.startActivity(Intent(activity,NexusCanvasActivity::class.java)
+                    .setData(NexusPrivateReviewSource.uri(activity,sourcePin)))}
+            })
+        }
         panel.addView(surface,LinearLayout.LayoutParams(-1,-1))
         if(integratedExecutable){
             val pin=checkNotNull(privateReview)

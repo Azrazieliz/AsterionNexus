@@ -41,6 +41,7 @@
         android:theme="@android:style/Theme.Material.NoActionBar">
         <activity android:name="com.asterion.nexus.NexusExecutableLearningActivity"
             android:exported="false"/>
+        <activity android:name="com.asterion.nexus.NexusCanvasActivity" android:exported="false"/>
         <activity android:name="com.asterion.nexus.NexusExecutableResultsActivity"
             android:exported="false"/>
         <activity android:name="com.asterion.nexus.NexusKnowledgeCreationActivity"
