@@ -78,18 +78,20 @@ internal object NexusCreatorWriting {
     /** Explicit confirmation only. Input access, content and native lineage
      * all remain distinct from separate first-file signing authority. */
     fun run(c: Context, selection: Selection, signal: CancellationSignal, progress: (String) -> Unit): JSONObject {
-        NexusIntegratedExecutables.learning(c,"E07",selection.job,"running","Learning from approved Writing originals")
-        try {
-            val result=advance(c,selection,signal,progress)
-            NexusIntegratedExecutables.learning(c,"E07",selection.job,
-                if(result.getBoolean("complete"))"learned" else "paused",
-                if(result.getBoolean("complete"))"Learned checkpoint retained" else "Paused at a signed checkpoint",result)
-            if(result.getBoolean("complete"))NexusIntegratedLearning.completed(c,"E07",signal)
-            return result
-        } catch(failure:Throwable) {
-            runCatching { NexusIntegratedExecutables.learning(c,"E07",selection.job,
-                if(signal.isCanceled)"interrupted" else "failed","Writing learning stopped; last usable state preserved") }
-            throw failure
+        return NexusIntegratedExecutables.learningLease(c,"E07") {
+            NexusIntegratedExecutables.learning(c,"E07",selection.job,"running","Learning from approved Writing originals")
+            try {
+                val result=advance(c,selection,signal,progress)
+                NexusIntegratedExecutables.learning(c,"E07",selection.job,
+                    if(result.getBoolean("complete"))"learned" else "paused",
+                    if(result.getBoolean("complete"))"Learned checkpoint retained" else "Paused at a signed checkpoint",result)
+                if(result.getBoolean("complete"))NexusIntegratedLearning.completed(c,"E07",signal)
+                result
+            } catch(failure:Throwable) {
+                runCatching { NexusIntegratedExecutables.learning(c,"E07",selection.job,
+                    if(signal.isCanceled)"interrupted" else "failed","Writing learning stopped; last usable state preserved") }
+                throw failure
+            }
         }
     }
 

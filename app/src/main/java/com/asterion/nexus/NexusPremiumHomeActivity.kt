@@ -881,7 +881,7 @@ private fun NexusHome(
                                     if(section!="Library:DeviceFolders")DropdownMenuItem(text={Text("Device files and folders")},onClick={done{onRoute("Library:DeviceFolders")}})
                                     if(section!="Library:RetainedSearch")DropdownMenuItem(text={Text("Search saved sources")},onClick={done{onRoute("Library:RetainedSearch")}})
                                     if(android.os.Process.is64Bit())DropdownMenuItem(text={Text("File Creator")},onClick={done{
-                                        activity.startActivity(Intent(activity,NexusCreatorActivity::class.java))
+                                        activity.startActivity(Intent(activity,NexusKnowledgeCreationActivity::class.java))
                                     }})
                                     if(android.os.Process.is64Bit())DropdownMenuItem(text={Text("Asterion documents")},onClick={done{
                                         activity.startActivity(Intent(activity,NexusAsterionWorkspaceActivity::class.java))

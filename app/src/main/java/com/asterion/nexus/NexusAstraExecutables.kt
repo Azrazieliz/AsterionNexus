@@ -203,6 +203,7 @@ internal fun NexusExecutableCommands(mode: NexusAstraProfiles.Mode, project: Str
             Text(when (observed.phase) {
                 NexusIntegratedExecutables.Phase.INITIALIZING -> "Initializing…"
                 NexusIntegratedExecutables.Phase.NEEDS_LEARNING -> "Initialized · learned state needed"
+                NexusIntegratedExecutables.Phase.PREPARING -> "Learned checkpoint retained · preparing usable state"
                 NexusIntegratedExecutables.Phase.READY -> "Ready"
                 NexusIntegratedExecutables.Phase.LEARNING -> "Learning · previous usable state retained"
                 NexusIntegratedExecutables.Phase.INTERRUPTED -> "Learning paused · checkpoint retained"

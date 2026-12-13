@@ -56,17 +56,30 @@ class NexusArtworkMetadataActivity:ComponentActivity(){
                 var status by remember{mutableStateOf("")}
                 var analysing by remember{mutableStateOf(false)}
                 val scope=rememberCoroutineScope()
-                val nativePicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){file->
-                    if(file!=null&&file.scheme=="content"&&file!=uri){
-                        val open=Intent(this@NexusArtworkMetadataActivity,NexusNativeAsterionActivity::class.java)
-                            .setData(file).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                            .putExtra("title","Native Identification")
-                            .putExtra("selectedArtwork",uri.toString()).putExtra("selectedArtworkMime",mime)
-                            .putExtra("selectedArtworkName",title)
-                        open.clipData=android.content.ClipData.newRawUri("Selected originals",file).apply{
-                            addItem(android.content.ClipData.Item(uri))
-                        }
-                        startActivity(open)
+                var identifying by remember{mutableStateOf(false)}
+                fun identify(){
+                    if(identifying)return
+                    identifying=true
+                    scope.launch{
+                        val signal=android.os.CancellationSignal()
+                        try{
+                            val intelligence=withContext(Dispatchers.IO){
+                                NexusIntegratedExecutables.reconcile(applicationContext,"E08",signal)
+                            }
+                            if(intelligence==null){status="Identification is initialized; a usable learned state is required."}
+                            else{
+                                val open=Intent(this@NexusArtworkMetadataActivity,NexusNativeAsterionActivity::class.java)
+                                    .setData(NexusPrivateReviewSource.uri(applicationContext,intelligence.binding))
+                                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION).putExtra("title","Identification")
+                                    .putExtra("selectedArtwork",uri.toString()).putExtra("selectedArtworkMime",mime)
+                                    .putExtra("selectedArtworkName",title)
+                                open.clipData=android.content.ClipData.newRawUri("Selected artwork",uri)
+                                startActivity(open)
+                            }
+                        }catch(cancel:CancellationException){signal.cancel();throw cancel}
+                        catch(_:LinkageError){status="The native Identification runtime is unavailable."}
+                        catch(problem:Exception){status=problem.message?:"Identification is unavailable"}
+                        finally{identifying=false}
                     }
                 }
                 val cloud=uri.authority==com.openlocal.office.core.FgTeraboxDocumentsProvider.AUTHORITY
@@ -136,7 +149,7 @@ class NexusArtworkMetadataActivity:ComponentActivity(){
                     Row(Modifier.fillMaxWidth().padding(horizontal=6.dp),verticalAlignment=Alignment.CenterVertically){
                         TextButton(onClick={finish()}){NexusActionMark("Back",NexusVisual.silver,22,"Return to artwork")}
                         Text(title,Modifier.weight(1f),maxLines=1,overflow=TextOverflow.Ellipsis)
-                        TextButton(enabled=!analysing,onClick={nativePicker.launch(arrayOf("*/*"))}){Text("Identify")}
+                        TextButton(enabled=!analysing&&!identifying,onClick={identify()}){Text("Identify")}
                         TextButton(enabled=selection!=null&&!analysing,onClick=analyse@{
                             val opened=selection?:return@analyse
                             analysing=true;status="Analysing original"

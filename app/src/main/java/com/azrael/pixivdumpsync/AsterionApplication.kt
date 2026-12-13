@@ -67,6 +67,8 @@ class AsterionApplication:Application() {
                 runCatching{com.asterion.nexus.NexusGalleryRows.restore(applicationContext)}
             }
             kotlin.concurrent.thread(name="nexus-executables-initialization",isDaemon=true){
+                runCatching{com.asterion.nexus.NexusIntegratedResults.recover(applicationContext)}
+                    .onFailure{Log.w("NexusExecutables","Generated content recovery deferred",it)}
                 for(profile in com.asterion.nexus.NexusIntegratedExecutables.profiles){
                     runCatching{com.asterion.nexus.NexusIntegratedExecutables.reconcile(applicationContext,profile,android.os.CancellationSignal())}
                         .onFailure{Log.w("NexusExecutables","State initialization deferred for "+profile,it)}

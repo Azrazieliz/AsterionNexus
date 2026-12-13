@@ -26,8 +26,12 @@ class NexusKnowledgeCreationActivity:ComponentActivity(){
     }
     override fun onCreate(savedInstanceState:Bundle?){
         super.onCreate(savedInstanceState)
-        val type=intent.getStringExtra(TYPE)?.takeIf{it in NexusAstraExecutables.knowledge&&it!="K07"}
-            ?:run{finish();return}
+        val requested=intent.getStringExtra(TYPE)
+        if(requested==null){
+            setContent{MaterialTheme{NexusKnowledgeChoices(this){finish()}}}
+            return
+        }
+        val type=requested.takeIf{it in NexusAstraExecutables.knowledge&&it!="K07"}?:run{finish();return}
         setContent{MaterialTheme{
             var message by remember{mutableStateOf("")}
             var loading by remember{mutableStateOf(true)}

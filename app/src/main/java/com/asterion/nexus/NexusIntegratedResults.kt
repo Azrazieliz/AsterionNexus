@@ -125,6 +125,34 @@ internal object NexusIntegratedResults {
                 }
             }.getOrDefault(emptyList())}.sortedByDescending{it.created}
     }
+    fun recover(c:Context){
+        val base=root(c)
+        for(directory in base.listFiles().orEmpty().filter{it.name.startsWith("pending-")}.take(64)){
+            val id=directory.name.removePrefix("pending-")
+            if(!p.uuid.matches(id)||directory.canonicalFile!=directory||!directory.isDirectory)continue
+            runCatching{
+                val receipt=File(directory,"receipt.json")
+                require(receipt.isFile&&receipt.canonicalFile==receipt&&receipt.length() in 1..8L*1024*1024)
+                val row=JSONObject(receipt.readText())
+                require(row.getString("schema")=="nexus.generated-content/1"&&row.getString("id")==id&&
+                    row.getString("profile") in NexusIntegratedExecutables.profiles)
+                val files=row.getJSONArray("files");require(files.length() in 1..256)
+                var left=MAX
+                for(i in 0 until files.length()){
+                    val f=files.getJSONObject(i);val name=f.getString("file")
+                    require(name.matches(Regex("output-[0-9]+\\.(png|apng|wav|glb|txt|json)")))
+                    val item=Saved(id,row.getString("profile"),f.getString("name"),f.getString("mime"),name,
+                        f.getLong("bytes"),f.getString("sha256"),row.getLong("created"))
+                    require(item.bytes in 1..left);left-=item.bytes
+                    val original=File(directory,name);require(original.canonicalFile==original)
+                    verify(original,item)
+                }
+                sync(directory)
+                val target=File(base,id)
+                require(!target.exists()&&directory.renameTo(target));sync(base)
+            }
+        }
+    }
     fun uri(c:Context,saved:Saved)=Uri.Builder().scheme("content").authority(c.packageName+".generated-content")
         .appendPath(saved.profile).appendPath(saved.id).appendPath(saved.file).build()
     fun resolve(c:Context,uri:Uri):Pair<Saved,File>{

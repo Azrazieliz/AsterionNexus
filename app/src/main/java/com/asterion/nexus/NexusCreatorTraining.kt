@@ -531,18 +531,20 @@ internal object NexusCreatorTraining {
 
     fun runFull(c: Context, intake: NexusForegroundIntake, signal: CancellationSignal,
                 progress: (String) -> Unit): JSONObject {
-        NexusIntegratedExecutables.learning(c,intake.profile,intake.job,"running","Learning from approved originals")
-        try {
-            val result=advanceFull(c,intake,signal,progress)
-            NexusIntegratedExecutables.learning(c,intake.profile,intake.job,
-                if(result.getBoolean("complete"))"learned" else "paused",
-                if(result.getBoolean("complete"))"Learned checkpoint retained" else "Paused at a signed checkpoint",result)
-            if(result.getBoolean("complete"))NexusIntegratedLearning.completed(c,intake.profile,signal)
-            return result
-        } catch(failure:Throwable) {
-            runCatching { NexusIntegratedExecutables.learning(c,intake.profile,intake.job,
-                if(signal.isCanceled)"interrupted" else "failed","Learning stopped; last usable state preserved") }
-            throw failure
+        return NexusIntegratedExecutables.learningLease(c,intake.profile) {
+            NexusIntegratedExecutables.learning(c,intake.profile,intake.job,"running","Learning from approved originals")
+            try {
+                val result=advanceFull(c,intake,signal,progress)
+                NexusIntegratedExecutables.learning(c,intake.profile,intake.job,
+                    if(result.getBoolean("complete"))"learned" else "paused",
+                    if(result.getBoolean("complete"))"Learned checkpoint retained" else "Paused at a signed checkpoint",result)
+                if(result.getBoolean("complete"))NexusIntegratedLearning.completed(c,intake.profile,signal)
+                result
+            } catch(failure:Throwable) {
+                runCatching { NexusIntegratedExecutables.learning(c,intake.profile,intake.job,
+                    if(signal.isCanceled)"interrupted" else "failed","Learning stopped; last usable state preserved") }
+                throw failure
+            }
         }
     }
 

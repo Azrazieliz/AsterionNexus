@@ -287,7 +287,7 @@ internal object NexusAstraProfiles {
                 NexusEmbeddedNativeWorkspace(Uri.parse(openedUri),mode.profile,selectedRevision,projectId.takeIf{it.isNotBlank()},
                     Modifier.weight(1f).fillMaxWidth(),inspected={inspection->
                         if(selectedUri==openedUri&&selectionVersion==openedVersion){
-                            NexusAstraRecents.record(activity,Uri.parse(openedUri),specialist,mode.id,projectId,inspection)
+                            if(!integrated)NexusAstraRecents.record(activity,Uri.parse(openedUri),specialist,mode.id,projectId,inspection)
                             selectedRevision=inspection.getString("revision")
                         }
                     }){
@@ -305,7 +305,7 @@ internal object NexusAstraProfiles {
             }
             val inspected=remember(workspace,independent,retainedProjectFiles){
                 (if(projectId.isEmpty()) independent else retainedProjectFiles)
-                    .asSequence().filter{
+                    .asSequence().filter{!integrated&&
                         NexusAstraRecents.sameWorkspace(workspace,it.specialist,it.mode,it.project,it.profile)
                     }.take(4).toList()
             }

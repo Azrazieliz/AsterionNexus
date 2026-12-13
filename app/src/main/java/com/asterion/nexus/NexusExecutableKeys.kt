@@ -78,6 +78,7 @@ internal object NexusExecutableKeys {
             cipher.updateAAD(p.utf8(public))
             return public to cipher.doFinal(decode(row.getString("encryptedSeed"))).also { require(it.size == 32) }
         }
+        check(!store().containsAlias(WRAPPING)){"Protected signing material is missing; existing identities were preserved"}
         val pair = KeyPairGenerator.getInstance("Ed25519").generateKeyPair()
         val encoded = pair.private.encoded
         val public = pair.public.encoded
@@ -96,6 +97,8 @@ internal object NexusExecutableKeys {
             val out = file.startWrite()
             try { out.write(p.utf8(row.toString())); file.finishWrite(out) }
             catch (failure: Throwable) { file.failWrite(out); throw failure }
+            val fd=Os.open(root(c).path,OsConstants.O_RDONLY,0)
+            try{Os.fsync(fd)}finally{Os.close(fd)}
             return key to raw.clone()
         } finally { raw.fill(0) }
     }

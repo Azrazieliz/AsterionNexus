@@ -30,8 +30,8 @@ RUNTIME = {"libasterion_store.so", "libasterion_accel.so"}
 QAIRT_SHA = "e821833cff67b0c55a413c920658cf9132a92e06309b6c26900149fd1a8809da"
 MAX_META = 1024 * 1024
 # Reviewed isolated Files source, not a floating branch, build or product acceptance result.
-FILES_COMMIT = "f84e78868413ad28c8f71c5fe09b9e133bab2826"
-FILES_TREE = "1fded98c1834eb7bf7a0f43b3ff1e81762b7911c"
+FILES_COMMIT = "db8f86f3cc4644daebb436ec04090273c6893c5c"
+FILES_TREE = "52f30f22e79e732bb9b8ec1cc95f0926820facec"
 LOCK_SHA = "280b0bb21feed6441b97d1e7eccf16bc96c9e47ca6127313ec7539fa78ac73b7"
 MANIFEST_SHA = "fe23393a1eac639d85c70881be1647dc3adb15c16ad653cbbd9af3cee5c16a86"
 RECEIPT_ASSET = "assets/asterion/native-build-receipt.json"
@@ -40,7 +40,7 @@ CHECKPOINT = {"commit": FILES_COMMIT, "gitTree": FILES_TREE,
 BRIDGE_CLASSES = {"DocumentPackage", "NativePackage", "PackageView", "NexusCorpusClient",
                   "NexusLibraryOriginal", "NexusLibraryPort", "NexusResearch", "NexusAcquisition",
                   "NexusAssetProvider", "NexusAssetJobService", "CollectionJobService",
-                  "InitialAcquisition", "InitialResolverBinding"}
+                  "InitialAcquisition", "InitialResolverBinding", "PackageView$ProductionObserver"}
 
 def require(condition, reason):
     if not condition:
@@ -161,7 +161,7 @@ RESOLVER_VERIFY_NATIVE = {b"verify0": b"([B[B[BJ[B[B[BJ[B[B[B[B[B)[B"}
 
 # Deliberately unavailable until an exact, independently reviewed Files
 # commit AND tree enable the Creator bridge. Never infer it from input bytes.
-CREATOR_PAIR = ("f84e78868413ad28c8f71c5fe09b9e133bab2826", "1fded98c1834eb7bf7a0f43b3ff1e81762b7911c")
+CREATOR_PAIR = ("db8f86f3cc4644daebb436ec04090273c6893c5c", "52f30f22e79e732bb9b8ec1cc95f0926820facec")
 CREATOR_INPUTS = PAIR_INPUTS + b"[B[B[BLjava/security/PublicKey;"
 RESOLVER_CREATOR = {
     b"lowerCreatorStored": CREATOR_INPUTS + b"Ljava/io/OutputStream;)[B",
