@@ -87,6 +87,26 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
                     Text("Apply first · "+studies.label(row))
                 }
             }
+            prior?.optJSONArray("pins")?.let{pins->
+                if(pins.length()>0)Text("Pinned dependencies · a replacement creates a separate revision")
+                for(i in 0 until pins.length()){
+                    val old=pins.getJSONObject(i)
+                    val role=old.getString("profile")
+                    val name=old.getString("namespace")
+                    Text("$role · "+old.getString("revision").take(12))
+                    available.singleOrNull{it.getString("namespace")==name&&it.getString("profile")==role&&
+                        it.getString("revision")!=old.getString("revision")}?.let{replacement->
+                        Row{
+                            Checkbox(checked=reuse.any{it.getString("namespace")==name},enabled=enabled,
+                                onCheckedChange={on->
+                                    reuse=reuse.filter{it.getString("namespace")!=name}+if(on)listOf(replacement)else emptyList()
+                                })
+                            Text("Compare with selected version · "+studies.label(replacement))
+                        }
+                    }
+                }
+                if(reuse.isNotEmpty())Text("Shared dependencies must agree. Update an affected Art Style before selecting it with a revised Theme.")
+            }
             OutlinedTextField(value=brief,onValueChange={brief=it},label={Text("Purpose and intended result")},enabled=enabled)
             uris.forEachIndexed{i,uri->
                 val role=if(type=="K05"){if(i%2==0)"Control" else "Attributed"}else if(type=="K06")"Frame" else if(type!="K02")"Example" else if(i%2==0)"Before" else "After"
@@ -105,7 +125,7 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
                 }
             }
             if(enabled){
-                Button(enabled=(type!="K01"||prior!=null)&&brief.isNotBlank()&&(uris.isNotEmpty()||(prior?.optBoolean("visual")==true&&documents.isNotEmpty()))&&(type!="K05"||artist.isNotBlank())&&(type!="K06"||(fps.toIntOrNull()?:0) in 1..240),onClick={
+                Button(enabled=(type!="K01"||prior!=null)&&brief.isNotBlank()&&(uris.isNotEmpty()||(prior?.optBoolean("visual")==true&&(documents.isNotEmpty()||reuse.isNotEmpty())))&&(type!="K05"||artist.isNotBlank())&&(type!="K06"||(fps.toIntOrNull()?:0) in 1..240),onClick={
                     val signal=CancellationSignal()
                     active=signal
                     message=""
@@ -149,6 +169,19 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
                 report.optJSONArray("contextWindows")?.let{windows->
                     if(windows.length()>1)Text("Purpose examined in ${windows.length()} context windows. Long-distance relationships may be missed.")
                 }
+                report.optJSONArray("dependencyChanges")?.let{changes->
+                    for(i in 0 until changes.length()){
+                        val delta=changes.getJSONObject(i)
+                        Text(delta.getString("profile")+" · "+delta.getString("from").take(12)+" → "+delta.getString("to").take(12))
+                    }
+                    report.optJSONArray("previousJointToneDeviation")?.let{errors->
+                        val next=report.getJSONArray("jointToneDeviation")
+                        Text("Tonal deviation of the composition on the same source")
+                        listOf("Red","Green","Blue").forEachIndexed{i,name->
+                            Text(name+String.format(" · %.4f → %.4f",errors.getDouble(i),next.getDouble(i)))
+                        }
+                    }
+                }
                 report.optJSONObject("artist")?.let{assessment->
                     Text("Repeatable differences from the controls",style=MaterialTheme.typography.titleMedium)
                     val shift=assessment.getJSONArray("offset")
@@ -180,7 +213,7 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
                     val previous=report.optJSONArray("previousComposedChannelMAE")
                     Text("Mean absolute error on the selection pair",style=MaterialTheme.typography.titleMedium)
                     listOf("Red","Green","Blue").forEachIndexed{i,name->
-                        Text(name+String.format(" · unchanged %.4f",original.getDouble(i))+
+                        Text(name+String.format(" · before correction %.4f",original.getDouble(i))+
                             (previous?.let{String.format(" · prior %.4f",it.getDouble(i))}?:"")+
                             String.format(" · proposed %.4f",composed.getDouble(i)))
                     }

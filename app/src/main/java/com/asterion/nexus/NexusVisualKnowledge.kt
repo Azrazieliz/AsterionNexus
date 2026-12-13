@@ -464,12 +464,17 @@ internal object NexusVisualKnowledge {
     }
 
     fun create(c:Context,type:String,brief:String,uris:List<Uri>,prior:JSONObject?,reuse:List<JSONObject>,signal:CancellationSignal,fps:Int,artist:String,documents:List<Uri>,progress:(String)->Unit):JSONObject{
-        require(type in roles&&brief.isNotBlank()&&brief.length<=4096&&(uris.isNotEmpty()||(prior!=null&&documents.isNotEmpty())))
+        require(type in roles&&brief.isNotBlank()&&brief.length<=4096&&(uris.isNotEmpty()||(prior!=null&&(documents.isNotEmpty()||reuse.isNotEmpty()))))
         val creator=checkNotNull(NexusIntegratedExecutables.reconcile(c,"E09",signal)){"File Creator needs a learned revision"}
         val base=if(type=="K01")canonical(c,requireNotNull(prior){"Select a retained signed Character"},signal)else null
         val predecessor=prior?.takeIf{it.optBoolean("visual")}?.let{require(it.getString("profile")==type);study(c,it,signal)}
         val previous=predecessor?.record
-        require(previous==null||reuse.isEmpty()){"Revisions preserve all existing dependencies"}
+        val rebind=previous!=null&&reuse.isNotEmpty()
+        if(rebind){
+            require(type=="K02"||type=="K04")
+            progress("Reopening the previous dependency chain")
+            resolve(c,listOf(requireNotNull(prior)),signal)
+        }
         val originals=previous?.getJSONArray("originals")?:JSONArray()
         if(base!=null){
             if(originals.length()==0)originals.put(base)
@@ -483,10 +488,16 @@ internal object NexusVisualKnowledge {
             if(previous!=null)require(originals.getJSONObject(1).getString("attribution")==artist.trim()){"Cannot change the attributed artist"}
         }
         val inherited=previous?.getJSONArray("parents")?:JSONArray()
-        val parents=resolve(c,reuse+(0 until inherited.length()).map{
-            val r=inherited.getJSONObject(it)
-            files.resolve(c,r.getString("namespace"),r.getString("sha256"))
+        val exact=(0 until inherited.length()).map{inherited.getJSONObject(it)}
+        val requested=reuse.associateBy{it.getString("namespace")}
+        if(rebind)require(requested.size==reuse.size&&reuse.all{row->exact.any{
+            it.getString("namespace")==row.getString("namespace")&&it.getString("profile")==row.getString("profile")&&
+                it.getString("revision")!=row.getString("revision")
+        }}){"Choose a different revision of an existing dependency"}
+        val parents=resolve(c,if(previous==null)reuse else exact.map{r->
+            requested[r.getString("namespace")]?:files.resolve(c,r.getString("namespace"),r.getString("sha256"))
         },signal)
+        if(rebind)require(parents.length()==inherited.length()){"The replacement introduces additional dependencies"}
         for((i,uri) in uris.withIndex()){
             progress("Reading original ${i+1} of ${uris.size}")
             if(type=="K05")originals.put(recording(c,uri,signal).apply{
@@ -519,6 +530,10 @@ internal object NexusVisualKnowledge {
             .put("derivative",type).put("target",namespace).put("instruction",brief.trim())
             .put("fps",fps).put("originals",originals).put("parents",parents)
         if(written.length()>0)request.put("written",written)
+        if(rebind){
+            request.put("previousParents",inherited)
+            progress("Comparing the prior and proposed chains on the same original")
+        }
         if(type=="K01"){
             val original=checkNotNull(prior)
             request.put("identity",original.getString("title")).put("predecessor",JSONObject()
