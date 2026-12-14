@@ -1,0 +1,53 @@
+package com.asterion.nexus
+
+import java.io.ByteArrayOutputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.UUID
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+
+class NexusAnimationSoundTest {
+    @get:Rule val folder=TemporaryFolder()
+    private val source=E04Sound("E05",UUID.randomUUID().toString(),"output-0.wav","a".repeat(64),56L,
+        UUID.randomUUID().toString(),"b".repeat(64),"c".repeat(64),24000,1,4)
+    private fun mix(cue:E04Cue):ByteBuffer{
+        val wav=folder.newFile()
+        wav.writeBytes(NexusArrangement.header(4,24000,1)+byteArrayOf(0,0,0, 0,0,64, 0,0,0, 0,0,-64))
+        val out=ByteArrayOutputStream()
+        val placement=cue.place(3,29,48000)
+        val hash=NexusAnimationSound.render(listOf(placement),mapOf(source to wav),48000,
+            E04Cue.tick(3,29,48000),{}){bytes,n->out.write(bytes,0,n)}
+        assertEquals(hash,NexusAnimationSequence.sha(out.toByteArray()))
+        return ByteBuffer.wrap(out.toByteArray()).order(ByteOrder.LITTLE_ENDIAN)
+    }
+    @Test fun nonIntegralFrameClockHasNoAccumulatedDrift(){
+        assertEquals(2_068_966L,E04Cue.tick(1250,29,48000))
+        val cue=E04Cue(source,frame=1,gain=1.0)
+        val first=cue.place(3,29,48000).first.toInt()
+        assertEquals(1656,first)
+        val bytes=mix(cue)
+        for((i,expected) in listOf(0,8192,16384,8192,0,-8192,-16384,-16384).withIndex()){
+            assertEquals(expected,bytes.getShort((first+i)*4).toInt())
+            assertEquals(expected,bytes.getShort((first+i)*4+2).toInt())
+        }
+        assertEquals(0,bytes.getInt((first+8)*4))
+        assertEquals(0,bytes.getInt((first-1)*4))
+    }
+    @Test fun intervalConsentAndEditionAreNotInherited(){
+        val cue=E04Cue(source,frame=1)
+        val take=E04Take("one",name="A",shots=listOf(E04Shot(instruction="Turn")),cues=listOf(cue))
+        val pin=NexusPrivateReviewSource.Binding("integrated","1".repeat(64),source.namespace,"E04","2".repeat(64),"1".repeat(64),201)
+        val grant=NexusDirectorReview.gate(pin,take)
+        assertNotNull(grant)
+        assertEquals(take,E04Take.read(take.json()))
+        assertNotEquals(grant,NexusDirectorReview.gate(pin,take.copy(cues=listOf(cue.copy(frame=2)))))
+        assertNotEquals(grant,NexusDirectorReview.gate(pin.copy(revision="3".repeat(64)),take))
+        assertThrows(IllegalArgumentException::class.java){cue.copy(end=7).place(4,24,48000)}
+        assertThrows(IllegalArgumentException::class.java){cue.copy(frame=4).place(4,24,48000)}
+        assertThrows(IllegalArgumentException::class.java){cue.copy(role="dialogue").place(4,24,48000)}
+        assertThrows(IllegalArgumentException::class.java){source.copy(profile="E04")}
+    }
+}

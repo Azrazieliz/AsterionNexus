@@ -301,11 +301,16 @@ public final class NexusRounderPlaybackActivity extends Activity {
         if(offset>=duration||(offset==lastSavedOffset&&duration==lastSavedDuration))return;
         final NexusFileOpen.PlaybackItem item=queue.get(index);
         final NexusPlaybackHistory.Binding binding=openedBinding;
+        final String checkpointQueue=hasQueueNavigation()?queueToken:null;
+        final int checkpointIndex=index;
         final int request=openingGeneration;
         final android.content.Context app=getApplicationContext();
         lastSavedOffset=offset;lastSavedDuration=duration;
         progressIO.execute(()->{
-            try{NexusPlaybackHistory.save(app,item,binding,offset,duration);}
+            try{
+                NexusPlaybackHistory.save(app,item,binding,offset,duration);
+                NexusPlaybackQueueStore.rememberHistory(app,checkpointQueue,checkpointIndex,item,binding);
+            }
             catch(RuntimeException failure){
                 handler.post(()->{
                     if(request==openingGeneration&&lastSavedOffset==offset&&lastSavedDuration==duration){

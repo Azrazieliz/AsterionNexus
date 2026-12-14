@@ -20,8 +20,8 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import org.json.JSONObject
 
-/** Owner-controlled staging of the real native canonical migration. No
- * automatic execution, fabricated normalization or authority activation. */
+/** Owner-controlled native migration. Staging, independent review and
+ * the one-shot signed authority transition are separate decisions. */
 class NexusNativeMigrationActivity:ComponentActivity(){
     private var running:CancellationSignal?=null
     override fun onCreate(savedInstanceState:Bundle?){
@@ -168,7 +168,7 @@ class NexusNativeMigrationActivity:ComponentActivity(){
                 Text("Native K07 migration",style=MaterialTheme.typography.titleLarge)
                 TextButton(onClick={finish()}){Text("Done")}
             }
-            Text("Staging only. The signed native runtime verifies canonical records; legacy Fusion remains authoritative until a separate qualified activation.")
+            Text("Staging never transfers authority. Check the signed head before deciding whether to transfer or recover.")
             Button(enabled=!busy,onClick={planPicker.launch(arrayOf("application/json","text/plain"))}){Text("Select owner migration grant")}
             grant?.let{selected->
                 Text("Declared canonical population: "+selected.source.getLong("entryCount"))
@@ -330,9 +330,11 @@ class NexusNativeMigrationActivity:ComponentActivity(){
                         }){Text("Verify one native slice")}
                         if(!canVerify)Text("Verification requires the complete exact source and projection population.",style=MaterialTheme.typography.bodySmall)
                     }
-                    if(phase=="ready")Text("Native stage reports ready. No authority has been activated.")
                     if(status?.isNull("nativeMigration")==true)OutlinedButton(enabled=!busy,onClick={rejection=true}){Text("Reject unactivated stage")}
                 }
+                val target=local;val admitted=grant;val signing=key;val live=status
+                if(target!=null&&admitted!=null&&signing!=null&&live!=null)
+                    NexusK07TransferControls(target,admitted,signing,live,busy,comparison,installedEvidence,::run,::operation)
             }
             if(busy){LinearProgressIndicator(Modifier.fillMaxWidth());TextButton(onClick={running?.cancel()}){Text("Cancel current operation")}}
             if(message.isNotBlank())Text(message)

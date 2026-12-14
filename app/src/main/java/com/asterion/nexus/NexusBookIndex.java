@@ -216,7 +216,7 @@ public final class NexusBookIndex {
                 if(plain.length()>MAX_TEXT_CHARS)throw new IOException("Chapter exceeds private index limit");
                 record(p.sha,i,title,plain,count);
             }
-            finishCoverage(p.sha,count);
+            finishCoverage(p.sha,count,stop);
         }
     }
     private void indexPlainText(Pending p,AtomicBoolean stop)throws Exception {
@@ -243,7 +243,7 @@ public final class NexusBookIndex {
                 i++;
             }
             if(i==0)throw new IOException("Empty text");
-            finishCoverage(p.sha,i);
+            finishCoverage(p.sha,i,stop);
         }
     }
     private void indexPdf(Pending p,AtomicBoolean stop)throws Exception {
@@ -280,7 +280,7 @@ public final class NexusBookIndex {
                 // Yield after heavy OCR so reader/playback and other jobs can run.
                 if(ocrPages>=2&&i+1<count){mark(p.sha,"queued","",i+1,count);return;}
             }
-            finishCoverage(p.sha,count);
+            finishCoverage(p.sha,count,stop);
         }
     }
     private static byte[] renderPdfPage(android.graphics.pdf.PdfRenderer.Page page)throws IOException{
@@ -311,7 +311,7 @@ public final class NexusBookIndex {
                 }
                 if(++processed>=2&&i+1<count){mark(p.sha,"queued","",i+1,count);return;}
             }
-            finishCoverage(p.sha,count);
+            finishCoverage(p.sha,count,stop);
         }
     }
     private void indexRar(Pending p,AtomicBoolean stop)throws Exception{
@@ -329,7 +329,7 @@ public final class NexusBookIndex {
                 }
                 if(++processed>=2&&i+1<count){mark(p.sha,"queued","",i+1,count);return;}
             }
-            finishCoverage(p.sha,count);
+            finishCoverage(p.sha,count,stop);
         }
     }
     private void recordOcr(String sha,int page,String title,int count,NexusBookOcr.Result result){
@@ -338,7 +338,8 @@ public final class NexusBookIndex {
         if(result.getText().length()>MAX_TEXT_CHARS)throw new IllegalArgumentException("OCR text budget exceeded");
         record(sha,page,title,result.getText(),count,"native_ocr",result.getModelId(),result.getModelVersion(),coverage);
     }
-    private void finishCoverage(String sha,int count)throws IOException{
+    private void finishCoverage(String sha,int count,AtomicBoolean stop)throws IOException{
+        if(interrupted(stop))throw new InterruptedIOException("Book index cancelled before coverage");
         NexusRegistry registry=new NexusRegistry(app);
         NexusRegistry.Item source=registry.find(sha);
         if(source==null)throw new IOException("Source unavailable after indexing");
@@ -359,6 +360,7 @@ public final class NexusBookIndex {
                 if(!c.moveToFirst())throw new IOException("Book coverage read unavailable");
                 indexed=c.getInt(0);verified=c.getInt(1);
             }
+            if(interrupted(stop))throw new InterruptedIOException("Book index cancelled before coverage commit");
             int missing=count-indexed;
             int uncertain=indexed-verified;
             String detail=missing+" not indexed; "+uncertain+" indexed with unvalidated OCR or incomplete text";
@@ -409,7 +411,7 @@ public final class NexusBookIndex {
             }
             record(p.sha,i,"Blocks "+(i*36+1)+"–"+Math.min(blocks,(i+1)*36),plain.toString(),chunks);
         }
-        finishCoverage(p.sha,chunks);
+        finishCoverage(p.sha,chunks,stop);
     }
     private void record(String sha,int chapter,String title,String body,int total){
         record(sha,chapter,title,body,total,"native_text","","",body.isBlank()?"empty":"native_text");

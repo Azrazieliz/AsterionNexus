@@ -1,0 +1,157 @@
+package com.asterion.nexus
+
+import android.content.Context
+import android.os.CancellationSignal
+import org.json.JSONObject
+import java.io.File
+import java.io.RandomAccessFile
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.security.MessageDigest
+import java.util.UUID
+import kotlin.math.roundToInt
+
+/** The only accepted soundtrack sources are exact retained Nexus editions.
+ * No recording picker, implicit voice cloning, or transcript disclosure. */
+internal data class E04Sound(
+    val profile:String,val result:String,val file:String,val sha:String,val bytes:Long,
+    val namespace:String,val revision:String,val producer:String,
+    val rate:Int,val channels:Int,val samples:Int
+){
+    init{
+        val p=NexusCorpusProtocol
+        require(profile in setOf("E05","E06")&&p.uuid.matches(result)&&file.matches(Regex("output-[0-9]+\\.wav")))
+        require(p.uuid.matches(namespace)&&listOf(sha,revision,producer).all{p.sha.matches(it)})
+        require(rate in 8000..65535&&channels in 1..2&&samples>0&&bytes==44+3L*channels*samples){
+            "Use a retained mono or stereo 24-bit Nexus arrangement or phrase at 8–65 kHz"
+        }
+    }
+    fun json()=JSONObject().put("profile",profile).put("result",result).put("file",file).put("sha256",sha)
+        .put("bytes",bytes).put("namespace",namespace).put("revision",revision).put("producer",producer)
+        .put("rate",rate).put("channels",channels).put("samples",samples)
+    companion object{
+        fun read(row:JSONObject)=E04Sound(row.getString("profile"),row.getString("result"),row.getString("file"),
+            row.getString("sha256"),row.getLong("bytes"),row.getString("namespace"),row.getString("revision"),
+            row.getString("producer"),row.getInt("rate"),row.getInt("channels"),row.getInt("samples"))
+        private fun resolve(c:Context,selection:NexusIntegratedResults.Saved,signal:CancellationSignal):Pair<E04Sound,File>{
+            require(selection.mime=="audio/wav"&&selection.profile in setOf("E05","E06"))
+            val files=NexusIntegratedResults
+            val (saved,file)=files.resolve(c,files.uri(c,selection))
+            require(saved.bytes==selection.bytes&&saved.sha==selection.sha&&saved.mime==selection.mime)
+            val receipt=File(file.parentFile,"receipt.json")
+            require(receipt.isFile&&receipt.canonicalFile==receipt&&receipt.length() in 1..8L*1024*1024)
+            val row=JSONObject(receipt.readText())
+            val data=row.getJSONObject("nativeResult")
+            require(row.getString("schema")=="nexus.generated-content/1"&&row.getString("id")==saved.id&&row.getString("profile")==saved.profile)
+            val expected=if(saved.profile=="E05")"nexus.sound-arrangement/3" else "nexus.vocal-phrases/1"
+            require(data.optString("schema")==expected){"Use Arrange a score or Render phrases first"}
+            val sound=E04Sound(saved.profile,saved.id,saved.file,saved.sha,saved.bytes,row.getString("namespace"),
+                row.getString("revision"),row.getString("executableSha256"),data.getInt("sampleRate"),
+                data.getInt("channels"),data.getInt("frames"))
+            require(data.getString("revision")==sound.revision&&data.getString("executable")==sound.producer)
+            val header=ByteArray(44)
+            RandomAccessFile(file,"r").use{it.readFully(header)}
+            require(header.contentEquals(NexusArrangement.header(sound.samples,sound.rate,sound.channels)))
+            files.verify(file,saved,signal)
+            return sound to file
+        }
+        fun approve(c:Context,selection:NexusIntegratedResults.Saved,signal:CancellationSignal)=resolve(c,selection,signal).first
+    }
+    fun source(c:Context,signal:CancellationSignal):File{
+        val (pin,source)=resolve(c,NexusIntegratedResults.Saved(result,profile,"","audio/wav",file,bytes,sha,0L),signal)
+        require(pin==this){"The approved sound edition changed"}
+        return source
+    }
+}
+
+internal data class E04Cue(
+    val sound:E04Sound,val frame:Int,val start:Int=0,val end:Int=sound.samples,val gain:Double=0.5,
+    val role:String=if(sound.profile=="E06")"dialogue" else "score",
+    val id:String=UUID.randomUUID().toString()
+){
+    fun json()=JSONObject().put("id",id).put("sound",sound.json()).put("role",role)
+        .put("frame",frame).put("start",start).put("end",end).put("gain",gain)
+    fun place(frames:Int,fps:Int,rate:Int):Placement{
+        require(NexusCorpusProtocol.uuid.matches(id)&&frame in 0 until frames)
+        require(role in (if(sound.profile=="E06")setOf("dialogue","singing") else setOf("score","effect","ambience")))
+        require(start>=0&&end>start&&end<=sound.samples&&gain>0&&gain<=1)
+        require(rate in sound.rate..65535&&fps in 1..65535)
+        val begin=tick(frame,fps,rate)
+        val stop=begin+tick(end-start,sound.rate,rate)
+        require(stop<=tick(frames,fps,rate)){"The $role runs past the final picture. Trim it or extend the sequence."}
+        return Placement(this,begin,stop)
+    }
+    data class Placement(val cue:E04Cue,val first:Long,val until:Long){
+        fun json()=cue.json().put("firstMixSample",first).put("endMixSample",until)
+    }
+    companion object{
+        fun tick(n:Int,fps:Int,rate:Int):Long{
+            require(n>=0&&fps>0&&rate>0)
+            return (n.toLong()*rate+fps-1L)/fps
+        }
+        fun read(row:JSONObject)=E04Cue(E04Sound.read(row.getJSONObject("sound")),row.getInt("frame"),
+            row.getInt("start"),row.getInt("end"),row.getDouble("gain"),row.getString("role"),row.getString("id"))
+    }
+}
+
+/** All positions derive directly from integer sample or frame clocks, not
+ * accumulated milliseconds. The highest input rate is preserved; lower
+ * rates are interpolated. No automatic trimming, downmix or limiter. */
+internal object NexusAnimationSound{
+    private fun sample(bytes:ByteArray,offset:Int)=((bytes[offset].toInt() and 255) or
+        ((bytes[offset+1].toInt() and 255) shl 8) or (bytes[offset+2].toInt() shl 16))/8388608.0
+    fun render(placements:List<E04Cue.Placement>,files:Map<E04Sound,File>,rate:Int,samples:Long,
+               check:()->Unit,sink:(ByteArray,Int)->Unit):String{
+        require(samples in 1..0xffff_ffffL&&rate in 8000..65535&&placements.isNotEmpty())
+        val hash=MessageDigest.getInstance("SHA-256")
+        val block=4096
+        val pcm=ByteBuffer.allocate(block*4).order(ByteOrder.LITTLE_ENDIAN)
+        val mixed=DoubleArray(block*2)
+        val raw=ByteArray((block+2)*6)
+        var at=0L
+        while(at<samples){
+            check()
+            val n=minOf(block.toLong(),samples-at).toInt()
+            mixed.fill(0.0)
+            for(item in placements){
+                val from=maxOf(item.first,at);val stop=minOf(item.until,at+n)
+                if(from>=stop)continue
+                check()
+                val cue=item.cue;val sound=cue.sound
+                val stride=sound.channels*3
+                val anchor=(from-item.first)*sound.rate/rate
+                val last=minOf((stop-1-item.first)*sound.rate/rate+1,(cue.end-cue.start-1).toLong())
+                require(anchor in 0..last&&sound.rate<=rate)
+                val count=(last-anchor+1).toInt()
+                val source=files.getValue(sound)
+                RandomAccessFile(source,"r").use{reader->
+                    require(reader.length()==sound.bytes)
+                    reader.seek(44L+(cue.start+anchor)*stride)
+                    reader.readFully(raw,0,count*stride)
+                }
+                for(index in from until stop){
+                    val tick=(index-item.first)*sound.rate
+                    val base=(tick/rate-anchor).toInt()
+                    require(base in 0 until count)
+                    val residual=(tick%rate).toDouble()/rate
+                    repeat(2){channel->
+                        val lane=minOf(channel,sound.channels-1)*3
+                        val left=sample(raw,base*stride+lane)
+                        val right=sample(raw,minOf(base+1,count-1)*stride+lane)
+                        mixed[(index-at).toInt()*2+channel]+=(left+(right-left)*residual)*cue.gain
+                    }
+                }
+            }
+            pcm.clear()
+            repeat(n*2){index->
+                val level=mixed[index]
+                require(level in -1.0..1.0){"The mix clips at sample ${at+index/2}. Lower the gain of overlapping cues."}
+                pcm.putShort((level*32768).roundToInt().coerceIn(-32768,32767).toShort())
+            }
+            hash.update(pcm.array(),0,pcm.position())
+            sink(pcm.array(),pcm.position())
+            at+=n
+        }
+        return NexusCorpusProtocol.hex(hash.digest())
+    }
+}

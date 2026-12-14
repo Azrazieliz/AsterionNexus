@@ -339,7 +339,9 @@ def check():
     assert 'if(mixed)historyFilter else HomeHistoryFilter.All' in strip
     assert 'visibleFilter.includes(video)' in strip and '.sortedByDescending{it.first.updatedAt()}' in strip
     assert 'Text(resumeFailure' in strip and 'Text("Refresh history")' in strip
-    assert strip.index("checkPlaybackSource(activity,entry)") < strip.index("NexusFileOpen.openPlaybackQueue")
+    assert strip.index("homePlaybackBinding(activity,entry)") < strip.index("NexusPlaybackQueueStore.resume")
+    assert strip.index("NexusPlaybackQueueStore.resume") < strip.index("NexusFileOpen.openPlaybackQueue")
+    assert 'entries?:listOf(original)' in strip and 'queue?.continuation()' in strip
     assert 'entry.position()' in strip and 'NexusFileOpen.resumeReading(activity,entry)' in strip
     assert 'NexusMediaCaption.resumePosition(video,entry.position(),entry.total())' in home
     assert 'val excludedCloud=cloud.map(::homeCloudLocation).toSet()+continuedCloud(continuing)' in home

@@ -1,0 +1,186 @@
+package com.asterion.nexus
+
+import android.app.Activity
+import android.content.Intent
+import android.os.CancellationSignal
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.*
+import org.json.JSONObject
+import java.io.File
+
+@Composable internal fun AnimationSoundEditor(take:E04Take,selected:Int,enabled:Boolean,onEdit:(E04Take)->Unit){
+    var expanded by remember{mutableStateOf(false)}
+    val scope=rememberCoroutineScope()
+    val app=LocalContext.current.applicationContext
+    val current by rememberUpdatedState(take)
+    val available by rememberUpdatedState(enabled)
+    val edit by rememberUpdatedState(onEdit)
+    var sounds by remember{mutableStateOf(listOf<NexusIntegratedResults.Saved>())}
+    var busy by remember{mutableStateOf(false)}
+    var error by remember{mutableStateOf("")}
+    var page by remember{mutableIntStateOf(0)}
+    var focus by remember{mutableStateOf<String?>(null)}
+    val signal=remember{CancellationSignal()}
+    DisposableEffect(Unit){onDispose{signal.cancel()}}
+    LaunchedEffect(expanded){
+        if(!expanded)return@LaunchedEffect
+        busy=true
+        try{
+            sounds=withContext(Dispatchers.IO){
+                listOf("E05","E06").flatMap{NexusIntegratedResults.list(app,it)}
+                    .filter{it.mime=="audio/wav"}.sortedByDescending{it.created}
+            }
+            page=0
+        }catch(e:CancellationException){throw e}
+        catch(_:Exception){error="Retained audio unavailable"}
+        finally{busy=false}
+    }
+    OutlinedButton(enabled=enabled&&!busy,onClick={expanded=!expanded}){
+        Text(if(expanded)"Hide sound cues" else "Sound cues · "+take.cues.size)
+    }
+    if(!expanded)return
+    Text("Use only authorized scores and vocal performances. Cue positions are absolute frames from zero; reordering a shot does not retime the sound. No learning or voice imitation.")
+    val startFrame=take.shots.take(selected).sumOf{it.frames.toLong()}
+    val total=take.shots.sumOf{it.frames.toLong()}
+    Text("Add at shot ${selected+1} · frame $startFrame",style=MaterialTheme.typography.titleSmall)
+    val idle=enabled&&!busy
+    if(!busy&&sounds.isEmpty())Text("Arrange a score or render vocal phrases in Sound first.")
+    for(i in page until minOf(page+4,sounds.size)){
+        val sound=sounds[i]
+        OutlinedButton(enabled=idle&&total in 1..Int.MAX_VALUE.toLong(),onClick={
+            busy=true;error=""
+            val before=take
+            scope.launch{
+                try{
+                    val media=withContext(Dispatchers.IO){E04Sound.approve(app,sound,signal)}
+                    if(available&&current==before){
+                        val added=E04Cue(media,startFrame.toInt())
+                        edit(before.copy(cues=before.cues+added))
+                        focus=added.id
+                    }
+                }catch(e:CancellationException){throw e}
+                catch(_:Exception){error="Select an exact retained mono or stereo Arrangement or Vocal phrase WAV."}
+                finally{busy=false}
+            }
+        }){Text(sound.profile+" · "+sound.name.take(42)+" · "+sound.sha.take(10))}
+    }
+    Row{
+        if(page>0)TextButton(enabled=idle,onClick={page-=4}){Text("Previous")}
+        if(page+4<sounds.size)TextButton(enabled=idle,onClick={page+=4}){Text("Next")}
+    }
+    if(busy)Text("Checking the retained audio…")
+    if(error.isNotBlank())Text(error,color=MaterialTheme.colorScheme.error)
+    if(take.cues.isEmpty())return
+    Row(Modifier.horizontalScroll(rememberScrollState())){
+        for(cue in take.cues)FilterChip(selected=focus==cue.id,onClick={focus=cue.id},enabled=idle,label={Text(cue.role+" · "+cue.frame)})
+    }
+    val cue=take.cues.firstOrNull{it.id==focus}?:take.cues.first()
+    fun update(next:E04Cue){onEdit(take.copy(cues=take.cues.map{if(it.id==next.id)next else it}))}
+    val sound=cue.sound
+    Text(sound.profile+" · "+sound.sha.take(12)+" · "+sound.rate+" Hz · "+sound.channels+" ch · "+sound.samples+" samples per channel")
+    Row(Modifier.horizontalScroll(rememberScrollState())){
+        for(role in if(sound.profile=="E06")listOf("dialogue","singing") else listOf("score","effect","ambience")){
+            FilterChip(selected=cue.role==role,onClick={update(cue.copy(role=role))},label={Text(role)},enabled=idle)
+        }
+    }
+    fun number(value:Int)=if(value<0)"" else value.toString()
+    Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+        OutlinedTextField(number(cue.frame),{update(cue.copy(frame=it.toIntOrNull()?:-1))},Modifier.weight(1f),
+            enabled=idle,label={Text("Frame")},singleLine=true)
+        OutlinedTextField(number(cue.start),{update(cue.copy(start=it.toIntOrNull()?:-1))},Modifier.weight(1f),
+            enabled=idle,label={Text("Sample in")},singleLine=true)
+        OutlinedTextField(number(cue.end),{update(cue.copy(end=it.toIntOrNull()?:-1))},Modifier.weight(1f),
+            enabled=idle,label={Text("End excl.")},singleLine=true)
+    }
+    Text("Gain · ${(cue.gain*100).toInt()}%")
+    Slider(cue.gain.toFloat(),{update(cue.copy(gain=it.toDouble()))},valueRange=0.01f..1f,enabled=idle)
+    if(total in 1..Int.MAX_VALUE.toLong()&&take.fps in 1..65535){
+        val rate=take.mixRate
+        val valid=runCatching{cue.place(total.toInt(),take.fps,rate)}.getOrNull()
+        if(valid!=null)Text("Mix · ${valid.first} to ${valid.until} samples at $rate Hz · stereo")
+        else Text("Set an in-range frame and sample interval, or trim this cue.",color=MaterialTheme.colorScheme.error)
+        if(cue.frame>=0&&cue.frame<total&&cue.start in 0 until sound.samples){
+            val room=E04Cue.tick(total.toInt(),take.fps,rate)-E04Cue.tick(cue.frame,take.fps,rate)
+            val limit=minOf(sound.samples.toLong(),cue.start+room*sound.rate/rate).toInt()
+            if(limit>cue.start)TextButton(enabled=idle,onClick={update(cue.copy(end=limit))}){Text("Use up to sample $limit")}
+        }
+    }
+    TextButton(enabled=idle,onClick={onEdit(take.copy(cues=take.cues.filterNot{it.id==cue.id}))}){Text("Remove cue")}
+}
+
+/** Only an explicit owner-selected, empty destination gets a copy. No Control
+ * grant is involved. The editable JSON references exact sources, never the
+ * source recordings, generated text, raw file paths or Keystore material. */
+@Composable internal fun AnimationExport(pin:NexusPrivateReviewSource.Binding,plan:String,movie:Boolean,enabled:Boolean){
+    val app=LocalContext.current.applicationContext
+    val scope=rememberCoroutineScope()
+    var request by remember{mutableStateOf<Pair<String,Boolean>?>(null)}
+    var job by remember{mutableStateOf<CancellationSignal?>(null)}
+    var message by remember{mutableStateOf("")}
+    DisposableEffect(Unit){onDispose{job?.cancel()}}
+    val destination=rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()){response->
+        val selected=request;request=null
+        val uri=response.data?.data
+        if(response.resultCode==Activity.RESULT_OK&&uri!=null&&selected!=null){
+            val signal=CancellationSignal()
+            job=signal;message="Checking retained revision…"
+            scope.launch{
+                try{
+                    withContext(Dispatchers.IO){
+                        val flags=Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                        require(NexusNativeOutputGrant.admitted(response.data?.flags?:0,flags,
+                            NexusNativeOutputGrant.identity(app,uri),emptyList())){"Choose a new readable and writable document"}
+                        val saved=NexusIntegratedResults.sequence(app,pin,selected.first)
+                        val base=NexusAnimationTakes.base(app,pin)
+                        NexusIntegratedResults.verify(saved.file,saved.saved,signal)
+                        fun copy(file:File,sha:String)=NexusNativeOutputGrant.export(app,file,file.length(),sha,uri,signal){step->
+                            scope.launch{if(job===signal)message=step}
+                        }
+                        if(selected.second){
+                            val file=NexusAnimationMovie.verified(base,saved,signal)
+                            copy(file,saved.record.getJSONObject("movie").getString("sha256"))
+                        }else{
+                            val p=NexusCorpusProtocol
+                            val edit=JSONObject().put("schema","nexus.e04-shot-list/1").put("take",saved.take.json())
+                                .put("plan",selected.first).put("producerNamespace",pin.namespace).put("production",saved.record)
+                                .put("apngSha256",saved.saved.sha).put("trainingAuthorized",false)
+                            val temp=File.createTempFile("shot-list-",null,app.cacheDir)
+                            try{
+                                val bytes=p.utf8(p.canonical(edit))
+                                temp.outputStream().use{it.write(bytes);it.fd.sync()}
+                                copy(temp,NexusAnimationSequence.sha(bytes))
+                            }finally{temp.delete()}
+                        }
+                    }
+                    message="Exported and checked the saved bytes"
+                }catch(e:CancellationException){throw e}
+                catch(e:Exception){message=if(signal.isCanceled)"Stopped. The destination may be incomplete." else e.message?:"Export unavailable"}
+                finally{job=null}
+            }
+        }
+    }
+    fun export(withSound:Boolean){
+        request=plan to withSound
+        val suffix=if(withSound)"mov" else "json"
+        try{
+            destination.launch(Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                .setType(if(withSound)"video/quicktime" else "application/json")
+                .putExtra(Intent.EXTRA_TITLE,"animation-"+plan.take(10)+"."+suffix))
+        }catch(_:Exception){request=null;message="No document destination available."}
+    }
+    val idle=enabled&&job==null&&request==null
+    if(movie)OutlinedButton(enabled=idle,onClick={export(true)}){Text("Export timed movie · MOV")}
+    TextButton(enabled=idle,onClick={export(false)}){Text("Export editable shot list · JSON")}
+    Text("The list includes directions, timing, project and source identifiers. Keep the referenced originals in Nexus.")
+    if(message.isNotBlank())Text(message)
+    if(job!=null)TextButton(onClick={job?.cancel()}){Text("Stop export")}
+}

@@ -106,7 +106,7 @@ internal class NexusAnimationFrames(val w:Int,val h:Int,val count:Int,val fps:In
             }
             fields("acTL",8).run{require(readInt()==count&&readInt()==1)}
         }
-        fun next():ByteArray {
+        fun next(png:((ByteArray)->Unit)?=null):ByteArray {
             require(frame<count)
             fields("fcTL",26).run{
                 require(readInt()==(sequence++).toInt()&&readInt()==w&&readInt()==h&&readLong()==0L)
@@ -130,6 +130,22 @@ internal class NexusAnimationFrames(val w:Int,val h:Int,val count:Int,val fps:In
                 val offset=y*(4*w+1)
                 require(pixels[offset].toInt()==0)
                 pixels.copyInto(result,4*w*y,offset+1,offset+1+4*w)
+            }
+            if(png!=null){
+                // One full SOURCE sample per APNG frame. Rewrap its checked
+                // zlib stream, excluding fdAT sequence numbers. No raster
+                // conversion or another compression pass changes the picture.
+                val compressed=if(start==0)data else data.copyOfRange(start,data.size)
+                png(block{
+                    fun atom(type:String,body:ByteArray){
+                        val tag=type.toByteArray(Charsets.US_ASCII)
+                        writeInt(body.size);write(tag);write(body);writeInt(checksum(tag,body))
+                    }
+                    write(signature)
+                    atom("IHDR",block{writeInt(w);writeInt(h);writeByte(8);writeByte(6);repeat(3){writeByte(0)}})
+                    atom("IDAT",compressed)
+                    atom("IEND",byteArrayOf())
+                })
             }
             digest.update(result)
             frame++

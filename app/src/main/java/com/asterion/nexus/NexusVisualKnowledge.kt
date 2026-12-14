@@ -38,7 +38,7 @@ internal object NexusVisualKnowledge {
     }
     fun list(c:Context,consumer:String="E09"):List<JSONObject>{
         val available=files.entries(c).filter{row->row.optString("profile")!="K07"&&accepts(row,consumer)}
-        return if(consumer=="E08")available+NexusFirstFiles.entries(c).filter{it.optString("profile")=="K07"} else available
+        return if(consumer=="E08")available+NexusK07Transfer.catalogs(c) else available
     }
     fun label(row:JSONObject)=row.getString("profile")+" · "+row.optString("title",row.getString("namespace")).take(80)+" · "+row.getString("revision").take(10)
 
@@ -392,17 +392,20 @@ internal object NexusVisualKnowledge {
         require(subjects.size in 1..12&&catalogs.size<=1){"Choose 1–12 Characters and at most one K07 reference"}
         val rules=subjects.map{study(c,it,signal).rule}
         if(catalogs.isEmpty())return JSONArray(rules)
-        // First editions are inspection-only. Read the canonical index in
-        // place, with neither computation nor editing enabled.
+        // Exact migrated and historical K07 references are read in place,
+        // with neither computation nor editing enabled. Resolve the host
+        // receipt anew; never use caller-supplied opening grants or paths.
         val catalog=catalogs.single()
         val pin=NexusFirstFiles.binding(catalog)
-        val receipt=NexusFirstFiles.receipt(c,pin.key)
+        val receipt=NexusK07Transfer.resolve(c,pin.namespace,pin.sha)
         require(NexusFirstFiles.binding(receipt)==pin&&pin.profile=="K07")
+        val target=if(receipt.optBoolean("workingK07"))NexusK07Transfer.working(c,receipt,signal)
+            else NexusPrivateReviewSource.file(c,pin)
         val admission=NexusNativeTaskOptions.parse(receipt.getJSONObject("opening").toString())
         val options=p.copy(admission.trust).put("compute",false).put("edit",false).put("revision",pin.revision)
             .put("preservedBaselineSha256",pin.sha)
         NexusNativeTaskOptions.applyOpeningGrant(options,admission)
-        NativePackage.openEmbedded(NexusPrivateReviewSource.file(c,pin),options.toString(),NexusNativeHost.workspaceLibrary(c)).use{native->
+        NativePackage.openEmbedded(target,options.toString(),NexusNativeHost.workspaceLibrary(c)).use{native->
             signal.setOnCancelListener(native::cancel)
             try{
                 for(rule in rules){

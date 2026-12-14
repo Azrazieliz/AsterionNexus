@@ -666,7 +666,19 @@ object StandaloneRuntime {
 
     // Neither retries nor imports can race the verified backup or a tag edit.
     // This monitor is acquired on IO only; Compose observes immutable publications.
+    private fun legacyTaxonomyFrozen() = database.readableDatabase.rawQuery(
+        "SELECT 1 FROM sqlite_master WHERE type='trigger' AND name GLOB 'nexus_k07_guard_*' LIMIT 1", null,
+    ).use { it.moveToFirst() }
+
     private fun prepareTagRegistry() = synchronized(tagRegistryLock) {
+        if (legacyTaxonomyFrozen()) {
+            val state = FusionTagPreparation.failed("Read-only reference", IllegalStateException(
+                "K07 protects these categories. Open the signed migration status to review the active authority.",
+            ))
+            fusionMigrationProblem = state.message
+            tagRegistry.value = state
+            return@synchronized
+        }
         fusionMigrationProblem = "preparing"
         fun progress(stage: String) { tagRegistry.value = FusionTagPreparation.preparing(stage) }
         progress("Verifying the library backup")
@@ -745,6 +757,9 @@ object StandaloneRuntime {
         val current = tagRegistry.value
         if (!current.ready) return mapOf("ok" to false, "status" to "blocked", "message" to current.message)
         return synchronized(tagRegistryLock) {
+            if (legacyTaxonomyFrozen()) return@synchronized mapOf(
+                "ok" to false, "status" to "blocked", "message" to "K07 protects this read-only taxonomy.",
+            )
             check(tagRegistry.value === current) { "Categories changed. Check the selected tag again." }
             var editing = false
             try {
@@ -1358,6 +1373,8 @@ object StandaloneRuntime {
         synchronized(tagRegistryLock) { importReferenceDocumentsLocked(documents, sourceName) }
 
     private fun importReferenceDocumentsLocked(documents: Map<String, String>, sourceName: String): List<Map<String, Any>> {
+        if (legacyTaxonomyFrozen()) return listOf(mapOf("ok" to false, "status" to "blocked",
+            "message" to "K07 protects these read-only reference sources. Nothing imported."))
         val result = ReferenceKnowledgeImporter(knowledgeDatabase).importDocuments(documents, sourceName)
         if (result["ok"] != true) return listOf(result)
         val previous = tagRegistry.value

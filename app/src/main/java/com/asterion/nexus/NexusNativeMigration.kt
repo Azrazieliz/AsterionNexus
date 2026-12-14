@@ -18,12 +18,13 @@ import java.nio.charset.CodingErrorAction
 
 /** An owner-selected host grant, not an intelligence format or a second
  * taxonomy. The original signed K07 runtime validates every source member,
- * projection page, namespace and counter. No activation grant is issued here. */
+ * projection page, namespace and counter. Staging conveys no activation grant. */
 internal object NexusNativeMigration {
     private const val JSON_LIMIT=8*1024*1024
     private val digest=Regex("[0-9a-f]{64}")
     data class Grant(val trust:NexusNativeTaskOptions.Admission,val namespace:String,val baseline:String,
-                     val source:JSONObject,val header:JSONObject,val maximumArchiveBytes:Long)
+                     val source:JSONObject,val header:JSONObject,val maximumArchiveBytes:Long,
+                     val reviewAuthority:String?=null)
     fun readText(c:Context,uri:Uri,signal:CancellationSignal,limit:Int=JSON_LIMIT):String{
         require(uri.scheme=="content")
         val bytes=ByteArrayOutputStream()
@@ -43,7 +44,7 @@ internal object NexusNativeMigration {
     }
     fun parse(text:String):Grant{
         val value=JSONObject(text)
-        require(value.keys().asSequence().toSet()==setOf("trust","namespace","baseline","source","header","maximumArchiveBytes")){
+        require(value.keys().asSequence().toSet()-"reviewAuthority"==setOf("trust","namespace","baseline","source","header","maximumArchiveBytes")){
             "Select the exact owner migration grant: trust, namespace, baseline, source, header and maximumArchiveBytes"
         }
         val trust=NexusNativeTaskOptions.parse(value.getJSONObject("trust").toString())
@@ -61,7 +62,14 @@ internal object NexusNativeMigration {
                 key.split('/').none{it.isEmpty()||it=="."||it==".."}
         })
         val max=NexusNativeTaskOptions.positiveInteger(value,"maximumArchiveBytes")
-        return Grant(trust,namespace,baseline,source,header,max)
+        val reviewer=if(value.has("reviewAuthority")){
+            val name=value.get("reviewAuthority")
+            require(name is String&&name!=namespace&&trust.trust.getJSONObject("trustedKeys").has(name)){
+                "The reviewer must be separately enrolled under the selected public trust roots"
+            }
+            name
+        }else null
+        return Grant(trust,namespace,baseline,source,header,max,reviewer)
     }
 
     private fun root(c:Context)=File(c.filesDir,"asterion-documents").canonicalFile
@@ -151,7 +159,7 @@ internal object NexusNativeMigration {
      * native writer checks expected revision under its own publication lock.
      * No private signing key is copied, persisted in preferences or logged. */
     @Synchronized private fun <T> session(c:Context,file:File,grant:Grant,key:Uri,signal:CancellationSignal,
-                            block:(NativePackage,JSONObject)->T):T{
+                            transfer:JSONObject?=null,block:(NativePackage,JSONObject)->T):T{
         val target=local(c,file)
         NexusNativeWorkingSource.source(c,target,grant.namespace,grant.baseline)
         NexusNativeHost.initialize(c)
@@ -161,6 +169,10 @@ internal object NexusNativeMigration {
                 .put("taskGrant",false).put("executionAuthorized",false)
                 .put("canonicalMigration",JSONObject().put("migrationGrant",true)
                     .put("namespace",grant.namespace).put("baseline",grant.baseline).put("source",grant.source))
+            if(transfer!=null){
+                val migration=host.getJSONObject("canonicalMigration")
+                for(field in transfer.keys())migration.put(field,transfer.get(field))
+            }
             val options=JSONObject(grant.trust.trust.toString()).put("edit",true).put("compute",true)
                 .put("signingKeyFile",keyPath.path).put("taskRuntime",host)
             NexusNativeHost.configureTrustedCompute(c,options,grant.trust)
@@ -182,11 +194,49 @@ internal object NexusNativeMigration {
         }
     }
     fun status(c:Context,file:File,g:Grant,key:Uri,s:CancellationSignal)=session(c,file,g,key,s){_,status->status}
-    fun begin(c:Context,file:File,g:Grant,key:Uri,s:CancellationSignal)=session(c,file,g,key,s){runtime,status->
-        require(status.isNull("pending")&&status.isNull("nativeMigration")&&status.getString("revision")==g.baseline){
-            "A different or completed migration exists, or the approved baseline changed"
+    private fun reviewed(g:Grant,inputs:NexusK07Review.Inputs)=JSONObject()
+        .put("reviewAuthority",requireNotNull(g.reviewAuthority){"A separately enrolled reviewer is required"})
+        .put("installedReview",inputs.statement).put("installedEvidence",inputs.binding)
+    internal fun checkReview(c:Context,file:File,g:Grant,key:Uri,s:CancellationSignal,ready:String,inputs:NexusK07Review.Inputs)=
+        session(c,file,g,key,s,reviewed(g,inputs)){runtime,status->
+            NexusK07Review.ready(g,status,ready,inputs.binding)
+            FusionArchiveMigration.verifyInstalledReview(runtime,ready,g.source).also{
+                require(it.getString("schema")=="asterion.k07-transfer-preflight/1"&&
+                    it.getString("revision")==ready&&it.getString("namespace")==g.namespace&&
+                    it.getString("issuer")==g.reviewAuthority&&digest.matches(it.getString("reviewDigest"))&&
+                    digest.matches(it.getString("requiredFreezeReceipt"))&&!it.getBoolean("activationAuthorized")&&
+                    !it.getBoolean("authorityTransferred"))
+            }
         }
-        FusionArchiveMigration.begin(runtime,g.baseline,g.source,g.header)
+    internal fun publishReviewed(c:Context,file:File,g:Grant,key:Uri,s:CancellationSignal,ready:String,
+                                inputs:NexusK07Review.Inputs,freeze:String):String{
+        val authorization=reviewed(g,inputs).put("activationGrant",true)
+            .put("legacyWriterFrozen",true).put("freezeReceipt",freeze)
+        return session(c,file,g,key,s,authorization){runtime,status->
+            NexusK07Review.ready(g,status,ready,inputs.binding)
+            var published:String?=null
+            NexusK07Review.whileExact(c,freeze,s,inputs){
+                published=FusionArchiveMigration.activate(runtime,ready,g.source,freeze).getString("revision")
+            }
+            requireNotNull(published).also{require(digest.matches(it)&&it!=ready)}
+        }
+    }
+    internal fun rollbackReviewed(c:Context,file:File,g:Grant,key:Uri,s:CancellationSignal,expected:String,freeze:String):String{
+        val permission=JSONObject().put("rollbackGrant",true).put("legacyWriterFrozen",true)
+            .put("freezeReceipt",freeze).put("activationRevision",expected)
+        return session(c,file,g,key,s,permission){runtime,status->
+            require(status.getString("revision")==expected)
+            FusionArchiveMigration.rollback(runtime,expected,g.source).getString("revision")
+                .also{require(digest.matches(it)&&it!=expected)}
+        }
+    }
+    fun begin(c:Context,file:File,g:Grant,key:Uri,s:CancellationSignal)=NexusK07Transfer.beforeTransfer(c){
+        session(c,file,g,key,s){runtime,status->
+            require(status.isNull("pending")&&status.isNull("nativeMigration")&&status.getString("revision")==g.baseline){
+                "A different or completed migration exists, or the approved baseline changed"
+            }
+            FusionArchiveMigration.begin(runtime,g.baseline,g.source,g.header)
+        }
     }
     private fun cursorKey(file:File,g:Grant)="archive:"+file.name+":"+g.baseline+":"+g.source.getString("headerDigest")
     internal fun archiveIndexBytes(grantedMemory:Long,heapRoom:Long):Long{
@@ -311,14 +361,16 @@ internal object NexusNativeMigration {
     }
     /** Reject only an unactivated native staging branch. The native signed
      * history and original Fusion source are preserved; never activate here. */
-    fun abort(c:Context,file:File,g:Grant,key:Uri,s:CancellationSignal)=session(c,file,g,key,s){runtime,status->
-        require(status.isNull("nativeMigration")&&NexusMigrationFrontier.sourceMatches(status,g.source)){
-            "Only the matching unactivated staging operation may be rejected here"
+    fun abort(c:Context,file:File,g:Grant,key:Uri,s:CancellationSignal)=NexusK07Transfer.beforeTransfer(c){
+        session(c,file,g,key,s){runtime,status->
+            require(status.isNull("nativeMigration")&&NexusMigrationFrontier.sourceMatches(status,g.source)){
+                "Only the matching unactivated staging operation may be rejected here"
+            }
+            val receipt=FusionArchiveMigration.abort(runtime,status.getString("revision"),g.source)
+            check(c.getSharedPreferences("native_k07_migration_frontiers",Context.MODE_PRIVATE).edit()
+                .remove(cursorKey(file,g)).commit()){"Native rejection retained; reopen to inspect signed status"}
+            receipt
         }
-        val receipt=FusionArchiveMigration.abort(runtime,status.getString("revision"),g.source)
-        check(c.getSharedPreferences("native_k07_migration_frontiers",Context.MODE_PRIVATE).edit()
-            .remove(cursorKey(file,g)).commit()){"Native rejection retained; reopen to inspect signed status"}
-        receipt
     }
     fun verify(c:Context,file:File,g:Grant,key:Uri,s:CancellationSignal)=session(c,file,g,key,s){runtime,status->
         require(NexusMigrationFrontier.canVerify(status,g.source,g.header.getJSONObject("legacyMembers").length().toLong())){

@@ -1,0 +1,221 @@
+package com.asterion.nexus
+
+import android.content.Context
+import android.net.Uri
+import android.os.CancellationSignal
+import android.util.AtomicFile
+import org.json.JSONObject
+import java.io.File
+import java.io.FileNotFoundException
+import java.io.RandomAccessFile
+import java.security.MessageDigest
+
+/** The sole authority transition is the native signed head switch. This
+ * recovery journal reserves the legacy writer before any SQLite DDL; it
+ * cannot activate a package, choose a canonical ID or issue a review.
+ * Every interruption leaves zero or one writer, never two. */
+internal object NexusK07Transfer {
+    private const val SCHEMA="nexus-k07-writer-reservation/1"
+    private const val LIMIT=8L*1024*1024
+    private val p=NexusCorpusProtocol
+    private val native=NexusNativeMigration
+    private val guard=NexusK07WriterBoundary
+    private val review=NexusK07Review
+    private fun journal(c:Context)=AtomicFile(File(c.noBackupFilesDir,"nexus-k07-writers.json"))
+
+    @Synchronized private fun <T> exclusive(c:Context,block:()->T):T{
+        val lock=File(c.noBackupFilesDir.canonicalFile,"nexus-k07-writers.lock")
+        require(lock.canonicalFile==lock)
+        return RandomAccessFile(lock,"rw").use{handle->
+            checkNotNull(handle.channel.tryLock()){"Another K07 transfer operation is in progress"}.use{block()}
+        }
+    }
+    private fun read(c:Context):JSONObject?{
+        val store=journal(c)
+        try{
+            store.openRead().use{
+                require(it.channel.size() in 1..LIMIT)
+                val envelope=JSONObject(it.readBytes().toString(Charsets.UTF_8))
+                val state=envelope.getJSONObject("reservation")
+                require(envelope.getString("digest")==p.digest(state)&&state.getString("schema")==SCHEMA)
+                return state.takeUnless{row->row.getString("phase")=="released"}
+            }
+        }catch(e:FileNotFoundException){
+            if(store.baseFile.exists()||File(store.baseFile.path+".bak").exists())throw e
+            return null
+        }
+    }
+    private fun write(c:Context,state:JSONObject){
+        val store=journal(c)
+        val data=p.utf8(JSONObject().put("reservation",state).put("digest",p.digest(state)).toString())
+        require(data.size.toLong() in 1..LIMIT)
+        val output=store.startWrite()
+        try{output.write(data);output.fd.sync();store.finishWrite(output)}
+        catch(e:Throwable){store.failWrite(output);throw e}
+        val actual=read(c)
+        check(if(state.getString("phase")=="released")actual==null else actual!=null&&p.same(actual,state)){
+            "Could not verify the K07 reservation; reopen signed status before continuing"
+        }
+    }
+    private fun owner(c:Context,file:File,g:NexusNativeMigration.Grant)=JSONObject()
+        .put("workingPin",requireNotNull(NexusNativeWorkingSource.pin(c,file,g.namespace,g.baseline)))
+        .put("namespace",g.namespace).put("baseline",g.baseline).put("source",p.digest(g.source))
+        .put("scope",p.digest(guard.scope())).put("reviewer",requireNotNull(g.reviewAuthority))
+    private fun reservation(c:Context,file:File,g:NexusNativeMigration.Grant):JSONObject{
+        val saved=requireNotNull(read(c)){"No unfinished or active writer reservation"}
+        require(p.same(saved.getJSONObject("owner"),owner(c,file,g))){
+            "Use the same original-bound package, reviewer and source grant"
+        }
+        return saved
+    }
+    private fun prepare(c:Context,file:File,g:NexusNativeMigration.Grant,proof:JSONObject):JSONObject{
+        val wanted=JSONObject().put("schema",SCHEMA).put("phase","preparing").put("owner",owner(c,file,g))
+            .put("ready",proof.getString("revision")).put("freeze",proof.getString("requiredFreezeReceipt"))
+            .put("review",proof.getString("reviewDigest"))
+        val old=read(c)
+        require(old==null||p.same(old,wanted)){"Recover the existing K07 reservation before another transfer"}
+        if(old==null)write(c,wanted)
+        return wanted
+    }
+    internal fun <T> beforeTransfer(c:Context,action:()->T)=exclusive(c){
+        require(read(c)==null){"Recover the existing K07 writer reservation first"}
+        action()
+    }
+    internal fun canRelease(saved:JSONObject,live:JSONObject,source:JSONObject):Boolean=
+        saved.optString("phase")=="preparing"&&p.sha.matches(saved.optString("ready"))&&
+            live.optString("revision")==saved.getString("ready")&&live.isNull("nativeMigration")&&
+            live.optJSONObject("pending")?.optString("phase")=="ready"&&NexusMigrationFrontier.sourceMatches(live,source)
+    fun release(c:Context,file:File,g:NexusNativeMigration.Grant,key:Uri,s:CancellationSignal,expected:String)=exclusive(c){
+        val saved=reservation(c,file,g)
+        val live=native.status(c,file,g,key,s)
+        require(expected==live.getString("revision")&&canRelease(saved,live,g.source)){
+            "A published, altered or unproven head cannot release legacy writers"
+        }
+        // Interrupted release can retry: each DB either has all *these*
+        // statements or none. Never remove unrelated or partial protection.
+        guard.releaseUnpublished(c,saved.getString("freeze"),s::throwIfCanceled)
+        write(c,saved.put("phase","released"))
+        JSONObject().put("status","Unpublished protection released. The original signed stage remains ready.")
+    }
+    internal fun matched(saved:JSONObject,live:JSONObject,g:NexusNativeMigration.Grant):String{
+        val state=live.getJSONObject("nativeMigration")
+        val mode=state.getString("mode")
+        require(mode=="local-k07"||mode=="rollback-read-only")
+        val activation=if(mode=="local-k07")state else state.getJSONObject("activation")
+        val evidence=activation.getJSONObject("installedReview")
+        require(live.getString("namespace")==g.namespace&&p.sha.matches(live.getString("revision"))&&live.isNull("pending")&&
+            state.get("legacyWritesEnabled")==false&&activation.getString("mode")=="local-k07"&&
+            activation.get("legacyWritesEnabled")==false&&p.same(activation.getJSONObject("source"),g.source)&&
+            activation.getString("preMigrationRevision")==g.baseline&&activation.getString("activationParent")==saved.getString("ready")&&
+            activation.getString("freezeReceipt")==saved.getString("freeze")&&
+            evidence.getString("schema")=="asterion.k07-verified-transfer/1"&&evidence.getString("issuer")==g.reviewAuthority&&
+            evidence.getString("reviewDigest")==saved.getString("review")&&evidence.getString("readyRevision")==saved.getString("ready")&&
+            evidence.getString("freezeReceipt")==saved.getString("freeze")){
+            "The actual signed authority does not match the retained independent review and protected source"
+        }
+        if(mode=="rollback-read-only")require(state.get("localWritesEnabled")==false&&
+            state.getString("activatedRevision")==saved.getString("activatedRevision")&&
+            state.getString("restoredFromRevision")==saved.getString("ready"))
+        return mode
+    }
+    /** The catalog is only an immutable read locator. No key, writable
+     * session, source data or migration permission enters the E08 reader. */
+    private fun catalog(file:File,g:NexusNativeMigration.Grant,revision:String,s:CancellationSignal):JSONObject{
+        val md=MessageDigest.getInstance("SHA-256")
+        var count=0L
+        file.inputStream().use{stream->
+            val block=ByteArray(128*1024)
+            while(true){
+                s.throwIfCanceled()
+                val n=stream.read(block)
+                if(n<0)break
+                require(n>0)
+                count=Math.addExact(count,n.toLong());md.update(block,0,n)
+            }
+        }
+        require(count>0&&file.length()==count)
+        val opening=p.copy(g.trust.trust).put("resources",g.trust.resources).put("maximumStoreBytes",g.trust.maximumStoreBytes)
+        return JSONObject().put("workingK07",true).put("profile","K07").put("namespace",g.namespace)
+            .put("title","Signed identification taxonomy").put("revision",revision).put("key",p.digest(g.namespace))
+            .put("bytes",count).put("sha256",p.hex(md.digest())).put("opening",opening)
+    }
+    private fun reopen(c:Context,file:File,g:NexusNativeMigration.Grant,key:Uri,s:CancellationSignal,
+                       saved:JSONObject,expected:String?):JSONObject{
+        guard.verify(c,saved.getString("freeze"),s::throwIfCanceled)
+        val current=native.status(c,file,g,key,s)
+        val mode=matched(saved,current,g)
+        val head=current.getString("revision")
+        require(expected==null||expected==head){"Reopen the newly signed authority before continuing"}
+        if(mode=="local-k07"){
+            if(!saved.has("activatedRevision"))saved.put("activatedRevision",head)
+            val locator=catalog(file,g,head,s)
+            val after=native.status(c,file,g,key,s)
+            require(after.getString("revision")==head&&matched(saved,after,g)==mode)
+            saved.put("catalog",locator)
+        }else saved.remove("catalog")
+        write(c,saved.put("phase",mode).put("head",head))
+        NexusPhoneBudget.changed("K07")
+        return JSONObject().put("revision",head).put("status",if(mode=="local-k07")
+            "The signed K07 authority and both read-only source protections were reopened."
+            else "The prior signed view is restored read-only. Neither legacy nor native edits are enabled.")
+    }
+    /** First editions remain reopenable for an exact historical comparison.
+     * A pending/rolled-back migration cannot silently substitute one for
+     * the owner's current reference. A locator never grants native compute. */
+    fun catalogs(c:Context):List<JSONObject> = exclusive(c){
+        val saved=read(c)
+        val reserved=saved?.getJSONObject("owner")?.getString("namespace")
+        val first=NexusFirstFiles.entries(c).filter{it.optString("profile")=="K07"&&it.getString("namespace")!=reserved}
+        if(saved?.optString("phase")=="local-k07")first+p.copy(saved.getJSONObject("catalog")) else first
+    }
+    internal fun resolve(c:Context,namespace:String,sha:String):JSONObject=exclusive(c){
+        val current=read(c)?.takeIf{it.optString("phase")=="local-k07"}?.optJSONObject("catalog")
+        if(current!=null&&current.optString("namespace")==namespace&&current.optString("sha256")==sha)p.copy(current)
+        else NexusFirstFiles.receipt(c,p.digest(namespace)).also{
+            require(it.getString("profile")=="K07"&&it.getString("namespace")==namespace&&it.getString("sha256")==sha){
+                "That exact signed K07 reference is not available"
+            }
+        }
+    }
+    internal fun working(c:Context,row:JSONObject,signal:CancellationSignal):File=exclusive(c){
+        val state=requireNotNull(read(c))
+        val owner=state.getJSONObject("owner")
+        require(state.getString("phase")=="local-k07"&&p.same(row,state.getJSONObject("catalog"))&&
+            state.getString("head")==row.getString("revision")&&owner.getString("namespace")==row.getString("namespace")&&
+            owner.getString("scope")==p.digest(guard.scope()))
+        val baseline=owner.getString("baseline")
+        val file=File(File(c.filesDir,"asterion-documents").canonicalFile,native.exactWorkingName("K07",baseline))
+        require(NexusNativeWorkingSource.pin(c,file,row.getString("namespace"),baseline)==owner.getString("workingPin")&&
+            file.length()==row.getLong("bytes"))
+        guard.verify(c,state.getString("freeze"),signal::throwIfCanceled)
+        file
+    }
+    fun recover(c:Context,file:File,g:NexusNativeMigration.Grant,key:Uri,s:CancellationSignal,head:String)=exclusive(c){
+        reopen(c,file,g,key,s,reservation(c,file,g),head)
+    }
+    fun activate(c:Context,file:File,g:NexusNativeMigration.Grant,key:Uri,s:CancellationSignal,
+                 approval:NexusK07Review.Approval)=exclusive(c){
+        val inputs=review.inputs(c,g,s,approval.statement)
+        val actual=native.checkReview(c,file,g,key,s,approval.ready,inputs)
+        require(p.same(actual,approval.proof)){"The independent review changed; repeat confirmation"}
+        val saved=prepare(c,file,g,actual)
+        val freeze=saved.getString("freeze")
+        guard.retain(c,freeze,s::throwIfCanceled)
+        // The native entry point rechecks the attestation, stage and
+        // expected revision in addition to the live host-side reservations.
+        val head=native.publishReviewed(c,file,g,key,s,approval.ready,inputs,freeze)
+        reopen(c,file,g,key,s,saved,head)
+    }
+    fun rollback(c:Context,file:File,g:NexusNativeMigration.Grant,key:Uri,s:CancellationSignal,expected:String)=exclusive(c){
+        val saved=reservation(c,file,g)
+        val live=native.status(c,file,g,key,s)
+        require(saved.getString("phase")=="local-k07"&&saved.getString("activatedRevision")==expected&&
+            expected==live.getString("revision")&&matched(saved,live,g)=="local-k07"){
+            "Only the unchanged immediate activation can be restored. Reopen signed status first."
+        }
+        val freeze=saved.getString("freeze")
+        guard.verify(c,freeze,s::throwIfCanceled)
+        val head=native.rollbackReviewed(c,file,g,key,s,expected,freeze)
+        reopen(c,file,g,key,s,saved,head)
+    }
+}

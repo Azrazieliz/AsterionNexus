@@ -591,10 +591,19 @@ internal fun NexusLibraryHome(
                                     opening=true;resumeFailure=""
                                     tasks.launch{
                                         try{
-                                            withContext(Dispatchers.IO){checkPlaybackSource(activity,entry)}
+                                            val original=NexusFileOpen.PlaybackItem(entry.uri(),entry.mime(),entry.name(),entry.identity())
+                                            val queue=withContext(Dispatchers.IO){
+                                                val verified=homePlaybackBinding(activity,entry)
+                                                if(video)NexusPlaybackQueueStore.resume(activity,original,verified) else null
+                                            }
                                             if(video){
-                                                val original=NexusFileOpen.PlaybackItem(entry.uri(),entry.mime(),entry.name(),entry.identity())
-                                                NexusFileOpen.openPlaybackQueue(activity,listOf(original),0,entry.position())
+                                                // Keep the freshly verified Home anchor even if a
+                                                // historical registered URI used another location alias.
+                                                val entries=queue?.items()?.toMutableList()
+                                                val index=queue?.index()?:0
+                                                entries?.set(index,original)
+                                                NexusFileOpen.openPlaybackQueue(activity,entries?:listOf(original),
+                                                    index,entry.position(),queue?.continuation())
                                             }else NexusFileOpen.resumeReading(activity,entry)
                                         }catch(e:CancellationException){throw e}
                                         catch(e:Exception){resumeFailure=e.message?.takeIf{it.isNotBlank()}?:"Could not resume original"}
@@ -1061,9 +1070,14 @@ private fun ContinuationPreview(entry:NexusRegistry.Continuation,video:Boolean,e
 }
 
 internal fun checkPlaybackSource(context: Context, entry: NexusRegistry.Continuation) {
+    homePlaybackBinding(context,entry)
+}
+
+private fun homePlaybackBinding(context: Context, entry: NexusRegistry.Continuation):NexusPlaybackHistory.Binding {
     val binding=NexusPlaybackHistory.bind(context,
         NexusFileOpen.PlaybackItem(entry.uri(),entry.mime(),entry.name(),entry.identity()),entry.identity().takeIf{
             entry.uri().authority==FgTeraboxDocumentsProvider.AUTHORITY||it.startsWith("device-revision:")
         })
     check(binding!=null){"Reading/playback history has no verified source revision. Open the original again."}
+    return binding
 }

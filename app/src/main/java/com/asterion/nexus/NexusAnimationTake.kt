@@ -53,11 +53,14 @@ internal data class E04Take(
     val reference:E04Artwork?=null,
     val recall:Double=0.25,
     val reviseOnly:String?=null,
-    val brief:String?=null
+    val brief:String?=null,
+    val cues:List<E04Cue> = emptyList()
 ) {
     fun json():JSONObject=JSONObject().put("project",project).put("sequence",sequence).put("name",name)
         .put("parent",parent).put("fps",fps).put("seed",seed).put("shots",JSONArray(shots.map{it.json()}))
         .put("knowledge",JSONArray(knowledge)).put("reference",reference?.json()).put("recall",recall).put("reviseOnly",reviseOnly).put("brief",brief)
+        .apply{if(cues.isNotEmpty())put("cues",JSONArray(cues.map{it.json()}))}
+    val mixRate:Int get()=maxOf(48000,cues.maxOfOrNull{it.sound.rate}?:0)
     fun check():Int {
         require(NexusCorpusProtocol.uuid.matches(sequence)&&name.isNotBlank()&&seed.isNotBlank()){"Name the sequence"}
         require(fps in 1..65535&&recall in 0.0..1.0)
@@ -65,14 +68,18 @@ internal data class E04Take(
         require(knowledge.all{NexusCorpusProtocol.sha.matches(it)}&&knowledge.distinct().size==knowledge.size)
         require(listOfNotNull(parent,brief).all{NexusCorpusProtocol.sha.matches(it)})
         if(reviseOnly!=null)require(parent!=null&&shots.any{it.id==reviseOnly})
-        return shots.fold(0){n,shot->shot.check();Math.addExact(n,shot.frames)}
+        val total=shots.fold(0){n,shot->shot.check();Math.addExact(n,shot.frames)}
+        require(cues.distinctBy{it.id}.size==cues.size)
+        val rate=mixRate
+        cues.forEach{it.place(total,fps,rate)}
+        return total
     }
     fun checkTarget(before:E04Take){
         require(parent==NexusCorpusProtocol.digest(before.json()))
         val target=requireNotNull(reviseOnly)
         require(shots.size==before.shots.size&&check()==before.check()&&seed==before.seed&&
             sequence==before.sequence&&fps==before.fps&&knowledge==before.knowledge&&project==before.project&&
-            reference==before.reference&&recall==before.recall){"Targeted edits must preserve the project clock and dependencies"}
+            reference==before.reference&&recall==before.recall&&cues==before.cues){"Targeted edits must preserve the project clock and dependencies"}
         for((i,shot) in shots.withIndex()){
             val prior=before.shots[i]
             require(if(shot.id==target)prior.id==target&&shot.frames==prior.frames else shot==prior){
@@ -83,10 +90,12 @@ internal data class E04Take(
     companion object {
         fun read(doc:JSONObject):E04Take {
             val rows=doc.getJSONArray("shots");val selected=doc.getJSONArray("knowledge")
+            val cues=if(doc.has("cues"))doc.getJSONArray("cues") else JSONArray()
             fun value(key:String)=if(doc.has(key))doc.getString(key) else null
             return E04Take(doc.getString("project"),doc.getString("sequence"),doc.getString("name"),
                 value("parent"),doc.getInt("fps"),doc.getString("seed"),List(rows.length()){E04Shot.read(rows.getJSONObject(it))},
-                List(selected.length()){selected.getString(it)},doc.optJSONObject("reference")?.let{E04Artwork.read(it)},doc.getDouble("recall"),value("reviseOnly"),value("brief")).also{it.check()}
+                List(selected.length()){selected.getString(it)},doc.optJSONObject("reference")?.let{E04Artwork.read(it)},doc.getDouble("recall"),value("reviseOnly"),value("brief"),
+                List(cues.length()){E04Cue.read(cues.getJSONObject(it))}).also{it.check()}
         }
     }
 }
@@ -141,15 +150,45 @@ internal object NexusAnimationTakes {
         require(p.digest(raw)==key){"Animation project changed"}
         return E04Take.read(JSONObject(raw)).also{require(p.digest(it.json())==key)}
     }
-    data class Saved(val key:String,val name:String,val ready:Boolean)
-    fun history(base:File,project:String):List<Saved> =
-        directory(base,"plans").listFiles().orEmpty().filter{p.sha.matches(it.name)}.sortedByDescending{it.lastModified()}
-            .mapNotNull{f->
-                runCatching{
-                    val source=read(base,f.name)
-                    if(source.project!=project)null else Saved(f.name,source.name,File(base,"published/"+f.name).isFile)
-                }.getOrNull()
+    data class Cursor(val modified:Long,val key:String)
+    data class Saved(val key:String,val name:String,val ready:Boolean,val cursor:Cursor)
+    data class History(val rows:List<Saved>,val more:Boolean,val damaged:Int)
+    fun published(base:File,key:String):Boolean{
+        require(p.sha.matches(key))
+        val marker=File(base,"published/"+key)
+        if(!marker.exists())return false
+        require(marker.canonicalFile==marker&&marker.length()==36L)
+        return marker.readText()==UUID.nameUUIDFromBytes(p.utf8("E04/"+base.name+"/"+key)).toString()
+    }
+    /** Page by (mtime, content identity), independent of directory iteration
+     * order. Keep only the best visible page plus one overflow row. A failed
+     * plan is never deleted or presented as a fresh empty history. */
+    fun history(base:File,project:String,after:Cursor?,check:()->Unit):History{
+        val limit=12
+        val order=compareByDescending<Cursor>{it.modified}.thenByDescending{it.key}
+        val page=java.util.TreeMap<Cursor,Saved>(order)
+        var damaged=0
+        java.nio.file.Files.newDirectoryStream(directory(base,"plans").toPath()).use{entries->
+            for(entry in entries){
+                check()
+                val f=entry.toFile();val key=f.name
+                if(!p.sha.matches(key))continue
+                try{
+                    require(f.canonicalFile==f&&f.isFile)
+                    val at=Cursor(f.lastModified(),key)
+                    if(after!=null&&order.compare(at,after)<=0)continue
+                    if(page.size>limit&&order.compare(at,page.lastKey())>0)continue
+                    val source=read(base,key)
+                    if(source.project!=project)continue
+                    val available=try{published(base,key)}catch(_:Exception){damaged++;false}
+                    page[at]=Saved(key,source.name.take(96),available,at)
+                    if(page.size>limit+1)page.pollLastEntry()
+                }catch(_:Exception){damaged++}
             }
+        }
+        return History(page.values.take(limit),page.size>limit,damaged)
+    }
+
 }
 
 internal class NexusAnimationResult(val take:E04Take,val saved:NexusIntegratedResults.Saved,val file:File,val record:JSONObject){

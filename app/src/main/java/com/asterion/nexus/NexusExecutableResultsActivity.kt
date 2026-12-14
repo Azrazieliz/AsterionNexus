@@ -59,6 +59,13 @@ class NexusExecutableResultsActivity:ComponentActivity(){
                 ""->"Independent work"
                 else->projects[id]?:"Retained project · "+id.take(10)
             }
+            var reference by rememberSaveable(profile){mutableStateOf<String?>(null)}
+            var comparison by rememberSaveable(profile){mutableStateOf<String?>(null)}
+            val a=reference
+            val b=comparison
+            if(a!=null&&b!=null)NexusResultComparison(this@NexusExecutableResultsActivity,profile,a,b,::projectTitle){
+                comparison=null
+            }
             val scope=rememberCoroutineScope()
             var files by remember(project,after,focus){mutableStateOf<List<NexusIntegratedResults.Saved>?>(null)}
             var candidates by remember{mutableStateOf<List<NexusIntegratedExecutables.Revision>>(emptyList())}
@@ -138,10 +145,9 @@ class NexusExecutableResultsActivity:ComponentActivity(){
                                 require(row.getString("revision")==ref.getString("revision"))
                                 NexusKnowledgeFiles.export(applicationContext,row,uri,signal,::progress)
                             }else{
+                                val expected=NexusResultReference.reopen(applicationContext,profile,selection)
                                 val (media,source)=NexusIntegratedResults.resolve(applicationContext,android.net.Uri.parse(ref.getString("uri")))
-                                require(media.profile==profile&&media.sha==ref.getString("sha")&&
-                                    media.revision==ref.getString("revision")&&media.producer==ref.getString("producer")&&
-                                    media.bytes==ref.getLong("bytes")&&media.project==ref.opt("project")) {
+                                require(media==expected) {
                                     "The selected result changed. Reopen it before exporting."
                                 }
                                 NexusNativeOutputGrant.export(applicationContext,source,media.bytes,media.sha,uri,signal,::progress)
@@ -195,6 +201,11 @@ class NexusExecutableResultsActivity:ComponentActivity(){
                             }
                             if(selectedProject!=null&&focus==null)TextButton(enabled=!busy&&pending==null,onClick={allProjects=!allProjects}){
                                 Text(if(allProjects)"Return to "+projectTitle(selectedProject) else "Show all projects and earlier work")
+                            }
+                            if(tab=="Outputs"&&a!=null){
+                                Text("A selected · choose another output to compare",style=MaterialTheme.typography.labelLarge,
+                                    color=NexusVisual.accent)
+                                TextButton(onClick={reference=null;comparison=null}){Text("Clear reference")}
                             }
                             if(tab=="Outputs"&&incomplete)Text("Some retained references could not be verified.",color=NexusVisual.error)
                             if(tab=="Outputs"&&after!=null)TextButton(onClick={cursors.removeAt(cursors.lastIndex)}){
@@ -282,6 +293,15 @@ class NexusExecutableResultsActivity:ComponentActivity(){
                             this@NexusExecutableResultsActivity,file.created,android.text.format.DateUtils.FORMAT_SHOW_DATE or
                                 android.text.format.DateUtils.FORMAT_SHOW_TIME),style=MaterialTheme.typography.bodySmall)
                         Text(file.mime+" · "+NexusDownloadMeter.size(file.bytes)+" · "+file.revision.take(12),style=MaterialTheme.typography.bodySmall)
+                        NexusResultPreview(file)
+                        val token=remember(file){NexusResultReference.save(applicationContext,file)}
+                        TextButton(enabled=!busy&&pending==null,onClick={
+                            when(a){
+                                token->reference=null
+                                null->reference=token
+                                else->comparison=token
+                            }
+                        }){Text(when(a){token->"Reference A · clear";null->"Use as comparison A";else->"Compare with A"})}
                         if(profile=="E06"&&file.mime=="audio/wav"&&file.name.startsWith("Voice · "))NexusVoiceReview(applicationContext,file)
                         if(profile=="E07"&&file.mime=="text/plain")WritingEvidence(applicationContext,file)
                         if(profile=="E08"&&file.mime=="application/json")IdentificationEvidence(applicationContext,file)
@@ -301,12 +321,14 @@ class NexusExecutableResultsActivity:ComponentActivity(){
                                     catch(_:Exception){message="The selected original is unavailable. Refresh Results."}
                                     finally{busy=false}
                                 }
-                            }){Text("Open")}
+                            }){Text(when(file.mime){
+                                "audio/wav"->"Listen"
+                                "text/plain"->"Read"
+                                "model/gltf-binary"->"Inspect in 3D"
+                                else->"Open"
+                            })}
                             TextButton(enabled=!busy&&pending==null,onClick={
-                                requestExport(org.json.JSONObject()
-                                    .put("uri",NexusIntegratedResults.uri(applicationContext,file).toString())
-                                    .put("sha",file.sha).put("revision",file.revision).put("producer",file.producer)
-                                    .put("bytes",file.bytes).put("project",file.project),
+                                requestExport(org.json.JSONObject(token),
                                     file.mime,file.name+"."+file.file.substringAfterLast('.'))
                             }){Text("Export")}
                         }

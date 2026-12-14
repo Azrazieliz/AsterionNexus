@@ -33,6 +33,11 @@ class NexusAnimationSequenceActivity:ComponentActivity(){
         var take by remember{mutableStateOf(E04Take(project))}
         var original by remember{mutableStateOf<String?>(null)}
         var selected by remember{mutableIntStateOf(0)}
+        var after by remember{mutableStateOf<NexusAnimationTakes.Cursor?>(null)}
+        var more by remember{mutableStateOf(false)}
+        var damaged by remember{mutableIntStateOf(0)}
+        var ready by remember{mutableStateOf(false)}
+        var launched by remember{mutableStateOf(false)}
         var history by remember{mutableStateOf(emptyList<NexusAnimationTakes.Saved>())}
         var knowledge by remember{mutableStateOf(emptyList<JSONObject>())}
         var job by remember{mutableStateOf<CancellationSignal?>(null)}
@@ -45,7 +50,6 @@ class NexusAnimationSequenceActivity:ComponentActivity(){
         val shot=take.shots[selected]
         val canChange=idle&&(target==null||target==shot.id)
         val global=idle&&target==null
-        val ready=history.any{it.key==original&&it.ready}
         fun update(next:E04Shot){take=take.copy(shots=take.shots.map{if(it.id==next.id)next else it})}
         fun open(key:String){
             busy=true
@@ -53,7 +57,8 @@ class NexusAnimationSequenceActivity:ComponentActivity(){
                 try{
                     val saved=withContext(Dispatchers.IO){store.read(store.base(account,pin),key)}
                     require(saved.project==project)
-                    target=if(history.any{it.key==key&&it.ready})null else saved.reviseOnly
+                    ready=history.any{it.key==key&&it.ready}
+                    target=if(ready)null else saved.reviseOnly
                     selected=saved.shots.indexOfFirst{it.id==target}.coerceAtLeast(0)
                     take=saved;original=key;status="Opened an exact saved revision. Edits keep the original."
                 }catch(e:CancellationException){throw e}
@@ -62,20 +67,25 @@ class NexusAnimationSequenceActivity:ComponentActivity(){
             }
         }
         DisposableEffect(Unit){onDispose{job?.cancel()}}
-        LaunchedEffect(version){
+        LaunchedEffect(version,after){
+            busy=true
             try{
-                history=withContext(Dispatchers.IO){store.history(store.base(account,pin),project)}
-                if(version==0){
+                val cursor=after
+                val page=withContext(Dispatchers.IO){store.history(store.base(account,pin),project,cursor){ensureActive()}}
+                history=page.rows;more=page.more;damaged=page.damaged
+                if(!launched){
+                    launched=true
                     val requested=intent.getStringExtra("plan")
                     if(requested!=null){
                         val plan=withContext(Dispatchers.IO){store.read(store.base(account,pin),requested)}
                         require(plan.project==project)
-                        target=if(history.any{it.key==requested&&it.ready})null else plan.reviseOnly
+                        ready=withContext(Dispatchers.IO){store.published(store.base(account,pin),requested)}
+                        target=if(ready)null else plan.reviseOnly
                         take=plan;original=requested
                         selected=plan.shots.indexOfFirst{it.id==target}.coerceAtLeast(0)
                     }
                 }
-                knowledge=withContext(Dispatchers.IO){NexusVisualKnowledge.list(account,"E04")}
+                if(cursor==null)knowledge=withContext(Dispatchers.IO){NexusVisualKnowledge.list(account,"E04")}
             }catch(e:CancellationException){throw e}
             catch(e:Exception){status=e.message?:"Saved animations unavailable"}
             finally{busy=false}
@@ -86,7 +96,7 @@ class NexusAnimationSequenceActivity:ComponentActivity(){
                 Row(verticalAlignment=Alignment.CenterVertically){
                     TextButton(onClick={finish()}){Text("‹  Animation")}
                     Spacer(Modifier.weight(1f))
-                    TextButton(enabled=idle,onClick={selected=0;take=E04Take(project);original=null;target=null;status=""}){Text("New sequence")}
+                    TextButton(enabled=idle,onClick={selected=0;take=E04Take(project);original=null;ready=false;target=null;status=""}){Text("New sequence")}
                 }
                 Text("Direct a sequence",style=MaterialTheme.typography.headlineSmall)
                 Text("Animation · ${pin.revision.take(10)}   /   "+if(project.isBlank())"Independent" else "Selected project",
@@ -98,12 +108,20 @@ class NexusAnimationSequenceActivity:ComponentActivity(){
                             label={Text(saved.name.take(36)+" · "+saved.key.take(7)+if(saved.ready)" · retained" else " · unfinished")})
                     }
                 }
+                if(after!=null||more)Row{
+                    TextButton(enabled=idle&&after!=null,onClick={after=null}){Text("Latest revisions")}
+                    if(more)TextButton(enabled=idle,onClick={after=history.last().cursor}){Text("Older revisions")}
+                }
+                if(damaged>0)Text("Some saved revisions need recovery. The original files were not removed.",color=MaterialTheme.colorScheme.error)
                 take.brief?.let{
                     Text("Control brief "+it.take(12)+" · Opening it grants no read access. Local edits become a private alternative; only the exact signed plan can be returned.")
                 }
                 if(ready){
                     AnimationPlayback(pin,checkNotNull(original),selected,idle&&take.shots.indices.contains(selected)&&
                         original==NexusCorpusProtocol.digest(take.json()))
+                    if(original==NexusCorpusProtocol.digest(take.json())){
+                        AnimationExport(pin,checkNotNull(original),take.cues.isNotEmpty(),idle)
+                    }
                     if(target==null&&original==NexusCorpusProtocol.digest(take.json())){
                         OutlinedButton(enabled=idle,onClick={target=shot.id}){
                             Text("Revise only shot ${selected+1} · lock all other frames")
@@ -207,31 +225,43 @@ class NexusAnimationSequenceActivity:ComponentActivity(){
                     Text("A pinned Knowledge revision is unavailable. Restore it or explicitly clear the selection.")
                     TextButton(enabled=global,onClick={take=take.copy(knowledge=emptyList())}){Text("Clear Knowledge")}
                 }
-                Text("Output: one APNG at the learned grid, without audio. Camera coverage and continuity need review. The published draft is not training evidence.")
+                key(original){AnimationSoundEditor(take,selected,global){take=it}}
+                if(take.cues.isEmpty())Text("Output: silent APNG at the learned grid.")
+                else Text("Output: silent APNG and a timed QuickTime movie with lossless PNG pictures and stereo 16-bit PCM. The mix is anchored to the picture clock. Engine support needs checking.")
+                Text("Camera and timing checks do not qualify identity, contact, artistic coherence, cue accuracy or lip sync. This draft is not training evidence.")
+                val prior=original
+                val saved=ready
+                val edit=if(prior!=null&&NexusCorpusProtocol.digest(take.json())!=prior){
+                    take.copy(parent=if(!saved&&target!=null)take.parent else prior,reviseOnly=target,brief=null)
+                }else take
+                val gate=remember(edit,pin){NexusDirectorReview.gate(pin,edit)}
+                var consent by remember(gate){mutableStateOf<String?>(null)}
+                if(gate!=null)Row(verticalAlignment=Alignment.CenterVertically){
+                    Checkbox(consent==gate,{consent=if(it)gate else null},enabled=idle)
+                    Text("Use Animation ${pin.revision.take(10)} for this unqualified draft only. Custom references, Knowledge, protected edits and audio aren't covered by basic camera review.")
+                }
                 if(status.isNotBlank())Text(status,color=MaterialTheme.colorScheme.primary)
                 if(job!=null)TextButton(onClick={job?.cancel()}){Text("Stop and keep progress")}
-                else Button(enabled=idle&&take.name.isNotBlank()&&take.shots.all{it.instruction.isNotBlank()&&it.frames>0},onClick={
+                else Button(enabled=idle&&gate==consent&&take.name.isNotBlank()&&take.shots.all{it.instruction.isNotBlank()&&it.frames>0},onClick={
                     val signal=CancellationSignal()
-                    val prior=original
-                    val saved=history.any{it.key==prior&&it.ready}
-                    val edit=if(prior!=null&&NexusCorpusProtocol.digest(take.json())!=prior){
-                        take.copy(parent=if(!saved&&target!=null)take.parent else prior,reviseOnly=target,brief=null)
-                    }else take
+                    val decision=consent
                     job=signal;status="Opening the acquired Animation edition"
                     scope.launch{
                         try{
                             var gaps=""
                             val key=withContext(Dispatchers.IO){
-                                NexusAnimationSequence.run(account,pin,edit,signal){step->
+                                NexusAnimationSequence.run(account,pin,edit,signal,decision){step->
                                     if(step.contains("transparent"))gaps=" $step"
                                     scope.launch{if(job===signal)status=step}
                                 }
                             }
-                            take=edit;target=null;original=key;status="Sequence retained. Frame bytes and timing checked.$gaps"
+                            take=edit;target=null;ready=true;original=key
+                            status=if(edit.cues.isEmpty())"Sequence retained. Frame bytes and timing checked.$gaps"
+                                else "Timed movie retained. Picture and PCM bytes checked. Review the intended synchronization.$gaps"
                         }catch(e:CancellationException){throw e}
                         catch(e:Exception){status=if(signal.isCanceled)"Stopped. Reopen the plan to reuse completed windows." else e.message?:"Incomplete Animation take"}
                         catch(_:LinkageError){status="This Animation workspace requires the matching native runtime."}
-                        finally{job=null;version++}
+                        finally{job=null;after=null;version++}
                     }
                 }){Text("Generate or resume")}
                 TextButton(enabled=idle,onClick={startActivity(NexusExecutableResultsActivity.intent(this@NexusAnimationSequenceActivity,"E04",project))}){Text("Results and export")}

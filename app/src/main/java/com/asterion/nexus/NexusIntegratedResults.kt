@@ -250,7 +250,7 @@ internal object NexusIntegratedResults {
         }
     }
     fun observations(c:Context,saved:Saved,signal:CancellationSignal):ObservationPages {
-        require(saved.profile=="E08"&&saved.mime=="application/json")
+        require(saved.profile in setOf("E08","E09")&&saved.mime=="application/json")
         val (current,source)=resolve(c,uri(c,saved))
         require(current==saved)
         verify(source,saved,signal)

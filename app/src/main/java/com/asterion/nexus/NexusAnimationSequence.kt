@@ -58,8 +58,9 @@ internal object NexusAnimationSequence {
     }
 
     fun run(c:Context,pin:NexusPrivateReviewSource.Binding,take:E04Take,signal:CancellationSignal,
-            report:(String)->Unit):String=NexusPhoneBudget.exclusive(c,signal){
+            consent:String?=null,report:(String)->Unit):String=NexusPhoneBudget.exclusive(c,signal){
         val total=take.check()
+        require(consent==NexusDirectorReview.gate(pin,take)){"Confirm this edition and the exact unqualified draft before production"}
         val base=store.base(c,pin)
         val key=store.save(base,take)
         val available=NexusVisualKnowledge.list(c,"E04")
@@ -206,6 +207,11 @@ internal object NexusAnimationSequence {
             report("Checking the published clock and every frame")
             require(animation.length()<=maximum)
             codec.readback(animation,proof){signal.throwIfCanceled()}
+            if(take.cues.isNotEmpty()){
+                val remaining=minOf(grant,NexusCreatorSpans.STORAGE_LIMIT)-animation.length()
+                record.put("movie",NexusAnimationMovie.render(c,base,take,animation,codec,proof,
+                    remaining,signal,::invoke,report))
+            }
             store.write(File(identities,sha(checkNotNull(identity))),checkNotNull(identity))
             record.put("orderedRgbaSha256",p.hex(proof)).put("shotEvidence",shotEvidence)
                 .put("coverageGaps",unseen).put("exactTiming",true).put("projection","perspective-z0-plane/1")

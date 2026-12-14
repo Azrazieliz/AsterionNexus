@@ -171,11 +171,23 @@ internal object NexusLegacyKnowledgeSource {
             it.startsWith("evidence")
         }
     )
+    // Schema bookkeeping, user observations and personal ratings do not
+    // allocate or mutate canonical IDs. Capture them too, but do not prevent
+    // ordinary Library activity after an authorized transfer.
+    internal val canonicalWriters=mapOf("Fusion" to fusionTables.filterNot{
+        it in setOf("fusion_schema_history","fusion_integrity_runs","fusion_import_runs")
+    },"ImportedKnowledge" to knowledgeTables)
+    internal fun sourceFile(name:String)=ownerSources.single{it.name==name}.filename
     private data class OpenSource(val definition:OwnerSource,val db:SQLiteDatabase)
-    fun forEachOwnerAuditRecord(c:Context,check:()->Unit,accept:(JSONObject)->Unit){
+    fun forEachOwnerAuditRecord(c:Context,check:()->Unit,accept:(JSONObject)->Unit)=
+        ownerAudit(c,null,check,accept,null){}
+    internal fun whileWritersFrozen(c:Context,freeze:String,check:()->Unit,accept:(JSONObject)->Unit,
+                                   legacy:(JSONObject)->Unit,commit:()->Unit)=
+        ownerAudit(c,freeze,check,accept,legacy,commit)
+    private fun ownerAudit(c:Context,freeze:String?,check:()->Unit,accept:(JSONObject)->Unit,legacy:((JSONObject)->Unit)?,commit:()->Unit){
         val opened=ArrayList<OpenSource>()
         val unavailable=HashSet<String>()
-        val flags=(if(Build.VERSION.SDK_INT>=35)SQLiteDatabase.OPEN_READONLY else SQLiteDatabase.OPEN_READWRITE) or SQLiteDatabase.NO_LOCALIZED_COLLATORS
+        val flags=(if(freeze==null&&Build.VERSION.SDK_INT>=35)SQLiteDatabase.OPEN_READONLY else SQLiteDatabase.OPEN_READWRITE) or SQLiteDatabase.NO_LOCALIZED_COLLATORS
         try{
             // Open and establish every independent snapshot before exporting
             // any records. No helper opens, upgrades, creates or repairs data.
@@ -185,10 +197,17 @@ internal object NexusLegacyKnowledgeSource {
                 if(!file.isFile){unavailable.add(def.name);continue}
                 val db=SQLiteDatabase.openDatabase(file.path,null,flags)
                 try{
-                    if(Build.VERSION.SDK_INT>=35)db.beginTransactionReadOnly()else db.beginTransactionNonExclusive()
+                    if(freeze==null&&Build.VERSION.SDK_INT>=35)db.beginTransactionReadOnly()else db.beginTransactionNonExclusive()
                     db.rawQuery("SELECT COUNT(*) FROM sqlite_master",null).use{P.require(it.moveToFirst(),"INTEGRITY","Source schema unavailable")}
                     opened.add(OpenSource(def,db))
                 }catch(e:Throwable){db.close();throw e}
+            }
+            val guards=mutableMapOf<String,Set<String>>()
+            if(freeze!=null){
+                require(unavailable.isEmpty()){"Cannot reserve every reviewed database"}
+                for((definition,db) in opened)if(definition.name in canonicalWriters)
+                    guards[definition.name]=NexusK07WriterBoundary.requireLocked(db,definition.name,freeze)
+                check(guards.keys==canonicalWriters.keys)
             }
             accept(JSONObject().put("kind","owner-manifest").put("schema","nexus-owner-installed-source/1")
                 .put("sourceDatabases",JSONArray(ownerSources.map{it.name})).put("crossDatabaseAtomic",false)
@@ -221,6 +240,9 @@ internal object NexusLegacyKnowledgeSource {
                 db.rawQuery("SELECT type,name,tbl_name,sql FROM sqlite_master WHERE type IN ('index','trigger') ORDER BY type,name COLLATE BINARY",null).use{rows->
                     val set=selected.toSet()
                     while(rows.moveToNext())if(rows.getString(2) in set){
+                        // Compare the unmodified inventory, omitting ONLY
+                        // our exact, already verified protective statements.
+                        if(rows.getString(0)=="trigger"&&rows.getString(1) in guards[def.name].orEmpty())continue
                         check();accept(JSONObject().put("kind","schema-object").put("source",def.name)
                             .put("type",rows.getString(0)).put("name",rows.getString(1)).put("table",rows.getString(2))
                             .put("sql",if(rows.isNull(3))JSONObject.NULL else rows.getString(3)))
@@ -243,6 +265,10 @@ internal object NexusLegacyKnowledgeSource {
                 accept(JSONObject().put("kind","source-end").put("source",def.name).put("tableCount",selected.size)
                     .put("missingRequiredCount",missing.size))
             }
+            if(legacy!=null)exportCanonical(opened.single{it.definition.name=="Fusion"}.db,
+                opened.single{it.definition.name=="ImportedKnowledge"}.db,check,legacy)
+            check()
+            commit()
         }finally{
             var failure:Throwable?=null
             for(entry in opened.asReversed()){
@@ -253,6 +279,18 @@ internal object NexusLegacyKnowledgeSource {
         }
     }
 
+    private fun exportCanonical(fusion:SQLiteDatabase,knowledge:SQLiteDatabase,check:()->Unit,accept:(JSONObject)->Unit){
+        accept(JSONObject().put("kind","manifest").put("schema","nexus-legacy-knowledge-source/1")
+            .put("sourceDatabases",JSONArray(listOf("Fusion","ImportedKnowledge")))
+            .put("fusionSchemaVersion",fusion.version).put("knowledgeSchemaVersion",knowledge.version)
+            .put("fusionTables",JSONArray(fusionTables)).put("knowledgeTables",JSONArray(knowledgeTables))
+            .put("authorityTransfer",false).put("crossDatabaseAtomic",false)
+            .put("fusionTextEncoding",fusion.rawQuery("PRAGMA encoding",null).use{it.moveToFirst();it.getString(0)})
+            .put("knowledgeTextEncoding",knowledge.rawQuery("PRAGMA encoding",null).use{it.moveToFirst();it.getString(0)}))
+        export(fusion,"Fusion",fusionTables,check,accept)
+        export(knowledge,"ImportedKnowledge",knowledgeTables,check,accept)
+    }
+
     fun forEachRecord(c:Context,fusion:SQLiteDatabase,check:()->Unit,accept:(JSONObject)->Unit){
         // No SQLiteOpenHelper upgrade or creation of a missing source.
         val file=c.getDatabasePath("asterion_knowledge.sqlite")
@@ -261,15 +299,7 @@ internal object NexusLegacyKnowledgeSource {
         SQLiteDatabase.openDatabase(file.path,null,flags or SQLiteDatabase.NO_LOCALIZED_COLLATORS).use{knowledge->
             if(Build.VERSION.SDK_INT>=35)knowledge.beginTransactionReadOnly() else knowledge.beginTransactionNonExclusive()
             try{
-                accept(JSONObject().put("kind","manifest").put("schema","nexus-legacy-knowledge-source/1")
-                    .put("sourceDatabases",JSONArray(listOf("Fusion","ImportedKnowledge")))
-                    .put("fusionSchemaVersion",fusion.version).put("knowledgeSchemaVersion",knowledge.version)
-                    .put("fusionTables",JSONArray(fusionTables)).put("knowledgeTables",JSONArray(knowledgeTables))
-                    .put("authorityTransfer",false).put("crossDatabaseAtomic",false)
-                    .put("fusionTextEncoding",fusion.rawQuery("PRAGMA encoding",null).use{it.moveToFirst();it.getString(0)})
-                    .put("knowledgeTextEncoding",knowledge.rawQuery("PRAGMA encoding",null).use{it.moveToFirst();it.getString(0)}))
-                export(fusion,"Fusion",fusionTables,check,accept)
-                export(knowledge,"ImportedKnowledge",knowledgeTables,check,accept)
+                exportCanonical(fusion,knowledge,check,accept)
                 knowledge.setTransactionSuccessful()
             }finally{knowledge.endTransaction()}
         }

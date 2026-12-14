@@ -67,6 +67,7 @@ internal fun NexusRetainedWorkShelf(
                         Text(if(ref.knowledge)"Knowledge · "+NexusInitialBaselines.profiles[ref.profile]
                             else NexusInitialBaselines.profiles[ref.profile].orEmpty(),
                             style=MaterialTheme.typography.labelMedium,color=NexusVisual.accent)
+                        item.media?.let{NexusResultPreview(it,compact=true)}
                         Text(ref.title,style=MaterialTheme.typography.bodyMedium,maxLines=2,overflow=TextOverflow.Ellipsis)
                         Text(when(val project=ref.project){
                             null->"No recorded project"

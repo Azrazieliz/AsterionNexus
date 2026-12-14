@@ -1,6 +1,7 @@
 package com.asterion.nexus;
 
 import android.content.Context;
+import android.content.SharedPreferences;
 import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
@@ -23,7 +24,18 @@ final class NexusPlaybackQueueStore {
     private static final long TOTAL_BYTES=64L*1024*1024;
     private static final ExecutorService IO=Executors.newSingleThreadExecutor();
     record Snapshot(List<NexusFileOpen.PlaybackItem> items,int index,NexusCloudPlaybackCursor continuation){}
-    private static File directory(Context context){return new File(context.getCacheDir(),"nexus-playback-queues");}
+    private static final int MAX_HISTORY=256;
+    private static final String HISTORY_PREFERENCES="nexus-playback-queue-history";
+    private static File directory(Context context){return new File(context.getNoBackupFilesDir(),"nexus-playback-queues");}
+    private static File previousDirectory(Context context){return new File(context.getCacheDir(),"nexus-playback-queues");}
+    private static SharedPreferences history(Context c){return c.getSharedPreferences(HISTORY_PREFERENCES,Context.MODE_PRIVATE);}
+    private static String historyKey(NexusFileOpen.PlaybackItem item,NexusPlaybackHistory.Binding binding){
+        // A provider URI includes the exact account and path; a device URI
+        // includes its grant; only an immutable registered SHA may omit its
+        // location alias. No URI or account name is a preference key.
+        String address="local".equals(binding.kind())?"":item.uri().toString();
+        return NexusOriginalStore.sourceKey(binding.kind()+"\n"+binding.identity()+"\n"+address);
+    }
     static void persist(Context context,List<NexusFileOpen.PlaybackItem> items,int index,Consumer<String> complete){
         persist(context,items,index,null,complete);
     }
@@ -77,9 +89,55 @@ final class NexusPlaybackQueueStore {
         try{out=target.startWrite();out.write(bytes);target.finishWrite(out);return token;}
         catch(Exception failure){if(out!=null)target.failWrite(out);throw failure;}
     }
+    /** Called only after saving a verified playback checkpoint for this item.
+     * Ordering and paging were already determined by the source folder.
+     * An explicit later one-file playback is not a request to discard an
+     * existing retained folder queue for the same exact original. */
+    static synchronized void rememberHistory(Context context,String token,int index,
+        NexusFileOpen.PlaybackItem selected,NexusPlaybackHistory.Binding binding){
+        if(token==null||index<0||binding==null||!valid(selected))return;
+        SharedPreferences store=history(context);
+        String key=historyKey(selected,binding);
+        String pin=token+":"+index+":";
+        Object current=store.getAll().get(key);
+        if(current instanceof String&&((String)current).startsWith(pin))return;
+        long now=System.currentTimeMillis();
+        var all=store.getAll();
+        SharedPreferences.Editor edit=store.edit();
+        var surviving=new ArrayList<String>();
+        for(var row:all.entrySet()){
+            if(row.getKey().equals(key))continue;
+            if(recordedAt(row.getValue())<now-RETENTION_MS)edit.remove(row.getKey());
+            else surviving.add(row.getKey());
+        }
+        surviving.sort(java.util.Comparator.comparingLong(id->recordedAt(all.get(id))));
+        for(int i=0;i<=surviving.size()-MAX_HISTORY;i++)edit.remove(surviving.get(i));
+        edit.putString(key,pin+now).apply();
+    }
+    private static long recordedAt(Object raw){
+        if(!(raw instanceof String))return -1L;
+        String[] parts=((String)raw).split(":",-1);
+        if(parts.length!=3)return -1L;
+        try{return Long.parseLong(parts[2]);}catch(NumberFormatException e){return -1L;}
+    }
+    static Snapshot resume(Context context,NexusFileOpen.PlaybackItem selected,NexusPlaybackHistory.Binding binding){
+        if(binding==null||!valid(selected))return null;
+        Object raw=history(context).getAll().get(historyKey(selected,binding));
+        if(recordedAt(raw)<System.currentTimeMillis()-RETENTION_MS)return null;
+        String[] parts=((String)raw).split(":",-1);
+        try{
+            int index=Integer.parseInt(parts[1]);
+            return read(context,parts[0],selected,binding,index);
+        }catch(NumberFormatException invalid){return null;}
+    }
     static Snapshot read(Context context,String token,NexusFileOpen.PlaybackItem selected){
+        return read(context,token,selected,null,-1);
+    }
+    private static Snapshot read(Context context,String token,NexusFileOpen.PlaybackItem selected,
+                                 NexusPlaybackHistory.Binding binding,int desired){
         if(token==null||!token.matches("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"))return null;
         File file=new File(directory(context),token+".json");
+        if(!file.isFile())file=new File(previousDirectory(context),token+".json");
         if(!file.isFile()||file.length()<=0||file.length()>MAX_BYTES)return null;
         try{
             byte[] raw=new AtomicFile(file).readFully();
@@ -88,7 +146,7 @@ final class NexusPlaybackQueueStore {
             int version=root.getInt("version");
             if(version!=1&&version!=2)return null;
             JSONArray rows=root.getJSONArray("items");
-            int index=root.getInt("index");
+            int index=binding==null?root.getInt("index"):desired;
             if(index<0||index>=rows.length())return null;
             ArrayList<NexusFileOpen.PlaybackItem> items=new ArrayList<>(rows.length());
             for(int i=0;i<rows.length();i++){
@@ -98,11 +156,27 @@ final class NexusPlaybackQueueStore {
                 if(!valid(item))return null;
                 items.add(item);
             }
-            if(!selected.uri().equals(items.get(index).uri())||!selected.identity().equals(items.get(index).identity()))return null;
+            NexusFileOpen.PlaybackItem anchor=items.get(index);
+            if(binding==null){
+                if(!selected.uri().equals(anchor.uri())||!selected.identity().equals(anchor.identity()))return null;
+            }else if(!matchesHistory(context,selected,anchor,binding))return null;
             file.setLastModified(System.currentTimeMillis());
             NexusCloudPlaybackCursor cursor=version==2&&root.has("continuation")?
                 NexusCloudPlaybackCursor.decode(root.getString("continuation")):null;
             return new Snapshot(List.copyOf(items),index,cursor);
         }catch(Exception unavailable){return null;}
+    }
+    static boolean matchesHistory(Context context,NexusFileOpen.PlaybackItem selected,
+        NexusFileOpen.PlaybackItem anchor,NexusPlaybackHistory.Binding binding){
+        if(!valid(anchor)||!valid(selected))return false;
+        if("local".equals(binding.kind())){
+            return selected.uri().equals(anchor.uri())
+                || ((context.getPackageName()+".library").equals(anchor.uri().getAuthority())
+                    && binding.identity().equals(anchor.uri().getLastPathSegment()));
+        }
+        if(!selected.uri().equals(anchor.uri()))return false;
+        if(anchor.uri().toString().equals(anchor.identity()))return true;
+        return "cloud".equals(binding.kind())?NexusPlaybackHistory.sameCloudRevision(anchor.identity(),binding.identity()):
+            binding.identity().equals(anchor.identity());
     }
 }

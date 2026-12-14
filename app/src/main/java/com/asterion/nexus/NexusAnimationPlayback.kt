@@ -10,6 +10,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.*
 
 /** Only displays retained, owner-selected E04 output. Do not rely on the
@@ -21,6 +24,14 @@ import kotlinx.coroutines.*
     var onlyShot by remember(plan){mutableStateOf<Int?>(null)}
     var picture by remember(plan){mutableStateOf<Bitmap?>(null)}
     var message by remember(plan){mutableStateOf("")}
+    val lifecycle=LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(lifecycle,plan){
+        val observer=LifecycleEventObserver{_,event->
+            if(event==Lifecycle.Event.ON_PAUSE&&running){running=false;playback++;message="Preview stopped"}
+        }
+        lifecycle.addObserver(observer)
+        onDispose{lifecycle.removeObserver(observer)}
+    }
     LaunchedEffect(plan,playback,enabled){
         if(!enabled){running=false;return@LaunchedEffect}
         if(!running)return@LaunchedEffect
@@ -36,27 +47,46 @@ import kotlinx.coroutines.*
             val clock=saved.codec
             val start=if(target==null)0 else saved.take.shots.take(target).sumOf{it.frames}
             val end=if(target==null)clock.count else start+saved.take.shots[target].frames
+            val movie=if(saved.take.cues.isEmpty())null else withContext(Dispatchers.IO){
+                NexusAnimationMovie.verified(NexusAnimationTakes.base(app,pin),saved,signal)
+            }
+            val rate=saved.take.mixRate
+            val begin=E04Cue.tick(start,clock.fps,rate)
+            val stop=E04Cue.tick(end,clock.fps,rate)
             var shown=0
             withContext(Dispatchers.Default){
-                clock.open(saved.file,saved.digest).use{reader->
+                val audio=movie?.let{
+                    require(stop>begin){"Choose a longer section for sound playback"}
+                    val offset=saved.record.getJSONObject("movie").getLong("audioOffset")
+                    NexusAnimationMixClock(it,offset+begin*4,rate,stop-begin)
+                }
+                audio.use{mix->
+                  coroutineScope{
+                    clock.open(saved.file,saved.digest).use{reader->
                     var origin=0L
                     repeat(clock.count){n->
                         ensureActive()
                         val rgba=reader.next()
                         if(n<start||n>=end)return@repeat
-                        if(n==start)origin=SystemClock.elapsedRealtime()
+                        if(n==start){
+                            origin=SystemClock.elapsedRealtime()
+                            if(mix!=null){mix.play();launch{mix.stream()}}
+                        }
                         val due=origin+(n-start)*1000L/clock.fps
                         val now=SystemClock.elapsedRealtime()
                         // Drop presentation frames only. Every stored frame
                         // is still decoded and verified, including the tail.
-                        if(n>start&&n+1<end&&now>due+1000L/clock.fps)return@repeat
+                        if(mix!=null){
+                            val position=mix.await(E04Cue.tick(n,clock.fps,rate)-begin)
+                            if(n>start&&n+1<end&&position>=E04Cue.tick(n+1,clock.fps,rate)-begin)return@repeat
+                        }else if(n>start&&n+1<end&&now>due+1000L/clock.fps)return@repeat
                         val pixels=IntArray(rgba.size/4){i->
                             val j=i*4
                             ((rgba[j+3].toInt() and 255) shl 24) or ((rgba[j].toInt() and 255) shl 16) or
                                 ((rgba[j+1].toInt() and 255) shl 8) or (rgba[j+2].toInt() and 255)
                         }
                         val frame=Bitmap.createBitmap(pixels,clock.w,clock.h,Bitmap.Config.ARGB_8888)
-                        delay((due-SystemClock.elapsedRealtime()).coerceAtLeast(0))
+                        if(mix==null)delay((due-SystemClock.elapsedRealtime()).coerceAtLeast(0))
                         withContext(Dispatchers.Main){
                             picture=frame
                             message="Frame ${n+1} / ${clock.count} · ${clock.w} × ${clock.h} · ${clock.fps} fps"
@@ -64,9 +94,12 @@ import kotlinx.coroutines.*
                         }
                     }
                     reader.finish()
+                    mix?.finish()
+                    }
+                  }
                 }
             }
-            message="Checked all ${clock.count} frames · displayed $shown of ${end-start} · no audio"
+            message="Checked all ${clock.count} frames · displayed $shown of ${end-start} · "+if(movie==null)"no audio" else "timed stereo"
         }catch(e:CancellationException){throw e}
         catch(e:Exception){message=e.message?:"Saved animation unavailable";picture=null}
         finally{signal.cancel();if(playback>0&&currentCoroutineContext().isActive)running=false}

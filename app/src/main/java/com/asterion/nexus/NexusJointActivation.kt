@@ -72,7 +72,7 @@ internal object NexusJointActivation {
             val namespace=role.substringAfter(':')
             val sha=pins.getString(role)
             require(p.uuid.matches(namespace)&&p.sha.matches(sha))
-            val row=if(role.startsWith("K07:"))NexusFirstFiles.receipt(c,p.digest(namespace))
+            val row=if(role.startsWith("K07:"))NexusK07Transfer.resolve(c,namespace,sha)
                 else NexusKnowledgeFiles.resolve(c,namespace,sha)
             require(key(row)==role&&row.getString("sha256")==sha&&NexusVisualKnowledge.accepts(row,profile)){
                 "The pinned Knowledge is unavailable or incompatible with this producer"
@@ -190,7 +190,7 @@ internal object NexusJointActivation {
     fun proposals(c:Context,profile:String):List<JSONObject>{
         val available=NexusKnowledgeFiles.history(c).filter{NexusVisualKnowledge.accepts(it,profile)}
         if(profile!="E08")return available
-        return available+NexusFirstFiles.entries(c).filter{it.optString("profile")=="K07"}.map{it.put("selected",true)}
+        return available+NexusK07Transfer.catalogs(c).map{it.put("selected",true)}
     }
 
     /** Save only an editable draft. Existing suite freeze, candidate
