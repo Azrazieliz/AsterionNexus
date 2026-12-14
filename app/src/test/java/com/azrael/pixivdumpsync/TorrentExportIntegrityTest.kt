@@ -12,6 +12,41 @@ class TorrentExportIntegrityTest {
     private fun matches(candidate:ByteArray)=
         TorrentExportIntegrity.matches(ByteArrayInputStream(candidate),source.size.toLong(),digest)
 
+    @Test fun reservedCopyResumesOnlyAfterTheEntireDestinationPrefixMatches(){
+        for(offset in listOf(0,1,131072,131073,source.size)){
+            val out=java.io.ByteArrayOutputStream()
+            TorrentPrefixCopy.resume(source.inputStream(),source.copyOf(offset).inputStream(),
+                offset.toLong(),out,source.size.toLong(),digest){}
+            assertArrayEquals(source.copyOfRange(offset,source.size),out.toByteArray())
+        }
+    }
+
+    @Test fun mismatchedOrRacingPendingRowsAreNotExtended(){
+        val offset=131073
+        for(prefix in listOf(source.copyOf(offset).also{it[offset-1]=42},
+            source.copyOf(offset-1),source.copyOf(offset+1))){
+            val out=java.io.ByteArrayOutputStream()
+            assertTrue(runCatching{
+                TorrentPrefixCopy.resume(source.inputStream(),prefix.inputStream(),offset.toLong(),
+                    out,source.size.toLong(),digest){}
+            }.isFailure)
+            assertEquals(0,out.size())
+        }
+    }
+
+    @Test fun changedSourceOrCancellationCannotPrepareAFile(){
+        val out=java.io.ByteArrayOutputStream()
+        assertTrue(runCatching{
+            TorrentPrefixCopy.resume(source.inputStream(),byteArrayOf().inputStream(),0L,
+                out,source.size.toLong(),digest){throw java.io.IOException("Cancelled")}
+        }.isFailure)
+        assertEquals(0,out.size())
+        assertTrue(runCatching{
+            TorrentPrefixCopy.resume(source.copyOf().also{it[it.lastIndex]=19}.inputStream(),
+                byteArrayOf().inputStream(),0L,out,source.size.toLong(),digest){}
+        }.isFailure)
+    }
+
     @Test fun equalLengthIsNotIdentity(){
         assertTrue(matches(source))
         assertFalse(matches(source.copyOf().apply{this[131072]=1}))

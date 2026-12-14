@@ -105,6 +105,8 @@ internal object NexusAnimationSequence {
                     .put("expected",pin.revision).toString()))
                 require(response.getString("revision")==pin.revision&&response.getString("namespace")==pin.namespace&&
                     response.getString("schema")=="asterion.e04-window/1"&&!response.getBoolean("qualityAccepted"))
+                if(q.has("cameraKeys")||q.has("focus"))
+                    require(response.getString("cameraMotion")=="keyed-staged/1"){"This runtime did not confirm the keyed E04 camera path"}
                 return response
             }
             val layout=invoke(JSONObject().put("mode","inspect"))
@@ -212,10 +214,7 @@ internal object NexusAnimationSequence {
                         if(offset==0&&opening!=null)require(used.copyOfRange(0,stride).contentEquals(opening))
                         if(offset+count==shot.frames&&closing!=null)require(used.copyOfRange(used.size-stride,used.size).contentEquals(closing))
                         plates.update(used)
-                        val camera=JSONObject().put("mode","project").put("count",count)
-                            .put("duration",shot.frames).put("offset",offset)
-                            .put("from",JSONArray(shot.from)).put("to",JSONArray(shot.to))
-                            .put("interpolation",if(shot.ease)"ease" else "linear")
+                        val camera=shot.camera(offset,count)
                         val surface=mesh?.project(base,camera,signal,::invoke,report)
                         val projection=invoke(camera.put("plates",hex(used)).put("layers",stage?.input)
                             .put("surface",surface))

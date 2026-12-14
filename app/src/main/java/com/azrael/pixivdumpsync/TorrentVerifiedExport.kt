@@ -6,12 +6,10 @@ import android.net.Uri
 import android.os.Environment
 import android.provider.MediaStore
 import android.webkit.MimeTypeMap
-import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
-import java.security.DigestInputStream
 import java.security.MessageDigest
 import java.util.Locale
 
@@ -84,7 +82,16 @@ internal object TorrentVerifiedExport {
     }
 
     fun open(a:android.app.Activity,id:String) {
-        val exported=receipts(a,id)
+        val app=a.applicationContext
+        kotlin.concurrent.thread(name="torrent-export-receipts"){
+            val exported=receipts(app,id)
+            a.runOnUiThread{
+                if(!a.isFinishing && !a.isDestroyed)choose(a,exported)
+            }
+        }
+    }
+
+    private fun choose(a:android.app.Activity,exported:List<Receipt>){
         if(exported.isEmpty()){
             android.widget.Toast.makeText(a,"No exported originals found",
                 android.widget.Toast.LENGTH_LONG).show()
@@ -133,7 +140,19 @@ internal object TorrentVerifiedExport {
     }
 
     data class Receipt(val path:String,val uri:String,val size:Long,val sha256:String,
-                       val prepared:Boolean=false)
+                       val prepared:Boolean=false,val ticket:String=""){
+        init{
+            require(TorrentExportPathPolicy.valid(path)&&size>=0L&&sha256.matches(Regex("[a-f0-9]{64}")))
+            require(ticket.isEmpty()||prepared&&ticket.length==36&&java.util.UUID.fromString(ticket).toString()==ticket)
+            if(uri.isEmpty())require(ticket.isNotEmpty())
+            else{
+                val parsed=Uri.parse(uri)
+                require(parsed.scheme=="content"&&parsed.authority==MediaStore.AUTHORITY&&
+                    parsed.pathSegments.size==3&&parsed.pathSegments[1]=="downloads"&&
+                    parsed.lastPathSegment?.toLongOrNull()!=null&&parsed.query==null&&parsed.fragment==null)
+            }
+        }
+    }
 
     private fun readLedger(c:Context,id:String,writer:Boolean):List<Receipt> {
         require(jobPattern.matches(id))
@@ -154,19 +173,20 @@ internal object TorrentVerifiedExport {
             val row=Receipt(item.getString("path"),item.getString("uri"),
                 item.getLong("size"),item.getString("sha256"),
                 if(item.has("prepared"))item.getBoolean("prepared") else false)
-            val uri=Uri.parse(row.uri)
-            require(TorrentExportPathPolicy.valid(row.path) && paths.add(row.path) &&
-                uris.add(row.uri) && row.size>=0 && row.sha256.matches(Regex("[a-f0-9]{64}")) &&
-                uri.scheme=="content" && uri.authority==MediaStore.AUTHORITY &&
-                uri.pathSegments.size==3 && uri.pathSegments[1]=="downloads" &&
-                uri.lastPathSegment?.toLongOrNull()!=null && uri.query==null && uri.fragment==null
-            ){"Export receipt is inconsistent; private originals retained"}
+            require(paths.add(row.path)&&uris.add(row.uri)){
+                "Export receipt is inconsistent; private originals retained"
+            }
             row
         }
     }
 
     fun receipts(c:Context,id:String):List<Receipt> =
-        runCatching { readLedger(c,id,false).filterNot{it.prepared} }.getOrDefault(emptyList())
+        runCatching {
+            require(jobPattern.matches(id))
+            TorrentMediaJournal(c,id).use{
+                if(it.imported())it.published() else readLedger(c,id,false).filterNot{row->row.prepared}
+            }
+        }.getOrDefault(emptyList())
 
     private fun pending(c:Context,uri:Uri):Boolean =
         c.contentResolver.query(uri,arrayOf(MediaStore.Downloads.IS_PENDING),null,null,null)
@@ -177,9 +197,9 @@ internal object TorrentVerifiedExport {
                 value==1
             }?:throw IOException("Cannot read the recorded export state")
 
-    private fun readBack(c:Context,row:Receipt):Boolean =
+    private fun readBack(c:Context,row:Receipt,active:()->Unit={}):Boolean =
         c.contentResolver.openInputStream(Uri.parse(row.uri))?.use {
-            TorrentExportIntegrity.matches(it,row.size,row.sha256)
+            TorrentExportIntegrity.matches(it,row.size,row.sha256,active)
         }?:false
 
     private fun stillPublished(c:Context,receipt:Receipt):Boolean=runCatching {
@@ -189,46 +209,25 @@ internal object TorrentVerifiedExport {
     /** PREPARED is durable *before* IS_PENDING is cleared. A failed update
      * can mean the provider committed without returning a result. In either
      * case retain the record and re-open this URI only on the next attempt. */
-    private fun finishPrepared(c:Context,id:String,row:Receipt,
-                               existing:MutableMap<String,Receipt>,checkActive:()->Unit){
+    private fun finishPrepared(c:Context,row:Receipt,
+                               journal:TorrentMediaJournal,checkActive:()->Unit){
+        check(row.ticket.isEmpty()&&row.uri.isNotEmpty())
         val uri=Uri.parse(row.uri)
         val hidden=pending(c,uri)
         check(!hidden || row.prepared){"Previously published export is no longer visible"}
-        check(readBack(c,row)){"Export bytes changed; private original retained"}
+        check(readBack(c,row,checkActive)){"Export bytes changed; private original retained"}
         if(hidden){
             checkActive()
-            val update=ContentValues().apply{put(MediaStore.Downloads.IS_PENDING,0)}
+            val update=ContentValues().apply{
+                put(MediaStore.Downloads.DISPLAY_NAME,row.path.substringAfterLast('/'))
+                put(MediaStore.Downloads.IS_PENDING,0)
+            }
             check(c.contentResolver.update(uri,update,null,null)==1){
                 "Could not confirm publication. Retry to recheck this export."
             }
-            check(!pending(c,uri) && readBack(c,row)){"Published export could not be verified"}
+            check(!pending(c,uri) && readBack(c,row,checkActive)){"Published export could not be verified"}
         }
-        if(row.prepared){
-            existing[row.path]=row.copy(prepared=false)
-            save(c,id,existing.values.toList())
-        }
-    }
-
-    private fun save(c:Context,id:String,receipts:List<Receipt>) {
-        val json=JSONObject().apply {
-            put("job",id)
-            put("files",JSONArray().apply {
-                receipts.forEach { row->
-                    put(JSONObject().apply {
-                        put("path",row.path);put("uri",row.uri)
-                        put("size",row.size);put("sha256",row.sha256);put("prepared",row.prepared)
-                    })
-                }
-            })
-        }
-        val atomic=android.util.AtomicFile(File(root(c),"$id.export.json"))
-        val stream=atomic.startWrite()
-        try{
-            stream.write(json.toString().toByteArray(Charsets.UTF_8))
-            stream.fd.sync()
-            atomic.finishWrite(stream)
-        }catch(t:Throwable){atomic.failWrite(stream);throw t}
-        check(readLedger(c,id,true)==receipts){"Export receipt could not be retained"}
+        if(row.prepared)journal.advance(row,row.copy(prepared=false))
     }
 
     /** Can only be invoked by the foreground service after the owner accepts
@@ -246,111 +245,64 @@ internal object TorrentVerifiedExport {
         onProgress(0,selected.files.size)
         val destination=File(c.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
             ?:c.filesDir,"torrent-data/$id").canonicalFile
-        val existing=readLedger(c,id,true).associateBy{it.path}.toMutableMap()
         fun checkActive(){
             if(Thread.currentThread().isInterrupted || TorrentTransfers.isMarkedCancelled(c,id) ||
                 prefs.getBoolean("job_paused_$id",false))
                 throw IOException("Export stopped. Previously published files retained.")
         }
-        var done=0
-        for((index,item) in selected.files.withIndex()){
-            checkActive()
-            val path=item.path
-            val size=item.size
-            val expected=selected.proof.hashes[index]
-            require(size>=0L && TorrentExportPathPolicy.valid(path)){
-                "Unsafe torrent file path"
-            }
-            val source=File(destination,path).canonicalFile
-            require(source.path.startsWith(destination.path+File.separator) &&
-                source.isFile && source.length()==size){
-                "Missing or incomplete selected torrent original: $path"
-            }
-            // Static review is NOT an antivirus scan; suspicious path or
-            // archive structures are blocked before public publishing.
-            val reviewResult=TorrentQuarantineGate.preliminaryReview(source,path)
-            require(!reviewResult.startsWith("SUSPICIOUS")){
-                "Unsafe quarantine contents: $path"
-            }
-            val old=existing[path]
-            if(old!=null){
-                check(old.size==size && old.sha256==expected &&
-                    TorrentRelease.digest(source,::checkActive)==expected){"Selected original no longer matches the recorded export"}
+        return TorrentMediaJournal(c,id).use{journal->
+            journal.importLegacy{readLedger(c,id,true)}
+            val pending=TorrentPendingCopy(c,id,journal)
+            var done=0
+            for((index,item) in selected.files.withIndex()){
                 checkActive()
-                finishPrepared(c,id,old,existing,::checkActive)
-                done++;onProgress(done,selected.files.size);continue
-            }
-            val targetName=path.substringAfterLast('/')
-            val parent=path.substringBeforeLast('/',"")
-            val relative=Environment.DIRECTORY_DOWNLOADS+
-                "/Asterion/Torrents/$id/"+
-                if(parent.isEmpty())"" else "$parent/"
-            val ext=targetName.substringAfterLast('.',"").lowercase(Locale.ROOT)
-            val mime=MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
-                ?:"application/octet-stream"
-            val values=ContentValues().apply {
-                put(MediaStore.Downloads.DISPLAY_NAME,targetName)
-                put(MediaStore.Downloads.MIME_TYPE,mime)
-                put(MediaStore.Downloads.RELATIVE_PATH,relative)
-                put(MediaStore.Downloads.IS_PENDING,1)
-            }
-            val resolver=c.contentResolver
-            checkActive()
-            val uri=resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI,values)
-                ?:throw IOException("MediaStore rejected selected file: $targetName")
-            var retaining=false
-            try{
-                val hash=MessageDigest.getInstance("SHA-256")
-                val transferred=DigestInputStream(source.inputStream()
-                    .buffered(131_072),hash).use{input->
-                    resolver.openOutputStream(uri,"w")?.use{output->
-                        val buffer=ByteArray(131_072)
-                        var count=0L
-                        while(true){
-                            checkActive()
-                            val read=input.read(buffer)
-                            if(read<0)break
-                            output.write(buffer,0,read)
-                            count+=read
-                            if(count>size)throw IOException("Original grew during export")
-                        }
-                        output.flush()
-                        count
-                    }?:throw IOException("Cannot write selected file")
+                val path=item.path
+                val size=item.size
+                val expected=selected.proof.hashes[index]
+                require(size>=0L && TorrentExportPathPolicy.valid(path)){
+                    "Unsafe torrent file path"
                 }
-                require(transferred==size && source.length()==size){
-                    "Selected torrent original changed during export"
+                val source=File(destination,path).canonicalFile
+                require(source.path.startsWith(destination.path+File.separator) &&
+                    source.isFile && source.length()==size){
+                    "Missing or incomplete selected torrent original: $path"
                 }
-                val digest=hash.digest().joinToString(""){"%02x".format(it)}
-                check(digest==expected){"Selected source changed since its private integrity review"}
-                val prepared=Receipt(path,uri.toString(),size,digest,prepared=true)
-                check(pending(c,uri) && readBack(c,prepared)){"Pending export failed readback"}
+                // Static review is NOT an antivirus scan; suspicious path or
+                // archive structures are blocked before public publishing.
+                val reviewResult=TorrentQuarantineGate.preliminaryReview(source,path)
+                require(!reviewResult.startsWith("SUSPICIOUS")){
+                    "Unsafe quarantine contents: $path"
+                }
+                val old=journal.current(path)
+                if(old!=null){
+                    check(old.size==size && old.sha256==expected){
+                        "Recorded export does not match this selected original"
+                    }
+                    if(old.ticket.isEmpty())check(TorrentRelease.digest(source,::checkActive)==expected){
+                        "Original changed since its private integrity review"
+                    }
+                }
                 checkActive()
-                existing[path]=prepared
-                // Do not delete the row after attempting any durable write:
-                // even a readback failure can leave a committed intent.
-                retaining=true
-                save(c,id,existing.values.toList())
-                finishPrepared(c,id,prepared,existing,::checkActive)
+                val row=old?:journal.reserve(path,size,expected)
+                val prepared=if(row.ticket.isNotEmpty())pending.resume(row,source,::checkActive) else row
+                finishPrepared(c,prepared,journal,::checkActive)
                 done++
                 onProgress(done,selected.files.size)
                 DownloadStateSignals.changed(c)
-            }catch(t:Throwable){
-                if(!retaining)runCatching{if(pending(c,uri))resolver.delete(uri,null,null)}
-                throw t
             }
+            done
         }
-        return done
     }
 }
 
 internal object TorrentExportIntegrity {
-    fun matches(input:InputStream,size:Long,expected:String):Boolean {
+    fun matches(input:InputStream,size:Long,expected:String,active:()->Unit={}):Boolean {
         if(size<0 || !expected.matches(Regex("[a-f0-9]{64}")))return false
         val hash=MessageDigest.getInstance("SHA-256")
         val buffer=ByteArray(131_072)
         var remaining=size
         while(true){
+            active()
             if(Thread.currentThread().isInterrupted)throw IOException("Torrent readback interrupted")
             val count=input.read(buffer)
             if(count<0)break

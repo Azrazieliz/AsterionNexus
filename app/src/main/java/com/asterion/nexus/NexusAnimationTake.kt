@@ -19,7 +19,9 @@ internal data class E04Shot(
     val keyOut:E04Artwork?=null,
     val layers:List<E04Layer> = emptyList(),
     val surface:E04Surface?=null,
-    val writing:E04Writing?=null
+    val writing:E04Writing?=null,
+    val cameraKeys:List<E04CameraKey> = emptyList(),
+    val focus:String?=null
 ) {
     companion object {
         val neutral=listOf(0.0,0.0,1.0,0.0,0.0,0.0,90.0)
@@ -29,13 +31,16 @@ internal data class E04Shot(
                 require(values.length()==7)
                 return List(7){values.getDouble(it)}
             }
+            val motion=if(row.has("cameraKeys"))row.getJSONArray("cameraKeys")else JSONArray()
             val staged=if(row.has("layers"))row.getJSONArray("layers")else JSONArray()
             return E04Shot(row.getString("id"),row.getString("instruction"),row.getInt("frames"),
                 pose("from"),pose("to"),row.getBoolean("ease"),
                 row.optJSONObject("keyIn")?.let{E04Artwork.read(it)},row.optJSONObject("keyOut")?.let{E04Artwork.read(it)},
                 List(staged.length()){E04Layer.read(staged.getJSONObject(it))},
                 row.optJSONObject("surface")?.let{E04Surface.read(it)},
-                row.optJSONObject("writing")?.let{E04Writing.read(it)})
+                row.optJSONObject("writing")?.let{E04Writing.read(it)},
+                List(motion.length()){E04CameraKey.read(motion.getJSONObject(it))},
+                if(row.has("focus"))row.getString("focus")else null)
         }
     }
     fun json():JSONObject=JSONObject().put("id",id).put("instruction",instruction).put("frames",frames)
@@ -43,12 +48,20 @@ internal data class E04Shot(
         .put("keyIn",keyIn?.json()).put("keyOut",keyOut?.json())
         .apply{if(layers.isNotEmpty())put("layers",JSONArray(layers.map{it.json()}))}
         .put("surface",surface?.json()).put("writing",writing?.json())
+        .apply{if(cameraKeys.isNotEmpty())put("cameraKeys",JSONArray(cameraKeys.map{it.json()}))}
+        .put("focus",focus)
+    val nearest:Double get()=cameraKeys.fold(minOf(from[2],to[2])){d,k->minOf(d,k.pose[2])}
     fun check(){
         require(NexusCorpusProtocol.uuid.matches(id)&&frames>0&&instruction.isNotBlank()){"Every shot needs a direction and a positive frame count"}
-        for(camera in listOf(from,to))require(camera.size==7&&camera.all{it.isFinite()}&&camera[2]>0&&camera[6]>0&&camera[6]<180)
-        surface?.check(frames,minOf(from[2],to[2]))
+        require(cameraKeys.all{it.frame in 1 until frames-1}&&cameraKeys.zipWithNext().all{it.first.frame<it.second.frame}){
+            "Camera keys must be in order, inside this shot and unique"
+        }
+        require(focus==null||layers.count{it.id==focus}==1){"Select a tracking target from this shot"}
+        for(camera in listOf(from,to)+cameraKeys.map{it.pose})require(camera.size==7&&camera.all{it.isFinite()}&&camera[2]>0&&camera[6]>0&&camera[6]<180)
+        val distance=nearest
+        surface?.check(frames,distance)
         require(layers.distinctBy{it.id}.size==layers.size)
-        layers.forEach{it.check(frames,minOf(from[2],to[2]))}
+        layers.forEach{it.check(frames,distance)}
         require(keyOut==null||keyIn!=null&&frames>1){"Closing artwork requires opening artwork and at least two frames"}
         require(frames!=1||from==to){"A one-frame shot needs one camera position"}
     }

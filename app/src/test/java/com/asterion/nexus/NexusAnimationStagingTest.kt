@@ -34,6 +34,28 @@ class NexusAnimationStagingTest{
         assertTrue(invalid(layer.copy(matte=listOf(E04Point(0.2,0.9)))))
         assertTrue(runCatching{a.copy(layers=listOf(layer,layer)).check()}.isFailure)
     }
+    @Test fun trackingReusesOnlyTheActualLayerTrackAndRejectsLensCollisions(){
+        val eye=E04CameraKey(10,listOf(0.1,0.0,0.8,0.0,0.0,4.0,60.0))
+        val cut=a.copy(cameraKeys=listOf(eye),focus=layer.id)
+        val plan=take.copy(shots=listOf(cut,b))
+        assertEquals(plan,E04Take.read(JSONObject(p.canonical(plan.json()))))
+        assertEquals(0.8,cut.nearest,0.0)
+        assertFalse(a.json().has("cameraKeys")||a.camera(0,4).has("focus"))
+        val request=cut.camera(8,4)
+        assertEquals(8,request.getInt("offset"))
+        assertEquals(eye.frame,request.getJSONArray("cameraKeys").getJSONObject(0).getInt("frame"))
+        val target=request.getJSONObject("focus")
+        assertEquals(layer.id,target.getString("id"))
+        assertEquals(p.canonical(layer.json().getJSONArray("path")),p.canonical(target.getJSONArray("path")))
+        assertFalse(target.has("art"))
+        fun invalid(bad:E04Shot)=runCatching{bad.check()}.isFailure
+        assertTrue(invalid(cut.copy(cameraKeys=listOf(eye,eye))))
+        assertTrue(invalid(cut.copy(cameraKeys=listOf(eye.copy(frame=23)))))
+        assertTrue(invalid(cut.copy(cameraKeys=listOf(eye.copy(pose=eye.pose.toMutableList().apply{set(2,0.1)})))))
+        assertTrue(invalid(cut.copy(layers=emptyList())))
+        assertTrue(invalid(cut.copy(focus=b.id)))
+        assertTrue(runCatching{cut.camera(21,4)}.isFailure)
+    }
     @Test fun layerMotionIsPartOfTheProtectedShot(){
         val before=p.digest(take.json())
         val edit=b.copy(layers=listOf(layer.copy(path=listOf(E04Pose(opacity=0.2)))))

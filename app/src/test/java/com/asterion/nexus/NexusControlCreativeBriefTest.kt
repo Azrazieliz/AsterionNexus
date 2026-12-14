@@ -115,6 +115,18 @@ class NexusControlCreativeBriefTest {
         assertThrows(ControlDenied::class.java){store.list(who,token)}
     }
 
+    @Test fun cameraOnlyChoreographyHasNoImplicitAccessToAnotherAsset(){
+        val key=E04CameraKey(4,listOf(0.15,0.0,1.0,0.1,0.0,10.0,62.0))
+        val cut=a.copy(cameraKeys=listOf(key))
+        val request=body().put("shots",JSONArray().put(cut.json()))
+        assertTrue(runCatching{api.parse(who,sign(request))}.isFailure)
+        request.put("schema",api.STAGED).put("assets",JSONArray()).put("placements",JSONArray())
+        request.put("constraints",NexusControlStaging.parse(request,listOf(cut)).constraints())
+        val accepted=api.parse(who,sign(request))
+        assertEquals(cut,accepted.plan("local",null).shots.single())
+        request.getJSONArray("shots").getJSONObject(0).put("focus",b.id)
+        assertTrue(runCatching{api.parse(who,sign(request))}.isFailure)
+    }
     @Test fun stagedBriefUsesExactApprovedSourcesNotOwnerSelectors(){
         val delivery=p.digest("manifest")
         val voice=p.digest("signed phrase")

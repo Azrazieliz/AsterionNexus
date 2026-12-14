@@ -193,31 +193,7 @@ class NexusAnimationSequenceActivity:ComponentActivity(){
                     AnimationWritingEditor(take,selected,canChange,::update)
                     AnimationStageEditor(take,selected,canChange,::update)
                 }
-                if(lens)key(shot.id){
-                    Text("Eye and aim are in half-image heights on the learned 2D plate. Unseen edges are transparent. This does not infer a 3D scene.")
-                    var last by remember{mutableStateOf(false)}
-                    Row{
-                        FilterChip(!last,{last=false},label={Text("In")},enabled=canChange)
-                        FilterChip(last,{last=true},label={Text("Out")},enabled=canChange&&shot.frames>1)
-                        TextButton(enabled=canChange,onClick={update(shot.copy(from=E04Shot.neutral,to=E04Shot.neutral))}){Text("Reset camera")}
-                    }
-                    val end=last&&shot.frames>1
-                    val camera=if(end)shot.to else shot.from
-                    val labels=listOf("Eye X","Eye Y","Distance","Aim X","Aim Y","Roll (°)","Vertical field (°)")
-                    for(i in labels.indices){
-                        val range=when(i){2->0.1f..4f;5->-180f..180f;6->5f..155f;else->-2f..2f}
-                        Text(labels[i]+"    "+String.format("%.2f",camera[i]),style=MaterialTheme.typography.labelLarge)
-                        Slider(value=camera[i].toFloat(),enabled=canChange,valueRange=range,onValueChange={v->
-                            val changed=camera.toMutableList().apply{set(i,v.toDouble())}
-                            update(if(shot.frames==1)shot.copy(from=changed,to=changed)
-                            else if(end)shot.copy(to=changed) else shot.copy(from=changed))
-                        })
-                    }
-                    Row(verticalAlignment=Alignment.CenterVertically){
-                        Checkbox(shot.ease,{update(shot.copy(ease=it))},enabled=canChange)
-                        Text("Ease in and out")
-                    }
-                }
+                if(lens)key(shot.id,original){AnimationCameraEditor(shot,canChange,permit==null,::update)}
                 HorizontalDivider()
                 if(permit==null){
                 Text("Continuity",style=MaterialTheme.typography.titleMedium)
@@ -256,7 +232,7 @@ class NexusAnimationSequenceActivity:ComponentActivity(){
                 if(permit!=null&&gate!=null)Text("For this custom take use the general Director.")
                 if(permit==null&&gate!=null)Row(verticalAlignment=Alignment.CenterVertically){
                     Checkbox(consent==gate,{consent=if(it)gate else null},enabled=idle)
-                    Text("Use Animation ${pin.revision.take(10)} for this unqualified draft only. Writing sections, staged layers, 3D surfaces, references, Knowledge, protected edits and audio aren't covered by basic camera review.")
+                    Text("Use Animation ${pin.revision.take(10)} for this unqualified draft only. Writing sections, camera keys, tracking, staged layers, 3D surfaces, references, Knowledge, protected edits and audio aren't covered by basic camera review.")
                 }
                 val complete=take.name.isNotBlank()&&take.shots.all{it.instruction.isNotBlank()&&it.frames>0}
                 TextButton(enabled=idle&&complete,onClick={

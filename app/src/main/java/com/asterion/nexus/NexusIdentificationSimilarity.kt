@@ -32,6 +32,7 @@ internal object NexusIdentificationSimilarity{
             body.opt("canonical_write")!=false)return null
         val source=body.optJSONObject("source")?.optString("sha256")?.takeIf{p.sha.matches(it)}?:return null
         val brief=body.opt("briefTokens")?:return null
+        if(brief !is JSONArray&&brief !is JSONObject)return null
         val tensor=body.optJSONObject("observations")?.optJSONObject("features")?:return null
         val shape=tensor.optJSONArray("shape")?:return null
         val values=tensor.optJSONArray("values")?:return null
@@ -88,7 +89,7 @@ internal object NexusIdentificationSimilarity{
     }
 
     suspend fun compare(c:Context,saved:NexusIntegratedResults.Saved,signal:CancellationSignal):Result{
-        require(saved.profile=="E08"&&saved.mime=="application/json"&&!saved.project.isNullOrBlank())
+        require(saved.profile=="E08"&&saved.mime=="application/json"&&saved.project!=null)
         val query=checkNotNull(readResultWindow{read(c,saved,signal)}){"This observation has no comparable learned visual response."}
         val filter=NexusResultIndex.Filter(project=saved.project,profile="E08",mediaOnly=true,mime="application/json")
         val order=compareBy<Match>{it.score}.thenByDescending{it.file.locator}
@@ -132,7 +133,7 @@ internal object NexusIdentificationSimilarity{
 
 @Composable
 internal fun NexusNativeImageMatches(file:NexusIntegratedResults.Saved){
-    if(file.profile!="E08"||file.project.isNullOrBlank())return
+    if(file.profile!="E08"||file.project==null)return
     val host=LocalContext.current
     val context=host.applicationContext
     var shown by remember(file.locator,file.sha){mutableStateOf(false)}
@@ -143,7 +144,8 @@ internal fun NexusNativeImageMatches(file:NexusIntegratedResults.Saved){
     val signal=remember(shown,attempt,file.locator,file.sha){CancellationSignal()}
     DisposableEffect(signal){onDispose{signal.cancel()}}
     TextButton(onClick={shown=!shown}){
-        Text(if(shown)"Close image comparison" else "Find similar observed images in this project")
+        Text(if(shown)"Close image comparison" else if(file.project.isNullOrEmpty())
+            "Find similar images in retained independent work" else "Find similar observed images in this project")
     }
     if(!shown)return
     LaunchedEffect(signal){

@@ -106,7 +106,7 @@ internal class NexusControlStaging private constructor(
                 row.clean("license");row.clean("provenance");row.clean("profile")
                 require(assets.put(row.getString("delivery"),row)==null)
             }
-            require(assets.isNotEmpty())
+            require(assets.isNotEmpty()||shots.any{it.cameraKeys.isNotEmpty()})
             val places=body.getJSONArray("placements")
             val valid=shots.mapTo(hashSetOf()){it.id}
             val used=hashSetOf<String>()
@@ -132,14 +132,19 @@ internal class NexusControlStaging private constructor(
                     require(p.uuid.matches(params.clean("id")))
                     when(kind){
                         "layer"->params.fields("id","role","origin","blend","ease","path","matte")
-                        "surface"->params.fields("id","from","to","ease")
-                        "cue"->params.fields("id","role","frame","start","end","gain")
+                        "surface"->params.fields("id","from","to","ease",
+                            *listOf("keys","plantLowPoint","checkSupport").filter{params.has(it)}.toTypedArray())
+                        "cue"->params.fields("id","role","frame","start","end","gain",
+                            *listOf("fadeInSamples","fadeOutSamples").filter{params.has(it)}.toTypedArray())
                     }
                 }
                 row.fields(*names.toTypedArray())
                 row
             }
             require(used==assets.keys){"Every dependency must have an explicit use"}
+            for(cut in shots)if(cut.focus!=null)require(uses.count{
+                it.get("kind")=="layer"&&it.get("shot")==cut.id&&it.getJSONObject("parameters").get("id")==cut.focus
+            }==1){"A tracked subject must be a unique placed layer in the same shot"}
             val mode=when{
                 uses.any{it.get("kind")=="surface"}->NexusAnimationSurface.SCHEMA
                 uses.any{it.get("kind")=="layer"}->E04Stage.SCHEMA

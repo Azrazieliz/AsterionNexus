@@ -283,7 +283,7 @@ class NexusControlLibraryConsentActivity : ComponentActivity() {
                 Text("Acceptance: " + q.getString("acceptance"))
                 val format = if (request.timed) "QuickTime · PNG + stereo PCM" else "Silent APNG"
                 Text(format + " · " + q.getInt("fps") + " fps · learned grid · no engine or quality approval")
-                request.staging?.let { staged ->
+                request.staging?.takeIf { it.assets.isNotEmpty() }?.let { staged ->
                     Text("Previously delivered assets", style = MaterialTheme.typography.titleMedium)
                     Text("Approve their use in this sequence only. This doesn’t renew an earlier read grant, share the source files again or let Nexus train on them.")
                     for ((id, input) in staged.assets) {
@@ -321,6 +321,17 @@ class NexusControlLibraryConsentActivity : ComponentActivity() {
                 request.shots.forEachIndexed { index, shot ->
                     Text("${index + 1} · ${shot.frames} frames · ${shot.instruction}\n" +
                         shot.from.joinToString() + " → " + shot.to.joinToString() + if (shot.ease) " · eased" else " · linear")
+                    shot.focus?.let { Text("Track layer " + it + ". Aim values are offsets from its moving center.") }
+                    if (shot.cameraKeys.isNotEmpty()) {
+                        var key by remember(shot) { mutableIntStateOf(0) }
+                        val entry=shot.cameraKeys[key]
+                        Text("Camera key " + (key+1) + " / " + shot.cameraKeys.size +
+                            " · frame " + entry.frame + "\n" + entry.pose.joinToString())
+                        if (shot.cameraKeys.size>1) Row {
+                            TextButton(enabled=key>0,onClick={key--}) { Text("Previous key") }
+                            TextButton(enabled=key<shot.cameraKeys.lastIndex,onClick={key++}) { Text("Next key") }
+                        }
+                    }
                 }
                 for (source in request.sources) Text(source.getString("profile") + " · " + source.getString("namespace") +
                     "\n" + source.getString("revision") + " · " + source.getString("sha256") +

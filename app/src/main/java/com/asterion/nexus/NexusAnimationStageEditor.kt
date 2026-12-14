@@ -27,7 +27,7 @@ import kotlinx.coroutines.*
     val shot=take.shots[selected]
     val mesh=shot.surface
     var expanded by remember(shot.id){mutableStateOf(mesh!=null)}
-    val distance=minOf(shot.from[2],shot.to[2])
+    val distance=shot.nearest
     if(!distance.toFloat().isFinite()||distance.toFloat()<=0f){
         Text("Review the camera distance before placing a 3D surface.")
         return
@@ -206,7 +206,7 @@ import kotlinx.coroutines.*
     AnimationSurfaceEditor(take,selected,enabled,update)
     HorizontalDivider()
     Text("Place approved artwork at different depths. These are flat layers, not inferred bodies. Move the camera independently; the closest layer covers the next.")
-    val nearest=minOf(shot.from[2],shot.to[2])
+    val nearest=shot.nearest
     fun add(layer:E04Layer){
         update(shot.copy(layers=layers+layer))
         focus=layer.id
@@ -298,7 +298,7 @@ import kotlinx.coroutines.*
             TextButton(enabled=enabled&&layer!=layers.last(),onClick={update(shot.copy(layers=(layers-layer)+layer))}){
                 Text("Front at same depth")
             }
-            TextButton(enabled=enabled,onClick={update(shot.copy(layers=layers-layer));focus=null}){Text("Remove from shot")}
+            TextButton(enabled=enabled,onClick={update(shot.copy(layers=layers-layer,focus=shot.focus?.takeUnless{it==layer.id}));focus=null}){Text("Remove from shot")}
         }
     }
 }

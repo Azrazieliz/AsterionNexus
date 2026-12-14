@@ -152,11 +152,22 @@ internal object NexusControlCreativeBrief {
             val row=cuts.getJSONObject(index)
             // Do not accept owner-local asset selectors or hidden staging
             // from remote producers. Staged inputs use the prior receipts below.
-            row.fields("id","instruction","frames","from","to","ease")
+            val fields=mutableListOf("id","instruction","frames","from","to","ease")
+            if(extended){
+                if(row.has("cameraKeys"))fields.add("cameraKeys")
+                if(row.has("focus")){
+                    require(p.uuid.matches(row.clean("focus")))
+                    fields.add("focus")
+                }
+            }
+            row.fields(*fields.toTypedArray())
             row.clean("instruction")
             val shot=E04Shot.read(row)
             require(p.same(row,shot.json())){"Shot, lens or duration unsupported"}
-            shot.check()
+            // The signed target must match a placement. It is resolved
+            // against actual retained assets before approval, then again
+            // at render and delivery.
+            shot.copy(focus=null).check()
             shot
         }
         require(shots.isNotEmpty()&&shots.distinctBy{it.id}.size==shots.size)

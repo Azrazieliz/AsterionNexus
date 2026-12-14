@@ -200,6 +200,8 @@ internal object NexusCreativeMedia {
                 for((index,shot) in result.take.shots.withIndex()){
                     val cut=JSONObject().put("id",shot.id).put("frames",shot.frames).put("from",JSONArray(shot.from))
                         .put("to",JSONArray(shot.to)).put("ease",shot.ease)
+                        .apply{if(shot.cameraKeys.isNotEmpty())put("cameraKeys",JSONArray(shot.cameraKeys.map{it.json()}))}
+                        .put("focus",shot.focus)
                         .put("keyIn",redact(shot.keyIn)).put("keyOut",redact(shot.keyOut))
                     if(shot.layers.isNotEmpty()){
                         val evidence=result.record.getJSONArray("shotEvidence").getJSONObject(index).getJSONArray("stage")

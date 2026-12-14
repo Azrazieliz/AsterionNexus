@@ -313,7 +313,8 @@ unqualified, even with a previously camera-qualified edition.
 Same consent actions, signature domains, canonical envelope and bounded IPC
 size as the original E04 exchange. Version 1 remains available as specified.
 Use `schema=asterion.control.library.e04-brief/2` for a staged take. The only
-additional body fields are non-empty `assets` and `placements` arrays. The
+additional body fields are `assets` and `placements` arrays, both non-empty
+except when a keyed camera uses no assets (both empty). The
 owner must previously have shared each asset through `request_asset` under
 the same Control principal, project, project key, scope, engine/version,
 target and usage. No project transfer, raw Content URI, local filename,
@@ -349,10 +350,28 @@ Each placement has `delivery` and `kind`. Only these extra fields are allowed:
   removed in order. The owner’s explicit shot direction still applies.
 * `surface` (E03): `shot`, `parameters={id,from,to,ease}` using the rigid
   convention above. One per shot. Never select a private GLB from the client.
+  Optional `keys` are ordered interior {frame,pose} pairs. Positive flags
+  `plantLowPoint=true` fix the lowest measured vertex at its initial world
+  position; `checkSupport=true` additionally rejects any observed triangle
+  below that plane on any frame, including outside the camera. Not a rig.
 * `cue` (E05/E06): `parameters={id,role,frame,start,end,gain}`. Use a UUID,
   sequence-absolute zero-based frame, [start,end) sample frames of the
   delivered WAV and gain in (0,1]. Roles score/effect/ambience for E05,
   dialogue/singing for E06. No silent trim, auto-voice or inferred sync.
+  Optional `fadeInSamples` and `fadeOutSamples` are counts of **source**
+  sample frames, each at least two if present and together fitting the trim.
+
+In version 2 a shot may add `cameraKeys`, a non-empty ordered list of
+{frame,pose}, using the existing seven camera numbers. Frames are unique,
+zero-based and strictly inside the cut. Eased camera paths use monotone
+cubic interpolation through interior keys with no channel overshoot;
+linear paths remain piecewise linear. Unkeyed paths are unchanged. A shot
+may add `focus`, the UUID of one exact layer placement in the same cut.
+Aim X/Y then describe lead from the intersection of the eye-to-layer-center
+line with the backdrop. Zero lead centers the subject. Target motion stays
+authored even through occlusion. The same trajectory and target keys are
+bound to every depth page and final projection. This is authored direction,
+not recognition, learned tracking, physics or a qualification claim.
 
 Start with v1 constraints. Change editable to `nexus.e04-shot-list/2` and
 projection to `perspective-rigid-surface/1` if any surface is present, else
