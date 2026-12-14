@@ -39,7 +39,7 @@ data class IndexedItem(val url:String,val title:String,val preview:String?,val s
     val discoveryQuery:String?=null,val creators:List<String> = emptyList())
 
 class SourceIndexDb(context:Context):
-    SQLiteOpenHelper(context.applicationContext,"asterion_source_index.sqlite",null,13) {
+    SQLiteOpenHelper(context.applicationContext,"asterion_source_index.sqlite",null,14) {
     private val signalContext=context.applicationContext
     override fun onCreate(db:SQLiteDatabase){
         db.execSQL("""CREATE TABLE sources(
@@ -136,6 +136,13 @@ class SourceIndexDb(context:Context):
                 WHERE adapter='adaptive' AND history_complete=1""")
         }
         if(a<13)SiteControls.migrateExisting(signalContext,db)
+        if(a in 7..13){
+            // A prior ordinary search was not explicit permission to repeat it.
+            // Retain legacy rows, but never schedule them without an opt-in.
+            db.execSQL("ALTER TABLE discovery_seeds ADD COLUMN watch_id TEXT")
+            db.execSQL("ALTER TABLE discovery_seeds ADD COLUMN external_only INTEGER NOT NULL DEFAULT 0")
+            createWatchMatches(db)
+        }
     }
 
     private fun createAdaptiveAcquisition(db:SQLiteDatabase){
@@ -156,31 +163,80 @@ class SourceIndexDb(context:Context):
         db.execSQL("""CREATE TABLE IF NOT EXISTS discovery_seeds(
             mode INTEGER NOT NULL,term TEXT NOT NULL,due INTEGER NOT NULL,
             failures INTEGER NOT NULL DEFAULT 0,last_checked INTEGER NOT NULL DEFAULT 0,
-            PRIMARY KEY(mode,term))""")
+            watch_id TEXT,external_only INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(mode,term))""")
         db.execSQL("CREATE INDEX IF NOT EXISTS discovery_seed_due ON discovery_seeds(due)")
+        createWatchMatches(db)
     }
-    internal data class DiscoverySeed(val mode:Int,val term:String,val failures:Int)
-    internal fun rememberDiscoverySearch(mode:Int,term:String,successful:Boolean){
-        require(mode in 0..6 && term.length in 2..180)
-        val now=System.currentTimeMillis()
-        val cv=ContentValues().apply{
-            put("mode",mode);put("term",term);put("due",now+if(successful)6L*60*60*1000 else 15L*60*1000)
-            put("last_checked",now);put("failures",if(successful)0 else 1)
-        }
-        writableDatabase.insertWithOnConflict("discovery_seeds",null,cv,SQLiteDatabase.CONFLICT_REPLACE)
+    private fun createWatchMatches(db:SQLiteDatabase){
+        db.execSQL("""CREATE TABLE IF NOT EXISTS discovery_matches(
+            watch_id TEXT NOT NULL,item_url TEXT NOT NULL,first_seen INTEGER NOT NULL,
+            PRIMARY KEY(watch_id,item_url))""")
+        db.execSQL("CREATE INDEX IF NOT EXISTS watched_order ON discovery_matches(watch_id,first_seen DESC,item_url)")
     }
+    internal data class DiscoverySeed(val mode:Int,val term:String,val failures:Int,val watchId:String,
+                                      val externalOnly:Boolean,val checked:Long)
+    private fun readWatches(where:String,args:Array<String>):List<DiscoverySeed> =
+        readableDatabase.rawQuery("SELECT mode,term,failures,watch_id,external_only,last_checked FROM discovery_seeds WHERE watch_id IS NOT NULL AND "+where,args)
+            .use{c->buildList{
+                while(c.moveToNext())add(DiscoverySeed(c.getInt(0),c.getString(1),c.getInt(2),c.getString(3),c.getInt(4)==1,c.getLong(5)))
+            }}
+
+    internal fun watches(term:String)=readWatches("term=? ORDER BY mode",arrayOf(term))
+    internal fun watchPage(offset:Int)=readWatches("1 ORDER BY term COLLATE NOCASE,term,mode LIMIT 25 OFFSET ?",
+        arrayOf(offset.coerceAtLeast(0).toString()))
+    internal fun stillWatching(seed:DiscoverySeed):Boolean=
+        readableDatabase.rawQuery("SELECT 1 FROM discovery_seeds WHERE mode=? AND term=? AND watch_id=?",
+            arrayOf(seed.mode.toString(),seed.term,seed.watchId)).use{it.moveToFirst()}
+
+    /** One transaction for a deliberate, exact set of public categories.
+     * An already active watch keeps its due time and its immutable grant. */
+    internal fun watchSearch(term:String,modes:Set<Int>,externalOnly:Boolean=false){
+        require(AsterionSearchHub.watchable(term)&&modes.isNotEmpty()&&modes.all{it in 0..6})
+        val db=writableDatabase
+        db.beginTransactionNonExclusive()
+        try{
+            val active=watches(term).mapTo(hashSetOf()){it.mode}
+            val due=System.currentTimeMillis()+6L*60*60*1000L
+            for(mode in modes-active){
+                val values=ContentValues().apply{
+                    put("mode",mode);put("term",term);put("due",due)
+                    put("last_checked",0L);put("failures",0)
+                    put("watch_id",java.util.UUID.randomUUID().toString());put("external_only",if(externalOnly)1 else 0)
+                }
+                check(db.insertWithOnConflict("discovery_seeds",null,values,SQLiteDatabase.CONFLICT_REPLACE)!=-1L)
+            }
+            db.setTransactionSuccessful()
+        }finally{db.endTransaction()}
+        DownloadStateSignals.catalogChanged(signalContext)
+    }
+
+    /** Revocation must not remove a replacement watch with the same spelling. */
+    internal fun unwatch(seeds:List<DiscoverySeed>){
+        val db=writableDatabase
+        db.beginTransactionNonExclusive()
+        try{
+            for(seed in seeds){
+                check(db.delete("discovery_seeds","mode=? AND term=? AND watch_id=?",
+                    arrayOf(seed.mode.toString(),seed.term,seed.watchId))==1){"Search watch changed; refresh"}
+                db.delete("discovery_matches","watch_id=?",arrayOf(seed.watchId))
+            }
+            db.setTransactionSuccessful()
+        }finally{db.endTransaction()}
+        DownloadStateSignals.catalogChanged(signalContext)
+    }
+
+    internal fun watchDelay(now:Long):Long?=readableDatabase.rawQuery(
+        "SELECT MIN(due) FROM discovery_seeds WHERE watch_id IS NOT NULL",null).use{c->
+        if(c.moveToFirst()&&!c.isNull(0))(c.getLong(0)-now).coerceAtLeast(30_000L) else null
+    }
+
     internal fun dueDiscoverySeeds(modes:List<Int>,limit:Int,force:Boolean=false):List<DiscoverySeed>{
         if(modes.isEmpty())return emptyList()
         val now=System.currentTimeMillis()
         val where=if(force)"last_checked<=?" else "due<=?"
         val args=listOf((if(force)now-60_000L else now).toString())+modes.map{it.toString()}+limit.coerceIn(1,8).toString()
-        val sql="SELECT mode,term,failures FROM discovery_seeds WHERE "+where+
-            " AND mode IN ("+modes.joinToString(","){"?"}+") ORDER BY due,mode,term LIMIT ?"
-        return buildList{
-            readableDatabase.rawQuery(sql,args.toTypedArray()).use{c->
-                while(c.moveToNext())add(DiscoverySeed(c.getInt(0),c.getString(1),c.getInt(2)))
-            }
-        }
+        return readWatches(where+" AND mode IN ("+modes.joinToString(","){"?"}+
+            ") ORDER BY due,mode,term LIMIT ?",args.toTypedArray())
     }
     internal fun finishDiscoverySeed(seed:DiscoverySeed,successful:Boolean){
         val now=System.currentTimeMillis()
@@ -190,17 +246,24 @@ class SourceIndexDb(context:Context):
             put("last_checked",now);put("due",now+delay)
             put("failures",if(successful)0 else (seed.failures+1).coerceAtMost(20))
         }
-        writableDatabase.update("discovery_seeds",cv,"mode=? AND term=?",arrayOf(seed.mode.toString(),seed.term))
+        writableDatabase.update("discovery_seeds",cv,"mode=? AND term=? AND watch_id=?",
+            arrayOf(seed.mode.toString(),seed.term,seed.watchId))
     }
 
     /** Search results share the canonical index but are not source subscriptions.
      * A native source may later independently admit the same exact URL. */
-    internal fun upsertDiscovery(items:List<IndexedItem>):Int{
+    internal fun upsertDiscovery(items:List<IndexedItem>,watch:DiscoverySeed?=null):Int{
         val db=writableDatabase
         var fresh=0
         db.beginTransaction()
         try{
+            if(watch!=null&&!stillWatching(watch))return 0
             for(item in items){
+                if(watch!=null){
+                    check(item.discoveryQuery==watch.term)
+                    db.execSQL("INSERT OR IGNORE INTO discovery_matches(watch_id,item_url,first_seen) VALUES(?,?,?)",
+                        arrayOf<Any>(watch.watchId,item.url,item.discoveredAt))
+                }
                 val details=ContentValues().apply{
                     item.filename?.takeIf{it.isNotBlank()}?.let{put("discovery_filename",it)}
                     item.referer?.takeIf{it.isNotBlank()}?.let{put("discovery_referer",it)}
@@ -217,7 +280,7 @@ class SourceIndexDb(context:Context):
                 else{
                     // Preserve native route and queue state. Add actual result
                     // metadata and refresh external-only previews.
-                    if(details.size()>0)db.update("entries",details,"url=?",arrayOf(item.url))
+                    if(details.size()>0)db.update("entries",details,"url=? AND discovery_only=1",arrayOf(item.url))
                     val display=ContentValues().apply{
                         put("title",item.title.take(220))
                         item.preview?.takeIf{it.isNotBlank()}?.let{put("preview",it)}
@@ -230,6 +293,15 @@ class SourceIndexDb(context:Context):
         if(items.isNotEmpty())DownloadStateSignals.catalogChanged(signalContext)
         return fresh
     }
+    /** Membership is many-to-many; a later match must not steal an earlier query's result. */
+    internal fun watchedMatches(seed:DiscoverySeed,offset:Int):List<IndexedItem>{
+        val sql="SELECT "+discoveryColumns+" FROM discovery_matches m JOIN entries ON entries.url=m.item_url "+
+            "WHERE m.watch_id=? AND EXISTS (SELECT 1 FROM discovery_seeds s WHERE s.watch_id=m.watch_id "+
+            "AND s.term=? AND s.mode=?) ORDER BY m.first_seen DESC,m.item_url LIMIT 25 OFFSET ?"
+        return readableDatabase.rawQuery(sql,arrayOf(seed.watchId,seed.term,seed.mode.toString(),offset.coerceAtLeast(0).toString()))
+            .use{c->buildList{while(c.moveToNext())add(discoveryItem(c))}}
+    }
+
     private fun discoveryItem(c:android.database.Cursor):IndexedItem{
         val creators=runCatching{
             val rows=org.json.JSONArray(c.getString(12)?:"[]")
@@ -1840,10 +1912,11 @@ object SourceIndex {
             (checkDue(context,address,stamp)-now).coerceAtLeast(1000L)
         }
         val detail=SourceIndexDb(context).use{db->
-            if(db.sources().none{
+            val sourceDelay=if(db.sources().none{
                     it.adapter=="generic" &&
                         SiteControls.explicitlyEnabled(context,it.url)
                 })null else db.nextDetailRetryMs()
+            listOfNotNull(sourceDelay,db.watchDelay(now)).minOrNull()
         }
         return listOfNotNull(catalogue,detail).minOrNull()
     }

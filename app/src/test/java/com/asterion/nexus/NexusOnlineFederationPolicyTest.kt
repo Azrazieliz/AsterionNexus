@@ -43,4 +43,33 @@ class NexusOnlineFederationPolicyTest{
         assertEquals(listOf("First","Second"),merged.sources)
         assertEquals(second.preview,merged.preview)
     }
+
+    @Test fun liveRowsFromPartialPublisherSurviveWithoutReplacingIndexedAuthority(){
+        val kept=NexusUnifiedEntry("Old", "queued", "Website", web="https://publisher.example/album/1",
+            area="ARTWORK",origin="https://publisher.example/follow",kind="provider_album",queued=true)
+        val same=kept.copy(title="Fallback",source="Live",sources=listOf("Live"),kind="video",
+            queued=false,origin="",web=kept.web+"?utm_source=cross",creators=listOf("Creator"))
+        val fresh=same.copy(web="https://publisher.example/album/2")
+        val retired=same.copy(web="https://cdn.example/album/3",origin="https://4kgirl.com/page")
+        val grouped=NexusOnlineFederationPolicy.union(listOf(kept),linkedMapOf(
+            0 to listOf(same,fresh,retired),4 to listOf(fresh.copy(sources=listOf("Other")))))
+        val indexed=grouped.getValue(-1).single()
+        assertTrue(indexed.queued)
+        assertEquals(kept.kind,indexed.kind)
+        assertEquals(kept.origin,indexed.origin)
+        assertEquals(kept.web,indexed.web)
+        assertEquals(listOf("Website","Live"),indexed.sources)
+        assertEquals(listOf("Creator"),indexed.creators)
+        assertEquals(fresh.web,grouped.getValue(0).single().web)
+        assertEquals(listOf("Live","Other"),grouped.getValue(0).single().sources)
+        assertTrue(grouped.getValue(4).isEmpty())
+    }
+
+    @Test fun repeatAuthorityNeverAcceptsLocatorsOrTransientCredentials(){
+        assertTrue(AsterionSearchHub.watchable("雨 Tokyo"))
+        for(bad in listOf("x"," a","a ","a".repeat(181),"a\nb","Read https://example.com/a",
+            "x token=secret","x?SIG=tmp","magnet:?xt=urn:btih:deadbeef")){
+            assertFalse(AsterionSearchHub.watchable(bad))
+        }
+    }
 }

@@ -132,8 +132,38 @@ internal object NexusOnlineFederationPolicy{
         }
         return byKey.values.toList()
     }
+    /** Collapse only exact canonical URLs. The indexed selection retains
+     * its original resolver, module, queue state and exact publisher URL.
+     * Live-only matches stay visible even for partially indexed hosts. */
+    internal fun union(registered:List<NexusUnifiedEntry>,public:Map<Int,List<NexusUnifiedEntry>>):
+            Map<Int,List<NexusUnifiedEntry>>{
+        val rows=linkedMapOf<String,NexusUnifiedEntry>()
+        val owners=hashMapOf<String,Int>()
+        val groups=linkedMapOf<Int,MutableList<NexusUnifiedEntry>>()
+        fun include(mode:Int,entries:List<NexusUnifiedEntry>){
+            groups[mode]=mutableListOf()
+            for(entry in entries){
+                val url=entry.web?:continue
+                if(com.azrael.pixivdumpsync.ProviderRetirement.isRetired(url)||
+                    com.azrael.pixivdumpsync.ProviderRetirement.isRetired(entry.origin))continue
+                val key=SearchRanking.canonicalKey(url)
+                val existing=rows[key]
+                if(existing==null){rows[key]=entry;owners[key]=mode}
+                else rows[key]=existing.copy(preview=existing.preview?:entry.preview,
+                    sources=(existing.sources+entry.sources).distinct(),
+                    creators=(existing.creators+entry.creators).distinct())
+            }
+        }
+        include(-1,registered)
+        for((mode,entries)in public)include(mode,entries)
+        for((key,entry)in rows)groups.getValue(owners.getValue(key)).add(entry)
+        return groups
+    }
+
     fun decode(mode:Int,row:JSONObject):NexusUnifiedEntry?{
         val url=row.optString("url")
+        if(com.azrael.pixivdumpsync.ProviderRetirement.isRetired(url)||
+            com.azrael.pixivdumpsync.ProviderRetirement.isRetired(row.optString("referer")))return null
         if(!url.startsWith("https://")&&!url.startsWith("magnet:?xt=urn:btih:",true))return null
         fun strings(name:String):List<String>{
             val values=row.optJSONArray(name)?:JSONArray()
@@ -239,6 +269,7 @@ private class RetainedWebsitePages(private val activity:Activity,private val que
     private val scope:CoroutineScope){
     var rows by mutableStateOf<List<NexusUnifiedEntry>>(emptyList());private set
     var scanned by mutableIntStateOf(0);private set
+    var incomplete by mutableIntStateOf(0);private set
     var busy by mutableStateOf(false);private set
     var more by mutableStateOf(true);private set
     var problem by mutableStateOf("");private set
@@ -253,11 +284,16 @@ private class RetainedWebsitePages(private val activity:Activity,private val que
         val token=++epoch
         job=scope.launch{
             try{
-                val slice=runInterruptible(Dispatchers.IO){
-                    SourceIndex.retainedWebsiteSlice(activity.applicationContext,query,
-                        NexusOnlineFederationPolicy.retainedModules(mode),old,64)
+                val (slice,partial)=runInterruptible(Dispatchers.IO){
+                    val modules=NexusOnlineFederationPolicy.retainedModules(mode)
+                    val page=SourceIndex.retainedWebsiteSlice(activity.applicationContext,query,modules,old,64)
+                    val count=SourceIndex.status(activity.applicationContext,"ALL").count{
+                        (modules==null||it.moduleArea in modules)&&(!it.historyComplete||!it.error.isNullOrBlank())
+                    }
+                    page to count
                 }
                 if(token!=epoch)return@launch
+                incomplete=partial
                 check(slice.next==null||slice.next!=old){"Website catalogue cursor did not advance"}
                 val incoming=slice.entries.map{it.nexusEntry()}
                 rows=NexusOnlineFederationPolicy.merge(if(reset)emptyList()else rows,incoming)
@@ -272,7 +308,7 @@ private class RetainedWebsitePages(private val activity:Activity,private val que
 }
 @Composable
 internal fun NexusOnlineFederation(query:String,mode:Int,session:String,startNew:Boolean,stopEpoch:Int,
-    onLaunchConsumed:()->Unit,onBusy:(Boolean)->Unit,onLibraryRefresh:()->Unit){
+    onLaunchConsumed:()->Unit,onBusy:(Boolean)->Unit,onLibraryRefresh:()->Unit,watchRevision:Int=0){
     val activity=LocalContext.current as Activity
     val scope=rememberCoroutineScope()
     val notifyBusy by rememberUpdatedState(onBusy)
@@ -292,12 +328,18 @@ internal fun NexusOnlineFederation(query:String,mode:Int,session:String,startNew
             it.errors.isNotEmpty()||it.restoreError.isNotBlank(),it.restored)
     }.sortedByDescending{it.hits.isNotEmpty()}
     val showWebsiteOverview=NexusOnlineFederationPolicy.showInOverview(
-        websites.rows.size,websites.busy,websites.more,websites.stopped,websites.problem.isNotBlank(),true)
+        websites.rows.size,websites.busy,websites.more,websites.stopped,websites.problem.isNotBlank(),true)||
+        websites.incomplete>0
     val scopedPublic=public.filter{filter=="All sources"||filter==NexusOnlineFederationPolicy.label(it.mode)}
     val includesRetained=filter=="All sources"||filter=="Connected websites"
-    val resultCount=scopedPublic.sumOf{it.hits.size}+(if(includesRetained)websites.rows.size else 0)
+    val live=scopedPublic.associate{it.mode to it.hits}
+    val union=remember(live,websites.rows,includesRetained){
+        NexusOnlineFederationPolicy.union(if(includesRetained)websites.rows else emptyList(),live)
+    }
+    val retainedRows=union[-1].orEmpty()
+    val resultCount=union.values.sumOf{it.size}
     val retainedInterrupted=includesRetained&&NexusOnlineFederationPolicy.coverageInterrupted(
-        websites.stopped,websites.problem)
+        websites.stopped,websites.problem,websites.incomplete>0)
     val coverageFailures=scopedPublic.count{
         NexusOnlineFederationPolicy.coverageInterrupted(it.stopped,it.restoreError,it.errors.isNotEmpty())
     }+(if(retainedInterrupted)1 else 0)
@@ -335,6 +377,7 @@ internal fun NexusOnlineFederation(query:String,mode:Int,session:String,startNew
             }
             Text(if(resultCount==1)"1 candidate loaded" else "$resultCount candidates loaded",
                 fontSize=12.sp,color=NexusVisual.muted,modifier=Modifier.weight(1f))
+            SearchWatchAction(query,mode,watchRevision)
         }
         if(busy)LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
         if(coverageFailures>0)Text(if(coverageFailures==1)"1 category incomplete · see affected results"
@@ -346,8 +389,10 @@ internal fun NexusOnlineFederation(query:String,mode:Int,session:String,startNew
             if(filter=="Connected websites"||filter=="All sources"&&showWebsiteOverview){
                 item(key="retained-heading",span=StaggeredGridItemSpan.FullLine){
                     Column(Modifier.fillMaxWidth().padding(8.dp)){
-                        Text("Connected websites · "+websites.rows.size,fontWeight=FontWeight.Medium)
+                        Text("Connected websites · "+retainedRows.size,fontWeight=FontWeight.Medium)
                         Text("Retained catalogue · "+websites.scanned+" entries inspected",fontSize=12.sp,color=NexusVisual.muted)
+                        if(websites.incomplete>0)Text("${websites.incomplete} registrations have incomplete history. Live results may include titles not indexed here.",
+                            fontSize=12.sp,color=NexusVisual.muted)
                         if(websites.busy)Text("Searching retained catalogue",fontSize=12.sp,color=NexusVisual.muted)
                         if(websites.stopped)Text("Search stopped; matches retained",fontSize=12.sp,color=NexusVisual.muted)
                         if(websites.problem.isNotBlank())Text(websites.problem,color=MaterialTheme.colorScheme.error,fontSize=12.sp)
@@ -355,7 +400,7 @@ internal fun NexusOnlineFederation(query:String,mode:Int,session:String,startNew
                         TextButton(enabled=!websites.busy,onClick={websites.load(true)}){Text("Refresh catalogue search")}
                     }
                 }
-                items(websites.rows,key={"retained:"+it.web},span={if(NexusOnlineFederationPolicy.video(it))StaggeredGridItemSpan.FullLine else StaggeredGridItemSpan.SingleLane}){item->
+                items(retainedRows,key={"retained:"+it.web},span={if(NexusOnlineFederationPolicy.video(it))StaggeredGridItemSpan.FullLine else StaggeredGridItemSpan.SingleLane}){item->
                     NexusExternalSearchTile(item){acquire(item)}
                 }
                 if(websites.more)item(key="retained-more",span=StaggeredGridItemSpan.FullLine){
@@ -371,12 +416,14 @@ internal fun NexusOnlineFederation(query:String,mode:Int,session:String,startNew
             for(group in displayedPublic){
                 val label=NexusOnlineFederationPolicy.label(group.mode)
                 if(filter!="All sources"&&filter!=label)continue
+                val visible=union[group.mode].orEmpty()
                 item(key="public-heading:"+group.mode,span=StaggeredGridItemSpan.FullLine){
                     Column(Modifier.fillMaxWidth().padding(8.dp)){
                         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-                            Text(label+" · "+group.hits.size,fontWeight=FontWeight.Medium,modifier=Modifier.weight(1f))
+                            Text(label+" · "+visible.size,fontWeight=FontWeight.Medium,modifier=Modifier.weight(1f))
                             if(group.responded>0||group.errors.isNotEmpty())TextButton(onClick={details=group}){Text("Sources")}
                         }
+                        if(visible.size<group.hits.size)Text("Shared matches are shown once above.",fontSize=12.sp,color=NexusVisual.muted)
                         if(group.restoreError.isNotBlank())Text(group.restoreError,color=MaterialTheme.colorScheme.error,fontSize=12.sp)
                         else if(group.busy)Text(if(group.restored)"Searching providers" else "Restoring provider receipts",color=NexusVisual.muted,fontSize=12.sp)
                         else if(group.errors.isNotEmpty()){
@@ -396,7 +443,7 @@ internal fun NexusOnlineFederation(query:String,mode:Int,session:String,startNew
                         }
                     }
                 }
-                items(group.hits,key={"public:"+group.mode+":"+it.web},span={if(group.mode<=2||NexusOnlineFederationPolicy.video(it))StaggeredGridItemSpan.FullLine else StaggeredGridItemSpan.SingleLane}){item->
+                items(visible,key={"public:"+group.mode+":"+it.web},span={if(group.mode<=2||NexusOnlineFederationPolicy.video(it))StaggeredGridItemSpan.FullLine else StaggeredGridItemSpan.SingleLane}){item->
                     NexusExternalSearchTile(item){acquire(item)}
                 }
                 if(group.restored&&group.more)item(key="public-more:"+group.mode,span=StaggeredGridItemSpan.FullLine){

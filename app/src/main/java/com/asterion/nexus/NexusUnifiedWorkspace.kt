@@ -903,6 +903,9 @@ private fun NexusUnifiedSearch(onLibraryRefresh:()->Unit){
     var modesOpen by remember{mutableStateOf(false)}
     var sourcesOpen by remember{mutableStateOf(false)}
     var diagnostics by remember{mutableStateOf(false)}
+    var manageWatches by remember{mutableStateOf(false)}
+    var watchRevision by remember{mutableIntStateOf(0)}
+    if(manageWatches)WatchedSearchesDialog{manageWatches=false;watchRevision++}
     val modes=listOf(8 to "Public web",NexusOnlineFederationPolicy.ALL to "All content",0 to "Videos",1 to "Porn",2 to "Adult animation",3 to "Games",4 to "Books",
         AsterionSearchHub.COMICS to "Comics",AsterionSearchHub.MODELS to "3D assets")
     val providers=hits.flatMap{it.sources}.distinct().sorted()
@@ -912,7 +915,7 @@ private fun NexusUnifiedSearch(onLibraryRefresh:()->Unit){
             (creatorFilter.isBlank()||creatorFilter in it.creators)
     }
     Column(Modifier.fillMaxSize()){
-        Text(if(onlineMode==8)"Public web · searches an independent general index; no automatic registration or download." else "External · submitting sends this query to online providers.",
+        Text(if(onlineMode==8)"Public web · searches an independent general index; no automatic registration or download." else "Search once · sends this query to online providers. Only watched searches repeat.",
             color=C_MUTED,fontSize=11.sp,modifier=Modifier.padding(horizontal=10.dp))
         Row(Modifier.fillMaxWidth().padding(horizontal=5.dp,vertical=2.dp),verticalAlignment=Alignment.CenterVertically){
             OutlinedTextField(value=term,onValueChange={if(it!=term){term=it;invalidateSearch()}},singleLine=true,
@@ -923,6 +926,7 @@ private fun NexusUnifiedSearch(onLibraryRefresh:()->Unit){
                     Box{
                         NexusFloatingAction("Filter","External search type and filters"){modesOpen=true}
                         DropdownMenu(expanded=modesOpen,onDismissRequest={modesOpen=false}){
+                            DropdownMenuItem(text={Text("Watched searches")},onClick={modesOpen=false;manageWatches=true})
                             modes.forEach{(mode,label)->DropdownMenuItem(text={Text(label)},onClick={
                                 if(onlineMode!=mode){onlineMode=mode;invalidateSearch()};modesOpen=false
                             })}
@@ -939,7 +943,7 @@ private fun NexusUnifiedSearch(onLibraryRefresh:()->Unit){
                             creators.forEach{creator->DropdownMenuItem(text={Text(creator)},onClick={creatorFilter=creator;sourcesOpen=false})}
                         }
                     }
-                    NexusFloatingAction(if(loading||onlineSearching)"Close" else "Search",if(loading||onlineSearching)"Stop search" else "Search"){
+                    NexusFloatingAction(if(loading||onlineSearching)"Close" else "Search",if(loading||onlineSearching)"Stop search" else "Search once"){
                         if(onlineSearching){onlineStop++}
                         else if(loading){generation.incrementAndGet();activeSearch?.cancel();loading=false;status="Search stopped"}
                         else{focus.clearFocus();submit()}
@@ -960,7 +964,8 @@ private fun NexusUnifiedSearch(onLibraryRefresh:()->Unit){
             Box(Modifier.weight(1f).fillMaxWidth()){
                 key(onlineQuery,onlineRequest,onlineMode,onlineSession){
                     NexusOnlineFederation(onlineQuery,onlineMode,onlineSession,onlineLaunch,onlineStop,
-                        onLaunchConsumed={onlineLaunch=false},onBusy={onlineSearching=it},onLibraryRefresh=onLibraryRefresh)
+                        onLaunchConsumed={onlineLaunch=false},onBusy={onlineSearching=it},onLibraryRefresh=onLibraryRefresh,
+                        watchRevision=watchRevision)
                 }
             }
         }
@@ -1143,7 +1148,7 @@ private fun NexusSearchTileBody(entry:NexusUnifiedEntry,onDismissRecommendation:
 
 internal fun IndexedItem.nexusEntry()=NexusUnifiedEntry(title,
     if(queued)"Already submitted to native engine" else kind,providerName?:source,web=url,
-    preview=preview,area=area,kind=kind,origin=referer?:source,queued=queued,
+    preview=preview,area=area,kind=kind,origin=if(AdaptiveProviderActions.isItem(kind))source else referer?:source,queued=queued,
     filename=filename,creators=creators)
 
 /** Every candidate either reaches an existing original resolver/queue or reports

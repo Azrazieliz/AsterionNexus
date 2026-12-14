@@ -288,7 +288,42 @@ internal object NexusAdaptiveProviderSimulation {
         }
     }
 
+    private fun watchProjection(context:Context){
+        val id=java.util.UUID.randomUUID().toString()
+        val term="My watch $id"
+        val item=IndexedItem("https://watch-fixture.example/$id","Match",null,"https://watch-fixture.example/",
+            "BOOKS","epub",System.currentTimeMillis(),false,discoveryQuery=term)
+        SourceIndexDb(context).use{db->
+            try{
+                db.writableDatabase.execSQL("INSERT INTO discovery_seeds(mode,term,due) VALUES(4,?,0)",arrayOf(term))
+                check(db.watches(term).isEmpty()) // Old searches have no watch grant.
+                check(db.dueDiscoverySeeds(listOf(4),8,true).none{it.term==term})
+                db.watchSearch(term,setOf(4),externalOnly=true)
+                val old=db.watches(term).single()
+                check(old.externalOnly)
+                db.unwatch(listOf(old))
+                db.watchSearch(term,setOf(4))
+                val current=db.watches(term).single()
+                check(current.watchId!=old.watchId&&!current.externalOnly)
+                check(!db.stillWatching(old)&&db.stillWatching(current))
+                db.finishDiscoverySeed(old,false)
+                check(db.watches(term).single().failures==0)
+                check(db.upsertDiscovery(listOf(item),old)==0)
+                check(db.watchedMatches(current,0).isEmpty())
+                check(db.upsertDiscovery(listOf(item),current)==1)
+                check(db.watchedMatches(current,0).single().url==item.url)
+                check(runCatching{db.unwatch(listOf(old))}.isFailure)
+                check(db.stillWatching(current))
+            }finally{
+                db.unwatch(db.watches(term))
+                db.writableDatabase.delete("discovery_seeds","term=?",arrayOf(term))
+                db.writableDatabase.delete("entries","url=?",arrayOf(item.url))
+            }
+        }
+    }
+
     private fun durableHistory(context:Context){
+        watchProjection(context)
         separateRegistrationAuthority(context)
         val seed="https://adaptive-history-fixture.example/"+java.util.UUID.randomUUID()+"/"
         val second=seed+"?page=2"

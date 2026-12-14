@@ -44,13 +44,18 @@ object AsterionSearchHub {
     private val modes=listOf("All videos","Porn","Hentai videos","Games / visual novels","EPUB books")
     private val addressPrefix=Regex("^(?:[a-z][a-z0-9+.-]*://|www\\.|magnet:\\?)", RegexOption.IGNORE_CASE)
     internal fun isDirectAddress(value:String):Boolean=addressPrefix.containsMatchIn(value.trim())
+    private val privateLocator=Regex("""(?i)(?:[a-z][a-z0-9+.-]*://|www\.|magnet:\?|(?:^|[?&\s])(?:token|access_token|sig|signature|x-amz-[\w-]+)=)""")
+    internal fun watchable(term:String)=term==term.trim()&&term.length in 2..180&&
+        !privateLocator.containsMatchIn(term)&&!term.any{it.isISOControl()}
+
     internal data class Found(val title:String,val url:String,val source:String,
                              val thumbnail:String="",val filename:String="",val detail:String="",val kind:String="",
                              val referer:String="",val creators:List<String> = emptyList(),
                              val sources:List<String> = listOf(source),val videoEvidence:Boolean=false)
     private data class Reply(val results:List<Found>,val errors:List<String>,val searched:Int,
                              val hasMore:Boolean=results.isNotEmpty(),
-                             val routePages:List<SearchRoutePage> = emptyList(),val totalHits:Int?=null)
+                             val routePages:List<SearchRoutePage> = emptyList(),val totalHits:Int?=null,
+                             val watch:SourceIndexDb.DiscoverySeed?=null)
     private fun preferences(a:Activity)=a.getSharedPreferences("asterion_unified_search",0)
     private fun stored(a:Activity,mode:Int):List<Found> = runCatching{
         val prefs=preferences(a)
@@ -268,16 +273,18 @@ object AsterionSearchHub {
             val url=hit.url.trim()
             val supported=url.startsWith("https://")&&SourceIndexParser.safe(url)||
                 (url.startsWith("magnet:?xt=urn:btih:",true)&&mode==3)
-            if(!supported||hit.title.isBlank()||ProviderRetirement.isRetired(url))return@mapNotNull null
+            if(!supported||hit.title.isBlank()||ProviderRetirement.isRetired(url)||ProviderRetirement.isRetired(hit.referer))return@mapNotNull null
             val referer=hit.referer.takeIf{it.startsWith("https://")&&SourceIndexParser.safe(it)}
             IndexedItem(url,hit.title,hit.thumbnail.takeIf{it.startsWith("https://")&&SourceIndexParser.safe(it)},
                 referer?:url,modeArea(mode),hit.kind.ifBlank{"video"},now,false,
                 hit.filename.takeIf{it.isNotBlank()},referer,hit.source,term,hit.creators)
         }.distinctBy{SearchRanking.canonicalKey(it.url)}
-        return SourceIndexDb(context).use{it.upsertDiscovery(items)}
+        return SourceIndexDb(context).use{
+            if(answer.watch==null)it.upsertDiscovery(items) else it.upsertDiscovery(items,answer.watch)
+        }
     }
 
-    /** Continue explicitly searched public topics in the existing source job.
+    /** Continue explicitly WATCHED external topics in the existing source job.
      * Private library contents, ratings, inferred character names and local
      * Core terms are not disclosed to public providers. No result here
      * submits an acquisition or claims that the original is available. */
@@ -296,10 +303,14 @@ object AsterionSearchHub {
             for(seed in seeds){
                 if(stop()||Thread.currentThread().isInterrupted||!AppPower.enabled(context))break
                 try{
-                    val answer=externalResults(context,search(context,seed.term,seed.mode,saveManualHistory=false,externalOnly=true))
-                    if(stop()||Thread.currentThread().isInterrupted)break
+                    if(!watchable(seed.term)||!SourceIndexDb(context).use{it.stillWatching(seed)})continue
+                    val answer=(if(seed.externalOnly)
+                        externalResults(context,search(context,seed.term,seed.mode,saveManualHistory=false,externalOnly=true))
+                    else search(context,seed.term,seed.mode,saveManualHistory=false,externalOnly=false)).copy(watch=seed)
+                    if(stop()||Thread.currentThread().isInterrupted||!AppPower.enabled(context))break
+                    if(!SourceIndexDb(context).use{it.stillWatching(seed)})continue
                     saveDiscovery(context,seed.term,seed.mode,answer)
-                    val success=answer.searched>0
+                    val success=answer.searched>0&&answer.errors.isEmpty()
                     SourceIndexDb(context).use{it.finishDiscoverySeed(seed,success)}
                     if(success)checked++ else failed++
                 }catch(interrupted:InterruptedException){
@@ -313,22 +324,21 @@ object AsterionSearchHub {
             return checked to failed
         }finally{publicDiscoveryBusy.set(false)}
     }
-    /** Nexus read-only discovery API. Explicit public searches become
-     * reusable topic seeds for background discovery. */
+    /** An explicit search is one-shot. Its local page receipts may be
+     * reopened or retried but are not scheduled watches. Do not remove live
+     * items merely because part of their publisher has been indexed. */
     @JvmStatic
     fun searchForNexus(a:Activity,term:String,mode:Int,page:Int=0,session:String?=null):JSONObject {
         val requested=term.trim()
         require(requested.length in 2..180) { "Search query must contain 2–180 characters" }
         require(mode in 0..MODELS && page >= 0) { "Unsupported source search mode/page" }
         fun execute(engine:NexusPublicSearchJournal.Engine?):JSONObject{
-        val answer=externalResults(a,search(a,requested,mode,page,pagedCatalog=true,saveManualHistory=false,externalOnly=true,session=session,engine=engine))
+        val answer=search(a,requested,mode,page,pagedCatalog=true,saveManualHistory=false,
+            externalOnly=false,session=session,engine=engine)
         if(Thread.currentThread().isInterrupted)throw InterruptedException("Public search stopped")
-        runCatching{
-            saveDiscovery(a.applicationContext,requested,mode,answer)
-            if(page==0)SourceIndexDb(a).use{it.rememberDiscoverySearch(mode,requested,answer.searched>0)}
-        }.onFailure{android.util.Log.w("NexusDiscovery","Public search could not be indexed",it)}
         val rows=JSONArray()
         for(hit in answer.results){
+            if(ProviderRetirement.isRetired(hit.url)||ProviderRetirement.isRetired(hit.referer))continue
             rows.put(JSONObject().put("title",hit.title)
                 .put("url",hit.url).put("source",hit.source)
                 .put("thumbnail",hit.thumbnail).put("filename",hit.filename)
@@ -668,7 +678,6 @@ object AsterionSearchHub {
                 val found=runCatching{search(a,term,selectedAtStart).also{answer->
                     runCatching{
                         saveDiscovery(a.applicationContext,term,selectedAtStart,answer)
-                        SourceIndexDb(a).use{it.rememberDiscoverySearch(selectedAtStart,term,answer.searched>0)}
                     }.onFailure{android.util.Log.w("NexusDiscovery","Public search could not be indexed",it)}
                 }}
                 a.runOnUiThread{
