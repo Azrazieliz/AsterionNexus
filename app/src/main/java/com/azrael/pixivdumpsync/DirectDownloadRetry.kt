@@ -28,7 +28,7 @@ internal object DirectRetryVault {
     data class Request(val id:Long,val url:String,val folder:String,val name:String,
         val referer:String?,val attempts:Int,val after:Long,val staged:Boolean=false,
         val uploadScope:String?=null)
-    private fun key():SecretKey{
+    @Synchronized private fun key():SecretKey{
         val keys=KeyStore.getInstance("AndroidKeyStore").apply{load(null)}
         (keys.getKey(ALIAS,null) as? SecretKey)?.let{return it}
         return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES,"AndroidKeyStore")

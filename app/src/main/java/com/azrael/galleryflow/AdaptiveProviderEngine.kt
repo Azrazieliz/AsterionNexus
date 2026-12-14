@@ -21,7 +21,8 @@ internal data class AdaptiveOriginal(
     val mime: String,
     val width: Int? = null,
     val height: Int? = null,
-    val expectedBytes: Long? = null
+    val expectedBytes: Long? = null,
+    val observedTag:String? = null
 )
 internal data class AdaptiveRecipe(
     val listingSelector: String?,

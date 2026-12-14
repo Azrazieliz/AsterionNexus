@@ -23,7 +23,7 @@ internal object NexusJointActivation {
     private const val FIELD="jointKnowledge"
     private const val SCHEMA="nexus.production-knowledge-pair/1"
     private const val CHANGED="nexus.production-knowledge-pair/2"
-    internal fun changesAllowed(profile:String)=profile=="E03"||profile=="E04"||profile=="E05"||profile=="E06"
+    internal fun changesAllowed(profile:String)=profile=="E01"||profile=="E02"||profile=="E03"||profile=="E04"||profile=="E05"||profile=="E06"
     private fun matched(profile:String,selection:JSONObject?,old:JSONObject,next:JSONObject){
         if(selection?.optString("schema")!=CHANGED)return
         require(changesAllowed(profile))
@@ -161,10 +161,11 @@ internal object NexusJointActivation {
                    signal:CancellationSignal):JSONObject{
         val profile=pin.profile
         require(changesAllowed(profile)&&base.profile==profile&&pin.namespace==base.namespace)
-        val spec=checkNotNull(store.probeReview(c,profile)){"Freeze the production workload before learning"}
+        val visual=profile in setOf("E01","E02")
+        val spec=checkNotNull(if(visual)store.imageReview(c,profile)else store.probeReview(c,profile)){"Freeze the production workload before learning"}
         val candidate=store.evidence(c,pin)
         require(spec.optBoolean("automatic")&&spec.getString("baseline")==base.sha&&
-            candidate.getJSONObject("journal").getString("comparison")==p.digest(spec)){
+            candidate.getJSONObject(if(visual)"imageEvidence" else "journal").getString("comparison")==p.digest(spec)){
             "This trial does not have a matching prospective production workload"
         }
         val selection=pair(spec)

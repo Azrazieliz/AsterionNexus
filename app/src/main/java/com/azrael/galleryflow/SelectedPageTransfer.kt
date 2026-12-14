@@ -1,0 +1,191 @@
+package com.azrael.galleryflow
+
+import android.content.Context
+import android.util.AtomicFile
+import com.asterion.nexus.NexusCloudPublication
+import com.asterion.nexus.NexusSelectedLink
+import com.azrael.pixivdumpsync.AdaptiveProviderRouting
+import com.azrael.pixivdumpsync.AppPower
+import com.azrael.pixivdumpsync.DirectRetryVault
+import com.azrael.pixivdumpsync.NduSettings
+import com.azrael.pixivdumpsync.ProviderRetirement
+import com.azrael.pixivdumpsync.SelectedOriginalDestination
+import org.json.JSONArray
+import org.json.JSONObject
+import org.jsoup.nodes.Document
+import java.io.File
+import java.net.URI
+import java.security.MessageDigest
+import java.util.UUID
+
+/** A requested item is not a retained provider. Resolve only its selected
+ * detail, never the site's listings. The existing verified gallery path
+ * owns every transfer, byte checkpoint, format check and destination receipt. */
+internal object SelectedPageTransfer {
+    private const val PREFIX="nexus-selected-item:1\n"
+    class FragmentUnavailable:Exception("Selected fragment could not be resolved")
+    class SelectionChanged:Exception("Selected page changed")
+    class Request(val address:String,val area:String,val account:String){
+        fun encoded()=PREFIX+account+"\n"+area+"\n"+address
+        fun validate(){
+            require(UUID.fromString(account).toString()==account&&area in AdaptiveProviderRouting.areas)
+            val plan=NexusSelectedLink.plan(address)
+            require(plan.route==NexusSelectedLink.Route.ONE_OFF&&(plan.area==null||plan.area==area))
+        }
+        fun label()=AdaptiveProviderRouting.modules.getValue(area)+" · "+URI(address).host.take(72)
+    }
+    fun request(context:Context,address:String,area:String):Request{
+        val scope=NexusCloudPublication.uploadScope(context)
+            ?:throw com.asterion.nexus.GalleryDestinationDeferred("Connect TeraBox before selecting this original")
+        return Request(address,area,scope).also{it.validate()}
+    }
+    fun parse(value:String):Request?{
+        if(!value.startsWith(PREFIX))return null
+        val fields=value.removePrefix(PREFIX).split('\n',limit=3)
+        require(fields.size==3)
+        return Request(fields[2],fields[1],fields[0]).also{it.validate()}
+    }
+    private fun digest(value:String)=MessageDigest.getInstance("SHA-256")
+        .digest(value.toByteArray(Charsets.UTF_8)).joinToString(""){"%02x".format(it)}
+
+    /** An HTTP fragment is client-side. Resolve one exact element, not the
+     * surrounding page. A client router or ambiguous target is unsupported
+     * rather than quietly acquiring an unrelated default item. */
+    internal fun isolate(document:Document,fragment:String?):Document{
+        if(fragment==null)return document
+        if(fragment.isBlank()||fragment.length>512||fragment.any{it.isISOControl()})throw FragmentUnavailable()
+        val element=document.select("[id],a[name]").asSequence().filter{
+            it.id()==fragment||(it.tagName()=="a"&&it.attr("name")==fragment)
+        }.singleOrNull()?:throw FragmentUnavailable()
+        if(element.closest("nav,header,footer,aside,.related,.recommendations,.preview,.trailer,.teaser,.ads,.advertisement,[data-ad]")!=null||
+            element.tagName() in setOf("html","body","script","form","iframe","input"))throw FragmentUnavailable()
+        return Document.createShell(document.location()).also{
+            it.body().appendElement("main").appendChild(element.clone())
+        }
+    }
+
+    private fun inspect(app:Context,request:Request,active:()->Boolean):List<AdaptiveOriginal>{
+        val address=request.address
+        val seed=checkNotNull(AdaptiveProviderUrl.parse(address)).toString()
+        val fragment=URI(address).fragment
+        val source=AdaptiveProviderTransport(app,seed,active)
+        val filename=SelectedOriginalDestination.exactFilename(address)
+        if(filename!=null){
+            require(fragment==null)
+            val format=AdaptiveFileFormat.fromName(filename)
+            val kind=when{
+                format!=null->MediaKind.FILE
+                filename.substringAfterLast('.').lowercase() in setOf("zip","rar","7z")->MediaKind.ARCHIVE
+                else->MediaKind.IMAGE
+            }
+            val verified=source.verify(AdaptiveCandidate(seed,seed,kind,fileFormat=format))
+                ?:throw AdapterException("The selected original could not be verified")
+            return listOf(verified)
+        }
+        val selected=object:AdaptiveEvidence by source {
+            fun scope(target:String,doc:Document):Document{
+                if(target!=seed){
+                    if(fragment!=null)throw FragmentUnavailable()
+                    return doc
+                }
+                if(!AdaptiveProviderEngine.sameCursor(seed,doc.location()))throw SelectionChanged()
+                return isolate(doc,fragment)
+            }
+            override fun page(address:String)=scope(address,source.page(address))
+            override fun rendered(address:String)=source.rendered(address)?.let{scope(address,it)}
+        }
+        val album=AdaptiveProviderEngine(selected,request.area){
+            AdaptiveProviderUrl.sameProvider(seed,it)
+        }.album(seed,seed,emptyList())
+        check(AdaptiveProviderRouting.accepts(request.area,album.recipe.kind,album.recipe.fileArea))
+        return album.originals
+    }
+
+    /** Persist exact inspected candidates before the first body transfer.
+     * Sealing also protects signed subresources and the full selected query;
+     * no provider credentials or locators are placed in the catalogue. */
+    private fun freeze(file:AtomicFile,binding:String,resolve:()->List<AdaptiveOriginal>):JSONArray{
+        fun read():JSONArray{
+            val payload=file.openRead().use{input->
+                require(input.channel.size() in 1L..12_000_000L)
+                JSONObject(DirectRetryVault.reveal(input.reader(Charsets.UTF_8).readText()))
+            }
+            if(payload.getString("request")!=binding)throw SelectionChanged()
+            return payload.getJSONArray("entries").also{require(it.length() in 1..160)}
+        }
+        if(file.baseFile.exists()||File(file.baseFile.path+".bak").exists())return read()
+        val rows=JSONArray()
+        for(original in resolve()){
+            val media=original.candidate
+            rows.put(JSONObject().put("url",media.url).put("page",media.page).put("kind",media.kind.name)
+                .put("mime",original.mime).put("width",original.width).put("height",original.height)
+                .put("length",original.expectedBytes).put("tag",original.observedTag))
+        }
+        require(rows.length() in 1..160)
+        val encrypted=DirectRetryVault.protect(JSONObject().put("request",binding)
+            .put("entries",rows).toString()).toByteArray(Charsets.UTF_8)
+        require(encrypted.size<=12_000_000)
+        val output=file.startWrite()
+        try{output.write(encrypted);file.finishWrite(output)}
+        catch(e:Exception){file.failWrite(output);throw e}
+        return read()
+    }
+
+    class Receipt(val first:DownloadResult,val count:Int,val bytes:Long)
+    fun acquire(app:Context,request:Request,root:UUID,stopped:()->Boolean,
+                bytes:(Long,Long?)->Unit):Receipt{
+        request.validate()
+        val address=request.address
+        val binding=digest(root.toString()+"\n"+request.encoded())
+        val host=checkNotNull(AdaptiveProviderUrl.parse(address)).host
+        val authorized=NduSettings.uploadAccounts(app).singleOrNull{it.scope==request.account}
+            ?:throw com.asterion.nexus.GalleryDestinationDeferred("Selected destination needs access")
+        fun active()=!stopped()&&!Thread.currentThread().isInterrupted&&AppPower.enabled(app)
+        fun checkActive(){
+            if(!active())throw SyncCancelledException()
+            if(!NduSettings.stillAuthorized(app,authorized))
+                throw com.asterion.nexus.GalleryDestinationDeferred("Selected destination changed")
+        }
+        checkActive()
+        val directory=File(app.noBackupFilesDir,"nexus-selected-originals")
+        check(directory.isDirectory||directory.mkdirs())
+        val saved=AtomicFile(File(directory,"$root.selection"))
+        val originals=freeze(saved,binding){
+            com.asterion.videoflow.NetworkRoute.acquisitionVpn(app,address,address)
+            inspect(app,request){checkActive();true}
+        }
+        val gallery=GalleryMeta(SourceId.ADAPTIVE,binding,binding,address,request.label(),
+            emptyList(),null,emptyList())
+        val media=(0 until originals.length()).map{index->
+            val row=originals.getJSONObject(index)
+            val url=row.getString("url")
+            val page=row.getString("page")
+            require(AdaptiveProviderUrl.parse(url)!=null&&AdaptiveProviderUrl.sameProvider(address,page)&&
+                !ProviderRetirement.isRetired(url)&&!ProviderRetirement.isRetired(page))
+            val kind=MediaKind.valueOf(row.getString("kind"))
+            val mime=row.getString("mime")
+            val hint=AdaptiveFileFormat.fromMime(mime)
+            val area=if(hint==AdaptiveFileFormat.PDF&&request.area=="COMICS")"COMICS" else hint?.area
+            require(AdaptiveProviderRouting.accepts(request.area,kind,area))
+            val tag=row.optString("tag").takeIf{it.isNotBlank()}
+            val identity=digest(url+"\n"+page+"\n"+tag.orEmpty())
+            MediaRef(gallery.source,digest(binding+"|"+index+"|"+identity),binding,index,url,identity,page,mime,
+                kind,provider=host,expectedOriginalWidth=row.optInt("width").takeIf{it>0},
+                expectedOriginalHeight=row.optInt("height").takeIf{it>0},
+                expectedOriginalBytes=row.optLong("length").takeIf{it>0},publicationArea=request.area,
+                observedTag=tag)
+        }
+        val outputs=if(request.area=="COMICS"&&media.all{it.kind==MediaKind.IMAGE})
+            listOf(GalleryIllustratedSelection.compose(gallery,media)) else media
+        val files=MediaStoreFiles(app,HttpClient(app),{checkActive();true},request.account,bytes)
+        var first:DownloadResult?=null
+        var total=0L
+        for(item in outputs){
+            checkActive()
+            val result=files.download(gallery,item).primary
+            if(first==null)first=result
+            total=Math.addExact(total,result.bytes)
+        }
+        return Receipt(checkNotNull(first),outputs.size,total)
+    }
+}

@@ -1016,12 +1016,29 @@ object UnifiedDownloadsUi {
             saved+other.saved,failed+other.failed,
             queued+other.queued,active+other.active,paused+other.paused,held+other.held)
     }
-    private fun exactModuleTotals(a:Activity):Map<String,Totals>{
+    private fun exactModuleTotals(a:Activity,unavailable:MutableSet<String>?=null,
+                                  recheckStorage:Boolean=true):Map<String,Totals>{
         val counts=LinkedHashMap<String,Totals>()
-        val direct=com.asterion.videoflow.NexusDirectAcquisitionWorker.history(a)
-            .groupingBy{com.asterion.videoflow.NexusDirectAcquisitionWorker.state(it.state,it.outputData.getBoolean("routeBlocked",false))}.eachCount()
-        counts["Direct original"]=Totals(direct["DONE"]?:0,direct["FAILED"]?:0,
-            direct["QUEUED"]?:0,direct["ACTIVE"]?:0,0,direct["HELD"]?:0)
+        // Never let one unavailable source masquerade as an empty ledger.
+        // Legacy consumers still require the whole read or an exception.
+        fun source(name:String,read:()->Unit){
+            if(Thread.currentThread().isInterrupted)throw InterruptedException()
+            try{read()}
+            catch(cancel:java.util.concurrent.CancellationException){throw cancel}
+            catch(interrupted:InterruptedException){throw interrupted}
+            catch(error:Exception){
+                if(unavailable==null)throw error
+                unavailable.add(name)
+                if(name=="Novels"){counts.remove("Novel ZIP");counts.remove("EPUB")}
+                else counts.remove(name)
+            }
+        }
+        source("Direct original"){
+            val direct=com.asterion.videoflow.NexusDirectAcquisitionWorker.history(a)
+                .groupingBy{com.asterion.videoflow.NexusDirectAcquisitionWorker.state(it.state,it.outputData.getBoolean("routeBlocked",false))}.eachCount()
+            counts["Direct original"]=Totals(direct["DONE"]?:0,direct["FAILED"]?:0,
+                direct["QUEUED"]?:0,direct["ACTIVE"]?:0,0,direct["HELD"]?:0)
+        }
         fun aggregate(count:Map<String,Int>, saved:Set<String>,
                       failed:Set<String>,queued:Set<String>,
                       active:Set<String>,paused:Set<String>,held:Set<String> = emptySet()):Totals=
@@ -1037,138 +1054,163 @@ object UnifiedDownloadsUi {
             }
             return items
         }
-        VideoDb(a).use{db->
-            val found=query(db.readableDatabase,"videos","state")
-            val listed=aggregate(found,
-                setOf("done"),setOf("error"),
-                setOf("queued","publication_pending"),setOf("running"),setOf("paused"),
-                setOf("full_only_hold","retry_wait"))
-            // Full persisted count, not the 50 newest video rows. A former
-            // DONE without readable positive bytes is a missing original,
-            // never both Saved and Failed or a silently successful job.
-            val corrected=DownloadOverviewPolicy.reconciledVideoCounts(
-                listed.saved,listed.failed,db.missingSavedCount())
-            counts["Video"]=listed.copy(
-                saved=corrected.saved,failed=corrected.failed)
-        }
-        XPhotoQueue(a).use{db->
-            counts["X"]=aggregate(db.counts(),setOf("done"),
-                setOf("error"),setOf("queued","retry_wait","publication_pending"),
-                setOf("running"),setOf("paused"))
-        }
-        ChapterQueue(a).use{db->
-            val found=query(db.readableDatabase,"tasks","state")
-            counts["Comic ZIP"]=aggregate(found,setOf("done"),
-                setOf("error"),setOf("queued","retry"),
-                setOf("working"),setOf("paused"))
-        }
-        NovelEpubQueue(a).use{db->
-            val byType=LinkedHashMap<String,MutableMap<String,Int>>()
-            db.readableDatabase.rawQuery(
-                "SELECT url,state,last_error FROM novels",null).use{c->
-                while(c.moveToNext()){
-                    val kind=if(NovelEpubParser.readableZipSeries(
-                        c.getString(0)))"Novel ZIP" else "EPUB"
-                    val rawState=c.getString(1).orEmpty()
-                    val error=c.getString(2)
-                    val state=if(rawState=="RETRY"&&!error.isNullOrBlank()&&
-                        !error.startsWith("Chapter extraction continuing:"))"HELD" else rawState
-                    val values=byType.getOrPut(kind){LinkedHashMap()}
-                    values[state]=(values[state]?:0)+1
-                }
+        source("Video"){
+            VideoDb(a).use{db->
+                val found=query(db.readableDatabase,"videos","state")
+                val listed=aggregate(found,
+                    setOf("done"),setOf("error"),
+                    setOf("queued","publication_pending"),setOf("running"),setOf("paused"),
+                    setOf("full_only_hold","retry_wait"))
+                // Full persisted count, not the 50 newest video rows. A former
+                // DONE without readable positive bytes is a missing original,
+                // never both Saved and Failed or a silently successful job.
+                // Opening every recorded video descriptor is an explicit storage
+                // check, never an incidental consequence of a progress update.
+                val corrected=DownloadOverviewPolicy.reconciledVideoCounts(
+                    listed.saved,listed.failed,if(recheckStorage)db.missingSavedCount() else 0)
+                counts["Video"]=listed.copy(
+                    saved=corrected.saved,failed=corrected.failed)
             }
-            for((kind,values) in byType){
-                counts[kind]=aggregate(values,setOf("DONE"),
-                    setOf("ERROR"),setOf("PENDING","RETRY"),
-                    setOf("WORKING"),setOf("PAUSED"),setOf("HELD","WAIT_LOGIN"))
+        }
+        source("X"){
+            XPhotoQueue(a).use{db->
+                counts["X"]=aggregate(db.counts(),setOf("done"),
+                    setOf("error"),setOf("queued","retry_wait","publication_pending"),
+                    setOf("running"),setOf("paused"))
+            }
+        }
+        source("Comic ZIP"){
+            ChapterQueue(a).use{db->
+                val found=query(db.readableDatabase,"tasks","state")
+                counts["Comic ZIP"]=aggregate(found,setOf("done"),
+                    setOf("error"),setOf("queued","retry"),
+                    setOf("working"),setOf("paused"))
+            }
+        }
+        source("Novels"){
+            NovelEpubQueue(a).use{db->
+                val byType=LinkedHashMap<String,MutableMap<String,Int>>()
+                db.readableDatabase.rawQuery(
+                    "SELECT url,state,last_error FROM novels",null).use{c->
+                    while(c.moveToNext()){
+                        if(Thread.currentThread().isInterrupted)throw InterruptedException()
+                        val kind=if(NovelEpubParser.readableZipSeries(
+                            c.getString(0)))"Novel ZIP" else "EPUB"
+                        val rawState=c.getString(1).orEmpty()
+                        val error=c.getString(2)
+                        val state=if(rawState=="RETRY"&&!error.isNullOrBlank()&&
+                            !error.startsWith("Chapter extraction continuing:"))"HELD" else rawState
+                        val values=byType.getOrPut(kind){LinkedHashMap()}
+                        values[state]=(values[state]?:0)+1
+                    }
+                }
+                counts["EPUB"]=Totals()
+                counts["Novel ZIP"]=Totals()
+                for((kind,values) in byType){
+                    counts[kind]=aggregate(values,setOf("DONE"),
+                        setOf("ERROR"),setOf("PENDING","RETRY"),
+                        setOf("WORKING"),setOf("PAUSED"),setOf("HELD","WAIT_LOGIN"))
+                }
             }
         }
         // Authoritative Pixiv page receipts and Kyora media ledger.
         // The 70 newest MediaStore images in collect() are PREVIEW ROWS,
         // not a total. Never promote that bounded slice to a "Saved" count.
-        AppDb(a).use{db->
-            val sql=db.readableDatabase
-            fun count(q:String):Int=android.database.DatabaseUtils.longForQuery(
-                sql,q,null).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
-            val sync=SyncControl.snapshot()
-            counts["Pixiv"]=Totals(
-                saved=count("SELECT COUNT(*) FROM pages WHERE saved=1"),
-                failed=count("SELECT COUNT(*) FROM works "+
-                    "WHERE state IN ('ERROR','FAILED')"),
-                // Unsaved Pixiv pages are inventory, NOT queued transfers.
-                // Only the existing SyncEngine owns acquisition; it has no
-                // independently persisted per-page queue to count as jobs.
-                // Reporting pages.saved=0 as "queued" fabricated thousands of
-                // stuck downloads when sync was idle or disabled.
-                queued=0,
-                active=if(sync.running && !sync.paused &&
-                    sync.mode!=SyncMode.CLOUD)1 else 0,
-                paused=if(sync.running && sync.paused)1 else 0)
+        source("Pixiv"){
+            AppDb(a).use{db->
+                val sql=db.readableDatabase
+                fun count(q:String):Int=android.database.DatabaseUtils.longForQuery(
+                    sql,q,null).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+                val sync=SyncControl.snapshot()
+                counts["Pixiv"]=Totals(
+                    saved=count("SELECT COUNT(*) FROM pages WHERE saved=1"),
+                    failed=count("SELECT COUNT(*) FROM works "+
+                        "WHERE state IN ('ERROR','FAILED')"),
+                    // Unsaved Pixiv pages are inventory, NOT queued transfers.
+                    // Only the existing SyncEngine owns acquisition; it has no
+                    // independently persisted per-page queue to count as jobs.
+                    // Reporting pages.saved=0 as "queued" fabricated thousands of
+                    // stuck downloads when sync was idle or disabled.
+                    queued=0,
+                    active=if(sync.running && !sync.paused &&
+                        sync.mode!=SyncMode.CLOUD)1 else 0,
+                    paused=if(sync.running && sync.paused)1 else 0)
+            }
         }
-        com.azrael.galleryflow.GalleryDb(a).use{db->
-            val sql=db.readableDatabase
-            fun count(q:String):Int=android.database.DatabaseUtils.longForQuery(
-                sql,q,null).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
-            counts["Gallery"]=Totals(
-                saved=count("SELECT COUNT(*) FROM media WHERE "+
-                    "state='complete' AND content_uri IS NOT NULL "+
-                    "AND bytes>0"),
-                failed=count("SELECT COUNT(*) FROM media WHERE "+
-                    "state IN ('permanent_error','inaccessible')"),
-                // A Gallery media row is catalogue inventory, NOT an actual
-                // OS transfer. Only durable selected/site requests count
-                // as queued Gallery work (no more phantom 350 pending).
-                queued=com.azrael.galleryflow.GalleryRequestLedger
-                    .pending(a.applicationContext).size,
-                active=if(com.azrael.galleryflow.SyncControl.snapshot().let{it.running&&!it.paused&&!it.stopping})
-                    count("SELECT COUNT(*) FROM media WHERE state='downloading'") else 0)
+        source("Gallery"){
+            com.azrael.galleryflow.GalleryDb(a).use{db->
+                val sql=db.readableDatabase
+                fun count(q:String):Int=android.database.DatabaseUtils.longForQuery(
+                    sql,q,null).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+                counts["Gallery"]=Totals(
+                    saved=count("SELECT COUNT(*) FROM media WHERE "+
+                        "state='complete' AND content_uri IS NOT NULL "+
+                        "AND bytes>0"),
+                    failed=count("SELECT COUNT(*) FROM media WHERE "+
+                        "state IN ('permanent_error','inaccessible')"),
+                    // A Gallery media row is catalogue inventory, NOT an actual
+                    // OS transfer. Only durable selected/site requests count
+                    // as queued Gallery work (no more phantom 350 pending).
+                    queued=com.azrael.galleryflow.GalleryRequestLedger
+                        .pending(a.applicationContext).size,
+                    active=if(com.azrael.galleryflow.SyncControl.snapshot().let{it.running&&!it.paused&&!it.stopping})
+                        count("SELECT COUNT(*) FROM media WHERE state='downloading'") else 0)
+            }
         }
         // Include ALL server-side cloud records, not only the 200 newest
         // rows shown in Manage. Count submitted work as pending receipt,
         // never as a verified save.
-        TeraBoxRemoteQueue(a).use{remote->
-            counts[if(a.packageName.startsWith("com.asterion.nexus"))"TeraBox downloads" else "TeraBox"]=aggregate(remote.downloadStateCounts(),
-                setOf("VERIFIED"),setOf("ERROR"),setOf("QUEUED","SUBMITTED"),
-                emptySet(),setOf("PAUSED"),setOf("HELD"))
+        source("TeraBox downloads"){
+            TeraBoxRemoteQueue(a).use{remote->
+                counts[if(unavailable!=null||a.packageName.startsWith("com.asterion.nexus"))"TeraBox downloads" else "TeraBox"]=aggregate(remote.downloadStateCounts(),
+                    setOf("VERIFIED"),setOf("ERROR"),setOf("QUEUED","SUBMITTED"),
+                    emptySet(),setOf("PAUSED"),setOf("HELD"))
+            }
+            // These engines have separate durable ledgers. Count their retained
+            // records, not the UI's recent subset; an unverified OS success is
+            // not a verified acquisition. Publication remains a separate phase.
         }
-        // These engines have separate durable ledgers. Count their retained
-        // records, not the UI's recent subset; an unverified OS success is
-        // not a verified acquisition. Publication remains a separate phase.
-        val manager=a.getSystemService(DownloadManager::class.java)
-        val retainedDirect=DirectDownloadTracker.allStates(a)
-        val directStates=retainedDirect.mapNotNull{item->
-            val receipt=OriginalReceiptState.get(a,item.job.id)
-            when{
-                receipt in setOf("STAGED","DISMISSED")->null
-                item.status==DownloadManager.STATUS_FAILED->"FAILED"
-                item.status==DownloadManager.STATUS_RUNNING->"ACTIVE"
-                item.status==DownloadManager.STATUS_PAUSED->"HELD"
-                item.status==DownloadManager.STATUS_SUCCESSFUL&&receipt=="INVALID"->"FAILED"
-                item.status==DownloadManager.STATUS_SUCCESSFUL&&receipt=="STORAGE_RETRY"->"HELD"
-                item.status==DownloadManager.STATUS_SUCCESSFUL&&item.job.requiresPublication->"QUEUED"
-                item.status==DownloadManager.STATUS_SUCCESSFUL&&receipt=="VERIFIED"->{
-                    val uri=runCatching{manager.getUriForDownloadedFile(item.job.id)?.toString()}.getOrNull()
-                    if(readable(a,uri))"DONE" else "FAILED"
+        source("Direct downloads (retained)"){
+            val manager=a.getSystemService(DownloadManager::class.java)
+            val retainedDirect=DirectDownloadTracker.allStates(a)
+            val directStates=retainedDirect.mapNotNull{item->
+                val receipt=OriginalReceiptState.get(a,item.job.id)
+                when{
+                    receipt in setOf("STAGED","DISMISSED")->null
+                    item.status==DownloadManager.STATUS_FAILED->"FAILED"
+                    item.status==DownloadManager.STATUS_RUNNING->"ACTIVE"
+                    item.status==DownloadManager.STATUS_PAUSED->"HELD"
+                    item.status==DownloadManager.STATUS_SUCCESSFUL&&receipt=="INVALID"->"FAILED"
+                    item.status==DownloadManager.STATUS_SUCCESSFUL&&receipt=="STORAGE_RETRY"->"HELD"
+                    item.status==DownloadManager.STATUS_SUCCESSFUL&&item.job.requiresPublication->"QUEUED"
+                    item.status==DownloadManager.STATUS_SUCCESSFUL&&receipt=="VERIFIED"->{
+                        if(!recheckStorage)"DONE" else{
+                            val uri=runCatching{manager.getUriForDownloadedFile(item.job.id)?.toString()}.getOrNull()
+                            if(readable(a,uri))"DONE" else "FAILED"
+                        }
+                    }
+                    item.status==DownloadManager.STATUS_SUCCESSFUL->"HELD"
+                    else->"QUEUED"
                 }
-                item.status==DownloadManager.STATUS_SUCCESSFUL->"HELD"
-                else->"QUEUED"
-            }
-        }.groupingBy{it}.eachCount()
-        counts["Direct downloads (retained)"]=aggregate(directStates,setOf("DONE"),
-            setOf("FAILED"),setOf("QUEUED"),setOf("ACTIVE"),setOf("PAUSED"),setOf("HELD"))
-        val torrentStates=TorrentTransfers.allSnapshots(a).mapNotNull{item->
-            when(item.stage){
-                "CANCELLED"->null
-                "TRANSFERRING","EXPORTING"->"ACTIVE"
-                "EXPORTED"->"DONE"
-                "FAILED"->"FAILED"
-                "PAUSED"->"PAUSED"
-                "QUARANTINED"->"HELD"
-                else->"QUEUED"
-            }
-        }.groupingBy{it}.eachCount()
-        counts["Torrents"]=aggregate(torrentStates,setOf("DONE"),
-            setOf("FAILED"),setOf("QUEUED"),setOf("ACTIVE"),setOf("PAUSED"),setOf("HELD"))
+            }.groupingBy{it}.eachCount()
+            counts["Direct downloads (retained)"]=aggregate(directStates,setOf("DONE"),
+                setOf("FAILED"),setOf("QUEUED"),setOf("ACTIVE"),setOf("PAUSED"),setOf("HELD"))
+        }
+        source("Torrents"){
+            val torrentStates=TorrentTransfers.allSnapshots(a).mapNotNull{item->
+                when(item.stage){
+                    "CANCELLED"->null
+                    "TRANSFERRING","EXPORTING"->"ACTIVE"
+                    "EXPORTED"->"DONE"
+                    "FAILED"->"FAILED"
+                    "PAUSED"->"PAUSED"
+                    "QUARANTINED"->"HELD"
+                    else->"QUEUED"
+                }
+            }.groupingBy{it}.eachCount()
+            counts["Torrents"]=aggregate(torrentStates,setOf("DONE"),
+                setOf("FAILED"),setOf("QUEUED"),setOf("ACTIVE"),setOf("PAUSED"),setOf("HELD"))
+        }
         return counts
     }
 
@@ -1433,6 +1475,26 @@ object UnifiedDownloadsUi {
         NexusQueueRowLimiter.boundedByPhaseAndSource(rows, { it.key }, { it.state }, { it.source })
 
     data class NexusQueueTotals(val saved:Int,val failed:Int,val queued:Int,val active:Int,val paused:Int,val held:Int=0)
+
+    data class NexusLedgerRead(
+        val counts:Map<String,NexusQueueTotals>,val unavailable:Set<String>,val at:Long,
+        val checkedStorage:Boolean
+    ){
+        // Public acquisition jobs only. A cloud publication is not another
+        // original. These are retained states, not unique files or bytes.
+        val acquisitions get()=counts.filterKeys{it!="TeraBox"}
+        val downloaded get()=acquisitions.values.sumOf{it.saved.toLong()}
+        val failed get()=acquisitions.values.sumOf{it.failed.toLong()}
+        val queued get()=acquisitions.values.sumOf{it.queued.toLong()}
+    }
+
+    fun sourceLedgerForNexus(activity:Activity,checkStorage:Boolean=false):NexusLedgerRead{
+        val unavailable=linkedSetOf<String>()
+        val counts=exactModuleTotals(activity,unavailable,checkStorage).mapValues{(_,t)->
+            NexusQueueTotals(t.saved,t.failed,t.queued,t.active,t.paused,t.held)
+        }
+        return NexusLedgerRead(counts,unavailable,System.currentTimeMillis(),checkStorage)
+    }
 
     /** Full source-ledger counters are independent of recent row limits.
      * They are NOT summed across local receipts and remote publications. */

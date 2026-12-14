@@ -54,6 +54,27 @@ internal object NexusProseReview {
         return NexusLorePolicy.checked(original,english.trim(),terms)
     }
 
+    /** A cancelled part may have a valid prefix but no completed file yet.
+     * A changed prefix or a missing row in a sealed part is not a cache miss. */
+    fun retained(db:SQLiteDatabase,run:String,part:Int,member:String,sequence:Int,
+                 key:String,original:String):String? {
+        val args=arrayOf(run,part.toString(),sequence.toString())
+        db.rawQuery("""SELECT member,address,original,english FROM prose_segments
+            WHERE run=? AND part=? AND sequence=?""",args).use { row ->
+            if(row.moveToFirst()){
+                check(row.getString(0)==member && row.getString(1)==key && row.getString(2)==original) {
+                    "Passage identity changed while resuming. No mixed edition was created."
+                }
+                return row.getString(3)
+            }
+        }
+        check(db.rawQuery("SELECT 1 FROM prose_parts WHERE run=? AND part=?",
+            arrayOf(run,part.toString())).use{!it.moveToFirst()}) {
+            "A sealed passage is missing. No partial draft was published."
+        }
+        return null
+    }
+
     class Recorder(context:Context,private val source:String,private val language:String,
                    private val revision:String,private val token:String,
                    private val memory:NexusLoreStore.Snapshot):Closeable {
@@ -67,6 +88,15 @@ internal object NexusProseReview {
         private fun current() {
             check(db.rawQuery("SELECT 1 FROM jobs WHERE sha=? AND model=? AND state='running' AND run_token=?",
                 arrayOf(source,revision,token)).use { it.moveToFirst() }) { "Translation lease changed." }
+        }
+
+        private fun write(block:()->Unit) {
+            db.beginTransactionNonExclusive()
+            try {
+                current()
+                block()
+                db.setTransactionSuccessful()
+            } finally { db.endTransaction() }
         }
 
         fun begin(index:Int,name:String) {
@@ -91,24 +121,26 @@ internal object NexusProseReview {
                     validCorrection(original,row.getString(1),memory.terms)
                 }
             }
-            val english=edit ?: infer()
-            NexusLorePolicy.checked(original,english,memory.terms)
-            val args=arrayOf(run,part.toString(),sequence.toString())
-            // Persist before the corresponding atomic checkpoint. A restarted
-            // page can only reuse the same passage and target at this address.
             current()
-            db.execSQL("""INSERT OR IGNORE INTO prose_segments(run,part,sequence,member,address,original,english)
-                VALUES(?,?,?,?,?,?,?)""",arrayOf(run,part,sequence,member,key,original,english))
-            check(db.rawQuery("""SELECT address,original,english FROM prose_segments
-                WHERE run=? AND part=? AND sequence=?""",args).use { row ->
-                row.moveToFirst() && row.getString(0)==key && row.getString(1)==original && row.getString(2)==english
-            }) { "Passage identity changed while resuming. No mixed edition was created." }
+            val saved=retained(db,run,part,member,sequence,key,original)
+            check(saved==null || edit==null || saved==edit) { "Saved passage conflicts with this correction." }
+            // Never perform inference (or touch series memory) for a retained
+            // passage. Never hold the queue writer while running the engine.
+            val english=saved ?: edit ?: infer()
+            NexusLorePolicy.checked(original,english,memory.terms)
+            if(saved==null) write {
+                db.execSQL("""INSERT OR IGNORE INTO prose_segments(run,part,sequence,member,address,original,english)
+                    VALUES(?,?,?,?,?,?,?)""",arrayOf(run,part,sequence,member,key,original,english))
+                check(retained(db,run,part,member,sequence,key,original)==english) {
+                    "Passage changed while saving. No mixed edition was created."
+                }
+            }
             sequence++
             return english
         }
 
-        fun seal(){
-            current()
+        fun seal()=write {
+            check(part>=0)
             db.execSQL("INSERT OR IGNORE INTO prose_parts(run,part,count) VALUES(?,?,?)",arrayOf(run,part,sequence))
             check(db.rawQuery("""SELECT 1 FROM prose_parts p WHERE run=? AND part=? AND count=? AND
                 count=(SELECT COUNT(*) FROM prose_segments s WHERE s.run=p.run AND s.part=p.part)""",
@@ -136,6 +168,12 @@ internal object NexusProseReview {
             row.getLong(3)
         }
         check(count>0 && source!=draft) { "No translated passages were recorded. Original retained." }
+        check(db.rawQuery("""SELECT 1 FROM prose_parts p WHERE p.run=? AND (
+            p.count<0 OR p.count<>(SELECT COUNT(*) FROM prose_segments s WHERE s.run=p.run AND s.part=p.part
+              AND s.sequence>=0 AND s.sequence<p.count)) LIMIT 1""",arrayOf(key)).use{!it.moveToFirst()} &&
+            db.rawQuery("SELECT COUNT(*) FROM prose_segments WHERE run=?",arrayOf(key)).use{
+                it.moveToFirst() && it.getLong(0)==count
+            }) { "Part inventory no longer matches the translated passages." }
         check(revision.endsWith(":passages-v1:$language:"+epoch(db,source,language)))
         check(db.rawQuery("""SELECT 1 FROM prose_edits e WHERE source_sha=? AND language=? AND e.english<>'' AND
             e.id=(SELECT MAX(id) FROM prose_edits v WHERE v.source_sha=e.source_sha AND v.language=e.language AND v.address=e.address)

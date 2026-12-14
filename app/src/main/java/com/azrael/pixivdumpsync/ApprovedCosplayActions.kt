@@ -48,6 +48,10 @@ internal object ApprovedCosplayActions {
      * This distinction is independent of whether the source was previously
      * enrolled or whether a thumbnail was successfully loaded.
      */
+    internal fun isApprovedSelection(address:String):Boolean{
+        val site=approved(address)?:return false
+        return isGalleryPage(address)&&SiteBackfillProfiles.recognizesGalleryPage(site.url,address)
+    }
     internal fun isGalleryPage(address:String):Boolean {
         if(!SourceIndexParser.safe(address))return false
         val path=runCatching{URI(address).path.orEmpty().trim('/')}

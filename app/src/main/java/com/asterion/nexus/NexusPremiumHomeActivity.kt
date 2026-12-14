@@ -1459,7 +1459,8 @@ internal object NexusWebsiteOpen {
 internal fun NexusAcquireDialog(onCancel:()->Unit,onDownloads:(String)->Unit,
                                onWebsite:(IndexedSource)->Unit,onRetained:(IndexedSource)->Unit,
                                initialAddress:String=""){
-    val app=LocalContext.current.applicationContext
+    val activity=LocalContext.current as android.app.Activity
+    val app=activity.applicationContext
     val jobScope=androidx.compose.runtime.rememberCoroutineScope()
     var submitting by remember{mutableStateOf(false)}
     var receipt by rememberSaveable{mutableStateOf<String?>(null)}
@@ -1472,7 +1473,16 @@ internal fun NexusAcquireDialog(onCancel:()->Unit,onDownloads:(String)->Unit,
     val selected=url.trim()
     var module by remember(selected){mutableStateOf<String?>(null)}
     var choosing by remember(selected){mutableStateOf(false)}
-    val website=remember(selected){NexusWebsiteOpen.website(selected)}
+    val registerable=remember(selected){NexusWebsiteOpen.website(selected)}
+    val route=remember(selected){NexusSelectedLink.plan(selected)}
+    var index by remember(selected){mutableStateOf(registerable!=null&&route.route==NexusSelectedLink.Route.UNSUPPORTED)}
+    val website=registerable?.takeIf{index}
+    var nativeResult by rememberSaveable{mutableStateOf<String?>(null)}
+    val needsModule=website!=null||route.area==null&&route.route in
+        setOf(NexusSelectedLink.Route.ONE_OFF,NexusSelectedLink.Route.NATIVE)
+    val moduleChoices=if(website!=null)AdaptiveProviderRouting.modules else
+        NexusSelectedLink.modules(route)
+    val selectedArea=route.area?:module
     // Capture only the one-way identity before an interruptible write. A
     // recreated dialog can check a committed row, never repeat a submission.
     var checkingKey by rememberSaveable{mutableStateOf<String?>(null)}
@@ -1496,37 +1506,50 @@ internal fun NexusAcquireDialog(onCancel:()->Unit,onDownloads:(String)->Unit,
         if(site!=null)onRetained(site)
         else submitProblem="Website registration not confirmed. Check again or close and inspect the module."
     }
-    val problem=if(attempted&&website==null)NexusDirectAcquisition.admissionProblem(selected) else null
+    val problem=if(attempted&&website==null)route.issue else null
     AlertDialog(
         onDismissRequest={if(!submitting)onCancel()},
-        title={Text(if(receipt!=null)"Video download" else if(website!=null||checkingKey!=null)"Index a website" else "Add a link")},
+        title={Text(if(receipt!=null||nativeResult!=null)"Selected item" else if(website!=null||checkingKey!=null)"Index a website" else "Add a link")},
         text={
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())){
-                Text(when{
+                if(receipt==null&&nativeResult==null)Text(when{
                     checkingKey!=null->"Checking the selected website in "+(checkingArea?.let{AdaptiveProviderRouting.modules[it]}?:"its module")+"…"
                     website!=null->"Choose a module to inspect this website and index verified results. This does not start a download or enable sync."
-                    else->"Paste a website to index, or a direct HTTPS video to download. Originals are verified before publication."
+                    route.route==NexusSelectedLink.Route.ONE_OFF->"Check the selected item and retrieve its verified originals once. No website or automatic sync will be added. Requires TeraBox and an authorized Android VPN."
+                    route.route==NexusSelectedLink.Route.NATIVE->"Use this provider’s original download route. This does not enable automatic sync."
+                    route.route==NexusSelectedLink.Route.DIRECT_VIDEO->"Download the selected video using an authorized VPN or configured proxy."
+                    else->"Paste an HTTPS item, website or supported torrent link."
                 },color=MutedColor,fontSize=13.sp)
                 if(receipt!=null)Text(
                     (if(submitting)"Confirming job " else if(confirmed)"Accepted job " else "Could not confirm admission for job ")+receipt+
                         ". Open Downloads to see this job and its outcome.",
                     modifier=Modifier.padding(top=10.dp)
-                ) else if(checkingKey==null){
+                ) else if(nativeResult!=null)Text(nativeResult.orEmpty()) else if(checkingKey==null){
                     OutlinedTextField(
                         value=url,onValueChange={url=it;submitProblem=null;attempted=false},enabled=!submitting,
-                        singleLine=true,label={Text("Website or direct video URL")},isError=problem!=null,
+                        singleLine=true,label={Text("Item or website link")},isError=problem!=null,
                         modifier=Modifier.fillMaxWidth().padding(top=14.dp),
                         shape=RoundedCornerShape(12.dp)
                     )
-                    if(website!=null){
-                        if(website.endsWith("."))Text("The address ends in a period. Check that the page path is correct.",
+                    if(registerable!=null&&route.route!=NexusSelectedLink.Route.UNSUPPORTED){
+                        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                            FilterChip(selected=!index,enabled=!submitting,onClick={index=false;module=null;submitProblem=null},
+                                label={Text("This item")})
+                            FilterChip(selected=index,enabled=!submitting,onClick={index=true;module=null;submitProblem=null},
+                                label={Text("Index website")})
+                        }
+                    }
+                    if(!index&&route.area!=null)Text("Module: "+(AdaptiveProviderRouting.modules[route.area]?:route.area),
+                        fontSize=13.sp,modifier=Modifier.padding(top=8.dp))
+                    if(needsModule){
+                        if(website?.endsWith(".")==true)Text("The address ends in a period. Check that the page path is correct.",
                             color=MutedColor,fontSize=12.sp,modifier=Modifier.padding(top=6.dp))
                         Box(Modifier.fillMaxWidth().padding(top=8.dp)){
                             OutlinedButton(enabled=!submitting,onClick={choosing=true},modifier=Modifier.fillMaxWidth()){
                                 Text(module?.let{AdaptiveProviderRouting.modules[it]}?:"Choose a module")
                             }
                             DropdownMenu(expanded=choosing,onDismissRequest={choosing=false}){
-                                AdaptiveProviderRouting.modules.forEach{(area,label)->
+                                moduleChoices.forEach{(area,label)->
                                     DropdownMenuItem(text={Text(label)},onClick={
                                         module=area;choosing=false;submitProblem=null
                                     })
@@ -1535,7 +1558,7 @@ internal fun NexusAcquireDialog(onCancel:()->Unit,onDownloads:(String)->Unit,
                         }
                     }
                 }
-                if(checkingKey!=null&&submitting)LinearProgressIndicator(Modifier.fillMaxWidth().padding(top=10.dp))
+                if(receipt==null&&submitting)LinearProgressIndicator(Modifier.fillMaxWidth().padding(top=10.dp))
                 submitProblem?.let{Text(it,color=MaterialTheme.colorScheme.error)}
                 if(problem!=null)Text(problem,color=MaterialTheme.colorScheme.error,
                     modifier=Modifier.padding(top=6.dp),fontSize=12.sp)
@@ -1543,6 +1566,7 @@ internal fun NexusAcquireDialog(onCancel:()->Unit,onDownloads:(String)->Unit,
         },
         confirmButton={
             if(receipt!=null)TextButton(enabled=!submitting,onClick={receipt?.let(onDownloads)}){Text("Open Downloads")}
+            else if(nativeResult!=null)TextButton(onClick=onCancel){Text("Done")}
             else if(checkingKey!=null)TextButton(enabled=restoring&&submitProblem!=null,onClick={
                 submitProblem=null;reread++
             }){Text(if(submitting)"Saving…" else "Check again")}
@@ -1570,27 +1594,43 @@ internal fun NexusAcquireDialog(onCancel:()->Unit,onDownloads:(String)->Unit,
                     }finally{submitting=false}
                 }
             }){Text("Index website")}
-            else TextButton(enabled=!submitting&&selected.isNotEmpty(),onClick={
-                attempted=true
-                if(NexusDirectAcquisition.admissionProblem(selected)==null){
+            else TextButton(enabled=!submitting&&selected.isNotEmpty()&&(!needsModule||selectedArea!=null),onClick={
+                attempted=true;submitProblem=null
+                if(route.route==NexusSelectedLink.Route.NATIVE){
+                    val area=selectedArea?:return@TextButton
+                    submitting=true
+                    jobScope.launch{
+                        try{
+                            nativeResult=withContext(Dispatchers.IO){
+                                acquireNexusEntry(activity,NexusSelectedLink.nativeEntry(selected,area))
+                            }
+                        }catch(e:kotlinx.coroutines.CancellationException){throw e}
+                        catch(_:Exception){submitProblem="Couldn’t confirm this original. Check access and Downloads before retrying."}
+                        finally{submitting=false}
+                    }
+                }else if(route.route==NexusSelectedLink.Route.DIRECT_VIDEO||route.route==NexusSelectedLink.Route.ONE_OFF){
                     val proposed=java.util.UUID.randomUUID()
                     submitting=true;receipt=proposed.toString();confirmed=false
                     jobScope.launch{
                         try{
                             val id=withContext(Dispatchers.IO){
-                                com.asterion.videoflow.NexusDirectAcquisitionWorker.submit(app,selected,proposed)
+                                if(route.route==NexusSelectedLink.Route.ONE_OFF)
+                                    com.asterion.videoflow.NexusDirectAcquisitionWorker.submitSelected(
+                                        app,selected,requireNotNull(selectedArea),proposed)
+                                else com.asterion.videoflow.NexusDirectAcquisitionWorker.submit(app,selected,proposed)
                             }
                             receipt=id.toString();confirmed=true
                         }catch(e:com.asterion.videoflow.NexusDirectAcquisitionWorker.Unconfirmed){
                             receipt=e.job.toString();confirmed=false
                         }catch(e:kotlinx.coroutines.CancellationException){throw e}
-                        catch(e:Exception){receipt=null;submitProblem="Could not submit the direct download."}
+                        catch(_:GalleryDestinationDeferred){receipt=null;submitProblem="Connect TeraBox before requesting this item."}
+                        catch(e:Exception){receipt=null;submitProblem="Could not submit this download. Check Downloads before retrying."}
                         finally{submitting=false}
                     }
                 }
-            }){Text(if(submitting)"Submitting…" else "Acquire")}
+            }){Text(if(submitting)"Submitting…" else if(route.kind=="torrent")"Choose files" else "Acquire")}
         },
-        dismissButton={TextButton(enabled=!submitting,onClick=onCancel){Text(if(receipt==null)"Cancel" else "Close")}}
+        dismissButton={if(nativeResult==null)TextButton(enabled=!submitting,onClick=onCancel){Text(if(receipt==null)"Cancel" else "Close")}}
     )
 }
 

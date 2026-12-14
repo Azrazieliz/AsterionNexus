@@ -99,9 +99,10 @@ internal object NexusPhoneReview {
                 before.getString("checkpoint")==after.getString("parent")&&
                 before.getString("checkpoint")==prior.getString("checkpointSha256")&&
                 after.getString("checkpoint")==journal.getString("checkpointSha256")&&
-                after.getString("resolver")==before.getString("resolver")&&
+                (if(edition)p.sha.matches(prior.getString("resolverCheckpoint"))&&p.sha.matches(journal.getString("resolverCheckpoint"))
+                    else after.getString("resolver")==before.getString("resolver"))&&
                 after.getJSONArray("roots").strings().containsAll(before.getJSONArray("roots").strings())){
-                "Complete image history and an unchanged interpreter are required"
+                "Complete image history and an unchanged or jointly reviewed interpreter are required"
             }
             fun lineage(row:JSONObject)=listOf("source","identity","work").map{row.getString(it)}+
                 row.getJSONArray("lineage").strings()
@@ -172,15 +173,25 @@ internal object NexusPhoneReview {
                 require(p.sha.matches(sha)&&sha !in excluded){"A selected reference overlaps learning or earlier comparisons"}
             }
             if(profile=="E01"||profile=="E02"){
-                val lineage=checkNotNull(history.holds[row.getString("source")]){
-                    "Choose only previously unopened references from this candidate’s approved image holdout roster"
+                fun seal(sha:String,field:String){
+                    require(p.sha.matches(sha)&&sha !in excluded){"A selected image overlaps learning or earlier comparisons"}
+                    val lineage=checkNotNull(history.holds[sha]){
+                        "Choose only previously unopened references from this candidate’s approved image holdout roster"
+                    }
+                    require(lineage.none{it in excluded}){"An image family overlaps learning or development"}
+                    for(k in lineage)require(used.put(k,family)?.let{it==family}!=false){"Keep related images in the same family"}
+                    if(bind)row.put(field,JSONArray(lineage))
+                    else require(row.getJSONArray(field).strings()==lineage){"The approved holdout lineage changed"}
                 }
-                require(lineage.none{it in excluded}){"An image family overlaps learning or development"}
-                for(k in lineage)require(used.put(k,family)?.let{it==family}!=false){"Keep related images in the same family"}
-                if(bind)row.put("lineage",JSONArray(lineage))
-                else require(row.getJSONArray("lineage").strings()==lineage){"The approved holdout lineage changed"}
+                seal(row.getString("source"),"lineage")
+                row.optJSONObject("canvas")?.let{plan->
+                    if(plan.has("rect"))seal(plan.getString("original"),"editLineage")
+                }
             }
             val condition=when(profile){
+                "E01","E02"->row.optJSONObject("canvas")?.let{plan->
+                    NexusVisualReview.condition(plan).also{require(row.getString("target")==it)}
+                }?:"independent-family"
                 "E04"->if(row.has("direction")){
                     val label=NexusAnimationReview.condition(row.getJSONObject("direction").getJSONArray("shots").length())
                     require(label==row.getString("target")&&row.getLong("apngBytes")>0)
@@ -202,6 +213,9 @@ internal object NexusPhoneReview {
             }
             byCondition.getOrPut(condition){linkedSetOf()}.add(family)
             if(profile=="E09"&&row.getJSONArray("target").rows().any{it.has("related")})relational.add(condition)
+        }
+        if(profile in setOf("E01","E02")&&rows.getJSONObject(0).has("canvas"))require(byCondition.keys==NexusVisualReview.conditions){
+            "Include complete frame creation and protected edits"
         }
         if(profile=="E04"&&rows.getJSONObject(0).has("direction"))require(byCondition.keys==NexusAnimationReview.conditions){
             "Include direct windows, moving shots and multi-shot cuts"
@@ -269,11 +283,12 @@ internal object NexusPhoneReview {
         val pcmBytes=rows.rows().fold(0L){total,row->Math.addExact(total,row.optLong("pcmBytes",0L))}
         val apngBytes=rows.rows().fold(0L){total,row->Math.addExact(total,row.optLong("apngBytes",0L))}
         val animation=if(whole&&pin.profile=="E04")NexusAnimationReview.allowance(c,base,pin,rows,signal) else null
-        val units=animation?.passes?:if(whole&&pin.profile=="E05")maxOf(NexusSoundReview.allowance(c,pin,rows,signal),
+        val canvas=if(whole&&pin.profile in setOf("E01","E02"))NexusVisualReview.allowance(c,base,pin,rows,signal,memory) else null
+        val units=canvas?.passes?:animation?.passes?:if(whole&&pin.profile=="E05")maxOf(NexusSoundReview.allowance(c,pin,rows,signal),
             NexusSoundReview.allowance(c,base,rows,signal)) else 1L
         val fileReads=Math.multiplyExact(Math.addExact(pin.bytes,base.bytes),Math.multiplyExact(6L,units))
         val mediaReads=Math.addExact(Math.multiplyExact(2L,pcmBytes),Math.multiplyExact(8L,apngBytes))
-        val reads=Math.addExact(Math.addExact(128*MIB+pages*2*MIB,mediaReads),fileReads)
+        val reads=Math.addExact(Math.addExact(128*MIB+pages*2*MIB,mediaReads),Math.addExact(fileReads,canvas?.reads?:0L))
         val work=Math.addExact(Math.addExact(Math.multiplyExact(16_000_000_000L,units),Math.multiplyExact(reads,32L)),Math.multiplyExact(8192L,pcmBytes))
         val limits=JSONObject().put("work",Math.addExact(work,animation?.observationWork?:0L)).put("read_bytes",reads).put("memory_bytes",memory)
             .put("output_bytes",Math.multiplyExact(16*MIB,units)).put("depth",128).put("branches",Math.multiplyExact(100000L,units))
@@ -607,7 +622,8 @@ internal object NexusPhoneReview {
                 require(enrolled(c,pin.profile)==key&&p.same(q.getJSONObject("producerTrust"),store.retained(c,pin).admission.trust)&&
                     p.same(q.getJSONObject("producerTrust"),store.retained(c,base).admission.trust))
                 available(c,q.getJSONObject("budget").getLong("memory_bytes"))
-                check(NexusPhoneBudget.spendable(root(c))>=48*MIB){"Preserve space for the next ledger transaction"}
+                val scratch=NexusVisualReview.scratch(q.getJSONArray("cases"))
+                check(NexusPhoneBudget.spendable(root(c))>=48*MIB+scratch){"Preserve space for private review scratch and the next ledger transaction"}
                 state.put("remaining",state.getInt("remaining")-1)
                 save(file,state)
                 val result=keys.observe(c,q,signal)
@@ -719,13 +735,15 @@ internal fun NexusPhoneReviewUi(pin:NexusPrivateReviewSource.Binding,refresh:sus
     }
     Text("Paste or choose one tab-separated row per case. "+
         if(profile=="E07")"Family ⇥ premise ⇥ plan ⇥ statement ⇥ entailed / contradicted / unknown. Include all labels."
+        else if(whole&&profile in setOf("E01","E02"))NexusVisualReview.guide
         else if(whole&&profile=="E03")"Family ⇥ original request ⇥ expected instruction ⇥ construction ⇥ width height depth cx cy cz area. Subtract the bounding minimum from the vertex centroid and divide by the longest side. Divide surface area by that side squared."
         else if(whole&&profile=="E04")NexusAnimationReview.guide
         else if(whole&&profile=="E05")NexusSoundReview.guide
         else if(whole&&profile=="E06")"Family ⇥ original request ⇥ expected words ⇥ supplied phone IDs ⇥ notes in Hz/samples ⇥ expected phone IDs ⇥ WAV name. Include automatic speech (blank supplied IDs), corrected speech and singing. Use 8 kHz stereo PCM16."
         else NexusSealedCases.guide(profile))
     Text(when(profile){
-        "E01","E02"->"Choose unused references committed in the approved image holdout roster. Checks the 32 × 32 projection and native-resolution contrast, directional edges and chroma throughout the finished PNG."
+        "E01","E02"->if(whole)"Use 12 independent families each for creation and protected edits, opaque frames of at least one megapixel. Both BEFORE and AFTER must come from the untouched holdout roster. The signed PNG and the entire progressive raster are measured. No scene markup, repair or artistic acceptance."
+            else "Choose unused references committed in the approved image holdout roster. Checks the 32 × 32 projection and native-resolution contrast, directional edges and chroma throughout the finished PNG."
         "E03"->"Measures mesh proportions, with topology, winding and skinning guards."
         "E04"->if(whole)"Select complete independent APNGs matching the signed frame size, one play at the requested fps. Reviews every frame’s appearance and trajectory, including camera changes. Not identity, contacts or inferred depth."
             else "Use total travel or start with ‘path ’ and supply a cumulative x y offset after each transition, separated by /. Use fractions of the frame from the first position. Each format needs 12 independent families. This measures screen motion."

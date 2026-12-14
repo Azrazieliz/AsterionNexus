@@ -237,3 +237,43 @@ is mandatory. A changed output or better timing alone proves no task gain.
   recovery. Verify actual CPU, GPU and NPU dispatch and phone resource use.
   In-place installation also needs the proper APK signer. Physical acceptance,
   fresh independent acquisition and competence measurements remain outstanding.
+
+### E01/E02 crossed image review (source; awaiting independent operation)
+
+NXR-QUAL-001–012,016. Open the candidate's independent review after freezing
+its automatic image workload **before learning**. Enroll a separate authority.
+Choose the complete-production switch, not the fixed-seed PNG component.
+Supply tab-separated rows with at least 12 independent families per kind:
+
+* Create: family, original request, expected plain instruction, requested
+  width height, AFTER filename.
+* Edit: family, original request, expected plain instruction, requested
+  width height, BEFORE filename, region label, left top right bottom,
+  AFTER filename. Coordinates are original pixels, half-open on the right
+  and bottom. Only the BEFORE raster, rectangle and label are edit inputs.
+  Opaque BEFORE and AFTER originals must differ inside the rectangle and be
+  byte-identical outside after decoding.
+
+All originals must have been reserved in the candidate's signed holdout
+roster and be unrelated to acquisition and exposed comparisons. Keep the
+same family label for related subjects. Choose at least a megapixel, with
+both dimensions over twice the corresponding learned window; each grid
+needs 16 samples per axis, and edits must hit both protected and editable
+samples on both producer grids. The minimum intake is not a pass criterion.
+
+The two or four arms pass the request to the signed resolver and exercise
+the actual signed PNG generation / grid correction and native Canvas layout
+and refinement kernels. The independent compositor consumes full learned
+windows; two unlinked private raster handles and one overlap band avoid a
+full image in memory. Measurements cover every pixel of the requested
+frame, regional worst errors, changes, edges, chroma and linear luminance.
+Each edit is scored on editable pixels while all other pixels and alpha
+are protected. Coverage is the plain-brief, rectangular correction path,
+not scene-constraint repairs, transparent sources or artistic approval.
+
+Pending, source-only: compare the independent compositor against Studio
+raw readback on unequal grids, partial overlaps and half-byte boundaries.
+Exercise substituted BEFORE, changed AFTER or hash, cross-family leakage,
+early cancellation, resume and power loss, mismatched resolver and Knowledge,
+aggregate resource pressure, regression restoration, and owner acceptance.
+No image production, qualification, promotion or runtime success is claimed.

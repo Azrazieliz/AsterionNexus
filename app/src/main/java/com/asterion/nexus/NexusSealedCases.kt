@@ -213,11 +213,37 @@ internal object NexusSealedCases {
         }finally{tmp.delete()}
     }
 
-    private data class Case(val row: JSONObject, val filename: String?)
+    private fun canvasOriginal(c:Context,dir:File,uri:Uri,plan:JSONObject,signal:CancellationSignal):JSONObject{
+        val tmp=File.createTempFile("visual-", ".pending", dir)
+        try{
+            val digest=MessageDigest.getInstance("SHA-256")
+            val view=FileOutputStream(tmp).use{file->
+                val out=java.security.DigestOutputStream(file,digest).buffered(65536)
+                val projected=NexusVisualKnowledge.projection(c,uri,signal,review=true,sealedPlan=plan,raster=out)
+                out.flush();file.fd.sync()
+                projected
+            }
+            val key=p.hex(digest.digest())
+            val size=NexusCanvasCapacity.pixels(plan.getInt("width"),plan.getInt("height"))*4
+            require(tmp.length()==size)
+            val target=File(dir,"$key.rgba")
+            signal.throwIfCanceled()
+            synchronized(this){
+                if(!target.exists())require(tmp.renameTo(target))
+                val fd=android.system.Os.open(dir.path, android.system.OsConstants.O_RDONLY, 0)
+                try{android.system.Os.fsync(fd)}finally{android.system.Os.close(fd)}
+            }
+            require(target.length()==size&&hash(target,size,signal)==key){"Private raster changed"}
+            return view.put("raw",key)
+        }finally{tmp.delete()}
+    }
+
+    private data class Case(val row: JSONObject, val filename: String?, val before:String?=null)
 
     fun originals(c: Context, profile: String, text: String, files: List<Uri>, signal: CancellationSignal, whole: Boolean = false): JSONArray {
         require(p.utf8(text).size <= MIB)
         val filesByName = mutableMapOf<String, Uri>()
+        val canvas = whole && profile in setOf("E01","E02")
         val needsMedia = profile in withMedia || (whole && profile == "E04")
         require(needsMedia || files.isEmpty())
         for (uri in files) {
@@ -236,14 +262,14 @@ internal object NexusSealedCases {
             val utterance = if(whole)requiredText(columns.getOrElse(1){""},MIB.toInt())else null
             val f = if(utterance==null)columns else columns.filterIndexed{index,_->index!=1}
             val extent = when (profile) {
-                "E01", "E02" -> 3..3
+                "E01", "E02" -> if (canvas) 4..7 else 3..3
                 "E03", "E08" -> 4..4
                 "E04", "E05" -> if (whole) 5..5 else 4..4
                 "E06" -> if (whole) 6..6 else 5..5
                 "E09" -> 4..Int.MAX_VALUE
                 else -> error("No sealed input adapter for $profile")
             }
-            require(f.size in extent) { if(whole&&profile=="E05")NexusSoundReview.guide else if(whole&&profile=="E04")NexusAnimationReview.guide else guide(profile) }
+            require(f.size in extent) { if(canvas)NexusVisualReview.guide else if(whole&&profile=="E05")NexusSoundReview.guide else if(whole&&profile=="E04")NexusAnimationReview.guide else guide(profile) }
             val family = requiredText(f[0], 254)
             require(p.utf8(identity(family)).size <= 256) { "Family label is too long after normalization" }
             families.add(identity(family))
@@ -254,7 +280,10 @@ internal object NexusSealedCases {
             if(utterance!=null)input.put("utterance",utterance)
             val row = JSONObject().put("family", family).put("case", input)
             when (profile) {
-                "E01", "E02" -> Unit
+                "E01", "E02" -> if(canvas){
+                    val plan=NexusVisualReview.controls(f)
+                    row.put("canvas",plan).put("target",NexusVisualReview.condition(plan))
+                }
                 "E03" -> {
                     val dimensions = numbers(f[3], if (whole) 7 else 3)
                     require(dimensions.all { it >= 0.0 } && dimensions.take(3).any { it > 0.0 })
@@ -339,26 +368,38 @@ internal object NexusSealedCases {
                     row.put("target", facts)
                 }
             }
-            parsed.add(Case(row, if (needsMedia) requiredText(f.last(), 254) else null))
+            parsed.add(Case(row, if (needsMedia) requiredText(f.last(), 254) else null,
+                if(canvas&&f.size==7)requiredText(f[3],254) else null))
         }
         require(families.size >= 12) { "Include at least 12 independent families. This is the intake minimum, not a qualification guarantee." }
         require(profile != "E06" || (speech && singing)) { "Include both speech and singing" }
         require(profile != "E09" || relational) { "Include a relational assertion" }
-        val used = parsed.mapNotNull { it.filename }
+        val used = parsed.flatMap { listOfNotNull(it.filename,it.before) }
         require(used.size == used.toSet().size && used.toSet() == filesByName.keys) {
-            "Select exactly one distinct reference for each row and match its filename"
+            "Select each named file once. Edits require both a BEFORE and an AFTER file."
         }
 
         val rows = JSONArray()
         val originalHashes = mutableSetOf<String>()
         val projectionHashes = mutableSetOf<String>()
         val dir = if (used.isNotEmpty()) mediaDirectory(c) else null
-        for ((row, filename) in parsed) {
+        for ((row, filename, before) in parsed) {
             signal.throwIfCanceled()
             if (filename != null) {
                 val uri = filesByName.getValue(filename)
                 val (source, projection) = if (profile in setOf("E01", "E02", "E08")) {
-                    val view = NexusVisualKnowledge.projection(c, uri, signal, review = profile != "E08")
+                    val view = if(canvas){
+                        val plan=row.getJSONObject("canvas")
+                        val after=canvasOriginal(c,checkNotNull(dir),uri,plan,signal)
+                        if(before!=null){
+                            val original=canvasOriginal(c,checkNotNull(dir),filesByName.getValue(before),plan,signal)
+                            require(originalHashes.add(original.getString("sha256"))&&original.getString("raw")!=after.getString("raw")){
+                                "Use distinct original files with a visible correction"
+                            }
+                            plan.put("before",original.getString("raw")).put("original",original.getString("sha256"))
+                        }
+                        after
+                    }else NexusVisualKnowledge.projection(c, uri, signal, review = profile != "E08")
                     val projection = if (profile == "E08") {
                         JSONObject().put("image", NexusProductionComparison.localizationTensor(view))
                     } else {
@@ -367,7 +408,8 @@ internal object NexusSealedCases {
                         require(rgba.length == 8192 && rgba.chunked(8).all { it.endsWith("ff") }) {
                             "Choose an opaque image reference"
                         }
-                        JSONObject().put("target", JSONObject().put("rgba", rgba).put("detail",view.getJSONObject("detail")))
+                        JSONObject().put("target", JSONObject().put("rgba", rgba).put("detail",view.getJSONObject("detail"))
+                            .apply{if(canvas)put("raw",view.getString("raw"))})
                     }
                     view.getString("sha256") to projection
                 } else if(profile=="E04"){

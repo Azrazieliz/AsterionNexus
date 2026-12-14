@@ -217,7 +217,7 @@ def check():
         assert f'"{destination}" to listOf(' in shell, "Primary navigation must expose every destination"
     assert 'onClick={showMore=false;select(target,choice)}' in nav
     assert '"Transfers"->"Downloads"' in nav and '"Activity"->"Automation"' in nav
-    downloads=workspace.split("private fun NexusUnifiedTransfers(",1)[1].split("private val cloudPreviewSlots",1)[0]
+    downloads=workspace.split("private fun NexusUnifiedTransfers(",1)[1].split("private fun NexusCloudContentTile(",1)[0]
     assert 'var filter by rememberSaveable{mutableStateOf("Board")}' in downloads
     board=(APP/"java/com/asterion/nexus/NexusDownloadBoardPolicy.kt").read_text(encoding="utf-8")
     assert 'downloading&&!storageStage' in board and 'isBoardRow(row.downloading,row.storageStage)' in board, "Only genuine downloads appear on the board"
@@ -227,8 +227,14 @@ def check():
     assert 'val snapshot=ledger' in recent and 'else snapshot.rows(filter)' in recent
     assert 'snapshot.rows("All").filter{it.key=="nexus-direct:"+focusedJob}' in recent, "Selected direct job is found by its own exact ID in the same snapshot"
     assert 'NexusDownloadBoardPolicy.project(UnifiedDownloadsUi.snapshotForNexus(ctx))' in recent
-    assert 'totalsForNexus' not in recent and 'UnifiedDownloadsUi.totalsForNexus(ctx)' in history
-    assert 'counts.filterKeys{it!="TeraBox"}.values' in history, "Historical acquisitions exclude storage"
+    # Full source counts are independent from the bounded per-state history.
+    # Never rescan every video descriptor on a live byte event.
+    sources=(APP/"java/com/azrael/pixivdumpsync/UnifiedDownloadsUi.kt").read_text(encoding="utf-8")
+    assert "UnifiedDownloadsUi.sourceLedgerForNexus(ctx,checkStorage)" in recent
+    assert 'sourceHistory' in history and 'recorded.acquisitions' in history
+    assert 'counts.filterKeys{it!="TeraBox"}' in sources and 'if(recheckStorage)db.missingSavedCount() else 0' in sources
+    assert 'if(filter=="Board")active' in recent and 'snapshot.rows("Board").filter(::moving)' in recent
+    assert 'inspectStorage=true;historyEvents.trySend(Unit)' in history and 'full?.downloaded' in recent
     assert all(f'snapshot.count("{name}")' in recent for name in ("Downloaded","Failed","Queued","Needs action"))
     assert 'if(fresh) rows(filter).size else null' in board and 'ledger=ledger.failed()' in recent
     assert '"HELD","PAUSED" -> "Needs action"' in board and 'if(row.state!="DONE" || row.hasAction)' in board

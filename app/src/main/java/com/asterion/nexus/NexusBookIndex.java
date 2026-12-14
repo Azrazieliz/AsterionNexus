@@ -540,6 +540,37 @@ public final class NexusBookIndex {
             return coverageStatus(c.getString(0),c.getInt(1),c.getInt(2),c.getInt(4),c.getString(3));
         }finally{helper.close();}
     }
+    /** Exact private index pages may back a plain-text reader only after
+     * the complete local original and contiguous text projection exist.
+     * Never substitute OCR, a draft translation, or a remote-only locator. */
+    int completedPlainPages(String sha){
+        if(sha==null||!sha.matches("[a-f0-9]{64}"))return 0;
+        DB helper=new DB(app);
+        String query="SELECT b.chapter_count FROM books b WHERE b.sha=? AND b.mime='text/plain' "+
+            "AND b.state IN ('complete','partial') AND b.chapter_count>0 AND b.next_chapter=b.chapter_count "+
+            "AND b.chapter_count=(SELECT count(*) FROM chapters c JOIN book_text ON book_text.docid=c.rowid "+
+            "WHERE c.sha=b.sha AND c.chapter>=0 AND c.chapter<b.chapter_count AND c.source_method='native_text' "+
+            "AND c.coverage IN ('native_text','empty') AND c.characters BETWEEN 0 AND 32768)";
+        try(Cursor row=helper.getReadableDatabase().rawQuery(query,new String[]{sha})){
+            return row.moveToFirst()?row.getInt(0):0;
+        }finally{helper.close();}
+    }
+    String completedPlainPage(String sha,int count,int page)throws IOException{
+        if(count<=0||page<0||page>=count)throw new IOException("Text page outside the completed index");
+        DB helper=new DB(app);
+        try(Cursor row=helper.getReadableDatabase().rawQuery(
+            "SELECT book_text.body,c.characters FROM books b JOIN chapters c ON c.sha=b.sha "+
+                "JOIN book_text ON book_text.docid=c.rowid WHERE b.sha=? AND b.mime='text/plain' "+
+                "AND b.state IN ('complete','partial') AND b.chapter_count=? AND b.next_chapter=b.chapter_count "+
+                "AND c.chapter=? AND c.source_method='native_text' AND c.coverage IN ('native_text','empty') "+
+                "AND c.characters BETWEEN 0 AND 32768",
+            new String[]{sha,Integer.toString(count),Integer.toString(page)})){
+            if(!row.moveToFirst()||row.isNull(0))throw new IOException("Text index changed; reopen the original");
+            String body=row.getString(0);
+            if(body.length()!=row.getInt(1)||body.length()>32768)throw new IOException("Inconsistent indexed reading page");
+            return body;
+        }finally{helper.close();}
+    }
     private void mark(String sha,String state,String error,int chapter,int total){
         DB helper=new DB(app);
         try{

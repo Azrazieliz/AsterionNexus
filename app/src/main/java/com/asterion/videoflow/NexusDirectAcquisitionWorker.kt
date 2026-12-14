@@ -21,6 +21,7 @@ import com.asterion.nexus.NexusLibraryProvider
 import com.asterion.nexus.NexusRegistry
 import com.azrael.pixivdumpsync.DownloadStateSignals
 import com.azrael.pixivdumpsync.DirectRetryVault
+import com.azrael.galleryflow.SelectedPageTransfer
 import java.net.URI
 import java.util.UUID
 import java.util.concurrent.TimeUnit
@@ -37,19 +38,38 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
         }
         val root=try{inputData.getString("originalJob")?.let(UUID::fromString)?:id}
         catch(e:IllegalArgumentException){return Result.failure(workDataOf("problem" to "Direct request identity is invalid."))}
-        val admission=NexusDirectAcquisition.admissionProblem(address)
-        if(admission!=null)return Result.failure(workDataOf("problem" to admission))
+        val selected=try{SelectedPageTransfer.parse(address)}catch(_:Exception){
+            return Result.failure(workDataOf("problem" to "Selected item is no longer supported. Check its provider."))
+        }
+        if(selected==null)NexusDirectAcquisition.admissionProblem(address)?.let{
+            return Result.failure(workDataOf("problem" to it))
+        }
         if(!com.azrael.pixivdumpsync.AppPower.enabled(app))return Result.retry()
         return try{
             val manager=app.getSystemService(NotificationManager::class.java)
             manager.createNotificationChannel(NotificationChannel(CHANNEL,"Direct downloads",NotificationManager.IMPORTANCE_LOW))
             val notification=Notification.Builder(app,CHANNEL).setSmallIcon(android.R.drawable.stat_sys_download)
-                .setContentTitle("Nexus · Direct download").setContentText(title(address))
+                .setContentTitle(if(selected==null)"Nexus · Direct download" else "Nexus · Selected item").setContentText(title(address))
                 .setVisibility(Notification.VISIBILITY_PRIVATE)
                 .setContentIntent(com.asterion.nexus.NexusDownloadNotice.open(app,id))
                 .setOngoing(true).build()
             setForegroundAsync(ForegroundInfo(0x40000000 or (id.hashCode() and 0x3fffffff),
                 notification,ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)).get(15,TimeUnit.SECONDS)
+            if(selected!=null){
+                var last=0L
+                var previous=-1L
+                val saved=SelectedPageTransfer.acquire(app,selected,root,{isStopped}){received,expected->
+                    val now=android.os.SystemClock.elapsedRealtime()
+                    if(received<0L||previous<0L||received<previous||received==expected||now-last>=1000L){
+                        setProgressAsync(transferProgress(received,expected,received>0))
+                        last=now;previous=received
+                        DownloadStateSignals.changed(app)
+                    }
+                }
+                return Result.success(workDataOf("uri" to saved.first.contentUri,"mime" to saved.first.mimeType,
+                    "bytes" to saved.bytes,"publication" to
+                        "${saved.count} verified · check TeraBox publication separately"))
+            }
             val registry=NexusRegistry(app)
             val origin=origin(root,address)
             var lastAt=0L
@@ -106,7 +126,9 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
         }catch(e:Exception){
             // Reuse the app's keystore-sealed locator for explicit retry only.
             // Exceptions/provider URLs are not echoed into UI or logs.
-            Result.failure(workDataOf("problem" to safeFailure(e),"retrySealedAddress" to sealed))
+            val routeBlocked=selected!=null&&e.message.orEmpty().contains("VPN",true)
+            Result.failure(workDataOf("problem" to safeFailure(e),"routeBlocked" to routeBlocked,
+                "retrySealedAddress" to sealed))
         }finally{
             DownloadStateSignals.changed(app)
         }
@@ -131,6 +153,15 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
             // Fixed messages only; never interpolate publisher URLs or response text.
             val message=e.message.orEmpty()
             return when {
+                e is SelectedPageTransfer.FragmentUnavailable->"This page didn’t identify the selected fragment. Choose an exact item link."
+                e is SelectedPageTransfer.SelectionChanged->"The provider changed the selected page. Check its exact address."
+                e is com.asterion.nexus.GalleryDestinationDeferred->"Check TeraBox access and the saved destination, then retry."
+                e is com.azrael.galleryflow.HttpStatusException&&e.code in setOf(401,403)->
+                    "Check this provider’s authorized account access, then retry."
+                e is com.azrael.galleryflow.HttpStatusException&&e.code==429->"The provider is rate limiting downloads. Retry later."
+                message.contains("VPN",true)->"Choose an authorized Android VPN for this item, then retry."
+                message.contains("No verified originals",true)->"No complete original verified. Check the selected item and module."
+                message.contains("verification in its own browser",true)->"Verify your account in this provider’s own module."
                 message.startsWith("Native media HTTP 401") || message.startsWith("Native media HTTP 403")->
                     "The provider requires access. Check authorization before retrying."
                 message.startsWith("Native media HTTP 429")->"The provider is rate limiting downloads. Retry later."
@@ -152,7 +183,7 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
         internal fun retryable(state:WorkInfo.State,recorded:String?,expected:String)=
             state==WorkInfo.State.FAILED&&!recorded.isNullOrEmpty()&&recorded==expected
         internal fun origin(id:UUID,address:String)="nexus-direct-job:"+id+"\n"+address
-        internal fun title(address:String):String=URI(address).path.substringAfterLast('/')
+        internal fun title(address:String):String=SelectedPageTransfer.parse(address)?.label()?:URI(address).path.substringAfterLast('/')
             .filterNot { it.isISOControl() }.trim().take(100).ifBlank{"Direct original"}
         internal fun title(info:WorkInfo):String=info.tags.singleOrNull{it.startsWith(NAME)}
             ?.removePrefix(NAME)?.ifBlank{"Direct original"} ?: "Direct original"
@@ -170,6 +201,10 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
             NexusDirectAcquisition.admissionProblem(address)?.let{throw IllegalArgumentException(it)}
             val sealed=DirectRetryVault.protect(address)
             return enqueue(context,address,sealed,job,job)
+        }
+        internal fun submitSelected(context:Context,address:String,area:String,job:UUID):UUID{
+            val value=SelectedPageTransfer.request(context,address,area).encoded()
+            return enqueue(context,value,DirectRetryVault.protect(value),job,job)
         }
         /** Retry the exact failed logical request, not a new original. Keep
          * every attempt's WorkManager receipt, but reuse the registry origin.
@@ -190,7 +225,8 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
                 return newer.id
             }
             val address=DirectRetryVault.reveal(sealed)
-            NexusDirectAcquisition.admissionProblem(address)?.let{throw IllegalArgumentException(it)}
+            if(SelectedPageTransfer.parse(address)==null)
+                NexusDirectAcquisition.admissionProblem(address)?.let{throw IllegalArgumentException(it)}
             return enqueue(context,address,sealed,UUID.randomUUID(),root)
         }
         internal fun cancel(context:Context,job:UUID){

@@ -2,6 +2,8 @@ package com.asterion.nexus
 
 import com.asterion.nexus.NexusDownloadMeter.Bytes
 import com.azrael.pixivdumpsync.UnifiedDownloadsUi.NexusQueueEntry
+import com.azrael.pixivdumpsync.UnifiedDownloadsUi.NexusLedgerRead
+import com.azrael.pixivdumpsync.UnifiedDownloadsUi.NexusQueueTotals
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -27,6 +29,30 @@ class NexusDownloadMeterTest {
         assertNull(NexusDownloadMeter.describe(-1,-1,null))
         assertEquals("100 B received  ·  100 B/s",NexusDownloadMeter.describe(100,-1,next["a"]))
         assertNull(NexusDownloadMeter.observe(next,listOf(Bytes("a",1,-1)),2000L).getValue("a").speed)
+    }
+
+    @Test fun runningAloneOrAStoredOffsetNeverCountsAsReceiving(){
+        val a=Bytes("a",500,1000,listOf("Provider","A"))
+        val baseline=NexusDownloadMeter.observe(emptyMap(),listOf(a),0)
+        assertFalse(baseline.getValue("a").moving(0))
+        val moving=NexusDownloadMeter.observe(baseline,listOf(a.copy(received=600)),1000)
+        assertTrue(moving.getValue("a").moving(1000))
+        assertFalse(moving.getValue("a").moving(5001))
+        assertFalse(NexusDownloadMeter.observe(moving,listOf(a.copy(received=1000)),2000).getValue("a").moving(2000))
+        val other=a.copy(received=800,subject=listOf("Provider","B"))
+        assertFalse(NexusDownloadMeter.observe(moving,listOf(other),2000).getValue("a").moving(2000))
+    }
+
+    @Test fun sourceTotalsAreNotTheClippedSampleAndNeverCountPublicationTwice(){
+        val history=NexusLedgerRead(mapOf(
+            "Video" to NexusQueueTotals(3100,77,204,6,10),
+            "TeraBox" to NexusQueueTotals(3100,0,0,0,0),
+            "TeraBox downloads" to NexusQueueTotals(55,3,20,0,1)
+        ),setOf("Gallery"),1234L,false)
+        assertEquals(3155L,history.downloaded)
+        assertEquals(80L,history.failed)
+        assertEquals(224L,history.queued)
+        assertEquals(setOf("Gallery"),history.unavailable)
     }
 
     @Test fun staleActionCannotCrossPublicationTargetOrSavedOriginal() {

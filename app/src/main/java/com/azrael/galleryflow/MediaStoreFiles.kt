@@ -43,7 +43,15 @@ internal object GalleryArchiveRefererPolicy {
     }
 }
 
-class MediaStoreFiles(private val context: Context, private val http: HttpClient) {
+class MediaStoreFiles @JvmOverloads constructor(
+    private val context:Context,
+    private val http:HttpClient,
+    private val checkpoint:()->Boolean=SyncControl::checkpoint,
+    private val selectedScope:String?=null,
+    private val onBytes:((Long,Long?)->Unit)?=null
+) {
+    private fun report(value:String){if(onBytes==null)SyncControl.updateMessage(value)}
+
     private data class StagedFile(
         val file:File,val name:String,val mime:String,val bytes:Long,
         val sha256:String,val averageHash:String?
@@ -57,7 +65,7 @@ class MediaStoreFiles(private val context: Context, private val http: HttpClient
     else "kyora"
 
     private fun route(media:MediaRef,parent:NexusRegistry.GalleryRoute?=null)=
-        NexusCloudPublication.reserveGalleryRoute(context,category(media),sourceIdentity(media),parent)
+        NexusCloudPublication.reserveGalleryRoute(context,category(media),sourceIdentity(media),parent,selectedScope)
 
     private fun pdfFormat(media:MediaRef):String?=
         if(com.azrael.pixivdumpsync.NexusBookOutputPolicy.pdfInput(media.publicationArea,media.mimeHint))
@@ -175,7 +183,7 @@ class MediaStoreFiles(private val context: Context, private val http: HttpClient
                 retained(media,destination)?.let{cleanup();return DownloadOutcome(it,emptyList())}
                 val lease=NexusCloudPublication.requireGalleryTransfer(context,destination)
                 fun checkActive(){
-                    if(!SyncControl.checkpoint()||Thread.currentThread().isInterrupted)throw SyncCancelledException()
+                    if(!checkpoint()||Thread.currentThread().isInterrupted)throw SyncCancelledException()
                     if(lease!=null&&!com.azrael.pixivdumpsync.NduSettings.stillAuthorized(context,lease))
                         throw GalleryDestinationDeferred("Reserved publication account was revoked")
                 }
@@ -208,7 +216,7 @@ class MediaStoreFiles(private val context: Context, private val http: HttpClient
                 val pages=ArrayList<File>()
                 for((index,page) in media.illustratedPages.withIndex()){
                     checkActive()
-                    SyncControl.updateMessage("Preparing illustrated page "+(index+1)+" / "+media.illustratedPages.size)
+                    report("Preparing illustrated page "+(index+1)+" / "+media.illustratedPages.size)
                     val key="%06d".format(java.util.Locale.ROOT,index+1)
                     val receiptFile=android.util.AtomicFile(File(dir,key+".json"))
                     val binding=GalleryTransferJournal.identity(page)
@@ -297,7 +305,7 @@ class MediaStoreFiles(private val context: Context, private val http: HttpClient
     }
 
     fun download(gallery: GalleryMeta, media: MediaRef): DownloadOutcome {
-        if (!SyncControl.checkpoint()) throw SyncCancelledException()
+        if (!checkpoint()) throw SyncCancelledException()
         if(media.source==SourceId.ADAPTIVE){
             com.azrael.pixivdumpsync.NexusBookOutputPolicy.requireAdaptive(media.publicationArea,media.kind,media.mimeHint)
         }
@@ -308,15 +316,15 @@ class MediaStoreFiles(private val context: Context, private val http: HttpClient
         val destination=route(media)
         GalleryTransferJournal.open(context,media).use{journal->
             retained(media,destination)?.let{primary->
-                SyncControl.updateMessage("Recovering verified original receipt · "+gallery.title.take(70))
+                report("Recovering verified original receipt · "+gallery.title.take(70))
                 val members=if(media.kind==MediaKind.ARCHIVE)restoreMembers(media,primary,destination)else emptyList()
                 journal.complete()
                 return DownloadOutcome(primary,members)
             }
-            if(!SyncControl.checkpoint())throw SyncCancelledException()
+            if(!checkpoint())throw SyncCancelledException()
             val lease=NexusCloudPublication.requireGalleryTransfer(context,destination)
             fun checkLease(){
-                if(!SyncControl.checkpoint()||Thread.currentThread().isInterrupted)throw SyncCancelledException()
+                if(!checkpoint()||Thread.currentThread().isInterrupted)throw SyncCancelledException()
                 if(lease!=null&&!com.azrael.pixivdumpsync.NduSettings.stillAuthorized(context,lease))
                     throw GalleryDestinationDeferred("The reserved publication account was revoked; original not redirected")
             }
@@ -328,7 +336,7 @@ class MediaStoreFiles(private val context: Context, private val http: HttpClient
                 val edition=pdfFormat(media)
                 if(edition!=null){
                     checkLease()
-                    SyncControl.updateMessage("Converting verified PDF to "+edition+" · "+gallery.title.take(70))
+                    report("Converting verified PDF to "+edition+" · "+gallery.title.take(70))
                     val output=com.azrael.pixivdumpsync.NexusPdfBookConversion.convert(context,file,gallery.title,edition){
                         checkLease();false
                     }
@@ -344,7 +352,7 @@ class MediaStoreFiles(private val context: Context, private val http: HttpClient
                 val primary=StagedFile(file,received.name,received.mime,received.bytes,received.sha,
                     if(received.mime.startsWith("image/"))averageHash64(file) else null)
                 if(media.kind==MediaKind.ARCHIVE)
-                    SyncControl.updateMessage("Verifying and extracting selected archive · "+gallery.title.take(90))
+                    report("Verifying and extracting selected archive · "+gallery.title.take(90))
                 extracted=when{
                     media.kind!=MediaKind.ARCHIVE->emptyList()
                     isZip(primary.name,primary.mime)->extractZip(media,{file.inputStream()},verifiedFile=file)
@@ -354,7 +362,7 @@ class MediaStoreFiles(private val context: Context, private val http: HttpClient
                     else->emptyList()
                 }
                 checkLease()
-                SyncControl.updateMessage("Saving verified original for cloud publication · "+gallery.title.take(70))
+                report("Saving verified original for cloud publication · "+gallery.title.take(70))
                 val accepted=stage(primary,media,destination)
                 val members=extracted.map{member->
                     checkLease()
@@ -374,11 +382,11 @@ class MediaStoreFiles(private val context: Context, private val http: HttpClient
 
     private fun receiveOriginal(gallery:GalleryMeta,media:MediaRef,journal:GalleryTransferJournal,
                                 checkLease:()->Unit):GalleryTransferJournal.Receipt{
-        SyncControl.updateMessage("Resolving original file · "+gallery.title.take(90))
+        report("Resolving original file · "+gallery.title.take(90))
         var previous=journal.partial(checkLease)
         fun open(pin:GalleryRangePin?):GalleryMediaResponse{
             if(media.source==SourceId.ADAPTIVE)
-                return AdaptiveProviderTransport(context,gallery.canonicalUrl,SyncControl::checkpoint).open(media,pin)
+                return AdaptiveProviderTransport(context,gallery.canonicalUrl,checkpoint).open(media,pin)
             val resolved=if(media.provider.equals("SoraFolder",ignoreCase=true))
                 ResolvedGalleryOriginal(SoraFolderWebResolver(context).resolve(media.url))
             else http.resolveOriginalTarget(media.url,media.referer,media.provider)
@@ -431,7 +439,7 @@ class MediaStoreFiles(private val context: Context, private val http: HttpClient
                     val out=java.io.BufferedOutputStream(raw,128*1024)
                     val buffer=ByteArray(128*1024)
                     while(true){
-                        if(!SyncControl.checkpoint())throw SyncCancelledException()
+                        if(!checkpoint())throw SyncCancelledException()
                         val now=android.os.SystemClock.elapsedRealtime()
                         if(now-lastLeaseCheck>=2_000L){checkLease();lastLeaseCheck=now}
                         val read=response.input.read(buffer,0,minOf(buffer.size.toLong(),chunkRemaining).toInt())
@@ -457,11 +465,12 @@ class MediaStoreFiles(private val context: Context, private val http: HttpClient
                             chunk=MessageDigest.getInstance("SHA-256")
                             chunkRemaining=GalleryTransferJournal.CHUNK_BYTES
                         }
-                        GalleryTransferActivity.received(media,bytes,total)
+                        if(onBytes!=null)onBytes.invoke(bytes,total.takeIf{it>0L})
+                        else GalleryTransferActivity.received(media,bytes,total)
                         if(media.kind!=MediaKind.IMAGE&&now-lastProgress>=2000L){
                             lastProgress=now
                             val extent=if(total>0)" / "+(total/1048576L)+" MiB" else ""
-                            SyncControl.updateMessage("Original transfer · "+(bytes/1048576L)+" MiB"+extent+" · "+gallery.title.take(60))
+                            report("Original transfer · "+(bytes/1048576L)+" MiB"+extent+" · "+gallery.title.take(60))
                         }
                     }
                     out.flush();raw.fd.sync()
@@ -492,7 +501,7 @@ class MediaStoreFiles(private val context: Context, private val http: HttpClient
                 receipt
             }
         }finally{
-            GalleryTransferActivity.finished(media)
+            if(onBytes==null)GalleryTransferActivity.finished(media) else onBytes.invoke(-1L,null)
             journal.discardUncommitted()
         }
     }
@@ -572,7 +581,7 @@ class MediaStoreFiles(private val context: Context, private val http: HttpClient
             temp.outputStream().buffered().use{output->
                 val buffer=ByteArray(128*1024)
                 while(true){
-                    if(!SyncControl.checkpoint())throw SyncCancelledException()
+                    if(!checkpoint())throw SyncCancelledException()
                     val read=source.read(buffer)
                     if(read<0)break
                     if(read==0)continue
@@ -608,7 +617,7 @@ class MediaStoreFiles(private val context: Context, private val http: HttpClient
             val out = mutableListOf<StagedMember>()
             var extractedIndex = 0
             for (header in zip.fileHeaders) {
-                if (!SyncControl.checkpoint()) throw SyncCancelledException()
+                if (!checkpoint()) throw SyncCancelledException()
                 if (header.isDirectory) continue
                 val entryName = header.fileName.replace('\\', '/')
                 val ext = entryName.substringAfterLast('.', "").lowercase()
@@ -673,7 +682,7 @@ class MediaStoreFiles(private val context: Context, private val http: HttpClient
                 var extractedIndex = 0
 
                 while (true) {
-                    if (!SyncControl.checkpoint()) throw SyncCancelledException()
+                    if (!checkpoint()) throw SyncCancelledException()
                     val header = opened.nextFileHeader() ?: break
                     if (header.isDirectory) continue
 
@@ -737,7 +746,7 @@ class MediaStoreFiles(private val context: Context, private val http: HttpClient
         file.outputStream().buffered().use{output->
             val buffer=ByteArray(DEFAULT_BUFFER_SIZE*4)
             while(true){
-                if(!SyncControl.checkpoint())throw SyncCancelledException()
+                if(!checkpoint())throw SyncCancelledException()
                 val read=input.read(buffer)
                 if(read<0)break
                 if(read==0)continue

@@ -12,12 +12,14 @@ import java.io.File
  * previous row across region boundaries, including the last partial strip. */
 internal object NexusReferenceDetail {
     @Suppress("DEPRECATION")
-    fun measure(file: File, signal: CancellationSignal): JSONObject {
+    fun measure(file: File, signal: CancellationSignal, raster: java.io.OutputStream? = null): JSONObject {
         val decoder = requireNotNull(BitmapRegionDecoder.newInstance(file.path, false))
         try {
             val w = decoder.width
             val h = decoder.height
             require(w in 16..1048576 && h in 16..1048576)
+            if (raster != null) NexusCanvasCapacity.pixels(w, h)
+            val rgba = if (raster != null) ByteArray(Math.multiplyExact(w, 4)) else null
             val cells = Array(256) { LongArray(7) }
             val above = IntArray(w)
             val row = IntArray(w)
@@ -42,6 +44,12 @@ internal object NexusReferenceDetail {
                             val r = pixel ushr 16 and 255
                             val g = pixel ushr 8 and 255
                             val b = pixel and 255
+                            if (rgba != null) {
+                                rgba[4*x] = r.toByte()
+                                rgba[4*x+1] = g.toByte()
+                                rgba[4*x+2] = b.toByte()
+                                rgba[4*x+3] = (-1).toByte()
+                            }
                             val l = (54 * r + 183 * g + 19 * b + 128) ushr 8
                             val cell = cells[(16 * y / h) * 16 + 16 * x / w]
                             cell[0]++
@@ -54,6 +62,7 @@ internal object NexusReferenceDetail {
                             left = l
                             above[x] = l
                         }
+                        if (rgba != null) checkNotNull(raster).write(rgba)
                     }
                 } finally { bitmap.recycle() }
                 top = bottom

@@ -42,7 +42,7 @@ internal object NexusVisualKnowledge {
     }
     fun label(row:JSONObject)=row.getString("profile")+" · "+row.optString("title",row.getString("namespace")).take(80)+" · "+row.getString("revision").take(10)
 
-    fun projection(c:Context,uri:Uri,signal:CancellationSignal,detail:Boolean=false,review:Boolean=false):JSONObject{
+    fun projection(c:Context,uri:Uri,signal:CancellationSignal,detail:Boolean=false,review:Boolean=false,sealedPlan:JSONObject?=null,raster:java.io.OutputStream?=null):JSONObject{
         val tmp=File.createTempFile("study-",null,c.cacheDir)
         try{
             val digest=MessageDigest.getInstance("SHA-256")
@@ -55,7 +55,9 @@ internal object NexusVisualKnowledge {
                         val n=input.read(block)
                         if(n<0)break
                         size+=n
-                        require(size<=128L*1024*1024||uri.scheme=="file"){"Original exceeds 128 MiB"}
+                        if(size==n.toLong()||size/(4L shl 20)!=(size-n)/(4L shl 20)){
+                            require(NexusPhoneBudget.spendable(tmp.parentFile?:c.cacheDir)>=(4L shl 20)){"Preserve the private storage reserve"}
+                        }
                         digest.update(block,0,n)
                         output.write(block,0,n)
                     }
@@ -64,6 +66,13 @@ internal object NexusVisualKnowledge {
             val options=BitmapFactory.Options().apply{inJustDecodeBounds=true}
             BitmapFactory.decodeFile(tmp.path,options)
             require(options.outWidth in 1..1048576&&options.outHeight in 1..1048576){"Unsupported image dimensions"}
+            if(sealedPlan!=null){
+                require(review&&raster!=null&&options.outWidth==sealedPlan.getInt("width")&&options.outHeight==sealedPlan.getInt("height")){
+                    "The held original must match the requested frame exactly"
+                }
+                val bytes=NexusCanvasCapacity.pixels(options.outWidth,options.outHeight)*4L
+                require(NexusPhoneBudget.spendable(c.noBackupFilesDir)>=bytes){"Insufficient room for the sealed raster and storage reserve"}
+            }else require(raster==null)
             options.inJustDecodeBounds=false
             options.inSampleSize=1
             while(maxOf(options.outWidth,options.outHeight)/options.inSampleSize>512)options.inSampleSize*=2
@@ -85,7 +94,7 @@ internal object NexusVisualKnowledge {
             }
             return try{
                 JSONObject().put("sha256",p.hex(digest.digest())).put("rgba",project(32))
-                    .apply{if(detail)put("detailRgba",project(64));if(review)put("detail",NexusReferenceDetail.measure(tmp,signal))}
+                    .apply{if(detail)put("detailRgba",project(64));if(review)put("detail",NexusReferenceDetail.measure(tmp,signal,raster))}
                 .put("width",options.outWidth).put("height",options.outHeight)
             }finally{bitmap.recycle()}
         }finally{tmp.delete()}

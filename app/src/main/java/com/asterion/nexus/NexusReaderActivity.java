@@ -89,6 +89,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
     private String sourceKey;
     private byte[] document;
     private String plainText;
+    private boolean indexedPlain;
     private NexusSpreadsheet spreadsheet;
     private JSONArray archiveEntries;
      private int layoutMode=0;
@@ -764,9 +765,22 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                 spreadsheet=NexusSpreadsheet.open(readBounded(source,24*1024*1024),csv);
                 count=spreadsheet.count();
             } else if(mode==4){
-                byte[] raw=readBounded(source,24*1024*1024);
-                plainText=NexusOfficeDocuments.text(raw,getIntent().getType(),getIntent().getStringExtra("title"));
-                count=(plainText.length()+32767)/32768;
+                indexedPlain=false;
+                if(canonicalSha!=null&&"text/plain".equals(getIntent().getType())){
+                    var registry=new NexusRegistry(this);
+                    var item=NexusLibraryProvider.selectedOriginal(this,source);
+                    if(registry.localPresent(item)){
+                        int available=new NexusBookIndex(this).completedPlainPages(canonicalSha);
+                        if(available>0){count=available;indexedPlain=true;plainText=null;}
+                        else if(item.length>24L*1024*1024)
+                            throw new IOException("Large text original: finish its private Book index in File information, then reopen.");
+                    }
+                }
+                if(!indexedPlain){
+                    byte[] raw=readBounded(source,24*1024*1024);
+                    plainText=NexusOfficeDocuments.text(raw,getIntent().getType(),getIntent().getStringExtra("title"));
+                    count=(plainText.length()+32767)/32768;
+                }
             } else if(mode==3){
                 document=readBounded(source,24*1024*1024);
                 count=(RichDocxPreview.blockCount(document)+35)/36;
@@ -1192,8 +1206,17 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                 } else if(mode==7){
                     showHtml(spreadsheet.html(index),"https://fg-assets.invalid/",index,generation);
                 } else if(mode==4){
-                    int start=index*32768,end=Math.min(plainText.length(),start+32768);
-                    showHtml("<html><meta name='viewport' content='width=device-width, initial-scale=1'><body style='white-space:pre-wrap;overflow-wrap:anywhere;padding:16px;font:18px/1.6 sans-serif'>"+safeHtml(plainText.substring(start,end))+"</body></html>","https://fg-assets.invalid/",index,generation);
+                    String page;
+                    if(indexedPlain){
+                        var selected=NexusLibraryProvider.selectedOriginal(this,source);
+                        if(!canonicalSha.equals(selected.sha256)||!new NexusRegistry(this).localPresent(selected))
+                            throw new IOException("The registered original is no longer available offline");
+                        page=new NexusBookIndex(this).completedPlainPage(canonicalSha,count,index);
+                    }else{
+                        int start=index*32768,end=Math.min(plainText.length(),start+32768);
+                        page=plainText.substring(start,end);
+                    }
+                    showHtml("<html><meta name='viewport' content='width=device-width, initial-scale=1'><body style='white-space:pre-wrap;overflow-wrap:anywhere;padding:16px;font:18px/1.6 sans-serif'>"+safeHtml(page)+"</body></html>","https://fg-assets.invalid/",index,generation);
                 } else if(mode==3){
                     JSONArray chunks=new JSONArray(RichDocxPreview.window(document,index*36,36));
                     StringBuilder html=new StringBuilder("<html><meta name='viewport' content='width=device-width, initial-scale=1'><style>body{background:#f4f2ed;color:#151721;font:17px/1.6 sans-serif;padding:18px}img{max-width:100%}table{max-width:100%;overflow:auto}</style>");

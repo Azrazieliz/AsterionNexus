@@ -688,6 +688,13 @@ private fun NexusUnifiedSearch(onLibraryRefresh:()->Unit){
         val input=term.trim()
         val query=if(input.startsWith("www.",true))"https://$input" else input
         if(query!=input)term=query
+        if(ctx is NexusPremiumHomeActivity&&AsterionSearchHub.isDirectAddress(query)&&
+            (onlineMode==8||'?' in query||'#' in query)){
+            // Never send a selected locator to a search engine, strip its
+            // arguments or turn it into a persistent registration.
+            reviewVideo=true
+            return
+        }
         if(onlineMode==8){
             if(AsterionSearchHub.isDirectAddress(query)||query.length !in 2..180){
                 status="Enter 2–180 characters of search text, not a private or signed URL";return
@@ -709,7 +716,7 @@ private fun NexusUnifiedSearch(onLibraryRefresh:()->Unit){
             !AdaptiveProviderActions.isMediaDescription(query)){
             // Search itself is not a request to start a transfer.
             if(ctx is NexusPremiumHomeActivity)reviewVideo=true
-            else status="Open Add a link in Downloading to confirm the video transfer"
+            else status="Open Add a link in Downloads to confirm the video transfer"
             return
         }
         if(!checkedRegistered&&com.azrael.galleryflow.AdaptiveProviderUrl.parse(query)!=null){
@@ -748,6 +755,11 @@ private fun NexusUnifiedSearch(onLibraryRefresh:()->Unit){
         }
         val providerUrl = AdaptiveProviderActions.supports(query)
         val directAddress = AsterionSearchHub.isDirectAddress(query)
+        if(directAddress&&ctx is NexusPremiumHomeActivity&&chosenModule==null&&
+            (providerUrl||NexusSelectedLink.plan(query).route!=NexusSelectedLink.Route.UNSUPPORTED)){
+            reviewVideo=true
+            return
+        }
         if(providerUrl&&AdaptiveProviderActions.websiteAddress(query)==null){
             status=AdaptiveProviderActions.CLEAN_WEBSITE
             return
@@ -776,7 +788,7 @@ private fun NexusUnifiedSearch(onLibraryRefresh:()->Unit){
             }
             val area=when{
                 AdultGalleryActions.isAlbum(query,query)->"ADULT"
-                ApprovedCosplayActions.isGalleryPage(query)->"COSPLAY"
+                ApprovedCosplayActions.isApprovedSelection(query)->"COSPLAY"
                 SelectedVideoRouter.isSelectedVideo("VIDEOS",query)->"VIDEOS"
                 else->null
             }
@@ -1868,6 +1880,45 @@ private fun NexusUnifiedTransfers(){
     var showCounts by rememberSaveable{mutableStateOf(false)}
     var readings by remember(ctx){mutableStateOf(emptyMap<String,NexusDownloadMeter.Reading>())}
     val lifecycleOwner=androidx.lifecycle.compose.LocalLifecycleOwner.current
+    var measuredAt by remember(ctx){mutableLongStateOf(0L)}
+    // Even a slow or blocked provider cannot keep a stale transfer on the board.
+    LaunchedEffect(readings){
+        while(true){
+            val now=android.os.SystemClock.elapsedRealtime()
+            measuredAt=now
+            val expiry=readings.values.mapNotNull{it.lastAdvance?.plus(4001L)}.filter{it>now}.minOrNull()?:break
+            delay(expiry-now)
+        }
+    }
+    val historyEvents=remember(ctx){Channel<Unit>(Channel.CONFLATED)}
+    var inspectStorage by remember(ctx){mutableStateOf(false)}
+    var sourceHistory by remember(ctx){mutableStateOf<UnifiedDownloadsUi.NexusLedgerRead?>(null)}
+    var historyFailed by remember(ctx){mutableStateOf(false)}
+    var readingHistory by remember(ctx){mutableStateOf(false)}
+    LaunchedEffect(ctx,lifecycleOwner,historyEvents){
+        lifecycleOwner.lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED){
+            try{
+                while(true){
+                    val checkStorage=inspectStorage
+                    inspectStorage=false
+                    readingHistory=true
+                    try{
+                        sourceHistory=kotlinx.coroutines.runInterruptible(Dispatchers.IO){
+                            UnifiedDownloadsUi.sourceLedgerForNexus(ctx,checkStorage)
+                        }
+                        historyFailed=false
+                    }catch(cancel:CancellationException){throw cancel}
+                    catch(_:Exception){historyFailed=true}
+                    finally{readingHistory=false}
+                    withTimeoutOrNull(90_000L){historyEvents.receive()}
+                    if(!inspectStorage)delay(1500)
+                }
+            }finally{
+                sourceHistory=null;historyFailed=false;readingHistory=false;inspectStorage=false
+                historyEvents.tryReceive()
+            }
+        }
+    }
     var pendingPower by remember{mutableStateOf<Boolean?>(null)}
     var changingPower by remember{mutableStateOf(false)}
     val pendingCommands=remember{mutableStateMapOf<String,Long>()}
@@ -1909,6 +1960,7 @@ private fun NexusUnifiedTransfers(){
             try{
                 // Exactly one outstanding database read; events arriving during it
                 // coalesce. A missed native notification is recovered by 3s polling.
+                var priorStates:Map<String,String>?=null
                 while(true){
                     refreshing=true
                     val read=++readNumber
@@ -1922,9 +1974,15 @@ private fun NexusUnifiedTransfers(){
                                     storageStage=row.isStorageStage,hasAction=row.perform!=null,savedUri=row.savedUri)
                             }
                         }
+                        val currentStates=ledger.rows("All").filterNot{it.isStorageStage}.associate{it.key to it.state}
+                        if(priorStates!=null&&priorStates!=currentStates)historyEvents.trySend(Unit)
+                        priorStates=currentStates
+                        val sampledAt=android.os.SystemClock.elapsedRealtime()
                         readings=NexusDownloadMeter.observe(readings,ledger.rows("Board").map{
-                            NexusDownloadMeter.Bytes(it.key,it.transferred,it.expected)
-                        },android.os.SystemClock.elapsedRealtime())
+                            NexusDownloadMeter.Bytes(it.key,it.transferred,it.expected,
+                                listOf(it.source,it.title,it.destination,it.routeSite,it.mime))
+                        },sampledAt)
+                        measuredAt=sampledAt
                         pendingCommands.filterValues{it<read}.keys.forEach{pendingCommands.remove(it)}
                         if(!changingPower)powered=com.azrael.pixivdumpsync.AppPower.enabled(ctx)
                     }catch(cancel:CancellationException){throw cancel}
@@ -1964,7 +2022,11 @@ private fun NexusUnifiedTransfers(){
     val latestReadOk=snapshot.fresh
     val loaded=snapshot.loaded
     val selectedJob=filter=="Selected job"&&focusedJob!=null
+    fun moving(row:UnifiedDownloadsUi.NexusQueueEntry):Boolean=
+        latestReadOk&&row.isDownloading&&readings[row.key]?.moving(measuredAt)==true
+    val active=snapshot.rows("Board").filter(::moving)
     val visible=if(selectedJob)snapshot.rows("All").filter{it.key=="nexus-direct:"+focusedJob}
+        else if(filter=="Board")active
         else snapshot.rows(filter)
     val status=when{
         latestReadOk->"Showing "+snapshot.rows("All").size+" recent download records"
@@ -1975,7 +2037,6 @@ private fun NexusUnifiedTransfers(){
     androidx.activity.compose.BackHandler(enabled=filter!="Board"&&issueDetails==null&&pendingRemove==null&&!showCounts){
         selectView("Board")
     }
-    val active=snapshot.rows("Board")
     val activeCount=snapshot.count("Active")
     var transferOptions by remember(openVersion){mutableStateOf(false)}
     val chromeVisible=LocalNexusChromeVisible.current
@@ -2001,7 +2062,7 @@ private fun NexusUnifiedTransfers(){
                     else NexusPublicationFolders.showMappings(ctx,account)
                 })
                 DropdownMenuItem(text={Text("Source ledger counts")},onClick={transferOptions=false;showCounts=true})
-                DropdownMenuItem(text={Text("Refresh")},enabled=!refreshing,onClick={transferOptions=false;refresh()})
+                DropdownMenuItem(text={Text("Refresh")},enabled=!refreshing,onClick={transferOptions=false;refresh();historyEvents.trySend(Unit)})
                 if(status.isNotBlank())DropdownMenuItem(text={Text(status)},enabled=false,onClick={})
             }
             }
@@ -2033,29 +2094,40 @@ private fun NexusUnifiedTransfers(){
                                 !powered->"Acquisition paused · existing work may be stopping"
                                 selectedJob->"Tracking your selected original"
                                 active.isNotEmpty()->"${active.size} original${if(active.size==1)"" else "s"} receiving bytes"
-                                (activeCount?:0)>0->"Preparing or verifying originals"
+                                (activeCount?:0)>0->"Active work · no recent byte movement confirmed"
                                 (snapshot.count("Queued")?:0)>0->"Waiting for a download worker"
                                 else->"No originals receiving bytes"
                             },fontSize=12.sp,color=C_MUTED)
                         }
                         DownloadOptions()
                     }
-                    // Every metric opens the same records it counted. The
-                    // complete source ledger is only in the options menu.
-                    Text("Recent records",color=C_MUTED,fontSize=11.sp,modifier=Modifier.padding(top=3.dp))
+                    val full=sourceHistory?.takeIf{it.counts.isNotEmpty()&&!historyFailed}
+                    val time=full?.let{android.text.format.DateFormat.getTimeFormat(ctx).format(java.util.Date(it.at))}
+                    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                        Text(when{
+                            full==null&&readingHistory->"Reading source ledgers…"
+                            full==null->"Retained counts unavailable"
+                            full.unavailable.isNotEmpty()->"Partial source records · $time"
+                            full.checkedStorage->"Stored records · checked $time"
+                            else->"Retained source records · $time"
+                        },Modifier.weight(1f),style=MaterialTheme.typography.labelMedium,color=C_MUTED)
+                        TextButton(onClick={showCounts=true}){Text("By source")}
+                    }
                     val values=listOf(
-                        Triple("Downloaded",snapshot.count("Downloaded"),Color(0xFF91C4AC)),
-                        Triple("Failed",snapshot.count("Failed"),Color(0xFFE5A19A)),
-                        Triple("Queued",snapshot.count("Queued"),C_SILVER))
+                        Triple("Downloaded",full?.downloaded,Color(0xFF91C4AC)),
+                        Triple("Failed",full?.failed,Color(0xFFE5A19A)),
+                        Triple("Queued",full?.queued,C_SILVER))
+                    val recent=mapOf("Downloaded" to snapshot.count("Downloaded"),"Failed" to snapshot.count("Failed"),
+                        "Queued" to snapshot.count("Queued"))
                     // A single ledger strip, not a row of cards. At large type
                     // each category gets its own line rather than a clipped label.
                     val stacked=LocalDensity.current.fontScale>1.3f ||
                         androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp<360
-                    @Composable fun Metric(value:Triple<String,Int?,Color>,modifier:Modifier){
+                    @Composable fun Metric(value:Triple<String,Long?,Color>,modifier:Modifier){
                         val (label,count,tint)=value
                         val selected=filter==label
                         Column(modifier.heightIn(min=56.dp)
-                            .clickable(onClickLabel="Show $label"){selectView(label)}
+                            .clickable(onClickLabel="Show recent $label records"){selectView(label)}
                             .padding(vertical=4.dp)){
                             if(stacked)Row(Modifier.fillMaxWidth().padding(vertical=8.dp),
                                 verticalAlignment=Alignment.CenterVertically){
@@ -2065,6 +2137,8 @@ private fun NexusUnifiedTransfers(){
                                 Text(count?.toString()?:"—",color=tint,style=MaterialTheme.typography.headlineSmall)
                                 Text(label,color=C_TEXT,style=MaterialTheme.typography.labelMedium)
                             }
+                            Text("Recent · "+(recent[label]?.toString()?:"—"),color=C_MUTED,
+                                style=MaterialTheme.typography.labelSmall)
                             Spacer(Modifier.height(6.dp))
                             HorizontalDivider(color=if(selected)tint else C_BORDER,thickness=if(selected)2.dp else 1.dp)
                         }
@@ -2073,6 +2147,8 @@ private fun NexusUnifiedTransfers(){
                     else Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(12.dp)){
                         values.forEach{Metric(it,Modifier.weight(1f))}
                     }
+                    if(filter in recent)Text("Recent records"+" · tap By source for retained counts",
+                        color=C_MUTED,style=MaterialTheme.typography.bodySmall)
                     FlowRow(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
                         val needsAction=snapshot.count("Needs action")
                         TextButton(onClick={selectView("Needs action")}){
@@ -2126,7 +2202,11 @@ private fun NexusUnifiedTransfers(){
                     HorizontalDivider(color=C_BORDER)
                     Spacer(Modifier.height(12.dp))
                     val stateLabel=when(item.state){
-                        "ACTIVE"->if(item.isDownloading)"Downloading" else "Preparing or verifying"
+                        "ACTIVE"->when{
+                            moving(item)->"Downloading"
+                            item.isDownloading->"Waiting for byte movement"
+                            else->"Preparing or verifying"
+                        }
                         "DONE"->if(item.isStorageStage)"Saved to TeraBox" else "Downloaded"
                         "HELD"->"Needs action"
                         "PAUSED"->"Paused"
@@ -2152,7 +2232,11 @@ private fun NexusUnifiedTransfers(){
                             maxLines=2,overflow=TextOverflow.Ellipsis)
                     }
                     if(item.detail.isNotBlank()&&(item.state!="DONE"||item.key.startsWith("nexus-direct:")||item.perform!=null))
-                        Text(if(item.routeBlocked)"Authorized network route required" else item.detail,
+                        Text(when{
+                            item.routeBlocked->"Authorized network route required"
+                            item.isDownloading&&!moving(item)->"Worker active · no recent byte movement confirmed"
+                            else->item.detail
+                        },
                             color=if(item.state=="FAILED")NexusVisual.error else C_MUTED,
                             style=MaterialTheme.typography.bodySmall,maxLines=2,overflow=TextOverflow.Ellipsis,
                             modifier=Modifier.padding(top=4.dp))
@@ -2162,7 +2246,7 @@ private fun NexusUnifiedTransfers(){
                     val measured=if(item.isStorageStage&&item.state!="DONE")
                         item.expected.takeIf{it>0}?.let{"Original · "+NexusDownloadMeter.size(it)}
                     else NexusDownloadMeter.describe(item.transferred,item.expected,
-                        readings[item.key].takeIf{item.isDownloading&&latestReadOk})
+                        readings[item.key].takeIf{moving(item)})
                     if(measured!=null||progress!=null)FlowRow(Modifier.fillMaxWidth().padding(top=8.dp),
                         horizontalArrangement=Arrangement.SpaceBetween){
                         if(measured!=null)Text(measured,color=C_TEXT,style=MaterialTheme.typography.bodySmall)
@@ -2215,7 +2299,7 @@ private fun NexusUnifiedTransfers(){
             if(visible.isEmpty()&&!selectedJob)item{
                 Text(if(!loaded&&refreshing)"Reading download records…"
                     else if(!latestReadOk)"Download records unavailable"
-                    else if(filter=="Board"&&(activeCount?:0)>0)"Source work is running. Open Active work for preparation and verification."
+                    else if(filter=="Board"&&(activeCount?:0)>0)"No recent byte movement confirmed. Open Active work for preparation, waiting and verification."
                     else if(filter=="Board"&&(snapshot.count("Queued")?:0)>0)
                         "No originals receiving bytes. Queued shows waiting jobs; Needs action shows blocked or interrupted work."
                     else if(filter=="Board")"No active downloads"
@@ -2248,30 +2332,33 @@ private fun NexusUnifiedTransfers(){
             dismissButton={TextButton(onClick={pendingPower=null}){Text("Cancel")}})
     }
     if(showCounts){
-        // Historical counters are not drawn from the bounded card window.
-        // Query them only in this separately labelled view, never per board tick.
-        val history by produceState<Map<String,UnifiedDownloadsUi.NexusQueueTotals>?>(null,ctx){
-            value=try{
-                withContext(Dispatchers.IO){UnifiedDownloadsUi.totalsForNexus(ctx)}
-            }catch(cancel:CancellationException){throw cancel}
-            catch(error:Exception){emptyMap()}
-        }
+        val recorded=sourceHistory
         AlertDialog(onDismissRequest={showCounts=false},title={Text("Source ledger counts")},
             text={
-                Column(Modifier.heightIn(max=360.dp).verticalScroll(rememberScrollState()),
-                    verticalArrangement=Arrangement.spacedBy(10.dp)){
-                    Text("Full counts from supported ledgers. Sources count different units, such as pages or jobs. Storage is not an extra download.",fontSize=12.sp)
-                    val counts=history
-                    if(counts==null)Text("Reading source ledgers…")
-                    else if(counts.isEmpty())Text("Counts unavailable")
-                    else{
-                        val originals=counts.filterKeys{it!="TeraBox"}.values
-                        Text("Downloaded ${originals.sumOf{it.saved.toLong()}} · Failed ${originals.sumOf{it.failed.toLong()}} · Queued ${originals.sumOf{it.queued.toLong()}}",fontWeight=FontWeight.Medium)
-                        counts.toSortedMap().forEach{(source,count)->
-                            Text(source,fontWeight=FontWeight.Medium)
-                            Text("Saved ${count.saved} · Failed ${count.failed} · Queued ${count.queued} · Active ${count.active} · Paused ${count.paused} · Held ${count.held}",fontSize=12.sp)
+                Column(Modifier.heightIn(max=420.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement=Arrangement.spacedBy(8.dp)){
+                    Text("Acquisition records, not unique files. Pixiv counts saved pages and failed works. Galleries count media and queued requests. Other sources count retained jobs. Storage and cleanup are separate.",
+                        style=MaterialTheme.typography.bodySmall)
+                    if(readingHistory)LinearProgressIndicator(Modifier.fillMaxWidth())
+                    if(historyFailed)Text("Refresh failed. Earlier records may be out of date.",color=NexusVisual.error)
+                    if(recorded!=null){
+                        Text((if(recorded.checkedStorage)"Video and Android saved-file checks · " else "Recorded states · ")+
+                            java.text.DateFormat.getDateTimeInstance().format(java.util.Date(recorded.at)),
+                            style=MaterialTheme.typography.bodySmall,color=C_MUTED)
+                        if(recorded.unavailable.isNotEmpty())Text("Not counted · "+recorded.unavailable.joinToString(),
+                            color=NexusVisual.error)
+                        recorded.acquisitions.toSortedMap().forEach{(source,count)->
+                            HorizontalDivider()
+                            Text(source,style=MaterialTheme.typography.titleSmall)
+                            Text("Downloaded ${count.saved} · Failed ${count.failed} · Queued ${count.queued}",
+                                style=MaterialTheme.typography.bodyMedium)
+                            if(count.active>0||count.paused>0||count.held>0)
+                                Text("Active work ${count.active} · Paused ${count.paused} · Held ${count.held}",
+                                    style=MaterialTheme.typography.bodySmall,color=C_MUTED)
                         }
                     }
+                    TextButton(enabled=!readingHistory,onClick={historyEvents.trySend(Unit)}){Text("Refresh source counts")}
+                    TextButton(enabled=!readingHistory,onClick={inspectStorage=true;historyEvents.trySend(Unit)}){Text("Check saved video and Android files")}
                 }
             },confirmButton={TextButton(onClick={showCounts=false}){Text("Close")}})
     }
@@ -2286,7 +2373,7 @@ private fun NexusUnifiedTransfers(){
                     record.destination?.takeIf{it.isNotBlank()}?.let{Text("Destination: $it")}
                     if(record.detail.isNotBlank())Text(record.detail)
                     if(!record.isStorageStage||record.state=="DONE")
-                        NexusDownloadMeter.describe(record.transferred,record.expected,readings[record.key])?.let{Text(it)}
+                        NexusDownloadMeter.describe(record.transferred,record.expected,readings[record.key]?.takeIf{moving(record)})?.let{Text(it)}
                     if(record.key.startsWith("nexus-direct:"))
                         Text("Job reference: "+record.key.substringAfter(':'),style=MaterialTheme.typography.bodySmall)
                 }

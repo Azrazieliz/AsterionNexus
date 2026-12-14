@@ -92,7 +92,9 @@ data class MediaRef(
     // Derived illustrated-book acquisition contains the actual ordered
     // selected originals. Its manifest, not an invented publisher ZIP URL,
     // defines the reproducible output and stable transfer identity.
-    val illustratedPages:List<MediaRef> = emptyList()
+    val illustratedPages:List<MediaRef> = emptyList(),
+    // Only an observed strong HTTP validator can pin a deferred retrieval.
+    val observedTag:String?=null
 )
 
 data class EntityRecord(

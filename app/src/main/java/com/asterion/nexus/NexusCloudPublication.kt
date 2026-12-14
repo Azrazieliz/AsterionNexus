@@ -232,11 +232,14 @@ object NexusCloudPublication {
      * before it opens any publisher bytes. Existing legacy device receipts
      * are handled separately and are never reassigned by this reservation. */
     internal fun reserveGalleryRoute(context:Context,category:String,source:String,
-                                     parent:NexusRegistry.GalleryRoute?=null):NexusRegistry.GalleryRoute?{
+                                     parent:NexusRegistry.GalleryRoute?=null,
+                                     selectedScope:String?=null):NexusRegistry.GalleryRoute?{
         val registry=NexusRegistry(context)
         registry.galleryRoute(source)?.let{
             if(it.category!=category)
                 throw GalleryDestinationDeferred("This original already has a different reserved publication category")
+            if(selectedScope!=null&&it.accountScope!=selectedScope)
+                throw GalleryDestinationDeferred("The saved request belongs to a different publication account")
             if(parent!=null&&it.accountScope!=parent.accountScope)
                 throw GalleryDestinationDeferred("Archive member already belongs to another publication account")
             return it
@@ -244,8 +247,10 @@ object NexusCloudPublication {
         if(registry.findSourceIdentity("downloader/"+category,"device",source)!=null ||
             category!="kyora"&&source.startsWith("adaptive:")&&
             registry.findSourceIdentity("downloader/kyora","device",source)!=null)return null
-        val scope=parent?.accountScope?:uploadScope(context)
+        val scope=parent?.accountScope?:selectedScope?:uploadScope(context)
             ?:throw GalleryDestinationDeferred("Connect TeraBox before acquiring new originals")
+        if(selectedScope!=null&&scope!=selectedScope)
+            throw GalleryDestinationDeferred("The selected publication account changed")
         val account=NduSettings.uploadAccounts(context).singleOrNull{it.scope==scope}
             ?:throw GalleryDestinationDeferred("The reserved TeraBox account is unavailable")
         val folder=try{

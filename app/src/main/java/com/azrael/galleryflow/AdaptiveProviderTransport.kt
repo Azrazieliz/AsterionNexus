@@ -189,11 +189,12 @@ internal class AdaptiveProviderTransport(
                 if (declared >= 0L && (size != minOf(declared, PROBE_BYTES.toLong()) || declared == 0L)) return null
                 declared.takeIf { it > 0 }
             }
+            val tag=response.header("ETag")?.takeIf{GalleryRangePolicy.strong(it)}
             if(candidate.kind==MediaKind.FILE){
                 val name=com.azrael.pixivdumpsync.AuthorizedEndpointInspector.filename(
                     response.header("Content-Disposition"),response.request.url.toString())
                 val format=AdaptiveFileFormat.evidenceFormat(candidate.fileFormat,type,name,bytes)?:return null
-                return AdaptiveOriginal(candidate.copy(fileFormat=format),format.mime,expectedBytes=total)
+                return AdaptiveOriginal(candidate.copy(fileFormat=format),format.mime,expectedBytes=total,observedTag=tag)
             }
             if (!runCatching {
                     OriginalPayloadVerifier.verify(candidate.kind, size, bytes, bytes.size)
@@ -213,14 +214,16 @@ internal class AdaptiveProviderTransport(
                     candidate.responsive && (minOf(width, height) < 320 || maxOf(width, height) < 800) ||
                     (candidate.advertisedWidth ?: 0) > width)
                     return null
-                AdaptiveOriginal(candidate, bounds.outMimeType ?: detected, width, height, total)
-            } else AdaptiveOriginal(candidate, detected, expectedBytes = total)
+                AdaptiveOriginal(candidate, bounds.outMimeType ?: detected, width, height, total,tag)
+            } else AdaptiveOriginal(candidate, detected, expectedBytes = total, observedTag=tag)
         }
 
     fun open(media:MediaRef,resume:GalleryRangePin?=null):GalleryMediaResponse{
         val response=request(media.url,media.referer,transfer=true,resume=resume)
         try {
             val body = response.body ?: throw AdapterException("Original body is missing")
+            if(media.observedTag!=null&&response.header("ETag")!=media.observedTag)
+                throw AdapterException("Selected original revision changed")
             if(!identityEncoding(response.header("Content-Encoding")))
                 throw AdapterException("Original response is not identity-encoded")
             val size=body.contentLength()
