@@ -977,62 +977,91 @@ object StandaloneRuntime {
         return ranked.distinctBy { it["image_id"] }.take(topK)
     }
 
+    fun interface NativeArtworkRanker {
+        fun rank(query:String,signal:android.os.CancellationSignal,visit:((String)->Double)->Unit):String
+    }
+    @Volatile private var nativeArtworkRanker:NativeArtworkRanker?=null
+    fun installNativeArtworkRanker(owner:NativeArtworkRanker){nativeArtworkRanker=owner}
+
     private fun rankDescription(
         options: LibraryQueryOptions, stillCurrent: () -> Boolean,
         progress: (Int,Int) -> Unit,
+        optionalPairModel:Boolean=false, signal:android.os.CancellationSignal=android.os.CancellationSignal(),
     ): Map<String,Any> {
         val query=requireNotNull(options.query?.trim()?.takeIf{it.isNotBlank()}){"Enter an artwork description."}
         val stamp=FusionCollectionRevision.stamp(database.readableDatabase)
-        fun current() = stillCurrent() && stamp==FusionCollectionRevision.stamp(database.readableDatabase)
+        fun current() = !signal.isCanceled && stillCurrent() && stamp==FusionCollectionRevision.stamp(database.readableDatabase)
         fun checkCurrent()=check(current()) { "Artwork index or access changed. Refresh your search." }
         val base=options.copy(query=null,page=1,pageSize=ArtworkPairRanking.WINDOW)
         val coverage=repository.artworkSearchCoverage(options.includeInactive)
         val count=repository.countImages(base)
         val ranking=FusionArtworkRanking(200)
         val plan by lazy { localAiManager.artworkRanker() }
-        var after=0
         progress(0,count)
-        while(ranking.compared<count){
-            checkCurrent()
-            val rows=repository.searchImages(base.copy(semanticAfterId=after))
-            check(rows.isNotEmpty()) { "Artwork index changed. Refresh your search." }
-            val ids=rows.map{it["image_id"].toIntOrNullValue()?:SemanticSearchResultPolicy.invalidContract()}
-            check(ids.first()>after && ids.zipWithNext().all { (a,b) -> a<b })
-            val observed=repository.observedArtworkLabels(ids)
-            val documents=rows.mapIndexed { i,row ->
-                val metadata=row["metadata"] as? Map<*,*>
-                val text=listOfNotNull(
-                    observed[ids[i]]?.joinToString(", "), metadata?.get("user_tags")?.toString(),
-                    metadata?.get("metadata_text")?.toString(),row["filename"]?.toString()
-                ).map{it.trim().take(768)}.filter{it.isNotBlank()}.joinToString(" ").take(2048)
-                mapOf("image_id" to ids[i],"text" to text)
+        fun compareWindows(score:((String)->Double)?){
+            var after=0
+            while(ranking.compared<count){
+                checkCurrent()
+                val rows=repository.searchImages(base.copy(semanticAfterId=after))
+                check(rows.isNotEmpty()) { "Artwork index changed. Refresh your search." }
+                val ids=rows.map{it["image_id"].toIntOrNullValue()?:SemanticSearchResultPolicy.invalidContract()}
+                check(ids.first()>after && ids.zipWithNext().all { (a,b) -> a<b })
+                val observed=repository.observedArtworkLabels(ids)
+                val documents=rows.mapIndexed { i,row ->
+                    val metadata=row["metadata"] as? Map<*,*>
+                    val text=listOfNotNull(
+                        observed[ids[i]]?.joinToString(", "), metadata?.get("user_tags")?.toString(),
+                        metadata?.get("metadata_text")?.toString(),row["filename"]?.toString()
+                    ).map{it.trim()}.filter{it.isNotBlank()}.distinct().joinToString(" ")
+                    mapOf("image_id" to ids[i],"text" to if (optionalPairModel) text.take(2048) else text)
+                }
+                checkCurrent()
+                val matches=if(score!=null)documents.map { document ->
+                    checkCurrent()
+                    mapOf("image_id" to document.getValue("image_id"),
+                        "score" to score(document.getValue("text").toString()))
+                } else {
+                    check(optionalPairModel)
+                    localAiManager.rankArtwork(plan,query,documents,::current)
+                }
+                checkCurrent()
+                ranking.add(ids.toSet(),matches)
+                after=ids.last()
+                progress(ranking.compared,count)
             }
-            checkCurrent()
-            val matches=localAiManager.rankArtwork(plan,query,documents,::current)
-            checkCurrent()
-            ranking.add(ids.toSet(),matches)
-            after=ids.last()
-            progress(ranking.compared,count)
+        }
+        checkCurrent()
+        val route=when {
+            count==0 -> ""
+            optionalPairModel -> {
+                compareWindows(null)
+                "Optional local pair model · "+requireNotNull(plan.model).displayName
+            }
+            else -> checkNotNull(nativeArtworkRanker) {
+                "E07 is unavailable. Use tags or choose the optional local model."
+            }.rank(query,signal){score -> compareWindows(score)}
         }
         check(ranking.compared==count)
         // Rehydrate only winners via current access checks. No stale row or
         // partial window is returned if the ranking frontier has moved.
         val items=ranking.results().mapIndexed { index,(id,score) ->
             val source=repository.searchByImageId(id) ?: error("Artwork access changed. Refresh your search.")
-            source+mapOf("semantic_score" to score,"semantic_rank" to index+1)
+            source+mapOf("semantic_score" to score,"semantic_rank" to index+1,"semantic_route" to route)
         }
         checkCurrent()
         return mapOf("ok" to true,"items" to items,"count" to items.size,
             "coverage" to (coverage+mapOf("candidates" to count,"compared" to ranking.compared)))
     }
 
-    fun advancedSearch(payload: Map<String,Any>): Map<String,Any> = advancedSearch(payload,{true},{_,_->})
+    fun advancedSearch(payload: Map<String,Any>): Map<String,Any> =
+        advancedSearch(payload,android.os.CancellationSignal(),{true},{_,_->})
 
-    fun advancedSearch(payload: Map<String,Any>, stillCurrent: () -> Boolean, progress: (Int,Int) -> Unit): Map<String,Any> {
+    fun advancedSearch(payload: Map<String,Any>,signal:android.os.CancellationSignal,
+                       stillCurrent: () -> Boolean, progress: (Int,Int) -> Unit): Map<String,Any> {
         ensureInitialized()
         val options = payload.toQueryOptions()
         val route=payload["artwork_route"]?.toString()
-        if(route=="semantic")return rankDescription(options,stillCurrent,progress)
+        if(route=="semantic")return rankDescription(options,stillCurrent,progress,payload["optional_pair_model"]==true,signal)
         val coverage=if(route!=null&&options.page==1)
             repository.artworkSearchCoverage(options.includeInactive) else emptyMap()
         val items = repository.searchImages(options)

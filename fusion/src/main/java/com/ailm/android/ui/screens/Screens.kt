@@ -5634,6 +5634,7 @@ private fun SearchScreen(
 ){
     val applied=state.appliedArtworkSearch.takeIf{it["artwork_route"]==mode}.orEmpty()
     val semantic=mode=="semantic"
+    var optionalPairModel by rememberSaveable(mode){mutableStateOf(applied["optional_pair_model"]==true)}
     val submitted=applied.isNotEmpty()
     val results=if(submitted)state.searchResults else emptyList()
     val busy=submitted&&state.searchLoadingMore
@@ -5661,6 +5662,7 @@ private fun SearchScreen(
     val valid=validId&&(!semantic||query.isNotBlank())
     val draft=buildMap<String,Any>{
         put("artwork_route",mode);put("query",query.trim());put("page_size",100)
+        if(semantic&&optionalPairModel)put("optional_pair_model",true)
         put("sort_by",sort);put("sort_direction",if(descending)"desc" else "asc")
         put("include_inactive",inactive)
         if(parsed!=null)put("image_id",parsed)
@@ -5683,7 +5685,7 @@ private fun SearchScreen(
     }
     fun reset(){
         query="";imageId="";fullText="";collection="";tags="";tagName="";code=""
-        sort="import_order";descending=true;inactive=false;more=false;sameSubject=false
+        sort="import_order";descending=true;inactive=false;more=false;sameSubject=false;optionalPairModel=false
         vm.clearSearchResults()
     }
     val dirty=submitted&&draft!=applied
@@ -5774,8 +5776,19 @@ private fun SearchScreen(
             TextButton(onClick={reset()}){Text("Reset")}
             if(!semantic)TextButton(onClick={onNavigate(AppDestination.SemanticSearch)}){Text("Semantic")}
         }
+        if(semantic){
+            FlowRow(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                AssistChip(onClick={optionalPairModel=false},enabled=!busy,
+                    label={Text(if(optionalPairModel)"E07 Writing" else "E07 Writing ✓")})
+                AssistChip(onClick={optionalPairModel=true},enabled=!busy,
+                    label={Text(if(optionalPairModel)"Optional local model ✓" else "Optional local model")})
+            }
+            Text(if(optionalPairModel)"Uses an installed text-pair reranker, not E07. No automatic download."
+                else "Requires active qualified E07 entailment. Rank includes one independent replay.",
+                style=MaterialTheme.typography.bodySmall)
+        }
         if(!submitted){
-            Text(if(semantic)"Rank artwork by observed labels and indexed descriptions with a local text-pair model. This does not compare pixels."
+            Text(if(semantic)"Compare indexed descriptions and observed labels. Use Find similar from an image to compare pixels."
                 else "Search indexed artwork or apply filters to browse.",style=MaterialTheme.typography.bodyMedium)
             if(recent.isNotEmpty())LazyRow(horizontalArrangement=Arrangement.spacedBy(6.dp)){
                 items(recent){term->AssistChip(onClick={query=term},label={Text(term,maxLines=1)})}
@@ -5810,6 +5823,7 @@ private fun SearchScreen(
                     }
                 }
                 if(semantic&&!feedback.offerRecovery){
+                    results.firstOrNull()?.get("semantic_route")?.let{Text(it.toString(),style=MaterialTheme.typography.bodySmall)}
                     state.artworkCoverage["candidates"]?.let{candidates->
                         Text("Ranked $candidates descriptions · showing ${results.size} best matches",
                             style=MaterialTheme.typography.bodySmall)

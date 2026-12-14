@@ -393,6 +393,44 @@ internal object NexusPhoneReview {
             result
         }
     }
+    /** One explicit Library search is one routed action. Complete the existing
+     * independent replay once, then keep one admitted native reader through all
+     * candidate windows. No evidence, evaluator records or model handle escapes. */
+    internal fun rankDescriptions(c:Context,query:String,signal:CancellationSignal,
+                                  visit:((String)->Double)->Unit):String {
+        val missing="Qualify and activate E07 semantic entailment first, or choose another artwork search mode."
+        val expected=checkNotNull(store.entailmentRoute(c)){missing}
+        return routed(c,"E07",signal,"independent-family"){selected,_->
+            // A regressed replay can restore a baseline. Do not rank with
+            // that baseline or quietly swap editions within this request.
+            check(selected.sha==expected.getString("candidate") &&
+                p.same(expected,checkNotNull(store.entailmentRoute(c)){missing})){missing}
+            NexusVisualKnowledge.read(c,selected,signal){native->
+                visit { description ->
+                    NexusPhoneBudget.ready(c,signal)
+                    require(description.isNotBlank() && query.isNotBlank())
+                    val input=JSONObject().put("brief",description)
+                        .put("argument","Check the artwork description.").put("statement",query)
+                    val result=JSONObject(native.request(JSONObject().put("method","nativeRoutedEntailment")
+                        .put("expected",selected.revision).put("case",input).toString()))
+                    signal.throwIfCanceled()
+                    require(result.getString("revision")==selected.revision)
+                    val raw=result.getJSONArray("logits")
+                    require(raw.length()==3)
+                    descriptionMargin(DoubleArray(3){raw.getDouble(it)})
+                }
+            }
+            "E07 · "+selected.revision.take(12)
+        }
+    }
+
+    /** Relative support over contradiction and unknown, not a probability
+     * of visual resemblance and not a quality certificate. */
+    internal fun descriptionMargin(logits:DoubleArray):Double {
+        require(logits.size==3 && logits.all { it.isFinite() })
+        return (logits[0]-maxOf(logits[1],logits[2])).also { require(it.isFinite()) }
+    }
+
     fun decide(c:Context,input:JSONObject,signal:CancellationSignal):String=routed(c,"E07",signal,null){selected,note->
         val result=NexusVisualKnowledge.read(c,selected,signal){native->
             JSONObject(native.request(JSONObject().put("method","nativeRoutedEntailment").put("expected",selected.revision)

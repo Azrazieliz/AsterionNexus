@@ -18,6 +18,9 @@ object NexusArtworkCatalogBridge {
     fun install(context: Context) {
         val app = context.applicationContext
         StandaloneRuntime.installDuplicateRetention(NexusDuplicateRetention(app))
+        StandaloneRuntime.installNativeArtworkRanker { query,signal,visit ->
+            NexusPhoneReview.rankDescriptions(app,query,signal,visit)
+        }
         StandaloneRuntime.installNexusOriginalReader { imageId, uri ->
             if(uri.authority!=FgTeraboxDocumentsProvider.AUTHORITY) null
             else NexusCloudIdentity.openForAnalysis(app,imageId,uri)

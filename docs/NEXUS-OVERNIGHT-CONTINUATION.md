@@ -39,3 +39,22 @@ Always use matching snapshots on `dot/nexus-overnight-completion-20261214` in bo
 ## Physical check order (only after later authorization)
 
 First verify exact Git trees/admission (including native link and signer) and run scoped source fixtures. Next qualify authorized neutral and owner-approved originals on Android, beginning from genuine Home, Library, Downloads and each existing Executable workspace. Keep provider/auth data outside fixtures. Test native E04 with a short two-shot scenario: same subject and an intentional framing change, different camera and subject motion, a separately timed audio cue, editable re-open in the real Control consumer, then one targeted shot revision. Verify unchanged dependencies and unaffected existing shot receipts. Inspect actual identity and occlusion, high-motion temporal stability, clip/beat timing, failure/partial observations, causal consequences and resource allocation. These checks are proposed acceptance, not current observed results.
+
+### Commands for a later explicitly authorized source-verification session
+
+Use the authorized exact Nexus SHA, then fetch its committed submodule rather than replacing it with a named Files branch. Keep these separate from APK assembly and app delivery.
+
+```sh
+git checkout --detach "$APPROVED_NEXUS_SHA"
+git submodule update --init --recursive
+test "$(git -C vendor/asterion-format rev-parse HEAD)" = "$(git rev-parse HEAD:vendor/asterion-format)"
+python3 scripts/admit_asterion_runtime.py check-source "$PWD"
+python3 scripts/test_admit_asterion_runtime.py
+python3 scripts/test_unified_nexus_contract.py
+bash scripts/compile_asterion_source_verification.sh "$RUNNER_TEMP/files-java-only.jar"
+gradle --no-daemon --max-workers=1 '-Dorg.gradle.jvmargs=-Xmx4g -Dfile.encoding=UTF-8' -Pkotlin.compiler.execution.strategy=in-process -PnexusSourceVerification=true :app:compileDebugKotlin :app:compileDebugJavaWithJavac --dry-run > "$RUNNER_TEMP/compile-plan.txt"
+if grep -E ':app:(assemble|bundle|install|package|sign)(Debug|Release|Preview|Pilot|Phonepilot|Fieldpilot|Providerpilot|Acceptance)( |$)' "$RUNNER_TEMP/compile-plan.txt"; then exit 2; fi
+gradle --no-daemon --max-workers=1 '-Dorg.gradle.jvmargs=-Xmx4g -Dfile.encoding=UTF-8' -Pkotlin.compiler.execution.strategy=in-process -PnexusSourceVerification=true :app:compileDebugKotlin :app:compileDebugJavaWithJavac
+```
+
+For native checks, use the toolchain and exact SentencePiece/NDK environment in the retained isolated engineering workflow, not changing its historical branch or assertions. The native source check uses `cargo +1.100.1 check --manifest-path vendor/asterion-format/native/Cargo.toml --locked --lib --target aarch64-linux-android -j 2` with that workflow's target-specific NDK environment. Host Rust+JNI, ARM64 object code, linked ARM64 native runtime, admitted Android app, and physical product qualification are five different stages. Select the new regression suites through an init-script filter like the isolated workflow, without changing its allowlist or allowing APK tasks. Only after separately granted linkage authority and a licensed exact runtime should the four-file AAR record and native receipts be verified. No app packaging or phone operations are authorized by this document.

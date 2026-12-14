@@ -188,6 +188,7 @@ class AppViewModel : ViewModel() {
     private var galleryGeneration = 0
     private var collectionGeneration = 0
     @Volatile private var searchGeneration = 0
+    private var searchCancellation:android.os.CancellationSignal?=null
 
     private var bootstrapClaimed = false
 
@@ -573,6 +574,9 @@ class AppViewModel : ViewModel() {
         val previous = _uiState.value
         val request=payload-"page"-"append"
         if(append&&previous.appliedArtworkSearch.isNotEmpty()&&previous.appliedArtworkSearch!=request)return
+        searchCancellation?.cancel()
+        val signal=android.os.CancellationSignal()
+        searchCancellation=signal
         _uiState.value = previous.copy(
             appliedArtworkSearch=if(payload.containsKey("artwork_route"))request else emptyMap(),
             artworkCoverage=if(append)previous.artworkCoverage else emptyMap(),
@@ -585,7 +589,7 @@ class AppViewModel : ViewModel() {
         runIoAction {
             val job = kotlinx.coroutines.currentCoroutineContext()
             val result = runCatching {
-                StandaloneRuntime.advancedSearch(payload,{ generation==searchGeneration && job.isActive }) { done,total ->
+                StandaloneRuntime.advancedSearch(payload,signal,{ generation==searchGeneration && job.isActive }) { done,total ->
                     viewModelScope.launch(Dispatchers.Main) {
                         if (generation==searchGeneration && _uiState.value.searchLoadingMore) {
                             _uiState.value=_uiState.value.copy(artworkCoverage=mapOf("compared" to done,"candidates" to total))
@@ -709,6 +713,8 @@ class AppViewModel : ViewModel() {
 
     fun clearSearchResults(){
         ++searchGeneration
+        searchCancellation?.cancel()
+        searchCancellation=null
         _uiState.value=_uiState.value.copy(appliedArtworkSearch=emptyMap(),artworkCoverage=emptyMap(),
             artworkPage=0,searchLoadingMore=false,searchPagingError=null,
             searchResults=emptyList(),totalResults=0)
@@ -3094,6 +3100,7 @@ class AppViewModel : ViewModel() {
     }
 
     override fun onCleared() {
+        searchCancellation?.cancel()
         scanPollingJob?.cancel()
         super.onCleared()
     }
