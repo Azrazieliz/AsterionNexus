@@ -32,4 +32,11 @@ class NexusVisualReviewTest {
             }.isFailure)
         }
     }
+
+    @Test fun sameVolumeCanvasForecastChargesTheVerifiedPngOnlyOnce(){
+        val plan=NexusCanvasCapacity.Plan(grid,8192,4096,true)
+        assertEquals(plan.output,plan.peakFor(false)-plan.peakFor(true))
+        assertTrue(plan.peakFor(true)>plan.output)
+        assertTrue(plan.original>=plan.output)
+    }
 }

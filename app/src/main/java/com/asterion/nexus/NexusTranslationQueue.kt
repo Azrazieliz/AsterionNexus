@@ -21,7 +21,7 @@ class NexusTranslationQueue(context:Context){
     private val app=context.applicationContext
     private val registry=NexusRegistry(app)
     private val lore=NexusLoreStore(app)
-    internal class DB(c:Context):SQLiteOpenHelper(c,"nexus_translation_v1.db",null,9){
+    internal class DB(c:Context):SQLiteOpenHelper(c,"nexus_translation_v1.db",null,10){
         override fun onCreate(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE jobs(sha TEXT PRIMARY KEY,mime TEXT NOT NULL,language TEXT NOT NULL,state TEXT NOT NULL,error TEXT,next INTEGER NOT NULL DEFAULT 0,total INTEGER NOT NULL DEFAULT 0,model TEXT,output TEXT,updated INTEGER NOT NULL,run_token TEXT,language_authority TEXT NOT NULL DEFAULT 'detected',declared_languages TEXT NOT NULL DEFAULT '[]')")
             db.execSQL("CREATE INDEX translation_pending ON jobs(state,updated)")
@@ -30,6 +30,7 @@ class NexusTranslationQueue(context:Context){
             NexusEpubSourceSlices.install(db)
             NexusTextBlocks.install(db)
             NexusPdfReflow.install(db)
+            NexusComicDialogueHistory.install(db)
         }
         private fun addReview(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE comic_review_events(id INTEGER PRIMARY KEY AUTOINCREMENT,source_sha TEXT NOT NULL,draft_sha TEXT NOT NULL,revision TEXT NOT NULL,page INTEGER NOT NULL,region_key TEXT NOT NULL,source_text TEXT NOT NULL,decision TEXT NOT NULL,english TEXT NOT NULL,reviewed INTEGER NOT NULL)")
@@ -37,7 +38,7 @@ class NexusTranslationQueue(context:Context){
             db.execSQL("CREATE TABLE comic_wording(source_sha TEXT NOT NULL,page INTEGER NOT NULL,region_key TEXT NOT NULL,source_text TEXT NOT NULL,english TEXT NOT NULL,event_id INTEGER NOT NULL REFERENCES comic_review_events(id),PRIMARY KEY(source_sha,page,region_key))")
         }
         override fun onUpgrade(db:SQLiteDatabase,old:Int,new:Int){
-            require(old in 1..8&&new==9){"Unsupported translation schema migration"}
+            require(old in 1..9&&new==10){"Unsupported translation schema migration"}
             if(old<2)db.execSQL("ALTER TABLE jobs ADD COLUMN run_token TEXT")
             if(old<3){
                 db.execSQL("ALTER TABLE jobs ADD COLUMN language_authority TEXT NOT NULL DEFAULT 'detected'")
@@ -48,7 +49,8 @@ class NexusTranslationQueue(context:Context){
             if(old<6)NexusProseReview.install(db)
             if(old<7)NexusEpubSourceSlices.install(db)
             if(old<8)NexusTextBlocks.install(db)
-            NexusPdfReflow.install(db)
+            if(old<9)NexusPdfReflow.install(db)
+            NexusComicDialogueHistory.install(db)
         }
     }
     private data class Work(val sha:String,val mime:String,val language:String,val next:Int,val model:String?,val token:String)
@@ -236,6 +238,29 @@ class NexusTranslationQueue(context:Context){
             }
             return NexusComicReviewPolicy.Corrections(rows)
         }finally{h.close()}
+    }
+    internal fun recordDialogueOrder(source:String,draft:String,revision:String,page:Int,language:String,
+            original:List<String>,chosen:List<String>?,sourceLocation:Long,draftLocation:Long,stop:()->Boolean){
+        checkStop(stop)
+        val item=registry.findLocation(sourceLocation,source)?:error("Restore the reviewed original")
+        val output=registry.findLocation(draftLocation,draft)?:error("Restore the reviewed draft")
+        require(NexusComicEdition.supports(item.mime) && NexusComicEdition.supports(output.mime))
+        NexusCloudRetention.requireProcessingSource(app,item)
+        checkStop(stop)
+        NexusCloudRetention.requireProcessingSource(app,output)
+        checkStop(stop)
+        require(registry.translationSourceMatches(draft,source,revision)){"Draft provenance changed"}
+        DB(app).use{helper->
+            val db=helper.writableDatabase
+            db.beginTransactionNonExclusive()
+            try{
+                NexusComicDialogueHistory.record(db,source,draft,revision,sourceLocation,draftLocation,
+                    page,language,original,chosen)
+                checkStop(stop)
+                db.setTransactionSuccessful()
+            }finally{db.endTransaction()}
+        }
+        schedule()
     }
     internal fun comicDecisions(draft:String,page:Int):Map<String,String>{
         val h=DB(app)
@@ -696,8 +721,14 @@ class NexusTranslationQueue(context:Context){
             NexusCloudRetention.requireProcessingSource(app,item)
             val memory=lore.snapshot(job.sha)
             val comic=if(NexusComicEdition.supports(job.mime))comicCorrections(job.sha) else null
-            val baseRevision=engine.identity+":lore-v1:"+memory.policy+(if(comic!=null)":comic-native-readback-v6:review:"+comic.fingerprint else if(job.mime=="application/epub+zip")":epub-reading-order-v6" else if(job.mime=="text/plain")":utf8-ranges-v5" else if(job.mime=="application/pdf")":pdf-reflow-v5" else ":prose-paragraph-v4")
-            val revision=if(comic!=null)baseRevision else DB(app).use{h->
+            val baseRevision=engine.identity+":lore-v1:"+memory.policy+(if(comic!=null)":comic-page-dialogue-v7:review:"+comic.fingerprint else if(job.mime=="application/epub+zip")":epub-reading-order-v6" else if(job.mime=="text/plain")":utf8-ranges-v5" else if(job.mime=="application/pdf")":pdf-reflow-v5" else ":prose-paragraph-v4")
+            fun dialogueEpoch()=DB(app).use{h->
+                NexusComicDialogueHistory.epoch(h.readableDatabase,job.sha,job.language)
+            }
+            val epoch=if(comic!=null)dialogueEpoch() else 0L
+            val revision=if(comic!=null){
+                if(epoch==0L)baseRevision else "$baseRevision:owner-order-v1:$epoch"
+            }else DB(app).use{h->
                 NexusProseReview.revision(baseRevision,job.language,NexusProseReview.epoch(h.readableDatabase,job.sha,job.language))
             }
             // Revision-specific checkpoints prevent mixing old terminology or old layouts.
@@ -709,10 +740,13 @@ class NexusTranslationQueue(context:Context){
             if(!update(job,"running",next=current.next,model=revision))return hasPending()
             val retained=NexusDraftHandoff.retained(work,job.sha,revision,job.mime,job.language,completedParts(job,revision))
             val output=if(retained!=null)null else if(comic!=null){
+                val order=if(epoch==0L)null else DB(app).use{h->
+                    NexusComicDialogueHistory.read(h.readableDatabase,job.sha,job.language,current.next,epoch)
+                }
                 NexusComicEdition.step(app,item,work,current.next,job.language,revision,shouldStop,
                     {translated(it,engine,memory,shouldStop)},{next,total->
                         if(!update(job,"running",next=next,total=total,model=revision))throw InterruptedException()
-                    }){page,key,source->
+                    },order){page,key,source->
                     comic.wording(page,key,source)?.let{NexusLorePolicy.checked(source,it,memory.terms)}
                 }
             }else NexusProseReview.Recorder(app,job.sha,job.language,revision,job.token,memory).use{review->
@@ -752,6 +786,7 @@ class NexusTranslationQueue(context:Context){
                     }
                 }
                 require(lore.snapshot(job.sha).policy==memory.policy){"Lore changed during translation; retry using the updated glossary"}
+                require(comic==null || dialogueEpoch()==epoch){"Dialogue order changed. Retry using the reviewed page sequence."}
                 require(comic==null||comicCorrections(job.sha).fingerprint==comic.fingerprint){"Owner wording changed during translation; retry with the approved correction"}
                 val ext=when(job.mime){"text/plain"->".txt";NexusDocxEdition.MIME->".docx";else->if(comic!=null)".cbz" else ".epub"}
                 val title=source.displayName.substringBeforeLast('.')+(if(comic!=null)" — English lettering review draft" else if(job.mime=="application/pdf")" — English reading draft" else " — English draft")+ext

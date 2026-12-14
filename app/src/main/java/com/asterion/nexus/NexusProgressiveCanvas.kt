@@ -11,6 +11,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.*
 import java.security.MessageDigest
+import java.security.DigestOutputStream
 import java.util.zip.CRC32
 import java.util.zip.DeflaterOutputStream
 import kotlin.math.*
@@ -375,8 +376,10 @@ internal object NexusProgressiveCanvas {
         png(Layer(source,width,height),file,signal,limit)
     }
 
-    private fun png(layer:Layer,file:File,signal:CancellationSignal,limit:Long=Long.MAX_VALUE){
-        DataOutputStream(file.outputStream().buffered(131072)).use{out->
+    private fun png(layer:Layer,file:File,signal:CancellationSignal,limit:Long=Long.MAX_VALUE):String{
+        val hash=MessageDigest.getInstance("SHA-256")
+        file.outputStream().use{disk->
+            val out=DataOutputStream(DigestOutputStream(disk,hash).buffered(131072))
             var remaining=limit-8
             fun chunk(name:String,data:ByteArray,off:Int=0,len:Int=data.size){
                 require(len+12L<=remaining){"Encoded PNG exceeds the approved extent"}
@@ -400,7 +403,9 @@ internal object NexusProgressiveCanvas {
                 }
             }
             chunk("IEND",ByteArray(0))
+            out.flush();disk.fd.sync()
         }
+        return p.hex(hash.digest())
     }
 
     fun run(c:Context,pin:NexusPrivateReviewSource.Binding,brief:String,width:Int,height:Int,seed:String,
@@ -408,9 +413,10 @@ internal object NexusProgressiveCanvas {
         require(pin.profile in setOf("E01","E02")&&brief.isNotBlank()&&seed.isNotBlank())
         NexusCanvasCapacity.pixels(width,height)
         if(width>4096||height>4096)require(approved!=null&&measurement==null){"Review a large canvas plan before starting"}
+        val oneCopy=NexusCanvasCapacity.samePrivateVolume(c)
         approved?.let{
             require(it.grid.revision==pin.revision&&width==it.width&&height==it.height&&it.edit==(uri!=null))
-            it.admit(c.noBackupFilesDir,it.original)
+            it.admit(c.noBackupFilesDir,it.original,oneCopy)
             NexusPhoneBudget.ready(c,signal)
         }
         // Development measurements use their own explicitly paired arms.
@@ -436,11 +442,12 @@ internal object NexusProgressiveCanvas {
             .put("seed",p.digest(seed)).put("rules",rules).put("edit",rect?.flattenToString()).put("source",source?.nameWithoutExtension)
         route?.mark(record)
         if(!project.isNullOrBlank())record.put("productionProject",project)
-        val dir=File(c.noBackupFilesDir,"nexus-canvas/"+p.digest(record.toString()))
+        val workId=p.digest(record.toString())
+        val dir=File(c.noBackupFilesDir,"nexus-canvas/"+workId)
         require(dir.isDirectory||dir.mkdirs()||dir.isDirectory)
         RandomAccessFile(File(dir,"lock"),"rw").use{lock->
             (lock.channel.tryLock()?:error("This canvas is already running")).use{
-                if(approved!=null)approved.admit(dir,0L) else require(dir.usableSpace>width.toLong()*height*32+(64L shl 20)){"Insufficient working space for the canvas and its journal"}
+                if(approved!=null)approved.admit(dir,0L,oneCopy) else require(dir.usableSpace>width.toLong()*height*32+(64L shl 20)){"Insufficient working space for the canvas and its journal"}
                 NexusVisualKnowledge.read(c,pin,signal){native->
                     fun request(mode:String)=JSONObject().put("method","nativeCanvas").put("mode",mode).put("expected",pin.revision)
                     val spec=JSONObject(native.request(request("inspect").toString()))
@@ -453,7 +460,7 @@ internal object NexusProgressiveCanvas {
                     if(approved!=null){
                         require(approved.grid==NexusCanvasCapacity.Grid(spec.getString("revision"),tw,th))
                         record.put("maximumPngBytes",approved.output).put("plannedWindows",approved.windows)
-                            .put("peakCanvasBytes",approved.peak)
+                            .put("peakCanvasBytes",approved.peakFor(oneCopy))
                     }
                     require(tw in 8..4096&&th in 8..4096&&tw*th<=65536)
                     require(width.toLong()*th*24<Runtime.getRuntime().maxMemory()/4){"Insufficient memory for this scanline band"}
@@ -601,13 +608,14 @@ internal object NexusProgressiveCanvas {
                                 "The observed output changed protected source pixels"
                             }
                             val target=File(dir,"output.png")
-                            png(layer,target,signal,approved?.output?:(256L shl 20))
+                            val sha=png(layer,target,signal,approved?.output?:(256L shl 20))
                             val bounds=BitmapFactory.Options().apply{inJustDecodeBounds=true}
                             BitmapFactory.decodeFile(target.path,bounds)
                             require(bounds.outWidth==width&&bounds.outHeight==height)
                             signal.throwIfCanceled()
                             route?.check(c)
-                            NexusIntegratedResults.retainCanvas(c,pin,target,record.put("levels",levels).put("window",spec),signal,project)
+                            NexusIntegratedResults.retainCanvas(c,pin,target,record.put("levels",levels).put("window",spec)
+                                .put("canvasWork",workId).put("encodedSha256",sha),signal,project)
                         }
                         // Keep incomplete journals for recovery. A retained PNG is independent.
                         f.setLength(0)

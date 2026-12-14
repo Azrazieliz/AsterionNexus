@@ -20,6 +20,13 @@ internal object NexusCanvasCapacity {
             require(spec.getString("revision")==pin.revision)
             Grid(pin.revision,spec.getInt("width"),spec.getInt("height"))
         }
+    /** Only private application paths participate. A SAF/remote original
+     * remains a copied evidence lease and cannot reduce this estimate. */
+    fun samePrivateVolume(c:Context):Boolean=try{
+        android.system.Os.stat(c.filesDir.canonicalPath).st_dev==
+            android.system.Os.stat(c.noBackupFilesDir.canonicalPath).st_dev
+    }catch(_:Exception){false}
+
     fun pixels(w:Int,h:Int):Long {
         require(w>=16&&h>=16&&w.toLong()*h<=Int.MAX_VALUE/4){"The RGBA canvas needs at least 16 pixels per side and a signed 32-bit channel count"}
         return w.toLong()*h
@@ -53,11 +60,12 @@ internal object NexusCanvasCapacity {
             // and retained copy, plus metadata and the initial layout tiles.
             peak=journal+16*area+2*output+(12L shl 20)
         }
-        fun admit(dir:File,additional:Long){
+        fun peakFor(singleCopy:Boolean):Long=if(singleCopy)peak-output else peak
+        fun admit(dir:File,additional:Long,singleCopy:Boolean=false){
             val vm=Runtime.getRuntime()
             val available=vm.maxMemory()-(vm.totalMemory()-vm.freeMemory())
             require(band<available/4){"Not enough free app memory for this scanline band"}
-            require(peak+additional<=NexusPhoneBudget.spendable(dir)){"Insufficient space for the canvas, review and recovery reserve"}
+            require(Math.addExact(peakFor(singleCopy),additional)<=NexusPhoneBudget.spendable(dir)){"Insufficient space for the canvas, review and recovery reserve"}
         }
         fun wire()=JSONObject().put("schema","asterion.progressive-frame/1").put("window",JSONArray(listOf(grid.w,grid.h)))
             .put("revision",grid.revision).put("width",width).put("height",height)

@@ -22,7 +22,7 @@ internal object NexusComicReviewPolicy{
     data class Bounds(val left:Int,val top:Int,val right:Int,val bottom:Int)
     data class Entry(val key:String,val source:String,val english:String,val reason:String,
                      val bounds:Bounds?,val editable:Boolean,val replaced:Boolean,
-                     val fontPx:Int?=null,val changedPixels:Long?=null)
+                     val fontPx:Int?=null,val changedPixels:Long?=null,val dialogueKey:String?=null)
     private fun bounds(value:JSONArray?,width:Int,height:Int):Bounds?{
         if(value==null||value.length()!=4)return null
         val b=Bounds(value.getInt(0),value.getInt(1),value.getInt(2),value.getInt(3))
@@ -48,11 +48,16 @@ internal object NexusComicReviewPolicy{
                     add(Entry(id,source,english,row.optString("reason",if(kind=="replaced")"Reconstructed lettering" else "Unresolved region"),
                         b,editable,kind=="replaced",
                         row.optJSONObject("lettering")?.optInt("font_px")?.takeIf{it>0},
-                        row.optLong("changed_pixels",0L).takeIf{it>0}))
+                        row.optLong("changed_pixels",0L).takeIf{it>0},
+                        row.optString("dialogue_key").takeIf{it.isNotBlank()}))
                 }
             }
         }
-        return ordered(entries,receipt.optString("source_language"))
+        val spatial=ordered(entries,receipt.optString("source_language"))
+        val keys=NexusComicDialogue.keys(receipt)?:return spatial
+        val ranks=keys.withIndex().associate{it.value to it.index}
+        require(entries.mapNotNull{it.dialogueKey}.toSet()==ranks.keys){"Missing comic dialogue evidence"}
+        return spatial.sortedBy{it.dialogueKey?.let(ranks::getValue)?:Int.MAX_VALUE}
     }
 
     /** Prefer spatial neighbors over showing all replacements before all

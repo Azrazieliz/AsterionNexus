@@ -41,6 +41,7 @@ class NexusCanvasActivity:ComponentActivity(){
         var job by remember{mutableStateOf<CancellationSignal?>(null)}
         var grid by remember(pin.sha){mutableStateOf<NexusCanvasCapacity.Grid?>(null)}
         val idle=job==null
+        val oneCopy=remember{NexusCanvasCapacity.samePrivateVolume(applicationContext)}
         val extended=(width.toIntOrNull()?:0)>4096||(height.toIntOrNull()?:0)>4096
         val plan=if(extended)grid?.let{tile->runCatching{
             NexusCanvasCapacity.Plan(tile,width.toInt(),height.toInt(),source!=null)
@@ -109,7 +110,7 @@ class NexusCanvasActivity:ComponentActivity(){
                 if(extended&&grid!=null&&plan==null)Text("Use at least 16 pixels per side and no more than 536,870,911 pixels in total.")
                 if(plan!=null){
                     fun mib(bytes:Long)=(bytes+1048575)/1048576
-                    Text("Up to ${plan.windows} windows of ${plan.grid.w} × ${plan.grid.h} pixels. Allow ${mib(plan.peak)} MiB for layers, journal, PNG and retained copy, including up to ${mib(plan.output)} MiB for each PNG. Scanline workspace estimate · ${mib(plan.band)} MiB.")
+                    Text("Up to ${plan.windows} windows of ${plan.grid.w} × ${plan.grid.h} pixels. Allow ${mib(plan.peakFor(oneCopy))} MiB for layers, journal and the verified PNG${if(oneCopy)"" else " plus its retained copy"}. Up to ${mib(plan.output)} MiB per PNG. Scanline workspace estimate · ${mib(plan.band)} MiB.")
                     if(plan.edit)Text("Retain up to ${mib(plan.original)} MiB more for the selected original.")
                     Text("The phone may pause between windows for heat, power or memory. A larger frame does not establish finer learned detail.")
                 }

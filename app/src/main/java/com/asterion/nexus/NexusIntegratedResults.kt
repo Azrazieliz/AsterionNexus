@@ -463,12 +463,20 @@ internal object NexusIntegratedResults {
             val extent=source.length()
             require(extent in 1..maximum)
             val isWriting=pin.profile=="E07"&&record.optString("schema")==NexusWritingSequence.SCHEMA
-            val adopted=if(isWriting){
-                val base=File(c.noBackupFilesDir.canonicalFile,"writing-"+p.digest(pin.sha+"/"+record.getString("project")))
-                require(base.canonicalFile==base&&source.parentFile==base&&source.canonicalFile==source&&source.isFile&&
-                    source.name.startsWith("document-")&&source.name.endsWith(".tmp")&&!target.exists()){
-                    "Only the exact private ordered Writing draft can be moved into Library"
+            val isCanvas=pin.profile in setOf("E01","E02")&&mime=="image/png"&&
+                record.optString("schema")=="nexus.progressive-canvas/6"&&record.has("encodedSha256")
+            val adopted=if(isWriting||isCanvas){
+                val base=if(isWriting)
+                    File(c.noBackupFilesDir.canonicalFile,"writing-"+p.digest(pin.sha+"/"+record.getString("project")))
+                else {
+                    val work=record.getString("canvasWork")
+                    require(p.sha.matches(work)&&p.sha.matches(record.getString("encodedSha256")))
+                    File(c.noBackupFilesDir.canonicalFile,"nexus-canvas/$work")
                 }
+                val exactName=if(isWriting)source.name.startsWith("document-")&&source.name.endsWith(".tmp")
+                    else source.name=="output.png"
+                require(base.canonicalFile==base&&source.parentFile==base&&source.canonicalFile==source&&source.isFile&&
+                    exactName&&!target.exists()){"Only the exact private staged output can be moved into Library"}
                 signal?.throwIfCanceled()
                 room(dir,65536L)
                 val old=Os.stat(source.path)
@@ -520,6 +528,7 @@ internal object NexusIntegratedResults {
             val sha=p.hex(digest.digest())
             require(target.length()==extent&&(adopted||source.length()==extent))
             if(isWriting)require(sha==record.getString("literalSha256")){"A Writing section changed during retention"}
+            if(isCanvas)require(sha==record.getString("encodedSha256")){"The completed PNG changed during retention"}
             signal?.throwIfCanceled()
             publishStreamReceipt(c,pin,dir,id,target,record,title,mime,sha,project)
         }finally{if(dir.exists()&&!File(dir,"receipt.json").exists())dir.deleteRecursively()}

@@ -27,7 +27,10 @@ internal object NexusComicReviewDialog{
     }.getOrDefault(false)
     private data class Page(val source:String,val draft:String,val revision:String,val index:Int,
         val width:Int,val height:Int,val entries:List<NexusComicReviewPolicy.Entry>,val original:Bitmap,val translated:Bitmap,
-        val decisions:Map<String,String>,val originalLocation:Long,val draftLocation:Long,val proof:String)
+        val decisions:Map<String,String>,val originalLocation:Long,val draftLocation:Long,val proof:String,
+        val language:String,val order:List<String>,val orderStatus:String){
+        val dialogue=entries.filter{it.dialogueKey!=null}.groupBy{checkNotNull(it.dialogueKey)}
+    }
     private fun digest(bytes:ByteArray)=MessageDigest.getInstance("SHA-256").digest(bytes).joinToString(""){"%02x".format(it.toInt() and 255)}
     private fun read(zip:ZipFile,name:String,limit:Int,stop:AtomicBoolean):ByteArray{
         val entry=zip.getEntry(name)?:throw IOException("Review evidence unavailable")
@@ -87,12 +90,13 @@ internal object NexusComicReviewDialog{
             val b=NexusRasterEdition.open(context,item).use{pages->require(page in 0 until pages.count);pages.page(page)}
             try{
                 val evidence=proof.optJSONObject("pixel_readback")
-                val summary=if(evidence?.optString("type")=="native-png-argb-stripes/1"&&evidence.optInt("outside_changes",-1)==0)
+                val summary=if(evidence!=null && evidence.optString("type")=="native-png-argb-stripes/1"&&evidence.optInt("outside_changes",-1)==0)
                     "Native PNG checked · "+evidence.getLong("changed_pixels")+" pixels changed inside proposed lettering areas."
                 else "Earlier draft · no native pixel comparison recorded."
                 return Page(source,draft,revision,page,proof.getInt("width"),proof.getInt("height"),
                     NexusComicReviewPolicy.entries(proof),a,b,NexusTranslationQueue(context).comicDecisions(draft,page),
-                    original.locationId,item.locationId,summary)
+                    original.locationId,item.locationId,summary,proof.optString("source_language"),
+                    NexusComicDialogue.keys(proof).orEmpty(),proof.optJSONObject("dialogue_order")?.optString("order").orEmpty())
             }catch(e:Throwable){b.recycle();throw e}
         }catch(e:Throwable){a.recycle();throw e}
     }
@@ -137,9 +141,67 @@ internal object NexusComicReviewDialog{
             panel.addView(view,LinearLayout.LayoutParams(-1,height));view.showPage(bitmap,page)
         }
         val localDecisions=linkedMapOf<String,String>()
+        var proposed:MutableList<String>?=null
+        var position=0
+        fun saveOrder(p:Page,order:List<String>?){
+            if(stop.get() || !panel.isEnabled)return
+            val controls=(0 until panel.childCount).map{panel.getChildAt(it)}.filter{it.isEnabled}
+            panel.isEnabled=false
+            controls.forEach{it.isEnabled=false}
+            work.submit{
+                val failure=runCatching{
+                    queue.recordDialogueOrder(p.source,p.draft,p.revision,p.index,p.language,p.order,order,
+                        p.originalLocation,p.draftLocation){stop.get()}
+                }.exceptionOrNull()
+                activity.runOnUiThread{
+                    if(stop.get()||activity.isDestroyed)return@runOnUiThread
+                    panel.isEnabled=true
+                    if(failure!=null){
+                        controls.forEach{it.isEnabled=true}
+                        Toast.makeText(activity,failure.message?:"Order could not be saved.",Toast.LENGTH_LONG).show()
+                    }else{
+                        Toast.makeText(activity,"Order saved. A new draft is queued; the earlier draft is retained.",Toast.LENGTH_LONG).show()
+                        dialog.dismiss()
+                    }
+                }
+            }
+        }
         fun render(){
             val p=data?:return
             clear()
+            val order=proposed
+            if(order!=null){
+                val group=p.dialogue.getValue(order[position])
+                panel.addView(label("Dialogue "+(position+1)+" of "+order.size,true))
+                panel.addView(label("Set the reading sequence, not the artwork. Uncertain lettering stays unresolved."))
+                picture("Full original",p.original)
+                picture("Selected region",crop(p.original,group.first().bounds,p.width,p.height))
+                panel.addView(label(group.take(32).joinToString(" "){it.source.take(3000)}.take(3000)))
+                val number=EditText(activity).apply{
+                    hint="Move to position 1–"+order.size
+                    inputType=android.text.InputType.TYPE_CLASS_NUMBER
+                    setTextColor(NexusViewRoles.TEXT)
+                    setSingleLine(true)
+                }
+                panel.addView(number)
+                action("Move selected dialogue"){
+                    val index=number.text.toString().toIntOrNull()
+                    if(index==null || index !in 1..order.size){number.error="Use a position from 1 to "+order.size;return@action}
+                    val moved=order.removeAt(position)
+                    position=index-1;order.add(position,moved)
+                    render();scroll.scrollTo(0,0)
+                }
+                if(position>0)action("Previous dialogue"){position--;render();scroll.scrollTo(0,0)}
+                if(position<order.lastIndex)action("Next dialogue"){position++;render();scroll.scrollTo(0,0)}
+                if(order!=p.order || p.orderStatus!="owner")action("Save this order and regenerate draft"){
+                    saveOrder(p,order.toList())
+                }
+                if(p.orderStatus=="owner" || p.orderStatus=="changed_regions")action("Restore suggested order and regenerate"){
+                    saveOrder(p,null)
+                }
+                action("Discard order edits"){proposed=null;render();scroll.scrollTo(0,0)}
+                return
+            }
             val replaced=p.entries.count{it.replaced}
             panel.addView(label(p.width.toString()+" × "+p.height+" · "+replaced+" relettered · "+
                 (p.entries.size-replaced)+" unresolved records",true))
@@ -151,6 +213,11 @@ internal object NexusComicReviewDialog{
             selected=selected.coerceIn(0,p.entries.lastIndex)
             val e=p.entries[selected]
             panel.addView(label("Region "+(selected+1)+" / "+p.entries.size,true))
+            if(e.dialogueKey!=null)panel.addView(label(when(p.orderStatus){
+                "owner"->"Your saved page order · wording and artwork still require review."
+                "changed_regions"->"The text regions changed. Your earlier order was not applied."
+                else->"Suggested page order · check the speech sequence against the original."
+            }))
             panel.addView(label(e.reason))
             if(e.fontPx!=null&&e.changedPixels!=null)panel.addView(label(
                 "Native lettering "+e.fontPx+" px · "+e.changedPixels+" changed pixels"))
@@ -194,6 +261,15 @@ internal object NexusComicReviewDialog{
                                 dialog.dismiss()
                             }else render()
                         }
+                    }
+                }
+            }
+            if(e.dialogueKey!=null && p.order.size>=2 && p.language in setOf("ja","ko")){
+                action("Review or correct page order"){
+                    if(unchanged()){
+                        position=p.order.indexOf(e.dialogueKey)
+                        proposed=p.order.toMutableList()
+                        render();scroll.scrollTo(0,0)
                     }
                 }
             }
