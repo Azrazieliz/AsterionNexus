@@ -4,13 +4,17 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
+import org.junit.Rule
+import org.junit.rules.TemporaryFolder
 
 class NexusMigrationPopulationComparisonTest{
+    @get:Rule val folder=TemporaryFolder()
+    private fun join()=NexusMigrationJoin(folder.newFolder(),16L*1024*1024,{})
     private fun installed(source:String,table:String,key:String,id:String)=JSONObject().put("kind","row").put("source",source)
         .put("table",table).put("tableOrdinal",0).put("key",JSONArray().put(JSONObject().put("type","text").put("value",id)))
         .put("values",JSONObject().put(key,JSONObject().put("type","text").put("value",id)))
     @Test fun exactHistoricalSuffixAndIndependentMembershipArePreserved(){
-        val compare=NexusMigrationPopulationComparison()
+        val compare=NexusMigrationPopulationComparison(join())
         compare.archive("OF017-11","a.json","/0","original")
         compare.archive("SE001","b.json","/0","original")
         compare.archive("SE001","correction.json","/1","owner-correction")
@@ -29,7 +33,7 @@ class NexusMigrationPopulationComparisonTest{
         assertEquals("OF017-11",rows.single{it.getString("membership")=="archive-only"}.getString("id"))
     }
     @Test fun correctionAndOriginalKeepIndependentContainerAndRecordPointer(){
-        val compare=NexusMigrationPopulationComparison()
+        val compare=NexusMigrationPopulationComparison(join())
         compare.archive("CH0001-2","original.json","/0","original")
         compare.archive("CH0001-2","correction.json","/17","owner-correction","correction-file")
         val rows=mutableListOf<JSONObject>()

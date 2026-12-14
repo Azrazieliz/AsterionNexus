@@ -32,7 +32,8 @@ object NexusDirectAcquisition {
     internal fun acquireRegistered(
         context:Context,url:String,referer:String?,origin:String,
         cancelled:()->Boolean,progress:(Int)->Unit,publish:Boolean,
-        route:NetworkRoute.AcquisitionBinding?=null,onBytesComplete:()->Unit={}
+        route:NetworkRoute.AcquisitionBinding?=null,onBytesComplete:()->Unit={},
+        measured:((Long,Long?)->Unit)?=null
     ):NexusRegistry.Item {
         admissionProblem(url)?.let { throw IllegalArgumentException(it) }
         // Every public entry point, including synchronous callers, must own
@@ -41,7 +42,7 @@ object NexusDirectAcquisition {
         binding.checkCurrent()
         if(cancelled())throw java.util.concurrent.CancellationException("Direct request cancelled")
         return withStage(context,origin,url,referer,cancelled){privateStage->
-            receive(context,url,referer,origin,cancelled,progress,publish,binding,onBytesComplete,privateStage)
+            receive(context,url,referer,origin,cancelled,progress,publish,binding,onBytesComplete,privateStage,measured)
         }
     }
 
@@ -88,7 +89,7 @@ object NexusDirectAcquisition {
     private fun receive(context:Context,url:String,referer:String?,origin:String,
                         cancelled:()->Boolean,progress:(Int)->Unit,publish:Boolean,
                         binding:NetworkRoute.AcquisitionBinding,onBytesComplete:()->Unit,
-                        privateStage:File):NexusRegistry.Item{
+                        privateStage:File,measured:((Long,Long?)->Unit)?):NexusRegistry.Item{
         check(privateStage.isDirectory || privateStage.mkdirs()){"Private transfer staging unavailable"}
         fun retained()=privateStage.listFiles()?.firstOrNull{
             it.name.endsWith(".part") || (it.name.startsWith("selected-original.") &&
@@ -100,7 +101,7 @@ object NexusDirectAcquisition {
             registry.job(origin, "RECEIVING", retained(), null)
             val media = NativeMediaDownloader.download(url, referer, privateStage,
                 filenameStem = "selected-original",progress=progress,
-                cancelled=cancelled,connection=binding::open,durableDirect=true)
+                cancelled=cancelled,connection=binding::open,durableDirect=true,measured=measured)
             binding.checkCurrent()
             onBytesComplete()
             if(cancelled())throw java.util.concurrent.CancellationException("Direct transfer cancelled")

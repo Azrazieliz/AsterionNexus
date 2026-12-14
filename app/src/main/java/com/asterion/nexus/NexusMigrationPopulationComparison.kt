@@ -5,22 +5,14 @@ import org.json.JSONObject
 
 /** Exact source identity population comparison. No normalization, alias
  * expansion, suffix stripping, semantic match or authority selection. */
-internal class NexusMigrationPopulationComparison {
-    private data class Presence(val archive:MutableList<JSONObject> = ArrayList(),
-                                val fusion:MutableList<JSONObject> = ArrayList(),
-                                val knowledge:MutableList<JSONObject> = ArrayList())
-    private val values=java.util.TreeMap<String,Presence>()
-    private var memberships=0L
-    private fun admit(){require(++memberships<=2_000_000L){"Identity membership comparison exceeds working budget"}}
-    private fun entry(id:String):Presence {
+internal class NexusMigrationPopulationComparison(private val join:NexusMigrationJoin) {
+    private fun entry(id:String,source:NexusMigrationJoin.Source,value:JSONObject) {
         require(id.isNotBlank()&&id.length<=4096&&!id.contains('\u0000')){"Invalid exact source identity"}
-        if(!values.containsKey(id))require(values.size<250_000){"Identity comparison exceeds working budget"}
-        return values.getOrPut(id){Presence()}
+        join.append(id,source,value)
     }
     fun archive(id:String,member:String,pointer:String,role:String,container:String="original-zip"){
         require(container in setOf("original-zip","correction-file"))
-        admit()
-        entry(id).archive.add(JSONObject().put("member",member).put("pointer",pointer).put("role",role).put("container",container))
+        entry(id,NexusMigrationJoin.Source.ARCHIVE,JSONObject().put("member",member).put("pointer",pointer).put("role",role).put("container",container))
     }
     fun installed(record:JSONObject){
         if(record.optString("kind")!="row")return
@@ -39,10 +31,9 @@ internal class NexusMigrationPopulationComparison {
         require(value.getString("type")=="text"&&!value.optBoolean("chunked")){"Installed primary identity is not exact text"}
         val id=value.getString("value")
         val row=JSONObject().put("table",table).put("ordinal",record.getLong("tableOrdinal")).put("key",record.getJSONArray("key"))
-        admit()
         when(record.getString("source")){
-            "Fusion"->entry(id).fusion.add(row)
-            "ImportedKnowledge"->entry(id).knowledge.add(row)
+            "Fusion"->entry(id,NexusMigrationJoin.Source.FUSION,row)
+            "ImportedKnowledge"->entry(id,NexusMigrationJoin.Source.IMPORTED,row)
             else->error("Unexpected installed source")
         }
     }
@@ -50,7 +41,7 @@ internal class NexusMigrationPopulationComparison {
         var archiveOnly=0L;var installedOnly=0L;var both=0L
         var fusionOnly=0L;var knowledgeOnly=0L;var bothInstalled=0L
         var repeatedArchive=0L;var repeatedInstalled=0L
-        for((id,p) in values){
+        val unique=join.groups{id,p->
             val a=p.archive.isNotEmpty();val f=p.fusion.isNotEmpty();val k=p.knowledge.isNotEmpty()
             if(a&&(f||k))both++ else if(a)archiveOnly++ else installedOnly++
             if(f&&k)bothInstalled++ else if(f)fusionOnly++ else if(k)knowledgeOnly++
@@ -61,7 +52,7 @@ internal class NexusMigrationPopulationComparison {
                 .put("membership",if(a&&(f||k))"both" else if(a)"archive-only" else "installed-only")
                 .put("semanticEquivalence",JSONObject.NULL))
         }
-        return JSONObject().put("uniqueExactIds",values.size).put("archiveOnly",archiveOnly)
+        return JSONObject().put("uniqueExactIds",unique).put("archiveOnly",archiveOnly)
             .put("installedOnly",installedOnly).put("both",both)
             .put("fusionOnly",fusionOnly).put("knowledgeOnly",knowledgeOnly).put("bothInstalled",bothInstalled)
             .put("repeatedArchiveIds",repeatedArchive).put("repeatedInstalledIdsWithinSource",repeatedInstalled)

@@ -23,7 +23,7 @@ internal object NexusJointActivation {
     private const val FIELD="jointKnowledge"
     private const val SCHEMA="nexus.production-knowledge-pair/1"
     private const val CHANGED="nexus.production-knowledge-pair/2"
-    internal fun changesAllowed(profile:String)=profile=="E03"||profile=="E06"
+    internal fun changesAllowed(profile:String)=profile=="E03"||profile=="E05"||profile=="E06"
     private fun matched(profile:String,selection:JSONObject?,old:JSONObject,next:JSONObject){
         if(selection?.optString("schema")!=CHANGED)return
         require(changesAllowed(profile))
@@ -160,7 +160,7 @@ internal object NexusJointActivation {
     fun experiment(c:Context,pin:NexusPrivateReviewSource.Binding,base:NexusPrivateReviewSource.Binding,
                    signal:CancellationSignal):JSONObject{
         val profile=pin.profile
-        require(profile in setOf("E03","E06")&&base.profile==profile&&pin.namespace==base.namespace)
+        require(changesAllowed(profile)&&base.profile==profile&&pin.namespace==base.namespace)
         val spec=checkNotNull(store.probeReview(c,profile)){"Freeze the production workload before learning"}
         val candidate=store.evidence(c,pin)
         require(spec.optBoolean("automatic")&&spec.getString("baseline")==base.sha&&

@@ -200,12 +200,13 @@ internal object NexusSealedCases {
             val f = if(utterance==null)columns else columns.filterIndexed{index,_->index!=1}
             val extent = when (profile) {
                 "E01", "E02" -> 3..3
-                "E03", "E04", "E05", "E08" -> 4..4
+                "E03", "E04", "E08" -> 4..4
+                "E05" -> if (whole) 5..5 else 4..4
                 "E06" -> if (whole) 6..6 else 5..5
                 "E09" -> 4..Int.MAX_VALUE
                 else -> error("No sealed input adapter for $profile")
             }
-            require(f.size in extent) { guide(profile) }
+            require(f.size in extent) { if(whole&&profile=="E05")NexusSoundReview.guide else guide(profile) }
             val family = requiredText(f[0], 254)
             require(p.utf8(identity(family)).size <= 256) { "Family label is too long after normalization" }
             families.add(identity(family))
@@ -234,7 +235,13 @@ internal object NexusSealedCases {
                         row.put("target", JSONObject().put("path", samples))
                     } else row.put("target", JSONArray(numbers(f[3], 2)))
                 }
-                "E05" -> input.put("argument", requiredText(f[2], MIB.toInt()))
+                "E05" -> {
+                    input.put("argument", requiredText(f[2], MIB.toInt()))
+                    if (whole) {
+                        val plan = NexusSoundReview.plan(f[2], f[3])
+                        row.put("schedule", f[3]).put("target", plan.condition)
+                    }
+                }
                 "E06" -> {
                     val phones = words(f[2]).map(String::toInt)
                     require(phones.all { it >= 0 })

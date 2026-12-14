@@ -198,39 +198,41 @@ internal object NexusInstalledEvidenceAudit{
     }
     @Synchronized fun capture(c:Context,g:NexusNativeMigration.Grant,signal:CancellationSignal):JSONObject{
         val root=root(c);check(root.isDirectory||root.mkdirs()||root.isDirectory)
-        val budget=root.usableSpace/2
+        val budget=root.usableSpace/3
         require(budget>=8L*1024*1024){"Insufficient private storage for the exact installed evidence stream"}
         val id=UUID.randomUUID().toString();val tmp=File(root,"."+id+".part")
         check(tmp.mkdir())
         try{
-            var written=0L
-            val comparison=NexusInstalledFieldComparison()
-            val evidence=FileOutputStream(File(tmp,"installed-exact.jsonl")).use{stream->
-                val output=BufferedOutputStream(stream,128*1024)
-                val ledger=Ledger{raw->
-                    check(signal)
-                    require(raw.size.toLong()<=budget-written){"Exact installed evidence exceeds available private storage"}
-                    output.write(raw);written+=raw.size
+            val receipt=NexusMigrationJoin(tmp,budget,{check(signal)}).use{join->
+                var written=0L
+                val comparison=NexusInstalledFieldComparison(join)
+                val evidence=FileOutputStream(File(tmp,"installed-exact.jsonl")).use{stream->
+                    val output=BufferedOutputStream(stream,128*1024)
+                    val ledger=Ledger{raw->
+                        check(signal)
+                        require(raw.size.toLong()<=budget-written){"Exact installed evidence exceeds available private storage"}
+                        output.write(raw);written+=raw.size
+                    }
+                    NexusLegacyKnowledgeSource.forEachOwnerAuditRecord(c,{check(signal)}){record->ledger.accept(record);comparison.accept(record)}
+                    output.flush();stream.fd.sync()
+                    ledger.finish()
                 }
-                NexusLegacyKnowledgeSource.forEachOwnerAuditRecord(c,{check(signal)}){record->ledger.accept(record);comparison.accept(record)}
-                output.flush();stream.fd.sync()
-                ledger.finish()
-            }
-            val fieldComparison=FileOutputStream(File(tmp,"installed-comparison.jsonl")).use{stream->
-                val output=BufferedOutputStream(stream,128*1024)
-                val digest=MessageDigest.getInstance("SHA-256");var extent=0L
-                val counts=comparison.finish{record->
-                    check(signal);val raw=P.utf8(P.canonical(record)+"\n")
-                    require(raw.size.toLong()<=budget-written-extent){"Insufficient private storage for retained conflict evidence"}
-                    output.write(raw);digest.update(raw);extent+=raw.size
+                val fieldComparison=FileOutputStream(File(tmp,"installed-comparison.jsonl")).use{stream->
+                    val output=BufferedOutputStream(stream,128*1024)
+                    val digest=MessageDigest.getInstance("SHA-256");var extent=0L
+                    val counts=comparison.finish{record->
+                        check(signal);val raw=P.utf8(P.canonical(record)+"\n")
+                        require(raw.size.toLong()<=budget-written-extent){"Insufficient private storage for retained conflict evidence"}
+                        output.write(raw);digest.update(raw);extent+=raw.size
+                    }
+                    output.flush();stream.fd.sync()
+                    counts.put("sourceSha256",evidence.getString("sha256")).put("sha256",P.hex(digest.digest())).put("bytes",extent)
                 }
-                output.flush();stream.fd.sync()
-                counts.put("sourceSha256",evidence.getString("sha256")).put("sha256",P.hex(digest.digest())).put("bytes",extent)
+                JSONObject().put("schema","nexus-installed-evidence-capture/1").put("captureId",id)
+                    .put("requestDigest",request(g)).put("namespace",g.namespace).put("baseline",g.baseline)
+                    .put("capturedAt",System.currentTimeMillis()).put("evidence",evidence).put("fieldComparison",fieldComparison)
+                    .put("sourceWrites",false).put("nativeInstalledEvidenceAdmitted",false).put("authorityTransferred",false)
             }
-            val receipt=JSONObject().put("schema","nexus-installed-evidence-capture/1").put("captureId",id)
-                .put("requestDigest",request(g)).put("namespace",g.namespace).put("baseline",g.baseline)
-                .put("capturedAt",System.currentTimeMillis()).put("evidence",evidence).put("fieldComparison",fieldComparison)
-                .put("sourceWrites",false).put("nativeInstalledEvidenceAdmitted",false).put("authorityTransferred",false)
             FileOutputStream(File(tmp,"receipt.json")).use{out->out.write(P.utf8(P.canonical(receipt)));out.fd.sync()}
             check(signal);java.nio.file.Files.move(tmp.toPath(),directory(c,id).toPath())
             return receipt

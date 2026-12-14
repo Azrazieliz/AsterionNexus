@@ -102,4 +102,22 @@ class DirectRangeJournalTest {
         assertTrue(runCatching{transfer(dir,truncated)}.isFailure)
         assertFalse(File(dir,"video.mp4").exists())
     }
+
+    @Test fun measurementsSubtractResumeOverlapAndNeverInventAChunkedTotal()=stage{dir->
+        interrupted(dir)
+        val seen=mutableListOf<Pair<Long,Long?>>()
+        val resume=Reply(original.copyOfRange(8128,16384),"bytes 8128-16383/16384")
+        NativeMediaDownloader.download(url,null,dir,connection={resume},durableDirect=true,
+            measured={size,total->seen.add(size to total)})
+        assertEquals(8192L to 16384L,seen.first())
+        assertEquals(16384L to 16384L,seen.last())
+        assertTrue(seen.all{it.first<=16384L})
+        stage{fresh->
+            seen.clear()
+            NativeMediaDownloader.download(url,null,fresh,connection={Reply(original,size=-1L)},
+                durableDirect=true,measured={size,total->seen.add(size to total)})
+            assertTrue(seen.any{it.first>0 && it.second==null})
+            assertEquals(16384L to 16384L,seen.last())
+        }
+    }
 }

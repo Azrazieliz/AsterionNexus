@@ -7,10 +7,9 @@ import org.json.JSONObject
  * literal identities (including suffix/case), typed nulls, original row
  * locators and both conflicting values. This is diagnostic evidence, never
  * normalization, a canonical merge, or native admission. */
-internal class NexusInstalledFieldComparison {
+internal class NexusInstalledFieldComparison(private val join:NexusMigrationJoin) {
     private val P=NexusCorpusProtocol
     private data class Mapping(val domain:String,val keys:List<String>,val fields:Map<String,String>,val fusion:Boolean)
-    private data class Pairing(val fusion:MutableList<JSONObject> = ArrayList(),val knowledge:MutableList<JSONObject> = ArrayList())
     private val mappings=mapOf(
         "fusion_series" to Mapping("series",listOf("series_code"),mapOf("canonicalName" to "canonical_title"),true),
         "knowledge_series" to Mapping("series",listOf("series_code"),mapOf("canonicalName" to "canonical_name"),false),
@@ -23,10 +22,7 @@ internal class NexusInstalledFieldComparison {
         "fusion_character_sheets" to Mapping("character-sheet",listOf("sheet_asset_id"),mapOf("character" to "character_id","sha256" to "sha256"),true),
         "knowledge_character_sheets" to Mapping("character-sheet",listOf("sheet_asset_id"),mapOf("character" to "character_id","sha256" to "sha256"),false)
     )
-    private val pairs=java.util.TreeMap<String,Pairing>()
     private val presentTables=HashSet<String>()
-    private var retainedBytes=0L
-    private var records=0L
     private var finished=false
     fun accept(record:JSONObject){
         require(!finished)
@@ -55,12 +51,7 @@ internal class NexusInstalledFieldComparison {
         // Knowledge feature_kind is retained, not converted to a Fusion
         // feature type. More than one row for a common pair is ambiguous.
         if(table=="knowledge_character_features")row.put("featureKind",values.optJSONObject("feature_kind")?:JSONObject.NULL)
-        val extent=P.utf8(P.canonical(row)).size.toLong()
-        retainedBytes=Math.addExact(retainedBytes,extent)
-        records=Math.addExact(records,1L)
-        require(retainedBytes<=128L*1024*1024&&records<=1_000_000L){"Installed comparison exceeds bounded working memory; exact capture not declared complete"}
-        val pair=pairs.getOrPut(index){Pairing()}
-        (if(mapping.fusion)pair.fusion else pair.knowledge).add(row)
+        join.append(index,if(mapping.fusion)NexusMigrationJoin.Source.FUSION else NexusMigrationJoin.Source.IMPORTED,row)
     }
     private fun comparable(cell:JSONObject?):Boolean=
         cell!=null&&!cell.optBoolean("chunked")&&cell.optString("type") in setOf("text","null","real64","integer")&&cell.has("value")
@@ -68,7 +59,7 @@ internal class NexusInstalledFieldComparison {
     fun finish(emit:(JSONObject)->Unit):JSONObject{
         require(!finished);finished=true
         var paired=0L;var conflicts=0L;var unpaired=0L;var unresolved=0L;var discrepancies=0L
-        for((_,pair) in pairs){
+        join.groups{_,pair->
             val sample=(pair.fusion.firstOrNull()?:pair.knowledge.first())
             val domain=sample.getString("domain")
             val sides=mappings.filterValues{it.domain==domain}.keys
@@ -88,7 +79,7 @@ internal class NexusInstalledFieldComparison {
                         if(!comparable(a)||!comparable(b)){unknown.put(role);continue}
                         if(!P.same(value(checkNotNull(a)),value(checkNotNull(b))))different.put(role)
                     }
-                    if(different.length()==0&&unknown.length()==0)continue
+                    if(different.length()==0&&unknown.length()==0)return@groups
                     conflicts=Math.addExact(conflicts,different.length().toLong())
                     if(unknown.length()>0)unresolved++
                     row.put("status",if(different.length()>0)"typed-field-discrepancy" else "comparison-unresolved")

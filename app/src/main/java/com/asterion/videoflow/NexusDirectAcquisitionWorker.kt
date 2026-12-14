@@ -6,6 +6,7 @@ import android.app.NotificationManager
 import android.content.Context
 import android.content.pm.ServiceInfo
 import androidx.work.Constraints
+import androidx.work.Data
 import androidx.work.ExistingWorkPolicy
 import androidx.work.ForegroundInfo
 import androidx.work.NetworkType
@@ -51,7 +52,9 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
                 notification,ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)).get(15,TimeUnit.SECONDS)
             val registry=NexusRegistry(app)
             val origin=origin(root,address)
-            var last=-10
+            var lastAt=0L
+            var previous=-1L
+            var total:Long?=null
             val existing=registry.findSourceIdentity("downloader-direct","owner",origin)
             val item=if(existing!=null){
                 // A restart after the registry commit must not fetch changed bytes for this ID.
@@ -66,16 +69,23 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
                         "problem" to "Download needs an active authorized VPN or valid configured proxy. Open Network route, then retry.",
                         "retrySealedAddress" to sealed))
                 }
-                NexusDirectAcquisition.acquireRegistered(app,address,null,origin,{isStopped},{percent->
-                    if(percent>=last+10){
-                        last=percent
-                        setProgressAsync(workDataOf("percent" to percent.coerceIn(0,99),"receiving" to true))
+                NexusDirectAcquisition.acquireRegistered(app,address,null,origin,{isStopped},{},false,route,
+                    onBytesComplete={
+                        setProgressAsync(transferProgress(previous,total,false))
                         DownloadStateSignals.changed(app)
-                    }
-                },false,route,{
-                    setProgressAsync(workDataOf("receiving" to false))
-                    DownloadStateSignals.changed(app)
-                })
+                    },measured={received,expected->
+                        val now=android.os.SystemClock.elapsedRealtime()
+                        // Refresh also for unknown-length bodies, retries that
+                        // restart from zero, and exact final receipt readback.
+                        if(previous<0 || received<previous || expected!=total ||
+                            (expected==received && received!=previous) || now-lastAt>=1000L){
+                            lastAt=now
+                            previous=received
+                            total=expected
+                            setProgressAsync(transferProgress(received,expected,true))
+                            DownloadStateSignals.changed(app)
+                        }
+                    })
             }
             // Publication is separate from durable verified acquisition. A failure there
             // must not lose the saved original or force the source to be downloaded again.
@@ -108,6 +118,15 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
         private const val NAME="nexus-direct-name:"
         private const val TIME="nexus-direct-at:"
         private const val ROOT="nexus-direct-root:"
+        internal fun transferProgress(received:Long,expected:Long?,receiving:Boolean):Data =
+            Data.Builder().putBoolean("receiving",receiving).apply {
+                if(received>=0L)putLong("receivedBytes",received)
+                if(expected!=null && expected>0L && received in 0L..expected){
+                    putLong("expectedBytes",expected)
+                    // Exact byte counters may be complete before intake verifies.
+                    putInt("percent",(100.0*received/expected).toInt().coerceIn(0,99))
+                }
+            }.build()
         internal fun safeFailure(e:Exception):String {
             // Fixed messages only; never interpolate publisher URLs or response text.
             val message=e.message.orEmpty()

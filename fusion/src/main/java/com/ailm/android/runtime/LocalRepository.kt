@@ -407,7 +407,7 @@ class LocalRepository(
             AND a.pipeline_complete=1 AND a.needs_review=0 AND a.state!='failed')"""
         val evidence="""(t.source='manual' OR (t.confidence>=0.65 AND $current))"""
         val tagMatch="""EXISTS (SELECT 1 FROM fusion_image_canonical_tags t
-            WHERE t.image_id=i.image_id AND $evidence AND
+            WHERE t.image_id=i.image_id AND t.tag_scope!='character_reference' AND $evidence AND
             (instr(lower(t.tag_name),?)>0 OR lower(t.tag_id)=?))"""
         options.query?.trim()?.takeIf{it.isNotEmpty()}?.let{query->
             val term=query.lowercase()
@@ -420,9 +420,10 @@ class LocalRepository(
                     WHERE s.image_id=i.image_id AND instr(lower(c.canonical_name),?)>0)))"""
             repeat(8){args+=term}
         }
-        for(tag in options.tags.map{it.trim().lowercase()}.filter{it.isNotBlank()}){
-            whereClauses+="(instr(lower(i.tags_text),?)>0 OR $tagMatch)"
-            repeat(3){args+=tag}
+        FusionSubjectTraits.filter(options,current)?.let { filter ->
+            if (options.sameSubject) FusionSubjectTraits.refresh(database.writableDatabase)
+            whereClauses += filter.sql
+            args += filter.args
         }
         options.minWidth?.let {
             whereClauses += "COALESCE(i.width, 0) >= ?"
@@ -446,19 +447,6 @@ class LocalRepository(
         if (options.missingOnly) {
             whereClauses += "i.active = 0"
         }
-        for ((key, value) in options.taxonomyFilters) {
-            if (key.isBlank() || value.isBlank()) {
-                continue
-            }
-            val family=key.trim().lowercase()
-            val code=value.trim().lowercase()
-            whereClauses+="""(EXISTS(SELECT 1 FROM fusion_image_canonical_tags t
-                WHERE t.image_id=i.image_id AND $evidence AND lower(substr(t.tag_id,1,2))=?
-                AND (lower(t.tag_id)=? OR lower(t.tag_name)=?))
-                OR instr('|'||lower(COALESCE(i.taxonomy_text,''))||'|',?)>0)"""
-            args+=listOf(family,code,code,"|$family=$code|")
-        }
-
         val joinFts = !options.fullText.isNullOrBlank()
         if (joinFts) {
             whereClauses += "image_fts MATCH ?"

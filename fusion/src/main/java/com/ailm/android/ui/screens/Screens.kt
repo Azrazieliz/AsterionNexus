@@ -5631,6 +5631,7 @@ private fun SearchScreen(
     var fullText by rememberSaveable(mode){mutableStateOf(applied["full_text"]?.toString().orEmpty())}
     var collection by rememberSaveable(mode){mutableStateOf(applied["collection"]?.toString().orEmpty())}
     var tags by rememberSaveable(mode){mutableStateOf(savedTags.orEmpty().joinToString(", "))}
+    var sameSubject by rememberSaveable(mode){mutableStateOf(applied["same_subject"]==true)}
     var code by rememberSaveable(mode){mutableStateOf(savedFilter?.values?.firstOrNull()?.toString().orEmpty())}
     var tagName by rememberSaveable(mode){mutableStateOf(applied["tag_label"]?.toString().orEmpty())}
     var inactive by rememberSaveable(mode){mutableStateOf(applied["include_inactive"]==true)}
@@ -5652,6 +5653,7 @@ private fun SearchScreen(
         if(collection.isNotBlank())put("collection",collection)
         val labels=tags.split(',', '|').map{it.trim()}.filter{it.isNotBlank()}
         if(labels.isNotEmpty())put("tags",labels)
+        if(sameSubject&&(labels.isNotEmpty()||code.isNotBlank()))put("same_subject",true)
         if(code.isNotBlank()){
             put("taxonomy_filters",mapOf(code.take(2) to code))
             put("tag_label",tagName)
@@ -5666,7 +5668,7 @@ private fun SearchScreen(
     }
     fun reset(){
         query="";imageId="";fullText="";collection="";tags="";tagName="";code=""
-        sort="import_order";descending=true;inactive=false;more=false
+        sort="import_order";descending=true;inactive=false;more=false;sameSubject=false
         vm.clearSearchResults()
     }
     val dirty=submitted&&draft!=applied
@@ -5698,6 +5700,20 @@ private fun SearchScreen(
                     AssistChip(onClick={chooseTag=true},label={Text(tagName.ifBlank{"Choose a family and tag"})})
                     if(code.isNotBlank())TextButton(onClick={code="";tagName=""}){Text("Clear")}
                 }
+                if(code.isNotBlank()){
+                    val appended=(tags.split(',', '|').map{it.trim()}.filter{it.isNotBlank()}+code)
+                        .distinctBy{it.lowercase()}.joinToString(", ")
+                    TextButton(onClick={tags=appended;code="";tagName="";chooseTag=true},
+                        enabled=appended.length<=240){Text("Keep this tag and choose another")}
+                }
+                OutlinedTextField(tags,{tags=it.take(240)},label={Text("All tags · comma separated")},singleLine=true)
+                FlowRow(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                    AssistChip(onClick={sameSubject=false},label={Text(if(!sameSubject)"Across artwork ✓" else "Across artwork")})
+                    AssistChip(onClick={sameSubject=true},label={Text(if(sameSubject)"One subject ✓" else "One subject")})
+                }
+                Text(if(sameSubject)"All selected tags must be observed on the same person. Unassigned labels and character references don’t count."
+                    else "Match all tags anywhere in the artwork. Use exact names, aliases or tag IDs.",
+                    style=MaterialTheme.typography.bodySmall)
                 if(folders.isNotEmpty()){
                     Text("Collection",style=MaterialTheme.typography.titleSmall)
                     var folderMenu by remember{mutableStateOf(false)}
@@ -5721,9 +5737,8 @@ private fun SearchScreen(
                     }
                 }
                 AssistChip(onClick={inactive=!inactive},label={Text(if(inactive)"Include inactive records ✓" else "Active artwork only")})
-                TextButton(onClick={more=!more}){Text(if(more)"Hide exact filters" else "Labels, full text and image ID")}
+                TextButton(onClick={more=!more}){Text(if(more)"Hide exact filters" else "Full text and image ID")}
                 if(more){
-                    OutlinedTextField(tags,{tags=it.take(240)},label={Text("Tags · comma separated")},singleLine=true)
                     OutlinedTextField(fullText,{fullText=it.take(240)},label={Text("Full-text expression")},singleLine=true)
                     OutlinedTextField(imageId,{imageId=it.trim().take(12)},label={Text("Image ID")},singleLine=true,isError=!validId)
                 }
@@ -5751,6 +5766,7 @@ private fun SearchScreen(
                 items(recent){term->AssistChip(onClick={query=term},label={Text(term,maxLines=1)})}
             }
         }else{
+            if(applied["same_subject"]==true)Text("All tags on one observed subject",style=MaterialTheme.typography.bodySmall)
             if(dirty)Text("Unapplied changes · showing the previous search",style=MaterialTheme.typography.bodySmall)
             if(busy)LinearProgressIndicator(Modifier.fillMaxWidth())
             if(error!=null){

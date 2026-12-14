@@ -26,7 +26,6 @@ internal object NexusMigrationSourceAudit {
     private val P=NexusCorpusProtocol
     private const val MEMBER_LIMIT=16*1024*1024
     private const val EXPANDED_LIMIT=512L*1024*1024
-    private const val OUTPUT_LIMIT=1024L*1024*1024
     private fun root(c:Context)=File(c.filesDir,"asterion-migration-evidence")
     private fun request(g:NexusNativeMigration.Grant)=P.digest(JSONObject()
         .put("namespace",g.namespace).put("baseline",g.baseline).put("source",g.source).put("header",g.header))
@@ -233,38 +232,40 @@ internal object NexusMigrationSourceAudit {
     @Synchronized fun capture(c:Context,g:NexusNativeMigration.Grant,uri:Uri,signal:CancellationSignal,
                               correctionInputs:Map<String,Uri> = emptyMap()):JSONObject{
         val dir=root(c);check(dir.isDirectory||dir.mkdirs())
-        val budget=minOf(OUTPUT_LIMIT,dir.usableSpace/3)
+        val budget=dir.usableSpace/3
         require(budget>=8L*1024*1024){"Insufficient private storage for independent source evidence"}
         val id=UUID.randomUUID().toString()
         val tmp=File(dir,"."+id+".part");check(tmp.mkdir())
         val dest=File(dir,id)
         try{
-            val comparison=NexusMigrationPopulationComparison()
-            val archiveFile=File(tmp,"archive-population.jsonl")
-            val previous=latest(c,g,signal)
-            val (archiveReceipt,correctionReceipt)=Lines(archiveFile,signal,budget/4).use{lines->
-                val result=NexusNativeMigration.pinned(c,uri,signal,g.maximumArchiveBytes){archive(it,g,signal,comparison,lines)}
-                val corrections=corrections(c,g,correctionInputs,previous,tmp,signal,comparison,lines,budget/8)
-                result.put("file",lines.finish()) to corrections
+            val receipt=NexusMigrationJoin(tmp,budget,{check(signal)}).use{join->
+                val comparison=NexusMigrationPopulationComparison(join)
+                val archiveFile=File(tmp,"archive-population.jsonl")
+                val previous=latest(c,g,signal)
+                val (archiveReceipt,correctionReceipt)=Lines(archiveFile,signal,budget/4).use{lines->
+                    val result=NexusNativeMigration.pinned(c,uri,signal,g.maximumArchiveBytes){archive(it,g,signal,comparison,lines)}
+                    val corrections=corrections(c,g,correctionInputs,previous,tmp,signal,comparison,lines,budget/8)
+                    result.put("file",lines.finish()) to corrections
+                }
+                val installedReceipt=Lines(File(tmp,"installed-records.jsonl"),signal,budget/2).use{lines->
+                    installed(c,signal,comparison,lines).put("file",lines.finish())
+                }
+                val identities=Lines(File(tmp,"identity-comparison.jsonl"),signal,budget/8).use{lines->
+                    comparison.compare(lines::append).put("file",lines.finish())
+                }
+                check(signal)
+                JSONObject().put("schema","nexus-independent-migration-evidence/2").put("captureId",id)
+                    .put("requestDigest",request(g)).put("source",g.source).put("namespace",g.namespace).put("baseline",g.baseline)
+                    .put("capturedAt",System.currentTimeMillis()).put("archive",archiveReceipt).put("installed",installedReceipt)
+                    .put("archivePopulationRows",archiveReceipt.getLong("populationRows"))
+                    .put("installedRecords",installedReceipt.getJSONObject("file").getLong("rows"))
+                    .put("corrections",correctionReceipt).put("correctionPopulationRows",correctionReceipt.getLong("populationRows"))
+                    .put("identityComparison",identities).put("uninspectedCorrectionFiles",correctionReceipt.getJSONArray("missing"))
+                    .put("declaredCanonicalSourceCaptureComplete",correctionReceipt.getBoolean("complete"))
+                    .put("completeSourceCapture",false).put("semanticReconciliationComplete",false)
+                    .put("activationAuthorized",false).put("authorityTransferred",false)
+                    .put("scope","exact selected ZIP populations, admitted correction files and installed canonical-table rows; image-scoped ratings/observations and native semantic reconciliation remain separate")
             }
-            val installedReceipt=Lines(File(tmp,"installed-records.jsonl"),signal,budget/2).use{lines->
-                installed(c,signal,comparison,lines).put("file",lines.finish())
-            }
-            val identities=Lines(File(tmp,"identity-comparison.jsonl"),signal,budget/8).use{lines->
-                comparison.compare(lines::append).put("file",lines.finish())
-            }
-            check(signal)
-            val receipt=JSONObject().put("schema","nexus-independent-migration-evidence/2").put("captureId",id)
-                .put("requestDigest",request(g)).put("source",g.source).put("namespace",g.namespace).put("baseline",g.baseline)
-                .put("capturedAt",System.currentTimeMillis()).put("archive",archiveReceipt).put("installed",installedReceipt)
-                .put("archivePopulationRows",archiveReceipt.getLong("populationRows"))
-                .put("installedRecords",installedReceipt.getJSONObject("file").getLong("rows"))
-                .put("corrections",correctionReceipt).put("correctionPopulationRows",correctionReceipt.getLong("populationRows"))
-                .put("identityComparison",identities).put("uninspectedCorrectionFiles",correctionReceipt.getJSONArray("missing"))
-                .put("declaredCanonicalSourceCaptureComplete",correctionReceipt.getBoolean("complete"))
-                .put("completeSourceCapture",false).put("semanticReconciliationComplete",false)
-                .put("activationAuthorized",false).put("authorityTransferred",false)
-                .put("scope","exact selected ZIP populations, admitted correction files and installed canonical-table rows; image-scoped ratings/observations and native semantic reconciliation remain separate")
             FileOutputStream(File(tmp,"receipt.json")).use{out->out.write(P.utf8(P.canonical(receipt)));out.fd.sync()}
             check(signal)
             java.nio.file.Files.move(tmp.toPath(),dest.toPath())

@@ -7260,6 +7260,7 @@ object StandaloneRuntime {
                 else -> raw?.toString()?.equals("true", ignoreCase = true) == true
             },
             taxonomyFilters = taxonomy,
+            sameSubject = this["same_subject"] == true,
             organizationStatus = this["organization_status"]?.toString()
                 ?.trim()?.lowercase()?.takeIf { it in setOf("organized", "not_organized") }
                 ?: "all",

@@ -130,7 +130,7 @@ internal object NexusPhoneReview {
             if(pin.profile!="E07"){
                 val resolver=journal.getString("resolverCheckpoint")
                 require(p.sha.matches(resolver)&&p.sha.matches(prior.getString("resolverCheckpoint"))&&
-                    (resolver==prior.getString("resolverCheckpoint")||edition&&pin.profile in setOf("E03","E06"))){
+                    (resolver==prior.getString("resolverCheckpoint")||edition&&NexusJointActivation.changesAllowed(pin.profile))){
                     "Interpreter changed. This pair needs a joint comparison, not a local operation certificate."
                 }
             }
@@ -187,12 +187,20 @@ internal object NexusPhoneReview {
                     row.optJSONObject("target")?.has("mask")==true->"foreground-mask"
                     else->"independent-family"
                 }
+                "E05"->if(row.has("schedule")){
+                    val plan=NexusSoundReview.plan(case.getString("argument"),row.getString("schedule"))
+                    require(plan.condition==row.getString("target")&&(plan.frames==null||plan.frames*4==row.getLong("pcmBytes")))
+                    plan.condition
+                }else "independent-family"
                 "E06"->if(row.has("target")&&case.getJSONArray("argument").length()==0)"automatic-speech" else if(case.getJSONArray("notes").length()==0)"speech" else "singing"
                 "E09"->case.getString("argument")
                 else->"independent-family"
             }
             byCondition.getOrPut(condition){linkedSetOf()}.add(family)
             if(profile=="E09"&&row.getJSONArray("target").rows().any{it.has("related")})relational.add(condition)
+        }
+        if(profile=="E05"&&rows.getJSONObject(0).has("schedule"))require(byCondition.keys==NexusSoundReview.conditions){
+            "Include windows, developments and reprises"
         }
         if(profile=="E06")require(byCondition.keys==if(rows.getJSONObject(0).has("target"))setOf("speech","singing","automatic-speech")else setOf("speech","singing"))
         if(profile=="E09")require(relational==byCondition.keys){"Include a relational assertion for each chosen Knowledge kind"}
@@ -252,10 +260,13 @@ internal object NexusPhoneReview {
         protectCases(pin.profile,rows,history,true)
         val pages=rows.rows().count{it.has("media")}
         val pcmBytes=rows.rows().fold(0L){total,row->Math.addExact(total,row.optLong("pcmBytes",0L))}
-        val reads=Math.addExact(Math.addExact(128*MIB+pages*2*MIB,Math.multiplyExact(2L,pcmBytes)),Math.multiplyExact(Math.addExact(pin.bytes,base.bytes),6L))
-        val work=Math.addExact(Math.addExact(16_000_000_000L,Math.multiplyExact(reads,32L)),Math.multiplyExact(8192L,pcmBytes))
+        val units=if(whole&&pin.profile=="E05")maxOf(NexusSoundReview.allowance(c,pin,rows,signal),
+            NexusSoundReview.allowance(c,base,rows,signal)) else 1L
+        val fileReads=Math.multiplyExact(Math.addExact(pin.bytes,base.bytes),Math.multiplyExact(6L,units))
+        val reads=Math.addExact(Math.addExact(128*MIB+pages*2*MIB,Math.multiplyExact(2L,pcmBytes)),fileReads)
+        val work=Math.addExact(Math.addExact(Math.multiplyExact(16_000_000_000L,units),Math.multiplyExact(reads,32L)),Math.multiplyExact(8192L,pcmBytes))
         val limits=JSONObject().put("work",work).put("read_bytes",reads).put("memory_bytes",memory)
-            .put("output_bytes",16*MIB).put("depth",128).put("branches",100000)
+            .put("output_bytes",Math.multiplyExact(16*MIB,units)).put("depth",128).put("branches",Math.multiplyExact(100000L,units))
         q.put("target",target).put("producerTrust",source.admission.trust).put("budget",limits)
             .put("profile",pin.profile).put("operation","phoneReview").put("independentCustody",true)
             .put("evaluatorNamespace",issuer(key)).put("ledger",File(root(c),"ledger").path)
@@ -558,7 +569,7 @@ internal object NexusPhoneReview {
                     require(enrolled(c,pin.profile)==key&&p.same(q.getJSONObject("producerTrust"),store.retained(c,pin).admission.trust)&&
                     p.same(q.getJSONObject("producerTrust"),store.retained(c,base).admission.trust))
                     val review=NexusCompetenceQualification.accept(c,pin,result,signal)
-                    val status=if(review.qualification==null)"Diagnosis retained. "+capability+" remains unqualified."
+                    val status=if(review.qualification==null)"Diagnosis retained. "+(if(q.has("edition"))"The production edition" else capability)+" remains unqualified."
                         else if(q.has("edition"))"Signed production qualification retained. Activation still requires the approved workload comparison."
                         else "Qualified for "+capability+" only. No whole-edition change."
                     state.put("phase","delivered").put("eligible",review.qualification!=null).put("result",status).put("reviewDigest",result.getString("reviewDigest"))
@@ -654,13 +665,14 @@ internal fun NexusPhoneReviewUi(pin:NexusPrivateReviewSource.Binding,refresh:sus
     Text("Independent qualification · "+capability,style=MaterialTheme.typography.titleMedium)
     Text("Enroll a separate device signing key. Keep all related works in one family. Only fresh independent references may be used here.")
     OutlinedButton(enabled=active==null,onClick={launch(true)}){Text("Enroll on this phone")}
-    if(profile in setOf("E03","E06")){
+    if(NexusJointActivation.changesAllowed(profile)){
         Switch(checked=whole,onCheckedChange={whole=it},enabled=active==null)
-        Text("Review the complete single-operation edition and its frozen Knowledge. Requires a production workload approved before learning. A changed interpreter or Knowledge set runs four combinations. Each resolver must produce the expected fields from the request alone. Only the original workload authorization can permit activation.")
+        Text("Review the complete production edition and its frozen Knowledge. Requires a production workload approved before learning. A changed interpreter or Knowledge set runs four combinations. Each resolver must produce the expected fields from the request alone. Only the original workload authorization can permit activation.")
     }
     Text("Paste or choose one tab-separated row per case. "+
         if(profile=="E07")"Family ⇥ premise ⇥ plan ⇥ statement ⇥ entailed / contradicted / unknown. Include all labels."
         else if(whole&&profile=="E03")"Family ⇥ original request ⇥ expected instruction ⇥ construction ⇥ width height depth cx cy cz area. Subtract the bounding minimum from the vertex centroid and divide by the longest side. Divide surface area by that side squared."
+        else if(whole&&profile=="E05")NexusSoundReview.guide
         else if(whole&&profile=="E06")"Family ⇥ original request ⇥ expected words ⇥ supplied phone IDs ⇥ notes in Hz/samples ⇥ expected phone IDs ⇥ WAV name. Include automatic speech (blank supplied IDs), corrected speech and singing. Use 8 kHz stereo PCM16."
         else NexusSealedCases.guide(profile))
     Text(when(profile){
@@ -690,10 +702,13 @@ internal fun NexusPhoneReviewUi(pin:NexusPrivateReviewSource.Binding,refresh:sus
                     parts.getOrNull(2)?.trim()?.startsWith("mask ")==true->"foreground-mask"
                     else->"rectangle"
                 }
+                "E05"->if(whole)runCatching{NexusSoundReview.plan(parts[3].trim(),parts[4].trim()).condition}
+                    .getOrDefault("invalid sound schedule") else "families"
                 "E06"->if(whole&&parts.getOrNull(3).isNullOrBlank())"automatic-speech" else if(parts.getOrNull(if(whole)4 else 3).isNullOrBlank())"speech" else "singing"
                 "E09"->parts.getOrNull(2)?.trim().orEmpty()
                 else->"families"
             }}.mapValues{(_,cases)->cases.map{it.first().trim().lowercase().replace(Regex("\\s+")," ")}.distinct().size}.toMutableMap()
+            if(profile=="E05"&&whole)NexusSoundReview.conditions.forEach{counts.putIfAbsent(it,0)}
             if(profile=="E06"){
                 counts.putIfAbsent("speech",0)
                 counts.putIfAbsent("singing",0)
@@ -712,6 +727,7 @@ internal fun NexusPhoneReviewUi(pin:NexusPrivateReviewSource.Binding,refresh:sus
     OutlinedTextField(memory,{if(it.length<=7&&it.all(Char::isDigit))memory=it},enabled=active==null,
         label={Text("Memory limit per step · MiB")})
     Text("By approving I confirm these references are permitted for independent review and separate from learning and development. Freeze now, before either arm runs. Cases retire before observation. Two runs per row (four for a changed interpreter or Knowledge set) plus eight ledger or recovery steps. Per step: 16 MiB output, reads up to six times both files plus 128 MiB and 2 MiB per media row plus twice the sealed PCM bytes, 16 billion work units plus 32 per authorized read byte and 8192 per PCM byte.")
+    if(whole&&profile=="E05")Text("For complete Sound, the file-read, work base, branch and internal output allowances scale by the longest sequence on either signed layout: one inspection, each alternative, one native pass per minimum output stride and one per section. The memory limit stays fixed.")
     if(!whole){
         Text("Use a qualified result only for "+capability+". Leave off to retain the trial for inspection.")
         Switch(checked=route,onCheckedChange={route=it},enabled=active==null)

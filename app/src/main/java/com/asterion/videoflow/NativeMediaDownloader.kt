@@ -80,7 +80,8 @@ internal object NativeMediaDownloader {
                  proxy:java.net.Proxy?=null,progress:(Int)->Unit={},
                  cancelled:()->Boolean={false},verifiedMp4:Boolean=false,
                  connection:((String)->HttpURLConnection)?=null,
-                 durableDirect:Boolean=false):File {
+                 durableDirect:Boolean=false,
+                 measured:((received:Long,expected:Long?)->Unit)?=null):File {
         require(if(verifiedMp4)address.startsWith("https://") &&
             runCatching{val uri=URI(address)
                 uri.userInfo==null && uri.port==-1 &&
@@ -131,8 +132,10 @@ internal object NativeMediaDownloader {
             origin.isFile && origin.readText().trim()==originHash
         }.getOrDefault(false)
         if(destination.isFile && matchesExistingSource &&
-            NativeMediaReceipt.matches(destination,receipt))
+            NativeMediaReceipt.matches(destination,receipt)){
+            measured?.invoke(destination.length(),destination.length())
             return destination
+        }
         // Native candidates of one video can share this staging directory.
         // Never resume another candidate's bytes (nor a pre-upgrade partial
         // without an origin binding) merely because the extension matches.
@@ -288,6 +291,7 @@ internal object NativeMediaDownloader {
                 val expected=fullRange?.let{it.end-it.start+1L}
                     ?:conn.contentLengthLong.takeIf{it>=0L}
                 val base=if(append)offset else 0L
+                val whole=fullRange?.total?:expected?.plus(base)
                 var written=0L
                 var consumed=0L
                 conn.inputStream.use{input->
@@ -318,6 +322,9 @@ internal object NativeMediaDownloader {
                         }
                         consumed=overlap.toLong()
                     }
+                    // Report accepted bytes, not wire bytes. A repeated range's
+                    // overlap is proof, never additional payload.
+                    measured?.invoke(base,whole)
                     (journal?.output(append)?:FileOutputStream(partial,append).buffered(131_072)).use{output->
                         val buffer=ByteArray(131_072)
                         while(true){
@@ -332,7 +339,7 @@ internal object NativeMediaDownloader {
                             output.write(buffer,0,n)
                             written+=n
                             consumed+=n
-                            val whole=fullRange?.total?:expected?.plus(base)
+                            measured?.invoke(base+written,whole)
                             if(whole!=null && whole>0L)
                                 progress(((base+written).toDouble()*95.0/whole)
                                     .toInt().coerceIn(1,95))
@@ -371,6 +378,7 @@ internal object NativeMediaDownloader {
                 // response was downloaded and the staged file finalized.
                 // Interrupted receipt writes force revalidation, never reuse.
                 NativeMediaReceipt.write(destination,receipt)
+                measured?.invoke(destination.length(),destination.length())
                 validator.delete()
                 // Keep only this SHA-256 source binding (never a private URL)
                 // so a future candidate cannot reuse another scene's file.

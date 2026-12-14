@@ -21,6 +21,7 @@ data class LibraryQueryOptions(
     // Durable Fusion automation receipt, not a filename/folder heuristic.
     val organizationStatus: String = "all",
     val includeInactive: Boolean = false,
+    val sameSubject: Boolean = false,
 )
 
 data class ScanMetadata(
