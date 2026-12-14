@@ -13,14 +13,17 @@ import java.io.File
  *
  * The enclosing campaign and producer leases serialize all writers. Each
  * case/seed/side has one signed slot. No prior observation can be reused for
- * monitoring, another qualification, another release or a changed runtime.
+ * a new monitoring pass, qualification, release or changed runtime. A replay
+ * has a separate domain bound to the committed release and its one-use grant.
  */
 internal class NexusCampaignMeasures(
     private val context:Context,
     private val pin:NexusPrivateReviewSource.Binding,
     private val verified:JSONObject,
     campaign:JSONObject,
-    private val signal:CancellationSignal
+    private val signal:CancellationSignal,
+    private val replayToken:String?=null,
+    acceptedReport:JSONObject?=null
 ){
     private val p=NexusCorpusProtocol
     private val store=NexusIntegratedExecutables
@@ -37,6 +40,13 @@ internal class NexusCampaignMeasures(
         // This is additional, explicitly granted temporary metadata, not
         // permission to consume training storage, scratch space or reserve.
         const val MAX=8L shl 20
+        internal fun scopeFor(comparison:String,token:String?,report:String?):String{
+            val protocol=NexusCorpusProtocol
+            require(protocol.sha.matches(comparison))
+            if(token==null){require(report==null);return comparison}
+            require(protocol.sha.matches(token)&&report!=null&&protocol.sha.matches(report))
+            return protocol.digest("nexus.campaign-replay-arm/1/$comparison/$token/$report")
+        }
     }
     init{
         val candidate=pin.sha
@@ -53,7 +63,13 @@ internal class NexusCampaignMeasures(
         fun policy(member:NexusPrivateReviewSource.Binding)=p.digest(JSONObject()
             .put("opening",store.evidence(context,member).getJSONObject("opening"))
             .put("effectiveTrust",store.retained(context,member).admission.trust))
-        scope=p.digest(JSONObject().put("schema",SCHEMA).put("profile",profile).put("candidate",candidate)
+        require((replayToken==null&&acceptedReport==null&&campaign.getString("phase")=="comparing")||
+            (replayToken!=null&&acceptedReport!=null&&campaign.getString("phase")=="monitoring"&&
+                replayToken==p.digest(campaign.getString("id")+"/"+candidate+"/"+certificate)&&
+                acceptedReport.getString("specification")==suite&&acceptedReport.getString("candidate")==candidate&&
+                acceptedReport.getString("state")=="beneficial"&&acceptedReport.getString("baseline")==baseline&&
+                p.same(verified,acceptedReport.getJSONObject("qualification").getJSONObject("verification"))))
+        val comparison=p.digest(JSONObject().put("schema",SCHEMA).put("profile",profile).put("candidate",candidate)
             .put("campaign",p.digest(immutable)).put("beforePolicy",policy(old)).put("afterPolicy",policy(pin))
             .put("beforeDependencies",verified.getJSONObject("dependenciesBefore"))
             .put("afterDependencies",verified.getJSONObject("dependenciesAfter"))
@@ -61,6 +77,7 @@ internal class NexusCampaignMeasures(
             .put("baseline",baseline).put("certificate",certificate).put("suite",suite)
             .put("installed",app.lastUpdateTime).put("application",context.applicationInfo.sourceDir)
             .put("platform",android.os.Build.FINGERPRINT))
+        scope=scopeFor(comparison,replayToken,acceptedReport?.let{p.digest(it)})
         // Storage is per profile, not per release. Fully owned prior slots
         // can be retired only after the new campaign has an approved pair.
         val head=AtomicFile(File(root,"scope"))
@@ -97,7 +114,7 @@ internal class NexusCampaignMeasures(
     fun observe(side:String,kind:String,revision:NexusPrivateReviewSource.Binding,
                 case:JSONObject,seed:String,produce:()->JSONObject):JSONObject{
         signal.throwIfCanceled()
-        require(cursor<slots&&side in setOf("before","after")&&p.sha.matches(seed)&&
+        require(cursor<slots&&side in setOf("before","after")&&(replayToken==null||side=="after")&&p.sha.matches(seed)&&
             revision.kind=="integrated"&&revision.profile==profile&&revision.namespace==pin.namespace&&
             revision.sha==(if(side=="before")baseline else pin.sha))
         val address=cursor++

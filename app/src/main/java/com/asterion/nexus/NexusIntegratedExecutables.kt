@@ -873,7 +873,8 @@ internal object NexusIntegratedExecutables {
         require(body.getString("schema")=="nexus.campaign-replay/1"&&body.getString("token")==token&&body.getString("profile")==profile)
         body.getString("summary")
     }
-    fun monitor(c:Context,profile:String,signal:CancellationSignal,expected:String?=null,campaign:String?=null):String=learningLease(c,profile){
+    fun monitor(c:Context,profile:String,signal:CancellationSignal,expected:String?=null,campaign:String?=null,campaignState:JSONObject?=null):String=learningLease(c,profile){
+        require((campaign==null)==(campaignState==null))
         if(campaign!=null)campaignReplay(c,profile,campaign)?.let{return@learningLease it}
         if(expected!=null)require(current(c,profile,signal)?.binding?.sha==expected){"The edition changed before monitoring"}
         val active=checkNotNull(current(c,profile,signal)).binding
@@ -885,8 +886,15 @@ internal object NexusIntegratedExecutables {
         }
         NexusPairedDecision.verify(report)
         require(report.getString("candidate")==active.sha&&report.getString("specification")==p.digest(suite))
-        val result=if(profile in setOf("E01","E02"))NexusImageComparison.monitor(c,active,suite,report,signal)
-            else NexusProductionComparison.monitor(c,active,suite,report,signal)
+        // The signed activation report has already been committed. Never
+        // substitute measurements from the comparison that authorized it.
+        // Manual checks remain fresh and do not access the campaign slots.
+        val progress=campaignState?.let{grant->
+            val verified=report.getJSONObject("qualification").getJSONObject("verification")
+            NexusCampaignMeasures(c,active,verified,grant,signal,checkNotNull(campaign),report)
+        }
+        val result=if(profile in setOf("E01","E02"))NexusImageComparison.monitor(c,active,suite,report,signal,progress)
+            else NexusProductionComparison.monitor(c,active,suite,report,signal,progress)
         locked(c,profile){dir->
             val state=state(dir,profile)
             stable(state,active.sha)

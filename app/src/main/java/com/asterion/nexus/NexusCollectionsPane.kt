@@ -50,7 +50,7 @@ private fun collectionReadMessage(error: Exception): String = when (error) {
 private data class CollectionMedia(val key:String,val uri:Uri,val title:String,val mime:String,
                                    val sha:String?=null,val imageId:Int?=null,
                                    val continuation:NexusRegistry.Continuation?=null,val bytes:Long=-1,val modified:Long=0,val tie:String=key,
-                                   val locationId:Long?=null)
+                                   val locationId:Long?=null,val coreEntry:FusionSmartCollections.Entry?=null)
 private data class CollectionPageResult(val entries:List<CollectionMedia>,val core:Int?,val local:Long?,val continuationKey:String,
     val coreRows:List<CollectionMedia>,val localRows:List<CollectionMedia>,val coreStamp:String,val localStamp:String)
 private fun continuationMedia(row:NexusRegistry.Continuation):CollectionMedia{
@@ -74,8 +74,20 @@ private val builtins=listOf(
 private fun localMedia(ctx:android.content.Context,item:NexusRegistry.Item)=CollectionMedia("sha:"+item.sha256,NexusLibraryProvider.uriFor(ctx,item.sha256),item.displayName,item.mime,item.sha256,
     bytes=item.length,tie="registry:"+item.locationId.toString().padStart(19,'0'),locationId=item.locationId)
 private fun coreMedia(item:FusionSmartCollections.Entry)=CollectionMedia("core:"+item.imageId,NexusMediaPreviews.source(item.uri)?:Uri.parse(item.uri),item.filename,item.mime,imageId=item.imageId,
-    bytes=item.bytes,modified=item.modified,tie="core:"+item.imageId.toString().padStart(19,'0'))
+    bytes=item.bytes,modified=item.modified,tie="core:"+item.imageId.toString().padStart(19,'0'),coreEntry=item)
+private fun requireCurrentCollectionItem(ctx:android.content.Context,item:CollectionMedia) {
+    val entry=item.coreEntry?:return
+    check(StandaloneRuntime.nexusSmartCollections(ctx).stillVisible(entry)){
+        "Collection item or access changed. Refresh the collection."
+    }
+}
 private fun collectionCover(ctx:android.content.Context,item:CollectionMedia):Bitmap?{
+    requireCurrentCollectionItem(ctx,item)
+    val cover=decodeCollectionCover(ctx,item)
+    requireCurrentCollectionItem(ctx,item)
+    return cover
+}
+private fun decodeCollectionCover(ctx:android.content.Context,item:CollectionMedia):Bitmap?{
     return runCatching{
     if(item.sha!=null){
         val original=NexusRegistry(ctx).find(item.sha)?:return null
@@ -223,6 +235,43 @@ internal fun NexusCollectionsPane(onOpen:(Uri,String,String,Int)->Unit,onCoreRou
             finally{busy=false}
         }
     }
+    fun expireSelection(){
+        entries=emptyList();coreRows=emptyList();localRows=emptyList()
+        coreAfter=null;localAfter=null;retryRead=true;previewEpoch++
+        status="Collection or access changed. Refresh the collection."
+    }
+    fun withCurrent(item:CollectionMedia,action:()->Unit){
+        val id=selected?.id?:return
+        if(busy)return
+        if(item.coreEntry==null){action();return}
+        busy=true
+        scope.launch{
+            try{
+                collectionQuery{requireCurrentCollectionItem(ctx,item)}
+                if(selected?.id==id&&item in entries)action()
+            }catch(cancelled:CancellationException){throw cancelled}
+            catch(e:Exception){if(selected?.id==id)expireSelection()}
+            finally{busy=false}
+        }
+    }
+    val lifecycle=androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(lifecycle){
+        val observer=androidx.lifecycle.LifecycleEventObserver{_,event->
+            if(event==androidx.lifecycle.Lifecycle.Event.ON_RESUME){
+                previewEpoch++
+                val id=selected?.id
+                val expected=coreStamp
+                if(id!=null&&expected.isNotBlank()&&expected!="none")scope.launch{
+                    val observed=try{collectionQuery{StandaloneRuntime.nexusSmartCollections(ctx).viewStamp()}}
+                        catch(cancelled:CancellationException){throw cancelled}
+                        catch(e:Exception){null}
+                    if(selected?.id==id&&expected==coreStamp&&observed!=expected)expireSelection()
+                }
+            }
+        }
+        lifecycle.addObserver(observer)
+        onDispose{lifecycle.removeObserver(observer)}
+    }
     LaunchedEffect(Unit){refresh()}
     BackHandler(enabled=selected!=null||folders){
         if(selected!=null){selected=null;entries=emptyList();status=""}else folders=false
@@ -303,7 +352,11 @@ internal fun NexusCollectionsPane(onOpen:(Uri,String,String,Int)->Unit,onCoreRou
                 Box(Modifier.weight(1f).fillMaxWidth()){
                 HorizontalPager(state=pager,contentPadding=PaddingValues(0.dp),pageSpacing=2.dp,modifier=Modifier.fillMaxSize(),key={entries[it].key}){index->
                     val media=entries[index]
-                    val preview by key(media.key){produceState<Bitmap?>(null,media.key){value=runInterruptible(Dispatchers.IO){collectionCover(ctx,media)}}}
+                    val preview by key(media.key,coreStamp,previewEpoch){produceState<Bitmap?>(null,media.key,coreStamp,previewEpoch){
+                        try{value=runInterruptible(Dispatchers.IO){collectionCover(ctx,media)}}
+                        catch(cancelled:CancellationException){throw cancelled}
+                        catch(e:Exception){if(selected?.id==chosen.id&&media in entries)expireSelection()}
+                    }}
                     Box(Modifier.fillMaxSize().background(NexusVisual.imageBackdrop).clickable(enabled=!busy){
                         val continuation=media.continuation
                         if(continuation!=null){
@@ -320,7 +373,7 @@ internal fun NexusCollectionsPane(onOpen:(Uri,String,String,Int)->Unit,onCoreRou
                                 catch(failure:Exception){if(selected?.id==chosen.id)status=failure.message?:"Could not resume this original"}
                                 finally{busy=false}
                             }
-                        }else onOpen(media.uri,media.mime,media.title,continuation?.position()?.coerceAtMost(Int.MAX_VALUE.toLong())?.toInt()?:-1)
+                        }else withCurrent(media){onOpen(media.uri,media.mime,media.title,-1)}
                     },contentAlignment=Alignment.Center){
                         if(preview!=null)Image(preview!!.asImageBitmap(),media.title,Modifier.fillMaxSize(),contentScale=ContentScale.Fit)
                         else Text(media.title,modifier=Modifier.padding(12.dp))
@@ -335,7 +388,7 @@ internal fun NexusCollectionsPane(onOpen:(Uri,String,String,Int)->Unit,onCoreRou
                             DropdownMenu(expanded=mediaOptions,onDismissRequest={mediaOptions=false}){
                                 DropdownMenuItem(text={Text(current.title,maxLines=2,overflow=TextOverflow.Ellipsis)},enabled=false,onClick={})
                                 DropdownMenuItem(text={Text((pager.currentPage+1).toString()+" / "+entries.size)},enabled=false,onClick={})
-                                DropdownMenuItem(text={Text("File actions")},onClick={mediaOptions=false;NexusFileDetails.show(ctx as android.app.Activity,current.uri,current.mime,current.title)})
+                                DropdownMenuItem(text={Text("File actions")},onClick={mediaOptions=false;withCurrent(current){NexusFileDetails.show(ctx as android.app.Activity,current.uri,current.mime,current.title)}})
                                 if(canAssemble)DropdownMenuItem(text={Text("Assemble videos")},enabled=!busy,onClick={mediaOptions=false;assemble()})
                                 if(chosen.kind=="manual")DropdownMenuItem(text={Text("Remove from collection")},enabled=!busy,onClick={
                                     mediaOptions=false;busy=true

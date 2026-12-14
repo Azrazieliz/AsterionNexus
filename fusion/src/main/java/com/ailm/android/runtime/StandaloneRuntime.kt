@@ -4959,10 +4959,14 @@ object StandaloneRuntime {
     /** Nexus must reuse Core's manual artwork rating, not duplicate it. */
     fun nexusVisualSimilar(imageId: Int, limit: Int = 40): Map<String, Any> {
         ensureInitialized()
+        val stamp=FusionCollectionRevision.stamp(database.readableDatabase)
         val result = FusionVisualSearchIndex(database.writableDatabase).similar(imageId,limit)
         val matches = result.matches.mapNotNull { match ->
             repository.searchImages(LibraryQueryOptions(imageId=match.imageId,page=1,pageSize=1))
                 .firstOrNull()?.plus("visual_score" to match.score)
+        }
+        check(stamp==FusionCollectionRevision.stamp(database.readableDatabase)){
+            "Artwork or access changed during comparison. Refresh and retry."
         }
         return mapOf("indexed" to result.indexed, "compared" to result.compared, "matches" to matches)
     }
@@ -4982,10 +4986,17 @@ object StandaloneRuntime {
             check(!nexusArtworkCatalogStore().hasSourceConflict(direct)) {
                 "Cloud source identity needs reconciliation; previous recognition is retained."
             }
+            // Do not turn a disabled existing binding into a missing source:
+            // a missing result can trigger fresh registration.
+            check(db.rawQuery("SELECT 1 FROM images i WHERE i.image_id=? AND i.active=1 AND "+
+                NexusArtworkCatalogStore.ELIGIBLE_SCOPE,arrayOf(direct.toString())).use{it.moveToFirst()}){
+                "Artwork is no longer available from this source."
+            }
             return direct
         }
         if(sha256==null||!sha256.matches(Regex("[0-9a-f]{64}")))return null
-        return unique("SELECT f.image_id FROM fusion_image_fingerprints f JOIN images i ON f.image_id=i.image_id WHERE f.sha256=? AND f.source_size_bytes=i.size_bytes LIMIT 2",arrayOf(sha256))
+        return unique("SELECT f.image_id FROM fusion_image_fingerprints f JOIN images i ON f.image_id=i.image_id WHERE f.sha256=? AND f.source_size_bytes=i.size_bytes AND i.active=1 AND "+
+            NexusArtworkCatalogStore.ELIGIBLE_SCOPE+" LIMIT 2",arrayOf(sha256))
     }
 
     /** Host intake uses the same durable native records and eligibility query. */
@@ -5033,7 +5044,7 @@ object StandaloneRuntime {
         try {
             val result = repository.upsertImage(node, folder, timestamp, timestamp * 1_000_000L,
                 metadata, metadataText = buildMetadataText(node, metadata), detectRename = false)
-            check(result.imageId > 0)
+            check(result.imageId > 0&&nexusArtworkId(uri,null)==result.imageId){"Artwork source unavailable"}
             db.setTransactionSuccessful()
             return result.imageId
         } finally { db.endTransaction() }

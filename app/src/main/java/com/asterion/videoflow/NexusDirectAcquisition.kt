@@ -4,7 +4,8 @@ import android.content.Context
 import com.asterion.nexus.NexusRegistry
 import java.io.File
 import java.net.URI
-import java.util.UUID
+import android.media.MediaMetadataRetriever
+import com.asterion.nexus.NexusPublicationLock
 
 /** Actual native Downloader original -> verified bytes -> persistent Nexus registry. */
 object NexusDirectAcquisition {
@@ -19,7 +20,7 @@ object NexusDirectAcquisition {
             return "Enter a direct HTTPS video URL without embedded credentials."
         }
         if (!NativeMediaDownloader.isDirectMediaUrl(url)) {
-            return "This is not a supported direct video link. For a webpage, open its provider in Downloading and select the original there."
+            return "This is not a supported direct video link. For a webpage, open its provider in Downloads and select the original there."
         }
         return null
     }
@@ -39,15 +40,67 @@ object NexusDirectAcquisition {
         val binding=route?:NetworkRoute.bindAcquisition(context,referer?:url,url)
         binding.checkCurrent()
         if(cancelled())throw java.util.concurrent.CancellationException("Direct request cancelled")
-        val privateStage = File(context.cacheDir, "nexus-acq-" + UUID.randomUUID().toString())
-        check(privateStage.mkdirs()) { "Private transfer staging unavailable" }
+        return withStage(context,origin,url,referer,cancelled){privateStage->
+            receive(context,url,referer,origin,cancelled,progress,publish,binding,onBytesComplete,privateStage)
+        }
+    }
+
+    internal fun stageId(origin:String,url:String,referer:String?):String =
+        DirectRangeJournal.digest(listOf("nexus-direct-v1","owner",origin,url,referer.orEmpty())
+            .joinToString(":"){DirectRangeJournal.digest(it)})
+
+    private fun <T> withStage(context:Context,origin:String,url:String,referer:String?,
+                              cancelled:()->Boolean,action:(File)->T):T{
+        val key=stageId(origin,url,referer)
+        val root=context.noBackupFilesDir
+        // The lock file lives outside the stage, so cleanup cannot admit a
+        // concurrent writer. WorkManager retries reuse the original job UUID.
+        return NexusPublicationLock.withFolderLock(root,"direct-owner","/$key",{cancelled()}){
+            action(File(root,"direct-original-v1/$key"))
+        }
+    }
+
+    /** Recovery after an intake commit but before the work result or cleanup. */
+    internal fun releaseVerified(context:Context,origin:String,url:String,item:NexusRegistry.Item){
+        withStage(context,origin,url,null,{false}){stage->
+            val media=stage.listFiles()?.singleOrNull{
+                it.name.startsWith("selected-original.") && !it.name.endsWith(".receipt")
+            }?:return@withStage
+            if(com.asterion.nexus.NexusOriginalStore.matches(media,item.length,item.sha256))
+                stage.deleteRecursively()
+            Unit
+        }
+    }
+
+    private fun requireVideo(media:File){
+        val metadata=MediaMetadataRetriever()
+        try{
+            metadata.setDataSource(media.absolutePath)
+            val video=metadata.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO)
+            val duration=metadata.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+            if(video!="yes" || (duration?.toLongOrNull()?:0L)<=0L)
+                throw IllegalArgumentException("Unverified video")
+        }catch(e:Exception){
+            throw java.io.IOException("No verified playable video track and duration",e)
+        }finally{metadata.release()}
+    }
+
+    private fun receive(context:Context,url:String,referer:String?,origin:String,
+                        cancelled:()->Boolean,progress:(Int)->Unit,publish:Boolean,
+                        binding:NetworkRoute.AcquisitionBinding,onBytesComplete:()->Unit,
+                        privateStage:File):NexusRegistry.Item{
+        check(privateStage.isDirectory || privateStage.mkdirs()){"Private transfer staging unavailable"}
+        fun retained()=privateStage.listFiles()?.firstOrNull{
+            it.name.endsWith(".part") || (it.name.startsWith("selected-original.") &&
+                !it.name.endsWith(".receipt") && !it.name.endsWith(".tmp"))
+        }?.length()?:0L
         val registry = NexusRegistry(context)
-        registry.job(origin, "QUEUED", 0L, null)
+        registry.job(origin, "QUEUED", retained(), null)
         try {
-            registry.job(origin, "RECEIVING", 0L, null)
+            registry.job(origin, "RECEIVING", retained(), null)
             val media = NativeMediaDownloader.download(url, referer, privateStage,
                 filenameStem = "selected-original",progress=progress,
-                cancelled=cancelled,connection=binding::open)
+                cancelled=cancelled,connection=binding::open,durableDirect=true)
             binding.checkCurrent()
             onBytesComplete()
             if(cancelled())throw java.util.concurrent.CancellationException("Direct transfer cancelled")
@@ -55,6 +108,9 @@ object NexusDirectAcquisition {
             check(NativeMediaReceipt.matches(media, receipt)) {
                 "Downloader transfer receipt does not match the original bytes"
             }
+            val sha=receipt.readText(Charsets.US_ASCII).trim().substringAfter('|')
+            requireVideo(media)
+            if(cancelled())throw java.util.concurrent.CancellationException("Direct intake cancelled")
             registry.job(origin, "BYTES_COMPLETE", media.length(), null)
             val result = media.inputStream().use { input ->
                 registry.ingestForPublication(input, URI(url).path.substringAfterLast('/').ifBlank { media.name },
@@ -64,20 +120,20 @@ object NexusDirectAcquisition {
                         "mov" -> "quicktime"
                         "ts" -> "mp2t"
                         else -> "x-matroska"
-                    }, "downloader-direct", "owner", origin, media.length(), null)
+                    }, "downloader-direct", "owner", origin, media.length(), sha)
             }
+            check(result.sha256==sha && registry.verifyOriginal(result)){"Registry readback failed"}
             registry.job(origin, "VERIFIED", result.length, null)
             registry.job(origin, "INDEXED", result.length, null)
+            privateStage.deleteRecursively()
             if(publish)com.asterion.nexus.NexusCloudPublication.enqueueIfConnected(context,result)
             return result
         } catch (cancelled: java.util.concurrent.CancellationException) {
-            registry.job(origin, "CANCELLED", 0L, "CANCELLED")
+            registry.job(origin, "CANCELLED", retained(), "CANCELLED")
             throw cancelled
         } catch (problem: Exception) {
-            registry.job(origin, "FAILED", 0L, "ACQUISITION_ERROR")
+            registry.job(origin, "FAILED", retained(), "ACQUISITION_ERROR")
             throw problem
-        } finally {
-            privateStage.deleteRecursively()
         }
     }
 }

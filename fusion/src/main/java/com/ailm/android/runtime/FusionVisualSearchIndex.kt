@@ -67,7 +67,10 @@ internal class FusionVisualSearchIndex(private val db: SQLiteDatabase) {
             FROM fusion_visual_feature_cache c
             JOIN fusion_image_fingerprints f ON f.image_id=c.image_id AND f.sha256=c.source_hash
             LEFT JOIN fusion_visual_search_index s ON s.image_id=c.image_id
-            WHERE c.subject_index=-1 AND s.image_id IS NULL AND c.image_id>?
+            JOIN images i ON i.image_id=c.image_id
+            WHERE i.active=1 AND i.filename NOT LIKE '.%' AND f.source_size_bytes=i.size_bytes
+              AND ${NexusArtworkCatalogStore.ELIGIBLE_SCOPE}
+              AND c.subject_index=-1 AND s.image_id IS NULL AND c.image_id>?
             ORDER BY c.image_id LIMIT 2048""".trimIndent(),arrayOf(after.toString())).use { cur ->
             while(cur.moveToNext()) rows += Triple(cur.getInt(0),
                 cur.getString(1) to cur.getString(2),cur.getBlob(3))
@@ -95,7 +98,8 @@ internal class FusionVisualSearchIndex(private val db: SQLiteDatabase) {
         val join="""FROM fusion_visual_search_index s
             JOIN fusion_image_fingerprints f ON f.image_id=s.image_id AND f.sha256=s.source_hash
             JOIN images i ON i.image_id=s.image_id
-            WHERE i.active=1 AND f.source_size_bytes=i.size_bytes""".trimIndent()
+            WHERE i.active=1 AND i.filename NOT LIKE '.%' AND f.source_size_bytes=i.size_bytes
+              AND ${NexusArtworkCatalogStore.ELIGIBLE_SCOPE}""".trimIndent()
         db.rawQuery("SELECT s.encoder_hash,s.feature "+join+" AND s.image_id=?",arrayOf(imageId.toString())).use {
             if(it.moveToFirst()){encoder=it.getString(0);query=it.getBlob(1)}
         }

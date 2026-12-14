@@ -1808,7 +1808,7 @@ public final class NexusRegistry {
     }
 
     public void job(String sourceIdentifier,String stage,long received,String errorCode){
-        if(!Set.of("QUEUED","RECEIVING","BYTES_COMPLETE","VERIFIED","INDEXED","FAILED")
+        if(!Set.of("QUEUED","RECEIVING","BYTES_COMPLETE","VERIFIED","INDEXED","FAILED","CANCELLED")
             .contains(stage))throw new IllegalArgumentException("Unknown job stage");
         if(received<0)throw new IllegalArgumentException("Negative byte count");
         long now=System.currentTimeMillis();

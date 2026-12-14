@@ -244,22 +244,29 @@ internal object NexusProductionComparison {
         require(output.getString("revision")==revision.revision&&!output.getBoolean("canonicalWrite")&&!output.getBoolean("qualityAccepted"))
         return output
     }
-    fun monitor(c:Context,pin:NexusPrivateReviewSource.Binding,suite:JSONObject,report:JSONObject,signal:CancellationSignal):JSONObject{
+    fun monitor(c:Context,pin:NexusPrivateReviewSource.Binding,suite:JSONObject,report:JSONObject,signal:CancellationSignal,
+                progress:NexusCampaignMeasures?=null):JSONObject{
         val cases=suite.getJSONArray("cases").rows().associateBy{it.getString("caseId")}
         val replay=p.copy(report)
         replay.remove("proof")
+        progress?.start(suite,replay.getJSONArray("measurements").length())
         var changed=0
         val selected=NexusJointActivation.development(c,pin.profile,suite,"after")
         val knowledge=NexusVisualKnowledge.production(c,pin.profile,selected,signal)
         NexusVisualKnowledge.read(c,pin,signal){native->
             for(row in replay.getJSONArray("measurements").rows()){
                 signal.throwIfCanceled()
-                val observed=probe(c,pin,native,cases.getValue(row.getString("case")),row.getString("seed"),signal,suite,knowledge)
+                val case=cases.getValue(row.getString("case"))
+                val seed=row.getString("seed")
+                val observed=progress?.observe("after","probe",pin,case,seed){
+                    probe(c,pin,native,case,seed,signal,suite,knowledge)
+                }?:probe(c,pin,native,case,seed,signal,suite,knowledge)
                 val expected=row.getJSONObject("after")
                 if(observed.getString("outputDigest")!=expected.getString("outputDigest"))changed++
                 row.put("before",expected).put("after",observed)
             }
         }
+        progress?.complete()
         replay.put("beforeRevision",pin.revision)
         val result=NexusPairedDecision.adjudicate(pin.profile,suite,replay)
         val losses=result.getJSONArray("regressions")

@@ -318,7 +318,7 @@ internal object NexusImprovementCampaign {
             accepted.getString("baseline")==s.getJSONObject("origin").getString("baseline")&&
             accepted.getJSONObject("qualification").getJSONObject("verification").getString("certificateDigest")==s.getString("certificate"))
         if(s.getString("phase")!="monitoring")save(f,s,"monitoring","Accepted. Replaying the frozen workload to detect regression.")
-        val result=NexusPhoneBudget.exclusive(c,signal){store.monitor(c,profile,signal,pin.sha,token)}
+        val result=NexusPhoneBudget.exclusive(c,signal){store.monitor(c,profile,signal,pin.sha,token,s)}
         return complete(f,s,result)
     }
 

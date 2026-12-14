@@ -226,18 +226,24 @@ internal object NexusImageComparison {
         return JSONObject().put("wins",wins).put("uncertain",uncertain).put("regression",regression?:"")
     }
 
-    fun monitor(c:Context,pin:NexusPrivateReviewSource.Binding,suite:JSONObject,report:JSONObject,signal:CancellationSignal):JSONObject{
+    fun monitor(c:Context,pin:NexusPrivateReviewSource.Binding,suite:JSONObject,report:JSONObject,signal:CancellationSignal,
+                progress:NexusCampaignMeasures?=null):JSONObject{
         val replay=p.copy(report)
         replay.remove("proof")
         val cases=suite.getJSONArray("cases").rows().filter{it.getString("purpose")!="diagnostic"}
         val measured=replay.getJSONArray("measurements").rows()
+        progress?.start(suite,Math.addExact(measured.size,Math.multiplyExact(2,cases.count{it.has("width")})))
         var changed=0
         val selected=NexusJointActivation.development(c,pin.profile,suite,"after")
         val knowledge=NexusVisualKnowledge.production(c,pin.profile,selected,signal)
         NexusVisualKnowledge.read(c,pin,signal){native->
             for((i,row) in measured.withIndex()){
                 signal.throwIfCanceled()
-                val observed=render(native,pin,cases[i/2],row.getString("seed"),knowledge)
+                val case=cases[i/2]
+                val seed=row.getString("seed")
+                val observed=progress?.observe("after","raster",pin,case,seed){
+                    render(native,pin,case,seed,knowledge)
+                }?:render(native,pin,case,seed,knowledge)
                 row.put("before",row.getJSONObject("after")).put("after",observed)
             }
         }
@@ -245,10 +251,17 @@ internal object NexusImageComparison {
             signal.throwIfCanceled()
             val case=cases[i/2]
             val now=row.getJSONObject("after");val old=row.getJSONObject("before")
-            if(case.has("width"))now.put("canvas",NexusCanvasFidelity.run(c,pin,case,row.getString("seed"),signal,true,selected))
+            if(case.has("width")){
+                val seed=row.getString("seed")
+                val canvas=progress?.observe("after","canvas",pin,case,seed){
+                    NexusCanvasFidelity.run(c,pin,case,seed,signal,true,selected)
+                }?:NexusCanvasFidelity.run(c,pin,case,seed,signal,true,selected)
+                now.put("canvas",canvas)
+            }
             if(now.getString("outputSha256")!=old.getString("outputSha256")||
                 now.optJSONObject("canvas")?.getString("rgbaSha256")!=old.optJSONObject("canvas")?.getString("rgbaSha256"))changed++
         }
+        progress?.complete()
         val evaluation=assess(suite,replay)
         val reason=evaluation.getString("regression")
         val summary=when{

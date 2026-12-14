@@ -1,0 +1,105 @@
+package com.asterion.videoflow
+
+import org.junit.Assert.*
+import org.junit.Test
+import java.io.ByteArrayInputStream
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+import java.nio.file.Files
+
+class DirectRangeJournalTest {
+    private val url="https://fixture.invalid/original.mp4?token=private"
+    private val original=ByteArray(16384){(it*17).toByte()}
+    private val tag="\"immutable-1\""
+
+    private fun stage(body:(File)->Unit){
+        val directory=Files.createTempDirectory("nexus-direct").toFile()
+        try{body(directory)}finally{directory.deleteRecursively()}
+    }
+
+    private inner class Reply(val payload:ByteArray,val range:String?=null,
+                              val validator:String?=tag,val size:Long=payload.size.toLong()):
+        HttpURLConnection(URL(this@DirectRangeJournalTest.url)){
+        override fun connect(){}
+        override fun disconnect(){}
+        override fun usingProxy()=false
+        override fun getResponseCode()=if(range==null)200 else 206
+        override fun getContentType()="video/mp4"
+        override fun getContentLengthLong()=size
+        override fun getInputStream()=ByteArrayInputStream(payload)
+        override fun getHeaderField(name:String?)=when(name){
+            "ETag"->validator
+            "Content-Range"->range
+            else->null
+        }
+    }
+
+    private fun transfer(dir:File,vararg replies:Reply):File {
+        val queue=replies.iterator()
+        return NativeMediaDownloader.download(url,null,dir,
+            connection={address->assertEquals(url,address);queue.next()},durableDirect=true)
+    }
+
+    private fun interrupted(dir:File,validator:String?=tag){
+        val half=Reply(original.copyOf(8192),validator=validator,size=original.size.toLong())
+        assertTrue(runCatching{transfer(dir,half)}.isFailure)
+        assertFalse(File(dir,"video.mp4").exists())
+    }
+
+    @Test fun stageIdentityIsJobSourceAndRefererSpecific(){
+        val key=NexusDirectAcquisition.stageId("job",url,null)
+        assertEquals(key,NexusDirectAcquisition.stageId("job",url,null))
+        assertNotEquals(key,NexusDirectAcquisition.stageId("other",url,null))
+        assertNotEquals(key,NexusDirectAcquisition.stageId("job",url+"2",null))
+        assertNotEquals(key,NexusDirectAcquisition.stageId("job",url,"https://other.invalid/"))
+        assertTrue(key.matches(Regex("[a-f0-9]{64}")))
+    }
+
+    @Test fun retryUsesOnlyDigestVerifiedTailAndExactValidator()=stage{dir->
+        interrupted(dir)
+        File(dir,"native_original.mp4.part").appendBytes(byteArrayOf(1,2,3))
+        val response=Reply(original.copyOfRange(8128,16384),"bytes 8128-16383/16384")
+        val media=transfer(dir,response)
+        assertEquals("bytes=8128-",response.getRequestProperty("Range"))
+        assertEquals(tag,response.getRequestProperty("If-Range"))
+        assertArrayEquals(original,media.readBytes())
+    }
+
+    @Test fun sameLengthMutationInEarlierPrefixRestarts()=stage{dir->
+        interrupted(dir)
+        java.io.RandomAccessFile(File(dir,"native_original.mp4.part"),"rw").use{it.write(99)}
+        val full=Reply(original)
+        assertArrayEquals(original,transfer(dir,full).readBytes())
+        assertNull(full.getRequestProperty("Range"))
+    }
+
+    @Test fun weakOrMissingValidatorsNeverAuthorizePartialReuse()=stage{dir->
+        interrupted(dir,"W/"+tag)
+        val full=Reply(original)
+        transfer(dir,full)
+        assertNull(full.getRequestProperty("Range"))
+    }
+
+    @Test fun changedRevisionOrTotalCannotAppendEvenWithMatchingOverlap(){
+        for((etag,total) in listOf(null to 16384,"\"v2\"" to 16384,tag to 16385)){
+            stage{dir->
+                interrupted(dir)
+                val different=original.copyOf().apply{this[30]=99}
+                val stale=Reply(original.copyOfRange(8128,16384),"bytes 8128-16383/$total",etag)
+                val fresh=Reply(different,validator="\"v2\"")
+                assertArrayEquals(different,transfer(dir,stale,fresh).readBytes())
+                assertNull(fresh.getRequestProperty("Range"))
+            }
+        }
+    }
+
+    @Test fun nonAdvancingOrWrongSizedChunksAreRefused()=stage{dir->
+        interrupted(dir)
+        val repeated=Reply(original.copyOfRange(8128,8192),"bytes 8128-8191/16384")
+        assertTrue(runCatching{transfer(dir,repeated)}.isFailure)
+        val truncated=Reply(original.copyOfRange(8128,8193),"bytes 8128-16383/16384")
+        assertTrue(runCatching{transfer(dir,truncated)}.isFailure)
+        assertFalse(File(dir,"video.mp4").exists())
+    }
+}

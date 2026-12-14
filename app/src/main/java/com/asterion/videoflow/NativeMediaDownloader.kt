@@ -79,7 +79,8 @@ internal object NativeMediaDownloader {
                  cookieHeader:String?=null,filenameStem:String="video",
                  proxy:java.net.Proxy?=null,progress:(Int)->Unit={},
                  cancelled:()->Boolean={false},verifiedMp4:Boolean=false,
-                 connection:((String)->HttpURLConnection)?=null):File {
+                 connection:((String)->HttpURLConnection)?=null,
+                 durableDirect:Boolean=false):File {
         require(if(verifiedMp4)address.startsWith("https://") &&
             runCatching{val uri=URI(address)
                 uri.userInfo==null && uri.port==-1 &&
@@ -143,7 +144,10 @@ internal object NativeMediaDownloader {
             validator.delete()
             origin.delete()
         }
+        val journal=if(durableDirect)DirectRangeJournal(partial,originHash) else null
+        journal?.recover(cancelled)
         var current=address
+        var restarted=false
         var redirects=0
         var continuationTotal:Long?=null
         while(true){
@@ -156,12 +160,17 @@ internal object NativeMediaDownloader {
             }
             val originalHost=URI(address).host
             val sameHost=originalHost.equals(uri.host,ignoreCase=true)
-            val offset=partial.length().coerceAtLeast(0L)
+            if(durableDirect && uri.scheme!="https")throw IOException("Insecure media redirect")
+            val revision=journal?.revision
+            // Do not disclose a CDN's validator to the front door or another
+            // redirect destination, even when both use the same hostname.
+            val sameTarget=revision==null || revision.target==DirectRangeJournal.digest(current)
+            val offset=if(sameTarget)partial.length().coerceAtLeast(0L) else 0L
             // Many publisher CDNs omit ETag. Compare the tail of the saved
             // file with an overlapping ranged response before appending.
             // This safely resumes a timed-out response without guessing media
             // identity, and never uses stale bytes from another URL.
-            val ifRange=runCatching {
+            val ifRange=if(durableDirect)revision?.tag.orEmpty() else runCatching {
                 if(validator.isFile)validator.readText().trim() else ""
             }.getOrDefault("")
             // Even an ETag cannot prove that a buggy CDN honored If-Range.
@@ -199,6 +208,12 @@ internal object NativeMediaDownloader {
                 if(status==429)throw IOException(
                     "Native media HTTP 429; retry after "+
                         (conn.getHeaderField("Retry-After")?:"server cooldown"))
+                if(status==416 && journal!=null && offset>0 && !restarted){
+                    journal.discard()
+                    continuationTotal=null
+                    restarted=true
+                    continue
+                }
                 if(status !in setOf(200,206))
                     throw IOException("Native media HTTP $status")
                 val mime=conn.contentType.orEmpty().substringBefore(';')
@@ -222,13 +237,40 @@ internal object NativeMediaDownloader {
                         ?:throw IOException(
                             "Media provider returned an incomplete or mismatched byte range")
                     else null
-                if(continuationTotal!=null &&
+                val etag=conn.getHeaderField("ETag")?.trim().orEmpty()
+                if(journal!=null){
+                    val encoding=conn.contentEncoding.orEmpty()
+                    if(encoding.isNotBlank() && !encoding.equals("identity",true))
+                        throw IOException("Encoded response cannot be checked against original ranges")
+                    if(status==200 && contentRange.isNotBlank())
+                        throw IOException("Full response declared a partial media range")
+                    if(fullRange!=null){
+                        val extent=fullRange.end-fullRange.start+1L
+                        if(conn.contentLengthLong>=0 && conn.contentLengthLong!=extent)
+                            throw IOException("Inconsistent original range length")
+                        if(offset>0 && revision?.admits(current,etag,fullRange.total)!=true){
+                            journal.discard()
+                            if(restarted)throw IOException("Media revision changed while resuming")
+                            restarted=true
+                            continuationTotal=null
+                            continue
+                        }
+                        if(fullRange.end<fullRange.total-1L &&
+                            (!DirectRangeJournal.strong(etag) || fullRange.end+1<=offset))
+                            throw IOException("Partial media has no advancing verified revision")
+                    }
+                }
+                if(journal==null && continuationTotal!=null &&
                     (fullRange==null || fullRange.total!=continuationTotal))
                     throw IOException("Media source changed or ignored continued byte range")
                 val append=status==206 && offset>0L
-                if(!append){partial.delete();validator.delete()}
-                origin.writeText(originHash)
-                val etag=conn.getHeaderField("ETag")?.trim().orEmpty()
+                if(!append){
+                    if(journal!=null)journal.begin(current,etag,
+                        fullRange?.total ?: conn.contentLengthLong.takeIf{it>0})
+                    else partial.delete()
+                    validator.delete()
+                }
+                if(!matchesOrigin || !origin.isFile)origin.writeText(originHash)
                 // Misconfigured hosters sometimes reply 206 even though the
                 // If-Range validator no longer matches. Fail closed and
                 // preserve the ability to restart instead of corrupting
@@ -241,10 +283,11 @@ internal object NativeMediaDownloader {
                     throw IOException(
                         "Media resume ETag changed; discarded mismatched partial")
                 }
-                if(etag.isNotBlank())validator.writeText(etag)
+                if(journal==null && etag.isNotBlank())validator.writeText(etag)
                 else validator.delete()
                 val expected=fullRange?.let{it.end-it.start+1L}
                     ?:conn.contentLengthLong.takeIf{it>=0L}
+                val base=if(append)offset else 0L
                 var written=0L
                 var consumed=0L
                 conn.inputStream.use{input->
@@ -266,6 +309,7 @@ internal object NativeMediaDownloader {
                             if(n>0)read+=n
                         }
                         if(!previous.contentEquals(received)){
+                            journal?.discard()
                             partial.delete()
                             validator.delete()
                             origin.delete()
@@ -274,7 +318,7 @@ internal object NativeMediaDownloader {
                         }
                         consumed=overlap.toLong()
                     }
-                    FileOutputStream(partial,append).buffered(131_072).use{output->
+                    (journal?.output(append)?:FileOutputStream(partial,append).buffered(131_072)).use{output->
                         val buffer=ByteArray(131_072)
                         while(true){
                             if(cancelled() || Thread.currentThread().isInterrupted)
@@ -283,12 +327,14 @@ internal object NativeMediaDownloader {
                             val n=input.read(buffer)
                             if(n<0)break
                             if(n==0)continue
+                            if(expected!=null && n>expected-consumed)
+                                throw IOException("Original response exceeds the declared range")
                             output.write(buffer,0,n)
                             written+=n
                             consumed+=n
-                            val whole=fullRange?.total?:expected?.plus(offset)
+                            val whole=fullRange?.total?:expected?.plus(base)
                             if(whole!=null && whole>0L)
-                                progress((((offset+written)*95L)/whole)
+                                progress(((base+written).toDouble()*95.0/whole)
                                     .toInt().coerceIn(1,95))
                         }
                         output.flush()

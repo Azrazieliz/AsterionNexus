@@ -822,7 +822,7 @@ class LocalRepository(
             SELECT
                 SUM(CASE WHEN active = 1 THEN 1 ELSE 0 END) AS total_images,
                 COALESCE(SUM(CASE WHEN active = 1 THEN size_bytes ELSE 0 END), 0) AS total_size_bytes
-            FROM images
+            FROM images i WHERE ${NexusArtworkCatalogStore.ELIGIBLE_SCOPE}
         """.trimIndent()
         database.readableDatabase.rawQuery(sql, emptyArray()).use { cursor ->
             if (!cursor.moveToFirst()) {
@@ -847,6 +847,7 @@ class LocalRepository(
             SELECT f.folder_uri, f.enabled, COUNT(i.image_id) AS image_count
             FROM library_folders f
             LEFT JOIN images i ON i.folder_uri = f.folder_uri AND i.active = 1
+                AND ${NexusArtworkCatalogStore.ELIGIBLE_SCOPE}
             GROUP BY f.folder_uri, f.enabled
             ORDER BY f.added_at_ms ASC
             LIMIT ? OFFSET ?

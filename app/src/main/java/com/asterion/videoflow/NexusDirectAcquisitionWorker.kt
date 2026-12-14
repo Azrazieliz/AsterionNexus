@@ -56,6 +56,8 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
             val item=if(existing!=null){
                 // A restart after the registry commit must not fetch changed bytes for this ID.
                 check(registry.verifyOriginal(existing)) { "Retained original no longer verifies" }
+                NexusDirectAcquisition.releaseVerified(app,origin,address,existing)
+                registry.job(origin,"INDEXED",existing.length,null)
                 existing
             } else {
                 val route=try{NetworkRoute.bindAcquisition(app,address)}
@@ -94,7 +96,7 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
         }catch(e:Exception){
             // Reuse the app's keystore-sealed locator for explicit retry only.
             // Exceptions/provider URLs are not echoed into UI or logs.
-            Result.failure(workDataOf("problem" to "The original could not be verified and saved.","retrySealedAddress" to sealed))
+            Result.failure(workDataOf("problem" to safeFailure(e),"retrySealedAddress" to sealed))
         }finally{
             DownloadStateSignals.changed(app)
         }
@@ -106,6 +108,23 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
         private const val NAME="nexus-direct-name:"
         private const val TIME="nexus-direct-at:"
         private const val ROOT="nexus-direct-root:"
+        internal fun safeFailure(e:Exception):String {
+            // Fixed messages only; never interpolate publisher URLs or response text.
+            val message=e.message.orEmpty()
+            return when {
+                message.startsWith("Native media HTTP 401") || message.startsWith("Native media HTTP 403")->
+                    "The provider requires access. Check authorization before retrying."
+                message.startsWith("Native media HTTP 429")->"The provider is rate limiting downloads. Retry later."
+                message.startsWith("Native media HTTP 404") || message.startsWith("Native media HTTP 410")->
+                    "The selected original is unavailable. Check its URL."
+                message.startsWith("No verified playable") || message.startsWith("Media URL returned")->
+                    "The source did not return a verifiable video. Check the original link."
+                message.contains("range",true) || message.contains("revision",true)->
+                    "The provider changed the file or returned an incompatible range. Retry this download."
+                e is java.io.IOException->"Transfer or storage interrupted. Retry to recheck the saved bytes."
+                else->"The original could not be verified and saved."
+            }
+        }
         internal fun logicalId(info:WorkInfo):UUID =
             info.tags.singleOrNull{it.startsWith(ROOT)}?.removePrefix(ROOT)?.let{
                 runCatching{UUID.fromString(it)}.getOrNull()
