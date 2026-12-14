@@ -19,7 +19,8 @@ internal object NexusCatalogScope {
     }
 
     fun followingArea(area:String):String?=when(area){
-        "ALL","ARTWORK","X","COSPLAY","CREATORS","COMICS","PERFORMERS","KOIKATSU"->area
+        "ALL","ARTWORK","X","COSPLAY","COMICS","PERFORMERS","KOIKATSU"->area
+        "CREATORS"->"ALL"
         "BOOKS"->"COMICS"
         "ASSETS"->"KOIKATSU"
         "ADULT"->"PERFORMERS"

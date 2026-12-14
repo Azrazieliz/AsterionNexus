@@ -149,7 +149,8 @@ internal object NexusDocxEdition{
         try{out.write(data);f.finishWrite(out)}catch(e:Exception){f.failWrite(out);throw e}
     }
     fun step(source:File,work:File,next:Int,sourceSha:String,model:String,stop:()->Boolean,
-             translate:(String)->String,checkpoint:(Int,Int)->Unit):File?{
+             translate:(String)->String,checkpoint:(Int,Int)->Unit,
+             begin:(Int,String)->Unit,seal:()->Unit):File?{
         val plan=NexusZipExtraction.inspect(source)
         require(plan.files.none{it.path.startsWith("_xmlsignatures/",true)||it.path.endsWith("vbaProject.bin",true)}){"Signed or macro-enabled documents unsupported"}
         val selected=plan.files.filter{parts.matches(it.path)}
@@ -166,7 +167,9 @@ internal object NexusDocxEdition{
                 require(part.length in 1..MAX_PART.toLong()){"Word XML part exceeds budget"}
                 val bytes=zip.getInputStream(zip.getEntry(part.path)).use{it.readBytes()}
                 require(bytes.size.toLong()==part.length){"Word XML length changed"}
+                begin(i,part.path)
                 val rewritten=rewrite(bytes,stop,translate)
+                seal()
                 val file=File(work,"docx-"+i+".xml")
                 atomic(file,rewritten)
                 atomic(File(work,"docx-"+i+".json"),JSONObject().put("source",sourceSha).put("model",model)

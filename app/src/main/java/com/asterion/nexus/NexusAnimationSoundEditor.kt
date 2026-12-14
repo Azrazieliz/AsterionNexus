@@ -24,26 +24,11 @@ import java.io.File
     val current by rememberUpdatedState(take)
     val available by rememberUpdatedState(enabled)
     val edit by rememberUpdatedState(onEdit)
-    var sounds by remember{mutableStateOf(listOf<NexusIntegratedResults.Saved>())}
     var busy by remember{mutableStateOf(false)}
     var error by remember{mutableStateOf("")}
-    var page by remember{mutableIntStateOf(0)}
     var focus by remember{mutableStateOf<String?>(null)}
     val signal=remember{CancellationSignal()}
     DisposableEffect(Unit){onDispose{signal.cancel()}}
-    LaunchedEffect(expanded){
-        if(!expanded)return@LaunchedEffect
-        busy=true
-        try{
-            sounds=withContext(Dispatchers.IO){
-                listOf("E05","E06").flatMap{NexusIntegratedResults.list(app,it)}
-                    .filter{it.mime=="audio/wav"}.sortedByDescending{it.created}
-            }
-            page=0
-        }catch(e:CancellationException){throw e}
-        catch(_:Exception){error="Retained audio unavailable"}
-        finally{busy=false}
-    }
     OutlinedButton(enabled=enabled&&!busy,onClick={expanded=!expanded}){
         Text(if(expanded)"Hide sound cues" else "Sound cues · "+take.cues.size)
     }
@@ -53,10 +38,7 @@ import java.io.File
     val total=take.shots.sumOf{it.frames.toLong()}
     Text("Add at shot ${selected+1} · frame $startFrame",style=MaterialTheme.typography.titleSmall)
     val idle=enabled&&!busy
-    if(!busy&&sounds.isEmpty())Text("Arrange a score or render vocal phrases in Sound first.")
-    for(i in page until minOf(page+4,sounds.size)){
-        val sound=sounds[i]
-        OutlinedButton(enabled=idle&&total in 1..Int.MAX_VALUE.toLong(),onClick={
+    CreativeResultPicker(listOf("E05","E06"),"audio/wav",idle&&total in 1..Int.MAX_VALUE.toLong()){sound->
             busy=true;error=""
             val before=take
             scope.launch{
@@ -71,11 +53,6 @@ import java.io.File
                 catch(_:Exception){error="Select an exact retained mono or stereo Arrangement or Vocal phrase WAV."}
                 finally{busy=false}
             }
-        }){Text(sound.profile+" · "+sound.name.take(42)+" · "+sound.sha.take(10))}
-    }
-    Row{
-        if(page>0)TextButton(enabled=idle,onClick={page-=4}){Text("Previous")}
-        if(page+4<sounds.size)TextButton(enabled=idle,onClick={page+=4}){Text("Next")}
     }
     if(busy)Text("Checking the retained audio…")
     if(error.isNotBlank())Text(error,color=MaterialTheme.colorScheme.error)

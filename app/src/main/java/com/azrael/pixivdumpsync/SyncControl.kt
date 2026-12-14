@@ -56,6 +56,16 @@ object SyncControl {
         }
         leaseSequence
     }
+    /** An account screen's button never controls an unrelated/cloud run or
+     * the replacement that happens to be current when Android delivers it. */
+    internal fun activeFor(owner:String):Pair<Long,Snapshot>?=synchronized(lock){
+        if(active&&owner.isNotBlank()&&accountScope==owner)leaseSequence to snapshot() else null
+    }
+    internal fun controlIfCurrent(owner:String,lease:Long,action:()->Unit):Boolean=synchronized(lock){
+        if(!active||stopRequested||owner.isBlank()||accountScope!=owner||leaseSequence!=lease)return@synchronized false
+        action()
+        true
+    }
     internal fun finishLease(lease:Long,message:String)=synchronized(lock){
         if(active&&lease==leaseSequence)forceFinish(message)
     }

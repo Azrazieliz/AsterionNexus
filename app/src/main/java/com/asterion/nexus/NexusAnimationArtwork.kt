@@ -103,30 +103,13 @@ internal data class E04Artwork(
     val ready by rememberUpdatedState(enabled)
     var open by remember{mutableStateOf(false)}
     var busy by remember{mutableStateOf(false)}
-    var choices by remember{mutableStateOf(listOf<NexusIntegratedResults.Saved>())}
-    var page by remember{mutableIntStateOf(0)}
     var error by remember{mutableStateOf("")}
     val signal=remember{CancellationSignal()}
     DisposableEffect(Unit){onDispose{signal.cancel()}}
-    LaunchedEffect(open){
-        if(!open)return@LaunchedEffect
-        busy=true
-        try{
-            choices=withContext(Dispatchers.IO){
-                listOf("E01","E02").flatMap{NexusIntegratedResults.list(app,it)}
-                    .filter{it.mime=="image/png"}.sortedByDescending{it.created}
-            }
-            page=0
-        }catch(e:CancellationException){throw e}
-        catch(_:Exception){error="Retained artwork unavailable"}
-        finally{busy=false}
-    }
     TextButton(onClick={open=!open;error=""},enabled=enabled&&!busy){Text(if(open)"Close artwork" else "Choose retained artwork")}
     if(open){
         Text("Only choose artwork you may use for this animation. This won't train a model or share the source.")
-        if(!busy&&choices.isEmpty())Text("No retained Artwork or Realistic PNG is available.")
-        for(item in choices.drop(page).take(5)){
-            OutlinedButton(modifier=Modifier.fillMaxWidth(),enabled=enabled&&!busy,onClick={
+        CreativeResultPicker(listOf("E01","E02"),"image/png",enabled&&!busy){item->
                 busy=true
                 scope.launch{
                     try{
@@ -136,11 +119,6 @@ internal data class E04Artwork(
                     catch(_:Exception){error="That artwork is no longer available at the selected revision."}
                     finally{busy=false}
                 }
-            }){Text(item.profile+" · "+item.name.take(36)+" · "+item.sha.take(10))}
-        }
-        Row{
-            if(page>0)TextButton(enabled=enabled&&!busy,onClick={page-=5}){Text("Previous")}
-            if(choices.size>page+5)TextButton(enabled=enabled&&!busy,onClick={page+=5}){Text("Next")}
         }
         if(busy)Text("Checking the retained original…")
         if(error.isNotBlank())Text(error,color=MaterialTheme.colorScheme.error)

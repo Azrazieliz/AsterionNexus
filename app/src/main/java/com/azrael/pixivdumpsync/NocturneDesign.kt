@@ -1,6 +1,8 @@
 package com.azrael.pixivdumpsync
 
 import android.content.Context
+import androidx.compose.ui.graphics.toArgb
+import com.asterion.nexus.NexusVisual
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
@@ -14,19 +16,19 @@ import android.widget.TextView
 
 /** Shared visual language for Asterion Downloader's source hub, galleries and transfers. */
 object NocturneDesign {
-    // One neutral charcoal-to-graphite system across every module; media stays vivid.
-    // Status-only red is reserved for errors, never for navigation or decoration.
-    val background = Color.rgb(14, 16, 19)
-    val surface = Color.rgb(27, 30, 35)
-    val raised = Color.rgb(38, 42, 49)
-    val soft = Color.rgb(34, 35, 39)
-    val border = Color.rgb(69, 74, 83)
-    val primary = Color.rgb(212, 217, 225)
+    // Legacy panels consume the very same roles as the shell, not a second
+    // near-match palette. Keep artwork, source logos and media unfiltered.
+    val background = NexusVisual.canvas.toArgb()
+    val surface = NexusVisual.panel.toArgb()
+    val raised = NexusVisual.raisedPanel.toArgb()
+    val soft = NexusVisual.selected.toArgb()
+    val border = NexusVisual.border.toArgb()
+    val primary = NexusVisual.accent.toArgb()
     val violet = primary
-    val white = Color.rgb(244, 245, 247)
-    val secondary = Color.rgb(168, 176, 187)
-    val subdued = Color.rgb(137, 142, 151)
-    val danger = Color.rgb(248, 133, 145)
+    val white = NexusVisual.text.toArgb()
+    val secondary = NexusVisual.silver.toArgb()
+    val subdued = NexusVisual.muted.toArgb()
+    val danger = NexusVisual.error.toArgb()
     val pixivBlue = primary
     val xCyan = primary
     val cosplayRose = primary
@@ -60,10 +62,10 @@ object NocturneDesign {
     fun text(context: Context, label: String, sp: Float, color: Int = white,
              heavy: Boolean = false): TextView = TextView(context).apply {
         text = label
-        textSize = sp
+        textSize = sp.coerceAtLeast(12f)
         setTextColor(color)
         includeFontPadding = true
-        if (heavy) setTypeface(Typeface.DEFAULT, Typeface.BOLD)
+        typeface = Typeface.create(if (heavy) "sans-serif-medium" else "sans-serif", Typeface.NORMAL)
     }
 
     fun eyebrow(context: Context, label: String): TextView =
@@ -77,7 +79,7 @@ object NocturneDesign {
             val inset=if(padding==18 && compact(context))14 else padding
             setPadding(px(context,inset),px(context,inset),
                 px(context,inset),px(context,inset))
-            background = shape(context,surface,if(compact(context))17 else 22)
+            background = shape(context,surface,if(compact(context))8 else 12,surface)
         }
 
     fun space(context: Context, dp: Int) = View(context).apply {
@@ -90,8 +92,17 @@ object NocturneDesign {
         gravity = Gravity.CENTER
         minHeight = px(context, 48)
         setPadding(px(context, 14), px(context, 10), px(context, 14), px(context, 10))
-        background = touch(context, if (primaryAction) primary else raised, 15,
-            if (primaryAction) primary else border)
+        minWidth = px(context, 48)
+        background = touch(context, if (primaryAction) primary else Color.TRANSPARENT, 10,
+            if (primaryAction) primary else Color.TRANSPARENT)
+        setTextColor(ColorStateList(arrayOf(intArrayOf(-android.R.attr.state_enabled), intArrayOf()),
+            intArrayOf(subdued,if(primaryAction) NocturneDesign.background else white)))
+        setAccessibilityDelegate(object:View.AccessibilityDelegate(){
+            override fun onInitializeAccessibilityNodeInfo(host:View,info:android.view.accessibility.AccessibilityNodeInfo){
+                super.onInitializeAccessibilityNodeInfo(host,info)
+                info.className=android.widget.Button::class.java.name
+            }
+        })
         isClickable = true
         isFocusable = true
         setOnClickListener { onTap() }
@@ -133,6 +144,11 @@ object NocturneDesign {
     /** Two equal-width specialist cards, with a reserved second column on odd rows. */
     fun appendTwoColumn(parent: LinearLayout, card: View, gap: Int = 8) {
         val context=parent.context
+        val config=context.resources.configuration
+        if(config.screenWidthDp<355||config.fontScale>=1.35f||largeCovers(context)){
+            parent.addView(card,lp(context,gap))
+            return
+        }
         val last=parent.getChildAt(parent.childCount-1) as? LinearLayout
         val row=if(last?.tag=="nexus-two-column-row" && last.getChildAt(1)?.tag=="nexus-column-space"){
             last.removeViewAt(1);last

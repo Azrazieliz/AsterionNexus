@@ -87,21 +87,38 @@ internal object PixivUnifiedFeatures {
             .onFailure{notice(a,"Pixiv could not start: "+it.message)}
     }
 
-    fun controls(a:Activity,p:LinearLayout,refresh:()->Unit){
-        val state=ui.text(a,"Pixiv engine status",13f,ui.secondary)
+    /** Never bury cancellation under settings. This strip exists only while
+     * an actual run is active, and only on the originating attached account. */
+    fun runControls(a:Activity,p:LinearLayout,refresh:()->Unit){
+        val owner=SessionStore.verifiedAccount(a)?:return
+        val state=ui.text(a,"",13f,ui.secondary).apply{visibility=View.GONE}
         p.addView(state,ui.lp(a,7))
-        val runActions=ui.row(a)
-        val pause=ui.action(a,"PAUSE PIXIV",false){
-            val current=SyncControl.snapshot()
-            if(current.running && !current.stopping)
-                a.startService(Intent(a,SyncForegroundService::class.java)
-                    .setAction(if(current.paused)SyncForegroundService.ACTION_RESUME
-                               else SyncForegroundService.ACTION_PAUSE))
+        val runActions=ui.row(a).apply{visibility=View.GONE}
+        var displayed:Pair<Long,SyncControl.Snapshot>?=null
+        fun send(action:String,lease:Long){
+            if(!p.isAttachedToWindow||a.isDestroyed||a.isFinishing)return
+            if(SessionStore.verifiedAccount(a)!=owner){refresh();return}
+            val active=SyncControl.activeFor(owner)
+            if(active==null||active.first!=lease||active.second.stopping){refresh();return}
+            try{
+                a.startService(Intent(a,SyncForegroundService::class.java).setAction(action)
+                    .putExtra(SyncForegroundService.EXTRA_VISIBLE_LEASE,lease)
+                    .putExtra(SyncForegroundService.EXTRA_PIXIV_ACCOUNT,owner))
+            }catch(_:RuntimeException){notice(a,"Sync controls unavailable. Reopen Pixiv to check the run.")}
         }
-        val stop=ui.action(a,"STOP PIXIV",false){
-            if(SyncControl.snapshot().running)
-                a.startService(Intent(a,SyncForegroundService::class.java)
-                    .setAction(SyncForegroundService.ACTION_STOP))
+        val pause=ui.action(a,"Pause sync",false){
+            displayed?.let{(lease,visible)->
+                send(if(visible.paused)SyncForegroundService.ACTION_RESUME else SyncForegroundService.ACTION_PAUSE,lease)
+            }
+        }
+        val stop=ui.action(a,"Stop sync",false){
+            displayed?.first?.let{lease->
+                if(p.isAttachedToWindow&&!a.isFinishing&&!a.isDestroyed)
+                    AlertDialog.Builder(a).setTitle("Stop Pixiv sync?")
+                        .setMessage("Stop this run and cancel queued backfills for this account. Already saved artwork stays in your Library.")
+                        .setPositiveButton("Stop"){_,_->send(SyncForegroundService.ACTION_STOP,lease)}
+                        .setNegativeButton("Keep running",null).show()
+            }
         }
         runActions.addView(pause,LinearLayout.LayoutParams(0,-2,1f))
         runActions.addView(stop,LinearLayout.LayoutParams(0,-2,1f).apply{
@@ -115,14 +132,23 @@ internal object PixivUnifiedFeatures {
         fun status(token:Long){
             if(token!=statusGeneration.get() || a.isDestroyed ||
                 a.isFinishing || !state.isAttachedToWindow)return
-            val current=SyncControl.snapshot()
+            if(SessionStore.verifiedAccount(a)!=owner){refresh();return}
+            displayed=SyncControl.activeFor(owner)
+            val current=displayed?.second
+            if(current==null){
+                state.visibility=View.GONE;runActions.visibility=View.GONE
+                state.postDelayed({status(token)},1200L)
+                return
+            }
+            state.visibility=if(current.running||current.stopping)View.VISIBLE else View.GONE
+            runActions.visibility=if(current.running&&!current.stopping)View.VISIBLE else View.GONE
             state.text=when {
                 current.stopping->"Pixiv · stopping safely"
                 current.paused->"Pixiv · paused · "+current.message
                 current.running->"Pixiv · "+current.message
                 else->"Pixiv · idle · "+SessionStore.lastSyncSummary(a)
             }
-            pause.text=if(current.paused)"RESUME PIXIV" else "PAUSE PIXIV"
+            pause.text=if(current.paused)"Resume sync" else "Pause sync"
             pause.isEnabled=current.running && !current.stopping
             stop.isEnabled=current.running && !current.stopping
             state.postDelayed({status(token)},900L)
@@ -142,14 +168,21 @@ internal object PixivUnifiedFeatures {
                 armStatus()
         }
 
+    }
+
+    fun controls(a:Activity,p:LinearLayout,refresh:()->Unit){
+        val owner=SessionStore.verifiedAccount(a)?:return
         val feedSwitch=android.widget.Switch(a).apply{
             text="Archive new artwork from Pixiv Following"
+            minimumHeight=ui.px(a,48)
             textSize=14f
             setTextColor(ui.white)
             isChecked=SessionStore.followingFeedEnabled(a)
             setOnCheckedChangeListener{_,on->
+                if(!isAttachedToWindow||SessionStore.verifiedAccount(a)!=owner){refresh();return@setOnCheckedChangeListener}
                 SessionStore.setFollowingFeedEnabled(a,on)
                 if(on && SessionStore.autoSync(a) && AppPower.enabled(a))Scheduler.ensure(a)
+                refresh()
             }
         }
         p.addView(feedSwitch,ui.lp(a,7))
@@ -465,7 +498,7 @@ internal object PixivUnifiedFeatures {
                 show()
             }
             val app=a.applicationContext
-            val job=artistPreviews.submit{
+            val job=try{artistPreviews.submit{
                 val result=runCatching{
                     check(SessionStore.verifiedAccount(app)==artist.pixivAccount){"Pixiv account changed"}
                     PixivApi(app,artist.pixivAccount).userArtworkSnapshot(artist.userId,24,true).previews
@@ -473,7 +506,7 @@ internal object PixivUnifiedFeatures {
                 a.runOnUiThread{
                     if(!progress.isShowing||a.isDestroyed||a.isFinishing)return@runOnUiThread
                     progress.dismiss()
-                    if(SessionStore.verifiedAccount(app)!=artist.pixivAccount)return@runOnUiThread
+                    if(!p.isAttachedToWindow||SessionStore.verifiedAccount(app)!=artist.pixivAccount)return@runOnUiThread
                     result.onSuccess{items->
                         if(items.isEmpty()){notice(a,"No accessible artwork");return@onSuccess}
                         val list=LinearLayout(a).apply{orientation=LinearLayout.VERTICAL}
@@ -485,7 +518,21 @@ internal object PixivUnifiedFeatures {
                             .setNegativeButton("Close",null).show()
                     }.onFailure{notice(a,it.message?:"Artwork unavailable")}
                 }
+            }}catch(_:java.util.concurrent.RejectedExecutionException){
+                progress.dismiss()
+                notice(a,"Artwork previews are busy. Try again after the visible works finish.")
+                return
             }
+            val listener=object:View.OnAttachStateChangeListener{
+                override fun onViewAttachedToWindow(view:View){}
+                override fun onViewDetachedFromWindow(view:View){
+                    job.cancel(true)
+                    if(progress.isShowing)progress.dismiss()
+                    view.removeOnAttachStateChangeListener(this)
+                }
+            }
+            p.addOnAttachStateChangeListener(listener)
+            progress.setOnDismissListener{p.removeOnAttachStateChangeListener(listener)}
             progress.setOnCancelListener{job.cancel(true)}
         }
         fun removeArtist(){
@@ -493,6 +540,7 @@ internal object PixivUnifiedFeatures {
                 .setMessage("Only the artist subscription is removed. Existing images, bookmarks and download history are retained.")
                 .setNegativeButton("Cancel",null)
                 .setPositiveButton("Remove"){_,_->
+                    if(!p.isAttachedToWindow||SessionStore.verifiedAccount(a)!=artist.pixivAccount)return@setPositiveButton
                     AsterionAccountPanels.pixivWrite(a,p,refresh){ctx->
                         AppDb(ctx,artist.pixivAccount).use{it.removeArtist(artist.userId)}
                     }
@@ -501,6 +549,7 @@ internal object PixivUnifiedFeatures {
         val more=ui.action(a,"⋯",false){}
         more.contentDescription="More actions for artist "+artist.userId
         more.setOnClickListener{
+            if(!p.isAttachedToWindow||a.isFinishing||a.isDestroyed)return@setOnClickListener
             if(SessionStore.verifiedAccount(a)!=artist.pixivAccount){refresh();return@setOnClickListener}
             val menu=android.widget.PopupMenu(a,more)
             menu.menu.add("View artwork").setOnMenuItemClickListener{viewArtwork();true}

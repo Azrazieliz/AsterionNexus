@@ -26,7 +26,8 @@ internal object NexusPdfTextEdition {
         digest.digest().joinToString(""){"%02x".format(it.toInt() and 255)}
     }
     fun step(context:Context,item:NexusRegistry.Item,work:File,next:Int,language:String,revision:String,
-             stop:()->Boolean,translate:(String)->String,checkpoint:(Int,Int)->Unit):File?{
+             stop:()->Boolean,translate:(String)->String,checkpoint:(Int,Int)->Unit,
+             begin:(Int,String)->Unit,seal:()->Unit):File?{
         fun checkStop(){if(stop())throw InterruptedException()}
         val uri=NexusLibraryProvider.uriFor(context,item.sha256)
         val fd=context.contentResolver.openFileDescriptor(uri,"r")?:error("PDF source unavailable")
@@ -42,6 +43,7 @@ internal object NexusPdfTextEdition {
                 checkStop()
                 if(retained(next)!=null)checkpoint(next+1,count)
                 else{
+                begin(next,"PDF page")
                 var ocr=false
                 val source=pdf.openPage(next).use{page->
                     var text=""
@@ -67,6 +69,7 @@ internal object NexusPdfTextEdition {
                 val html=StringBuilder("<?xml version='1.0' encoding='utf-8'?><html xmlns='http://www.w3.org/1999/xhtml' xml:lang='en'><head><title>Page "+(next+1)+"</title><style>body{margin:1em;font-family:serif;line-height:1.55}p{margin:.65em 0}</style></head><body>")
                 for(paragraph in paragraphs){checkStop();html.append("<p>").append(esc(translate(paragraph))).append("</p>")}
                 html.append("</body></html>")
+                seal()
                 val page=File(work,"pdf-text-"+next+".xhtml");atomic(page,html.toString())
                 atomic(File(work,"pdf-text-"+next+".json"),JSONObject().put("source",item.sha256).put("revision",revision).put("page",next)
                     .put("ocr",ocr).put("empty",paragraphs.isEmpty()).put("sha256",sha(page)).toString())

@@ -138,10 +138,15 @@ final class NexusPlaybackQueueStore {
         if(token==null||!token.matches("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"))return null;
         File file=new File(directory(context),token+".json");
         if(!file.isFile())file=new File(previousDirectory(context),token+".json");
-        if(!file.isFile()||file.length()<=0||file.length()>MAX_BYTES)return null;
+        Runtime heap=Runtime.getRuntime();
+        long headroom=heap.maxMemory()-(heap.totalMemory()-heap.freeMemory());
+        // Multiple Java strings, JSON nodes and immutable queue entries overlap.
+        // A bounded Intent anchor remains available if memory cannot admit the full snapshot.
+        long budget=Math.min(MAX_BYTES,Math.max(0L,headroom)/24L);
+        if(!file.isFile()||file.length()<=0||file.length()>budget)return null;
         try{
             byte[] raw=new AtomicFile(file).readFully();
-            if(raw.length>MAX_BYTES)return null;
+            if(raw.length>budget)return null;
             JSONObject root=new JSONObject(new String(raw,StandardCharsets.UTF_8));
             int version=root.getInt("version");
             if(version!=1&&version!=2)return null;

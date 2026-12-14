@@ -48,6 +48,7 @@ object AsterionAccountPanels {
     private fun switch(a:Activity,p:LinearLayout,label:String,value:Boolean,onChange:(Boolean)->Unit){
         add(a,p,Switch(a).apply{
             text=label
+            minimumHeight=ui.px(a,48)
             textSize=14f
             setTextColor(ui.white)
             isChecked=value
@@ -94,16 +95,38 @@ object AsterionAccountPanels {
     data class PixivSnapshot(val page:AppDb.ArtistPage,val connected:Boolean,val summary:String,val owner:String?=null)
     class PixivPanelState(var accountExpanded:Boolean=false,var artistExpanded:String?=null,var feedExpanded:Boolean=false){
         private var boundOwner:String?=null
+        var position=0
+        var page=-1
         fun bind(owner:String?){
-            if(owner!=boundOwner){
+            if(owner==null||owner!=boundOwner){
                 accountExpanded=false;artistExpanded=null;feedExpanded=false;boundOwner=owner
+                position=0;page=-1
             }
+        }
+        // Only a presentation cursor. Never a token, profile, grant or snapshot.
+        fun save():String=org.json.JSONObject().put("owner",boundOwner).put("settings",accountExpanded)
+            .put("artist",artistExpanded).put("feed",feedExpanded).put("position",position).put("page",page).toString()
+        companion object{
+            fun restore(raw:String)=runCatching{
+                val row=org.json.JSONObject(raw)
+                PixivPanelState().apply{
+                    boundOwner=row.optString("owner").takeIf{it.matches(Regex("[0-9]{1,32}"))}
+                    accountExpanded=row.optBoolean("settings")
+                    feedExpanded=row.optBoolean("feed")
+                    artistExpanded=row.optString("artist").takeIf{it.matches(Regex("[0-9]{1,32}"))}
+                    position=row.optInt("position").coerceAtLeast(0)
+                    page=row.optInt("page",-1)
+                }
+            }.getOrElse{PixivPanelState()}
         }
     }
     internal fun artistPageKey(owner:String?)="artists_page:"+owner.orEmpty()
 
     fun readPixivSnapshot(c:android.content.Context):PixivSnapshot{
         val owner=SessionStore.verifiedAccount(c)
+        // An empty owner is neither a live account nor permission to inspect
+        // legacy subscriptions. Keep connect reachable even if a DB is unavailable.
+        if(owner==null)return PixivSnapshot(AppDb.ArtistPage(emptyList(),0,0,0,20),false,"")
         val page=c.getSharedPreferences("asterion_pixiv_unified",0).getInt(artistPageKey(owner),0)
         val result=PixivSnapshot(AppDb(c,owner).use{it.readArtistPage(page)},owner!=null,SessionStore.lastSyncSummary(c),owner)
         check(SessionStore.verifiedAccount(c)==owner){"Pixiv account changed during refresh"}
@@ -158,6 +181,7 @@ object AsterionAccountPanels {
 
     private val pixivMutation=java.util.concurrent.atomic.AtomicBoolean(false)
     internal fun pixivWrite(a:Activity,p:LinearLayout,refresh:()->Unit,work:(android.content.Context)->Unit){
+        if(!p.isAttachedToWindow||a.isFinishing||a.isDestroyed)return
         if(!pixivMutation.compareAndSet(false,true)){
             say(a,"An artist change is already in progress")
             // Reconcile any optimistic switch with the stored value.
@@ -192,19 +216,39 @@ object AsterionAccountPanels {
             check(owner!=null&&SessionStore.verifiedAccount(a)==owner){"Pixiv account changed; refresh the panel"}
             return owner
         }
-        val account=card(a,p)
-        add(a,account,ui.text(a,"Pixiv",21f,ui.white,true),0)
-        add(a,account,ui.text(a,if(connected)
-            "${snapshot.page.total} artists · ${snapshot.page.selected} selected · ${snapshot.summary}"
-            else "Account disconnected · ${snapshot.page.total} saved artists",13f,ui.secondary),3)
+        val account=LinearLayout(a).apply{orientation=LinearLayout.VERTICAL}
+        add(a,p,account,8)
+        add(a,account,ui.text(a,"Pixiv",21f,ui.white,true).apply{isAccessibilityHeading=true},0)
+        if(!connected||owner==null){
+            add(a,account,ui.text(a,"Connect the original account to see followed artists, artwork and sync settings.",14f,ui.secondary),4)
+            action(a,account,"Connect Pixiv",true){
+                if(account.isAttachedToWindow&&!a.isFinishing&&!a.isDestroyed)
+                    a.startActivity(Intent(a,LoginActivity::class.java))
+            }
+            return
+        }
+        add(a,account,ui.text(a,"${snapshot.page.total} artists · ${snapshot.page.selected} selected",13f,ui.secondary),3)
+        if(snapshot.summary.isNotBlank())add(a,account,ui.text(a,snapshot.summary,13f,ui.subdued),3)
+        fun current():Boolean{
+            if(!account.isAttachedToWindow||a.isDestroyed||a.isFinishing)return false
+            if(SessionStore.verifiedAccount(a)==owner)return true
+            refresh()
+            return false
+        }
         val primary=ui.row(a)
-        primary.addView(ui.action(a,if(connected)"Sync new art" else "Connect Pixiv",true){
-            if(connected)pixivSync(a,SyncMode.LIVE,expectedOwner=owner) else a.startActivity(Intent(a,LoginActivity::class.java))
+        primary.addView(ui.action(a,"Sync new art",true){
+            if(current())pixivSync(a,SyncMode.LIVE,expectedOwner=owner)
+        }.apply{
+            isEnabled=snapshot.page.selected>0||SessionStore.followingFeedEnabled(a)
+            if(!isEnabled)alpha=.6f
         },LinearLayout.LayoutParams(0,-2,1f))
         val options=ui.action(a,"Options",false){}
         primary.addView(options,LinearLayout.LayoutParams(-2,-2))
         add(a,account,primary)
-        if(connected)PixivUnifiedFeatures.importControl(a,account,refresh)
+        if(snapshot.page.selected==0&&!SessionStore.followingFeedEnabled(a))
+            add(a,account,ui.text(a,"Import follows or select an artist to sync new works.",13f,ui.secondary),4)
+        PixivUnifiedFeatures.runControls(a,account,refresh)
+        PixivUnifiedFeatures.importControl(a,account,refresh)
         val advanced=LinearLayout(a).apply{orientation=LinearLayout.VERTICAL;visibility=View.GONE}
         var prepared=false
         fun prepareAccountOptions(){
@@ -223,8 +267,10 @@ object AsterionAccountPanels {
             }
         }
         options.setOnClickListener {
+            if(!current())return@setOnClickListener
             val menu=android.widget.PopupMenu(a,options)
             menu.menu.add("Add artists").setOnMenuItemClickListener{
+                if(!current())return@setOnMenuItemClickListener true
                 val input=entry(a,"Artist ID or profile link")
                 val dialog=android.app.AlertDialog.Builder(a).setTitle("Add Pixiv artists").setView(input)
                     .setPositiveButton("Add",null).setNegativeButton("Cancel",null).create()
@@ -234,7 +280,7 @@ object AsterionAccountPanels {
                         if(ids.isEmpty())input.error="Enter a Pixiv artist ID or profile link"
                         else{
                             dialog.dismiss()
-                            pixivWrite(a,p,refresh){ctx->AppDb(ctx,currentOwner()).use{db->ids.forEach{db.addArtist(it)}}}
+                            if(current())pixivWrite(a,account,refresh){ctx->AppDb(ctx,currentOwner()).use{db->ids.forEach{db.addArtist(it)}}}
                         }
                     }
                 }
@@ -242,10 +288,14 @@ object AsterionAccountPanels {
                 true
             }
             if(connected){
-                menu.menu.add("Backfill artists").setOnMenuItemClickListener{pixivSync(a,SyncMode.BACKFILL,expectedOwner=owner);true}
-                menu.menu.add("Manage account").setOnMenuItemClickListener{a.startActivity(Intent(a,LoginActivity::class.java));true}
+                menu.menu.add("Backfill selected artists").apply{
+                    isEnabled=snapshot.page.selected>0
+                    setOnMenuItemClickListener{if(current())pixivSync(a,SyncMode.BACKFILL,expectedOwner=owner);true}
+                }
+                menu.menu.add("Manage account").setOnMenuItemClickListener{if(current())a.startActivity(Intent(a,LoginActivity::class.java));true}
             }
             menu.menu.add(if(panelState.accountExpanded)"Hide sync settings" else "Sync settings").setOnMenuItemClickListener{
+                if(!current())return@setOnMenuItemClickListener true
                 panelState.accountExpanded=!panelState.accountExpanded
                 if(panelState.accountExpanded)prepareAccountOptions()
                 advanced.visibility=if(panelState.accountExpanded)View.VISIBLE else View.GONE
@@ -300,7 +350,8 @@ object AsterionAccountPanels {
         var expandedActions:LinearLayout?=null
         var expandedLabel:android.widget.TextView?=null
         for(artist in artists){
-            val c=ui.card(a,7).also{add(a,artistList,it,6)}
+            add(a,artistList,View(a).apply{setBackgroundColor(ui.border);minimumHeight=maxOf(1,ui.px(a,1))},10)
+            val c=LinearLayout(a).apply{orientation=LinearLayout.VERTICAL}.also{add(a,artistList,it,4)}
             val head=ui.row(a).apply{minimumHeight=ui.px(a,48)}
             if(ui.showPreviews(a) && !artist.avatarUrl.isNullOrBlank()){
                 val avatar=ImageView(a).apply{
@@ -359,6 +410,7 @@ object AsterionAccountPanels {
             head.contentDescription="Artist options for "+(artist.label.orEmpty())+" #"+artist.userId+", "+flags+", "+live
             head.isFocusable=true
             head.setOnClickListener{
+                if(!current())return@setOnClickListener
                 if(artistActions.visibility==View.VISIBLE){
                     artistActions.visibility=View.GONE
                     disclosure.text="Actions";expandedLabel=null

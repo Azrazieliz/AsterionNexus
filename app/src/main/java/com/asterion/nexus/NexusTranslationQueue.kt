@@ -21,11 +21,12 @@ class NexusTranslationQueue(context:Context){
     private val app=context.applicationContext
     private val registry=NexusRegistry(app)
     private val lore=NexusLoreStore(app)
-    private class DB(c:Context):SQLiteOpenHelper(c,"nexus_translation_v1.db",null,5){
+    internal class DB(c:Context):SQLiteOpenHelper(c,"nexus_translation_v1.db",null,6){
         override fun onCreate(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE jobs(sha TEXT PRIMARY KEY,mime TEXT NOT NULL,language TEXT NOT NULL,state TEXT NOT NULL,error TEXT,next INTEGER NOT NULL DEFAULT 0,total INTEGER NOT NULL DEFAULT 0,model TEXT,output TEXT,updated INTEGER NOT NULL,run_token TEXT,language_authority TEXT NOT NULL DEFAULT 'detected',declared_languages TEXT NOT NULL DEFAULT '[]')")
             db.execSQL("CREATE INDEX translation_pending ON jobs(state,updated)")
             addReview(db)
+            NexusProseReview.install(db)
         }
         private fun addReview(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE comic_review_events(id INTEGER PRIMARY KEY AUTOINCREMENT,source_sha TEXT NOT NULL,draft_sha TEXT NOT NULL,revision TEXT NOT NULL,page INTEGER NOT NULL,region_key TEXT NOT NULL,source_text TEXT NOT NULL,decision TEXT NOT NULL,english TEXT NOT NULL,reviewed INTEGER NOT NULL)")
@@ -33,14 +34,15 @@ class NexusTranslationQueue(context:Context){
             db.execSQL("CREATE TABLE comic_wording(source_sha TEXT NOT NULL,page INTEGER NOT NULL,region_key TEXT NOT NULL,source_text TEXT NOT NULL,english TEXT NOT NULL,event_id INTEGER NOT NULL REFERENCES comic_review_events(id),PRIMARY KEY(source_sha,page,region_key))")
         }
         override fun onUpgrade(db:SQLiteDatabase,old:Int,new:Int){
-            require(old in 1..4&&new==5){"Unsupported translation schema migration"}
+            require(old in 1..5&&new==6){"Unsupported translation schema migration"}
             if(old<2)db.execSQL("ALTER TABLE jobs ADD COLUMN run_token TEXT")
             if(old<3){
                 db.execSQL("ALTER TABLE jobs ADD COLUMN language_authority TEXT NOT NULL DEFAULT 'detected'")
                 db.execSQL("UPDATE jobs SET language='und',state='language_review',error='Han script alone does not distinguish Japanese and Chinese' WHERE language='zh' AND state='deferred_language'")
             }
             if(old<4)db.execSQL("ALTER TABLE jobs ADD COLUMN declared_languages TEXT NOT NULL DEFAULT '[]'")
-            addReview(db)
+            if(old<5)addReview(db)
+            NexusProseReview.install(db)
         }
     }
     private data class Work(val sha:String,val mime:String,val language:String,val next:Int,val model:String?,val token:String)
@@ -324,16 +326,29 @@ class NexusTranslationQueue(context:Context){
             put("state",state);put("error",error);put("updated",System.currentTimeMillis())
             next?.let{put("next",it)};total?.let{put("total",it)};model?.let{put("model",it)};output?.let{put("output",it)}
             if(state!="running")putNull("run_token")
-        };return helper.writableDatabase.update("jobs",row,"sha=? AND state='running' AND run_token=?",arrayOf(job.sha,job.token))==1}
+        }
+        val db=helper.writableDatabase
+        if(state!="draft_verified" || NexusComicEdition.supports(job.mime))
+            return db.update("jobs",row,"sha=? AND state='running' AND run_token=?",arrayOf(job.sha,job.token))==1
+        db.beginTransactionNonExclusive()
+        try {
+            NexusProseReview.publish(db,job.sha,requireNotNull(output),requireNotNull(model),job.token)
+            val ok=db.update("jobs",row,"sha=? AND state='running' AND run_token=?",arrayOf(job.sha,job.token))==1
+            if(ok)db.setTransactionSuccessful()
+            return ok
+        }finally{db.endTransaction()}
+        }
         finally{helper.close()}
     }
     private fun utf8(bytes:ByteArray):String=Charsets.UTF_8.newDecoder()
         .onMalformedInput(CodingErrorAction.REPORT).onUnmappableCharacter(CodingErrorAction.REPORT)
         .decode(java.nio.ByteBuffer.wrap(bytes)).toString()
-    private fun translated(text:String,engine:NexusMarianEngine,memory:NexusLoreStore.Snapshot,stop:()->Boolean):String{
+    private fun translated(text:String,engine:NexusMarianEngine,memory:NexusLoreStore.Snapshot,stop:()->Boolean,
+            review:NexusProseReview.Recorder?=null):String{
         return NexusTranslationParagraphs.translate(text, engine::fitsContext) { passage ->
             checkStop(stop)
-            lore.translate(memory, engine.identity + ":paragraph-v2", passage) { engine.translate(passage, stop) }
+            fun infer()=lore.translate(memory,engine.identity+":paragraph-v2",passage){engine.translate(passage,stop)}
+            review?.passage(passage,::infer) ?: infer()
         }
     }
     private fun partIdentity(p:Work,index:Int,member:String)=
@@ -343,7 +358,7 @@ class NexusTranslationQueue(context:Context){
         if(!update(p,"running",next=index,total=total,model=p.model))throw InterruptedException()
     }
     private fun checkStop(stop:()->Boolean){if(stop()||Thread.currentThread().isInterrupted)throw InterruptedException()}
-    private fun txt(source:File,work:File,p:Work,engine:NexusMarianEngine,memory:NexusLoreStore.Snapshot,stop:()->Boolean):File?{
+    private fun txt(source:File,work:File,p:Work,engine:NexusMarianEngine,memory:NexusLoreStore.Snapshot,stop:()->Boolean,review:NexusProseReview.Recorder):File?{
         require(source.length() in 1..(32L*1024*1024)){"Text exceeds offline adapter budget"}
         val text=utf8(source.readBytes())
         // Every delimiter is retained as a distinct span.
@@ -354,8 +369,12 @@ class NexusTranslationQueue(context:Context){
         for(i in start until limit){
             checkStop(stop)
             val part=partIdentity(p,i,"text-paragraph")
-            if(!NexusTranslationCheckpoint.retained(work,part,stop))
-                NexusTranslationCheckpoint.write(work,part,translated(paragraphs[i],engine,memory,stop))
+            if(!NexusTranslationCheckpoint.retained(work,part,stop)){
+                review.begin(i,"Text paragraph")
+                val changed=translated(paragraphs[i],engine,memory,stop,review)
+                review.seal()
+                NexusTranslationCheckpoint.write(work,part,changed)
+            }
             if(!update(p,"running",next=i+1,total=paragraphs.size,model=p.model))throw InterruptedException()
         }
         if(limit<paragraphs.size)return null
@@ -374,7 +393,7 @@ class NexusTranslationQueue(context:Context){
         }
         return out
     }
-    private fun epub(source:File,work:File,p:Work,engine:NexusMarianEngine,memory:NexusLoreStore.Snapshot,stop:()->Boolean):File?{
+    private fun epub(source:File,work:File,p:Work,engine:NexusMarianEngine,memory:NexusLoreStore.Snapshot,stop:()->Boolean,review:NexusProseReview.Recorder):File?{
         val plan=NexusZipExtraction.inspect(source)
         require(plan.files.size<=10000)
         // Do not touch signed/encrypted EPUBs, scripts or external entities.
@@ -411,6 +430,7 @@ class NexusTranslationQueue(context:Context){
                         }
                     }
                 }
+                review.begin(i,entry.path)
                 var changedReadable=false
                 for(node in nodes){
                     checkStop(stop)
@@ -425,7 +445,7 @@ class NexusTranslationQueue(context:Context){
                     if(declared!=null&&!NexusEpubLanguage.unspecified(declared)&&!NexusEpubLanguage.matches(declared,p.language))continue
                     val detected=scriptEvidence(value)
                     require(!detected.mixed&&(detected.language==null||detected.language==p.language)){"Conflicting readable source language in "+entry.path+"; review the original language"}
-                    node.text(translated(value,engine,memory,stop))
+                    node.text(translated(value,engine,memory,stop,review))
                     changedReadable=true
                 }
                 if(extension=="opf"){
@@ -446,6 +466,7 @@ class NexusTranslationQueue(context:Context){
                         if(root.hasAttr("xml:lang")&&NexusEpubLanguage.matches(root.attr("xml:lang"),p.language))root.attr("xml:lang","en")
                     }
                 }
+                review.seal()
                 NexusTranslationCheckpoint.write(work,part,doc.outerHtml())
                 if(!update(p,"running",next=i+1,total=content.size,model=p.model))throw InterruptedException()
             }
@@ -508,26 +529,39 @@ class NexusTranslationQueue(context:Context){
             NexusCloudRetention.requireProcessingSource(app,item)
             val memory=lore.snapshot(job.sha)
             val comic=if(NexusComicEdition.supports(job.mime))comicCorrections(job.sha) else null
-            val revision=engine.identity+":lore-v1:"+memory.policy+(if(comic!=null)":comic-paragraph-v5:review:"+comic.fingerprint else if(job.mime=="application/epub+zip")":epub-source-language-v5" else ":prose-paragraph-v4")
+            val baseRevision=engine.identity+":lore-v1:"+memory.policy+(if(comic!=null)":comic-paragraph-v5:review:"+comic.fingerprint else if(job.mime=="application/epub+zip")":epub-source-language-v5" else ":prose-paragraph-v4")
+            val revision=if(comic!=null)baseRevision else DB(app).use{h->
+                NexusProseReview.revision(baseRevision,job.language,NexusProseReview.epoch(h.readableDatabase,job.sha,job.language))
+            }
             // Revision-specific checkpoints prevent mixing old terminology or old layouts.
             val current=if(job.model==revision)job else job.copy(next=0,model=revision)
             val work=File(app.noBackupFilesDir,"nexus-translations/"+job.sha+"/"+NexusLorePolicy.digest(revision)).apply{check(isDirectory||mkdirs()||isDirectory)}
             checkStop(shouldStop)
             if(!update(job,"running",next=current.next,model=revision))return hasPending()
-            val output=when(job.mime){
-                "text/plain","application/epub+zip",NexusDocxEdition.MIME->
-                    NexusCloudRetention.processingFile(app,item,shouldStop).use{input->
-                        when(job.mime){
-                            "text/plain"->txt(input.file,work,current,engine,memory,shouldStop)
-                            "application/epub+zip"->epub(input.file,work,current,engine,memory,shouldStop)
-                            else->NexusDocxEdition.step(input.file,work,current.next,job.sha,revision,shouldStop,{translated(it,engine,memory,shouldStop)},{next,total->update(job,"running",next=next,total=total,model=revision)})
-                        }
-                    }
-                "application/pdf"->NexusPdfTextEdition.step(app,item,work,current.next,job.language,revision,shouldStop,{translated(it,engine,memory,shouldStop)},{next,total->update(job,"running",next=next,total=total,model=revision)})
-                else->if(comic!=null)NexusComicEdition.step(app,item,work,current.next,job.language,revision,shouldStop,{translated(it,engine,memory,shouldStop)},{next,total->update(job,"running",next=next,total=total,model=revision)}){page,key,source->
+            val output=if(comic!=null){
+                NexusComicEdition.step(app,item,work,current.next,job.language,revision,shouldStop,
+                    {translated(it,engine,memory,shouldStop)},{next,total->update(job,"running",next=next,total=total,model=revision)}){page,key,source->
                     comic.wording(page,key,source)?.let{NexusLorePolicy.checked(source,it,memory.terms)}
                 }
-                    else if(NexusRasterEdition.supports(job.mime))NexusRasterEdition.step(app,item,work,current.next,job.language,revision,shouldStop,{translated(it,engine,memory,shouldStop)},{next,total->update(job,"running",next=next,total=total,model=revision)}) else error("Unsupported layout adapter")
+            }else NexusProseReview.Recorder(app,job.sha,job.language,revision,job.token,memory).use{review->
+                fun checkpoint(next:Int,total:Int){
+                    if(!update(job,"running",next=next,total=total,model=revision))throw InterruptedException()
+                }
+                fun passage(text:String)=translated(text,engine,memory,shouldStop,review)
+                when(job.mime){
+                    "text/plain","application/epub+zip",NexusDocxEdition.MIME->
+                        NexusCloudRetention.processingFile(app,item,shouldStop).use{input->
+                            when(job.mime){
+                                "text/plain"->txt(input.file,work,current,engine,memory,shouldStop,review)
+                                "application/epub+zip"->epub(input.file,work,current,engine,memory,shouldStop,review)
+                                else->NexusDocxEdition.step(input.file,work,current.next,job.sha,revision,shouldStop,
+                                    ::passage,::checkpoint,review::begin,review::seal)
+                            }
+                        }
+                    "application/pdf"->NexusPdfTextEdition.step(app,item,work,current.next,job.language,revision,
+                        shouldStop,::passage,::checkpoint,review::begin,review::seal)
+                    else->error("Unsupported layout adapter")
+                }
             }
             if(output!=null){
                 checkStop(shouldStop)
@@ -535,6 +569,7 @@ class NexusTranslationQueue(context:Context){
                 require(comic==null||comicCorrections(job.sha).fingerprint==comic.fingerprint){"Owner wording changed during translation; retry with the approved correction"}
                 NexusCloudRetention.requireProcessingSource(app,item)
                 require(output.length()>0){"Edition integrity failure"}
+                if(comic==null)DB(app).use{h-> NexusProseReview.publish(h.readableDatabase,item.sha256,null,revision,job.token) }
                 val ext=when(job.mime){"text/plain"->".txt";NexusDocxEdition.MIME->".docx";else->if(NexusComicEdition.supports(job.mime))".cbz" else ".epub"}
                 val title=item.displayName.substringBeforeLast('.')+(if(NexusComicEdition.supports(job.mime))" — English lettering review draft" else if(job.mime=="application/pdf")" — English reading draft" else " — English draft")+ext
                 val outputMime=when(job.mime){"text/plain"->"text/plain";NexusDocxEdition.MIME->NexusDocxEdition.MIME;else->if(NexusComicEdition.supports(job.mime))"application/vnd.comicbook+zip" else "application/epub+zip"}
@@ -542,11 +577,12 @@ class NexusTranslationQueue(context:Context){
                     item.sha256+":"+revision+":draft-v2",output.length(),null)}
                 require(registry.verifyOriginal(edition))
                 registry.linkDerivative(edition.sha256,item.sha256,"translated_from",revision)
+                check(registry.translationSourceMatches(edition.sha256,item.sha256,revision)){"Exact translation source link was not retained"}
                 val review=if(NexusComicEdition.supports(job.mime))ZipFile(output).use{zip->val report=org.json.JSONObject(zip.getInputStream(zip.getEntry("nexus-review.json")).bufferedReader().use{it.readText()});"Lettering draft: "+report.getInt("replaced_bubbles")+" bubbles replaced; "+report.getInt("unresolved")+" unresolved records; visual QA required"} else "English draft; native fidelity and layout QA pending"
                 checkStop(shouldStop)
                 // A stale invocation must not publish or remove checkpoints
                 // belonging to a newer resume of the same original.
-                if(!update(job,"draft_verified",review,output=edition.sha256))return hasPending()
+                if(!update(job,"draft_verified",review,model=revision,output=edition.sha256))return hasPending()
                 // Publish the independent, visibly labelled draft through the
                 // established verified cloud ledger. This is not a quality
                 // acceptance claim and never overwrites the original edition.

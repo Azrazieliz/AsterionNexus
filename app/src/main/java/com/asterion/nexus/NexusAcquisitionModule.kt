@@ -6,6 +6,8 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -116,11 +118,23 @@ internal fun NexusAcquisitionModule(module: AcquisitionModule) {
         lifecycle.addObserver(listener)
         onDispose { lifecycle.removeObserver(listener) }
     }
-    val host=androidx.compose.ui.platform.LocalContext.current as? NexusPremiumHomeActivity
+    val context=androidx.compose.ui.platform.LocalContext.current
+    val activity=remember(context){
+        generateSequence(context){(it as? android.content.ContextWrapper)?.baseContext}
+            .take(16).filterIsInstance<Activity>().firstOrNull()
+    }
+    if(activity==null){
+        androidx.compose.material3.Text("Open this source from the Nexus Downloads screen.")
+        return
+    }
+    val pixivState=rememberSaveable(module.name,saver=Saver<AsterionAccountPanels.PixivPanelState,String>(
+        save={it.save()},restore={AsterionAccountPanels.PixivPanelState.restore(it)}
+    )){AsterionAccountPanels.PixivPanelState()}
+    val host=activity as? NexusPremiumHomeActivity
     val focused=host?.websiteFocus
     androidx.compose.runtime.key(module,focused,host?.websiteOpenVersion){
         AndroidView(
-            factory = { context -> AcquisitionPanelView(context as Activity, module,focused).also { panel = it } },
+            factory = { AcquisitionPanelView(activity,module,focused,pixivState).also { panel = it } },
             modifier = Modifier.fillMaxSize().nestedScroll(rememberNestedScrollInteropConnection()),
             onReset = null,
             onRelease = { if (panel === it) panel = null },
@@ -130,7 +144,8 @@ internal fun NexusAcquisitionModule(module: AcquisitionModule) {
 }
 
 private class AcquisitionPanelView(private val activity: Activity, private val module: AcquisitionModule,
-                                   private val focusedWebsite:String?) : ScrollView(activity) {
+                                   private val focusedWebsite:String?,
+                                   private val pixivState:AsterionAccountPanels.PixivPanelState) : ScrollView(activity) {
     private val body = LinearLayout(activity).apply {
         orientation = LinearLayout.VERTICAL
         val inset = NocturneDesign.px(activity, 12)
@@ -155,10 +170,14 @@ private class AcquisitionPanelView(private val activity: Activity, private val m
     }
 
     private var pixivLoad:LatestSuggestionWork?=null
-    private val pixivState=AsterionAccountPanels.PixivPanelState()
     private var displayedArtistPage:Pair<String?,Int>?=null
     private var refreshPosted=false
     private fun alive()=isAttachedToWindow&&!activity.isFinishing&&!activity.isDestroyed
+
+    override fun onScrollChanged(l:Int,t:Int,oldl:Int,oldt:Int){
+        super.onScrollChanged(l,t,oldl,oldt)
+        if(displayedArtistPage!=null)pixivState.position=t
+    }
 
     override fun onDetachedFromWindow(){
         pixivLoad?.close();pixivLoad=null
@@ -229,8 +248,14 @@ private class AcquisitionPanelView(private val activity: Activity, private val m
             com.azrael.pixivdumpsync.SourceIndexPanel.renderAdaptive(activity,body,adaptiveAreas)
         check(body.childCount>0){"No available panel for "+module.name}
         val page=snapshot?.let{it.owner to it.page.page}
-        val target=if(page!=null&&page!=displayedArtistPage)0 else position
+        val target=when{
+            page==null->position
+            page==displayedArtistPage->position
+            displayedArtistPage==null&&page.second==pixivState.page->pixivState.position
+            else->0
+        }
         displayedArtistPage=page
+        if(page!=null)pixivState.page=page.second
         post { if(alive()&&displayedArtistPage==page)scrollTo(0,target) }
         }catch(failure:Exception){renderFailure(failure)}
     }

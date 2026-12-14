@@ -1,0 +1,149 @@
+package com.asterion.nexus
+
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import java.io.Closeable
+
+/**
+ * Per-passage evidence for the existing offline translator. Corrections are
+ * not global glossary edits: the exact source, language, part, occurrence and
+ * original wording must all match before a revision may reuse one.
+ */
+internal object NexusProseReview {
+    fun install(db:SQLiteDatabase) {
+        db.execSQL("""CREATE TABLE prose_segments(run TEXT NOT NULL,part INTEGER NOT NULL,
+            sequence INTEGER NOT NULL,member TEXT NOT NULL,address TEXT NOT NULL,original TEXT NOT NULL,
+            english TEXT NOT NULL,PRIMARY KEY(run,part,sequence),UNIQUE(run,address))""")
+        db.execSQL("""CREATE TABLE prose_parts(run TEXT NOT NULL,part INTEGER NOT NULL,
+            count INTEGER NOT NULL,PRIMARY KEY(run,part))""")
+        db.execSQL("""CREATE TABLE prose_edits(id INTEGER PRIMARY KEY AUTOINCREMENT,source_sha TEXT NOT NULL,
+            language TEXT NOT NULL,parent TEXT NOT NULL,revision TEXT NOT NULL,address TEXT NOT NULL,
+            original TEXT NOT NULL,english TEXT NOT NULL,created INTEGER NOT NULL)""")
+        db.execSQL("CREATE INDEX prose_wording ON prose_edits(source_sha,language,address,id)")
+        db.execSQL("""CREATE TABLE prose_decisions(id INTEGER PRIMARY KEY AUTOINCREMENT,run TEXT NOT NULL,
+            draft TEXT NOT NULL,address TEXT NOT NULL,decision TEXT NOT NULL,created INTEGER NOT NULL)""")
+        db.execSQL("CREATE INDEX prose_reviewed ON prose_decisions(run,draft,address,id)")
+        db.execSQL("""CREATE TABLE prose_editions(run TEXT NOT NULL,draft TEXT NOT NULL,source_sha TEXT NOT NULL,
+            revision TEXT NOT NULL,language TEXT NOT NULL,mime TEXT NOT NULL,policy TEXT NOT NULL,
+            parts INTEGER NOT NULL,passages INTEGER NOT NULL,created INTEGER NOT NULL,PRIMARY KEY(run,draft))""")
+        db.execSQL("CREATE INDEX prose_history ON prose_editions(source_sha,created)")
+        db.execSQL("CREATE INDEX prose_history_draft ON prose_editions(draft,created)")
+    }
+
+    private fun digest(vararg fields:Any) = NexusLorePolicy.digest(fields.joinToString("") {
+        val s=it.toString()
+        s.length.toString()+":"+s
+    })
+    fun address(source:String,language:String,part:Int,member:String,sequence:Int,original:String)=
+        digest("passage/1",source,language,part,member,sequence,original)
+    fun revision(base:String,language:String,epoch:Long)="$base:passages-v1:$language:$epoch"
+    fun run(source:String,revision:String)=digest("prose/1",source,revision)
+
+    fun epoch(db:SQLiteDatabase,source:String,language:String):Long = db.rawQuery(
+        "SELECT COALESCE(MAX(id),0) FROM prose_edits WHERE source_sha=? AND language=?",
+        arrayOf(source,language)).use { check(it.moveToFirst());it.getLong(0) }
+
+    fun validCorrection(original:String,english:String,terms:Map<String,String>):String {
+        require(english.isNotBlank() && english.length<=8192 &&
+            english.none{it.isISOControl()} && Charsets.UTF_8.newEncoder().canEncode(english)) {
+            "Enter one readable English passage, without line breaks."
+        }
+        return NexusLorePolicy.checked(original,english.trim(),terms)
+    }
+
+    class Recorder(context:Context,private val source:String,private val language:String,
+                   private val revision:String,private val token:String,
+                   private val memory:NexusLoreStore.Snapshot):Closeable {
+        private val helper=NexusTranslationQueue.DB(context)
+        private val db=helper.writableDatabase
+        private val run=NexusProseReview.run(source,revision)
+        private var part=-1
+        private var member=""
+        private var sequence=0
+
+        private fun current() {
+            check(db.rawQuery("SELECT 1 FROM jobs WHERE sha=? AND model=? AND state='running' AND run_token=?",
+                arrayOf(source,revision,token)).use { it.moveToFirst() }) { "Translation lease changed." }
+        }
+
+        fun begin(index:Int,name:String) {
+            require(index>=0 && name.isNotBlank())
+            part=index
+            member=name
+            sequence=0
+        }
+
+        fun passage(original:String,infer:()->String):String {
+            check(part>=0)
+            val scripts=NexusTranslationQueue.scriptEvidence(original)
+            require(!scripts.mixed && (scripts.language==null || scripts.language==language)) {
+                "Check the language of part ${part+1} before translating."
+            }
+            val key=address(source,language,part,member,sequence,original)
+            val edit=db.rawQuery("""SELECT original,english FROM prose_edits
+                WHERE source_sha=? AND language=? AND address=? ORDER BY id DESC LIMIT 1""",
+                arrayOf(source,language,key)).use { row ->
+                if(!row.moveToFirst())null else {
+                    check(row.getString(0)==original)
+                    validCorrection(original,row.getString(1),memory.terms)
+                }
+            }
+            val english=edit ?: infer()
+            NexusLorePolicy.checked(original,english,memory.terms)
+            val args=arrayOf(run,part.toString(),sequence.toString())
+            // Persist before the corresponding atomic checkpoint. A restarted
+            // page can only reuse the same passage and target at this address.
+            current()
+            db.execSQL("""INSERT OR IGNORE INTO prose_segments(run,part,sequence,member,address,original,english)
+                VALUES(?,?,?,?,?,?,?)""",arrayOf(run,part,sequence,member,key,original,english))
+            check(db.rawQuery("""SELECT address,original,english FROM prose_segments
+                WHERE run=? AND part=? AND sequence=?""",args).use { row ->
+                row.moveToFirst() && row.getString(0)==key && row.getString(1)==original && row.getString(2)==english
+            }) { "Passage identity changed while resuming. No mixed edition was created." }
+            sequence++
+            return english
+        }
+
+        fun seal(){
+            current()
+            db.execSQL("INSERT OR IGNORE INTO prose_parts(run,part,count) VALUES(?,?,?)",arrayOf(run,part,sequence))
+            check(db.rawQuery("""SELECT 1 FROM prose_parts p WHERE run=? AND part=? AND count=? AND
+                count=(SELECT COUNT(*) FROM prose_segments s WHERE s.run=p.run AND s.part=p.part)""",
+                arrayOf(run,part.toString(),sequence.toString())).use { it.moveToFirst() }) {
+                "Passage inventory changed. No partial edition was accepted."
+            }
+        }
+
+        override fun close()=helper.close()
+    }
+
+    /** Called under the same writer transaction as the verified draft update.
+     * Rows left behind by a cancelled part are not reviewable editions. */
+    fun publish(db:SQLiteDatabase,source:String,draft:String?,revision:String,token:String) {
+        val key=run(source,revision)
+        val job=db.rawQuery("""SELECT language,mime,total FROM jobs WHERE sha=? AND model=? AND run_token=?
+            AND state='running' AND next=total AND total>0""",arrayOf(source,revision,token)).use { row ->
+            check(row.moveToFirst()) { "Incomplete translation checkpoint sequence." }
+            Triple(row.getString(0),row.getString(1),row.getInt(2))
+        }
+        val language=job.first
+        val count=db.rawQuery("SELECT COUNT(*),MIN(part),MAX(part),SUM(count) FROM prose_parts WHERE run=?",
+            arrayOf(key)).use { row ->
+            check(row.moveToFirst() && row.getInt(0)==job.third && row.getInt(1)==0 && row.getInt(2)==job.third-1)
+            row.getLong(3)
+        }
+        check(count>0 && source!=draft) { "No translated passages were recorded. Original retained." }
+        check(revision.endsWith(":passages-v1:$language:"+epoch(db,source,language)))
+        check(db.rawQuery("""SELECT 1 FROM prose_edits e WHERE source_sha=? AND language=? AND
+            e.id=(SELECT MAX(id) FROM prose_edits v WHERE v.source_sha=e.source_sha AND v.language=e.language AND v.address=e.address)
+            AND NOT EXISTS(SELECT 1 FROM prose_segments s WHERE s.run=? AND s.address=e.address
+                AND s.original=e.original AND s.english=e.english) LIMIT 1""",arrayOf(source,language,key)).use{!it.moveToFirst()}) {
+            "An approved passage no longer matches its text location. Review the source before retrying."
+        }
+        val policy=revision.substringAfter(":lore-v1:").substringBefore(':')
+        check(policy.matches(Regex("[a-f0-9]{64}")))
+        if(draft==null)return
+        db.execSQL("""INSERT OR IGNORE INTO prose_editions(run,draft,source_sha,revision,language,mime,policy,parts,passages,created)
+            VALUES(?,?,?,?,?,?,?,?,?,?)""",arrayOf(key,draft,source,revision,language,job.second,policy,job.third,count,System.currentTimeMillis()))
+    }
+}

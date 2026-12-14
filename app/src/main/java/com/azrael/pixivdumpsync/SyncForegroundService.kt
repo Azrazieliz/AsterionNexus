@@ -33,6 +33,7 @@ class SyncForegroundService : Service() {
         const val EXTRA_FEED_ONLY = "feed_only"
         const val EXTRA_AUTO_TRIGGERED = "auto_triggered"
         const val EXTRA_PIXIV_ACCOUNT = "pixiv_account"
+        internal const val EXTRA_VISIBLE_LEASE = "pixiv_visible_lease"
 
         private const val CHANNEL_ID = "kuroha_sync"
         private const val NOTIFICATION_ID = 41
@@ -71,6 +72,30 @@ class SyncForegroundService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // Foreground panel controls are commands on a displayed run, never
+        // permission to start a replacement or cancel another owner's history.
+        if(intent?.hasExtra(EXTRA_VISIBLE_LEASE)==true){
+            val owner=intent.getStringExtra(EXTRA_PIXIV_ACCOUNT)
+            val lease=intent.getLongExtra(EXTRA_VISIBLE_LEASE,-1)
+            val command=intent.action
+            if(owner!=null&&SessionStore.verifiedAccount(this)==owner&&
+                command in setOf(ACTION_PAUSE,ACTION_RESUME,ACTION_STOP)&&
+                (currentRun==null||activeOwner==owner)){
+                val delivered=SyncControl.controlIfCurrent(owner,lease){
+                    when(command){
+                        ACTION_PAUSE->SyncControl.pause()
+                        ACTION_RESUME->SyncControl.resume()
+                        ACTION_STOP->{if(currentRun!=null)stopGeneration=runGeneration;SyncControl.stop()}
+                    }
+                }
+                if(delivered){
+                    if(command==ACTION_STOP)runCatching{PixivBackfillRequests.cancel(this,owner)}
+                    if(currentRun!=null)updateNotification(force=true)
+                }
+            }
+            if(currentRun==null)stopSelf(startId)
+            return START_NOT_STICKY
+        }
         // Persist an explicit new manual request before attempting foreground
         // promotion. Android refusal must not drop an authorized request.
         val incomingBackfill=intent!=null&&intent.getStringExtra(EXTRA_MODE)==SyncMode.BACKFILL.name&&

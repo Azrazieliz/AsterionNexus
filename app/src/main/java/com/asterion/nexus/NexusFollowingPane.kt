@@ -75,9 +75,9 @@ internal fun NexusFollowingPane(area:String,onManageSpecialist:((String)->Unit)?
     var loading by remember{mutableStateOf(true)}
     var options by remember{mutableStateOf(false)}
     var sourceTools by rememberSaveable{mutableStateOf(false)}
-    var add by remember{mutableStateOf(false)}
-    var addProvider by remember{mutableStateOf("ARTWORK")}
-    var query by remember{mutableStateOf("")}
+    var add by rememberSaveable(area){mutableStateOf(false)}
+    var addProvider by rememberSaveable(area){mutableStateOf(if(area in providers)area else "ARTWORK")}
+    var query by rememberSaveable(area){mutableStateOf("")}
     data class Subscription(val key:String,val title:String,val detail:String,val provider:String,val live:Boolean?,
         val toggle:((Boolean)->Unit)?=null,val backfill:(()->Unit)?=null,val directoryVisible:Boolean=true,
         val artist:ArtistRecord?=null,val xSource:XSourceRecord?=null,val legacyArtist:ArtistRecord?=null,val xMember:XRetainedFollowingMember?=null)
@@ -205,6 +205,7 @@ internal fun NexusFollowingPane(area:String,onManageSpecialist:((String)->Unit)?
             Box(Modifier.weight(1f).fillMaxWidth()){
                 key(specialist,refresh){
                     when(specialist){
+                        "ARTWORK"->NexusAcquisitionModule(AcquisitionModule.Pixiv)
                         "PERFORMERS"->NexusAcquisitionModule(AcquisitionModule.Models)
                         "KOIKATSU"->NexusAcquisitionModule(AcquisitionModule.Assets)
                         else->AndroidView(factory={context->LinearLayout(context).apply{
@@ -217,6 +218,16 @@ internal fun NexusFollowingPane(area:String,onManageSpecialist:((String)->Unit)?
         }
         return
     }
+    fun follow(){
+        query=""
+        // A scoped Models, Gallery or Asset action must use its own editor,
+        // not the Pixiv account fallback of the general-purpose form.
+        if(selectedProvider in setOf("PERFORMERS","COSPLAY","KOIKATSU"))manage(selectedProvider)
+        else{
+            addProvider=if(selectedProvider in providers)selectedProvider else "ARTWORK"
+            add=true
+        }
+    }
     val shown=rows.filter{if(selectedProvider=="ALL")it.directoryVisible else it.provider==selectedProvider}
         .filter{search.isBlank()||it.title.contains(search.trim(),true)}
     Column(Modifier.fillMaxSize().padding(horizontal=12.dp,vertical=4.dp)){
@@ -226,7 +237,12 @@ internal fun NexusFollowingPane(area:String,onManageSpecialist:((String)->Unit)?
                 modifier=Modifier.weight(1f),shape=RoundedCornerShape(24.dp))
             IconButton(onClick={options=true}){NexusActionMark("More",NexusVisual.silver,20,"Following options")}
             DropdownMenu(expanded=options,onDismissRequest={options=false}){
-                DropdownMenuItem(text={Text("Follow account or series")},onClick={options=false;query="";addProvider=if(selectedProvider in setOf("ARTWORK","X","COMICS"))selectedProvider else "ARTWORK";add=true})
+                DropdownMenuItem(text={Text(when(selectedProvider){
+                    "PERFORMERS"->"Track a model or profile"
+                    "COSPLAY"->"Follow a gallery"
+                    "KOIKATSU"->"Follow character assets"
+                    else->"Follow account or series"
+                })},onClick={options=false;follow()})
                 if(area=="ALL")DropdownMenuItem(text={Text("All following")},onClick={options=false;selectedProvider="ALL";xAccount=null})
                 if(area=="ALL")providers.forEach{(id,label)->
                     DropdownMenuItem(text={Text(if(id=="X")"Local X tracking" else "Show "+label)},onClick={options=false;selectedProvider=id;xAccount=null})
@@ -283,7 +299,7 @@ internal fun NexusFollowingPane(area:String,onManageSpecialist:((String)->Unit)?
                         else if(selectedProvider=="PERFORMERS")"No saved names or profiles"
                         else "Nothing followed in this source",color=NexusVisual.muted)
                     if(search.isNotBlank())TextButton(onClick={search=""}){Text("Clear filter")}
-                    else TextButton(onClick={query="";addProvider=if(selectedProvider in providers)selectedProvider else "ARTWORK";add=true}){
+                    else TextButton(onClick={follow()}){
                         Text("Find or follow an account")
                     }
                 }
@@ -292,46 +308,70 @@ internal fun NexusFollowingPane(area:String,onManageSpecialist:((String)->Unit)?
     }
     if(sourceTools){
         fun open(action:()->Unit){sourceTools=false;action()}
-        AlertDialog(onDismissRequest={sourceTools=false},title={Text("Source tools")},
-            text={Column(Modifier.heightIn(max=360.dp).verticalScroll(rememberScrollState())){
-                Text("Manage each source in its own specialist module.",
-                    color=NexusVisual.muted,style=MaterialTheme.typography.bodySmall)
-                TextButton(onClick={open{manage("ARTWORK")}}){Text("Pixiv account")}
-                // Reuse the authorized, cancellable account-list importer.
-                // This does not start image acquisition or replace old follows.
-                AndroidView(factory={context->LinearLayout(context).apply{
-                    orientation=LinearLayout.VERTICAL
-                    PixivUnifiedFeatures.importControl(a,this){refresh++}
-                }},modifier=Modifier.fillMaxWidth())
-                TextButton(enabled=!busy,onClick={open{runAction{pixivSync(SyncMode.LIVE)}}}){
-                    Text("Sync new Pixiv works")
+        var toolsFor by rememberSaveable(selectedProvider){mutableStateOf(selectedProvider)}
+        AlertDialog(onDismissRequest={sourceTools=false},title={Text(providers[toolsFor]?:"Source tools")},
+            text={Column(Modifier.heightIn(max=400.dp).verticalScroll(rememberScrollState())){
+                if(toolsFor=="ALL"){
+                    providers.forEach{(id,title)->
+                        TextButton(onClick={toolsFor=id}){Text(title)}
+                    }
+                }else{
+                    if(selectedProvider=="ALL")TextButton(onClick={toolsFor="ALL"}){Text("‹  All sources")}
+                    when(toolsFor){
+                        "ARTWORK"->{
+                            val connected=SessionStore.verifiedAccount(a)
+                            TextButton(onClick={open{manage("ARTWORK")}}){
+                                Text(if(connected==null)"Connect Pixiv" else "Manage account")
+                            }
+                            if(connected!=null){
+                                TextButton(onClick={open{
+                                    if(onManageSpecialist!=null)onManageSpecialist(AcquisitionModule.Pixiv.route)
+                                    else specialist="ARTWORK"
+                                }}){Text("Artists, artwork and sync settings")}
+                                // Import only subscriptions, not original images.
+                                key(connected){
+                                    AndroidView(factory={context->LinearLayout(context).apply{
+                                        orientation=LinearLayout.VERTICAL
+                                        PixivUnifiedFeatures.importControl(a,this){refresh++}
+                                    }},modifier=Modifier.fillMaxWidth())
+                                }
+                                HorizontalDivider()
+                                TextButton(enabled=!busy,onClick={open{runAction{pixivSync(SyncMode.LIVE,expectedOwner=connected)}}}){
+                                    Text("Sync new Pixiv works")
+                                }
+                                TextButton(enabled=!busy,onClick={open{runAction{pixivSync(SyncMode.BACKFILL,expectedOwner=connected)}}}){
+                                    Text("Backfill Pixiv follows")
+                                }
+                                TextButton(enabled=!busy,onClick={open{runAction{
+                                    check(AppPower.enabled(a)){"Resume downloads first"}
+                                    check(SessionStore.verifiedAccount(a)==connected){"Reconnect the original Pixiv account first"}
+                                    a.startForegroundService(Intent(a,SyncForegroundService::class.java)
+                                        .setAction(SyncForegroundService.ACTION_RECOVER_BACKFILLS)
+                                        .putExtra(SyncForegroundService.EXTRA_PIXIV_ACCOUNT,connected))
+                                }}}){Text("Resume retained Pixiv backfills")}
+                            }else Text("Reconnect the original account to import follows or resume an archive.")
+                        }
+                        "X"->{
+                            TextButton(onClick={open{manage("X")}}){Text("X account")}
+                            TextButton(onClick={open{a.startActivity(Intent(a,XFollowingImportActivity::class.java))}}){
+                                Text("Import X follows")
+                            }
+                            TextButton(enabled=!busy,onClick={open{runAction{
+                                check(AppPower.enabled(a)){"Resume downloads first"}
+                                XPhotoScheduler.ensure(a);XPhotoEngine.start(a)
+                            }}}){Text("Sync local public X watches")}
+                        }
+                        "COMICS"->TextButton(onClick={open{query="";addProvider="COMICS";add=true}}){Text("Follow a series")}
+                        "COSPLAY"->TextButton(onClick={open{manage("COSPLAY")}}){Text("Gallery source settings")}
+                        "PERFORMERS"->TextButton(onClick={open{manage("PERFORMERS")}}){Text("Tracked names and profiles")}
+                        "KOIKATSU"->TextButton(onClick={open{manage("KOIKATSU")}}){Text("Character asset settings")}
+                    }
                 }
-                TextButton(enabled=!busy,onClick={open{runAction{pixivSync(SyncMode.BACKFILL)}}}){
-                    Text("Backfill Pixiv follows")
-                }
-                TextButton(enabled=!busy,onClick={open{runAction{
-                    check(AppPower.enabled(a)){"Resume downloads first"}
-                    val owner=SessionStore.verifiedAccount(a)?:error("Reconnect the original Pixiv account first")
-                    a.startForegroundService(Intent(a,SyncForegroundService::class.java)
-                        .setAction(SyncForegroundService.ACTION_RECOVER_BACKFILLS)
-                        .putExtra(SyncForegroundService.EXTRA_PIXIV_ACCOUNT,owner))
-                }}}){Text("Resume retained Pixiv backfills")}
-                TextButton(onClick={open{manage("X")}}){Text("X account")}
-                TextButton(onClick={open{a.startActivity(Intent(a,XFollowingImportActivity::class.java))}}){
-                    Text("Import X follows")
-                }
-                TextButton(enabled=!busy,onClick={open{runAction{
-                    check(AppPower.enabled(a)){"Resume downloads first"}
-                    XPhotoScheduler.ensure(a);XPhotoEngine.start(a)
-                }}}){Text("Sync local public X watches")}
-                TextButton(onClick={open{manage("COSPLAY")}}){Text("Gallery source settings")}
-                TextButton(onClick={open{manage("PERFORMERS")}}){Text("Tracked names and profiles")}
-                TextButton(onClick={open{manage("KOIKATSU")}}){Text("Character asset settings")}
             }},confirmButton={TextButton(onClick={sourceTools=false}){Text("Close")}})
     }
     selected?.let{row->
         AlertDialog(onDismissRequest={selectedKey=null},title={Text(row.title,maxLines=2)},
-            text={Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
+            text={Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)){
                 Text(providers[row.provider]?:row.provider,color=NexusVisual.muted)
                 if(row.detail.isNotBlank())Text(row.detail)
                 row.legacyArtist?.let{legacy->
@@ -370,12 +410,12 @@ internal fun NexusFollowingPane(area:String,onManageSpecialist:((String)->Unit)?
     if(add){
         var sourceMenu by remember{mutableStateOf(false)}
         AlertDialog(onDismissRequest={add=false},title={Text("Follow account or series")},
-            text={Column(verticalArrangement=Arrangement.spacedBy(10.dp)){
+            text={Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(10.dp)){
                 Box{
                     TextButton(onClick={sourceMenu=true}){Text(providers[addProvider]?:addProvider)}
                     DropdownMenu(expanded=sourceMenu,onDismissRequest={sourceMenu=false}){
                         providers.forEach{(id,label)->DropdownMenuItem(text={Text(label)},onClick={
-                            sourceMenu=false;addProvider=id
+                            sourceMenu=false;if(addProvider!=id)query="";addProvider=id
                         })}
                     }
                 }

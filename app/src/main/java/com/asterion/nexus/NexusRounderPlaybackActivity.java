@@ -35,6 +35,8 @@ public final class NexusRounderPlaybackActivity extends Activity {
     private long openingPosition;
     private boolean openingRequested;
     private Future<?> pageWork;
+    private Future<?> initialQueueWork;
+    private Bundle initialQueueState;
     private AlertDialog pageDialog;
     private int pageGeneration;
     private boolean resumed;
@@ -68,9 +70,31 @@ public final class NexusRounderPlaybackActivity extends Activity {
         NexusFileOpen.PlaybackItem single = new NexusFileOpen.PlaybackItem(
             uri, type == null ? "video/*" : type, label == null ? "Media" : label,
             selectedIdentity==null||selectedIdentity.isBlank()?uri.toString():selectedIdentity);
-        queueToken=state!=null?state.getString("queue_token",intent.getStringExtra("playback_queue_token")):
+        String recordedToken=state!=null?state.getString("queue_token",intent.getStringExtra("playback_queue_token")):
             intent.getStringExtra("playback_queue_token");
-        NexusPlaybackQueueStore.Snapshot snapshot=NexusPlaybackQueueStore.read(this,queueToken,single);
+        initialQueueState=state==null?null:new Bundle(state);
+        android.widget.TextView preparing=new android.widget.TextView(this);
+        preparing.setText("Reopening playback…");
+        preparing.setTextColor(Color.WHITE);preparing.setBackgroundColor(Color.BLACK);
+        preparing.setGravity(android.view.Gravity.CENTER);
+        setContentView(preparing);
+        android.content.Context app=getApplicationContext();
+        initialQueueWork=queueIO.submit(()->{
+            NexusPlaybackQueueStore.Snapshot snapshot=NexusPlaybackQueueStore.read(app,recordedToken,single);
+            if(Thread.currentThread().isInterrupted())return;
+            handler.post(()->{
+                if(isDestroyed()||isFinishing())return;
+                initialQueueWork=null;
+                Bundle pending=initialQueueState;
+                initialQueueState=null;
+                restoreQueue(intent,single,pending,recordedToken,snapshot);
+            });
+        });
+    }
+
+    private void restoreQueue(Intent intent,NexusFileOpen.PlaybackItem single,Bundle state,String recordedToken,
+                              NexusPlaybackQueueStore.Snapshot snapshot){
+        queueToken=recordedToken;
         queue=snapshot!=null?snapshot.items():readQueue(intent,single);
         continuation=snapshot!=null?snapshot.continuation():null;
         if(snapshot==null)queueToken=null;
@@ -345,6 +369,18 @@ public final class NexusRounderPlaybackActivity extends Activity {
 
     @Override public void onSaveInstanceState(Bundle state) {
         super.onSaveInstanceState(state);
+        if(initialQueueWork!=null){
+            if(initialQueueState!=null){
+                Bundle preserved=new Bundle(initialQueueState);
+                for(String key:new java.util.HashSet<>(preserved.keySet()))
+                    if(!key.startsWith("queue_")&&!key.startsWith("pending_")&&!key.startsWith("playback_"))
+                        preserved.remove(key);
+                state.putAll(preserved);
+            }
+            // A new Activity without an earlier anchor will reopen its
+            // original Intent; it must not save default offset or identity.
+            return;
+        }
         state.putInt("queue_position", index);
         int pendingMode=player==null?-1:player.pendingCompletionMode();
         boolean savedAdvance=pendingAdvance||(hasQueueNavigation()&&(pendingMode==0||pendingMode==2));
@@ -378,6 +414,8 @@ public final class NexusRounderPlaybackActivity extends Activity {
 
     @Override public void onDestroy() {
         openingGeneration++;
+        if(initialQueueWork!=null)initialQueueWork.cancel(true);
+        initialQueueWork=null;initialQueueState=null;
         cancelPages();queueIO.shutdownNow();progressIO.shutdown();
         handler.removeCallbacks(checkpoint);
         if (player != null) player.close();
