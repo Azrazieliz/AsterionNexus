@@ -78,13 +78,26 @@ import java.io.File
         OutlinedTextField(number(cue.end),{update(cue.copy(end=it.toIntOrNull()?:-1))},Modifier.weight(1f),
             enabled=idle,label={Text("End excl.")},singleLine=true)
     }
+    Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+        OutlinedTextField(number(cue.fadeIn),{update(cue.copy(fadeIn=it.toIntOrNull()?:-1))},Modifier.weight(1f),
+            enabled=idle,label={Text("Fade in · samples")},singleLine=true)
+        OutlinedTextField(number(cue.fadeOut),{update(cue.copy(fadeOut=it.toIntOrNull()?:-1))},Modifier.weight(1f),
+            enabled=idle,label={Text("Fade out · samples")},singleLine=true)
+    }
+    Text("Overlapping cues can fade into each other without changing their original recordings.")
+    if(cue.start>=0&&cue.end>cue.start){
+        val short=minOf(sound.rate/20,(cue.end-cue.start)/2)
+        if(short>=2)TextButton(enabled=idle,onClick={update(cue.copy(fadeIn=short,fadeOut=short))}){
+            Text("Set short edge fades")
+        }
+    }
     Text("Gain · ${(cue.gain*100).toInt()}%")
     Slider(cue.gain.toFloat(),{update(cue.copy(gain=it.toDouble()))},valueRange=0.01f..1f,enabled=idle)
     if(total in 1..Int.MAX_VALUE.toLong()&&take.fps in 1..65535){
         val rate=take.mixRate
         val valid=runCatching{cue.place(total.toInt(),take.fps,rate)}.getOrNull()
         if(valid!=null)Text("Mix · ${valid.first} to ${valid.until} samples at $rate Hz · stereo")
-        else Text("Set an in-range frame and sample interval, or trim this cue.",color=MaterialTheme.colorScheme.error)
+        else Text("Set an in-range frame, trim and fades within this cue.",color=MaterialTheme.colorScheme.error)
         if(cue.frame>=0&&cue.frame<total&&cue.start in 0 until sound.samples){
             val room=E04Cue.tick(total.toInt(),take.fps,rate)-E04Cue.tick(cue.frame,take.fps,rate)
             val limit=minOf(sound.samples.toLong(),cue.start+room*sound.rate/rate).toInt()

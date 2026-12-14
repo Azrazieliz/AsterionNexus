@@ -175,9 +175,10 @@ internal object NexusCreativeMedia {
                 require(letters>0)
                 format.put("encoding","UTF-8").put("locale","unverified").put("markup","plain")
                 detail.put("utf16Units",letters)
-                if(native.optString("schema")=="nexus.writing-sequence/1")
+                if(native.optString("schema")==NexusWritingSequence.SCHEMA){
                     detail.put("knowledge",dependencies(native.getJSONArray("knowledge")))
-                else detail.put("dependencyCoverage","retained Writing edition only; no reusable inference dependency claimed")
+                    detail.put("writing",NexusAnimationWriting.index(native,saved))
+                }else detail.put("dependencyCoverage","retained Writing edition only; no reusable inference dependency claimed")
             }
             "E04"->{
                 val pin=NexusIntegratedExecutables.retainedBinding(c,"E04",saved.producer)
@@ -213,6 +214,10 @@ internal object NexusCreativeMedia {
                                     .put("sampled",row.getLong("sampled")).put("unblocked",row.getLong("unblocked")))
                             }
                         })
+                    }
+                    shot.writing?.let{selection->
+                        val evidence=result.record.getJSONArray("shotEvidence").getJSONObject(index).getJSONObject("writing")
+                        cut.put("writing",NexusAnimationWriting.publish(selection,evidence))
                     }
                     shot.surface?.let{mesh->
                         val facts=result.record.getJSONArray("shotEvidence").getJSONObject(index).getJSONObject("surface")

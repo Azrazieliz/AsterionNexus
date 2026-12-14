@@ -165,13 +165,36 @@ internal object NexusProseReview {
             }
         }
 
+        /** Keep PDF extraction provenance after scratch page files are
+         * removed. A sealed page cannot silently switch content or method. */
+        fun recordPdfPage(page:Int,proof:org.json.JSONObject)=write {
+            val encoded=proof.toString()
+            check(proof.getString("source")==source && proof.getString("revision")==revision &&
+                proof.getInt("page")==page && proof.getString("format")=="pdf-reading-page/2" &&
+                encoded.toByteArray(Charsets.UTF_8).size<=64*1024)
+            db.execSQL("""INSERT OR IGNORE INTO prose_pdf_pages(run,part,source_sha,evidence,created)
+                SELECT ?,?,?,?,? WHERE EXISTS(SELECT 1 FROM prose_parts WHERE run=? AND part=?)""",
+                arrayOf(run,page,source,encoded,System.currentTimeMillis(),run,page))
+            check(pdfProof(page).toString()==encoded){"The PDF source extraction changed. No mixed draft was made."}
+        }
+
+        fun pdfProof(page:Int):org.json.JSONObject=db.rawQuery("""SELECT evidence FROM prose_pdf_pages
+            WHERE run=? AND part=? AND source_sha=?""",arrayOf(run,page.toString(),source)).use{
+            check(it.moveToFirst()){"Missing PDF extraction evidence"}
+            org.json.JSONObject(it.getString(0))
+        }
+
+        fun pdfStart():Long=db.rawQuery("SELECT MIN(created) FROM prose_pdf_pages WHERE run=?",
+            arrayOf(run)).use{check(it.moveToFirst()&&!it.isNull(0));it.getLong(0)}
+
         /** Read-only ordered evidence for one reopened book member. No
          * inference, cache updates or all-book passage materialization. */
-        fun <T> readWording(name:String,inspect:(()->String?)->T):T {
+        fun <T> readWording(name:String,onlyPart:Int?=null,inspect:(()->String?)->T):T {
             current()
             return db.rawQuery("""SELECT s.english FROM prose_segments s
                 JOIN prose_parts p ON p.run=s.run AND p.part=s.part
-                WHERE s.run=? AND s.member=? ORDER BY s.part,s.sequence""",arrayOf(run,name)).use { row->
+                WHERE s.run=? AND s.member=?""" + (if(onlyPart==null)"" else " AND s.part=?") +
+                " ORDER BY s.part,s.sequence",if(onlyPart==null)arrayOf(run,name)else arrayOf(run,name,onlyPart.toString())).use { row->
                 val evidence=inspect { if(row.moveToNext())row.getString(0) else null }
                 check(!row.moveToNext()){"The chapter readback did not consume all captured wording."}
                 evidence
@@ -203,6 +226,11 @@ internal object NexusProseReview {
             db.rawQuery("SELECT COUNT(*) FROM prose_segments WHERE run=?",arrayOf(key)).use{
                 it.moveToFirst() && it.getLong(0)==count
             }) { "Part inventory no longer matches the translated passages." }
+        if(job.second=="application/pdf" && revision.contains(":pdf-reflow-v5:")){
+            check(db.rawQuery("""SELECT count(*) FROM prose_pdf_pages t JOIN prose_parts p
+                ON p.run=t.run AND p.part=t.part WHERE t.run=? AND t.source_sha=?""",arrayOf(key,source))
+                .use{it.moveToFirst()&&it.getInt(0)==job.third}){"The PDF page evidence is incomplete."}
+        }
         if(job.second=="text/plain" && revision.contains(":utf8-ranges-v5:")){
             check(db.rawQuery("""SELECT 1 FROM prose_segments s LEFT JOIN prose_text_offsets t
                 ON t.run=s.run AND t.part=s.part WHERE s.run=? AND (t.part IS NULL OR

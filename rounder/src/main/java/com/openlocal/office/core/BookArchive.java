@@ -42,8 +42,8 @@ public final class BookArchive implements Closeable {
     private String preferredCoverName = null;
     private final ArrayList<String> archiveImages = new ArrayList<>();
     private final ArrayList<String> archiveAll = new ArrayList<>();
-    private static final int MAX_CHAPTER_BYTES=6*1024*1024;
-    private static final int MAX_METADATA_BYTES=2*1024*1024;
+    public static final int MAX_CHAPTER_BYTES=6*1024*1024;
+    public static final int MAX_METADATA_BYTES=2*1024*1024;
     private static final int MAX_IMAGE_BYTES=128*1024*1024;
 
     private static final class Chapter {

@@ -122,7 +122,7 @@ internal object NexusControlAssets {
                     "The previously exported input changed"
                 }
             }
-            NexusControlStaging.Input(pin,technical)
+            NexusControlStaging.Input(pin,technical,signed.getJSONObject("dependencies").optJSONObject("writing"))
         }
     }
     fun inspect(c:Context,who:ControlPrincipal,wire:String):Offer{
@@ -205,7 +205,13 @@ internal object NexusControlAssets {
             projects.write(index,JSONObject().put("delivery",digest))
             digest
         }
-        require(p.same(receipt(c,key),body))
+        val archived=receipt(c,key)
+        // A previously delivered text-only E07 receipt has no section
+        // selector. Reissuing the identical read must not silently extend it.
+        if(q.profile=="E07"&&!archived.getJSONObject("dependencies").has("writing")){
+            body.put("dependencies",p.copy(output.detail).apply{remove("writing")})
+        }
+        require(p.same(archived,body))
         return pins(c,key,body).map{pin->
             NexusControlSources.verify(c,pin){signal.throwIfCanceled()}
             ControlItem(pin.itemId,pin.revision,pin.sha256,pin.bytes,pin.type,pin.json().toString())

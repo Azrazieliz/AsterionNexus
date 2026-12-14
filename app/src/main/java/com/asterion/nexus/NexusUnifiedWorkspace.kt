@@ -2371,6 +2371,12 @@ private fun NexusUnifiedTransfers(){
                                     style=MaterialTheme.typography.bodySmall,color=C_MUTED)
                         }
                     }
+                    TextButton(onClick={
+                        performDownloadAction("The video ledger could not be opened."){
+                            ctx.startActivity(com.asterion.videoflow.MainActivity.history(ctx))
+                            showCounts=false
+                        }
+                    }){Text("Browse video jobs beyond recent records")}
                     TextButton(enabled=!readingHistory,onClick={historyEvents.trySend(Unit)}){Text("Refresh source counts")}
                     TextButton(enabled=!readingHistory,onClick={inspectStorage=true;historyEvents.trySend(Unit)}){Text("Check saved video and Android files")}
                 }

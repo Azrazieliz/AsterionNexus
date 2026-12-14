@@ -18,7 +18,8 @@ internal data class E04Shot(
     val keyIn:E04Artwork?=null,
     val keyOut:E04Artwork?=null,
     val layers:List<E04Layer> = emptyList(),
-    val surface:E04Surface?=null
+    val surface:E04Surface?=null,
+    val writing:E04Writing?=null
 ) {
     companion object {
         val neutral=listOf(0.0,0.0,1.0,0.0,0.0,0.0,90.0)
@@ -33,14 +34,15 @@ internal data class E04Shot(
                 pose("from"),pose("to"),row.getBoolean("ease"),
                 row.optJSONObject("keyIn")?.let{E04Artwork.read(it)},row.optJSONObject("keyOut")?.let{E04Artwork.read(it)},
                 List(staged.length()){E04Layer.read(staged.getJSONObject(it))},
-                row.optJSONObject("surface")?.let{E04Surface.read(it)})
+                row.optJSONObject("surface")?.let{E04Surface.read(it)},
+                row.optJSONObject("writing")?.let{E04Writing.read(it)})
         }
     }
     fun json():JSONObject=JSONObject().put("id",id).put("instruction",instruction).put("frames",frames)
         .put("from",JSONArray(from)).put("to",JSONArray(to)).put("ease",ease)
         .put("keyIn",keyIn?.json()).put("keyOut",keyOut?.json())
         .apply{if(layers.isNotEmpty())put("layers",JSONArray(layers.map{it.json()}))}
-        .put("surface",surface?.json())
+        .put("surface",surface?.json()).put("writing",writing?.json())
     fun check(){
         require(NexusCorpusProtocol.uuid.matches(id)&&frames>0&&instruction.isNotBlank()){"Every shot needs a direction and a positive frame count"}
         for(camera in listOf(from,to))require(camera.size==7&&camera.all{it.isFinite()}&&camera[2]>0&&camera[6]>0&&camera[6]<180)

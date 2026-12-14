@@ -71,6 +71,9 @@ internal object UnifiedVideoFlowFeatures {
                 if(added)url.text.clear()
             }
         }
+        action(a,card,"Browse video job history"){
+            a.startActivity(com.asterion.videoflow.MainActivity.history(a))
+        }
         p.addView(card,ui.lp(a,10))
     }
     fun sources(a:Activity,p:LinearLayout,refresh:()->Unit) {

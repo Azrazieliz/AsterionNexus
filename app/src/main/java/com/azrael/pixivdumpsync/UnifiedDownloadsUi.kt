@@ -12,6 +12,8 @@ import android.view.Gravity
 import android.view.View
 import android.widget.*
 import com.asterion.videoflow.VideoDb
+import com.asterion.videoflow.Video
+import com.asterion.videoflow.VideoHistory
 import com.asterion.videoflow.VideoEngine
 import com.asterion.videoflow.VideoRuntimeState
 import com.asterion.videoflow.VideoTransferJournal
@@ -51,7 +53,7 @@ object UnifiedDownloadsUi {
         // leases, on a bounded background cadence, and rearm the same engine.
         // VideoDb.recover() checks live heartbeat_at atomically and leaves
         // saved files, paused jobs and resumable .part bytes untouched.
-        if(rows.any{it.source=="Video" && it.state==State.ACTIVE}){
+        if(rows.any{it.source=="Video" && it.video?.status=="running"}){
             val now=android.os.SystemClock.elapsedRealtime()
             val permitted=synchronized(lastQueueRecovery){
                 val prior=lastQueueRecovery["Video:stale"]?:0L
@@ -184,6 +186,224 @@ object UnifiedDownloadsUi {
         return name?.takeIf{it.isNotBlank()}?.take(130)
             ?:fallback.substringAfterLast('/').substringBefore('?').take(130)
     }
+    private fun MutableList<Row>.addVideoRows(a:Activity,videos:Collection<Video>,liveLeases:Set<Long>,
+                                              savedChanged:()->Unit={}){
+        val rows=this
+        for(item in videos){
+            // The owner has explicitly deleted these providers. Retain
+            // previously saved bytes and diagnostic history, but do not
+            // recreate their failed, paused or saved cards in Downloads.
+            if(ProviderRetirement.isRetired(item.url))continue
+            val present=readable(a,item.savedUri)
+            // A failed HLS extraction must not make received original
+            // bytes disappear from the UI. The durable stage journal
+            // survives both retry_wait and user pause.
+            val journal=if(item.status in setOf(
+                "running","paused","queued","retry_wait","error","full_only_hold"))
+                VideoTransferJournal.current(a,item.id) else null
+            val bytes=journal?.verifiedBytes?.coerceAtLeast(0L)?:0L
+            val received=if(bytes>0)
+                String.format(java.util.Locale.US,"%.1f MiB",
+                    bytes.toDouble()/1_048_576.0) else ""
+            val hlsFragments=journal?.takeIf{it.stage=="fragments"}
+                ?.detail?.takeIf{
+                    Regex("""[1-9][0-9]{0,6}/[1-9][0-9]{0,6} fragments""")
+                        .matches(it)
+                }
+            val hlsCompletion=DownloadOverviewPolicy.hlsCompletion(
+                hlsFragments)
+            val state=when{
+                item.status=="done" && present->State.DONE
+                item.status=="done" || item.status=="error"->State.FAILED
+                item.status in setOf("full_only_hold","retry_wait")->State.HELD
+                item.status=="paused"->State.PAUSED
+                item.status=="running"&&item.id in liveLeases->State.ACTIVE
+                item.status=="running"->State.HELD
+                else->State.QUEUED
+            }
+            val retired=ProviderRetirement.isRetired(item.url)
+            val publishing=item.status=="publication_pending"||item.status=="cloud_pending"
+            val verifySelectedHoster=
+                com.asterion.videoflow.NetworkRoute.siteKey(item.url)=="mp4hentai.com" &&
+                item.error.orEmpty().let{reason->
+                    reason.contains("CAPTCHA",ignoreCase=true) ||
+                    reason.contains("host did not expose a verified download",
+                        ignoreCase=true) ||
+                    reason.contains("interactive verification",
+                        ignoreCase=true) ||
+                    reason.contains("file hoster",ignoreCase=true)
+                }
+            val info=when(state){
+                State.DONE->if(Uri.parse(item.savedUri.orEmpty()).authority==a.packageName+".library")
+                    "Video · TeraBox verified" else "Video · Saved on device"
+                State.FAILED->"Video · "+(item.error?:"Saved file is missing")
+                State.HELD->{
+                    val reason=if(item.status=="running")
+                        "Worker stopped or lease expired · retry this retained job"
+                    else if(item.status=="retry_wait")
+                        "Retry scheduled: "+item.error.orEmpty().take(95)
+                    else item.error.orEmpty().ifBlank{
+                        "Previous source verification inconclusive; retry available"
+                    }.take(95)
+                    "Video · "+reason+
+                        if(bytes>0L)" · $received retained" else ""
+                }
+                State.PAUSED->if(retired)"Video · Source retired"
+                    else "Video · Paused by user; "+
+                        if(bytes>0L)"$received original retained"
+                        else "progress retained"
+                State.QUEUED->if(publishing)"Video · Awaiting TeraBox verification"
+                    else if(journal?.stage in setOf("worker_interrupted","resume_pending")||item.error?.startsWith("Source worker stopped")==true)
+                        "Video · Waiting to resume original"+(if(bytes>0)" · $received previously verified" else "")
+                    else "Video · Waiting for transfer worker"
+                State.ACTIVE->"Video · "+when {
+                    bytes>0L && hlsFragments!=null->
+                        "Receiving original · "+received+" · "+hlsFragments
+                    bytes>0L && item.progress>0->
+                        "Receiving original · "+received+" · total size unknown"
+                    bytes>0L->"Receiving original · "+received+
+                        " · measuring HLS completion"
+                    item.progress>0->"Engine reports "+item.progress+
+                        "% · checking written bytes"
+                    journal?.stage=="transfer"->"Connecting to original"
+                    journal?.stage=="python_fallback"->"Switching extractor"
+                    else->"Inspecting / preparing original"
+                }
+            }
+            val publicName=item.title.substringBefore('?').substringBefore('#').trimEnd('/')
+                .substringAfterLast('/').ifBlank{"Video job "+item.id}
+            rows+=Row("Video",fileName(a,if(present)item.savedUri else null,publicName),
+                com.asterion.videoflow.VideoDiagnosticsReport.sanitize(info),state,
+                if(state==State.ACTIVE)hlsCompletion else null,item.updated,{
+                    if(!retired || state==State.DONE)when(state){
+                        State.DONE->item.savedUri?.let{open(a,it,"video/*",publicName)}
+                        State.FAILED,State.HELD->{
+                            if(item.status=="done" && !present){
+                                // The old SQLite DONE flag survives a
+                                // deleted/moved MediaStore file. The normal
+                                // retry only accepts error rows, so this
+                                // must explicitly requeue a missing receipt.
+                                val accepted=VideoDb(a).use{
+                                    it.retryMissingSaved(item)
+                                }
+                                if(!accepted)Toast.makeText(a,
+                                    "Saved file changed; recheck before retry",
+                                    Toast.LENGTH_LONG).show()
+                                else if(!VideoEngine.launch(a,false))Toast.makeText(a,
+                                    "Original queued. No worker start confirmed. Check download power.",
+                                    Toast.LENGTH_LONG).show()
+                            }else if(verifySelectedHoster){
+                                // Reopen the exact selected publisher post.
+                                // The owner follows the publisher's Mirror
+                                // into the genuine file host and completes
+                                // its own interactive verification; no
+                                // challenge is bypassed or wrong file used.
+                                a.startActivity(Intent(a,
+                                    com.azrael.galleryflow.SiteLoginActivity::class.java)
+                                    .putExtra(
+                                        com.azrael.galleryflow.SiteLoginActivity.EXTRA_URL,
+                                        item.url)
+                                    .putExtra(
+                                        com.azrael.galleryflow.SiteLoginActivity.EXTRA_RETRY_VIDEO_ID,
+                                        item.id))
+                            }else{
+                                when(VideoEngine.retrySelectedVideo(a,item)){
+                                    VideoEngine.RetryResult.UNCHANGED->Toast.makeText(a,
+                                        "No retry started. The job changed or is still active.",
+                                        Toast.LENGTH_LONG).show()
+                                    VideoEngine.RetryResult.QUEUED->Toast.makeText(a,
+                                        "Original queued. No worker start confirmed. Check download power.",
+                                        Toast.LENGTH_LONG).show()
+                                    VideoEngine.RetryResult.REQUESTED->Unit
+                                }
+                            }
+                        }
+                        State.ACTIVE,State.QUEUED->if(!publishing)VideoEngine.pauseVideo(a,item)
+                        State.PAUSED->VideoEngine.resumeVideo(a,item)
+                    }
+                },if(present)item.savedUri else null,mime="video/*",
+                receivedBytes=bytes,video=item,
+                actionText=when(state){
+                    State.ACTIVE->"PAUSE"
+                    State.QUEUED->if(publishing)null else "HOLD"
+                    State.PAUSED->"RESUME"
+                    State.HELD->if(verifySelectedHoster)"VERIFY FILE HOST" else "RETRY"
+                    State.FAILED->if(verifySelectedHoster)"VERIFY FILE HOST" else "RETRY"
+                    else->null
+                },
+                onRemove=if(publishing)null else if(state==State.DONE) ({
+                    android.app.AlertDialog.Builder(a)
+                        .setTitle("Saved video")
+                        .setItems(arrayOf(
+                            "Remove from download list (keep file)",
+                            "Report wrong original (retain evidence)")){_,choice->
+                            kotlin.concurrent.thread(name="nexus-video-history-choice"){
+                                val changed=runCatching{VideoDb(a.applicationContext).use{db->
+                                    val accepted=db.changeDisplayed(item){
+                                        if(choice==0){
+                                            hideRow(a,Row("Video",publicName,"",State.DONE,null,0L,{},key="video:"+item.id))
+                                            true
+                                        }else flagWrongOriginal(item.id)
+                                    }
+                                    if(accepted&&choice!=0)VideoTransferJournal.record(a,item.id,
+                                        "wrong_media","Owner reported incorrect selected video")
+                                    accepted
+                                }}.getOrDefault(false)
+                                if(changed)DownloadStateSignals.changed(a.applicationContext)
+                                a.runOnUiThread{
+                                    if(!a.isDestroyed&&!a.isFinishing){
+                                        if(!changed)Toast.makeText(a,"The saved job changed. Refresh before trying again.",Toast.LENGTH_LONG).show()
+                                        savedChanged()
+                                    }
+                                }
+                            }
+                        }.show()
+                }) else ({
+                    if(item.status=="done" && !present)
+                        VideoDb(a).use{it.acknowledgeMissingSaved(item.id,item)}
+                    else VideoEngine.cancelVideo(a.applicationContext,item)
+                }),hasPrimaryAction=!publishing&&(!retired || state==State.DONE),
+                key="video:"+item.id,
+                transferStage=journal?.stage,
+                transferUpdated=journal?.updated?:0L,
+                posterPage=item.url,
+                // Project only the publisher key, never the signed address.
+                routeSite=if(!retired && item.status!="done" &&
+                    (state==State.FAILED || state==State.HELD))
+                    com.asterion.videoflow.NetworkRoute.siteKey(item.url).takeIf{it.isNotBlank()}
+                    else null,
+                reportedProgress=if(state==State.ACTIVE)
+                    item.progress.coerceIn(0,100) else null,
+                receivingOriginal=DownloadOverviewPolicy.videoReceiving(state.name,
+                    item.id in liveLeases,journal?.stage,bytes,journal?.updated?:0L,System.currentTimeMillis()))
+        }
+    }
+
+    internal data class VideoRecord(val shown:Video,val entry:NexusQueueEntry)
+    internal data class VideoWindow(val records:List<VideoRecord>,val previous:VideoHistory.Anchor?,val next:VideoHistory.Anchor?)
+
+    /** One source ledger, one projection and the same job-specific controls.
+     * The larger archive is not an extra backlog or a worker start signal. */
+    internal fun videoWindow(a:Activity,group:VideoHistory.Group,after:VideoHistory.Anchor?):VideoWindow=
+        VideoDb(a).use{db->
+            val hidden=hiddenPrefs(a).getStringSet("keys",emptySet()).orEmpty()
+            val page=VideoHistory.page(db,group,after,hidden)
+            val rows=mutableListOf<Row>()
+            rows.addVideoRows(a,page.rows,db.liveRunningIds())
+            VideoWindow(rows.map{VideoRecord(checkNotNull(it.video),project(it))},page.previous,page.next)
+        }
+
+    internal fun currentVideo(a:Activity,expected:VideoRecord,savedChanged:()->Unit):NexusQueueEntry=VideoDb(a).use{db->
+        val record=VideoHistory.reopen(db,expected.shown)
+        val rows=mutableListOf<Row>()
+        rows.addVideoRows(a,listOf(record),db.liveRunningIds(),savedChanged)
+        val current=project(rows.single())
+        check(current.sameSubject(expected.entry))
+        if(current.state in setOf("DONE","FAILED","PAUSED","HELD"))
+            check(current.key !in hiddenPrefs(a).getStringSet("keys",emptySet()).orEmpty())
+        current
+    }
+
     private fun collect(a:Activity):List<Row>{
         val rows=ArrayList<Row>()
         VideoRuntimeState.failure(a)?.let{failure->
@@ -208,180 +428,7 @@ object UnifiedDownloadsUi {
                 for(video in db.listVideosForTab(tab,count))
                     tracked.putIfAbsent(video.id,video)
             }
-            for(item in tracked.values){
-                // The owner has explicitly deleted these providers. Retain
-                // previously saved bytes and diagnostic history, but do not
-                // recreate their failed, paused or saved cards in Downloads.
-                if(ProviderRetirement.isRetired(item.url))continue
-                val present=readable(a,item.savedUri)
-                // A failed HLS extraction must not make received original
-                // bytes disappear from the UI. The durable stage journal
-                // survives both retry_wait and user pause.
-                val journal=if(item.status in setOf(
-                    "running","paused","queued","retry_wait","error","full_only_hold"))
-                    VideoTransferJournal.current(a,item.id) else null
-                val bytes=journal?.verifiedBytes?.coerceAtLeast(0L)?:0L
-                val received=if(bytes>0)
-                    String.format(java.util.Locale.US,"%.1f MiB",
-                        bytes.toDouble()/1_048_576.0) else ""
-                val hlsFragments=journal?.takeIf{it.stage=="fragments"}
-                    ?.detail?.takeIf{
-                        Regex("""[1-9][0-9]{0,6}/[1-9][0-9]{0,6} fragments""")
-                            .matches(it)
-                    }
-                val hlsCompletion=DownloadOverviewPolicy.hlsCompletion(
-                    hlsFragments)
-                val state=when{
-                    item.status=="done" && present->State.DONE
-                    item.status=="done" || item.status=="error"->State.FAILED
-                    item.status in setOf("full_only_hold","retry_wait")->State.HELD
-                    item.status=="paused"->State.PAUSED
-                    item.status=="running"&&item.id in liveLeases->State.ACTIVE
-                    item.status=="running"->State.HELD
-                    else->State.QUEUED
-                }
-                val retired=ProviderRetirement.isRetired(item.url)
-                val publishing=item.status=="publication_pending"||item.status=="cloud_pending"
-                val verifySelectedHoster=
-                    com.asterion.videoflow.NetworkRoute.siteKey(item.url)=="mp4hentai.com" &&
-                    item.error.orEmpty().let{reason->
-                        reason.contains("CAPTCHA",ignoreCase=true) ||
-                        reason.contains("host did not expose a verified download",
-                            ignoreCase=true) ||
-                        reason.contains("interactive verification",
-                            ignoreCase=true) ||
-                        reason.contains("file hoster",ignoreCase=true)
-                    }
-                val info=when(state){
-                    State.DONE->if(Uri.parse(item.savedUri.orEmpty()).authority==a.packageName+".library")
-                        "Video · TeraBox verified" else "Video · Saved on device"
-                    State.FAILED->"Video · "+(item.error?:"Saved file is missing")
-                    State.HELD->{
-                        val reason=if(item.status=="running")
-                            "Worker stopped or lease expired · retry this retained job"
-                        else if(item.status=="retry_wait")
-                            "Retry scheduled: "+item.error.orEmpty().take(95)
-                        else item.error.orEmpty().ifBlank{
-                            "Previous source verification inconclusive; retry available"
-                        }.take(95)
-                        "Video · "+reason+
-                            if(bytes>0L)" · $received retained" else ""
-                    }
-                    State.PAUSED->if(retired)"Video · Source retired"
-                        else "Video · Paused by user; "+
-                            if(bytes>0L)"$received original retained"
-                            else "progress retained"
-                    State.QUEUED->if(publishing)"Video · Awaiting TeraBox verification"
-                        else if(journal?.stage in setOf("worker_interrupted","resume_pending")||item.error?.startsWith("Source worker stopped")==true)
-                            "Video · Waiting to resume original"+(if(bytes>0)" · $received previously verified" else "")
-                        else "Video · Waiting for transfer worker"
-                    State.ACTIVE->"Video · "+when {
-                        bytes>0L && hlsFragments!=null->
-                            "Receiving original · "+received+" · "+hlsFragments
-                        bytes>0L && item.progress>0->
-                            "Receiving original · "+received+" · total size unknown"
-                        bytes>0L->"Receiving original · "+received+
-                            " · measuring HLS completion"
-                        item.progress>0->"Engine reports "+item.progress+
-                            "% · checking written bytes"
-                        journal?.stage=="transfer"->"Connecting to original"
-                        journal?.stage=="python_fallback"->"Switching extractor"
-                        else->"Inspecting / preparing original"
-                    }
-                }
-                rows+=Row("Video",fileName(a,if(present)item.savedUri else null,item.title),
-                    info,state,if(state==State.ACTIVE)hlsCompletion else null,item.updated,{
-                        if(!retired || state==State.DONE)when(state){
-                            State.DONE->item.savedUri?.let{open(a,it,"video/*",item.title)}
-                            State.FAILED,State.HELD->{
-                                if(item.status=="done" && !present){
-                                    // The old SQLite DONE flag survives a
-                                    // deleted/moved MediaStore file. The normal
-                                    // retry only accepts error rows, so this
-                                    // must explicitly requeue a missing receipt.
-                                    val accepted=VideoDb(a).use{
-                                        it.retryMissingSaved(item)
-                                    }
-                                    if(!accepted)Toast.makeText(a,
-                                        "Saved file changed; recheck before retry",
-                                        Toast.LENGTH_LONG).show()
-                                    else if(!VideoEngine.launch(a,false))Toast.makeText(a,
-                                        "Original queued. No worker start confirmed. Check download power.",
-                                        Toast.LENGTH_LONG).show()
-                                }else if(verifySelectedHoster){
-                                    // Reopen the exact selected publisher post.
-                                    // The owner follows the publisher's Mirror
-                                    // into the genuine file host and completes
-                                    // its own interactive verification; no
-                                    // challenge is bypassed or wrong file used.
-                                    a.startActivity(Intent(a,
-                                        com.azrael.galleryflow.SiteLoginActivity::class.java)
-                                        .putExtra(
-                                            com.azrael.galleryflow.SiteLoginActivity.EXTRA_URL,
-                                            item.url)
-                                        .putExtra(
-                                            com.azrael.galleryflow.SiteLoginActivity.EXTRA_RETRY_VIDEO_ID,
-                                            item.id))
-                                }else{
-                                    when(VideoEngine.retrySelectedVideo(a,item)){
-                                        VideoEngine.RetryResult.UNCHANGED->Toast.makeText(a,
-                                            "No retry started. The job changed or is still active.",
-                                            Toast.LENGTH_LONG).show()
-                                        VideoEngine.RetryResult.QUEUED->Toast.makeText(a,
-                                            "Original queued. No worker start confirmed. Check download power.",
-                                            Toast.LENGTH_LONG).show()
-                                        VideoEngine.RetryResult.REQUESTED->Unit
-                                    }
-                                }
-                            }
-                            State.ACTIVE,State.QUEUED->if(!publishing)VideoEngine.pauseVideo(a,item)
-                            State.PAUSED->VideoEngine.resumeVideo(a,item)
-                        }
-                    },if(present)item.savedUri else null,mime="video/*",
-                    receivedBytes=bytes,video=item,
-                    actionText=when(state){
-                        State.ACTIVE->"PAUSE"
-                        State.QUEUED->if(publishing)null else "HOLD"
-                        State.PAUSED->"RESUME"
-                        State.HELD->if(verifySelectedHoster)"VERIFY FILE HOST" else "RETRY"
-                        State.FAILED->if(verifySelectedHoster)"VERIFY FILE HOST" else "RETRY"
-                        else->null
-                    },
-                    onRemove=if(publishing)null else if(state==State.DONE) ({
-                        android.app.AlertDialog.Builder(a)
-                            .setTitle("Saved video")
-                            .setItems(arrayOf(
-                                "Remove from download list (keep file)",
-                                "Report wrong original (retain evidence)")){_,choice->
-                                if(choice==0)hideRow(a,Row(
-                                    "Video",item.title,"",State.DONE,null,0L,{},key=
-                                    "video:"+item.id))
-                                else VideoDb(a).use{db->
-                                    if(db.changeDisplayed(item){flagWrongOriginal(item.id)})
-                                        VideoTransferJournal.record(a,item.id,
-                                            "wrong_media",
-                                            "Owner reported incorrect selected video")
-                                }
-                            }.show()
-                    }) else ({
-                        if(item.status=="done" && !present)
-                            VideoDb(a).use{it.acknowledgeMissingSaved(item.id,item)}
-                        else VideoEngine.cancelVideo(a.applicationContext,item)
-                    }),hasPrimaryAction=!publishing&&(!retired || state==State.DONE),
-                    key="video:"+item.id,
-                    transferStage=journal?.stage,
-                    transferUpdated=journal?.updated?:0L,
-                    posterPage=item.url,
-                    // Project only the publisher key, never the signed address.
-                    routeSite=if(!retired && item.status!="done" &&
-                        (state==State.FAILED || state==State.HELD))
-                        com.asterion.videoflow.NetworkRoute.siteKey(item.url).takeIf{it.isNotBlank()}
-                        else null,
-                    reportedProgress=if(state==State.ACTIVE)
-                        item.progress.coerceIn(0,100) else null,
-                    receivingOriginal=DownloadOverviewPolicy.videoReceiving(state.name,
-                        item.id in liveLeases,journal?.stage,bytes,journal?.updated?:0L,System.currentTimeMillis()))
-            }
+            rows.addVideoRows(a,tracked.values,liveLeases)
         }
         ChapterQueue(a).use{db->
             val tracked=listOf(listOf("working"),listOf("queued","retry"),listOf("error"),listOf("paused"),listOf("done"))
@@ -1059,7 +1106,7 @@ object UnifiedDownloadsUi {
                 val found=query(db.readableDatabase,"videos","state")
                 val listed=aggregate(found,
                     setOf("done"),setOf("error"),
-                    setOf("queued","publication_pending"),setOf("running"),setOf("paused"),
+                    setOf("queued","publication_pending","cloud_pending"),setOf("running"),setOf("paused"),
                     setOf("full_only_hold","retry_wait"))
                 // Full persisted count, not the 50 newest video rows. A former
                 // DONE without readable positive bytes is a missing original,
@@ -1456,7 +1503,11 @@ object UnifiedDownloadsUi {
                 routeBlocked=phase=="HELD"&&out.getBoolean("routeBlocked",false),
                 destination=if(phase=="DONE"&&out.getString("uri")!=null)"Library" else null)
         }
-        return (direct+staged+waiting+openPlatform+collect(activity).map{row->
+        return (direct+staged+waiting+openPlatform+collect(activity).map(::project))
+            .distinctBy{it.key}.let(::boundedNexusRows)
+    }
+
+    private fun project(row:Row):NexusQueueEntry=
             NexusQueueEntry(
                 rowId(row),row.source,row.filename,
                 row.info,row.state.name,
@@ -1466,8 +1517,6 @@ object UnifiedDownloadsUi {
                     row.actionText!="COOLDOWN")row.action else null,
                 row.onRemove,row.saved,row.mime,row.receivingOriginal,routeSite=row.routeSite
             )
-        }).distinctBy{it.key}.let(::boundedNexusRows)
-    }
 
     /** Preserve each state's recent records independently. A large saved
      * history or cloud publication queue must not hide failed/active jobs. */

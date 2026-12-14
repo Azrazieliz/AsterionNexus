@@ -11,7 +11,7 @@ import org.json.JSONObject
 internal class NexusControlStaging private constructor(
     val assets:Map<String,JSONObject>,val uses:List<JSONObject>,val timed:Boolean,val projection:String
 ){
-    data class Input(val result:NexusIntegratedResults.Saved,val technical:JSONObject)
+    data class Input(val result:NexusIntegratedResults.Saved,val technical:JSONObject,val writing:JSONObject?=null)
     fun constraints()=NexusControlCreativeBrief.constraints()
         .put("editable","nexus.e04-shot-list/2")
         .put("projection",projection)
@@ -61,6 +61,11 @@ internal class NexusControlStaging private constructor(
             val index=positions.getValue(use.getString("shot"))
             val shot=cuts[index]
             cuts[index]=when(kind){
+                "writing"->{
+                    require(shot.writing==null)
+                    val index=requireNotNull(binding.writing){"A sectioned Writing delivery is required"}
+                    shot.copy(writing=E04Writing.select(pin,index,checkNotNull(params).getInt("section")))
+                }
                 "opening"->{require(shot.keyIn==null);shot.copy(keyIn=art())}
                 "closing"->{require(shot.keyOut==null);shot.copy(keyOut=art())}
                 "layer"->{
@@ -88,7 +93,7 @@ internal class NexusControlStaging private constructor(
         private val p=NexusCorpusProtocol
         private val profiles=mapOf("opening" to setOf("E01","E02"),"closing" to setOf("E01","E02"),
             "reference" to setOf("E01","E02"),"layer" to setOf("E01","E02"),
-            "surface" to setOf("E03"),"cue" to setOf("E05","E06"))
+            "surface" to setOf("E03"),"cue" to setOf("E05","E06"),"writing" to setOf("E07"))
         fun parse(body:JSONObject,shots:List<E04Shot>):NexusControlStaging=with(NexusControlCreativeBrief){
             val rows=body.getJSONArray("assets")
             val assets=linkedMapOf<String,JSONObject>()
@@ -114,6 +119,12 @@ internal class NexusControlStaging private constructor(
                 val names=mutableListOf("delivery","kind")
                 if(kind!="cue"&&kind!="reference"){
                     names.add("shot");require(row.clean("shot") in valid)
+                }
+                if(kind=="writing"){
+                    names.add("parameters")
+                    val params=row.getJSONObject("parameters")
+                    params.fields("section")
+                    require(params.get("section") is Int&&params.getInt("section")>0)
                 }
                 if(kind=="layer"||kind=="surface"||kind=="cue"){
                     names.add("parameters")

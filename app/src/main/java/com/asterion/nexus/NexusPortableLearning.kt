@@ -274,6 +274,55 @@ internal object NexusPortableLearning {
         catch(_:java.io.IOException){false}
         catch(_:UnsupportedOperationException){false}
     }
+    private fun inspectSlot(directory:File,packet:Packet,capsule:Boolean,budget:RestoreBudget){
+        NexusCheckpointAdoption.inspect(directory){name->
+            budget.tick()
+            when(name){
+                "capsule.json"->capsule
+                "request.json","progress.json"->true
+                "approval.json"->packet.approval!=null
+                else->name.startsWith("acquisition-span-")&&
+                    packet.spans.binarySearchBy(name.removePrefix("acquisition-span-")){it.sha}>=0
+            }
+        }
+    }
+
+    private fun intact(file:File,span:Span,budget:RestoreBudget):Boolean{
+        if(!Files.isRegularFile(file.toPath(),LinkOption.NOFOLLOW_LINKS)||file.length()!=span.bytes)return false
+        return try{
+            file.inputStream().use{transfer(it,null,span,budget.signal,true,budget=budget)}
+            true
+        }catch(_:IllegalArgumentException){false}
+    }
+
+    /** The deterministic ID is derived only from an authenticated packet.
+     * Decryption must already have consumed the final authenticated frame.
+     * Every ready tensor was independently checked against both signed hashes.
+     * Reopen after repairing and before changing the selection pointer. */
+    private fun repairVault(stage:File,dest:File,packet:Packet,budget:RestoreBudget):Int{
+        require(dest.name==retainedId(packet)&&stage.parentFile==dest.parentFile)
+        inspectSlot(dest,packet,true,budget)
+        var repaired=0
+        fun metadata(name:String,raw:ByteArray){
+            budget.tick()
+            if(NexusCheckpointAdoption.repair(file(stage,name),file(dest,name)){NexusCheckpointAdoption.identical(it,raw)})repaired++
+        }
+        metadata("capsule.json",p.utf8(packet.metadata.toString()))
+        metadata("request.json",packet.request)
+        metadata("progress.json",packet.progress)
+        packet.approval?.let{metadata("approval.json",it)}
+        for(span in packet.spans){
+            budget.tick()
+            val from=spanFile(stage,span);val to=spanFile(dest,span)
+            // Both names can already reference the same immutable payload.
+            // It still gets the post-repair full verification below.
+            if(Files.isRegularFile(to.toPath(),LinkOption.NOFOLLOW_LINKS)&&Files.isSameFile(from.toPath(),to.toPath()))continue
+            if(NexusCheckpointAdoption.repair(from,to){intact(it,span,budget)})repaired++
+        }
+        sync(dest)
+        return repaired
+    }
+
     fun importCheckpoint(c:Context,profile:String,input:InputStream,password:CharArray,signal:CancellationSignal,importLimit:Long?=null):String =
         NexusIntegratedExecutables.learningLease(c,profile){
             val current=checkNotNull(NexusIntegratedExecutables.current(c,profile,signal)){"Import the authenticated Executable edition first"}
@@ -327,7 +376,9 @@ internal object NexusPortableLearning {
                 // frame and the mandatory authenticated terminator succeeded.
                 signal.throwIfCanceled();sync(stage)
                 val id=retainedId(packet);val destination=file(base,id)
-                if(destination.exists()){
+                val repairing=destination.exists()
+                val repaired=if(repairing)repairVault(stage,destination,packet,budget) else 0
+                if(repairing){
                     val existing=readPacket(destination);validate(existing,current,origin)
                     require(p.same(existing.metadata,packet.metadata)&&existing.request.contentEquals(packet.request)&&
                         existing.progress.contentEquals(packet.progress)&&
@@ -335,12 +386,14 @@ internal object NexusPortableLearning {
                     for(span in existing.spans)spanFile(destination,span).inputStream().use{transfer(it,null,span,signal,true,budget=budget)}
                 }else require(stage.renameTo(destination)){"Could not retain the imported learning checkpoint"}
                 sync(base)
+                budget.tick()
                 val selected=JSONObject().put("schema","nexus.portable-learning-selection/1").put("profile",profile)
                     .put("capsule",id).put("sourceRevision",current.binding.revision).put("sourceSha256",current.binding.sha)
                 val target=AtomicFile(file(base,"$profile.selection.json"));val out=target.startWrite()
                 try{out.write(p.utf8(selected.toString()));target.finishWrite(out)}catch(t:Throwable){target.failWrite(out);throw t}
                 sync(base)
-                "Authenticated optimizer checkpoint retained for the next approved learning job; native state recovery and successor qualification remain required"
+                (if(repaired>0)"Repaired $repaired missing or damaged checkpoint entries. " else "")+
+                    "Checkpoint authenticated and retained for the next approved recovery job. Native recovery and successor qualification remain required."
             } finally { if(stage.exists())stage.deleteRecursively() }
         }
     /** Transport salts/nonces must not create another retained logical copy.

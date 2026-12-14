@@ -67,22 +67,47 @@ internal data class E04Sound(
 internal data class E04Cue(
     val sound:E04Sound,val frame:Int,val start:Int=0,val end:Int=sound.samples,val gain:Double=0.5,
     val role:String=if(sound.profile=="E06")"dialogue" else "score",
-    val id:String=UUID.randomUUID().toString()
+    val id:String=UUID.randomUUID().toString(),val fadeIn:Int=0,val fadeOut:Int=0
 ){
     fun json()=JSONObject().put("id",id).put("sound",sound.json()).put("role",role)
         .put("frame",frame).put("start",start).put("end",end).put("gain",gain)
+        .apply{
+            if(fadeIn!=0)put("fadeInSamples",fadeIn)
+            if(fadeOut!=0)put("fadeOutSamples",fadeOut)
+        }
     fun place(frames:Int,fps:Int,rate:Int):Placement{
         require(NexusCorpusProtocol.uuid.matches(id)&&frame in 0 until frames)
         require(role in (if(sound.profile=="E06")setOf("dialogue","singing") else setOf("score","effect","ambience")))
         require(start>=0&&end>start&&end<=sound.samples&&gain>0&&gain<=1)
+        require(fadeIn>=0&&fadeOut>=0&&fadeIn!=1&&fadeOut!=1&&fadeIn.toLong()+fadeOut<=end.toLong()-start){
+            "Each nonzero fade needs at least two source samples; the fades must fit inside the cue."
+        }
         require(rate in sound.rate..65535&&fps in 1..65535)
         val begin=tick(frame,fps,rate)
         val stop=begin+tick(end-start,sound.rate,rate)
         require(stop<=tick(frames,fps,rate)){"The $role runs past the final picture. Trim it or extend the sequence."}
-        return Placement(this,begin,stop)
+        // Convert both fades against the exact cue origin. The trailing
+        // boundary must not be obtained by rounding twice at a different phase.
+        val fadeInEnd=begin+tick(fadeIn,sound.rate,rate)
+        val fadeOutStart=begin+tick(end-start-fadeOut,sound.rate,rate)
+        require(fadeInEnd<=fadeOutStart)
+        return Placement(this,begin,stop,fadeInEnd,fadeOutStart)
     }
-    data class Placement(val cue:E04Cue,val first:Long,val until:Long){
+    data class Placement(val cue:E04Cue,val first:Long,val until:Long,
+                         val fadeInEnd:Long=first,val fadeOutStart:Long=until){
         fun json()=cue.json().put("firstMixSample",first).put("endMixSample",until)
+            .apply{
+                if(fadeInEnd!=first)put("fadeInEndMixSample",fadeInEnd)
+                if(fadeOutStart!=until)put("fadeOutStartMixSample",fadeOutStart)
+            }
+        fun envelope(sample:Long):Double{
+            require(sample>=first&&sample<until)
+            return when{
+                sample<fadeInEnd->(sample-first).toDouble()/(fadeInEnd-first-1L).coerceAtLeast(1L)
+                sample>=fadeOutStart->(until-1L-sample).toDouble()/(until-fadeOutStart-1L).coerceAtLeast(1L)
+                else->1.0
+            }
+        }
     }
     companion object{
         fun tick(n:Int,fps:Int,rate:Int):Long{
@@ -90,7 +115,14 @@ internal data class E04Cue(
             return (n.toLong()*rate+fps-1L)/fps
         }
         fun read(row:JSONObject)=E04Cue(E04Sound.read(row.getJSONObject("sound")),row.getInt("frame"),
-            row.getInt("start"),row.getInt("end"),row.getDouble("gain"),row.getString("role"),row.getString("id"))
+            row.getInt("start"),row.getInt("end"),row.getDouble("gain"),row.getString("role"),row.getString("id"),
+            optionalExact(row,"fadeInSamples"),optionalExact(row,"fadeOutSamples"))
+        private fun optionalExact(row:JSONObject,field:String):Int=when(val v=row.opt(field)){
+            null->0
+            is Int->v
+            is Long->Math.toIntExact(v)
+            else->error("Expected whole source samples for $field")
+        }
     }
 }
 
@@ -134,11 +166,12 @@ internal object NexusAnimationSound{
                     val base=(tick/rate-anchor).toInt()
                     require(base in 0 until count)
                     val residual=(tick%rate).toDouble()/rate
+                    val gain=cue.gain*item.envelope(index)
                     repeat(2){channel->
                         val lane=minOf(channel,sound.channels-1)*3
                         val left=sample(raw,base*stride+lane)
                         val right=sample(raw,minOf(base+1,count-1)*stride+lane)
-                        mixed[(index-at).toInt()*2+channel]+=(left+(right-left)*residual)*cue.gain
+                        mixed[(index-at).toInt()*2+channel]+=(left+(right-left)*residual)*gain
                     }
                 }
             }

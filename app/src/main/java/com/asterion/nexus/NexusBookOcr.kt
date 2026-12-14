@@ -49,7 +49,7 @@ object NexusBookOcr {
         val app=context.applicationContext
         require(input.canonicalFile.parentFile==app.cacheDir.canonicalFile &&
             java.nio.file.Files.isRegularFile(input.toPath(),java.nio.file.LinkOption.NOFOLLOW_LINKS) &&
-            input.name.startsWith("comic-ocr-") && input.name.endsWith(".png") &&
+            (input.name.startsWith("comic-ocr-")||input.name.startsWith("pdf-ocr-")) && input.name.endsWith(".png") &&
             input.length() in 1L..NexusComicResources.PAGE_BYTES){"Invalid staged OCR page"}
         if(Thread.currentThread().isInterrupted)throw java.io.InterruptedIOException("Book OCR cancelled")
         return recognizeFile(app,input,language)

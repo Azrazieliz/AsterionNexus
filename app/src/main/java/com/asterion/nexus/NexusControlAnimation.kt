@@ -180,6 +180,9 @@ internal object NexusControlAnimation {
                 val facts=JSONObject().put("id",shot.id).put("frames",shot.frames)
                     .put("coverageGaps",count(row,"coverageGaps")).put("rgbaSha256",digest(row,"rgbaSha256"))
                     .put("plateSha256",digest(row,"plateSha256"))
+                shot.writing?.let{beat->
+                    facts.put("writing",NexusAnimationWriting.publish(beat,row.getJSONObject("writing")))
+                }
                 if(shot.keyIn!=null)facts.put("keyInPlate",digest(row,"keyInPlate"))
                 if(shot.keyOut!=null)facts.put("keyOutPlate",digest(row,"keyOutPlate"))
                 if(shot.layers.isNotEmpty()){

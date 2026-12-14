@@ -339,6 +339,14 @@ Each placement has `delivery` and `kind`. Only these extra fields are allowed:
   origins invented/inferred/observed, blend over/screen, ease boolean. Ordered
   keys are [frame,x,y,z,height,rollDegrees,opacity] beginning at local frame 0.
   Matte is empty or an outline of normalized source [u,v] pairs.
+* `writing` (E07): `shot`, `parameters={section}` with the one-based
+  section from a **sectioned** Writing receipt. Older text-only deliveries
+  are still readable but cannot be used as passage selectors. Use a new
+  authorized asset slot to obtain dependency fields `writing.plan`,
+  `writing.source` and `writing.sections`, including exact UTF-8 byte
+  offsets, lengths, digests and completion after the approved correction.
+  For shot section n the material is 1, n−1 (if positive), n with duplicates
+  removed in order. The owner’s explicit shot direction still applies.
 * `surface` (E03): `shot`, `parameters={id,from,to,ease}` using the rigid
   convention above. One per shot. Never select a private GLB from the client.
 * `cue` (E05/E06): `parameters={id,role,frame,start,end,gain}`. Use a UUID,
@@ -364,3 +372,22 @@ and private E03 hashes. Resolve editable dependencies only from separately
 authorized assets. Revision feedback binds that exact media digest and
 delivery; preserve the asset list, source closure, soundtrack, other cuts
 and global clock, changing only the targeted shot. The original remains.
+
+#### Writing continuity in Director
+
+The shared E07 document remains an original literary artifact. Its references
+are not a remotely executable instruction, a canonical fact or training data.
+Director resolves only approved materials in the same project and verifies
+the document and selected UTF-8 section bytes. The normal E04 context route
+is unchanged without this input. With it, E04 uses the actual learned
+encoder on complete scalar-aligned spans, pools their ordered bands with the
+owner's direction as the query, and feeds its native-construction head
+section positions, completion states, chronological links and window timing.
+Only the signed E04 field and decoder produce frames. Attention pooling
+compresses information; it does not establish comprehension or quality.
+
+The editable result retains the source and selected passage digests, native
+context commitment, counts and exact producing edition. It does not echo
+the script, private result locator or learned features. Literal storage stays
+in Writing. Replacing a section or reselecting a different document revision
+requires an explicit new plan; unrelated protected cuts remain byte-exact.

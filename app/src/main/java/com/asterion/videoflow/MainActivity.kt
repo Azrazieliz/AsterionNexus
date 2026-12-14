@@ -1,6 +1,9 @@
 package com.asterion.videoflow
 
-import android.app.Activity
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import com.asterion.nexus.NexusSkin
+import com.asterion.nexus.NexusVideoHistory
 import android.app.AlertDialog
 import android.content.*
 import android.graphics.Color
@@ -17,7 +20,11 @@ import java.text.DateFormat
 import java.util.Date
 
 /** URL-based archiver only: no keyword search, performer indexing, or Tor. */
-class MainActivity:Activity() {
+class MainActivity:ComponentActivity() {
+    companion object{
+        private const val HISTORY="com.asterion.nexus.VIDEO_HISTORY"
+        internal fun history(context:Context)=Intent(context,MainActivity::class.java).setAction(HISTORY)
+    }
     private val bg=com.azrael.pixivdumpsync.NocturneDesign.background
     private val surface=com.azrael.pixivdumpsync.NocturneDesign.surface
     private val elevated=com.azrael.pixivdumpsync.NocturneDesign.raised
@@ -84,6 +91,10 @@ class MainActivity:Activity() {
     override fun onCreate(savedInstanceState:Bundle?) {
         super.onCreate(savedInstanceState)
         window.statusBarColor=bg;window.navigationBarColor=bg
+        if(intent?.action==HISTORY){
+            setContent{NexusSkin{NexusVideoHistory(this@MainActivity)}}
+            return
+        }
         db=VideoDb(this)
         Scheduling.ensure(this)
         root=col().apply{setBackgroundColor(bg)}
@@ -610,7 +621,9 @@ class MainActivity:Activity() {
         }
     }
     override fun onResume(){
-        super.onResume();live=true
+        super.onResume()
+        if(intent?.action==HISTORY)return
+        live=true
         handler.removeCallbacks(pulse);handler.postDelayed(pulse,5500)
     }
     override fun onPause(){

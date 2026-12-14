@@ -27,7 +27,7 @@ internal object NexusAnimationSequence {
      * lens or a different shot never invalidates it. A changed identity
      * reference DOES invalidate every shot that actually consumes it. */
     private fun plate(base:File,request:JSONObject,stride:Int,maximum:Int,
-                      continued:Boolean,invoke:(JSONObject)->JSONObject):Window{
+                      continued:Boolean,writing:NexusAnimationWriting.Evidence?,invoke:(JSONObject)->JSONObject):Window{
         val key=p.digest(request)
         val index=File(store.directory(base,"index"),key)
         val blobs=store.directory(base,"plates")
@@ -38,8 +38,21 @@ internal object NexusAnimationSequence {
             return Window(data,n,id)
         }
         if(index.exists()){
-            require(index.isFile&&index.canonicalFile==index&&index.length()==64L)
-            val id=index.readText();require(p.sha.matches(id))
+            require(index.isFile&&index.canonicalFile==index)
+            val id=if(writing==null){
+                require(index.length()==64L)
+                index.readText()
+            }else{
+                require(index.length() in 1..4096L)
+                val row=JSONObject(index.readText())
+                require(row.get("scope")==key)
+                val evidence=row.getJSONObject("writing")
+                val blob=row.getString("blob")
+                require(row.getString("receipt")==p.digest(key+blob+p.canonical(evidence)))
+                writing.observe(evidence)
+                blob
+            }
+            require(p.sha.matches(id))
             val source=File(blobs,id)
             require(source.isFile&&source.canonicalFile==source&&source.length() in 1..Math.multiplyExact(stride,maximum).toLong())
             return checked(source.readBytes(),id)
@@ -53,7 +66,13 @@ internal object NexusAnimationSequence {
         require(n in 1..maximum)
         val result=checked(unpack(out.getString("orderedRgba"),Math.multiplyExact(n,stride)),out.getString("sha256"))
         store.write(File(blobs,result.id),result.bytes)
-        store.write(index,p.utf8(result.id))
+        if(writing==null)store.write(index,p.utf8(result.id)) else{
+            val evidence=out.getJSONObject("writing")
+            writing.observe(evidence)
+            val row=JSONObject().put("scope",key).put("blob",result.id).put("writing",evidence)
+                .put("receipt",p.digest(key+result.id+p.canonical(evidence)))
+            store.write(index,p.utf8(p.canonical(row)))
+        }
         return result
     }
 
@@ -129,6 +148,7 @@ internal object NexusAnimationSequence {
                 }
                 original.readBytes().also{data->require(sha(data)==digest)}
             }?:take.reference?.sample(c,width,height,signal)
+            val scripts=NexusAnimationWriting.Selection(c,take.project,signal)
             val shotEvidence=JSONArray()
             var unseen=0L
             val proof=parent?.let{it.codec.open(it.file,it.digest)}.use{prior->
@@ -160,6 +180,8 @@ internal object NexusAnimationSequence {
                         done+=shot.frames
                         continue
                     }
+                    val writing=shot.writing?.let{NexusAnimationWriting.Evidence(it)}
+                    val script=shot.writing?.let{scripts.resolve(it).put("duration",shot.frames)}
                     val stage=E04Stage.prepare(c,shot,take.project,width,height,windowBytes,signal)
                     val mesh=NexusAnimationSurface.prepare(c,shot.surface,take.project,width,height,windowBytes,pin,signal)
                     val opening=shot.keyIn?.sample(c,width,height,signal)
@@ -179,7 +201,8 @@ internal object NexusAnimationSequence {
                         identity?.let{source.put("anchor",hex(it))}
                         keys?.let{source.put("keys",it.put("offset",offset))}
                         previous?.let{source.put("previous",hex(it)).put("recall",take.recall)}
-                        val clip=plate(base,source,stride,window,previous!=null,::invoke)
+                        script?.let{source.put("writing",it.put("offset",offset))}
+                        val clip=plate(base,source,stride,window,previous!=null,writing,::invoke)
                         if(identity==null)identity=clip.bytes.copyOfRange(0,stride)
                         previous=clip.bytes.copyOfRange(clip.bytes.size-2*stride,clip.bytes.size)
                         val count=minOf(shot.frames-offset,clip.frames)
@@ -213,6 +236,7 @@ internal object NexusAnimationSequence {
                     }
                     unseen=Math.addExact(unseen,gaps)
                     shotEvidence.put(JSONObject().put("id",shot.id).put("frames",shot.frames)
+                        .put("writing",writing?.result())
                         .put("stage",stage?.evidence(shot.frames)).put("surface",mesh?.evidence(shot.frames,signal))
                         .put("coverageGaps",gaps).put("rgbaSha256",p.hex(content.digest()))
                         .put("plateSha256",p.hex(plates.digest())).put("keyIn",shot.keyIn?.json()).put("keyOut",shot.keyOut?.json())

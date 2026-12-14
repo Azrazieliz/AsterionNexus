@@ -36,6 +36,21 @@ class NexusAnimationSoundTest {
         assertEquals(0,bytes.getInt((first+8)*4))
         assertEquals(0,bytes.getInt((first-1)*4))
     }
+    @Test fun authoredFadesReachExactRenderedEdgesAfterResampling(){
+        val cue=E04Cue(source,frame=1,gain=1.0,fadeIn=2,fadeOut=2)
+        val position=cue.place(3,29,48000)
+        assertEquals(position.first+4,position.fadeInEnd)
+        assertEquals(position.fadeInEnd,position.fadeOutStart)
+        assertEquals(0.0,position.envelope(position.first),0.0)
+        assertEquals(0.0,position.envelope(position.until-1),0.0)
+        val data=mix(cue)
+        assertEquals(10923,data.getShort((position.first.toInt()+2)*4).toInt())
+        assertEquals(0,data.getShort((position.until.toInt()-1)*4).toInt())
+        assertEquals(cue,E04Cue.read(cue.json()))
+        assertFalse(cue.copy(fadeIn=0,fadeOut=0).json().has("fadeInSamples"))
+        assertThrows(IllegalArgumentException::class.java){cue.copy(fadeIn=3).place(3,29,48000)}
+        assertThrows(IllegalArgumentException::class.java){cue.copy(fadeIn=1).place(3,29,48000)}
+    }
     @Test fun intervalConsentAndEditionAreNotInherited(){
         val cue=E04Cue(source,frame=1)
         val take=E04Take("one",name="A",shots=listOf(E04Shot(instruction="Turn")),cues=listOf(cue))

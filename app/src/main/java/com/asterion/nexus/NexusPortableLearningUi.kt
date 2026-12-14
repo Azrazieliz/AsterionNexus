@@ -152,7 +152,7 @@ internal fun NexusPortableLearningUi(profile: String) {
                 if (active === task) {
                     if (action == PortableLearningAction.IMPORT) check(!imported.isNullOrBlank())
                     message = if (action == PortableLearningAction.EXPORT) "Encrypted learning checkpoint saved."
-                        else "Checkpoint authenticated and retained for the next approved recovery job. Native recovery and successor qualification remain required."
+                        else checkNotNull(imported)
                 }
             } catch (cancel: CancellationException) { throw cancel }
             catch (_: LinkageError) {
