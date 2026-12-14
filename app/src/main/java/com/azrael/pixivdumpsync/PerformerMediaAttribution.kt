@@ -21,11 +21,11 @@ internal object PerformerMediaAttribution {
     private const val UNRELATED =
         "aside,nav,header,footer,.related,.related-videos,.recommendations," +
         ".recommended,.suggested,.sponsored,.advertisement,.advertisements," +
-        ".ads,[data-ad],.sidebar,.trending"
+        ".ads,[data-ad],.sidebar,.trending,[hidden],[aria-hidden=true],template"
 
     fun attributableMedia(name:String,profileUrl:String,
-                          doc:Document):List<ProfileMedia> {
-        if(!PerformerIdentity.matchesEvidence(name,profileUrl,doc))return emptyList()
+                          doc:Document,page:String=profileUrl):List<ProfileMedia> {
+        if(!PerformerIdentity.matchesEvidence(name,profileUrl,doc,page))return emptyList()
         val confirmed=LinkedHashMap<String,ProfileMedia>()
         for(area in doc.select(OWN_VIDEO_AREAS)) {
             if(area.closest(UNRELATED)!=null)continue
@@ -33,7 +33,8 @@ internal object PerformerMediaAttribution {
                 if(anchor.closest(UNRELATED)!=null)continue
                 val url=WebDiscovery.normalize(anchor.absUrl("href"))?:continue
                 if(!VideoSiteProfiles.sameProvider(profileUrl,url) ||
-                    !VideoSiteProfiles.isVideoPage(url))continue
+                    !VideoSiteProfiles.isVideoPage(url) ||
+                    !com.asterion.videoflow.VideoCatalogContinuation.retainable(url))continue
                 val text=anchor.text().trim()
                 val poster=anchor.selectFirst(
                     "img[data-original],img[data-src],img[src]")
@@ -46,10 +47,10 @@ internal object PerformerMediaAttribution {
                         .firstNotNullOfOrNull{key->
                             image.attr(key).trim().takeIf{it.isNotBlank()}
                         }.orEmpty()
-                    runCatching{URI(profileUrl).resolve(raw).toString()}
+                    runCatching{URI(page).resolve(raw).toString()}
                         .getOrNull()?.takeIf{
-                            it.startsWith("https://") &&
-                                SearchRanking.validUrl(it)
+                            it.startsWith("https://") && raw.isNotBlank() &&
+                                com.asterion.videoflow.VideoCatalogContinuation.retainable(it)
                         }
                 }
                 confirmed.putIfAbsent(SearchRanking.canonicalKey(url),

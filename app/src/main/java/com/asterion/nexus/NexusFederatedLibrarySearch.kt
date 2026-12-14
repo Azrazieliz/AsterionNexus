@@ -305,7 +305,8 @@ internal fun NexusFederatedLibraryResults(query:String,onOpen:(Uri,String,String
             val registry=NexusRegistry(context)
             matches.mapNotNull{hit->registry.find(hit.sha256)?.let{item->
                 LibraryHit("text:"+hit.sha256+":"+hit.chapter,if(order!="Relevance"||metadata.active)hit.title else item.displayName,item.mime,item.length,0,
-                    "Chapter "+(hit.chapter+1)+" · "+hit.excerpt,sortTie="text:"+hit.sha256+":"+hit.chapter.toString().padStart(10,'0'),
+                    (if(hit.boundary)"Text sections "+(hit.chapter+1)+"–"+(hit.chapter+2)
+                     else "Chapter "+(hit.chapter+1))+" · "+hit.excerpt,sortTie="text:"+hit.sha256+":"+hit.chapter.toString().padStart(10,'0'),
                     localPreview={NexusRegistry(context).find(hit.sha256)?.let{NexusContentThumbnail.load(context,it)}}){
                     runInterruptible(Dispatchers.IO){
                         check(NexusRegistry(context).find(hit.sha256)!=null){"Selected original unavailable"}

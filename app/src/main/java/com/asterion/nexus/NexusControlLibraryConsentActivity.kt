@@ -145,7 +145,12 @@ class NexusControlLibraryConsentActivity : ComponentActivity() {
         val service = NexusControlAssets
         val signal = remember { CancellationSignal() }
         var active by remember { mutableStateOf<NexusControlAssets.Offer?>(null) }
+        var refresh by remember { mutableIntStateOf(0) }
         var selected by remember { mutableStateOf<NexusControlAssets.Selected?>(null) }
+        val workspace = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+            // Nothing returned by a production surface is authority to choose a result.
+            refresh++; selected = null
+        }
         var local by remember { mutableStateOf("") }
         var busy by remember { mutableStateOf(true) }
         var error by remember { mutableStateOf("") }
@@ -179,7 +184,7 @@ class NexusControlLibraryConsentActivity : ComponentActivity() {
                         "\nViolated: "+feedback.getString("violated")+"\nRequested change: "+feedback.getString("correction"))
                 }
                 if (q.profile == "E03") Text("The mesh shares the full left reference image as a texture, including any visible background. Camera calibration and private receipt fields are removed. Check image rights before continuing.")
-                Text("Check the local project and your rights to deliver the content. Only results saved under that project are eligible. Nothing runs, trains or writes into your project.")
+                Text("Check the local project and your rights to deliver the content. Only results saved under that project are eligible. This request is read-only. Creating a result in Nexus is a separate choice.")
                 for ((id, label) in offer.local) OutlinedButton(enabled = !busy, onClick = {
                     local = id; selected = null; error = ""
                 }) { Text((if (local == id) "Selected · " else "") + label + " · " + id.take(10)) }
@@ -197,7 +202,30 @@ class NexusControlLibraryConsentActivity : ComponentActivity() {
                     }
                 }
                 if (local.isNotBlank()) {
-                    if (offer.fixed == null) CreativeResultPicker(listOf(q.profile), NexusCreativeMedia.picker(q.profile), !busy, local) { select(it) }
+                    if (offer.fixed == null) {
+                        Text("Open the selected workspace with a private copy of this request. Choose any inputs yourself. Control gets no access unless you return and approve a result.")
+                        OutlinedButton(enabled = !busy, onClick = {
+                            val chosen = local
+                            busy = true; selected = null; error = ""
+                            scope.launch {
+                                try {
+                                    scopeReady()
+                                    val wire = requireNotNull(intent.getStringExtra("brief_json"))
+                                    val target = withContext(Dispatchers.IO) {
+                                        NexusControlAssetWork.prepare(applicationContext, principal, wire, offer, chosen)
+                                    }
+                                    signal.throwIfCanceled()
+                                    scopeReady()
+                                    workspace.launch(target)
+                                } catch (e: CancellationException) { throw e }
+                                catch (_: Exception) { error = "A matching project and general edition are required. No access granted." }
+                                finally { busy = false }
+                            }
+                        }) { Text("Work on this request privately") }
+                        key(local, refresh) {
+                            CreativeResultPicker(listOf(q.profile), NexusCreativeMedia.picker(q.profile), !busy, local) { select(it) }
+                        }
+                    }
                     else OutlinedButton(enabled = !busy, onClick = { select(offer.fixed) }) {
                         Text("Reopen approved revision · "+offer.fixed.sha.take(12))
                     }

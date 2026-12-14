@@ -13,7 +13,7 @@ internal object LegacyRegistration {
             title.any { it.isISOControl() } || id.any { it.isISOControl() }) return null
         val type = SourceId.entries.firstOrNull { it.wireName == source } ?: return null
         if (!AdapterRegistry.available(type) || ProviderRetirement.isRetired(address) ||
-            !SourceIndexParser.safe(address)) return null
+            !SourceIndexParser.safe(address) || !GalleryListing.retainable(address)) return null
         val parsed = AdaptiveProviderUrl.parse(address) ?: return null
         if (parsed.queryParameterNames.any { it.lowercase() in setOf("key", "token", "auth", "password", "access_token",
                 "session", "sessionid", "cookie", "signature", "sig", "x-amz-signature") }) return null

@@ -70,6 +70,15 @@ internal object NexusVoicePhrases {
         val dir=File(c.noBackupFilesDir,"nexus-voice-phrases/$key")
         require(dir.isDirectory||dir.mkdirs())
         val wave=File(dir,"phrases.wav")
+        val oneCopy=NexusPhoneBudget.samePrivateVolume(c)
+        if(NexusAudioPublication.recover(c,pin,dir,wave,key,project,signal){
+                route?.check(c)
+            }){
+            for(i in lines.indices)AtomicFile(File(dir,"$i.json")).delete()
+            progress("Recovered the exact retained Voice performance")
+            return@learningLease
+        }
+        NexusAudioPublication.beforeWriting(wave)
         NexusVisualKnowledge.read(c,pin,signal){native->
             fun invoke(q:JSONObject):JSONObject{
                 signal.throwIfCanceled()
@@ -97,8 +106,8 @@ internal object NexusVoicePhrases {
             }
             require(minimumFrames<=(maximumWave-44)/3){"The pauses and notes alone exceed the WAV limit"}
             val lower=44+minimumFrames*3
-            require(NexusPhoneBudget.spendable(dir)>=2*lower+(16L shl 20)-minOf(lower,wave.length())){
-                "Not enough private space for both WAVs and the recovery reserve."
+            require(NexusPhoneBudget.spendable(dir)>=NexusPhoneBudget.privateAudioPeak(lower,16L shl 20,oneCopy)-minOf(lower,wave.length())){
+                "Not enough private space for the verified WAV and the recovery reserve."
             }
             val block=ByteArray(48*1024)
             val records=JSONArray()
@@ -142,9 +151,9 @@ internal object NexusVoicePhrases {
                         "WAV exceeds the approved allowance. Increase the WAV limit and resume with the same settings."
                     }
                     // Only charge bytes missing from the working file; the
-                    // retained copy, timelines and recovery reserve coexist.
+                    // Fallback retained copy, timelines and recovery reserve coexist.
                     val additional=maxOf(0L,next-out.length())
-                    require(NexusPhoneBudget.spendable(dir)>=additional+next+(16L shl 20)){
+                    require(NexusPhoneBudget.spendable(dir)>=additional+(if(oneCopy)0L else next)+(16L shl 20)){
                         "Keep this phrase journal and free space for both WAVs and the recovery reserve."
                     }
                     val pcm=if(prior!=null){
@@ -202,15 +211,32 @@ internal object NexusVoicePhrases {
             // The grant is for this explicit render, not part of the seeded
             // synthesis. A larger approved retry can reuse the exact prefix.
             identity.put("maximumWaveBytes",maximumWave)
+            val expectedExtent=Math.addExact(44L,Math.multiplyExact(3L*channels,frames.toLong()))
+            val finalWaveDigest=MessageDigest.getInstance("SHA-256")
+            wave.inputStream().use{input->
+                val block=ByteArray(65536)
+                var used=0L
+                while(true){
+                    signal.throwIfCanceled()
+                    val n=input.read(block)
+                    if(n<0)break
+                    finalWaveDigest.update(block,0,n);used+=n
+                    require(used<=expectedExtent)
+                }
+                require(used==expectedExtent)
+            }
+            identity.put("audioWork",key).put("waveSha256",p.hex(finalWaveDigest.digest()))
             identity.put("chain",chain).put("phrases",records).put("frames",frames).put("sampleRate",rate)
                 .put("channels",channels).put("intelligibility","unverified").put("canonicalIdentity",JSONObject.NULL)
             if(reference!=null)identity.put("listeningReference",reference)
             route?.check(c)
+            NexusAudioPublication.seal(dir,wave,key,identity,signal)
             NexusIntegratedResults.retainPhrases(c,pin,wave,identity,signal,project)
+            NexusAudioPublication.releaseWorkAlias(wave)
             // Cleanup follows durable retention. Only this run's private
             // windows are disposable. A stopped run reopens the same prefix.
             for(i in lines.indices)AtomicFile(File(dir,"$i.json")).delete()
-            wave.delete();dir.delete()
+            // Keep the compact signed exact-publication address for recovery.
         }
     }
 }
@@ -252,6 +278,7 @@ internal fun NexusVoicePhraseEditor(activity:NexusArrangementActivity,pin:NexusP
         Text("Voice phrases",style=MaterialTheme.typography.headlineSmall)
         Text("Enter one short phrase per line. For a pronunciation correction use language | words | phone IDs. Add a fourth field for singing with one Hz/samples pair per phone. Separate numbers and notes with spaces.")
         Text(inventory)
+        if(!measured)NexusAssetBriefPanel(activity,pin,idle)
         Text(if(measured)"Reviewed production: one stereo phrase, fixed seed 0 and only the reviewed Knowledge. Listen to check meaning, identity and performance. For a sequence or other controls, use the general edition." else
             "Only listed languages and phones can be selected. A language label gives no assurance of intelligibility. Each line is synthesized separately with the chosen pause.")
         OutlinedTextField(script,{script=it},enabled=idle,singleLine=measured,minLines=if(measured)1 else 4,label={Text(if(measured)"One phrase" else "Phrases")})
@@ -270,7 +297,7 @@ internal fun NexusVoicePhraseEditor(activity:NexusArrangementActivity,pin:NexusP
         Text("For singing, results also report measured pitch where a central window has a clear period. This cannot verify words.")
         val limit=maximum.toLongOrNull()?.takeIf{it in 1L..4096L}
         OutlinedTextField(maximum,{maximum=it.take(4)},enabled=idle,label={Text("WAV limit in MiB · 1–4096")})
-        Text("Only actual phrase and pause bytes are charged. Allow room for the working WAV, retained copy and 16 MiB of timelines and receipts. To resume, repeat the same settings. You can raise the WAV limit without repeating completed phrases.")
+        Text("Only actual phrase and pause bytes are charged. Allow room for the verified WAV and 16 MiB of timelines and receipts. An incompatible storage volume may require a fallback copy. To resume, repeat the same settings. You can raise the WAV limit without repeating completed phrases.")
         if(idle)Button(enabled=inventory.isNotEmpty()&&script.isNotBlank()&&seed.isNotBlank()&&limit!=null,onClick={
             val signal=CancellationSignal();active=signal
             scope.launch{

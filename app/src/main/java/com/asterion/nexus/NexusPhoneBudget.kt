@@ -54,6 +54,14 @@ internal object NexusPhoneBudget {
     internal fun spendableFrom(usable:Long)=(usable.coerceAtLeast(0L)-reserveFor(usable)).coerceAtLeast(0L)
     fun reserve(base:File)=reserveFor(base.usableSpace)
     fun spendable(base:File)=spendableFrom(base.usableSpace)
+    fun samePrivateVolume(c:Context):Boolean=try{
+        android.system.Os.stat(c.filesDir.canonicalPath).st_dev==
+            android.system.Os.stat(c.noBackupFilesDir.canonicalPath).st_dev
+    }catch(_:Exception){false}
+    internal fun privateAudioPeak(working:Long,metadata:Long,sameVolume:Boolean):Long{
+        require(working>0&&metadata>=0L)
+        return Math.addExact(Math.multiplyExact(working,if(sameVolume)1L else 2L),metadata)
+    }
     data class Edition(val source:Long,val candidate:Long,val work:Long=1_000_000_000L,
                        val memory:Long=256*MIB,val output:Long=256*MIB,
                        val scratch:Long=minOf(candidate,256*MIB)) {

@@ -28,7 +28,8 @@ internal object NexusComicReviewDialog{
     private data class Page(val source:String,val draft:String,val revision:String,val index:Int,
         val width:Int,val height:Int,val entries:List<NexusComicReviewPolicy.Entry>,val original:Bitmap,val translated:Bitmap,
         val decisions:Map<String,String>,val originalLocation:Long,val draftLocation:Long,val proof:String,
-        val language:String,val order:List<String>,val orderStatus:String){
+        val language:String,val order:List<String>,val orderStatus:String,
+        val scope:NexusComicAcceptance.Scope?,val status:NexusComicAcceptance.Status?){
         val dialogue=entries.filter{it.dialogueKey!=null}.groupBy{checkNotNull(it.dialogueKey)}
     }
     private fun digest(bytes:ByteArray)=MessageDigest.getInstance("SHA-256").digest(bytes).joinToString(""){"%02x".format(it.toInt() and 255)}
@@ -46,16 +47,22 @@ internal object NexusComicReviewDialog{
             result.toByteArray()
         }
     }
-    private fun load(context:Context,selected:Uri,page:Int,stop:AtomicBoolean):Page{
+    private fun load(context:Context,selected:Uri,page:Int,expectedSource:Long?,stop:AtomicBoolean):Page{
         val registry=NexusRegistry(context)
         val item=NexusLibraryProvider.selectedOriginal(context,selected)
         val draft=item.sha256
+        val sequence=NexusComicAcceptance.Sequence()
+        var book:NexusComicArchiveReport.Summary?=null
+        var indexRow:NexusComicArchiveReport.Page?=null
         val evidence=NexusCloudRetention.processingFile(context,item){stop.get()}.use{input->
             ZipFile(input.file).use{zip->
                 var selectedRow:NexusComicArchiveReport.Page?=null
                 val report=NexusComicArchiveReport.read(zip,{stop.get()}){ row->
                     if(row.number==page)selectedRow=row
+                    sequence.add(row.number,row.receipt)
                 }
+                book=report
+                indexRow=selectedRow
                 val source:String
                 val revision:String
                 val proof=if(report!=null){
@@ -81,22 +88,38 @@ internal object NexusComicReviewDialog{
             }
         }
         val (source,revision,proof)=evidence
-        val original=registry.find(source)?:error("Original unavailable")
+        val original=(if(expectedSource==null)registry.find(source) else registry.findLocation(expectedSource,source))
+            ?:error("Original unavailable")
         NexusCloudRetention.requireProcessingSource(context,original)
         if(stop.get())throw InterruptedIOException("Review closed")
-        val a=NexusRasterEdition.open(context,original).use{pages->require(page in 0 until pages.count);pages.page(page)}
+        val report=book
+        val a=NexusRasterEdition.open(context,original).use{pages->
+            require(page in 0 until pages.count && (report==null || report.count==pages.count))
+            pages.page(page)
+        }
         try{
             if(stop.get())throw InterruptedIOException("Review closed")
-            val b=NexusRasterEdition.open(context,item).use{pages->require(page in 0 until pages.count);pages.page(page)}
+            val b=NexusRasterEdition.open(context,item).use{pages->
+                require(page in 0 until pages.count && (report==null || report.count==pages.count))
+                pages.page(page)
+            }
             try{
-                val evidence=proof.optJSONObject("pixel_readback")
-                val summary=if(evidence!=null && evidence.optString("type")=="native-png-argb-stripes/1"&&evidence.optInt("outside_changes",-1)==0)
-                    "Native PNG checked · "+evidence.getLong("changed_pixels")+" pixels changed inside proposed lettering areas."
-                else "Earlier draft · no native pixel comparison recorded."
+                val pixels=proof.optJSONObject("pixel_readback")
+                val measured=pixels!=null && pixels.optString("type")=="native-png-argb-stripes/1" &&
+                    pixels.optInt("outside_changes",-1)==0
+                val summary=if(measured)"Native PNG checked · "+checkNotNull(pixels).getLong("changed_pixels")+
+                    " pixels changed inside proposed lettering areas." else "Earlier draft · no native pixel comparison recorded."
+                val language=proof.optString("source_language")
+                val orderStatus=proof.optJSONObject("dialogue_order")?.optString("order").orEmpty()
+                val entries=NexusComicReviewPolicy.entries(proof)
+                val scope=if(report==null)null else NexusComicAcceptance.Scope(
+                    draft,original.locationId,item.locationId,report,checkNotNull(indexRow),language,sequence.finish(),entries,
+                    measured && language in setOf("ja","ko") && orderStatus in setOf("suggested","owner") &&
+                        (entries.isNotEmpty() || pixels?.optLong("changed_pixels",-1L)==0L))
                 return Page(source,draft,revision,page,proof.getInt("width"),proof.getInt("height"),
-                    NexusComicReviewPolicy.entries(proof),a,b,NexusTranslationQueue(context).comicDecisions(draft,page),
-                    original.locationId,item.locationId,summary,proof.optString("source_language"),
-                    NexusComicDialogue.keys(proof).orEmpty(),proof.optJSONObject("dialogue_order")?.optString("order").orEmpty())
+                    entries,a,b,NexusTranslationQueue(context).comicDecisions(draft,page),
+                    original.locationId,item.locationId,summary,language,NexusComicDialogue.keys(proof).orEmpty(),
+                    orderStatus,scope,scope?.let{NexusComicAcceptance.inspect(context,it)})
             }catch(e:Throwable){b.recycle();throw e}
         }catch(e:Throwable){a.recycle();throw e}
     }
@@ -110,7 +133,8 @@ internal object NexusComicReviewDialog{
         val bottom=ceil((region.bottom+padding)*sy).toInt().coerceIn(top+1,image.height)
         return Bitmap.createBitmap(image,left,top,right-left,bottom-top)
     }
-    @JvmStatic fun show(activity:Activity,selectedUri:Uri,page:Int){
+    @JvmStatic fun show(activity:Activity,selectedUri:Uri,page:Int)=show(activity,selectedUri,page,null)
+    private fun show(activity:Activity,selectedUri:Uri,page:Int,expectedSource:Long?){
         val stop=AtomicBoolean(false);val work=Executors.newSingleThreadExecutor()
         val app=activity.applicationContext
         val queue=NexusTranslationQueue(app)
@@ -143,6 +167,7 @@ internal object NexusComicReviewDialog{
         val localDecisions=linkedMapOf<String,String>()
         var proposed:MutableList<String>?=null
         var position=0
+        var wholePage=false
         fun saveOrder(p:Page,order:List<String>?){
             if(stop.get() || !panel.isEnabled)return
             val controls=(0 until panel.childCount).map{panel.getChildAt(it)}.filter{it.isEnabled}
@@ -205,10 +230,57 @@ internal object NexusComicReviewDialog{
             val replaced=p.entries.count{it.replaced}
             panel.addView(label(p.width.toString()+" × "+p.height+" · "+replaced+" relettered · "+
                 (p.entries.size-replaced)+" unresolved records",true))
-            panel.addView(label(p.proof+" Visual review is still needed."))
-            if(p.entries.isEmpty()){
-                panel.addView(label("No retained text regions on this page."))
-                picture("Original",p.original);picture("Draft",p.translated);return
+            panel.addView(label(p.proof))
+            val scope=p.scope
+            val state=p.status
+            if(scope!=null && state!=null){
+                panel.addView(label(if(state.accepted)"You accepted this edition’s lettering."
+                    else "Page checks · "+state.count+" / "+scope.book.count+" · Review draft"))
+            }
+            if(wholePage || p.entries.isEmpty()){
+                if(p.entries.isEmpty())panel.addView(label("No recorded dialogue. Check the original for missed lettering."))
+                picture("Original",p.original);picture("English draft",p.translated)
+                if(state!=null && scope!=null){
+                    fun decide(which:NexusComicAcceptance.Action){
+                        if(stop.get() || !panel.isEnabled)return
+                        panel.isEnabled=false
+                        val controls=(0 until panel.childCount).map{panel.getChildAt(it)}.filter{it.isEnabled}
+                        controls.forEach{it.isEnabled=false}
+                        panel.addView(ProgressBar(activity))
+                        work.submit{
+                            val result=runCatching{NexusComicAcceptance.decide(app,scope,state,which){stop.get()}}
+                            activity.runOnUiThread{
+                                if(stop.get()||activity.isDestroyed)return@runOnUiThread
+                                panel.isEnabled=true
+                                result.onSuccess{updated->data=p.copy(status=updated)}
+                                    .onFailure{Toast.makeText(activity,it.message?:"Reopen the page before continuing.",Toast.LENGTH_LONG).show()}
+                                render()
+                            }
+                        }
+                    }
+                    when{
+                        state.pageSigned->action("Withdraw this page check"){decide(NexusComicAcceptance.Action.OPEN_PAGE)}
+                        state.canSign->action(if(p.entries.isEmpty())"I checked: no dialogue to translate"
+                            else "I checked the wording, order and artwork"){decide(NexusComicAcceptance.Action.SIGN_PAGE)}
+                        !state.current->panel.addView(label("Review the current draft with the latest terminology to accept it."))
+                        else->panel.addView(label(state.pageBlock.orEmpty()))
+                    }
+                    when{
+                        state.accepted->action("Withdraw edition acceptance"){decide(NexusComicAcceptance.Action.REOPEN)}
+                        state.canAccept->{
+                            panel.addView(label("Acceptance will verify both complete files. It records your judgment of this lettering only."))
+                            action("Verify and accept this edition’s lettering"){decide(NexusComicAcceptance.Action.ACCEPT)}
+                        }
+                        state.volumeBlock!=null->panel.addView(label(state.volumeBlock))
+                    }
+                    val pending=state.missing
+                    if(pending!=null && pending!=page && state.current)action("Check page "+(pending+1)){
+                        dialog.dismiss()
+                        show(activity,selectedUri,pending,p.originalLocation)
+                    }
+                }else panel.addView(label("No edition-wide evidence. Retained for review only."))
+                if(p.entries.isNotEmpty())action("Back to regions"){wholePage=false;render();scroll.scrollTo(0,0)}
+                return
             }
             selected=selected.coerceIn(0,p.entries.lastIndex)
             val e=p.entries[selected]
@@ -247,6 +319,9 @@ internal object NexusComicReviewDialog{
                 work.submit{
                     val error=runCatching{queue.recordComicReview(p.source,p.draft,p.revision,p.index,e,decision,value,
                         p.originalLocation,p.draftLocation,expected){stop.get()}}.exceptionOrNull()
+                    val updated=if(error==null && decision!="correct")p.scope?.let{
+                        runCatching{NexusComicAcceptance.inspect(app,it)}.getOrNull()
+                    }else null
                     activity.runOnUiThread{
                         if(stop.get()||activity.isDestroyed)return@runOnUiThread
                         panel.isEnabled=true
@@ -259,10 +334,17 @@ internal object NexusComicReviewDialog{
                             if(decision=="correct"){
                                 Toast.makeText(activity,"Correction saved; a new independent draft is queued",Toast.LENGTH_LONG).show()
                                 dialog.dismiss()
-                            }else render()
+                            }else{
+                                data=p.copy(status=updated)
+                                if(decision=="reviewed" && updated?.canSign==true)wholePage=true
+                                render();scroll.scrollTo(0,0)
+                            }
                         }
                     }
                 }
+            }
+            action("Compare full page and review edition"){
+                if(unchanged()){wholePage=true;render();scroll.scrollTo(0,0)}
             }
             if(e.dialogueKey!=null && p.order.size>=2 && p.language in setOf("ja","ko")){
                 action("Review or correct page order"){
@@ -287,7 +369,7 @@ internal object NexusComicReviewDialog{
         }
         dialog.show()
         work.submit{
-            val result=runCatching{load(app,selectedUri,page,stop)}
+            val result=runCatching{load(app,selectedUri,page,expectedSource,stop)}
             activity.runOnUiThread{
                 if(stop.get()||activity.isDestroyed){result.getOrNull()?.let{it.original.recycle();it.translated.recycle()};return@runOnUiThread}
                 result.onSuccess{data=it;render()}.onFailure{clear();panel.addView(label(it.message?:"Review evidence unavailable"))}

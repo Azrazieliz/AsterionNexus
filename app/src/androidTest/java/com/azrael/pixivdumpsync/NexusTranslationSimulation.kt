@@ -12,6 +12,7 @@ internal object NexusTranslationSimulation {
     fun run(instrumentation:Instrumentation,status:(String)->Unit){
         val context=instrumentation.targetContext
         NexusComicDialogueFixture.checkHistory()
+        NexusComicAcceptanceFixture.checkCoverage()
         val lore=NexusLoreStore(context)
         val a="a".repeat(64);val b="b".repeat(64);val c="c".repeat(64)
         val series="CI Lore Fixture "+System.nanoTime()

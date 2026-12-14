@@ -318,36 +318,13 @@ internal class NexusProseDecisions(context: Context, private val selected: Uri,
         return write { db -> load(db,e,books,policy,move,old) }
     }
 
-    /** No materialized duplicate of a cloud book is needed for acceptance. */
-    private fun verify(item: NexusRegistry.Item, stop: () -> Boolean) {
-        val digest = MessageDigest.getInstance("SHA-256")
-        var bytes = 0L
-        val uri = NexusLibraryProvider.uriForItem(app,item)
-        val input = app.contentResolver.openInputStream(uri) ?: error("Restore access to the selected edition.")
-        input.use {
-            val buffer = ByteArray(128*1024)
-            while (true) {
-                if (stop()) throw InterruptedException()
-                val n = it.read(buffer)
-                if (n<0) break
-                check(n>0 && n<=item.length-bytes) { "Edition size changed." }
-                digest.update(buffer,0,n)
-                bytes+=n
-            }
-        }
-        check(bytes>0 && bytes==item.length &&
-            digest.digest().joinToString("") { "%02x".format(it.toInt() and 255) }==item.sha256) {
-            "Edition verification failed. No approval recorded."
-        }
-    }
-
     fun decide(page: Page, action: Action, text: String, stop: () -> Boolean): Page {
         val e = page.edition
         if (action==Action.ACCEPT) {
             check(page.canAccept)
             val books = resolve(e,page.books)
-            verify(books.original,stop)
-            verify(books.draft,stop)
+            NexusEditionReadback.verify(app,books.original,stop)
+            NexusEditionReadback.verify(app,books.draft,stop)
         }
         val result = write { db ->
             val memory = lore.snapshot(e.source)
@@ -408,5 +385,30 @@ internal class NexusProseDecisions(context: Context, private val selected: Uri,
         }
         if (action==Action.REBUILD) NexusTranslationQueue(app).schedule()
         return result
+    }
+}
+
+internal object NexusEditionReadback {
+    /** No materialized duplicate of a cloud book is needed for acceptance. */
+    fun verify(app:Context,item: NexusRegistry.Item, stop: () -> Boolean) {
+        val digest = MessageDigest.getInstance("SHA-256")
+        var bytes = 0L
+        val uri = NexusLibraryProvider.uriForItem(app,item)
+        val input = app.contentResolver.openInputStream(uri) ?: error("Restore access to the selected edition.")
+        input.use {
+            val buffer = ByteArray(128*1024)
+            while (true) {
+                if (stop()) throw InterruptedException()
+                val n = it.read(buffer)
+                if (n<0) break
+                check(n>0 && n<=item.length-bytes) { "Edition size changed." }
+                digest.update(buffer,0,n)
+                bytes+=n
+            }
+        }
+        check(bytes>0 && bytes==item.length &&
+            digest.digest().joinToString("") { "%02x".format(it.toInt() and 255) }==item.sha256) {
+            "Edition verification failed. No approval recorded."
+        }
     }
 }

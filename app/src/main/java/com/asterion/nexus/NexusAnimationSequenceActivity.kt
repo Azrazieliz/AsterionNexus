@@ -61,7 +61,7 @@ class NexusAnimationSequenceActivity:ComponentActivity(){
                 try{
                     val saved=withContext(Dispatchers.IO){store.read(store.base(account,pin),key)}
                     require(saved.project==project)
-                    ready=history.any{it.key==key&&it.ready}
+                    ready=withContext(Dispatchers.IO){store.published(store.base(account,pin),key)}
                     target=if(ready)null else saved.reviseOnly
                     selected=saved.shots.indexOfFirst{it.id==target}.coerceAtLeast(0)
                     take=saved;original=key;status="Opened an exact saved revision. Edits keep the original."
@@ -103,6 +103,8 @@ class NexusAnimationSequenceActivity:ComponentActivity(){
                     TextButton(enabled=idle,onClick={selected=0;take=fresh();original=null;ready=false;target=null;status=""}){Text("New sequence")}
                 }
                 Text("Direct a sequence",style=MaterialTheme.typography.headlineSmall)
+                if(permit==null)NexusAssetBriefPanel(this@NexusAnimationSequenceActivity,pin,idle,
+                    usePrevious={prior->open(prior.output.detail.getString("plan"))})
                 if(permit!=null)Text("Reviewed route · silent cuts at seed 0. Move the camera in each shot. Only the opening frame, 25% recall and pinned Knowledge are used. Open the general Director for keys, staging, protected edits or sound.")
                 Text("Animation · ${pin.revision.take(10)}   /   "+if(project.isBlank())"Independent" else "Selected project",
                     color=MaterialTheme.colorScheme.onSurfaceVariant)

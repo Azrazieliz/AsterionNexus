@@ -3,6 +3,9 @@ package com.asterion.nexus;
 import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /** Isolated Android FTS4 fixture; no owner books or provider connections. */
 public final class NexusIndexedPhraseFixture {
@@ -19,7 +22,66 @@ public final class NexusIndexedPhraseFixture {
             new String[]{escaped,"a","0",escaped,"a","0",escaped}:new String[]{escaped,escaped,escaped});
     }
 
+    private static Cursor spans(SQLiteDatabase db,String text){
+        boolean cjk=NexusCjkTerms.contains(text);
+        String literal="\""+text+"\"";
+        ArrayList<String> args=new ArrayList<>(cjk?List.of(text,text,NexusCjkTerms.query(text),text,text):
+            List.of(literal,literal,literal));
+        String sql=NexusBookIndex.passageQuery(text,cjk,args)+
+            "SELECT m.chapter_row,m.passage,m.boundary FROM reader_passages m "+
+            "JOIN chapters c ON c.rowid=m.chapter_row ORDER BY c.sha,c.chapter";
+        return db.rawQuery(sql,args.toArray(new String[0]));
+    }
+    private static void boundaries(){
+        try(SQLiteDatabase db=SQLiteDatabase.create(null)){
+            db.execSQL("CREATE VIRTUAL TABLE book_text USING fts4(chapter_id,title,body,tokenize=unicode61)");
+            db.execSQL("CREATE VIRTUAL TABLE book_cjk USING fts4(terms,tokenize=unicode61)");
+            db.execSQL("CREATE TABLE books(sha TEXT PRIMARY KEY,mime TEXT,chapter_count INTEGER)");
+            db.execSQL("CREATE TABLE book_search_revision(id INTEGER,revision INTEGER)");
+            db.execSQL("INSERT INTO book_search_revision VALUES(1,0)");
+            db.execSQL("CREATE TABLE chapters(rowid INTEGER PRIMARY KEY,sha TEXT,chapter INTEGER,characters INTEGER,"+
+                "title TEXT,coverage TEXT,cjk_ready INTEGER,cjk_full INTEGER)");
+            db.execSQL("INSERT INTO books VALUES('x','text/plain',2),('y','application/epub+zip',2)");
+            for(int i=1;i<=4;i++){
+                String body=(i%2==1)?"barley tea earlier. 🪶日𠮷":"本語 barley tea";
+                String sha=i<=2?"x":"y";
+                db.execSQL("INSERT INTO chapters VALUES(?,?,?,?,'','native_text',0,0)",
+                    new Object[]{i,sha,(i-1)%2,body.length()});
+                db.execSQL("INSERT INTO book_text(docid,chapter_id,title,body) VALUES(?,?,'',?)",new Object[]{i,i,body});
+            }
+            NexusPlainBoundary.install(db);
+            check(!NexusPlainBoundary.backfill(db,new AtomicBoolean(false)));
+            try(Cursor c=spans(db,"𠮷本")){
+                check(c.moveToFirst()&&c.getInt(0)==1&&c.getInt(2)==1&&!c.moveToNext());
+            }
+            var ref=NexusPlainBoundary.resolve(db,"x",0,"𠮷本");
+            check(ref!=null&&ref.crossesSection()&&ref.splitUnits()==2&&ref.byteLength()==7);
+            check(ref.byteOffset()=="barley tea earlier. 🪶日".getBytes(StandardCharsets.UTF_8).length);
+            check(NexusPlainBoundary.resolve(db,"y",0,"𠮷本")==null);
+            db.execSQL("UPDATE book_text SET body='barley tea earlier. barley ' WHERE docid=1");
+            db.execSQL("UPDATE book_text SET body='tea has arrived' WHERE docid=2");
+            NexusPlainBoundary.capture(db,2);
+            try(Cursor c=spans(db,"barley tea")){
+                check(c.moveToFirst()&&c.getInt(0)==1&&c.getInt(2)==0);
+                check(c.moveToNext()&&c.getInt(0)==3);
+            }
+            db.execSQL("UPDATE book_text SET body='A cup of BARLEY ' WHERE docid=1");
+            NexusPlainBoundary.capture(db,1);
+            try(Cursor c=spans(db,"barley tea")){
+                check(c.moveToFirst()&&c.getInt(0)==1&&c.getInt(2)==1);
+                check(c.moveToNext()&&c.getInt(0)==3);
+            }
+            var after=NexusPlainBoundary.resolve(db,"x",0,"barley tea");
+            check(after!=null&&after.matched().equals("BARLEY tea"));
+            check(NexusPlainBoundary.sectionRange(after,"A cup of BARLEY ",false)[0]==9);
+            check(NexusPlainBoundary.sectionRange(after,"tea has arrived",true)[1]==3);
+            check(NexusPlainBoundary.sectionRange(after,"edited BARLEY ",false)==null);
+            db.execSQL("DELETE FROM chapters WHERE rowid=2");
+            check(NexusPlainBoundary.resolve(db,"x",0,"barley tea")==null);
+        }
+    }
     public static void verify(){
+        boundaries();
         String body="An early echo and a café, then echo again.";
         try(SQLiteDatabase db=SQLiteDatabase.create(null)){
             db.execSQL("CREATE VIRTUAL TABLE book_text USING fts4(chapter_id,title,body,tokenize=unicode61)");

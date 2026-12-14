@@ -43,6 +43,7 @@ class NexusStereoActivity:ComponentActivity(){
                 verticalArrangement=Arrangement.spacedBy(10.dp)){
                 TextButton(onClick={finish()}){Text("‹  Workspace")}
                 Text(if(projection)"New camera view" else "Stereo reconstruction",style=MaterialTheme.typography.headlineSmall)
+                if(!projection)NexusAssetBriefPanel(this@NexusStereoActivity,pin,running==null)
                 Text("Use a calibrated, rectified pair with identical intrinsics and horizontal baseline. Coordinates start at the top left pixel centre of the stored raster.")
                 if(projection)Text("Place a parallel camera between the two captures. Geometry controls visibility and projection. Unresolved regions stay transparent.")
                 else Text("The export embeds the entire left image as a display texture.")

@@ -57,11 +57,11 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
         documents=merged
     }
     val picker=rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()){more->
-        val limit=if(type in setOf("K01","K02","K03","K04"))512 else 16
-        if(type=="K05"){
+        if(type=="K06")uris=uris+more
+        else if(type=="K05"){
             val next=uris+more
             if(next.toSet().size==next.size)uris=next else message="Repeated recordings were not added. The pair order is unchanged."
-        }else if(uris.size+more.size<=limit)uris=uris+more else message="Choose up to $limit originals."
+        }else if(uris.size.toLong()+more.size<=512)uris=uris+more else message="Choose up to 512 originals."
     }
     Surface(Modifier.fillMaxSize()){
         Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(18.dp),
@@ -71,7 +71,7 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
             Text(when(type){
                 "K01"->"Select an existing Character and add 2–512 opaque alternate views. Original pixels stay on this device. Identification compares regional variation across distinct views. File Creator anchors the comparison to its signed canonical illustration. Use the full workspace to construct a new Character."
                 "K05"->"Use complete WAV recordings you have permission to keep in this study. Pair each control with an attributed performance of comparable material. Start with two teaching pairs and one comparison pair. New pairs teach the next revision without changing the comparison."
-                "K06"->"Add 4–16 consecutive frames in time order. If the capture returns to its starting image, include that same original again at the end. Open captures play once. Timing adapts to a new clip using reversible matches on 32 × 32 views."
+                "K06"->"Add at least four consecutive frames in time order. File Creator checks the full span against available resources. If the capture returns to its starting image, include that same original again at the end. Open captures play once. Timing adapts to a new clip using reversible matches on 32 × 32 views."
                 "K02"->"Learn colour and local detail corrections. Add three or more aligned before and after pairs, in alternating order."
                 "K03"->"Learn spatial hierarchy, light and colour relationships from at least three compositions."
                 else->"Learn edge, shading and tonal behaviour from at least three examples of the same rendering style."
@@ -136,11 +136,22 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
                 else uris.firstOrNull()?.let{uri->
                     key(uri){MotionRegionPicker(c,uri,motionAreas,enabled,{openingAreas=it}){motionAreas=it}}
                 }
-                for((i,uri) in uris.withIndex()){
-                    Text("Frame ${i+1} · "+uri.lastPathSegment.orEmpty().takeLast(60))
+                val oldCount=prior?.optInt("motionFrames")?:0
+                var page by remember(prior){mutableStateOf(0)}
+                val start=page.coerceAtMost(uris.lastIndex.coerceAtLeast(0)/6)*6
+                val end=minOf(start+6,uris.size)
+                if(uris.isNotEmpty())Text("${uris.size} frames added"+if(oldCount>0)" after $oldCount saved frames" else "")
+                if(uris.size>6)Row{
+                    TextButton(enabled=start>0,onClick={page=start/6-1}){Text("Earlier frames")}
+                    TextButton(enabled=end<uris.size,onClick={page=start/6+1}){Text("Next frames")}
+                }
+                for(i in start until end){
+                    val uri=uris[i]
+                    Text("Frame ${oldCount+i+1} · "+uri.lastPathSegment.orEmpty().takeLast(60))
                     fun move(step:Int){
                         val next=uris.toMutableList()
                         next.add(i+step,next.removeAt(i))
+                        page=(i+step)/6
                         uris=next
                     }
                     Row{
@@ -493,7 +504,13 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
                     }
                     Text("Interactions",style=MaterialTheme.typography.titleMedium)
                     val phase=motion.getJSONArray("phase")
-                    for(i in 1 until phase.length()){
+                    var interval by remember(motion){mutableStateOf(1)}
+                    val last=minOf(interval+8,phase.length())
+                    if(phase.length()>9)Row{
+                        TextButton(enabled=interval>1,onClick={interval-=8}){Text("Earlier intervals")}
+                        TextButton(enabled=last<phase.length(),onClick={interval=last}){Text("Next intervals")}
+                    }
+                    for(i in interval until last){
                         motion.optJSONArray("coordination")?.optJSONObject(i-1)?.let{record->
                             val drift=record.getJSONArray("medianDisplacement")
                             Text(String.format("Median shift %.2f, %.2f px · %d connected movement groups",

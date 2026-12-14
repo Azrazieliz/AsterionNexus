@@ -33,24 +33,39 @@ class NexusWritingSequenceActivity:ComponentActivity(){
         var ready by remember{mutableStateOf(false)}
         val idle=ready&&job==null
         DisposableEffect(Unit){onDispose{job?.cancel()}}
-        LaunchedEffect(pin.sha,project){
+        suspend fun restore(key:String?){
+            ready=false
             try{
-                val last=withContext(Dispatchers.IO){NexusWritingSequence.latest(applicationContext,pin,project)}
+                val last=withContext(Dispatchers.IO){
+                    if(key==null)NexusWritingSequence.latest(applicationContext,pin,project)
+                    else NexusWritingSequence.plan(applicationContext,pin,project,key)
+                }
                 if(last!=null){
                     brief=last.brief;sections=last.directions.joinToString("\n")
                     revise=last.section?.toString().orEmpty();correction=last.correction
                     through=if(permit==null)last.through?.toString().orEmpty() else ""
-                    status="Last plan restored. Matching completed sections will be reused."
+                    status=if(key==null)"Last plan restored. Matching completed sections will be reused."
+                        else "Previous directions restored. Check the revision fields. Only matching sections and dependencies can be reused."
                 }
             }catch(cancel:CancellationException){throw cancel}
             catch(_:Exception){status="The previous writing plan could not be verified."}
             finally{ready=true}
+        }
+        LaunchedEffect(pin.sha,project){
+            if(intent.hasExtra(NexusControlAssetWork.EXTRA))ready=true else restore(null)
         }
         Surface(Modifier.fillMaxSize()){
             Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(18.dp),
                 verticalArrangement=Arrangement.spacedBy(12.dp)){
                 TextButton(onClick={finish()}){Text("‹  Workspace")}
                 Text("Write in sections",style=MaterialTheme.typography.headlineSmall)
+                if(permit==null)NexusAssetBriefPanel(this@NexusWritingSequenceActivity,pin,idle,
+                    useDirection=if(brief.isBlank())({text:String->brief=text})else null,
+                    usePrevious=if(brief.isBlank()&&sections.isBlank()&&revise.isBlank()&&correction.isBlank())
+                        ({prior:NexusControlAssets.Selected->
+                            scope.launch{restore(prior.output.detail.getJSONObject("writing").getString("plan"))}
+                            Unit
+                        })else null)
                 Text("Writing · "+pin.revision.take(12)+" · "+if(project.isBlank())"Independent" else "Selected project",
                     style=MaterialTheme.typography.labelMedium)
                 if(permit!=null)Text("Reviewed route · chronological reports only. Ask for one standalone A < B assertion per section, then first < last in the conclusion. Add at least two continuations. Revise a non-closing passage by inserting an event and retaining a specified phrase. Not a factual or literary judgement.")

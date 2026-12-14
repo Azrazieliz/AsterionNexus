@@ -207,6 +207,21 @@ are rechecked at consent and sealed again on scoped open. Legacy unassigned
 results are not projected into a project at export. Each item must fit the
 existing read grant limit (512 MiB); no file is truncated to fit it.
 
+**Optional private production.** Before a result is fixed, the owner can
+select a local project and open the existing specialist workspace with a
+private reference to the signed request. This is a local choice, not a
+Control operation. Reopening checks the project, full brief, signing key
+and current general edition. A measured-only producer is never substituted.
+The note cannot select project materials, start a run, approve learning,
+claim a slot or appoint a new caller. Voice lines, sound arrangements and
+stereo references still need local input. A replacement resolves the prior
+signed delivery and rechecks the actual output and dependency record.
+The owner may edit its exact PNG, open its Director revision, or reopen
+its signed Writing plan if retained with that edition, not an unrelated
+latest draft. Prior results remain immutable. Returning refreshes the
+candidate list, not the grant. Selection, rights review and final scoped
+delivery remain separate; no delivery asserts that the correction worked.
+
 Pass `brief_json` as above, using the same canonical envelope but domains
 `asterion.control.library.v1.asset.brief` and
 `asterion.control.library.v1.asset.receipt`, each followed by one LF.

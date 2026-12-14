@@ -19,6 +19,8 @@ internal object NexusMeasuredProduction {
             "protect-contours-and-unchanged-regions",NexusVisualReview.conditions)
         "E02"->Domain("Rendering · large canvas or protected rectangle","render-grid-and-frame",
             "protect-light-and-unchanged-regions",NexusVisualReview.conditions)
+        "E03"->Domain("Geometry · direct rigged GLB","exported-shape-loss",
+            "preserve-reopened-surface-and-rig",setOf("independent-family"))
         "E04"->Domain("Animation · silent camera and cuts","displayed-motion-and-continuity",
             "protect-timing-camera-coverage-and-regional-paths",NexusAnimationReview.conditions)
         // Preserve the historical check name: old contracts are narrow

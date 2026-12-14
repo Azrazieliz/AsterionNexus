@@ -136,6 +136,15 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
     private static String safeHtml(String s){
         return s.replace("&","&amp;").replace("<","&lt;").replace(">","&gt;");
     }
+    private String indexedPlainHtml(String page,int index)throws IOException{
+        NexusBookIndex.Anchor anchor=indexedMatch;
+        if(anchor==null||!anchor.crossesSection()||(index!=indexedChapter&&index!=indexedChapter+1))
+            return safeHtml(page);
+        int[] part=NexusPlainBoundary.sectionRange(anchor,page,index==indexedChapter+1);
+        if(part==null)throw new IOException("The indexed boundary no longer matches the displayed text");
+        return safeHtml(page.substring(0,part[0]))+"<mark style='background:#fde178;color:#191722'>"+
+            safeHtml(page.substring(part[0],part[1]))+"</mark>"+safeHtml(page.substring(part[1]));
+    }
     private TextView text(String value,int sp){
         TextView t=new TextView(this);t.setText(value);t.setTextColor(FG);t.setTextSize(Math.max(12,sp));
         return t;
@@ -681,18 +690,31 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
         String description=(anchor.byteOffset()==-1?"Indexed title match":
             anchor.matched().isBlank()?"Indexed section match":"Indexed match: "+anchor.matched())+
             (anchor.byteOffset()>=0?"\nIndexed text · UTF-8 byte "+anchor.byteOffset()+" · "+anchor.byteLength()+" bytes":"")+
+            (anchor.crossesSection()?"\nStarts here and continues at the beginning of section "+(indexedChapter+2)+".":"")+
             "\n\n"+anchor.excerpt()+"\n\nEvidence: "+anchor.method().replace('_',' ')+" · "+anchor.coverage().replace('_',' ')+
             (rasterMode()?"\nThe indexed page is exact; a pixel region has not been verified.":"\nThe private text index records the section and matched text, not a rendered layout coordinate.");
-        new android.app.AlertDialog.Builder(this).setTitle("Indexed section "+(indexedChapter+1))
+        android.app.AlertDialog.Builder finding=new android.app.AlertDialog.Builder(this).setTitle("Indexed section "+(indexedChapter+1))
             .setMessage(description).setNegativeButton("Close",null).setPositiveButton("Go to match",(d,w)->{
                 if(layoutMode!=0){layoutMode=0;closeContinuous();updateLayoutControls();}
                 if(current==indexedChapter&&!rasterMode()&&web.getVisibility()==View.VISIBLE)focusIndexedText();
                 else{matchFocusPending=!rasterMode()&&!anchor.matched().isBlank();display(indexedChapter);}
-            }).show();
+            });
+        if(anchor.crossesSection() && indexedChapter+1<count)finding.setNeutralButton("Continuation",(d,w)->{
+            if(layoutMode!=0){layoutMode=0;closeContinuous();updateLayoutControls();}
+            if(current==indexedChapter+1&&web.getVisibility()==View.VISIBLE)web.restore(false,0);
+            else{restoreChapter=-1;display(indexedChapter+1);}
+        });
+        finding.show();
     }
     private void focusIndexedText(){
         NexusBookIndex.Anchor anchor=indexedMatch;
         if(anchor==null||anchor.matched().isBlank()||rasterMode()||current!=indexedChapter)return;
+        if(anchor.crossesSection()){
+            // Mark only the exact suffix and prefix, not every shorter
+            // same-named word elsewhere on either reading page.
+            web.restore(false,1);
+            return;
+        }
         int generation=renderGeneration;
         web.setFindListener((activeMatchOrdinal,numberOfMatches,isDoneCounting)->{
             if(readerClosed||generation!=renderGeneration||current!=indexedChapter||!isDoneCounting)return;
@@ -838,7 +860,8 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                 else count=book.chapterCount();
             }
             if(count<=0)throw new IOException("No readable pages in this source");
-            if(indexedMatch!=null&&indexedChapter>=count)throw new IOException("Indexed section no longer exists");
+            if(indexedMatch!=null && (indexedChapter>=count || indexedMatch.crossesSection() &&
+                (mode!=4 || indexedChapter+1>=count)))throw new IOException("Indexed section no longer exists");
             int saved=(scopedCloud&&cloudRevision==null)||(canonicalSha==null&&!scopedCloud&&deviceRevision==null)?
                 0:getPreferences(Context.MODE_PRIVATE).getInt(sourceKey,0);
             if(cloudRevision!=null&&mode!=5&&mode!=7){
@@ -1267,7 +1290,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                         page=plainText.substring(NexusBookIndex.safePlainBoundary(plainText,start),
                             NexusBookIndex.safePlainBoundary(plainText,end));
                     }
-                    showHtml("<html><meta name='viewport' content='width=device-width, initial-scale=1'><body style='white-space:pre-wrap;overflow-wrap:anywhere;padding:16px;font:18px/1.6 sans-serif'>"+safeHtml(page)+"</body></html>","https://fg-assets.invalid/",index,generation);
+                    showHtml("<html><meta name='viewport' content='width=device-width, initial-scale=1'><body style='white-space:pre-wrap;overflow-wrap:anywhere;padding:16px;font:18px/1.6 sans-serif'>"+indexedPlainHtml(page,index)+"</body></html>","https://fg-assets.invalid/",index,generation);
                 } else if(mode==3){
                     JSONArray chunks=new JSONArray(RichDocxPreview.window(document,index*36,36));
                     StringBuilder html=new StringBuilder("<html><meta name='viewport' content='width=device-width, initial-scale=1'><style>body{background:#f4f2ed;color:#151721;font:17px/1.6 sans-serif;padding:18px}img{max-width:100%}table{max-width:100%;overflow:auto}</style>");

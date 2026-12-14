@@ -183,7 +183,8 @@ public final class NexusSearchActivity extends Activity {
                     NexusRegistry.Item source=new NexusRegistry(this).find(hit.sha256);
                     if(source==null)continue;
                     found.add(new Result("book",source.displayName,
-                        "Inside book · chapter "+(hit.chapter+1)+" · "+hit.excerpt,
+                        "Inside book · "+(hit.boundary?"sections "+(hit.chapter+1)+"–"+(hit.chapter+2):
+                            "chapter "+(hit.chapter+1))+" · "+hit.excerpt,
                         "Private text",hit.sha256,source.mime,source.length,hit.chapter));
                 }
                 runOnUiThread(()->accept(requestId,"Text",found,null));

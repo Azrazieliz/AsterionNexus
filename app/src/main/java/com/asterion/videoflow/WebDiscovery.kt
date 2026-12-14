@@ -139,7 +139,7 @@ object WebDiscovery {
             .map{VideoHit(it.title,it.url,it.preview)}
     }
 
-    private fun open(url:String,context:Context?=null):Document{
+    private fun open(url:String,context:Context?=null,wholeListing:Boolean=false):Document{
         require(isUrl(url)){"Invalid public provider URL"}
         var current=url
         repeat(5){
@@ -179,6 +179,9 @@ object WebDiscovery {
                         if(response.statusCode() in setOf(401,402,403))
                             " · authorized login or browser verification needed"
                         else " · request unsuccessful"
+                }
+                if(wholeListing)check(response.bodyAsBytes().size<2_500_000){
+                    "Large listing truncated; retain this cursor"
                 }
                 val document=response.parse()
                 val sourceHost=runCatching{URI(url).host.orEmpty()
@@ -282,8 +285,8 @@ object WebDiscovery {
         error("Provider exceeded five same-site redirects")
     }
     /** One exact selected page for its site-specific original extractor. */
-    internal fun selectedDocument(address:String,context:Context):Document =
-        open(address,context)
+    internal fun selectedDocument(address:String,context:Context,wholeListing:Boolean=false):Document =
+        open(address,context,wholeListing)
 
     fun findOnPage(address:String,limit:Int=15):List<VideoHit> {
         require(isUrl(address)){"Invalid public HTTP(S) page"}

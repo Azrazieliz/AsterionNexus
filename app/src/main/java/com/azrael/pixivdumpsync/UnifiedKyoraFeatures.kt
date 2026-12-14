@@ -19,7 +19,7 @@ import com.azrael.galleryflow.SyncControl as GalleryControl
 import com.azrael.galleryflow.SyncForegroundService as GalleryService
 import com.azrael.galleryflow.SyncMode as GalleryMode
 import com.azrael.galleryflow.Scheduler as GalleryScheduler
-import com.azrael.galleryflow.ExportManager
+import com.azrael.galleryflow.GalleryCatalogExportActivity
 import kotlin.concurrent.thread
 
 /** Legacy Kyora's real source, exclusion, import/export and sync commands.
@@ -120,20 +120,8 @@ internal object UnifiedKyoraFeatures {
                 }
             }.show()
     }
-    private fun exports(a:Activity,json:Boolean) {
-        thread(name="asterion-kyora-export"){
-            val outcome=runCatching{
-                if(json)ExportManager(a.applicationContext).exportJson()
-                else ExportManager(a.applicationContext).exportCsv()
-            }
-            a.runOnUiThread{
-                if(a.isFinishing||a.isDestroyed)return@runOnUiThread
-                outcome.onSuccess{show(a,"Gallery catalog exported to Downloads/"+
-                    a.getString(R.string.gallery_download_folder)+"/exports")}
-                    .onFailure{show(a,"Gallery export failed: "+it.message)}
-            }
-        }
-    }
+    private fun exports(a:Activity,json:Boolean) = GalleryCatalogExportActivity.open(a,json)
+
     fun render(a:Activity,p:LinearLayout,refresh:()->Unit) {
         val container=ui.card(a,14)
         container.addView(ui.text(a,"Kyora · Full library controls",19f,ui.white,true))

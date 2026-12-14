@@ -27,6 +27,27 @@ internal object NexusCreativeMedia {
     fun picker(profile:String)=if(profile=="E04")"image/apng" else mime(profile)
     fun type(profile:String)="asset."+profile
 
+    /** Same inventory on the signed request and measured output. Reject
+     * unsupported fields before offering a workspace, not after production. */
+    internal fun format(profile:String,values:JSONObject):JSONObject{
+        fun valid(field:String)=(values.get(field) as Int).also{require(it>0)}
+        val row=JSONObject().put("format",mime(profile))
+        when(profile){
+            "E01","E02"->row.put("width",valid("width")).put("height",valid("height"))
+                .put("color","unprofiled-rgba8").put("scale","native-pixels")
+            "E03"->row.put("version","2.0").put("unit","meter").put("axes","RH +X right +Y up -Z view")
+                .put("topology","triangles").put("lod",0).put("skin",false).put("morph",false).put("collision",false)
+                .put("textureWidth",valid("textureWidth")).put("textureHeight",valid("textureHeight")).put("uv","TEXCOORD_0")
+                .put("material","baked-display-baseColor").put("color","unprofiled-rgba8")
+            "E04"->row.put("width",valid("width")).put("height",valid("height")).put("fps",valid("fps"))
+                .put("codec","png+sowt").put("channels",2).put("sampleRate",valid("sampleRate"))
+            "E05","E06"->row.put("sampleRate",valid("sampleRate")).put("channels",valid("channels").also{require(it<=2)})
+                .put("encoding","pcm24le").put("loop",false)
+            "E07"->row.put("encoding","UTF-8").put("locale","unverified").put("markup","plain")
+        }
+        return row
+    }
+
     /** CRC, exact inflated extent, no metadata or private ancillary chunks.
      * This narrow profile matches the progressive canvas writer. */
     fun png(input:DataInputStream,width:Int,height:Int,signal:()->Unit){
@@ -132,7 +153,7 @@ internal object NexusCreativeMedia {
             row.getString("revision")==saved.revision&&row.getString("executableSha256")==saved.producer)
         val native=row.getJSONObject("nativeResult")
         val mime=mime(saved.profile)
-        val format=JSONObject().put("format",mime)
+        val measured=JSONObject()
         val detail=JSONObject().put("producer",sourcePin(saved))
         var physical=file;var sha=saved.sha
         when(saved.profile){
@@ -143,20 +164,20 @@ internal object NexusCreativeMedia {
                 DataInputStream(file.inputStream().buffered()).use{input->
                     png(input,w,h){signal.throwIfCanceled()};require(input.read()==-1)
                 }
-                format.put("width",w).put("height",h).put("color","unprofiled-rgba8").put("scale","native-pixels")
+                measured.put("width",w).put("height",h)
                 detail.put("knowledge",dependencies(native.getJSONArray("rules")))
                 if(native.has("source"))detail.put("editedSource",native.getString("source").also{require(p.sha.matches(it))})
             }
             "E03"->{
                 require(native.getString("revision")==saved.revision&&native.getString("executable")==saved.producer)
                 val view=NexusCreativeSurface.inspect(file,saved.sha,native){signal.throwIfCanceled()}
-                for(k in view.format.keys())format.put(k,view.format.get(k))
+                for(k in view.format.keys())measured.put(k,view.format.get(k))
                 detail.put("surface",view.detail)
                 sha=view.digest(file){signal.throwIfCanceled()}
             }
             "E05","E06"->{
                 val sound=E04Sound.approve(c,saved,signal)
-                format.put("sampleRate",sound.rate).put("channels",sound.channels).put("encoding","pcm24le").put("loop",false)
+                measured.put("sampleRate",sound.rate).put("channels",sound.channels)
                 detail.put("timing",wave(native,sound))
             }
             "E07"->{
@@ -173,7 +194,6 @@ internal object NexusCreativeMedia {
                     }
                 }
                 require(letters>0)
-                format.put("encoding","UTF-8").put("locale","unverified").put("markup","plain")
                 detail.put("utf16Units",letters)
                 if(native.optString("schema")==NexusWritingSequence.SCHEMA){
                     detail.put("knowledge",dependencies(native.getJSONArray("knowledge")))
@@ -187,8 +207,8 @@ internal object NexusCreativeMedia {
                 physical=NexusAnimationMovie.verified(NexusAnimationTakes.base(c,pin),result,signal)
                 val movie=result.record.getJSONObject("movie")
                 sha=movie.getString("sha256")
-                format.put("width",result.codec.w).put("height",result.codec.h).put("fps",result.codec.fps)
-                    .put("codec","png+sowt").put("channels",2).put("sampleRate",movie.getInt("rate"))
+                measured.put("width",result.codec.w).put("height",result.codec.h).put("fps",result.codec.fps)
+                    .put("sampleRate",movie.getInt("rate"))
                 val tracks=JSONArray()
                 if(result.take.shotMotion){
                     require(result.record.get("motionClock")==E04Take.MOTION_CLOCK)
@@ -269,6 +289,6 @@ internal object NexusCreativeMedia {
             }
         }
         require(physical.length() in 1..NexusControlSources.MAX_BYTES)
-        return Asset(physical,sha,mime,format,detail)
+        return Asset(physical,sha,mime,format(saved.profile,measured),detail)
     }
 }

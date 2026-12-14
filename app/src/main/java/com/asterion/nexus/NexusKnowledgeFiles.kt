@@ -294,7 +294,12 @@ internal object NexusKnowledgeFiles {
                     for(i in 0 until chunks.length()){
                         val chunk=chunks.getJSONObject(i)
                         require(!chunk.has("path")&&!chunk.has("offset")&&!chunk.has("sourcePack")&&!chunk.has("artistOriginal"))
-                        val bytes=chunk.getJSONArray("bytes");extent+=bytes.length();require(extent<=maximum)
+                        val length=if(chunk.has("motionHex")){
+                            require(profile=="K06"&&parents!=null&&parents.length()==0&&proposal==null)
+                            NexusMotionCapacity.checkInline(chunk,maximum-extent,signal)
+                        }else chunk.getJSONArray("bytes").length().toLong()
+                        extent=Math.addExact(extent,length)
+                        require(extent<=maximum)
                         require(chunk.getInt("kind") in 1..7&&p.sha.matches(chunk.getString("expectedDigest"))&&
                             p.sha.matches(chunk.getString("expectedSha256")))
                     }
@@ -380,7 +385,12 @@ internal object NexusKnowledgeFiles {
                         val graph=comparison.optJSONObject("relations")
                         row.put("writingRelations",NexusVisualKnowledge.writingRelations(graph))
                             .put("writtenCount",graph?.optJSONArray("originals")?.length()?:0)
-                        if(profile=="K06")row.put("clockHz",comparison.getJSONObject("motion").getInt("clockHz"))
+                        if(profile=="K06"){
+                            val motion=comparison.getJSONObject("motion")
+                            row.put("clockHz",motion.getInt("clockHz")).put("motionFrames",motion.getJSONArray("phase").length())
+                                .put("motionRegions",motion.optInt("regionMask",65535))
+                                .put("motionCycle",motion.optJSONObject("cycle")?.optBoolean("allDriversPeriodic")==true)
+                        }
                         if(profile=="K02")comparison.optJSONObject("proportions")?.let{shape->
                             row.put("meshPairs",shape.getInt("pairCount"))
                                 .put("meshSelector",shape.getInt("selectorOrdinal"))

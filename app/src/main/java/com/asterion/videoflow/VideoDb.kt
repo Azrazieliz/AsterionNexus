@@ -6,6 +6,8 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import android.net.Uri
 import com.azrael.pixivdumpsync.RegistrationMedia
+import com.azrael.pixivdumpsync.PerformerQueueGrant
+import com.azrael.pixivdumpsync.NameWatchDb
 
 data class Video(val id: Long, val url: String, val title: String, val status: String, val progress: Int, val savedUri: String?, val error: String?, val watchId: Long, val updated: Long = 0L, val lease:Long=0L)
 
@@ -13,6 +15,34 @@ class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", n
     private val appContext = context.applicationContext
     init { setWriteAheadLoggingEnabled(true) }
     private val staleLeaseMs=90_000L
+    private val performerReader=lazy{NameWatchDb(appContext)}
+    override fun close(){
+        if(performerReader.isInitialized())performerReader.value.close()
+        super.close()
+    }
+    private fun allowed(origin:String):Boolean =
+        !PerformerQueueGrant.bound(origin) ||
+            PerformerQueueGrant.permitted(appContext,performerReader.value,origin)
+
+    internal fun reconcilePerformer(origin:String){
+        require(PerformerQueueGrant.bound(origin))
+        val now=System.currentTimeMillis()
+        val db=writableDatabase
+        db.beginTransactionNonExclusive()
+        try{
+            // Never release a user's own pause, a failed transfer, or a hold
+            // from any other creator or mode.
+            if(!allowed(origin))db.execSQL(
+                """UPDATE videos SET state='paused',lease=lease+1,error=?,updated=?
+                    WHERE request_origin=? AND state IN ('queued','running','retry_wait')""",
+                arrayOf(PerformerQueueGrant.HELD,now,origin))
+            else db.execSQL(
+                """UPDATE videos SET state=CASE WHEN retry_after>? THEN 'retry_wait' ELSE 'queued' END,
+                    error=NULL,lease=lease+1,updated=? WHERE request_origin=? AND state='paused' AND error=?""",
+                arrayOf(now,now,origin,PerformerQueueGrant.HELD))
+            db.setTransactionSuccessful()
+        }finally{db.endTransaction()}
+    }
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE watches(id INTEGER PRIMARY KEY, address TEXT UNIQUE NOT NULL, label TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, last_check INTEGER NOT NULL DEFAULT 0, error TEXT, cursor TEXT, backfill_complete INTEGER NOT NULL DEFAULT 0, revision TEXT NOT NULL)")
         db.execSQL("CREATE TABLE videos(id INTEGER PRIMARY KEY, url TEXT UNIQUE NOT NULL, title TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'queued', progress INTEGER NOT NULL DEFAULT 0, saved_uri TEXT, error TEXT, watch_id INTEGER NOT NULL DEFAULT 0, updated INTEGER NOT NULL DEFAULT 0, attempts INTEGER NOT NULL DEFAULT 0, retry_after INTEGER NOT NULL DEFAULT 0, request_origin TEXT NOT NULL DEFAULT 'user', lease INTEGER NOT NULL DEFAULT 0, heartbeat_at INTEGER NOT NULL DEFAULT 0)")
@@ -205,7 +235,7 @@ class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", n
     fun addVideo(url: String, title: String = url, watchId: Long = 0,
                  origin:String=if(watchId==0L)"user" else "website"): Boolean {
         val normalized = WebDiscovery.normalize(url) ?: return false
-        if(com.azrael.pixivdumpsync.ProviderRetirement.isRetired(normalized))return false
+        if(!allowed(origin) || com.azrael.pixivdumpsync.ProviderRetirement.isRetired(normalized))return false
         val row = ContentValues().apply {
             put("url", normalized); put("title", title.take(220))
             put("watch_id", watchId); put("state", "queued")
@@ -353,7 +383,7 @@ class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", n
         // Pausing a site's Sync AND Backfill must stop its pending transfers.
         // User-added one-off downloads (watch_id=0) remain independently usable.
         readableDatabase.rawQuery("""SELECT v.id,v.url,v.title,v.state,v.progress,
-                v.saved_uri,v.error,v.watch_id,w.address
+                v.saved_uri,v.error,v.watch_id,w.address,v.request_origin
             FROM videos v LEFT JOIN watches w ON w.id=v.watch_id
             WHERE (v.state='queued' OR
                 (v.state='retry_wait' AND v.retry_after<=?))
@@ -374,6 +404,7 @@ class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", n
                         !SecondaryLightNativeOriginal.eligible(c.getString(1)))
                         continue
                 }
+                if(!allowed(c.getString(9)))continue
                 val watchId=c.getLong(7)
                 if(watchId!=0L){
                     val origin=c.getString(8)
@@ -450,20 +481,27 @@ class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", n
      * replaced. This also refreshes its crash-recovery heartbeat.
      */
     fun touchClaim(id:Long,lease:Long):Boolean{
+        if(!ownsClaim(id,lease))return false
         val row=ContentValues().apply{put("heartbeat_at",System.currentTimeMillis())}
         return writableDatabase.update("videos",row,
             "id=? AND lease=? AND state='running'",
             arrayOf(id.toString(),lease.toString()))==1
     }
-    fun ownsClaim(id:Long,lease:Long):Boolean=
-        readableDatabase.rawQuery(
-            "SELECT 1 FROM videos WHERE id=? AND lease=? AND state='running' LIMIT 1",
-            arrayOf(id.toString(),lease.toString())).use{it.moveToFirst()}
+    fun ownsClaim(id:Long,lease:Long):Boolean{
+        val origin=readableDatabase.rawQuery(
+            "SELECT request_origin FROM videos WHERE id=? AND lease=? AND state='running' LIMIT 1",
+            arrayOf(id.toString(),lease.toString())).use{if(it.moveToFirst())it.getString(0) else null}
+            ?:return false
+        if(allowed(origin))return true
+        reconcilePerformer(origin)
+        return false
+    }
 
     /** Cloud import is pending until TeraBox confirms its real file.
      * The selected video cannot be marked locally saved or re-claimed.
      */
     fun completeCloudClaim(id:Long,lease:Long,cloudId:String):Boolean{
+        if(!ownsClaim(id,lease))return false
         require(cloudId.matches(Regex("[0-9a-f]{64}")))
         return writableDatabase.update("videos",ContentValues().apply{
             put("state","cloud_pending")
@@ -476,6 +514,7 @@ class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", n
             arrayOf(id.toString(),lease.toString()))==1
     }
     fun completeClaim(id:Long,lease:Long,uri:String):Boolean{
+        if(!ownsClaim(id,lease))return false
         val values=ContentValues().apply{
             put("state","done");put("progress",100);put("saved_uri",uri)
             put("updated",System.currentTimeMillis());putNull("error")
@@ -485,7 +524,7 @@ class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", n
             arrayOf(id.toString(),lease.toString()))==1
     }
     fun completePublicationClaim(id:Long,lease:Long,uri:String):Boolean =
-        writableDatabase.update("videos",ContentValues().apply{
+        ownsClaim(id,lease) && writableDatabase.update("videos",ContentValues().apply{
             put("state","publication_pending")
             put("progress",0)
             put("saved_uri",uri)
@@ -601,7 +640,7 @@ class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", n
      * or replaced video row even after that worker lost ownership.
      */
     fun progressClaim(id:Long,lease:Long,percent:Int):Boolean =
-        writableDatabase.update("videos",
+        ownsClaim(id,lease) && writableDatabase.update("videos",
             ContentValues().apply {
                 put("progress",percent.coerceIn(0,99))
                 put("heartbeat_at",System.currentTimeMillis())
@@ -917,11 +956,25 @@ class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", n
      * This is idempotent across both VideoFlow worker processes.
      */
     fun holdUnrequestedWebsiteVideos():Int {
+        // Recover a stop/restart between the source change and queue update.
+        // Keyset by immutable origin so processing a batch cannot skip rows.
+        var lower=""
+        while(true){
+            val origins=readableDatabase.rawQuery(
+                """SELECT DISTINCT request_origin FROM videos WHERE request_origin>?
+                    AND (request_origin='performer' OR request_origin GLOB 'performer:*')
+                    AND (state IN ('queued','running','retry_wait') OR (state='paused' AND error=?))
+                    ORDER BY request_origin LIMIT 64""",arrayOf(lower,PerformerQueueGrant.HELD)).use{c->
+                buildList{while(c.moveToNext())add(c.getString(0))}
+            }
+            for(origin in origins)reconcilePerformer(origin)
+            lower=origins.lastOrNull()?:break
+        }
         val stmt=writableDatabase.compileStatement(
             "UPDATE videos SET state='paused',retry_after=0,"+
             "error='Indexed by an older provider scan; RESUME to explicitly select this video',"+
             "lease=lease+1,updated=? "+
-            "WHERE request_origin='website' AND state NOT IN ('done','dismissed','paused')")
+            "WHERE request_origin='website' AND state IN ('queued','running','retry_wait')")
         stmt.use {
             it.bindLong(1,System.currentTimeMillis())
             return it.executeUpdateDelete()

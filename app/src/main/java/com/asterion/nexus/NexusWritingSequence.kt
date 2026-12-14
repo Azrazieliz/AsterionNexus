@@ -35,9 +35,43 @@ internal object NexusWritingSequence {
         require(dir.canonicalFile==dir&&(dir.isDirectory||dir.mkdir()))
         return dir
     }
+    private const val POINTER="nexus.writing-sequence.latest/1"
+    private fun planFile(base:File,id:String):AtomicFile{
+        require(p.sha.matches(id))
+        return AtomicFile(File(base,"plan-"+id).also{require(it.canonicalFile==it)})
+    }
+    private fun archive(base:File,id:String,owner:JSONObject){
+        val file=planFile(base,id)
+        val retained=NexusPhoneReview.load(file)
+        if(retained==null){
+            require(NexusPhoneBudget.spendable(base)>=p.utf8(p.canonical(owner)).size+4096L){"Free storage to preserve this plan"}
+            NexusPhoneReview.save(file,owner)
+        }else require(p.same(retained,owner))
+    }
+    private fun remember(base:File,id:String,owner:JSONObject){
+        val current=AtomicFile(File(base,"latest"))
+        // Carry the last signed legacy row forward before replacing it.
+        val previous=NexusPhoneReview.load(current)
+        if(previous?.optString("schema")==SCHEMA)archive(base,p.digest(previous),previous)
+        archive(base,id,owner)
+        NexusPhoneReview.save(current,JSONObject().put("schema",POINTER).put("plan",id))
+    }
     fun latest(c:Context,pin:NexusPrivateReviewSource.Binding,project:String):Plan?{
-        val latest=NexusPhoneReview.load(AtomicFile(File(location(c,pin,project),"latest")))?:return null
-        require(latest.getString("schema")==SCHEMA&&latest.getString("project")==project&&latest.getString("executable")==pin.sha)
+        val base=location(c,pin,project)
+        val latest=NexusPhoneReview.load(AtomicFile(File(base,"latest")))?:return null
+        return if(latest.getString("schema")==POINTER)plan(c,pin,project,latest.getString("plan"))
+            else decode(latest,pin,project)
+    }
+    fun plan(c:Context,pin:NexusPrivateReviewSource.Binding,project:String,id:String):Plan{
+        val base=location(c,pin,project)
+        val owner=NexusPhoneReview.load(planFile(base,id))
+            ?:checkNotNull(NexusPhoneReview.load(AtomicFile(File(base,"latest"))))
+        require(p.digest(owner)==id){"The exact saved plan is unavailable"}
+        return decode(owner,pin,project)
+    }
+    private fun decode(latest:JSONObject,pin:NexusPrivateReviewSource.Binding,project:String):Plan{
+        require(latest.getString("schema")==SCHEMA&&latest.getString("project")==project&&
+            latest.getString("executable")==pin.sha&&latest.getString("revision")==pin.revision)
         val values=latest.getJSONArray("directions")
         return Plan(latest.getString("brief"),List(values.length()){values.getString(it)},
             if(latest.has("section"))latest.getInt("section")else null,latest.getString("correction"),
@@ -96,7 +130,7 @@ internal object NexusWritingSequence {
             .put("revision",pin.revision).put("knowledge",closure)
         val id=p.digest(owner)
         require(p.utf8(owner.toString()).size.toLong()<=minOf(max,8L shl 20)){"Split the section plan before saving"}
-        NexusPhoneReview.save(AtomicFile(File(base,"latest")),owner)
+        remember(base,id,owner)
         val receipt=JSONObject().put("schema",SCHEMA).put("plan",id).put("project",project)
             .put("executable",pin.sha).put("revision",pin.revision).put("maximumTextBytes",max).put("knowledge",closure)
             .put("qualityAccepted",false).put("canonicalWrite",false)

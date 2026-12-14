@@ -40,7 +40,8 @@ class NexusCanvasActivity:ComponentActivity(){
         var available by remember{mutableStateOf(emptyList<JSONObject>())}
         var job by remember{mutableStateOf<CancellationSignal?>(null)}
         var grid by remember(pin.sha){mutableStateOf<NexusCanvasCapacity.Grid?>(null)}
-        val idle=job==null
+        var opening by remember{mutableStateOf(false)}
+        val idle=job==null&&!opening
         val oneCopy=remember{NexusCanvasCapacity.samePrivateVolume(applicationContext)}
         val extended=(width.toIntOrNull()?:0)>4096||(height.toIntOrNull()?:0)>4096
         val plan=if(extended)grid?.let{tile->runCatching{
@@ -50,8 +51,9 @@ class NexusCanvasActivity:ComponentActivity(){
         LaunchedEffect(Unit){
             if(permit==null)available=withContext(Dispatchers.IO){NexusVisualKnowledge.list(applicationContext,pin.profile)}
         }
-        val pick=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
-            if(uri!=null)scope.launch{
+        fun openOriginal(uri:Uri?){
+            if(uri!=null&&idle)scope.launch{
+                opening=true
                 try{
                     val bounds=withContext(Dispatchers.IO){
                         val b=BitmapFactory.Options().apply{inJustDecodeBounds=true}
@@ -62,14 +64,23 @@ class NexusCanvasActivity:ComponentActivity(){
                     source=uri;width=bounds.outWidth.toString();height=bounds.outHeight.toString()
                     box="0 0 $width $height"
                     selected=selected.filter{it.getString("profile") in setOf("K02","K04")}
-                }catch(e:Exception){status=e.message?:"Image unavailable"}
+                }catch(e:CancellationException){throw e}
+                catch(e:Exception){status=e.message?:"Image unavailable"}
+                finally{opening=false}
             }
         }
+        val pick=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){openOriginal(it)}
         Surface(Modifier.fillMaxSize()){
             Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(18.dp),
                 verticalArrangement=Arrangement.spacedBy(10.dp)){
                 TextButton(onClick={finish()}){Text("‹  Workspace")}
                 Text("Progressive canvas",style=MaterialTheme.typography.headlineSmall)
+                if(permit==null)NexusAssetBriefPanel(this@NexusCanvasActivity,pin,idle,
+                    useDirection=if(brief.isBlank())({text:String->brief=text})else null,
+                    useSize=if(source==null)({w:Int,h:Int->width=w.toString();height=h.toString()})else null,
+                    usePrevious=if(source==null)({prior:NexusControlAssets.Selected->
+                        openOriginal(NexusIntegratedResults.uri(this@NexusCanvasActivity,prior.saved))
+                    })else null)
                 Text("Each enlargement runs the acquired source encoder, flow and decoder. Large canvases can require thousands of windows. Repeat the same settings to resume.")
                 OutlinedTextField(brief,{brief=it},enabled=idle,label={Text("Visual brief")})
                 if(permit==null)Text(NexusSceneGoals.help)

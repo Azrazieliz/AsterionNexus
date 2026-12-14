@@ -72,6 +72,17 @@ class NexusControlCreativeBriefTest {
         }
         val parsed=service.parse(who,sign(asset,service.SIGN))
         assertEquals("E07",parsed.profile)
+        val edition=p.digest("edition")
+        val pin=NexusPrivateReviewSource.Binding("integrated",edition,"a3fea864-b5d0-4fd7-8768-c7bd57c52c53",
+            "E07",p.digest("revision"),edition,512)
+        fun note(local:String,producer:NexusPrivateReviewSource.Binding=pin)=
+            p.digest(NexusControlAssetWork.binding(parsed,local,producer))
+        assertNotEquals(note("local-a"),note("local-b"))
+        assertNotEquals(note("local-a"),note("local-a",pin.copy(revision=p.digest("another"))))
+        assertTrue(runCatching{note("local-a",pin.copy(profile="E04"))}.isFailure)
+        val unsupported=p.copy(asset)
+        unsupported.getJSONObject("constraints").put("automatic",true)
+        assertTrue(runCatching{service.parse(who,sign(unsupported,service.SIGN))}.isFailure)
         assertTrue(runCatching{service.parse(who,sign(asset,api.SIGN))}.isFailure)
         assertTrue(runCatching{service.parse(who,sign(asset.put("path","file"),service.SIGN))}.isFailure)
         asset.remove("path")

@@ -21,7 +21,7 @@ class NexusTranslationQueue(context:Context){
     private val app=context.applicationContext
     private val registry=NexusRegistry(app)
     private val lore=NexusLoreStore(app)
-    internal class DB(c:Context):SQLiteOpenHelper(c,"nexus_translation_v1.db",null,10){
+    internal class DB(c:Context):SQLiteOpenHelper(c,"nexus_translation_v1.db",null,11){
         override fun onCreate(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE jobs(sha TEXT PRIMARY KEY,mime TEXT NOT NULL,language TEXT NOT NULL,state TEXT NOT NULL,error TEXT,next INTEGER NOT NULL DEFAULT 0,total INTEGER NOT NULL DEFAULT 0,model TEXT,output TEXT,updated INTEGER NOT NULL,run_token TEXT,language_authority TEXT NOT NULL DEFAULT 'detected',declared_languages TEXT NOT NULL DEFAULT '[]')")
             db.execSQL("CREATE INDEX translation_pending ON jobs(state,updated)")
@@ -31,6 +31,7 @@ class NexusTranslationQueue(context:Context){
             NexusTextBlocks.install(db)
             NexusPdfReflow.install(db)
             NexusComicDialogueHistory.install(db)
+            NexusComicAcceptance.install(db)
         }
         private fun addReview(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE comic_review_events(id INTEGER PRIMARY KEY AUTOINCREMENT,source_sha TEXT NOT NULL,draft_sha TEXT NOT NULL,revision TEXT NOT NULL,page INTEGER NOT NULL,region_key TEXT NOT NULL,source_text TEXT NOT NULL,decision TEXT NOT NULL,english TEXT NOT NULL,reviewed INTEGER NOT NULL)")
@@ -38,7 +39,7 @@ class NexusTranslationQueue(context:Context){
             db.execSQL("CREATE TABLE comic_wording(source_sha TEXT NOT NULL,page INTEGER NOT NULL,region_key TEXT NOT NULL,source_text TEXT NOT NULL,english TEXT NOT NULL,event_id INTEGER NOT NULL REFERENCES comic_review_events(id),PRIMARY KEY(source_sha,page,region_key))")
         }
         override fun onUpgrade(db:SQLiteDatabase,old:Int,new:Int){
-            require(old in 1..9&&new==10){"Unsupported translation schema migration"}
+            require(old in 1..10&&new==11){"Unsupported translation schema migration"}
             if(old<2)db.execSQL("ALTER TABLE jobs ADD COLUMN run_token TEXT")
             if(old<3){
                 db.execSQL("ALTER TABLE jobs ADD COLUMN language_authority TEXT NOT NULL DEFAULT 'detected'")
@@ -50,7 +51,8 @@ class NexusTranslationQueue(context:Context){
             if(old<7)NexusEpubSourceSlices.install(db)
             if(old<8)NexusTextBlocks.install(db)
             if(old<9)NexusPdfReflow.install(db)
-            NexusComicDialogueHistory.install(db)
+            if(old<10)NexusComicDialogueHistory.install(db)
+            NexusComicAcceptance.install(db)
         }
     }
     private data class Work(val sha:String,val mime:String,val language:String,val next:Int,val model:String?,val token:String)
@@ -160,6 +162,8 @@ class NexusTranslationQueue(context:Context){
         try{helper.readableDatabase.rawQuery("SELECT state,next,total,error,output,language FROM jobs WHERE sha=?",arrayOf(sha)).use{c->
             if(!c.moveToFirst())return "Awaiting private text index / CJK language evidence"
             if(c.getString(5)=="zh"&&c.getString(0)!="draft_verified")return "Chinese translation deferred · original and OCR index retained"
+            if(c.getString(0)=="draft_verified" && !c.isNull(4) &&
+                NexusComicAcceptance.accepted(helper.readableDatabase,c.getString(4)))return "Owner accepted the lettering of this independent edition"
             return c.getString(0)+" · "+c.getInt(1)+" / "+c.getInt(2)+
                 (c.getString(3)?.let{" · "+it}?:"")+(c.getString(4)?.let{" · Independent edition registered"}?:"")
         }}finally{helper.close()}
@@ -254,6 +258,7 @@ class NexusTranslationQueue(context:Context){
             val db=helper.writableDatabase
             db.beginTransactionNonExclusive()
             try{
+                NexusComicAcceptance.invalidate(db,draft,page)
                 NexusComicDialogueHistory.record(db,source,draft,revision,sourceLocation,draftLocation,
                     page,language,original,chosen)
                 checkStop(stop)
@@ -305,6 +310,7 @@ class NexusTranslationQueue(context:Context){
                 if(decision=="correct"){
                     require(db.rawQuery("SELECT 1 FROM jobs WHERE sha=? AND output=? AND model=? AND state='draft_verified'",arrayOf(source,draft,revision)).use{it.moveToFirst()}){"A newer translation is active or available; review that draft"}
                 }
+                NexusComicAcceptance.invalidate(db,draft,page)
                 val event=db.insertOrThrow("comic_review_events",null,ContentValues().apply{
                     put("source_sha",source);put("draft_sha",draft);put("revision",revision);put("page",page)
                     put("region_key",entry.key);put("source_text",entry.source);put("decision",decision)

@@ -333,7 +333,10 @@ class NexusExecutableResultsActivity:ComponentActivity(){
                             }
                         }){Text(when(a){token->"Reference A · clear";null->"Use as comparison A";else->"Compare with A"})}
                         if(profile=="E06"&&file.mime=="audio/wav"&&file.name.startsWith("Voice · "))NexusVoiceReview(applicationContext,file)
-                        if(profile=="E07"&&file.mime=="text/plain")WritingEvidence(applicationContext,file)
+                        if(profile=="E07"&&file.mime=="text/plain"){
+                            WritingEvidence(applicationContext,file)
+                            NexusWritingEditorialReview(file)
+                        }
                         if(profile in setOf("E08","E09")&&file.mime=="application/json")NexusObservationReview(file)
                         Row{
                             TextButton(enabled=!busy&&pending==null,onClick={

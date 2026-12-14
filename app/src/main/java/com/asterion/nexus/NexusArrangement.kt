@@ -100,8 +100,9 @@ internal object NexusArrangement {
             require(waveBytes<=maximumWave){"Allow at least ${(waveBytes+1048575) shr 20} MiB per WAV"}
             val minWindow=(window-prefixFrames-minOf(prefixFrames/4,(window-prefixFrames-2)/2)).coerceAtLeast(1)
             val records=(frames+minWindow-1)/minWindow+sections.size
-            val peak=2*waveBytes+36L*records+(8L shl 20)
-            progress("WAV $waveBytes bytes · peak including journal and retained copy $peak bytes")
+            val oneCopy=NexusPhoneBudget.samePrivateVolume(c)
+            val peak=NexusPhoneBudget.privateAudioPeak(waveBytes,36L*records+(8L shl 20),oneCopy)
+            progress("WAV $waveBytes bytes · estimated peak with journal $peak bytes")
             if(maximumWave!=(256L shl 20))record.put("maximumWaveBytes",maximumWave)
             NexusPhoneBudget.ready(c,signal)
             record.put("layout",layout).put("frames",frames).put("sampleRate",rate).put("channels",channels)
@@ -136,12 +137,19 @@ internal object NexusArrangement {
             val wave=File(dir,"stream.wav")
             val journal=File(dir,"windows")
             RandomAccessFile(journal,"rw").use{log->
-                (log.channel.tryLock()?:error("Arrangement in use")).use{
+                (log.channel.tryLock()?:error("Arrangement in use")).use lease@{
+                    if(NexusAudioPublication.recover(c,pin,dir,wave,key,project,signal){route?.check(c)}){
+                        log.setLength(0);log.fd.sync()
+                        progress("Recovered the exact retained arrangement")
+                        return@lease
+                    }
+                    NexusAudioPublication.beforeWriting(wave)
                     RandomAccessFile(wave,"rw").use{pcm->
                         require(NexusPhoneBudget.spendable(dir)+minOf(pcm.length(),waveBytes)+minOf(log.length(),36L*records)>=peak){
                             "Insufficient working space for the WAV, journal, retained copy and recovery reserve"
                         }
                         pcm.seek(0);pcm.write(waveHeader)
+                        val completeWave=MessageDigest.getInstance("SHA-256").apply{update(waveHeader)}
                         var position=0;var section=0;var ordinal=0
                         var chain=MessageDigest.getInstance("SHA-256").digest(p.utf8(key))
                         fun hash(bytes:ByteArray):ByteArray{
@@ -162,6 +170,7 @@ internal object NexusArrangement {
                                 pcm.seek(start);pcm.readFully(data)
                                 chain=hash(data)
                                 require(chain.contentEquals(expected)){"Arrangement journal differs from recorded samples"}
+                                completeWave.update(data)
                                 position+=n
                             }else{
                                 if(ordinal%16==0)NexusPhoneBudget.ready(c,signal)
@@ -200,6 +209,7 @@ internal object NexusArrangement {
                                     }
                                 }
                                 pcm.seek(start);pcm.write(data)
+                                completeWave.update(data)
                                 chain=hash(data)
                                 // Publish a run of records only after the PCM bytes are durable.
                                 pcm.fd.sync()
@@ -213,11 +223,18 @@ internal object NexusArrangement {
                         pcm.setLength(44+stride*frames);pcm.fd.sync();log.fd.sync()
                         signal.throwIfCanceled()
                         record.put("chain",p.hex(chain)).put("windows",ordinal)
-                        require(NexusPhoneBudget.spendable(dir)>=waveBytes+(8L shl 20)){"Keep the completed journal and free space for the retained WAV"}
+                            .put("audioWork",key).put("waveSha256",p.hex(completeWave.digest()))
+                        require(NexusPhoneBudget.spendable(dir)>=(if(oneCopy)0L else waveBytes)+(8L shl 20)){
+                            "Keep the completed journal and free space for the retained WAV"
+                        }
                         route?.check(c)
+                        NexusAudioPublication.seal(dir,wave,key,record,signal)
                         NexusIntegratedResults.retainSound(c,pin,wave,record,signal,project)
-                        log.setLength(0);log.fd.sync();pcm.setLength(0)
+                        // Retention may share this immutable inode. Never
+                        // truncate it after publication.
                     }
+                    NexusAudioPublication.releaseWorkAlias(wave)
+                    log.setLength(0);log.fd.sync()
                 }
             }
         }

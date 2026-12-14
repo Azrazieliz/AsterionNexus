@@ -31,12 +31,14 @@ public final class NexusBookIndex {
     public static final class Hit {
         public final String sha256,title,excerpt;
         public final int chapter;
-        Hit(String sha,String title,String excerpt,int chapter){
-            sha256=sha;this.title=title;this.excerpt=excerpt;this.chapter=chapter;
+        public final boolean boundary;
+        Hit(String sha,String title,String excerpt,int chapter){this(sha,title,excerpt,chapter,false);}
+        Hit(String sha,String title,String excerpt,int chapter,boolean boundary){
+            sha256=sha;this.title=title;this.excerpt=excerpt;this.chapter=chapter;this.boundary=boundary;
         }
     }
     private static final class DB extends SQLiteOpenHelper {
-        DB(Context c){super(c,"nexus_book_index_v1.sqlite",null,5);setWriteAheadLoggingEnabled(true);}
+        DB(Context c){super(c,"nexus_book_index_v1.sqlite",null,6);setWriteAheadLoggingEnabled(true);}
         @Override public void onCreate(SQLiteDatabase db){
             db.execSQL("CREATE TABLE books(sha TEXT PRIMARY KEY,title TEXT NOT NULL,mime TEXT NOT NULL,chapter_count INTEGER NOT NULL DEFAULT 0,next_chapter INTEGER NOT NULL DEFAULT 0,state TEXT NOT NULL DEFAULT 'queued',error TEXT,updated INTEGER NOT NULL)");
             db.execSQL("CREATE TABLE chapters(rowid INTEGER PRIMARY KEY AUTOINCREMENT,sha TEXT NOT NULL REFERENCES books(sha),chapter INTEGER NOT NULL,title TEXT NOT NULL,characters INTEGER NOT NULL,UNIQUE(sha,chapter))");
@@ -47,6 +49,7 @@ public final class NexusBookIndex {
             addV3(db);
             addV4(db);
             addV5(db);
+            NexusPlainBoundary.install(db);
         }
         private void addV5(SQLiteDatabase db){
             db.execSQL("CREATE TABLE book_search_revision(id INTEGER PRIMARY KEY CHECK(id=1),epoch TEXT NOT NULL,revision INTEGER NOT NULL)");
@@ -83,6 +86,7 @@ public final class NexusBookIndex {
             if(before==2&&after>=3){addV3(db);before=3;}
             if(before==3&&after>=4){addV4(db);before=4;}
             if(before==4&&after>=5){addV5(db);before=5;}
+            if(before==5&&after>=6){NexusPlainBoundary.install(db);before=6;}
             if(before==after)return;
             throw new IllegalStateException("No destructive book-index migration");
         }
@@ -158,6 +162,10 @@ public final class NexusBookIndex {
     public boolean indexNext(AtomicBoolean stop){
         if(interrupted(stop))return true;
         boolean seedMore=seedExisting();
+        DB edgeDb=new DB(app);
+        try{seedMore|=NexusPlainBoundary.backfill(edgeDb.getWritableDatabase(),stop);}
+        finally{edgeDb.close();}
+        if(interrupted(stop))return true;
         boolean cjkMore=backfillCjk();
         boolean translationMore=seedTranslations();
         Pending pending=nextPending();
@@ -457,6 +465,7 @@ public final class NexusBookIndex {
             db.execSQL("UPDATE chapters SET title=?,characters=?,source_method=?,model_id=?,model_version=?,coverage=? WHERE rowid=?",
                 new Object[]{title,body.length(),method,model,version,coverage,id});
             writeCjk(db,id,title+"\n"+body);
+            if(total==0)NexusPlainBoundary.capture(db,id);
             db.execSQL("UPDATE books SET next_chapter=?,chapter_count=?,state='running',error=NULL,updated=? WHERE sha=?",
                 new Object[]{chapter+1,total,System.currentTimeMillis(),sha});
             db.setTransactionSuccessful();
@@ -555,10 +564,12 @@ public final class NexusBookIndex {
         DB helper=new DB(app);
         try(Cursor c=helper.getReadableDatabase().rawQuery("SELECT b.state,b.next_chapter,b.chapter_count,b.error,"+
             "(SELECT count(*) FROM chapters c JOIN book_text ON book_text.docid=c.rowid WHERE c.sha=b.sha "+
-            "AND c.chapter>=0 AND (b.chapter_count<=0 OR c.chapter<b.chapter_count) AND c.characters>0) "+
+            "AND c.chapter>=0 AND (b.chapter_count<=0 OR c.chapter<b.chapter_count) AND c.characters>0),"+
+            "EXISTS(SELECT 1 FROM chapters c JOIN book_plain_pending p ON p.right_id=c.rowid WHERE c.sha=b.sha) "+
             "FROM books b WHERE b.sha=?",new String[]{sha})){
             if(!c.moveToFirst())return "This original has not been queued for private indexing.";
-            return coverageStatus(c.getString(0),c.getInt(1),c.getInt(2),c.getInt(4),c.getString(3));
+            return coverageStatus(c.getString(0),c.getInt(1),c.getInt(2),c.getInt(4),c.getString(3))+
+                (c.getInt(5)==0?"":"\nCross-section phrase indexing is still in progress.");
         }finally{helper.close();}
     }
     /** Exact private index pages may back a plain-text reader only after
@@ -639,7 +650,12 @@ public final class NexusBookIndex {
     /** Evidence from the exact selected private index row, not a guessed
      * raster coordinate or an external search result. Byte offsets are UTF-8
      * offsets in the indexed text, not positions in the rendered document. */
-    public record Anchor(String matched,String excerpt,String method,String coverage,long byteOffset,int byteLength){}
+    public record Anchor(String matched,String excerpt,String method,String coverage,long byteOffset,int byteLength,int splitUnits){
+        public Anchor(String matched,String excerpt,String method,String coverage,long byteOffset,int byteLength){
+            this(matched,excerpt,method,coverage,byteOffset,byteLength,0);
+        }
+        public boolean crossesSection(){return splitUnits>0;}
+    }
     static int[] firstBodySpan(String offsets){
         if(offsets==null||offsets.isBlank())return null;
         String[] parts=offsets.trim().split(" +");
@@ -705,7 +721,7 @@ public final class NexusBookIndex {
     public Anchor resolveHit(String sha,int chapter,String phrase){
         if(sha==null||!sha.matches("[a-f0-9]{64}")||chapter<0)return null;
         String query=phrase==null?"":phrase.trim();
-        if(query.isEmpty()||query.length()>180)return null;
+        if(query.isEmpty()||query.length()>NexusPlainBoundary.LIMIT)return null;
         DB helper=new DB(app);SQLiteDatabase db=helper.getReadableDatabase();
         db.beginTransactionNonExclusive();
         try{
@@ -715,7 +731,7 @@ public final class NexusBookIndex {
                     "CASE WHEN instr(book_text.body,?)>0 THEN length(CAST(substr(book_text.body,1,instr(book_text.body,?)-1) AS BLOB)) ELSE -1 END "+
                      "FROM book_text JOIN chapters c ON book_text.docid=c.rowid JOIN books b ON c.sha=b.sha "+
                     "WHERE c.sha=? AND c.chapter=? AND (b.chapter_count<=0 OR c.chapter<b.chapter_count) AND "+
-                    "(instr(book_text.body,?)>0 OR instr(c.title,?)>0)";
+                    "(instr(book_text.body,?)>0 OR (lower(b.mime)='application/epub+zip' AND instr(c.title,?)>0))";
                 try(Cursor c=db.rawQuery(sql,new String[]{query,query,query,query,sha,Integer.toString(chapter),query,query})){
                     if(c.moveToFirst()){
                         long offset=c.getLong(3);
@@ -757,6 +773,7 @@ public final class NexusBookIndex {
                     }
                 }
             }
+            if(result==null)result=NexusPlainBoundary.resolve(db,sha,chapter,query);
             db.setTransactionSuccessful();
             return result;
         }finally{db.endTransaction();helper.close();}
@@ -772,6 +789,20 @@ public final class NexusBookIndex {
             return row.getString(0)+":"+row.getLong(1)+":"+new NexusRegistry(app).searchViewStamp();
         }finally{helper.close();}
     }
+    /** Merge real in-section results and literal cross-section matches
+     * before the shared sort and page boundary. Priority is one real body
+     * match per section, then an adjacent literal stored at its start. */
+    static String passageQuery(String query,boolean cjk,List<String> args){
+        return (cjk?"WITH ":matchedColumns(false)+", ")+"reader_passages AS ("+
+            "SELECT c.rowid AS chapter_row,"+
+            (cjk?literalExcerpt():"substr(snippet(book_text,'','','…',preferred.field,36),1,512)")+
+            " AS passage,0 AS boundary FROM book_text JOIN chapters c ON book_text.docid=c.rowid JOIN books b ON c.sha=b.sha"+
+            (cjk?"":" JOIN preferred ON preferred.chapter_row=c.rowid")+
+            (cjk?" WHERE (c.rowid IN (SELECT docid FROM book_cjk WHERE book_cjk MATCH ?) OR c.cjk_ready=0 OR c.cjk_full=0) "+
+                "AND (instr(book_text.body,?)>0 OR (lower(b.mime)='application/epub+zip' AND instr(c.title,?)>0))":
+                " WHERE book_text MATCH ?"+READER_FIELD)+
+            NexusPlainBoundary.union(query,cjk,args)+") ";
+    }
     public List<Hit> searchPage(String phrase,int offset,int limit,String order,String literalName,Long minimum,Long maximum){
         if(!order.equals("Relevance")&&(!com.openlocal.office.core.FgDirectoryOrder.ORDERS.contains(order)||order.equals("Folder order")))
             throw new IllegalArgumentException("Unsupported book-text search order");
@@ -779,21 +810,18 @@ public final class NexusBookIndex {
             minimum!=null&&maximum!=null&&minimum>maximum)throw new IllegalArgumentException("Invalid book-text metadata filter");
         if(limit<1||limit>100||offset<0)throw new IllegalArgumentException("Invalid search page");
         String sanitized=phrase==null?"":phrase.trim();
-        if(sanitized.isEmpty()||sanitized.length()>180)return Collections.emptyList();
+        if(sanitized.isEmpty()||sanitized.length()>NexusPlainBoundary.LIMIT)return Collections.emptyList();
         String escaped="\""+sanitized.replace("\"","\"\"")+"\"";
         ArrayList<Hit> found=new ArrayList<>();
         DB helper=new DB(app);
         boolean cjk=NexusCjkTerms.contains(sanitized);
         boolean metadata=!order.equals("Relevance")||!literalName.isEmpty()||minimum!=null||maximum!=null;
         String title=metadata?"l.display_name":"b.title";
-        String sql=(cjk?"":matchedColumns(false))+"SELECT c.sha,"+title+",c.chapter,"+
-            (cjk?literalExcerpt():"substr(snippet(book_text,'','','…',preferred.field,36),1,512)")+
-            " FROM book_text JOIN chapters c ON book_text.docid=c.rowid JOIN books b ON c.sha=b.sha"+
-            (cjk?"":" JOIN preferred ON preferred.chapter_row=c.rowid")+
-            (metadata?" JOIN registry.originals o ON o.sha256=c.sha JOIN registry.locations l ON l.sha256=c.sha AND l.id=(SELECT MIN(other.id) FROM registry.locations other WHERE other.sha256=c.sha)":"")+
-            (cjk?" WHERE (c.rowid IN (SELECT docid FROM book_cjk WHERE book_cjk MATCH ?) OR c.cjk_ready=0 OR c.cjk_full=0) AND (instr(book_text.body,?)>0 OR instr(c.title,?)>0)":" WHERE book_text MATCH ?"+READER_FIELD);
-        sql+=" AND c.chapter>=0 AND (b.chapter_count<=0 OR c.chapter<b.chapter_count)";
         ArrayList<String> args=new ArrayList<>(cjk?Arrays.asList(sanitized,sanitized,NexusCjkTerms.query(sanitized),sanitized,sanitized):Arrays.asList(escaped,escaped,escaped));
+        String sql=passageQuery(sanitized,cjk,args)+"SELECT c.sha,"+title+",c.chapter,m.passage,m.boundary "+
+            "FROM reader_passages m JOIN chapters c ON c.rowid=m.chapter_row JOIN books b ON c.sha=b.sha"+
+            (metadata?" JOIN registry.originals o ON o.sha256=c.sha JOIN registry.locations l ON l.sha256=c.sha AND l.id=(SELECT MIN(other.id) FROM registry.locations other WHERE other.sha256=c.sha)":"")+
+            " WHERE c.chapter>=0 AND (b.chapter_count<=0 OR c.chapter<b.chapter_count)";
         if(!literalName.isEmpty()){sql+=" AND instr(lower(l.display_name),lower(?))>0";args.add(literalName);}
         if(minimum!=null){sql+=" AND o.byte_length>=CAST(? AS INTEGER)";args.add(minimum.toString());}
         if(maximum!=null){sql+=" AND o.byte_length<=CAST(? AS INTEGER)";args.add(maximum.toString());}
@@ -808,7 +836,7 @@ public final class NexusBookIndex {
             try{
                 if(metadata)db.execSQL("ATTACH DATABASE ? AS registry",new Object[]{new NexusRegistry(app).searchDatabase().toURI().toASCIIString()+"?mode=ro"});
                 try(Cursor c=db.rawQuery(sql,args.toArray(new String[0]))){
-                    while(c.moveToNext())found.add(new Hit(c.getString(0),c.getString(1),c.getString(3),c.getInt(2)));
+                    while(c.moveToNext())found.add(new Hit(c.getString(0),c.getString(1),c.getString(3),c.getInt(2),c.getInt(4)!=0));
                 }
             }finally{if(metadata)db.close();}
         }finally{helper.close();}

@@ -180,8 +180,8 @@ internal class CreatorFollowingPanel(private val a:Activity,private val retry:()
             fun confirm(proof:PerformerIdentity.Proof){
                 show(root,AlertDialog.Builder(a).setTitle(proof.displayName)
                     .setMessage(proof.profileUrl+"\n\n"+(if(proof.videoProfile)
-                        "Only videos attributed to this profile can sync automatically. Other names and websites stay separate."
-                    else "This publisher confirms a name, not video ownership. Title matches need review.")+partial)
+                        "Check this source about every six hours and download only videos it attributes to the profile. Older pages and title searches stay separate."
+                    else "This publisher confirms a name, not video ownership. Search titles once for manual review.")+partial)
                     .setNeutralButton("View source"){_,_->visit(proof.profileUrl)}
                     .setNegativeButton("Cancel",null)
                     .setPositiveButton(if(proof.videoProfile)"Follow profile" else "Track for review"){_,_->
@@ -209,7 +209,7 @@ internal class CreatorFollowingPanel(private val a:Activity,private val retry:()
             }else{
                 dialog.setMessage("No supported profile confirmed. Title matches do not verify identity."+partial)
                 if(original==null&&PerformerFollowPolicy.canTrackUnverified(name))
-                    dialog.setPositiveButton("Track name"){_,_->if(current())save(name,null,null)}
+                    dialog.setPositiveButton("Save & search titles"){_,_->if(current())save(name,null,null)}
             }
             dialog.setNeutralButton("Check exact link"){_,_->specify()}
             show(root,dialog)
@@ -231,28 +231,32 @@ internal class CreatorFollowingPanel(private val a:Activity,private val retry:()
                 val current=checkNotNull(db.row(id))
                 CreatorNames.remember(app,name,"PERFORMERS",true)
                 val destination=db.pageFor(current,perPage)
+                if(current.live||current.history)SourceIndex.scheduleCatchup(app)
                 destination to current
             }
         }){(destination,watch)->
             entry.removeAllViews()
             directory(destination)
-            if(AppPower.enabled(app))checkSource(watch,operation)
+            if(AppPower.enabled(app))checkSource(watch,operation,follow=proof?.videoProfile==true)
             else note(operation,"Saved. Resume downloads to check this source.")
         }
     }
 
-    private fun checkSource(watch:NameWatch,slot:LinearLayout){
+    private fun checkSource(watch:NameWatch,slot:LinearLayout,titlesOnly:Boolean=false,follow:Boolean=false){
         if(!watch.enabled){toast("Resume this watch first.");return}
         if(!AppPower.enabled(app)){toast("Resume downloads before checking.");return}
         read(slot,"Checking "+watch.name+"…",{
-            val request=NameCrawler.startCreator(app,watch.id,watch)
+            val notice=java.util.concurrent.atomic.AtomicReference<String?>()
+            val request=NameCrawler.startCreator(app,watch.id,watch,notice::set,titlesOnly,follow)
             if(request==null)"Source is paused or has changed."
             else try{
                 request.get(75,TimeUnit.SECONDS)
                 val current=NameWatchDb(app).use{it.row(watch.id)}
                 when{
                     current==null || !current.enabled || current.source!=watch.source ||
-                        current.lastCheck<=watch.lastCheck->"No new check recorded."
+                        current.revision!=watch.revision->"The source changed during this check."
+                    titlesOnly->notice.get()?:"Open the saved title matches to review."
+                    current.lastCheck<=watch.lastCheck->"No new check recorded."
                     current.lastError!=null->"Check incomplete. Saved results are available."
                     else->"Source checked."
                 }
@@ -291,7 +295,22 @@ internal class CreatorFollowingPanel(private val a:Activity,private val retry:()
                 watch.lastCheck,System.currentTimeMillis(),DateUtils.MINUTE_IN_MILLIS)
             else->"Not checked yet"
         }
-        val meta=label(status,12f)
+        val lines=buildList{
+            add(status)
+            if(!retired){
+                add(if(watch.live)"New checks on" else "New checks off")
+                if(profile&&(watch.history||watch.pages>0L)){
+                    val history=when{
+                        watch.exhausted->"End of history"
+                        !watch.history->"History paused"
+                        watch.historyError!=null->"History incomplete"
+                        else->"Checking history"
+                    }
+                    add(history+" · "+watch.pages+" pages")
+                }
+            }
+        }
+        val meta=label(lines.joinToString("\n"),12f)
         val open=button(if(profile)"Videos" else "Review"){
             name.performClick()
         }
@@ -326,6 +345,35 @@ internal class CreatorFollowingPanel(private val a:Activity,private val retry:()
                 }
                 if(watch.enabled&&!retired)item(if(profile)"Check profile" else "Check title matches"){
                     checkSource(watch,actions)
+                }
+                if(watch.enabled&&!retired){
+                    if(profile)item("Search titles once"){checkSource(watch,actions,true)}
+                    item(if(watch.live)"Stop new checks" else "Check for new results"){
+                        if(watch.live)changeLanes(watch,actions,live=false)
+                        else show(box,AlertDialog.Builder(a).setTitle("Check for new results?")
+                            .setMessage(if(profile)"Every six hours, check this profile and queue its eligible new videos."
+                                else "Search the enabled online indexes and providers by name every six hours. Matches stay for manual review.")
+                            .setNegativeButton("Cancel",null)
+                            .setPositiveButton("Start"){_,_->changeLanes(watch,actions,live=true)})
+                    }
+                    if(profile){
+                        if(watch.history)item("Pause older downloads"){
+                            changeLanes(watch,actions,history=false)
+                        }
+                        if(!watch.history||watch.historyError!=null){
+                            item(when{
+                                watch.historyError!=null->"Retry saved page"
+                                watch.exhausted->"Resume older downloads"
+                                watch.pages>0->"Continue history"
+                                else->"Get older videos"
+                            }){
+                                show(box,AlertDialog.Builder(a).setTitle("Get older videos?")
+                                    .setMessage("Check each available page of this profile and queue only its attributed videos. Keep existing history and downloads.")
+                                    .setNegativeButton("Cancel",null)
+                                    .setPositiveButton("Continue"){_,_->changeLanes(watch,actions,history=true)})
+                            }
+                        }
+                    }
                 }
                 if(variants)item("Manage saved spellings"){
                     read(actions,"Opening spellings…",{NameWatchDb(app).use{it.spellings(watch)}}){rows->
@@ -365,17 +413,43 @@ internal class CreatorFollowingPanel(private val a:Activity,private val retry:()
         footer.addView(open)
         box.addView(headline,ui.lp(a))
         box.addView(footer,ui.lp(a,4))
+        if(watch.enabled&&!retired){
+            // Do not echo legacy provider exception text or locator data.
+            if(watch.lastError!=null)box.addView(label(
+                ProfileDiscovery.visibleProblem(watch.lastError),12.5f),ui.lp(a,4))
+            if(watch.history&&watch.historyError!=null)
+                box.addView(label(ProfileDiscovery.visibleProblem(watch.historyError),12.5f),ui.lp(a,4))
+        }
         box.addView(actions)
         box.addView(detail)
         feed.addView(box,ui.lp(a,if(dense)8 else 12))
         if(focus)expand()
     }
 
+    private fun changeLanes(watch:NameWatch,slot:LinearLayout,live:Boolean?=null,history:Boolean?=null){
+        read(slot,"Updating this source…",{
+            val changed=NameWatchDb(app).use{it.lanes(watch,live,history)}
+            if(changed&&(live==true||history==true)&&AppPower.enabled(app)){
+                SourceIndex.scheduleCatchup(app,force=true,delayMs=1000L)
+                if(watch.pages>0L||watch.lastCheck>0L)VideoEngine.launch(app,false)
+            }
+            changed
+        }){updated->
+            if(!updated)toast("Source changed. Review it again.")
+            directory(index,expandedId)
+        }
+    }
+
     private fun change(watch:NameWatch,value:Boolean?,slot:LinearLayout){
         read(slot,"Updating…",{
             if(value==true)check(PerformerFollowPolicy.permittedName(watch.name) &&
                 !ProviderRetirement.isRetired(watch.source))
-            NameWatchDb(app).use{it.change(watch,value)}
+            val changed=NameWatchDb(app).use{it.change(watch,value)}
+            if(changed&&value==true&&AppPower.enabled(app)){
+                if(watch.live||watch.history)SourceIndex.scheduleCatchup(app,force=true,delayMs=1000L)
+                if(PerformerIdentity.isProfileUrl(watch.name,watch.source))VideoEngine.launch(app,false)
+            }
+            changed
         }){changed->
             if(!changed)toast("Source changed. Review its current state.")
             directory(index)

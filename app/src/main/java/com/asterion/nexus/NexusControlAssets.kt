@@ -47,7 +47,8 @@ internal object NexusControlAssets {
         for(field in listOf("scope","engine","engineVersion","target","usage","license","provenance","direction","acceptance"))body.clean(field)
         for(field in listOf("request","slot"))require(p.uuid.matches(body.clean(field)))
         val profile=body.clean("profile")
-        require(body.getJSONObject("constraints").get("format")==media.mime(profile))
+        val constraints=body.getJSONObject("constraints")
+        require(p.same(constraints,media.format(profile,constraints)))
         val revision=body.get("revision") as Int
         if(!revise)require(body.get("action")=="deliver"&&revision==1)
         else{
@@ -160,6 +161,39 @@ internal object NexusControlAssets {
             resolve(c,link).first
         }
         return Offer(request,permitted,fixed)
+    }
+
+    /** Resolve an earlier signed delivery for local, owner-directed revision.
+     * Never use a supplied path or an expired read token as authority. */
+    internal fun predecessor(c:Context,q:Request,local:String,signal:CancellationSignal):Selected?{
+        val feedback=q.feedback?:return null
+        signal.throwIfCanceled()
+        val mapping=projects.load(at(c,"projects",q.projectKey))
+        require(mapping.get("local")==local&&p.same(mapping.getJSONObject("scope"),q.scope))
+        val key=feedback.getString("delivery")
+        val signed=receipt(c,key)
+        val before=signed.getJSONObject("brief")
+        val digest=p.digest(before)
+        require(digest==feedback.get("parent")&&signed.get("issuer")==q.key&&signed.get("slot")==q.slot&&
+            signed.get("sha256")==feedback.get("asset")&&before.getInt("revision")==q.body.getInt("revision")-1)
+        for(field in listOf("owner","signer","project","slot","scope","engine","engineVersion","target","profile","usage","license","name"))
+            require(q.body.get(field)==before.get(field))
+        require(projects.load(at(c,"asset-responses",digest)).get("delivery")==key)
+        val link=projects.load(at(c,"asset-links",key))
+        require(link.get("local")==local&&link.get("brief")==digest&&link.get("profile")==q.profile)
+        val claim=at(c,"claims",p.digest(q.projectKey+":"+before.getString("request")))
+        require(p.same(projects.load(claim),link))
+        val saved=resolve(c,link).first
+        val output=media.examine(c,saved,local,signal)
+        val expected=signed.getJSONObject("dependencies")
+        val actual=if(q.profile=="E07"&&!expected.has("writing"))
+            p.copy(output.detail).apply{remove("writing")}
+        else output.detail
+        require(saved.profile==q.profile&&saved.project==local&&output.sha==signed.get("sha256")&&
+            output.file.length()==signed.getLong("bytes")&&p.same(output.format,signed.getJSONObject("technical"))&&
+            p.same(actual,expected)){"The previous delivery no longer matches"}
+        signal.throwIfCanceled()
+        return Selected(saved,output)
     }
 
     fun select(c:Context,offer:Offer,project:String,saved:NexusIntegratedResults.Saved,signal:CancellationSignal):Selected{

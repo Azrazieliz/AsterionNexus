@@ -46,6 +46,11 @@ class NexusArrangementActivity:ComponentActivity(){
                 if(permit!=null)Text("Reviewed route · priority arrangement at seed 0 with pinned Knowledge. Give distinct phrases, fixed ends and at least one middle section with alternatives. The ending may reprise the opening. For global search or custom inputs use the general edition.")
                 Text("Use one section per line. Separate optional alternatives with |. The acquired form and score heads must agree to replace the first choice. Tempo controls section boundaries. Timing inside a phrase depends on learning.")
                 val idle=job==null
+                if(permit==null)NexusAssetBriefPanel(this@NexusArrangementActivity,pin,idle,
+                    useDirection=if(brief.isBlank())({text:String->
+                        if(NexusCorpusProtocol.utf8(text).size<=94)brief=text
+                        else status="The full direction exceeds 94 UTF-8 bytes. Write a shorter sound brief."
+                    })else null)
                 OutlinedTextField(brief,{brief=it},enabled=idle,label={Text("Sound brief · up to 94 UTF-8 bytes")})
                 OutlinedTextField(score,{score=it},enabled=idle,minLines=3,label={Text("Score sections")})
                 Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){

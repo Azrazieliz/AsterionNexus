@@ -832,20 +832,7 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun export(json: Boolean) {
-        Thread {
-            val result = runCatching {
-                if (json) ExportManager(this).exportJson() else ExportManager(this).exportCsv()
-            }
-            runOnUiThread {
-                result.onSuccess {
-                    Toast.makeText(this, "Exported to Downloads/" + getString(com.azrael.pixivdumpsync.R.string.gallery_download_folder) + "/exports", Toast.LENGTH_LONG).show()
-                }.onFailure {
-                    Toast.makeText(this, it.message ?: "Export failed", Toast.LENGTH_LONG).show()
-                }
-            }
-        }.start()
-    }
+    private fun export(json: Boolean) = GalleryCatalogExportActivity.open(this, json)
 
     private fun requestNotificationPermission() {
         if (Build.VERSION.SDK_INT >= 33 &&

@@ -1343,6 +1343,18 @@ class SourceIndexDb(context:Context):
         }
         return out
     }
+    /** Keyset instead of a newest-N cutoff: new pages discovered while the
+     * creator search is active are seen on the next refresh. Do not keep
+     * posters, title arrays or a read transaction alive between batches. */
+    internal fun titleCandidateEnd():Long=android.database.DatabaseUtils.longForQuery(
+        readableDatabase,"SELECT COALESCE(MAX(rowid),0) FROM entries",null)
+    internal fun titleCandidates(after:Long,through:Long):List<Pair<Long,IndexedItem>> =
+        readableDatabase.rawQuery("SELECT "+discoveryColumns+",rowid FROM entries "+
+            "WHERE rowid>? AND rowid<=? AND area IN ('ADULT','VIDEOS') "+
+            "ORDER BY rowid LIMIT 160",arrayOf(after.toString(),through.toString())).use{c->
+            buildList{while(c.moveToNext())add(c.getLong(13) to discoveryItem(c))}
+        }
+
     fun items(area:String?=null,limit:Int=60):List<IndexedItem>{
         val out=ArrayList<IndexedItem>()
         val sql="SELECT "+discoveryColumns+" FROM entries "+(if(area==null)"" else "WHERE area=? ")+
@@ -1939,7 +1951,9 @@ object SourceIndex {
                 })null else db.nextDetailRetryMs()
             listOfNotNull(sourceDelay,db.watchDelay(now)).minOrNull()
         }
-        return listOfNotNull(catalogue,detail).minOrNull()
+        val profile=NameWatchDb(context).use{it.nextScheduled()?.second}
+            ?.let{(it-now).coerceAtLeast(1000L)}
+        return listOfNotNull(catalogue,detail,profile).minOrNull()
     }
     /** A complete provider round is not the same as its historical backfill ending. */
     fun needsCatchup(context:Context):Boolean {
@@ -2164,6 +2178,7 @@ object SourceIndex {
         try {
             BackfillPerformance.backgroundWorker()
             if(area==null){
+                NameCrawler.due(context,stop)
                 for((address,stamp) in pendingChecks(context).take(4)){
                     if(stop()||Thread.currentThread().isInterrupted||!AppPower.enabled(context))return true
                     val source=SourceIndexDb(context).use{db->db.sources().firstOrNull{it.url==address}}
@@ -2733,7 +2748,7 @@ class SourceIndexJob:JobService() {
             var catchupDelay:Long?=null
             try{
                 retry=!SourceIndex.scan(applicationContext){run.stopped.get()}
-                if(!retry&&!run.stopped.get()&&params.jobId==SourceIndex.CATCHUP_ID&&AppPower.enabled(applicationContext)){
+                if(!retry&&!run.stopped.get()&&AppPower.enabled(applicationContext)){
                     catchupDelay=if(SourceIndex.needsCatchup(applicationContext))30_000L
                     else SourceIndex.nextRetryMs(applicationContext)
                 }
@@ -2745,7 +2760,8 @@ class SourceIndexJob:JobService() {
                     if(active[params.jobId]!==run||run.stopped.get())return@post
                     active.remove(params.jobId)
                     jobFinished(params,retry)
-                    catchupDelay?.let{SourceIndex.scheduleCatchup(applicationContext,force=true,delayMs=it)}
+                    catchupDelay?.let{SourceIndex.scheduleCatchup(applicationContext,
+                        force=params.jobId==SourceIndex.CATCHUP_ID,delayMs=it)}
                 }
             }
         }

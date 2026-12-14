@@ -87,12 +87,26 @@ internal object PerformerIdentity {
             host(expected)==host(actual) &&
             URI(expected).rawPath.trimEnd('/')==URI(actual).rawPath.trimEnd('/')
 
-    fun matchesEvidence(name:String,address:String,document:Document):Boolean {
+    fun matchesEvidence(name:String,address:String,document:Document,page:String=address):Boolean {
         if(!isProfileUrl(name,address))return false
+        val later=page!=address
+        if(later&&!com.asterion.videoflow.VideoCatalogContinuation.belongs(address,page))return false
+        fun exact(candidate:String):Boolean{
+            if(!later)return samePersonPage(name,address,candidate)
+            if(!com.asterion.videoflow.VideoCatalogContinuation.belongs(address,candidate))return false
+            val before=URI(page)
+            val after=URI(candidate)
+            return host(page)==host(candidate)&&before.rawPath.trimEnd('/')==after.rawPath.trimEnd('/')&&
+                before.rawQuery==after.rawQuery
+        }
         val observed=document.location()
-        if(observed.isNotBlank() && !samePersonPage(name,address,observed))return false
+        if((later||observed.isNotBlank()) && !exact(observed))return false
+        // A paginated profile can declare its own URL or its parent as
+        // canonical. A sibling, another page, or a redirect to page one is
+        // never evidence that this particular history page was checked.
         if(document.select("link[rel=canonical]").any{
-            !samePersonPage(name,address,it.absUrl("href"))
+            val target=it.absUrl("href")
+            !samePersonPage(name,address,target)&&!exact(target)
         })return false
         val unrelated="aside,nav,footer,.related,.recommended,.suggested,.sidebar,"+
             ".recommendations,.trending,.advertisement,[hidden],[aria-hidden=true]"

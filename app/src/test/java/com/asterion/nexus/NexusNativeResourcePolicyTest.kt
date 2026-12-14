@@ -94,4 +94,9 @@ class NexusNativeResourcePolicyTest {
         assertTrue(runCatching{NexusResidentBudget.preparationWindow(owner.memory,2*mib)}.exceptionOrNull()
             is NexusResidentBudget.MemoryPressure)
     }
+
+    @Test fun audioPeakCountsOneWavOnlyOnTheVerifiedPrivateVolume(){
+        assertEquals(520*mib,NexusPhoneBudget.privateAudioPeak(512*mib,8*mib,true))
+        assertEquals(1032*mib,NexusPhoneBudget.privateAudioPeak(512*mib,8*mib,false))
+    }
 }

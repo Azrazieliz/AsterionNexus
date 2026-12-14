@@ -85,6 +85,16 @@ internal object NexusVerifiedNativeExport {
             journal.finishWrite(stream)
         }catch(e:Throwable){journal.failWrite(stream);throw e}
     }
+    internal fun destinationKey(identity:NexusNativeOutputGrant.Identity)=key(if(identity.documentId!=null)
+            JSONObject().put("authority",identity.authority).put("documentId",identity.documentId).toString()
+            else identity.uri)
+    /** Hint only, for interrupted callers that may have bound the document
+     * but not reached admission. Do not read a possibly in-flight AtomicFile.
+     * copy() still rechecks all bindings and the prefix under its own lock. */
+    internal fun hasPrior(c:Context,identity:NexusNativeOutputGrant.Identity):Boolean{
+        val journal=File(journalRoot(c),destinationKey(identity)+".json")
+        return journal.exists()||File(journal.path+".bak").exists()
+    }
     fun copy(c:Context,file:File,extent:Long,expected:String,uri:Uri,protected:List<Uri>,signal:CancellationSignal,
              artifactScope:String,resume:Boolean=false){
         require(uri.scheme=="content"&&file.canonicalFile==file&&file.isFile&&file.length()==extent)
@@ -93,9 +103,7 @@ internal object NexusVerifiedNativeExport {
         require(NexusNativeOutputGrant.admitted(0,0,identity,protected.map{NexusNativeOutputGrant.identity(c,it)})){
             "Output must not be a selected original, key, reviewer or dependency"
         }
-        val destinationKey=key(if(identity.documentId!=null)
-            JSONObject().put("authority",identity.authority).put("documentId",identity.documentId).toString()
-            else identity.uri)
+        val destinationKey=destinationKey(identity)
         val root=journalRoot(c)
         val journal=AtomicFile(File(root,destinationKey+".json"))
         val binding=JSONObject().put("schema","nexus-portable-export/1").put("destination",destinationKey)

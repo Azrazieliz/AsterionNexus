@@ -156,11 +156,7 @@ internal object NexusCreativeSurface {
                 require(clean.size<=jsonBytes)
                 val padded=ByteArray(jsonBytes){32}
                 clean.copyInto(padded)
-                val format=JSONObject().put("format","model/gltf-binary").put("version","2.0")
-                    .put("unit","meter").put("axes","RH +X right +Y up -Z view").put("topology","triangles")
-                    .put("lod",0).put("skin",false).put("morph",false).put("collision",false)
-                    .put("textureWidth",w).put("textureHeight",h).put("uv","TEXCOORD_0")
-                    .put("material","baked-display-baseColor").put("color","unprofiled-rgba8")
+                val format=NexusCreativeMedia.format("E03",JSONObject().put("textureWidth",w).put("textureHeight",h))
                 val detail=JSONObject().put("vertices",vertices).put("triangles",triangles)
                     .put("min",lower).put("max",upper).put("vertexSha256",vertexDigest)
                     .put("indexSha256",indexDigest).put("pngSha256",textureDigest)

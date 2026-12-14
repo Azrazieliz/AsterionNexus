@@ -471,6 +471,7 @@ internal class NexusNativeSurface(
         measured?.takeIf{it.general==privateReview?.sha}?.let{route->
             val target=when(route.pin.profile){
                 "E01","E02"->NexusCanvasActivity::class.java
+                "E03"->NexusMeasuredGeometryActivity::class.java
                 "E04"->NexusAnimationSequenceActivity::class.java
                 "E05","E06"->NexusArrangementActivity::class.java
                 "E07"->NexusWritingSequenceActivity::class.java

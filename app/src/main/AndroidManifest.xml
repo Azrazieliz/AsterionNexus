@@ -45,6 +45,7 @@
         <activity android:name="com.asterion.nexus.NexusStereoActivity" android:exported="false"/>
         <activity android:name="com.asterion.nexus.NexusWritingSequenceActivity" android:exported="false"/>
         <activity android:name="com.asterion.nexus.NexusIdentificationEvidenceActivity" android:exported="false"/>
+        <activity android:name="com.asterion.nexus.NexusMeasuredGeometryActivity" android:exported="false"/>
         <activity android:name="com.asterion.nexus.NexusArrangementActivity" android:exported="false"/>
         <activity android:name="com.asterion.nexus.NexusAnimationSequenceActivity" android:exported="false"/>
         <activity android:name="com.asterion.nexus.NexusRegionComparisonActivity" android:exported="false"/>
@@ -138,6 +139,7 @@
         <activity android:name="com.azrael.galleryflow.SiteLoginActivity" android:exported="false" />
         <activity android:name="com.azrael.galleryflow.ProviderWebActivity" android:exported="false" />
         <activity android:name="com.azrael.galleryflow.GalleryDetailActivity" android:exported="false" />
+        <activity android:name="com.azrael.galleryflow.GalleryCatalogExportActivity" android:exported="false" />
         <activity android:name="com.asterion.videoflow.MainActivity"
             android:exported="false" android:windowSoftInputMode="adjustResize"/>
         <activity android:name=".DownloaderHubActivity" android:exported="false"/>

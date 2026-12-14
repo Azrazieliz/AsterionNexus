@@ -654,7 +654,7 @@ internal object NexusVisualKnowledge {
         if(scalable){
             require(bank.length()+uris.size<=512){"A regional evidence bank holds up to 512 originals"}
             if(type=="K02")require(uris.size%2==0){"Complete each aligned pair"}
-        }else if(type=="K06")require(originals.length()+uris.size<=16){"This derivative accepts up to 16 originals"}
+        }else if(type=="K06")NexusMotionCapacity.check(c,creator.admission,originals.length().toLong()+uris.size,signal)
         if(type=="K06"&&previous!=null)require(previous.getJSONObject("evaluation").getJSONObject("motion").getInt("clockHz")==fps){"Match the existing frame rate"}
         if(type=="K05"){
             require(artist.isNotBlank()&&artist.length<=256&&uris.isNotEmpty()&&uris.size%2==0&&
@@ -693,6 +693,7 @@ internal object NexusVisualKnowledge {
         if(scalable&&uris.isNotEmpty()){
             surveyInputs(c,creator.binding,type,originals,bank,uris,signal,false,progress)
         }else for((i,uri) in uris.withIndex()){
+            if(type=="K06"&&i%8==0)NexusPhoneBudget.ready(c,signal)
             progress("Reading original ${i+1} of ${uris.size}")
             originals.put(projection(c,uri,signal,type!="K06"))
         }
@@ -740,7 +741,7 @@ internal object NexusVisualKnowledge {
                     "The opening frame changed. Select Motion regions again."
                 }
             }
-            request.put("motionRegions",regions)
+            request.put("motionRegions",regions).put("motionTransport","exact-hex/1")
         }
         if(bank.length()>0)request.put("surveys",bank)
         if(meshes.length()>0)request.put("meshes",meshes)
@@ -757,6 +758,7 @@ internal object NexusVisualKnowledge {
         }else predecessor?.let{request.put("predecessor",it.rule)}
         NexusPhoneBudget.ready(c,signal)
         val raw=read(c,creator.binding,signal){it.request(request.toString())}
+        if(type=="K06")NexusMotionCapacity.beforeParse(raw,signal)
         val candidate=Json.parseToJsonElement(raw).jsonObject.toMutableMap()
         require(candidate.getValue("namespace").jsonPrimitive.content==namespace&&candidate.getValue("derivative").jsonPrimitive.content==type)
         if(prior!=null)candidate["expectedRevision"]=JsonPrimitive(prior.getString("revision"))

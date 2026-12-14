@@ -22,11 +22,7 @@ internal object NexusCanvasCapacity {
         }
     /** Only private application paths participate. A SAF/remote original
      * remains a copied evidence lease and cannot reduce this estimate. */
-    fun samePrivateVolume(c:Context):Boolean=try{
-        android.system.Os.stat(c.filesDir.canonicalPath).st_dev==
-            android.system.Os.stat(c.noBackupFilesDir.canonicalPath).st_dev
-    }catch(_:Exception){false}
-
+    fun samePrivateVolume(c:Context):Boolean=NexusPhoneBudget.samePrivateVolume(c)
     fun pixels(w:Int,h:Int):Long {
         require(w>=16&&h>=16&&w.toLong()*h<=Int.MAX_VALUE/4){"The RGBA canvas needs at least 16 pixels per side and a signed 32-bit channel count"}
         return w.toLong()*h

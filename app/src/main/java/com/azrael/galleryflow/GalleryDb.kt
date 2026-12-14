@@ -990,33 +990,30 @@ class GalleryDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
         )
     }
 
-    fun exportTables(): Map<String, List<Map<String, Any?>>> = linkedMapOf(
-        "entities" to tableRows("entities"),
-        "galleries" to tableRows("galleries"),
-        "media" to tableRows("media"),
-        "identity_aliases" to tableRows("identity_aliases"),
-        "events" to tableRows("events")
-    )
-
-    private fun tableRows(table: String): List<Map<String, Any?>> {
-        require(table in setOf("entities","galleries","media","identity_aliases","events"))
-        val out = mutableListOf<Map<String, Any?>>()
-        readableDatabase.rawQuery("SELECT * FROM " + table, null).use { c ->
-            while (c.moveToNext()) {
-                val row = linkedMapOf<String, Any?>()
-                c.columnNames.forEachIndexed { i, name ->
-                    row[name] = when (c.getType(i)) {
-                        android.database.Cursor.FIELD_TYPE_NULL -> null
-                        android.database.Cursor.FIELD_TYPE_INTEGER -> c.getLong(i)
-                        android.database.Cursor.FIELD_TYPE_FLOAT -> c.getDouble(i)
-                        android.database.Cursor.FIELD_TYPE_BLOB -> c.getBlob(i).joinToString("") { byte -> "%02x".format(byte) }
-                        else -> c.getString(i)
-                    }
-                }
-                out += row
+    /** Export a single consistent catalogue view directly into a private stream.
+     * No session state, remote asset links, local locators, cursors or payloads.
+     * Keep the provider, permission and readback steps OUT of the transaction. */
+    internal fun exportRows(json: Boolean, signal: android.os.CancellationSignal,
+                            visit: (String, android.database.Cursor) -> Unit) {
+        val columns = linkedMapOf(
+            "entities" to "source,entity_id,display_name,canonical_url,kind,selected,live_enabled,archived,backfill_page,last_sync_at",
+            "galleries" to "source,entity_id,gallery_id,canonical_url,title,tags_json,published_at,retrieved_at,media_count,state",
+            "media" to "source,media_id,gallery_id,entity_id,media_index,filename,mime_type,bytes,sha256,ahash64,duplicate_of,state,updated_at",
+            "identity_aliases" to "canonical_identity,source,source_entity_id,confidence",
+            "events" to "id,event_type,created_at"
+        )
+        val db = readableDatabase
+        signal.throwIfCanceled()
+        if (android.os.Build.VERSION.SDK_INT >= 35) db.beginTransactionReadOnly()
+        else db.beginTransactionNonExclusive()
+        try {
+            for ((table, fields) in columns) {
+                if (!json && table != "media") continue
+                signal.throwIfCanceled()
+                db.rawQuery("SELECT $fields FROM $table ORDER BY rowid", null, signal).use { visit(table, it) }
             }
-        }
-        return out
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
     }
 
     private fun stateFromDb(value: String): TransferState =
