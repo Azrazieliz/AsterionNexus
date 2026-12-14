@@ -127,6 +127,11 @@ class NexusPremiumHomeActivity : ComponentActivity() {
     private var directDialog by mutableStateOf(false)
     private val linkDraft by lazy{androidx.lifecycle.ViewModelProvider(this)[NexusLinkDraft::class.java]}
     private fun closeLinkDraft(){linkDraft.address="";directDialog=false}
+    internal fun reviewLink(selected:String){
+        if(directDialog)return
+        linkDraft.address=selected
+        directDialog=true
+    }
     private fun reviewSharedLink(source:Intent){
         linkDraft.address=NexusSharedLink.take(source)
         directDialog=true

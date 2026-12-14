@@ -26,6 +26,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.asterion.videoflow.VideoEngine
+import com.asterion.videoflow.VideoDiagnosticsReport
+import com.asterion.videoflow.SourceDiagnostics
 import com.asterion.videoflow.VideoHistory
 import com.azrael.pixivdumpsync.AppPower
 import com.azrael.pixivdumpsync.UnifiedDownloadsUi
@@ -151,6 +153,20 @@ internal fun NexusVideoHistory(activity:Activity){
                     }
                 }
                 Text(row.detail,style=MaterialTheme.typography.bodySmall)
+                record.stage?.let{Text("Transfer stage · "+VideoDiagnosticsReport.sanitize(it).replace('_',' '),
+                    style=MaterialTheme.typography.bodySmall,color=NexusVisual.muted)}
+                if(record.shown.status=="error"){
+                    val problem=VideoDiagnosticsReport.sanitize(record.shown.error.orEmpty())
+                    Text(SourceDiagnostics.summary(problem),style=MaterialTheme.typography.bodySmall)
+                    Text(SourceDiagnostics.retryAdvice(problem),style=MaterialTheme.typography.bodySmall)
+                    if(problem.isNotBlank())TextButton(enabled=!busy,onClick={
+                        checked(record){
+                            val clipboard=activity.getSystemService(android.content.ClipboardManager::class.java)
+                            checkNotNull(clipboard).setPrimaryClip(android.content.ClipData.newPlainText("Video error",problem))
+                            message="Redacted error copied."
+                        }
+                    }){Text("Copy redacted error")}
+                }
                 if(row.transferred>0)Text(NexusDownloadMeter.size(row.transferred)+" retained",style=MaterialTheme.typography.labelMedium)
                 FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp)){
                     if(row.state=="DONE"&&row.savedUri!=null)TextButton(enabled=!busy,onClick={

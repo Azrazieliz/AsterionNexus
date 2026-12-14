@@ -49,6 +49,8 @@ class NexusAnimationSequenceActivity:ComponentActivity(){
         var lens by remember{mutableStateOf(false)}
         var busy by remember{mutableStateOf(true)}
         val idle=job==null&&!busy
+        val initialRepair=if(!ready&&target!=null)take.repair else null
+        var repair by remember(original,target){mutableStateOf(initialRepair)}
         val shot=take.shots[selected]
         val canChange=idle&&(target==null||target==shot.id)
         val global=idle&&target==null
@@ -133,6 +135,10 @@ class NexusAnimationSequenceActivity:ComponentActivity(){
                 }
                 if(target!=null){
                     Text("Only shot ${take.shots.indexOfFirst{it.id==target}+1} can change. Timing, identity and every other frame are protected.")
+                    val protectedParent=if(ready)original else take.parent
+                    if(permit==null&&protectedParent!=null&&shot.id==target)key(protectedParent,shot.id){
+                        AnimationRepairEditor(pin,protectedParent,shot,repair,idle){repair=it}
+                    }
                     TextButton(enabled=idle,onClick={target=null}){Text("Allow unrestricted edits")}
                 }
                 OutlinedTextField(take.name,{take=take.copy(name=it)},Modifier.fillMaxWidth(),enabled=global,singleLine=true,label={Text("Sequence name")})
@@ -240,8 +246,10 @@ class NexusAnimationSequenceActivity:ComponentActivity(){
                 Text("Camera and timing checks do not qualify staging, identity, contact, artistic coherence, cue accuracy or lip sync. This draft is not training evidence.")
                 val prior=original
                 val saved=ready
-                val edit=if(prior!=null&&NexusCorpusProtocol.digest(take.json())!=prior){
-                    take.copy(parent=if(!saved&&target!=null)take.parent else prior,reviseOnly=target,brief=null)
+                val edit=if(prior!=null&&(NexusCorpusProtocol.digest(take.json())!=prior||
+                    repair!=initialRepair||!saved&&take.reviseOnly!=target)){
+                    take.copy(parent=if(!saved&&target!=null)take.parent else prior,reviseOnly=target,brief=null,
+                        repair=if(target==null)null else repair)
                 }else take
                 val gate=remember(edit,pin){NexusDirectorReview.gate(pin,edit)}
                 var consent by remember(gate){mutableStateOf<String?>(null)}

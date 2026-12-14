@@ -307,6 +307,13 @@ class NexusControlLibraryConsentActivity : ComponentActivity() {
                 request.feedback?.let { f ->
                     Text("Correct only shot " + (request.shots.indexOfFirst { it.id == f.getString("shot") } + 1) +
                         " · prior asset " + f.getString("asset") + "\nIntegration " + f.getString("integration"))
+                    f.optJSONObject("repair")?.let { bound ->
+                        val area = E04Repair.read(bound)
+                        Text("Only parent pixels x " + area.left + "–" + (area.right-1) + ", y " + area.top +
+                            "–" + (area.bottom-1) + " during frames " + area.first + "–" + (area.until-1) +
+                            " of that shot can change. Other pixels must match the parent.")
+                        area.threshold?.let { minimum -> Text("Further narrow to learned edit scores ≥ " + minimum + " / 255.") }
+                    }
                     Text("Observed: " + f.getString("observed") + "\nDiagnostics: " + f.getString("diagnostics") +
                         "\nViolated: " + f.getString("violated") + "\nCorrection: " + f.getString("correction"))
                 }
@@ -322,7 +329,7 @@ class NexusControlLibraryConsentActivity : ComponentActivity() {
                     Text("Astra project · " + review.local.single().second)
                     val asset = checkNotNull(review.output)
                     Text("${result.codec.w} × ${result.codec.h} · ${result.codec.count} frames · ${asset.length} bytes" +
-                        "\n" + asset.digest + "\nOut-of-view pixels across all frames: " + result.record.getLong("coverageGaps"))
+                        "\n" + asset.digest + "\nOut-of-view samples before any protected pixels are restored: " + result.record.getLong("coverageGaps"))
                     AnimationPlayback(review.edition, result.record.getString("plan"), 0, !busy)
                     Text("Control can read the displayed output and signed editable shot list, including this brief, camera, exact dependency IDs and hashes, generation evidence and limitations. No originals, model bytes, write access or permission to train.")
                 } else {

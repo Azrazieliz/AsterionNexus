@@ -66,12 +66,14 @@ internal data class E04Take(
     val recall:Double=0.25,
     val reviseOnly:String?=null,
     val brief:String?=null,
-    val cues:List<E04Cue> = emptyList()
+    val cues:List<E04Cue> = emptyList(),
+    val repair:E04Repair?=null
 ) {
     fun json():JSONObject=JSONObject().put("project",project).put("sequence",sequence).put("name",name)
         .put("parent",parent).put("fps",fps).put("seed",seed).put("shots",JSONArray(shots.map{it.json()}))
         .put("knowledge",JSONArray(knowledge)).put("reference",reference?.json()).put("recall",recall).put("reviseOnly",reviseOnly).put("brief",brief)
         .apply{if(cues.isNotEmpty())put("cues",JSONArray(cues.map{it.json()}))}
+        .put("repair",repair?.json())
     val mixRate:Int get()=maxOf(48000,cues.maxOfOrNull{it.sound.rate}?:0)
     fun check():Int {
         require(NexusCorpusProtocol.uuid.matches(sequence)&&name.isNotBlank()&&seed.isNotBlank()){"Name the sequence"}
@@ -80,6 +82,7 @@ internal data class E04Take(
         require(knowledge.all{NexusCorpusProtocol.sha.matches(it)}&&knowledge.distinct().size==knowledge.size)
         require(listOfNotNull(parent,brief).all{NexusCorpusProtocol.sha.matches(it)})
         if(reviseOnly!=null)require(parent!=null&&shots.any{it.id==reviseOnly})
+        if(repair!=null){require(reviseOnly!=null);repair.check(shots.single{it.id==reviseOnly}.frames)}
         val total=shots.fold(0){n,shot->shot.check();Math.addExact(n,shot.frames)}
         val identities=mutableMapOf<String,E04Artwork>()
         for(shot in shots)for(layer in shot.layers){
@@ -117,7 +120,7 @@ internal data class E04Take(
             return E04Take(doc.getString("project"),doc.getString("sequence"),doc.getString("name"),
                 value("parent"),doc.getInt("fps"),doc.getString("seed"),List(rows.length()){E04Shot.read(rows.getJSONObject(it))},
                 List(selected.length()){selected.getString(it)},doc.optJSONObject("reference")?.let{E04Artwork.read(it)},doc.getDouble("recall"),value("reviseOnly"),value("brief"),
-                List(cues.length()){E04Cue.read(cues.getJSONObject(it))}).also{it.check()}
+                List(cues.length()){E04Cue.read(cues.getJSONObject(it))},doc.optJSONObject("repair")?.let{E04Repair.read(it)}).also{it.check()}
         }
     }
 }

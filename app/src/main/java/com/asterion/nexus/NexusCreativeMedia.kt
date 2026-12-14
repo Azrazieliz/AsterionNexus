@@ -215,6 +215,10 @@ internal object NexusCreativeMedia {
                             }
                         })
                     }
+                    result.record.getJSONArray("shotEvidence").getJSONObject(index).optJSONObject("repair")?.let{guard->
+                        cut.put("repair",NexusAnimationRepair.summary(guard,shot.frames))
+                            .put("visibilityScope","candidate-before-protection")
+                    }
                     shot.writing?.let{selection->
                         val evidence=result.record.getJSONArray("shotEvidence").getJSONObject(index).getJSONObject("writing")
                         cut.put("writing",NexusAnimationWriting.publish(selection,evidence))

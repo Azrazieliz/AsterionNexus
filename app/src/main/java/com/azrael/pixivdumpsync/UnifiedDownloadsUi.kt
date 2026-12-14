@@ -379,7 +379,7 @@ object UnifiedDownloadsUi {
         }
     }
 
-    internal data class VideoRecord(val shown:Video,val entry:NexusQueueEntry)
+    internal data class VideoRecord(val shown:Video,val entry:NexusQueueEntry,val stage:String?)
     internal data class VideoWindow(val records:List<VideoRecord>,val previous:VideoHistory.Anchor?,val next:VideoHistory.Anchor?)
 
     /** One source ledger, one projection and the same job-specific controls.
@@ -390,7 +390,7 @@ object UnifiedDownloadsUi {
             val page=VideoHistory.page(db,group,after,hidden)
             val rows=mutableListOf<Row>()
             rows.addVideoRows(a,page.rows,db.liveRunningIds())
-            VideoWindow(rows.map{VideoRecord(checkNotNull(it.video),project(it))},page.previous,page.next)
+            VideoWindow(rows.map{VideoRecord(checkNotNull(it.video),project(it),it.transferStage)},page.previous,page.next)
         }
 
     internal fun currentVideo(a:Activity,expected:VideoRecord,savedChanged:()->Unit):NexusQueueEntry=VideoDb(a).use{db->

@@ -59,7 +59,7 @@ internal class NexusSoundForeground private constructor(private val selected: Re
             }
             val sources = studies(c, selected, permit, signal)
             val pin = NexusSoundIntake.inspect(sources, permit.boundaries, permit.heldOut, permit.scopeSha,permit.maximumStorageBytes)
-            NexusCreatorSpans.admit(c.noBackupFilesDir.canonicalFile,pin.job,permit.maximumStorageBytes)
+            NexusCreatorSpans.review(c,"E05",pin.job,permit.maximumStorageBytes,signal)
             signal.throwIfCanceled()
             require(permit.current(System.currentTimeMillis()))
             return Review(owner, sheet, selected, sources.map { it.reference }, permit, pin)

@@ -26,7 +26,7 @@ import kotlin.concurrent.thread
 
 /** First-class VideoFlow commands. Its original VideoDb, yt-dlp,
  * downloader services, cookies and transfer state remain untouched.
- * No VideoFlow legacy MainActivity is required for any operation.
+ * Shared by the primary shell and private compatibility destinations.
  */
 internal object UnifiedVideoFlowFeatures {
     private val ui=NocturneDesign
@@ -34,7 +34,7 @@ internal object UnifiedVideoFlowFeatures {
         if(!a.isFinishing&&!a.isDestroyed)Toast.makeText(a,s,Toast.LENGTH_LONG).show()
     }
     private fun edit(a:Activity,hint:String,value:String="")=EditText(a).apply {
-        this.hint=hint;setText(value);textSize=14f
+        this.hint=hint;setText(value);textSize=14f;minHeight=ui.px(a,48)
         setTextColor(ui.white);setHintTextColor(ui.secondary)
         background=ui.shape(a,ui.raised,12)
         setPadding(ui.px(a,12),ui.px(a,10),ui.px(a,12),ui.px(a,10))
@@ -50,32 +50,74 @@ internal object UnifiedVideoFlowFeatures {
             LinearLayout.LayoutParams(0,-2,1f).apply{leftMargin=ui.px(a,8)})
         p.addView(row,ui.lp(a,7))
     }
-    fun urlEntry(a:Activity,p:LinearLayout){
-        val card=ui.card(a,12)
-        card.addView(ui.text(a,"Download an exact video",16f,ui.white,true))
-        card.addView(ui.text(a,"Select a published original video URL. "+
-            "The file is not marked saved until real bytes and media validation succeed.",
-            11f,ui.secondary),ui.lp(a,5))
-        val url=edit(a,"https://site.example/watch/selected-original")
-        card.addView(url,ui.lp(a,7))
-        action(a,card,"ADD VIDEO TO DOWNLOADS"){
+    fun urlEntry(a:Activity,p:LinearLayout,initial:String="",onDraft:(String)->Unit={},onAccepted:()->Unit={}){
+        val card=LinearLayout(a).apply{orientation=LinearLayout.VERTICAL}
+        card.addView(ui.text(a,"One video",18f,ui.white,true))
+        card.addView(ui.text(a,"Enter the public video page. A saved receipt requires the complete original. Reviewing a link never enables monitoring.",
+            13f,ui.secondary),ui.lp(a,5))
+        val url=edit(a,"Video page or file link",initial).apply{
+            setSingleLine(true)
+            isSaveEnabled=false
+            addTextChangedListener(object:android.text.TextWatcher{
+                override fun beforeTextChanged(s:CharSequence?,start:Int,count:Int,after:Int){}
+                override fun onTextChanged(s:CharSequence?,start:Int,before:Int,count:Int){}
+                override fun afterTextChanged(s:android.text.Editable?){onDraft(s.toString())}
+            })
+        }
+        card.addView(url,ui.lp(a,10))
+        var submitting=false
+        pair(a,card,"Review link","Paste",{
+            val selected=url.text.toString().trim()
+            if(selected.isBlank())url.error="Enter a link"
+            else if(!submitting){
+                if(a is com.asterion.nexus.NexusPremiumHomeActivity)a.reviewLink(selected)
+                else a.startActivity(com.asterion.nexus.NexusSharedLink.forward(a,
+                    Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_TEXT,selected)))
+            }
+        },{
+            if(!submitting){
+                val text=runCatching{
+                    val clipboard=a.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    clipboard.primaryClip?.takeIf{it.itemCount>0}?.getItemAt(0)?.text?.toString()
+                }.getOrNull()
+                if(text.isNullOrBlank())notice(a,"No text available to paste")else url.setText(text.trim())
+            }
+        })
+        action(a,card,"Queue this public video page"){
             val link=url.text.toString().trim()
-            if(!WebDiscovery.isUrl(link))notice(a,"Enter a valid HTTP(S) video URL")
-            else{
-                val added=VideoDb(a).use{it.addVideo(link,link)}
-                if(!added)notice(a,"Video already tracked; check Downloads")
-                else if(!AppPower.enabled(a))
-                    notice(a,"Video queued. Resume the app to download.")
-                else if(VideoEngine.launch(a,false))notice(a,"Video queued; worker requested")
-                else notice(a,"Video queued; worker scheduling unavailable")
-                if(added)url.text.clear()
+            if(submitting)return@action
+            val route=com.asterion.nexus.NexusSelectedLink.plan(link)
+            if(route.route!=com.asterion.nexus.NexusSelectedLink.Route.NATIVE||route.kind!="video"){
+                url.error="Use Review link for direct files, signed links or a different source."
+                return@action
+            }
+            submitting=true;url.isEnabled=false
+            val app=a.applicationContext
+            thread(name="nexus-video-admit"){
+                val result=runCatching{
+                    val added=VideoDb(app).use{it.addVideo(link,link)}
+                    val feedback=when{
+                        !added->"Video not added. Check existing jobs in Video history."
+                        !AppPower.enabled(app)->"Video queued. Resume Nexus to download."
+                        VideoEngine.launch(app,false)->"Video queued; worker requested."
+                        else->"Video queued; worker scheduling unavailable."
+                    }
+                    added to feedback
+                }
+                a.runOnUiThread{
+                    submitting=false;url.isEnabled=true
+                    if(!card.isAttachedToWindow||a.isFinishing||a.isDestroyed)return@runOnUiThread
+                    result.onSuccess{(added,note)->
+                        notice(a,note)
+                        if(added){if(url.text.toString().trim()==link)url.text.clear();onAccepted()}
+                    }.onFailure{notice(a,"Admission could not be confirmed. Inspect Video history before retrying.")}
+                }
             }
         }
-        action(a,card,"Browse video job history"){
-            a.startActivity(com.asterion.videoflow.MainActivity.history(a))
-        }
+        action(a,card,"Browse video job history"){a.startActivity(com.asterion.videoflow.MainActivity.history(a))}
         p.addView(card,ui.lp(a,10))
     }
+
     fun sources(a:Activity,p:LinearLayout,refresh:()->Unit) {
         val card=ui.card(a,12)
         card.addView(ui.text(a,"Monitored video sources",
@@ -235,6 +277,13 @@ internal object UnifiedVideoFlowFeatures {
         showPage(0L,emptyList())
     }
     fun settings(a:Activity,p:LinearLayout){
+        if(a is com.asterion.nexus.NexusPremiumHomeActivity){
+            // The dedicated host owns the original document-picker callback.
+            action(a,p,"Video settings & diagnostics"){
+                a.startActivity(com.asterion.videoflow.MainActivity.settings(a))
+            }
+            return
+        }
         val details=LinearLayout(a).apply{orientation=LinearLayout.VERTICAL;visibility=View.GONE}
         val toggle=ui.action(a,"Video settings & diagnostics",false){}
         toggle.setOnClickListener{
@@ -244,7 +293,7 @@ internal object UnifiedVideoFlowFeatures {
         }
         p.addView(toggle,ui.lp(a,8));p.addView(details,ui.lp(a,0))
     }
-    private fun settingsBody(a:Activity,p:LinearLayout) {
+    internal fun settingsBody(a:Activity,p:LinearLayout) {
         val options=a.getSharedPreferences("video_options",0)
         val prefs=ui.card(a,13)
         prefs.addView(ui.text(a,"Video download settings",18f,ui.white,true))
@@ -269,11 +318,12 @@ internal object UnifiedVideoFlowFeatures {
 
         val network=ui.card(a,13)
         network.addView(ui.text(a,"Video site network routes",18f,ui.white,true))
-        val host=edit(a,"Publisher site URL","https://www.eporner.com/")
+        network.addView(ui.text(a,"New acquisitions use an authorized Android VPN by default. Choose a site before changing its route.",13f,ui.secondary),ui.lp(a,6))
+        val host=edit(a,"Publisher site URL")
         network.addView(host,ui.lp(a,8))
         val mode=Spinner(a).apply{
             adapter=ArrayAdapter(a,android.R.layout.simple_spinner_dropdown_item,
-                listOf("Direct","Require Android VPN","HTTP proxy","SOCKS5 proxy"))
+                listOf("Android VPN for acquisitions","Android VPN for all site requests","HTTP proxy","SOCKS5 proxy"))
         }
         network.addView(mode,ui.lp(a,8))
         val proxy=edit(a,"Proxy hostname or address")
@@ -284,7 +334,13 @@ internal object UnifiedVideoFlowFeatures {
         network.addView(port,ui.lp(a,7))
         pair(a,network,"LOAD SITE ROUTE","SAVE SITE ROUTE",
             {
-                val route=NetworkRoute.configured(a,host.text.toString())
+                val route=runCatching{
+                    require(NetworkRoute.siteKey(host.text.toString()).isNotBlank())
+                    NetworkRoute.configured(a,host.text.toString())
+                }.getOrElse{
+                    notice(a,"Check the source address, then load the saved route.")
+                    return@pair
+                }
                 mode.setSelection(when(route?.mode){"vpn"->1;"http"->2;"socks5"->3;else->0})
                 proxy.setText(route?.host.orEmpty())
                 port.setText(route?.port?.takeIf{it>0}?.toString().orEmpty())
@@ -301,20 +357,23 @@ internal object UnifiedVideoFlowFeatures {
             {runCatching{a.startActivity(Intent("android.settings.VPN_SETTINGS"))}
                 .onFailure{notice(a,"Open Android VPN Settings")}},
             {
+                val address=host.text.toString()
+                if(NetworkRoute.siteKey(address).isBlank()){notice(a,"Choose a source first");return@pair}
                 thread(name="asterion-video-vpn-verify"){
                     val result=runCatching{
-                        NetworkRoute.verifyVpnExit(a.applicationContext,host.text.toString())
+                        NetworkRoute.verifyVpnExit(a.applicationContext,address)
                     }.getOrElse{it.message?:"VPN unavailable"}
-                    a.runOnUiThread{notice(a,result)}
+                    a.runOnUiThread{if(host.isAttachedToWindow&&host.text.toString()==address)notice(a,result)}
                 }
             })
         action(a,network,"TEST SELECTED SITE EXIT IP"){
             val address=host.text.toString()
+            if(NetworkRoute.siteKey(address).isBlank()){notice(a,"Choose a source first");return@action}
             thread(name="asterion-video-route-check"){
                 val result=runCatching{
                     NetworkRoute.compareExitIp(a.applicationContext,address)
                 }.getOrElse{"Exit not verified: "+it.message.orEmpty()}
-                a.runOnUiThread{notice(a,result)}
+                a.runOnUiThread{if(host.isAttachedToWindow&&host.text.toString()==address)notice(a,result)}
             }
         }
         p.addView(network,ui.lp(a,9))
@@ -342,33 +401,49 @@ internal object UnifiedVideoFlowFeatures {
         val taskId=edit(a,"Round Sync COPY task ID",
             options.getInt("cloud_task",-1).takeIf{it>=0}?.toString().orEmpty())
         cloud.addView(taskId,ui.lp(a,8))
-        action(a,cloud,"SAVE VIDEO CLOUD SETTINGS"){
+        action(a,cloud,"Save video cloud settings"){
+            val selected=taskId.text.toString().toIntOrNull()
+            if(toggle.isChecked&&(selected==null||selected<0)){
+                taskId.error="Choose the existing COPY task before enabling handoff"
+                return@action
+            }
             options.edit().putBoolean("cloud_after",toggle.isChecked)
-                .putInt("cloud_task",taskId.text.toString().toIntOrNull()?:-1).apply()
+                .putInt("cloud_task",selected?:-1).apply()
             notice(a,"Cloud handoff settings saved")
         }
         p.addView(cloud,ui.lp(a,9))
 
         val diagnostics=ui.card(a,11)
         diagnostics.addView(ui.text(a,"Crash and transfer diagnostics",17f,ui.white,true))
-        action(a,diagnostics,"SHOW VERIFIED ENGINE DIAGNOSTICS"){
-            val text=runCatching{VideoDiagnosticsReport.create(a)}
-                .getOrElse{"Unable to read diagnostics: "+
-                    VideoDiagnosticsReport.sanitize(it.message.orEmpty())}
-            val viewer=ScrollView(a).apply{
-                addView(ui.text(a,text,12f,ui.white).apply{
-                    setTextIsSelectable(true);setPadding(ui.px(a,14),
-                        ui.px(a,14),ui.px(a,14),ui.px(a,14))
-                })
+        action(a,diagnostics,"Read device diagnostics"){
+            val body=ui.text(a,"Reading the device and transfer records…",13f,ui.white).apply{
+                setTextIsSelectable(true)
+                setPadding(ui.px(a,16),ui.px(a,16),ui.px(a,16),ui.px(a,16))
             }
-            AlertDialog.Builder(a).setTitle("Video download diagnostics")
-                .setView(viewer).setPositiveButton("COPY REPORT"){_,_->
-                    val clipboard=a.getSystemService(Context.CLIPBOARD_SERVICE)
-                        as ClipboardManager
-                    clipboard.setPrimaryClip(
-                        ClipData.newPlainText("Video download diagnostic report",text))
-                    notice(a,"Report copied")
-                }.setNegativeButton("Close",null).show()
+            val dialog=AlertDialog.Builder(a).setTitle("Video download diagnostics")
+                .setView(ScrollView(a).apply{addView(body)})
+                .setPositiveButton("Copy report",null).setNegativeButton("Close",null).show()
+            val copy=dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+            copy.isEnabled=false
+            val app=a.applicationContext
+            val reader=thread(name="nexus-video-diagnostics"){
+                val result=runCatching{VideoDiagnosticsReport.create(app)}
+                a.runOnUiThread{
+                    if(!dialog.isShowing||a.isFinishing||a.isDestroyed)return@runOnUiThread
+                    result.onFailure{body.text="Could not read diagnostics. Close and try again."}
+                        .onSuccess{report->
+                            body.text=report
+                            copy.isEnabled=true
+                            copy.setOnClickListener{
+                                runCatching{
+                                    val clipboard=a.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                    clipboard.setPrimaryClip(ClipData.newPlainText("Video download diagnostic report",report))
+                                }.onSuccess{notice(a,"Report copied")}.onFailure{notice(a,"Could not copy report")}
+                            }
+                        }
+                }
+            }
+            dialog.setOnDismissListener{reader.interrupt()}
         }
         p.addView(diagnostics,ui.lp(a,9))
     }

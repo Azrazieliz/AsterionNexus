@@ -391,3 +391,29 @@ context commitment, counts and exact producing edition. It does not echo
 the script, private result locator or learned features. Literal storage stays
 in Writing. Replacing a section or reselecting a different document revision
 requires an explicit new plan; unrelated protected cuts remain byte-exact.
+
+#### Protected in-shot repairs
+
+A staged /2 `revise-shot` request may additionally include a `repair` inside
+`feedback` with exactly the following integer fields: width, height of the
+previous delivered pixel grid, first, until (shot-local frame range), left,
+top, right, bottom (output pixel bounds), and optionally threshold (1–255).
+All intervals are zero-based, first inclusive and last exclusive. The
+original delivery, asset and integration digests must match as usual.
+Omitting this object retains the original whole-shot correction behavior.
+
+Only the specified rectangle during that interval can change. If threshold
+is present, the acquired E04 edit-localization head observes each exact
+original frame under the new direction. Round sigmoid × 255 to nearest;
+scores below the threshold are additionally protected. This can never
+expand the owner's scope. All protected RGBA bytes are copied from the
+parent and checked before lossless output readback. A stale parent, an
+empty permitted set, zero protected pixels or a no-op correction is not
+a new delivery. Keep the previous revision and narrow or change the brief.
+
+The shot repair receipt commits to the pre-lock proposal, the binary edit
+mask in row-major frame order (0 or 1 per pixel), ordered protected bytes,
+the optional probability samples, and counts of editable, changed and
+protected pixels. Projected visibility and gap statistics for such a cut
+are **before** protection; use actual media for final visual judgement.
+No automatic acceptance, requalification or learning follows.

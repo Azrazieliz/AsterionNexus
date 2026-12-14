@@ -49,6 +49,27 @@ internal class NexusCreatorSpans(private val root: File, create: Boolean = true)
          * Already retained spans count towards the same job's fixed grant so
          * reopening a partially completed job does not require a second copy. */
         fun admit(base: File, job: String, maximum: Long, signal:android.os.CancellationSignal?=null) {
+            capacity(base,job,maximum,signal){_,_->false}
+        }
+
+        /** During review only, permit a potential exact portable restore to
+         * reach native authentication. A selection is never an authorization
+         * or storage credit. Before publishing recovery or writing a sample,
+         * admit() repeats the census against real adopted destination files. */
+        fun review(c:android.content.Context,profile:String,job:String,maximum:Long,signal:android.os.CancellationSignal){
+            capacity(c.noBackupFilesDir.canonicalFile,job,maximum,signal){retained,missing->
+                NexusPortableLearning.potentialOverlap(c,profile,retained,missing,signal)
+            }
+        }
+
+        internal fun shortfall(maximum:Long,occupied:Long,free:Long):Long{
+            range(maximum)
+            if(occupied !in 0L..maximum||free<0L)throw StorageUnavailable()
+            return (maximum-occupied-free).coerceAtLeast(0L)
+        }
+
+        private fun capacity(base:File,job:String,maximum:Long,signal:android.os.CancellationSignal?,
+                             pending:(File,Long)->Boolean){
             range(maximum)
             require(NexusCorpusProtocol.uuid.matches(job) && base.canonicalFile == base && base.isDirectory)
             val retained = File(base, "nexus-creator-components/$job/spans")
@@ -67,7 +88,9 @@ internal class NexusCreatorSpans(private val root: File, create: Boolean = true)
                     }
                 }
             }
-            if (occupied > maximum || maximum - occupied > NexusPhoneBudget.spendable(base)) throw StorageUnavailable()
+            val free=NexusPhoneBudget.spendable(base)
+            val missing=shortfall(maximum,occupied,free)
+            if(missing>0&&(free<MIN_BYTES||!pending(retained,missing)))throw StorageUnavailable()
         }
 
         /** Filesystem measurements for the selected journal only. Hard

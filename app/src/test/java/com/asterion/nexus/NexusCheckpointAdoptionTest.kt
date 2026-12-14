@@ -53,4 +53,12 @@ class NexusCheckpointAdoptionTest {
         assertTrue(runCatching{NexusPortableLearning.branchGrant(3,2)}.isFailure)
         assertTrue(runCatching{NexusPortableLearning.branchGrant(3,Long.MAX_VALUE)}.isFailure)
     }
+
+    @Test fun postRestoreAdmitsOnlyRealDestinationOccupancy(){
+        val limit=61L shl 30;val free=11L shl 30
+        assertEquals(50L shl 30,NexusCreatorSpans.shortfall(limit,0L,free))
+        assertEquals(0L,NexusCreatorSpans.shortfall(limit,50L shl 30,free))
+        assertEquals(1L,NexusCreatorSpans.shortfall(limit,(50L shl 30)-1,free))
+        assertTrue(runCatching{NexusCreatorSpans.shortfall(limit,limit+1,Long.MAX_VALUE)}.isFailure)
+    }
 }

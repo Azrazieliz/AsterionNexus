@@ -64,7 +64,7 @@ internal class NexusCreatorForeground private constructor(
             }
             val sources = read(c, media, permission, signal)
             val pin = NexusCreatorIntake.inspect(sources, permission)
-            NexusCreatorSpans.admit(c.noBackupFilesDir.canonicalFile,pin.job,permission.maximumStorageBytes)
+            NexusCreatorSpans.review(c,"E09",pin.job,permission.maximumStorageBytes,signal)
             signal.throwIfCanceled()
             require(permission.current(System.currentTimeMillis()))
             return Review(owner, sheet, media, permission, pin)

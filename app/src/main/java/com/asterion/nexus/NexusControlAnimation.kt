@@ -81,6 +81,10 @@ internal object NexusControlAnimation {
             val before=NexusIntegratedResults.sequence(c,pin,parent.getString("plan"))
             require(before.take.brief==feedback.getString("parent")&&joined(before).digest==feedback.getString("asset")&&
                 before.take.project==local.single().first)
+            feedback.optJSONObject("repair")?.let{request->
+                val shot=before.take.shots.single{it.id==feedback.getString("shot")}
+                E04Repair.read(request).check(shot.frames,before.codec.w,before.codec.h)
+            }
             pin to before.take
         }else{
             if(exists(original))require(load(original).getString("brief")==q.digest){"Use a signed correction for this sequence"}
@@ -180,6 +184,10 @@ internal object NexusControlAnimation {
                 val facts=JSONObject().put("id",shot.id).put("frames",shot.frames)
                     .put("coverageGaps",count(row,"coverageGaps")).put("rgbaSha256",digest(row,"rgbaSha256"))
                     .put("plateSha256",digest(row,"plateSha256"))
+                row.optJSONObject("repair")?.let{repair->
+                    facts.put("repair",NexusAnimationRepair.summary(repair,shot.frames))
+                        .put("visibilityScope","candidate-before-protection")
+                }
                 shot.writing?.let{beat->
                     facts.put("writing",NexusAnimationWriting.publish(beat,row.getJSONObject("writing")))
                 }

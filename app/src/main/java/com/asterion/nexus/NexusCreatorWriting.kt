@@ -66,7 +66,7 @@ internal object NexusCreatorWriting {
         val selected = originals.toList()
         val raw = read(c, selected, signal).map { checkNotNull(it.sample) }
         val pin = NexusWritingIntake.inspect(selected.map { it.toString() }, raw, boundaries,maximumStorageBytes)
-        NexusCreatorSpans.admit(c.noBackupFilesDir.canonicalFile,pin.job,maximumStorageBytes)
+        NexusCreatorSpans.review(c,"E07",pin.job,maximumStorageBytes,signal)
         signal.throwIfCanceled()
         return Selection(selected, boundaries, pin)
     }

@@ -104,6 +104,10 @@ import kotlinx.coroutines.*
                 append(if(movie==null)"no audio" else "timed stereo")
                 if(target!=null){
                     val shotEvidence=saved.record.getJSONArray("shotEvidence").getJSONObject(target)
+                    shotEvidence.optJSONObject("repair")?.let{scope->
+                        append("\n"+scope.getLong("changed")+" changed pixels · "+scope.getLong("protected")+" protected")
+                        append("\nVisibility figures below describe the candidate before the region lock.")
+                    }
                     shotEvidence.optJSONObject("surface")?.let{surface->
                         append("\n3D "+surface.getString("id").take(6)+" · ")
                         if(surface.getLong("sampled")==0L)append("no visible face samples")

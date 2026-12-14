@@ -131,6 +131,7 @@ internal object NexusAnimationSequence {
             val parent=take.reviseOnly?.let{
                 val saved=NexusIntegratedResults.sequence(c,pin,checkNotNull(take.parent))
                 take.checkTarget(saved.take)
+                take.repair?.check(take.shots.single{it.id==take.reviseOnly}.frames,width,height)
                 require(saved.codec.w==width&&saved.codec.h==height&&p.same(saved.record.getJSONObject("layout"),layout))
                 require(p.canonical(saved.record.getJSONArray("knowledge"))==p.canonical(closure)){"The original Knowledge closure changed"}
                 NexusIntegratedResults.verify(saved.file,saved.saved,signal)
@@ -180,6 +181,7 @@ internal object NexusAnimationSequence {
                         done+=shot.frames
                         continue
                     }
+                    val guard=take.repair?.let{NexusAnimationRepair(it,shot.frames)}
                     val writing=shot.writing?.let{NexusAnimationWriting.Evidence(it)}
                     val script=shot.writing?.let{scripts.resolve(it).put("duration",shot.frames)}
                     val stage=E04Stage.prepare(c,shot,take.project,width,height,windowBytes,signal)
@@ -229,13 +231,23 @@ internal object NexusAnimationSequence {
                             val missingPixels=missing.getLong(j)
                             require(missingPixels in 0 until stride.toLong()/4)
                             gaps=Math.addExact(gaps,missingPixels)
-                            prior?.next()
-                            emit(pixels.copyOfRange(stride*j,stride*(j+1)))
+                            val parentFrame=prior?.next()
+                            val frame=pixels.copyOfRange(stride*j,stride*(j+1))
+                            if(guard!=null){
+                                val original=checkNotNull(parentFrame)
+                                val mask=if(guard.scope.needsMask(offset+j)){
+                                    NexusPhoneBudget.ready(c,signal)
+                                    NexusAnimationRepair.localize(base,shot,offset+j,original,script,::invoke)
+                                }else null
+                                guard.enforce(offset+j,original,frame,mask){signal.throwIfCanceled()}
+                            }
+                            emit(frame)
                         }
                         done+=count;offset+=count
                     }
                     unseen=Math.addExact(unseen,gaps)
                     shotEvidence.put(JSONObject().put("id",shot.id).put("frames",shot.frames)
+                        .put("repair",guard?.evidence(checkNotNull(parent).saved.sha))
                         .put("writing",writing?.result())
                         .put("stage",stage?.evidence(shot.frames)).put("surface",mesh?.evidence(shot.frames,signal))
                         .put("coverageGaps",gaps).put("rgbaSha256",p.hex(content.digest()))
@@ -267,7 +279,7 @@ internal object NexusAnimationSequence {
             val id=NexusIntegratedResults.retainSequence(c,pin,animation,take.name,record,signal)
             store.write(File(store.directory(base,"published"),key),p.utf8(id))
             animation.delete()
-            if(unseen>0)report("$unseen pixels fell outside the scene across the sequence and are transparent.")
+            if(unseen>0)report("$unseen projected samples fell outside the scene before any protected pixels were restored.")
         }
         key
     }

@@ -47,7 +47,8 @@ internal object NexusControlCreativeBrief {
             require((target==null)==(prior==null))
             val base=E04Take(project=local,sequence=sequence,name=body.getString("name"),parent=prior?.let{p.digest(it.json())},
                 seed=body.getString("seed"),fps=body.getInt("fps"),shots=shots,knowledge=sources.map{it.getString("sha256")},
-                recall=body.getDouble("recall"),reviseOnly=target,brief=digest)
+                recall=body.getDouble("recall"),reviseOnly=target,brief=digest,
+                repair=feedback?.optJSONObject("repair")?.let{E04Repair.read(it)})
             val take=if(staging==null){require(bindings.isEmpty());base}else staging.applyTo(base,bindings)
             if(prior!=null){
                 take.checkTarget(prior)
@@ -135,7 +136,11 @@ internal object NexusControlCreativeBrief {
         if(feedback==null)require(body.get("action")=="create"&&revision==1)
         else{
             require(revision>=2)
-            feedback.fields("parent","delivery","asset","integration","shot","diagnostics","observed","violated","correction")
+            val fields=listOf("parent","delivery","asset","integration","shot","diagnostics","observed","violated","correction")
+            if(extended&&feedback.has("repair")){
+                feedback.fields(*(fields+"repair").toTypedArray())
+                E04Repair.read(feedback.getJSONObject("repair"))
+            }else feedback.fields(*fields.toTypedArray())
             for(field in listOf("parent","delivery","asset","integration"))require(p.sha.matches(feedback.clean(field)))
             for(field in listOf("diagnostics","observed","violated","correction"))feedback.clean(field)
             require(p.uuid.matches(feedback.clean("shot")))

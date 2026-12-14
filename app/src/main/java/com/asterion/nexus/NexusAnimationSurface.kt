@@ -189,27 +189,13 @@ internal class NexusAnimationSurface private constructor(
             require(surface.getInt("total")==triangles&&surface.getInt("consumed") in 1..triangles)
             require(p.sha.matches(surface.getString("camera"))&&p.sha.matches(surface.getString("geometry")))
             if(mesh.planted&&surface.getInt("consumed")==triangles)require(surface.getBoolean("anchorObserved"))
-            require(frames.sha(frames.unpack(surface.getString("data"),extent))==surface.getString("sha256"))
             return surface
         }
-        fun remember(surface:JSONObject){
-            val envelope=JSONObject().put("scope",scope).put("surface",surface)
-                .put("checksum",p.digest(scope+":"+surface.toString()))
-            val payload=p.utf8(envelope.toString())
-            require(payload.size<=2L*extent+4096&&NexusPhoneBudget.spendable(directory)>payload.size)
-            val out=cache.startWrite()
-            try{out.write(payload);cache.finishWrite(out)}catch(e:Throwable){cache.failWrite(out);throw e}
-        }
+        fun remember(surface:JSONObject)=NexusAnimationSurfaceCache.write(cache,directory,scope,surface,extent,signal)
         var previous=if(path.exists()||File(path.path+".bak").exists())try{
-            cache.openRead().use{reader->
-                require(reader.channel.size() in 1L..(2L*extent+4096))
-                val row=JSONObject(reader.readBytes().toString(Charsets.UTF_8))
-                require(row.getString("scope")==scope)
-                val surface=row.getJSONObject("surface")
-                require(row.getString("checksum")==p.digest(scope+":"+surface.toString()))
-                checked(surface)
-            }
-        }catch(_:Exception){null}else null
+            checked(NexusAnimationSurfaceCache.read(cache,scope,extent,signal))
+        }catch(cancel:android.os.OperationCanceledException){throw cancel}
+        catch(_:Exception){null}else null
         var first=previous?.getInt("consumed")?:0
         if(first<triangles){
             // Bound a page by current working memory and the request's
@@ -240,11 +226,16 @@ internal class NexusAnimationSurface private constructor(
                     }
                     require(reply.getString("meshSha256")==mesh.sha&&reply.getString("pageSha256")==sha)
                     val surface=checked(reply.getJSONObject("surface"))
-                    require(surface.getInt("consumed")==first+n)
-                    first+=n
-                    previous=surface
+                    val ending=first+n
+                    require(surface.getInt("consumed")==ending)
                     val now=android.os.SystemClock.elapsedRealtime()
-                    if(first==triangles||now-lastSaved>=1500L){remember(surface);lastSaved=now}
+                    if(ending==triangles||now-lastSaved>=1500L){
+                        // The streamed write already verifies the complete
+                        // pixel hash before promoting the atomic checkpoint.
+                        remember(surface);lastSaved=now
+                    }else NexusAnimationSurfaceCache.verify(surface,extent,signal)
+                    first=ending
+                    previous=surface
                 }
             }
         }

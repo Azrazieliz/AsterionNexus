@@ -229,6 +229,35 @@ internal object NexusPortableLearning {
             }
         }
     }
+    /** A read-only preflight estimate, not evidence or authority. Check
+     * potential same-profile aliases not already present in this exact job.
+     * Protected operations still verify all bytes, permissions and budgets. */
+    internal fun potentialOverlap(c:Context,profile:String,retained:File,shortfall:Long,signal:CancellationSignal):Boolean{
+        requireProfile(profile)
+        require(shortfall>0L&&retained.canonicalFile==retained)
+        val base=File(c.noBackupFilesDir.canonicalFile,"nexus-portable-learning")
+        if(!base.isDirectory||base.canonicalFile!=base)return false
+        val choice=selection(c,profile)?:return false
+        val selected=file(base,choice.getString("capsule"))
+        if(!Files.isDirectory(selected.toPath(),LinkOption.NOFOLLOW_LINKS))return false
+        var need=shortfall
+        Files.newDirectoryStream(selected.toPath(),"acquisition-span-*").use{entries->
+            for(path in entries){
+                signal.throwIfCanceled()
+                val name=path.fileName.toString()
+                if(!p.sha.matches(name.removePrefix("acquisition-span-"))||
+                    !Files.isRegularFile(path,LinkOption.NOFOLLOW_LINKS))return false
+                if(Files.notExists(File(retained,name).toPath(),LinkOption.NOFOLLOW_LINKS)){
+                    val bytes=Files.size(path)
+                    if(bytes !in 1L..MAX_STORAGE)return false
+                    if(bytes>=need)return true
+                    need-=bytes
+                }
+            }
+        }
+        return false
+    }
+
     fun selected(c:Context,profile:String):String?=selection(c,profile)?.let{"Exact optimizer checkpoint selected for ${it.getString("sourceRevision")}"}
     fun clearSelection(c:Context,profile:String){NexusIntegratedExecutables.learningLease(c,profile){
         AtomicFile(file(root(c),"$profile.selection.json")).delete();sync(root(c))

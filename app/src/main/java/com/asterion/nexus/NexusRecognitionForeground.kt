@@ -43,7 +43,7 @@ internal class NexusRecognitionForeground private constructor(
             files.forEach { signal.throwIfCanceled(); NexusRetainedRead.retain(c, it) }
             val raw = read(c, image, observations, signal)
             val pin = NexusRecognitionIntake.inspect(files.map { it.toString() }, raw, limits,maximumStorageBytes)
-            NexusCreatorSpans.admit(c.noBackupFilesDir.canonicalFile,pin.job,maximumStorageBytes)
+            NexusCreatorSpans.review(c,"E08",pin.job,maximumStorageBytes,signal)
             signal.throwIfCanceled()
             return Review(image, observations, limits, pin)
         }

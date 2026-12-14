@@ -763,9 +763,10 @@ internal object NexusCreatorTraining {
         val id = NexusGenesisWriting.admit(reviewed, false)
         approve()
         val maximum=NexusCreatorSpans.approvedMaximum(reviewed)
-        NexusCreatorSpans.admit(c.noBackupFilesDir.canonicalFile,id,maximum,signal)
+        NexusCreatorSpans.review(c,"E07",id,maximum,signal)
         val journal = Journal(c, id, fullWriting = true)
         val recovered=journal.recover(c,"E07",maximum,signal)
+        NexusCreatorSpans.admit(c.noBackupFilesDir.canonicalFile,id,maximum,signal)
         val signed=journal.staged(0)?.json()
         val campaign=NexusImprovementCampaign.claim(c,reviewed,signed,signal)
         NexusLearningExperiment.bind(reviewed,signed,campaign)
@@ -951,11 +952,12 @@ internal object NexusCreatorTraining {
             signal.throwIfCanceled()
         }
         authorize()
-        NexusCreatorSpans.admit(c.noBackupFilesDir.canonicalFile,id,maximum,signal)
+        NexusCreatorSpans.review(c,route.profile,id,maximum,signal)
         val drafts = NexusCreatorDrafts(c, id)
         return drafts.exclusive {
             val journal = Journal(c,id,full=route)
             val recovered=journal.recover(c,route.profile,maximum,signal)
+            NexusCreatorSpans.admit(c.noBackupFilesDir.canonicalFile,id,maximum,signal)
             val signedRequest=journal.staged(0)
             val selection=signedRequest?.json()?.getJSONObject("authority")
             val reviewed=if(intake is NexusVisualForeground){

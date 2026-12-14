@@ -59,7 +59,7 @@ internal object NexusLearningRecovery {
         return portable
     }
     fun recover(c:Context,profile:String,job:String,spans:File,enrolledKey:PublicKey,maximum:Long,signal:CancellationSignal):ByteArray{
-        NexusCreatorSpans.admit(c.noBackupFilesDir.canonicalFile,job,maximum)
+        NexusCreatorSpans.review(c,profile,job,maximum,signal)
         val current=checkNotNull(NexusIntegratedExecutables.current(c,profile,signal)){
             "No authenticated embedded learned edition is available for recovery"
         }
@@ -69,6 +69,7 @@ internal object NexusLearningRecovery {
         require(NexusCorpusProtocol.uuid.matches(job)&&spans==expected&&spans.canonicalFile==expected)
         require(spans.isDirectory||spans.mkdirs()||spans.isDirectory)
         val portable=NexusPortableLearning.prepare(c,current,job,spans,enrolledKey,maximum,signal)
+        if(portable==null)NexusCreatorSpans.admit(c.noBackupFilesDir.canonicalFile,job,maximum,signal)
         val grant=JSONObject().put("schema",if(portable==null)"asterion.embedded-learning-recovery-grant/1"
                 else "asterion.portable-learning-recovery-grant/1")
             .put("directory",spans.absolutePath).put("job",job).put("profile",profile)
@@ -101,6 +102,10 @@ internal object NexusLearningRecovery {
                     receipt.getLong("maximumStorageBytes")==maximum)
                 if(portable!=null)require(receipt.getJSONObject("reenrollment").getString("enrolledSignerSha256")==
                     NexusGenesisInput.sha(enrolledKey.encoded))
+                // Count only independently verified, actually adopted files.
+                // If sharing failed or another task spent the free volume,
+                // the signed origin must not be published on an estimate.
+                NexusCreatorSpans.admit(c.noBackupFilesDir.canonicalFile,job,maximum,signal)
                 NexusIntegratedExecutables.recoveredOrigin(c,current.binding,receipt,signal)
                 signal.throwIfCanceled();raw
             }finally{signal.setOnCancelListener(null)}

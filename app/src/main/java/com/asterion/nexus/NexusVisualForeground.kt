@@ -60,7 +60,7 @@ internal class NexusVisualForeground private constructor(
                 chosen.distinct().size == chosen.size && chosen.all { NexusCreatorWriting.local(c, it) })
             chosen.forEach { signal.throwIfCanceled(); NexusRetainedRead.retain(c, it) }
             val opened = open(c, mode, chosen, trusted, signal,maximumStorageBytes)
-            NexusCreatorSpans.admit(c.noBackupFilesDir.canonicalFile,opened.pin.job,maximumStorageBytes)
+            NexusCreatorSpans.review(c,mode.code,opened.pin.job,maximumStorageBytes,signal)
             return Review(mode, chosen, trusted, opened.roster, opened.pin, opened.selection.boundaries,
                 opened.selection.notBefore, opened.selection.expires)
         }

@@ -61,7 +61,7 @@ internal class NexusVoiceForeground private constructor(
             }
             val sources = read(c, speech, singing, permission, signal)
             val pin = NexusVoiceIntake.inspect(sources, permission)
-            NexusCreatorSpans.admit(c.noBackupFilesDir.canonicalFile,pin.job,permission.maximumStorageBytes)
+            NexusCreatorSpans.review(c,"E06",pin.job,permission.maximumStorageBytes,signal)
             signal.throwIfCanceled()
             require(permission.current(System.currentTimeMillis()))
             return Review(owner, sheet, speech, singing, permission, pin)
