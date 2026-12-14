@@ -164,25 +164,6 @@ class AsterionHomeActivity:Activity(){
             if(::body.isInitialized)render()
             return
         }
-        if(requestCode==5220){
-            val document=data?.data
-            if(resultCode==RESULT_OK && document!=null){
-                kotlin.concurrent.thread(name="asterion-rounder-inventory-import"){
-                    val result=runCatching{
-                        contentResolver.openInputStream(document)?.use{
-                            RounderInventoryIndex.importSnapshot(this,it)
-                        }?:error("Cannot read selected inventory")
-                    }
-                    runOnUiThread{
-                        result.onSuccess{count->
-                            toast("Rounder review hints: "+count+". Match Library editions before skipping volumes.")
-                        }.onFailure{toast("Inventory import failed: "+it.message)}
-                        if(::body.isInitialized)render()
-                    }
-                }
-            }
-            return
-        }
         if(requestCode==5210) {
             if(resultCode==RESULT_OK && data?.data!=null)
                 GamePortPlanner.inspect(this,data.data!!,
@@ -1068,10 +1049,7 @@ class AsterionHomeActivity:Activity(){
             },5221)
         },8)
         put(inventory,button("Import Rounder inventory hints"){
-            startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply{
-                type="application/json"
-                addCategory(Intent.CATEGORY_OPENABLE)
-            },5220)
+            RounderInventoryReviewActivity.open(this)
         },6)
         put(body,inventory,10)
         // Every original VideoFlow configuration, diagnostic and session

@@ -29,10 +29,7 @@ internal object NexusEpubSourceSlices {
     data class Scope(val remote:NexusRegistry.RemoteLocation,val key:String)
 
     fun scope(registry:NexusRegistry,item:NexusRegistry.Item):Scope? {
-        val remote=(if(item.sourceKind=="cloud-verified")registry.exactVerifiedCloudLocation(item)
-            else registry.evictedLocation(item))?:return null
-        if(remote.length!=item.length||remote.sha256!=item.sha256||remote.fsId<=0||
-            !remote.md5.matches(Regex("[0-9a-f]{32}")))return null
+        val remote=NexusCloudRetention.archiveLocation(registry,item)?:return null
         val identity=listOf("epub-source/1",item.sha256,item.sourceKind,item.accountKey,
             item.locationId.toString(),remote.account,remote.fsId.toString(),remote.path,
             remote.md5,remote.length.toString()).joinToString("") { value -> value.length.toString()+":"+value }

@@ -120,6 +120,8 @@ object NduUploadEngine {
             runCatching{com.asterion.nexus.NexusCloudPublication.recoverUnassigned(context)}
                 .onFailure{recoveredStaging.set(false)}
         }
+        com.asterion.videoflow.VideoDb(context).use{videos->
+        com.asterion.videoflow.VideoPublication.repair(context,videos)
         val accounts=NduSettings.uploadAccounts(context)
         var uploaded=0
         var attempted=0
@@ -141,6 +143,7 @@ object NduUploadEngine {
                     fun sourceAllowed():Boolean{
                         if(!job.uri.startsWith("content://"+context.packageName+".library/"))return true
                         return when(job.category){
+                            "videos"->videos.publicationAllowed(job)
                             "x"->XPhotoQueue(context).use{it.publicationAllowed(job.uri,account.scope)}
                             "kuroha"->AppDb(context).use{it.publicationAllowed(job.uri,account.scope,job.name)}
                             else->true
@@ -200,7 +203,7 @@ object NduUploadEngine {
                         if(!accepted)continue
                         if(nexus&&job.category=="x")runCatching{XPhotoQueue(context).use{it.markPublished(job.uri,account.scope)}}
                         if(nexus&&job.category=="videos")
-                            runCatching{com.asterion.videoflow.VideoDb(context).use{it.markPublished(job.uri)}}
+                            runCatching{videos.markPublished(job.uri,account.scope)}
                         uploaded++
                     }catch(t:Exception){
                         if(stopped()||t is InterruptedException){
@@ -230,7 +233,7 @@ object NduUploadEngine {
                             }
                     if(!allReceiptsVerified())continue
                     runCatching{
-                        com.asterion.videoflow.VideoDb(context).use{it.markPublished(uri)}
+                        videos.markPublished(uri,account.scope)
                         com.asterion.nexus.NexusCloudRetention.releaseStaging(context,location,::stopped,::allReceiptsVerified)
                     }.onFailure{failure->
                         error="TeraBox verified; temporary cleanup pending: "+(failure.message?:failure.javaClass.simpleName).take(140)
@@ -241,6 +244,7 @@ object NduUploadEngine {
             }
             val pending=accounts.sumOf{queue.pendingScoped(it.scope,nexusOnly)}+registry.cleanupFailures().size
             return Result(uploaded,attempted,pending,error)
+        }
         }
     }
 

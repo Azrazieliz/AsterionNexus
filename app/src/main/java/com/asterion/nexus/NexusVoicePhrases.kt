@@ -253,7 +253,7 @@ internal fun NexusVoicePhraseEditor(activity:NexusArrangementActivity,pin:NexusP
     var gap by remember{mutableStateOf(if(measured)"0" else "120")}
     var maximum by remember{mutableStateOf("256")}
     var status by remember{mutableStateOf("")}
-    var inventory by remember{mutableStateOf("")}
+    var inventory by remember{mutableStateOf<NexusVoiceInventory.Snapshot?>(null)}
     var characters by remember{mutableStateOf(emptyList<JSONObject>())}
     var chosen by remember{mutableStateOf<JSONObject?>(null)}
     var active by remember{mutableStateOf<CancellationSignal?>(null)}
@@ -264,10 +264,7 @@ internal fun NexusVoicePhraseEditor(activity:NexusArrangementActivity,pin:NexusP
             if(!measured)characters=withContext(Dispatchers.IO){NexusVisualKnowledge.list(c,"E06")}
             inventory=withContext(Dispatchers.IO){NexusVisualKnowledge.read(c,pin,inspect){native->
                 val info=JSONObject(native.request(JSONObject().put("method","nativeVoicePhrase").put("mode","inspect").put("expected",pin.revision).toString()))
-                val list=info.getJSONArray("inventory")
-                "Up to ${info.getInt("phoneCapacity")} phones and ${info.getInt("maximumSamples")} frames per phrase at ${info.getInt("sampleRate")} Hz. "+
-                    (0 until list.length()).joinToString(" · "){i->val row=list.getJSONObject(i)
-                        "${row.getString("language")} ${row.getInt("id")} ${row.getString("symbol")}"}
+                NexusVoiceInventory.read(info,pin.revision)
             }}
         }catch(e:CancellationException){throw e}
         catch(e:Exception){status=e.message?:"Voice inventory unavailable"}
@@ -277,7 +274,7 @@ internal fun NexusVoicePhraseEditor(activity:NexusArrangementActivity,pin:NexusP
         TextButton(onClick={activity.finish()}){Text("‹  Workspace")}
         Text("Voice phrases",style=MaterialTheme.typography.headlineSmall)
         Text("Enter one short phrase per line. For a pronunciation correction use language | words | phone IDs. Add a fourth field for singing with one Hz/samples pair per phone. Separate numbers and notes with spaces.")
-        Text(inventory)
+        NexusVoiceInventoryPanel(inventory)
         if(!measured)NexusAssetBriefPanel(activity,pin,idle)
         Text(if(measured)"Reviewed production: one stereo phrase, fixed seed 0 and only the reviewed Knowledge. Listen to check meaning, identity and performance. For a sequence or other controls, use the general edition." else
             "Only listed languages and phones can be selected. A language label gives no assurance of intelligibility. Each line is synthesized separately with the chosen pause.")
@@ -298,7 +295,7 @@ internal fun NexusVoicePhraseEditor(activity:NexusArrangementActivity,pin:NexusP
         val limit=maximum.toLongOrNull()?.takeIf{it in 1L..4096L}
         OutlinedTextField(maximum,{maximum=it.take(4)},enabled=idle,label={Text("WAV limit in MiB · 1–4096")})
         Text("Only actual phrase and pause bytes are charged. Allow room for the verified WAV and 16 MiB of timelines and receipts. An incompatible storage volume may require a fallback copy. To resume, repeat the same settings. You can raise the WAV limit without repeating completed phrases.")
-        if(idle)Button(enabled=inventory.isNotEmpty()&&script.isNotBlank()&&seed.isNotBlank()&&limit!=null,onClick={
+        if(idle)Button(enabled=inventory!=null&&script.isNotBlank()&&seed.isNotBlank()&&limit!=null,onClick={
             val signal=CancellationSignal();active=signal
             scope.launch{
                 try{

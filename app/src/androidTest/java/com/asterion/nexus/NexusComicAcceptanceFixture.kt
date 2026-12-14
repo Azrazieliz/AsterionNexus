@@ -11,6 +11,7 @@ internal object NexusComicAcceptanceFixture {
             db.execSQL("""CREATE TABLE comic_review_events(id INTEGER PRIMARY KEY,region_key TEXT,decision TEXT,
                 draft_sha TEXT,page INTEGER,source_sha TEXT,revision TEXT)""")
             NexusComicAcceptance.install(db)
+            NexusComicPageIndex.install(db)
             val source="a".repeat(64);val draft="b".repeat(64)
             val revision="en:lore-v1:terms:comic-page-dialogue-v7:review:selection"
             val summary=NexusComicArchiveReport.Summary(source,revision,2,1,0)
@@ -19,6 +20,12 @@ internal object NexusComicAcceptanceFixture {
             val entry=NexusComicReviewPolicy.Entry("label","はい","Yes.","",
                 NexusComicReviewPolicy.Bounds(20,40,40,80),true,true,14,97L,"dialogue")
             val chain=NexusComicAcceptance.Sequence().apply{add(0,page.receipt);add(1,second)}.finish()
+            db.execSQL("INSERT INTO comic_page_sets VALUES(?,?,?,2,1,0,?)",arrayOf(draft,source,revision,chain))
+            db.execSQL("INSERT INTO comic_page_members VALUES(?,0,100,300,?,?)",arrayOf(draft,page.image,page.receipt))
+            val first=checkNotNull(NexusComicPageIndex.selected(db,draft,0))
+            check(first.report==summary && first.row==page && first.chain==chain)
+            check(NexusComicPageIndex.selected(db,draft,1)==null)
+            check(NexusComicPageIndex.selected(db,source,0)==null)
             val scope=NexusComicAcceptance.Scope(draft,4L,8L,summary,page,"ja",chain,listOf(entry),true)
             fun status()=NexusComicAcceptance.status(db,scope,"terms")
             db.execSQL("INSERT INTO jobs VALUES(?,'ja',?,?,'draft_verified',2,2)",arrayOf(source,draft,revision))

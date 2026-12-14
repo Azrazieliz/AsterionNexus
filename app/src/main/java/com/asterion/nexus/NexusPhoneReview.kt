@@ -327,6 +327,7 @@ internal object NexusPhoneReview {
         val pcmBytes=rows.rows().fold(0L){total,row->Math.addExact(total,
             Math.addExact(row.optLong("pcmBytes",0L),row.optJSONObject("contrast")?.getLong("pcmBytes")?:0L))}
         val apngBytes=rows.rows().fold(0L){total,row->Math.addExact(total,row.optLong("apngBytes",0L))}
+        val geometry=if(whole&&pin.profile=="E03")NexusGeometryReview.allowance(rows,memory)else null
         val animation=if(whole&&pin.profile=="E04")NexusAnimationReview.allowance(c,base,pin,rows,signal) else null
         // One new signed composition is retained per arm. Do not allocate
         // file-size memory or borrow a later arm's storage. The same E01
@@ -356,11 +357,11 @@ internal object NexusPhoneReview {
             NexusSoundReview.allowance(c,base,rows,signal)) else 1L
         val fileReads=Math.multiplyExact(Math.addExact(pin.bytes,base.bytes),Math.multiplyExact(6L,units))
         val originals=if(inputMaximum==null)0L else rows.rows().fold(0L){sum,row->Math.addExact(sum,row.getJSONObject("original").getLong("size"))}
-        val mediaReads=Math.addExact(Math.multiplyExact(4L,originals),
+        val mediaReads=Math.addExact(Math.addExact(Math.multiplyExact(4L,originals),geometry?.bytes?:0L),
             Math.addExact(Math.multiplyExact(if(voice==null)2L else 3L,pcmBytes),Math.multiplyExact(8L,apngBytes)))
         val reads=Math.addExact(Math.addExact(128*MIB+pages*2*MIB,mediaReads),Math.addExact(fileReads,Math.addExact(compositionReads,canvas?.reads?:textLimit)))
         val work=Math.addExact(Math.addExact(Math.multiplyExact(16_000_000_000L,units),Math.multiplyExact(reads,32L)),Math.multiplyExact(8192L,pcmBytes))
-        val limits=JSONObject().put("work",Math.addExact(work,animation?.observationWork?:0L)).put("read_bytes",reads).put("memory_bytes",memory)
+        val limits=JSONObject().put("work",Math.addExact(work,animation?.observationWork?:geometry?.work?:0L)).put("read_bytes",reads).put("memory_bytes",memory)
             .put("output_bytes",Math.addExact(issued,Math.multiplyExact(16*MIB,units))).put("depth",128).put("branches",Math.multiplyExact(100000L,units))
         q.put("target",target).put("producerTrust",source.admission.trust).put("budget",limits)
             .put("profile",pin.profile).put("operation","phoneReview").put("independentCustody",true)
@@ -794,7 +795,7 @@ internal fun NexusPhoneReviewUi(pin:NexusPrivateReviewSource.Binding,refresh:sus
     val draft=rememberNexusReviewDraft(pin)
     val whole=draft.edition
     val batch=remember(draft.cases){draft.submission()}
-    val media=profile in setOf("E01","E02","E05","E06","E08")||whole&&profile in setOf("E04","E09")
+    val media=profile in setOf("E01","E02","E05","E06","E08")||whole&&profile in setOf("E03","E04","E09")
     var route by remember(pin.sha){mutableStateOf(false)}
     var monitorProduction by remember(pin.sha,whole){mutableStateOf(false)}
     var bulkText by remember(pin.sha){mutableStateOf("")}
@@ -883,7 +884,7 @@ internal fun NexusPhoneReviewUi(pin:NexusPrivateReviewSource.Binding,refresh:sus
         if(whole&&profile=="E07")NexusWritingReview.guide
         else if(profile=="E07")"Family ⇥ premise ⇥ plan ⇥ statement ⇥ entailed / contradicted / unknown. Include all labels."
         else if(whole&&profile in setOf("E01","E02"))NexusVisualReview.guide
-        else if(whole&&profile=="E03")"Family ⇥ original request ⇥ expected instruction ⇥ construction ⇥ width height depth cx cy cz area. Subtract the bounding minimum from the vertex centroid and divide by the longest side. Divide surface area by that side squared."
+        else if(whole&&profile=="E03")NexusGeometryReview.guide
         else if(whole&&profile=="E09")NexusCreatorReview.guide
         else if(whole&&profile=="E08")NexusIdentificationReview.guide
         else if(whole&&profile=="E04")NexusAnimationReview.guide
@@ -893,7 +894,7 @@ internal fun NexusPhoneReviewUi(pin:NexusPrivateReviewSource.Binding,refresh:sus
     Text(when(profile){
         "E01","E02"->if(whole)"Use 12 independent families each for creation and protected edits, opaque frames of at least one megapixel. Both BEFORE and AFTER must come from the untouched holdout roster. The signed PNG and the entire progressive raster are measured. No scene markup, repair or artistic acceptance."
             else "Choose unused references committed in the approved image holdout roster. Checks the 32 × 32 projection and native-resolution contrast, directional edges and chroma throughout the finished PNG."
-        "E03"->"Measures mesh proportions, with topology, winding and skinning guards."
+        "E03"->if(whole)NexusGeometryReview.directions else "Measures mesh proportions, with topology, winding and skinning guards."
         "E04"->if(whole)"Select complete independent APNGs matching the signed frame size, one play at the requested fps. Reviews every frame’s appearance and trajectory, including camera changes. Not identity, contacts or inferred depth."
             else "Use total travel or start with ‘path ’ and supply a cumulative x y offset after each transition, separated by /. Use fractions of the frame from the first position. Each format needs 12 independent families. This measures screen motion."
         "E05"->"Compares the exported WAV, pitch-class movement, accents and recurrence. This review includes the priority arrangement policy at seed 0, not global search or subjective musical intent."
@@ -937,7 +938,7 @@ internal fun NexusPhoneReviewUi(pin:NexusPrivateReviewSource.Binding,refresh:sus
     }
     OutlinedTextField(bulkText,{if(it.length<=1048576)bulkText=it},enabled=active==null,maxLines=6,label={Text("Independent originals")})
     if(media)OutlinedButton(enabled=active==null,onClick={
-        picker.launch(if(profile=="E04")arrayOf("image/*","application/octet-stream")else if(profile=="E05"||profile=="E06")arrayOf("audio/*","application/octet-stream")else arrayOf("image/*"))
+        picker.launch(if(profile=="E03")arrayOf("model/gltf-binary","application/octet-stream")else if(profile=="E04")arrayOf("image/*","application/octet-stream")else if(profile=="E05"||profile=="E06")arrayOf("audio/*","application/octet-stream")else arrayOf("image/*"))
     }){Text("Choose matching references · "+references.size+" selected")}
     if(bulkFiles.isNotEmpty())TextButton(enabled=active==null,onClick={bulkFiles=emptyList()}){Text("Clear file selection")}
     }
@@ -983,6 +984,7 @@ internal fun NexusPhoneReviewUi(pin:NexusPrivateReviewSource.Binding,refresh:sus
     if(projection!=null)Text(projection)
     OutlinedTextField(memory,{if(it.length<=7&&it.all(Char::isDigit))memory=it},enabled=active==null,
         label={Text("Memory limit per step · MiB")})
+    if(whole&&profile=="E03")Text("Geometry adds one read of all held GLBs per step, plus 512 work units per GLB byte and 65,536 per cell of the largest square review grid. No resolution is reduced to fit.")
     Text("By approving I confirm these references are permitted for independent review and separate from learning and development. Freeze now, before either arm runs. Cases retire before observation. Two runs per row (four for a changed interpreter or Knowledge set) plus eight ledger or recovery steps. Per step: 16 MiB output, reads up to six times both files plus 128 MiB and 2 MiB per media row plus twice the sealed PCM bytes (three times for paired vocal references), 16 billion work units plus 32 per authorized read byte and 8192 per PCM byte.")
     if(whole){
         Text("Also check production history after activation")

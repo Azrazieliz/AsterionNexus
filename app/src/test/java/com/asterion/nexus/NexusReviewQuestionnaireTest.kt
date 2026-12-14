@@ -42,9 +42,16 @@ class NexusReviewQuestionnaireTest {
         assertTrue(runCatching{editor.encode("Singing",song+("samples" to "16"))}.isFailure)
     }
     @Test fun conditionsUseCanonicalScoresAndGeometry(){
-        val geometry=request+mapOf("construction" to "open","width" to "2","height" to "1","depth" to "3",
-            "x" to "0.2","y" to "0.4","z" to "0.6","area" to "4")
-        assertEquals("2 1 3 0.2 0.4 0.6 4",NexusReviewQuestionnaire("E03",true).encode("Geometry",geometry).last())
+        val simple=request+mapOf("construction" to "open","width" to "2","height" to "1","depth" to "3")
+        assertEquals("2 1 3",NexusReviewQuestionnaire("E03",false).encode("Geometry",simple).last())
+        val rig=NexusReviewQuestionnaire("E03",true)
+        val geometry=request+mapOf("construction" to "open","referenceJoint" to "hinge","producedJoint" to "pivot-1",
+            "axis" to "Y","degrees" to "33.5","cells" to "257","after" to "held.glb")
+        assertEquals(listOf("open","hinge","pivot-1","Y","33.5","257","held.glb"),rig.encode("Geometry",geometry).drop(3))
+        assertTrue(runCatching{rig.encode("Geometry",simple)}.isFailure)
+        assertTrue(runCatching{rig.encode("Geometry",geometry+("degrees" to "0"))}.isFailure)
+        assertTrue(runCatching{rig.encode("Geometry",geometry+("axis" to "XY"))}.isFailure)
+        assertTrue(runCatching{rig.encode("Geometry",geometry-"after")}.isFailure)
         val arrange=request+mapOf("score" to "Blue\nRose|Leaf\nBlue","bpm" to "120","beats" to "4","bars" to "1","after" to "score.wav")
         assertEquals(listOf("Blue / Rose|Leaf / Blue","120x4x1","score.wav"),
             NexusReviewQuestionnaire("E05",true).encode("Reprise",arrange).drop(3))

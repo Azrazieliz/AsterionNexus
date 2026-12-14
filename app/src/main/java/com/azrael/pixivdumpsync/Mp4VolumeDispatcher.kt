@@ -95,39 +95,46 @@ internal object Mp4VolumeDispatcher {
                 db.consume(work.id,number)
                 continue
             }
-            val options=db.volume(work,number)
-            if(options.isEmpty()){
+            var options=db.volumePage(work,number)
+            if(options.rows.isEmpty()){
                 db.notice(work.id,"Volume "+number+" is missing. Later volumes are held in order.")
                 return false
             }
             var verified=false
             var uncertain:Mp4OrderedCandidate?=null
-            val retryable=mutableListOf<Mp4OrderedCandidate>()
-            for(row in options){
-                val claim=CrossSourceDedup(context).use{it.claim(row.url)}?.takeUnless{
-                    it.state=="active"&&!it.activeAt(System.currentTimeMillis())
+            var earliest:Mp4OrderedCandidate?=null
+            var chosen:Mp4OrderedCandidate?=null
+            pages@while(true){
+                for(row in options.rows){
+                    if(!AppPower.enabled(context)||Thread.currentThread().isInterrupted)return false
+                    val claim=CrossSourceDedup(context).use{it.claim(row.url)}?.takeUnless{
+                        it.state=="active"&&!it.activeAt(System.currentTimeMillis())
+                    }
+                    val active=claim?.state=="active"
+                    if(active){
+                        val id=activeRequest(context,work,row,claim)?:return hold(db,work,row)
+                        db.mark(row.url,"QUEUED",id)
+                        schedule(context)
+                        return true
+                    }
+                    val proof=RounderInventoryIndex.published(context,work,row)
+                    if(mayAdvance(proof,active)){
+                        if(row.state!="PRESENT")db.mark(row.url,"PRESENT",claim?.managerId?:row.downloadId)
+                        verified=true
+                        break@pages
+                    }
+                    if(proof==Presence.UNAVAILABLE||claim!=null||row.state=="FAILED"||
+                        (row.state=="PRESENT"&&row.downloadId!=null)){
+                        uncertain=row
+                    }else if(row.state=="READY"||row.state=="PRESENT"){
+                        // Legacy title-only PRESENT claims have no download id.
+                        if(row.state=="PRESENT")db.mark(row.url,"READY")
+                        if(earliest==null)earliest=row
+                        if(chosen==null && db.scanAllowed(work.id,row.url))chosen=row
+                    }
                 }
-                val active=claim?.state=="active"
-                if(active){
-                    val id=activeRequest(context,work,row,claim)?:return hold(db,work,row)
-                    db.mark(row.url,"QUEUED",id)
-                    schedule(context)
-                    return true
-                }
-                val proof=RounderInventoryIndex.published(context,work,row)
-                if(mayAdvance(proof,active)){
-                    if(row.state!="PRESENT")db.mark(row.url,"PRESENT",claim?.managerId?:row.downloadId)
-                    verified=true
-                    break
-                }
-                if(proof==Presence.UNAVAILABLE||claim!=null||row.state=="FAILED"||
-                    (row.state=="PRESENT"&&row.downloadId!=null)){
-                    uncertain=row
-                }else if(row.state=="READY"||row.state=="PRESENT"){
-                    // Legacy title-only PRESENT claims have no download id.
-                    if(row.state=="PRESENT")db.mark(row.url,"READY")
-                    retryable+=row
-                }
+                val next=options.next?:break
+                options=db.volumePage(work,number,next)
             }
             if(verified){
                 db.consume(work.id,number)
@@ -135,11 +142,13 @@ internal object Mp4VolumeDispatcher {
             }
             if(uncertain!=null)return hold(db,work,uncertain)
             // Recheck the exact subscription after any remote or digest I/O.
-            val fresh=db.list().firstOrNull{it.id==work.id}?:return false
+            val fresh=db.find(work.id)?:return false
             if(fresh.family!=work.family||fresh.name!=work.name||fresh.aliases!=work.aliases||
                 fresh.firstVolume!=work.firstVolume||fresh.type!=work.type||!AppPower.enabled(context))return false
-            val ready=retryable.firstOrNull{db.scanAllowed(work.id,it.url)}
-                ?:retryable.firstOrNull()?.takeIf{fresh.sync}?:return false
+            val ready=chosen?.takeIf{db.scanAllowed(work.id,it.url)}
+                ?:earliest?.takeIf{fresh.sync}?:return false
+            val actual=db.candidate(fresh,number,ready.url)?:return false
+            if(actual.rowId!=ready.rowId || actual.state!="READY")return false
             val link=Mp4SeriesLink(ready.url,ready.title,ready.volume,work.type=="EPUB",false,work.type=="ZIP")
             val id=Mp4SeriesSync.enqueue(context,fresh,link,ready.url)?.takeIf{it>0}
                 ?:activeRequest(context,work,ready,CrossSourceDedup(context).use{it.claim(ready.url)})
@@ -166,7 +175,7 @@ internal object Mp4VolumeDispatcher {
         check(workers.add(work.id)){"This series is being checked. Try again shortly."}
         try{
             Mp4SeriesStore(ctx).use{db->
-                check(db.list().singleOrNull{it.id==work.id}==work){"Refresh this series first"}
+                check(db.find(work.id)==work){"Refresh this series first"}
                 runOrdered(ctx,db,work)
             }
         }finally{workers.remove(work.id)}
@@ -180,9 +189,9 @@ internal object Mp4VolumeDispatcher {
         if(!workers.add(shown.id))return false
         try{
             Mp4SeriesStore(context).use{db->
-                val work=db.list().singleOrNull{it.id==shown.id}?:return false
+                val work=db.find(shown.id)?:return false
                 if(work!=shown||db.transferring(work)!=null||Mp4VolumeLink.find(db.readableDatabase,work,number)!=null)return false
-                val row=db.volume(work,number).singleOrNull{it.url==hit.url&&it.state=="FAILED"&&it.title==hit.title}
+                val row=db.candidate(work,number,hit.url)?.takeIf{it.state=="FAILED"&&it.title==hit.title}
                     ?:return false
                 CrossSourceDedup(context).use{dedup->
                     val claim=dedup.claim(row.url)?.takeUnless{it.state=="active"&&!it.activeAt(System.currentTimeMillis())}
@@ -210,7 +219,7 @@ internal object Mp4VolumeDispatcher {
     }
 
     private fun hasActive(context:Context):Boolean =
-        Mp4SeriesStore(context).use{db->db.list().any{work->db.transferring(work)!=null}}
+        Mp4SeriesStore(context).use{db->db.hasActive()}
 
     private fun schedule(context:Context,force:Boolean=false){
         if(!AppPower.enabled(context))return
@@ -227,9 +236,17 @@ internal object Mp4VolumeDispatcher {
     fun advance(context:Context){
         if(!AppPower.enabled(context))return
         Mp4SeriesStore(context).use{db->
-            for(work in db.list())if(db.transferring(work)!=null||db.scanAllowed(work.id)){
-                try{dispatch(context,db,work)}
-                catch(_:Exception){db.notice(work.id,"Volume verification could not finish. Recheck the Library and Downloads.")}
+            var after=0L
+            val ceiling=db.lastWorkId()
+            while(AppPower.enabled(context)&&!Thread.currentThread().isInterrupted){
+                val batch=db.batch(after,ceiling,transfers=true)
+                if(batch.isEmpty())break
+                for(work in batch){
+                    if(!AppPower.enabled(context)||Thread.currentThread().isInterrupted)return
+                    try{dispatch(context,db,work)}
+                    catch(_:Exception){db.notice(work.id,"Volume verification could not finish. Recheck the Library and Downloads.")}
+                }
+                after=batch.last().id
             }
         }
     }

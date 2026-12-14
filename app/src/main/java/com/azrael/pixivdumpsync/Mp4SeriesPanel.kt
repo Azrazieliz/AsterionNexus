@@ -51,6 +51,9 @@ object Mp4SeriesPanel {
         form.addView(ui.text(a,
             "Only actual EPUB originals are downloaded for novels; ZIP for image-based related works. Unverified links remain review items.",
             11f,ui.secondary),ui.lp(a,6))
+        form.addView(ui.action(a,"Review Rounder inventory hints",false){
+            RounderInventoryReviewActivity.open(a)
+        },ui.lp(a,7))
         parent.addView(form,ui.lp(a,8))
         val works=Mp4SeriesStore(a).use{it.list()}
         for(work in works){

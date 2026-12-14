@@ -183,6 +183,14 @@ object NexusCloudRetention{
         }catch(error:Exception){temp.delete();throw error}
     }
 
+    internal fun archiveLocation(registry:NexusRegistry,item:NexusRegistry.Item):NexusRegistry.RemoteLocation? {
+        val remote=(if(item.sourceKind=="cloud-verified")registry.exactVerifiedCloudLocation(item)
+            else registry.evictedLocation(item))?:return null
+        if(remote.length!=item.length||remote.sha256!=item.sha256||remote.fsId<=0||
+            !remote.md5.matches(Regex("[0-9a-f]{32}")))return null
+        return remote
+    }
+
     /** A preflighted format adapter may reopen one range of exactly this
      * registry-backed copy. Do not substitute a different account or copy.
      * The consumer still has to prove the member bytes, not just the path. */

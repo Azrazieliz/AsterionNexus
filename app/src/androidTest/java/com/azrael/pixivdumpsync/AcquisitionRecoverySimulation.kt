@@ -63,10 +63,10 @@ internal object AcquisitionRecoverySimulation {
             sql.beginTransaction()
             try{
                 photos.forEachIndexed{i,site->
-                    sql.execSQL("INSERT INTO watches(address,label,enabled,last_check,cursor) VALUES(?,?,?,?,?)",
+                    sql.execSQL("INSERT INTO watches(address,label,enabled,last_check,cursor,revision) VALUES(?,?,?,?,?,hex(randomblob(16)))",
                         arrayOf(site.url,"Neutral $i",i%2,42,"saved-$i"))
                 }
-                repeat(261){index->sql.execSQL("INSERT INTO watches(address,label) VALUES(?,?)",
+                repeat(261){index->sql.execSQL("INSERT INTO watches(address,label,revision) VALUES(?,?,hex(randomblob(16)))",
                     arrayOf("https://source.invalid/"+index,"Source "+index))}
                 sql.setTransactionSuccessful()
             }finally{sql.endTransaction()}
@@ -95,6 +95,30 @@ internal object AcquisitionRecoverySimulation {
             check(db.changeWatch(original){enableWatch(it,false)})
             check(!db.changeWatch(original){removeWatch(it)})
             check(!db.watchPage(0L,1).single().enabled)
+            val url="https://videos.example.org/selected.mp4"
+            val account=UUID.randomUUID().toString()
+            val browser=UUID.randomUUID().toString()
+            fun select(scope:String,path:String){
+                check(context.getSharedPreferences("nocturne_ndus_cloud",0).edit()
+                    .putBoolean("enabled",true).putString("account_scope",scope).commit())
+                check(context.getSharedPreferences("nexus_cloud_binding",0).edit()
+                    .putString("upload",scope).putString("browser",browser).commit())
+                check(context.getSharedPreferences("nexus_publication_folders",0).edit()
+                    .putString("$browser:videos",path).commit())
+            }
+            select(account,"/Originals/Videos")
+            check(db.addVideo(url,"Selected original"))
+            val row=db.listVideos(1).single()
+            fun destination()=sql.rawQuery(
+                "SELECT publication_request,publication_scope,publication_destination FROM videos WHERE id=?",
+                arrayOf(row.id.toString())).use{
+                check(it.moveToFirst());Triple(it.getString(0),it.getString(1),it.getString(2))
+            }
+            val snapshot=destination()
+            check(!snapshot.first.isNullOrBlank()&&snapshot.second==account&&snapshot.third=="/Originals/Videos")
+            select(UUID.randomUUID().toString(),"/Different")
+            check(db.pause(row.id)&&db.retry(row.id))
+            check(destination()==snapshot)
         }
     }
     private fun batteryAndIncidentHold(context:IsolatedContext){

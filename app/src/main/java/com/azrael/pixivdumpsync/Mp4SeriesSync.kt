@@ -38,7 +38,7 @@ object Mp4SeriesSync {
         thread(name="asterion-mp4-series-"+id){
             try{
                 Mp4SeriesStore(context.applicationContext).use{db->
-                    val work=db.list().firstOrNull{it.id==id}
+                    val work=db.find(id)
                         ?:return@use
                     runCatching{
                         scanWork(context.applicationContext,db,work,
@@ -212,25 +212,27 @@ object Mp4SeriesSync {
             Thread(r,"asterion-books-series-agent").apply{isDaemon=true}
         }
         try{
-            val visited=HashSet<Long>()
-            repeat(2){
-                if(stop()||!AppPower.enabled(context))return@repeat
-                val works=Mp4SeriesStore(context).use{db->
-                    db.list().filter{visited.add(it.id)}
-                }
-                // Two concurrent book-series agents; volume order remains
-                // strictly serial inside each series via Mp4VolumeDispatcher.
-                val jobs=works.map{work->
-                    pool.submit {
-                        Mp4SeriesStore(context).use{db->
-                            runCatching{scanWork(context,db,work)}.onFailure{
-                                db.checked(work.id,work.cursor,
-                                    it.message?:it.javaClass.simpleName)
+            Mp4SeriesStore(context).use{store->
+                var after=0L
+                repeat(2){
+                    val ceiling=store.lastWorkId()
+                    while(!stop()&&AppPower.enabled(context)&&after<ceiling){
+                        val works=store.batch(after,ceiling)
+                        if(works.isEmpty()){after=ceiling;break}
+                        // The two workers retain at most one page, not the whole library.
+                        val jobs=works.map{work->
+                            pool.submit {
+                                if(!stop()&&AppPower.enabled(context))Mp4SeriesStore(context).use{db->
+                                    runCatching{scanWork(context,db,work,stop=stop)}.onFailure{
+                                        if(!stop())db.notice(work.id,"The series check was interrupted. Review access and retry.")
+                                    }
+                                }
                             }
                         }
+                        for(job in jobs)runCatching{job.get()}
+                        after=works.last().id
                     }
                 }
-                for(job in jobs)runCatching{job.get()}
             }
         }finally{
             pool.shutdownNow()

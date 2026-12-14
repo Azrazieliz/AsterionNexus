@@ -204,7 +204,7 @@ internal object NexusPublicationFolders {
         checkpoint(cloud,scope)
         return folder
     }
-    private fun configured(context:Context,scope:String,category:String):String?=
+    internal fun configured(context:Context,scope:String,category:String):String?=
         context.getSharedPreferences(PREF,0).getString(key(scope,category),null)
     private fun automatic(context:Context,scope:String,category:String):String?=
         context.getSharedPreferences(PREF,0).getString("automatic:"+key(scope,category),null)

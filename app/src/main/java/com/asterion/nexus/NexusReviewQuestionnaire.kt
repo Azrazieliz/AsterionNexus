@@ -49,11 +49,14 @@ internal class NexusReviewQuestionnaire(val profile:String,val edition:Boolean){
             }
             "E03"->{
                 text("construction","Construction request")
-                for(k in listOf("width","height","depth"))text(k,"Measured "+k)
                 if(edition){
-                    for(k in listOf("x","y","z"))text(k,"Centroid "+k+" · normalized from minimum")
-                    text("area","Surface area / longest side squared")
-                }
+                    text("referenceJoint","Moving joint in the independent GLB")
+                    text("producedJoint","Corresponding expected joint · e.g. pivot-1")
+                    choice("axis","World axis",NexusGeometryReview.axes)
+                    text("degrees","Turn each way · degrees")
+                    text("cells","Samples per longest side · at least 64")
+                    media("after","Independent skinned GLB")
+                }else for(k in listOf("width","height","depth"))text(k,"Measured "+k)
             }
             "E04"->{
                 text("fps","Frames per second")
@@ -172,10 +175,15 @@ internal class NexusReviewQuestionnaire(val profile:String,val edition:Boolean){
                 if(edition)NexusVisualReview.controls(row.filterIndexed{i,_->i!=1})
             }
             "E03"->{
-                val all=listOf("width","height","depth")+(if(edition)listOf("x","y","z","area")else emptyList())
-                val n=all.map{v(it).toDouble()}
-                require(n.all{it in 0.0..1_000_000.0}&&n.take(3).any{it>0.0}){"Check geometry measurements"}
-                row+=listOf(v("construction"),all.joinToString(" "){v(it)})
+                row+=v("construction")
+                if(edition){
+                    NexusGeometryReview.validate(v("referenceJoint"),v("producedJoint"),v("axis"),v("degrees").toDouble(),v("cells").toInt())
+                    row+=listOf(v("referenceJoint"),v("producedJoint"),v("axis"),v("degrees"),v("cells"),v("after"))
+                }else{
+                    val n=listOf("width","height","depth").map{v(it).toDouble()}
+                    require(n.all{it in 0.0..1_000_000.0}&&n.any{it>0.0}){"Check geometry measurements"}
+                    row+=join("width","height","depth")
+                }
             }
             "E04"->{
                 row+=v("fps").also{require(it.toInt() in 1..65535)}

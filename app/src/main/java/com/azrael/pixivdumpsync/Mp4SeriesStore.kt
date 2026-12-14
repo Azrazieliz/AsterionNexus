@@ -15,7 +15,8 @@ data class Mp4Follow(val id:Long,val family:String,val name:String,val aliases:S
 data class Mp4Candidate(val url:String,val workId:Long,val title:String,
     val volume:Int?,val type:String,val state:String)
 data class Mp4OrderedCandidate(val url:String,val title:String,val volume:Int,
-    val state:String,val downloadId:Long?)
+    val state:String,val downloadId:Long?,val rowId:Long=0)
+internal data class Mp4SourcePage(val rows:List<Mp4OrderedCandidate>,val previous:Long?,val next:Long?)
 
 class Mp4SeriesStore(context:Context):
     SQLiteOpenHelper(context,"asterion_mp4_subscriptions.sqlite",null,3) {
@@ -90,11 +91,11 @@ class Mp4SeriesStore(context:Context):
             check(c.moveToFirst());c.getLong(0)
         }
     }
-    fun list():List<Mp4Follow>{
+    private fun works(where:String,parameters:List<String>,order:String):List<Mp4Follow>{
         val out=ArrayList<Mp4Follow>()
         readableDatabase.rawQuery("""SELECT id,family,name,aliases,type,
             first_volume,backfill,sync,cursor,last_scan,error FROM subscriptions
-            ORDER BY family COLLATE NOCASE,name COLLATE NOCASE""",null).use{c->
+            WHERE $where ORDER BY $order""",parameters.toTypedArray()).use{c->
             while(c.moveToNext())out+=Mp4Follow(c.getLong(0),c.getString(1),
                 c.getString(2),c.getString(3),c.getString(4),c.getInt(5),
                 c.getInt(6)==1,c.getInt(7)==1,c.getString(8),
@@ -102,6 +103,20 @@ class Mp4SeriesStore(context:Context):
         }
         return out
     }
+    fun list():List<Mp4Follow> = works("1",emptyList(),"family COLLATE NOCASE,name COLLATE NOCASE,id")
+    fun find(id:Long):Mp4Follow? = works("id=?",listOf(id.toString()),"id").singleOrNull()
+    internal fun lastWorkId():Long=readableDatabase.rawQuery("SELECT MAX(id) FROM subscriptions",null).use{
+        if(it.moveToFirst())it.getLong(0)else 0L
+    }
+    /** Do not enqueue one task or retain one object per saved series. */
+    internal fun batch(after:Long,ceiling:Long,transfers:Boolean=false):List<Mp4Follow>{
+        val filter=if(transfers)"""(EXISTS(SELECT 1 FROM volume_intent v WHERE v.work_id=subscriptions.id)
+            OR EXISTS(SELECT 1 FROM candidates c WHERE c.work_id=subscriptions.id AND c.state='QUEUED'))""" else "sync=1"
+        return works("id>? AND id<=? AND $filter",listOf(after.toString(),ceiling.toString()),"id ASC LIMIT 12")
+    }
+    internal fun hasActive():Boolean=readableDatabase.rawQuery(
+        "SELECT 1 FROM candidates WHERE state='QUEUED' LIMIT 1",null).use{it.moveToFirst()}
+
     fun toggle(id:Long,backfill:Boolean,sync:Boolean){
         if(!sync)clearScan(id)
         writableDatabase.update("subscriptions",ContentValues().apply{
@@ -157,17 +172,36 @@ class Mp4SeriesStore(context:Context):
         }
         return out
     }
-    /** One number at a time. A long list of alternate editions for early
-     * volumes must not hide later releases behind a global SQL limit. */
-    fun volume(work:Mp4Follow,number:Int):List<Mp4OrderedCandidate>{
+    /** A release can have many candidate editions. rowid is monotone in
+     * this append-only ledger, unlike updated, which changes during dispatch. */
+    internal fun volumePage(work:Mp4Follow,number:Int,boundary:Long=0):Mp4SourcePage{
+        val pageSize=24
+        require(boundary!=Long.MIN_VALUE)
+        val previous=boundary<0
+        val direction=if(previous)"<" else ">"
+        val order=if(previous)"DESC" else "ASC"
+        val rows=sourceRows(work,number,"rowid $direction ?",kotlin.math.abs(boundary).toString(),
+            "rowid $order LIMIT "+(pageSize+1))
+        val page=rows.take(pageSize).let{if(previous)it.asReversed() else it}
+        val more=rows.size>page.size
+        return Mp4SourcePage(page,
+            if(if(previous)more else boundary>0)page.firstOrNull()?.rowId?.let{-it} else null,
+            if(if(previous)true else more)page.lastOrNull()?.rowId else null)
+    }
+    internal fun candidate(work:Mp4Follow,number:Int,url:String)=
+        sourceRows(work,number,"url=?",url,"rowid LIMIT 1").singleOrNull()
+    internal fun queued(work:Mp4Follow,number:Int):Boolean=readableDatabase.rawQuery(
+        "SELECT 1 FROM candidates WHERE work_id=? AND type=? AND volume=? AND state='QUEUED' LIMIT 1",
+        arrayOf(work.id.toString(),work.type,number.toString())).use{it.moveToFirst()}
+    private fun sourceRows(work:Mp4Follow,number:Int,where:String,value:String,order:String):List<Mp4OrderedCandidate>{
         val out=ArrayList<Mp4OrderedCandidate>()
         readableDatabase.rawQuery(
-            """SELECT url,title,volume,state,download_id FROM candidates
-               WHERE work_id=? AND type=? AND volume=?
-               ORDER BY updated ASC,url ASC""",arrayOf(work.id.toString(),work.type,number.toString())).use{c->
+            """SELECT url,title,volume,state,download_id,rowid FROM candidates
+               WHERE work_id=? AND type=? AND volume=? AND $where
+               ORDER BY $order""",arrayOf(work.id.toString(),work.type,number.toString(),value)).use{c->
             while(c.moveToNext())out+=Mp4OrderedCandidate(
                 c.getString(0),c.getString(1),c.getInt(2),c.getString(3),
-                if(c.isNull(4))null else c.getLong(4))
+                if(c.isNull(4))null else c.getLong(4),c.getLong(5))
         }
         return out
     }

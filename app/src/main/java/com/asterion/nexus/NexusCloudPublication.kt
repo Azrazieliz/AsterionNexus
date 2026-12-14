@@ -40,6 +40,18 @@ object NexusCloudPublication {
         return selected.takeIf{it.isNotBlank()&&it==binding.getString("upload",null)&&
             NduSettings.uploadAccount(context,browser)?.scope==it}
     }
+    /** Snapshot only the existing account and explicit folder choice when
+     * the owner queues a video. The transfer worker must still revalidate
+     * account authority and the live folder identity. */
+    @Synchronized internal fun videoDestination(context:Context):Pair<String,String?>?{
+        if(!NduSettings.enabled(context))return null
+        val selected=NduSettings.currentAccountScope(context)
+        val binding=context.getSharedPreferences(PREF,0)
+        val browser=binding.getString("browser",null)?.takeIf{it.isNotBlank()}?:return null
+        if(!selected.matches(Regex("[0-9a-f-]{36}"))||!browser.matches(Regex("[0-9a-f-]{36}"))||
+            binding.getString("upload",null)!=selected)return null
+        return selected to NexusPublicationFolders.configured(context,browser,"videos")
+    }
     fun hasUploadAccount(context:Context,scope:String):Boolean=NduSettings.hasAccount(context,scope)
     @Synchronized fun addAccount(context:Context,label:String,input:String):FgTeraboxClient.Account{
         val token=NduSettings.parseNdus(input)
@@ -146,6 +158,9 @@ object NexusCloudPublication {
                 for(item in page){
                     // A cloud location or unrelated owner import sharing these
                     // bytes is not evidence of another acquisition request.
+                    // VideoFlow owns a scoped, lease-fenced intent. A killed
+                    // intake before that CAS is retained, not auto-published.
+                    if(item.sourceKind==com.asterion.videoflow.VideoPublication.KIND)continue
                     if(!item.sourceKind.startsWith("downloader/")&&item.sourceKind !in setOf(
                             "downloader-direct","nexus-comic","nexus-novel","nexus-assembly",
                             "nexus-video-edit","nexus-derivative","nexus-translation","nexus-extraction","office-edit"))continue
@@ -178,6 +193,7 @@ object NexusCloudPublication {
     }
     private fun category(item:NexusRegistry.Item):String=when{
         item.sourceKind=="nexus-extraction-folder"->"originals"
+        item.sourceKind==com.asterion.videoflow.VideoPublication.KIND->"videos"
         item.sourceKind.startsWith("downloader/")->item.sourceKind.substringAfter('/')
         item.sourceKind=="nexus-comic"->"comics"
         item.sourceKind=="nexus-novel"->"books"
@@ -482,7 +498,7 @@ object NexusCloudPublication {
             recordedUploadScope(item)?.let{return it}
             // Legacy automatic artwork has no reliable account provenance.
             // Reconnection alone must not invent a new cloud obligation.
-            if(item.sourceKind in setOf("downloader/x","downloader/kuroha"))return null
+            if(item.sourceKind in setOf("downloader/x","downloader/kuroha","downloader/videos"))return null
             return uploadScope(context)
         }
         val registry=NexusRegistry(context)
@@ -501,7 +517,8 @@ object NexusCloudPublication {
         "nexus-comic","nexus-novel","nexus-assembly","nexus-video-edit","nexus-derivative",
         "nexus-translation","nexus-extraction","nexus-extraction-folder","office-edit","pdf-edit")
     fun enqueueIfConnected(context:Context,item:NexusRegistry.Item):Boolean=withArtworkIntakeLock(context){
-        if(item.sourceKind=="nexus-extraction-folder")return@withArtworkIntakeLock false
+        if(item.sourceKind=="nexus-extraction-folder"||
+            item.sourceKind==com.asterion.videoflow.VideoPublication.KIND)return@withArtworkIntakeLock false
         val registry=NexusRegistry(context)
         val route=registry.galleryRouteForLocation(item.locationId)
         val uri=NexusLibraryProvider.uriFor(context,item.sha256)

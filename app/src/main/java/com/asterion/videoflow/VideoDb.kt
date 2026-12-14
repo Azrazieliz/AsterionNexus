@@ -11,7 +11,7 @@ import com.azrael.pixivdumpsync.NameWatchDb
 
 data class Video(val id: Long, val url: String, val title: String, val status: String, val progress: Int, val savedUri: String?, val error: String?, val watchId: Long, val updated: Long = 0L, val lease:Long=0L)
 
-class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", null, 6) {
+class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", null, 7) {
     private val appContext = context.applicationContext
     init { setWriteAheadLoggingEnabled(true) }
     private val staleLeaseMs=90_000L
@@ -20,7 +20,7 @@ class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", n
         if(performerReader.isInitialized())performerReader.value.close()
         super.close()
     }
-    private fun allowed(origin:String):Boolean =
+    internal fun allowed(origin:String):Boolean =
         !PerformerQueueGrant.bound(origin) ||
             PerformerQueueGrant.permitted(appContext,performerReader.value,origin)
 
@@ -47,6 +47,7 @@ class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", n
         db.execSQL("CREATE TABLE watches(id INTEGER PRIMARY KEY, address TEXT UNIQUE NOT NULL, label TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, last_check INTEGER NOT NULL DEFAULT 0, error TEXT, cursor TEXT, backfill_complete INTEGER NOT NULL DEFAULT 0, revision TEXT NOT NULL)")
         db.execSQL("CREATE TABLE videos(id INTEGER PRIMARY KEY, url TEXT UNIQUE NOT NULL, title TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'queued', progress INTEGER NOT NULL DEFAULT 0, saved_uri TEXT, error TEXT, watch_id INTEGER NOT NULL DEFAULT 0, updated INTEGER NOT NULL DEFAULT 0, attempts INTEGER NOT NULL DEFAULT 0, retry_after INTEGER NOT NULL DEFAULT 0, request_origin TEXT NOT NULL DEFAULT 'user', lease INTEGER NOT NULL DEFAULT 0, heartbeat_at INTEGER NOT NULL DEFAULT 0)")
         db.execSQL("CREATE INDEX video_queue ON videos(state, updated)")
+        VideoPublication.install(db)
     }
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         if(oldVersion<2) {
@@ -77,6 +78,7 @@ class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", n
             db.execSQL("ALTER TABLE watches ADD COLUMN revision TEXT NOT NULL DEFAULT ''")
             db.execSQL("UPDATE watches SET revision=hex(randomblob(16))")
         }
+        if(oldVersion<7)VideoPublication.install(db)
     }
     fun addWatch(address:String,label:String=address,enabled:Boolean=true):Boolean {
         val normalized = address.trim()
@@ -240,6 +242,7 @@ class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", n
             put("url", normalized); put("title", title.take(220))
             put("watch_id", watchId); put("state", "queued")
             put("request_origin",origin.take(24))
+            VideoPublication.begin(appContext,this)
             put("updated", System.currentTimeMillis())
         }
         val db=writableDatabase
@@ -256,9 +259,21 @@ class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", n
                WHERE url=? AND state NOT IN ('running','done','publication_pending','cloud_pending')
                  AND (request_origin!='user' OR
                       state IN ('full_only_hold','retry_wait','error','paused','dismissed'))""")
-        statement.bindLong(1,System.currentTimeMillis())
-        statement.bindString(2,normalized)
-        return statement.executeUpdateDelete()==1
+        db.beginTransactionNonExclusive()
+        try{
+            val changed=statement.use{
+                it.bindLong(1,System.currentTimeMillis())
+                it.bindString(2,normalized)
+                it.executeUpdateDelete()==1
+            }
+            if(changed){
+                val id=android.database.DatabaseUtils.longForQuery(db,
+                    "SELECT id FROM videos WHERE url=?",arrayOf(normalized))
+                VideoPublication.bindMissing(appContext,db,id)
+            }
+            db.setTransactionSuccessful()
+            return changed
+        }finally{db.endTransaction()}
     }
     /** Per-row authorization: crawling a followed website is not an
      * explicit selection by the user, even if the crawl found a valid page.
@@ -523,31 +538,35 @@ class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", n
             "id=? AND lease=? AND state='running'",
             arrayOf(id.toString(),lease.toString()))==1
     }
-    fun completePublicationClaim(id:Long,lease:Long,uri:String):Boolean =
-        ownsClaim(id,lease) && writableDatabase.update("videos",ContentValues().apply{
-            put("state","publication_pending")
-            put("progress",0)
-            put("saved_uri",uri)
-            putNull("error")
-            put("retry_after",0L)
-            put("updated",System.currentTimeMillis())
-        },"id=? AND lease=? AND state='running'",arrayOf(id.toString(),lease.toString()))==1
+    internal fun markPublished(uri:String,scope:String)=
+        VideoPublication.repair(appContext,this,uri,scope)
 
-    fun markPublished(uri:String) {
-        writableDatabase.update("videos",ContentValues().apply{
-            put("state","done")
-            put("progress",100)
-            putNull("error")
-            put("updated",System.currentTimeMillis())
-        },"saved_uri=? AND state='publication_pending'",arrayOf(uri))
-    }
+    internal fun publicationAllowed(job:com.azrael.pixivdumpsync.NduCloudQueue.Job):Boolean=
+        VideoPublication.allowed(this,job)
 
     fun hasPublishedNexusOriginal(context:Context,url:String):Boolean {
         val saved=verifiedLocalVideoUriForUrl(url) ?: return false
         val uri=android.net.Uri.parse(saved)
         if(uri.authority!=context.packageName+".library")return false
         val sha=uri.lastPathSegment ?: return false
-        return com.asterion.nexus.NexusRegistry(context).verifiedCloudLocations(sha).isNotEmpty()
+        val normalized=WebDiscovery.normalize(url)?:return false
+        val registry=com.asterion.nexus.NexusRegistry(context)
+        return readableDatabase.rawQuery(
+            """SELECT publication_scope,publication_location,publication_name,publication_destination,
+                publication_folder_id FROM videos WHERE url=? AND saved_uri=? AND state='done'""",
+            arrayOf(normalized,saved)).use record@{c->
+            if(!c.moveToFirst())return@record false
+            val folderId=c.getLong(4).takeIf{it>0}
+            val item=if(c.getLong(1)>0)registry.findLocation(c.getLong(1),sha)
+                else registry.findSourceIdentity("downloader/videos","device",normalized)
+            if(item==null||item.sha256!=sha)return@record false
+            com.azrael.pixivdumpsync.NduCloudQueue(context).use receipt@{queue->
+                val scope=c.getString(0)?:queue.publicationScopes(saved,"videos",item.displayName)
+                    .singleOrNull()?:return@receipt false
+                val proof=queue.receiptForPublication(saved,scope,"videos",item.displayName,c.getString(3),folderId)
+                VideoPublication.accepts(proof,sha,item.length)
+            }
+        }
     }
     fun listVideos(limit: Int = 100): List<Video> {
         val out=ArrayList<Video>()
@@ -600,7 +619,7 @@ class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", n
      * count. This only gates process creation; no queued item is discarded.
      */
     fun hasParallelRunnableWork():Boolean {
-        val sql="""SELECT v.url,v.watch_id,w.address
+        val sql="""SELECT v.url,v.watch_id,w.address,v.request_origin
             FROM videos v LEFT JOIN watches w ON w.id=v.watch_id
             WHERE v.state='running' OR
                 ((v.state='queued' OR
@@ -616,6 +635,7 @@ class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", n
                         c.getString(0)))continue
                 if(c.getLong(1)!=0L && !com.azrael.pixivdumpsync.SiteControls
                         .any(appContext,c.getString(2).orEmpty()))continue
+                if(!allowed(c.getString(3)))continue
                 if(++count>=2)return true
             }
         }
@@ -699,6 +719,7 @@ class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", n
             put("progress",0)
             putNull("saved_uri")
             put("error","Wrong video saved; selected publisher player identity unverified")
+            VideoPublication.changedOriginal(this)
             put("retry_after",0L)
             put("updated",System.currentTimeMillis())
             put("attempts",0)
@@ -747,11 +768,18 @@ class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", n
                lease=lease+1,updated=?
                WHERE id=? AND state IN
                ('paused','retry_wait','error','full_only_hold','dismissed')""")
-        statement.use {
-            it.bindLong(1,System.currentTimeMillis())
-            it.bindLong(2,id)
-            return it.executeUpdateDelete()==1
-        }
+        val db=writableDatabase
+        db.beginTransactionNonExclusive()
+        try{
+            val changed=statement.use {
+                it.bindLong(1,System.currentTimeMillis())
+                it.bindLong(2,id)
+                it.executeUpdateDelete()==1
+            }
+            if(changed)VideoPublication.bindMissing(appContext,db,id)
+            db.setTransactionSuccessful()
+            return changed
+        }finally{db.endTransaction()}
     }
     /** A stale 'done' row is not an actual saved original if its saved
      * MediaStore URI cannot be read. Repair only after a fresh device check,
@@ -795,6 +823,7 @@ class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", n
         val cv=ContentValues().apply{
             put("state","queued");put("progress",0);put("attempts",0)
             put("retry_after",0L);put("request_origin","user")
+            VideoPublication.changedOriginal(this)
             putNull("error");put("lease",System.currentTimeMillis())
             put("updated",System.currentTimeMillis())
         }

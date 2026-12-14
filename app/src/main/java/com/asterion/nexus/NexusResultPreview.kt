@@ -205,7 +205,10 @@ private fun AnimationLink(f:Artifact,plan:String){
     }
     val binding=pin
     if(binding!=null){
-        AnimationPlayback(binding,plan,0,true)
+        var editReview by rememberSaveable(plan){mutableStateOf(false)}
+        TextButton(onClick={editReview=!editReview}){Text(if(editReview)"Close cut review" else "Review the saved cuts")}
+        if(editReview)NexusAnimationEditorialPanel(binding,plan,f)
+        else AnimationPlayback(binding,plan,0,true)
         TextButton(onClick={
             try{
                 host.startActivity(Intent(host,NexusAnimationSequenceActivity::class.java)

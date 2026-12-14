@@ -528,6 +528,9 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
                     Text("Animation uses regional and overall timing. Joint identities and physical contact remain unresolved.")
                     Text("Variation",style=MaterialTheme.typography.titleMedium)
                     Text("Only full paths can move matching screen regions. A stationary or unmatched region does not establish contact.")
+                    if(visible!=null&&type=="K06")motion.optJSONObject("drivers")?.let{paths->
+                        key(visible.getString("sha256")){MotionPreviewPane(c,visible,paths,enabled){active=it}}
+                    }
                 }
                 report.optJSONObject("structure")?.let{structure->
                     Text(structure.getString("method")+" · "+report.getInt("detailExtent")+" px",style=MaterialTheme.typography.titleMedium)

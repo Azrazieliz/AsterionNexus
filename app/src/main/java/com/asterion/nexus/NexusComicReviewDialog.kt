@@ -54,7 +54,12 @@ internal object NexusComicReviewDialog{
         val sequence=NexusComicAcceptance.Sequence()
         var book:NexusComicArchiveReport.Summary?=null
         var indexRow:NexusComicArchiveReport.Page?=null
-        val evidence=NexusCloudRetention.processingFile(context,item){stop.get()}.use{input->
+        val ranged=NexusComicPageIndex.read(context,item,page){stop.get()}
+        val evidence=if(ranged!=null){
+            book=ranged.report
+            indexRow=ranged.row
+            Triple(ranged.report.source,ranged.report.revision,ranged.proof)
+        }else NexusCloudRetention.processingFile(context,item){stop.get()}.use{input->
             ZipFile(input.file).use{zip->
                 var selectedRow:NexusComicArchiveReport.Page?=null
                 val report=NexusComicArchiveReport.read(zip,{stop.get()}){ row->
@@ -84,6 +89,7 @@ internal object NexusComicReviewDialog{
                 }
                 require(registry.translationSourceMatches(draft,source,revision)){"Review provenance does not match the retained edition"}
                 require(proof.getString("source")==source&&proof.getString("revision")==revision&&proof.getInt("page")==page)
+                if(report!=null)NexusComicPageIndex.remember(context,input.file,draft,source,revision,report.count){stop.get()}
                 Triple(source,revision,proof)
             }
         }
@@ -113,7 +119,7 @@ internal object NexusComicReviewDialog{
                 val orderStatus=proof.optJSONObject("dialogue_order")?.optString("order").orEmpty()
                 val entries=NexusComicReviewPolicy.entries(proof)
                 val scope=if(report==null)null else NexusComicAcceptance.Scope(
-                    draft,original.locationId,item.locationId,report,checkNotNull(indexRow),language,sequence.finish(),entries,
+                    draft,original.locationId,item.locationId,report,checkNotNull(indexRow),language,ranged?.chain?:sequence.finish(),entries,
                     measured && language in setOf("ja","ko") && orderStatus in setOf("suggested","owner") &&
                         (entries.isNotEmpty() || pixels?.optLong("changed_pixels",-1L)==0L))
                 return Page(source,draft,revision,page,proof.getInt("width"),proof.getInt("height"),

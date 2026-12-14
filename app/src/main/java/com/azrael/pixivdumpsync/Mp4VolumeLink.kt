@@ -71,8 +71,8 @@ internal data class Mp4VolumeLink(val record: String, val book: NexusBookChoice)
             val db = store.writableDatabase
             db.beginTransaction()
             try {
-                check(store.list().singleOrNull { it.id == work.id } == work) { "Refresh the series before changing a link" }
-                check(store.transferring(work)?.volume != number) { "A transfer already owns this volume" }
+                check(store.find(work.id) == work) { "Refresh the series before changing a link" }
+                check(!store.queued(work,number)) { "A transfer already owns this volume" }
                 check(find(db, work, number) == expected) { "The volume link changed" }
                 if (expected != null) check(db.delete("volume_match", "work_id=? AND volume=? AND selection=?",
                     arrayOf(work.id.toString(), number.toString(), expected.record)) == 1)

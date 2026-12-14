@@ -140,6 +140,7 @@
         <activity android:name="com.azrael.galleryflow.ProviderWebActivity" android:exported="false" />
         <activity android:name="com.azrael.galleryflow.GalleryDetailActivity" android:exported="false" />
         <activity android:name="com.azrael.galleryflow.GalleryCatalogExportActivity" android:exported="false" />
+        <activity android:name=".RounderInventoryReviewActivity" android:exported="false" />
         <activity android:name="com.asterion.videoflow.MainActivity"
             android:exported="false" android:windowSoftInputMode="adjustResize"/>
         <activity android:name=".DownloaderHubActivity" android:exported="false"/>

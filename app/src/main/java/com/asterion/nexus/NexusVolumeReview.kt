@@ -15,6 +15,7 @@ import com.azrael.pixivdumpsync.Mp4Candidate
 import com.azrael.pixivdumpsync.Mp4Follow
 import com.azrael.pixivdumpsync.Mp4OrderedCandidate
 import com.azrael.pixivdumpsync.Mp4SeriesStore
+import com.azrael.pixivdumpsync.Mp4SourcePage
 import com.azrael.pixivdumpsync.Mp4VolumeDispatcher
 import com.azrael.pixivdumpsync.Mp4VolumeLink
 import com.azrael.pixivdumpsync.RounderInventoryIndex
@@ -25,7 +26,7 @@ import kotlinx.coroutines.withContext
 
 private data class VolumeSnapshot(
     val work: Mp4Follow, val number: Int, val latest: Int, val link: Mp4VolumeLink?,
-    val hint: Boolean, val sources: List<Mp4OrderedCandidate>
+    val hint: Boolean, val sources: Mp4SourcePage, val queued: Boolean
 )
 
 private sealed interface VolumeDecision {
@@ -40,6 +41,7 @@ internal fun NexusVolumeReview(id: Long, close: () -> Unit) {
     val app = LocalContext.current.applicationContext
     val scope = rememberCoroutineScope()
     var number by rememberSaveable(id) { mutableIntStateOf(0) }
+    var boundary by rememberSaveable(id) { mutableLongStateOf(0L) }
     var text by remember(id) { mutableStateOf("") }
     var revision by remember { mutableIntStateOf(0) }
     var page by remember { mutableStateOf<VolumeSnapshot?>(null) }
@@ -48,18 +50,20 @@ internal fun NexusVolumeReview(id: Long, close: () -> Unit) {
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf("") }
 
-    fun jump(value: Int) {
-        number = value; message = ""; page = null; revision++
+    fun jump(value: Int, sourceBoundary: Long = 0L) {
+        number = value; boundary = sourceBoundary; message = ""; page = null; revision++
     }
     LaunchedEffect(id, revision) {
         val requested = number
+        val from = boundary
         try {
             val result = withContext(Dispatchers.IO) {
                 Mp4SeriesStore(app).use { db ->
-                    val work = db.list().singleOrNull { it.id == id } ?: error("Series no longer followed")
+                    val work = db.find(id) ?: error("Series no longer followed")
                     val chosen = requested.takeIf { it in 1..999 } ?: work.firstVolume
                     VolumeSnapshot(work, chosen, db.lastNumber(work), Mp4VolumeLink.find(db.readableDatabase, work, chosen),
-                        RounderInventoryIndex.hasLegacyHint(app, work.name, chosen, work.type), db.volume(work, chosen))
+                        RounderInventoryIndex.hasLegacyHint(app, work.name, chosen, work.type),
+                        db.volumePage(work, chosen, from), db.queued(work, chosen))
                 }
             }
             page = result; number = result.number; text = result.number.toString()
@@ -179,12 +183,19 @@ internal fun NexusVolumeReview(id: Long, close: () -> Unit) {
                             }
                             if (row.hint) item { Text("Rounder listed this volume. A listing alone never skips a download.") }
                             item {
-                                TextButton(enabled = !busy && selected == row.number && row.sources.none { it.state == "QUEUED" },
+                                TextButton(enabled = !busy && selected == row.number && !row.queued,
                                     onClick = { picking = true }) { Text(if (row.link == null) "Link a Library copy" else "Choose a different copy") }
                                 TextButton(enabled = !busy, onClick = { decision = VolumeDecision.Order }) { Text("Check series order") }
                             }
-                            if (row.sources.isEmpty()) item { Text("No source links for this number.") }
-                            items(row.sources) { source ->
+                            if (row.sources.rows.isEmpty()) item { Text("No source links for this number.") }
+                            row.sources.previous?.let { previous ->
+                                item {
+                                    TextButton(enabled = !busy && selected == row.number, onClick = { jump(row.number, previous) }) {
+                                        Text("Earlier source links")
+                                    }
+                                }
+                            }
+                            items(row.sources.rows, key = { it.rowId }) { source ->
                                 Column {
                                     Text(source.title)
                                     Text(when (source.state) {
@@ -198,10 +209,17 @@ internal fun NexusVolumeReview(id: Long, close: () -> Unit) {
                                         TextButton(enabled = !busy && selected == row.number, onClick = { decision = VolumeDecision.Retry(source) }) { Text("Retry") }
                                 }
                             }
+                            row.sources.next?.let { next ->
+                                item {
+                                    TextButton(enabled = !busy && selected == row.number, onClick = { jump(row.number, next) }) {
+                                        Text("More source links")
+                                    }
+                                }
+                            }
                         }
                     }
                 }
             }
         }, confirmButton = { TextButton(enabled = !busy, onClick = close) { Text("Close") } },
-        dismissButton = { TextButton(enabled = !busy, onClick = { jump(number) }) { Text("Refresh") } })
+        dismissButton = { TextButton(enabled = !busy, onClick = { jump(number, boundary) }) { Text("Refresh") } })
 }

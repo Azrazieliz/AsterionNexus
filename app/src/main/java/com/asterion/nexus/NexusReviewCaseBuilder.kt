@@ -203,7 +203,7 @@ internal fun NexusReviewCaseBuilder(profile:String,draft:NexusReviewDraft,idle:B
                         OutlinedButton(enabled=enabled,onClick={
                             draft.pending=key
                             try{
-                                val type=if(profile=="E05"||profile=="E06")"audio/*" else "image/*"
+                                val type=when(profile){"E03"->"model/gltf-binary";"E05","E06"->"audio/*";else->"image/*"}
                                 picker.launch(arrayOf(type,"application/octet-stream"))
                             }catch(_:Exception){draft.pending=null;draft.notice="The Android document picker is unavailable."}
                         }){Text((if(source==null)"Choose " else "Replace ")+field.title)}

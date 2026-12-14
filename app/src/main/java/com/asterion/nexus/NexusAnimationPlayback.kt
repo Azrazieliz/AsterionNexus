@@ -18,7 +18,7 @@ import kotlinx.coroutines.*
 /** Only displays retained, owner-selected E04 output. Do not rely on the
  * platform PNG decoder to play an APNG, or re-run synthesis for comparison. */
 @Composable internal fun AnimationPlayback(pin:NexusPrivateReviewSource.Binding,plan:String,shot:Int,enabled:Boolean,
-        draft:NexusAnimationDraft.Saved?=null){
+        draft:NexusAnimationDraft.Saved?=null,onVerifiedShot:((NexusAnimationEditorial.View)->Unit)?=null){
     val app=LocalContext.current.applicationContext
     var playback by remember(plan){mutableIntStateOf(0)}
     var running by remember(plan){mutableStateOf(false)}
@@ -108,6 +108,8 @@ import kotlinx.coroutines.*
                   }
                 }
             }
+            if(saved!=null&&target!=null&&shown>0)onVerifiedShot?.invoke(NexusAnimationEditorial.View(
+                target,end-start,shown,saved.saved.sha,movie!=null))
             message=buildString{
                 append("Checked all ${clock.count} frames · displayed $shown of ${end-start} · ")
                 append(if(movie==null)"no audio" else "timed stereo")

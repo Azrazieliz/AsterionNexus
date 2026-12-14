@@ -512,6 +512,14 @@ public final class NexusRegistry {
                         "WHERE l.sha256=? AND l.source_kind=? AND l.account_key=? AND l.origin_key=?",
                         new Object[]{bytes.sha256,kind,account,origin});
                 }
+                // A video owner can be killed after intake but before its
+                // claim CAS installs an exact NDU obligation. Do not release
+                // shared bytes on another account or folder's receipt.
+                if(staging && kind.equals("downloader/video-selection")){
+                    db.execSQL("INSERT OR IGNORE INTO gallery_route_outbox(location_id,queued_at) "+
+                        "SELECT id,0 FROM locations WHERE sha256=? AND source_kind=? AND account_key=? AND origin_key=?",
+                        new Object[]{bytes.sha256,kind,account,origin});
+                }
                 if(new File(new File(privateRoot,"originals"),bytes.sha256).isFile())
                     db.delete("local_evictions","sha256=?",new String[]{bytes.sha256});
                 db.setTransactionSuccessful();
@@ -776,6 +784,24 @@ public final class NexusRegistry {
             if(changed!=1)throw new IllegalStateException("Gallery outbox acknowledgement does not match the stored reservation");
         }finally{helper.close();}
     }
+    /** VideoFlow alone repairs these reservations. The NDU ledger must
+     * have accepted this exact source before its temporary hold is lifted. */
+    public void confirmVideoObligation(Item item,String request){
+        if(item==null||!"downloader/video-selection".equals(item.sourceKind)||request==null||request.isBlank())
+            throw new IllegalArgumentException("Missing verified video selection");
+        Database helper=new Database(app);
+        try{
+            ContentValues accepted=new ContentValues();
+            accepted.put("queued_at",System.currentTimeMillis());
+            int updated=helper.getWritableDatabase().update("gallery_route_outbox",accepted,
+                "location_id=? AND EXISTS (SELECT 1 FROM locations WHERE id=gallery_route_outbox.location_id "+
+                "AND source_kind=? AND account_key=? AND sha256=? AND origin_key=?)",
+                new String[]{Long.toString(item.locationId),item.sourceKind,item.accountKey,item.sha256,
+                    NexusOriginalStore.sourceKey(request)});
+            if(updated!=1)throw new IllegalStateException("Video obligation changed");
+        }finally{helper.close();}
+    }
+
     /** Recover the crash window between committing bytes and the outbox
      * insertion, including bytes deduplicated against an existing library file. */
     public List<Item> pendingGalleryPublications(long afterId,int limit){
@@ -784,7 +810,7 @@ public final class NexusRegistry {
         try(Cursor c=helper.getReadableDatabase().rawQuery(
             "SELECT l.id,l.sha256,l.display_name,o.mime,l.source_kind,l.account_key,o.byte_length "+
             "FROM gallery_route_outbox q JOIN locations l ON l.id=q.location_id JOIN originals o ON o.sha256=l.sha256 "+
-            "WHERE q.queued_at=0 AND q.location_id>? ORDER BY q.location_id LIMIT ?",
+            "WHERE q.queued_at=0 AND l.source_kind<>'downloader/video-selection' AND q.location_id>? ORDER BY q.location_id LIMIT ?",
             new String[]{Long.toString(afterId),Integer.toString(limit)})){
             while(c.moveToNext())rows.add(item(c));
         }finally{helper.close();}
@@ -1163,6 +1189,7 @@ public final class NexusRegistry {
             "SELECT r.account,r.fs_id,r.path,r.bytes,r.remote_md5,r.sha256,r.pinned,r.verified_at "+
             "FROM remote_locations r JOIN publication_staging s ON r.sha256=s.sha256 JOIN originals o ON o.sha256=r.sha256 "+
             "WHERE r.account=? AND r.pinned=0 AND length(r.remote_md5)=32 "+
+            "AND NOT EXISTS (SELECT 1 FROM locations l JOIN gallery_route_outbox q ON l.id=q.location_id WHERE l.sha256=r.sha256 AND q.queued_at=0) "+
             "AND NOT EXISTS (SELECT 1 FROM local_evictions e WHERE e.sha256=r.sha256 AND e.state='EVICTED') "+
             "ORDER BY r.verified_at ASC LIMIT ?",new String[]{account,Integer.toString(limit)})){
             while(c.moveToNext())rows.add(new RemoteLocation(c));
@@ -1170,6 +1197,9 @@ public final class NexusRegistry {
         return rows;
     }
     private boolean eligibleForEviction(SQLiteDatabase db,String sha){
+        try(Cursor c=db.rawQuery("SELECT 1 FROM locations l JOIN gallery_route_outbox q ON l.id=q.location_id WHERE l.sha256=? AND q.queued_at=0 LIMIT 1",new String[]{sha})){
+            if(c.moveToFirst())return false;
+        }
         if(!isPublicationStaging(db,sha)){
             try(Cursor c=db.rawQuery("SELECT 1 FROM locations WHERE sha256=? AND source_kind NOT IN ('downloader-direct','nexus-comic','nexus-novel','nexus-assembly','nexus-video-edit','nexus-derivative','nexus-translation') LIMIT 1",new String[]{sha})){
                 if(c.moveToFirst())return false;
