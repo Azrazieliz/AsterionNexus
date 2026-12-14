@@ -303,16 +303,19 @@ internal fun NexusFederatedLibraryResults(query:String,onOpen:(Uri,String,String
         LocalSearchPages(tasks,{NexusBookIndex(context).searchViewStamp()}){offset->
             val matches=NexusBookIndex(context).searchPage(query,offset,64,order,metadata.name,metadata.minimum,metadata.maximum)
             val registry=NexusRegistry(context)
-            matches.mapNotNull{hit->registry.find(hit.sha256)?.let{item->
-                LibraryHit("text:"+hit.sha256+":"+hit.chapter,if(order!="Relevance"||metadata.active)hit.title else item.displayName,item.mime,item.length,0,
+            matches.mapNotNull{hit->hit.displayedItem(registry)?.let{item->
+                LibraryHit("text:"+item.locationId+":"+hit.sha256+":"+hit.chapter,item.displayName,item.mime,item.length,0,
                     (if(hit.boundary)"Text sections "+(hit.chapter+1)+"–"+(hit.chapter+2)
                      else "Chapter "+(hit.chapter+1))+" · "+hit.excerpt,sortTie="text:"+hit.sha256+":"+hit.chapter.toString().padStart(10,'0'),
-                    localPreview={NexusRegistry(context).find(hit.sha256)?.let{NexusContentThumbnail.load(context,it)}}){
+                    localPreview={NexusRegistry(context).findLocation(item.locationId,hit.sha256)?.let{NexusContentThumbnail.load(context,it)}}){
                     runInterruptible(Dispatchers.IO){
-                        check(NexusRegistry(context).find(hit.sha256)!=null){"Selected original unavailable"}
-                        check(NexusBookIndex(context).resolveHit(hit.sha256,hit.chapter,query)!=null){"Indexed match changed; refresh the results"}
+                        val selected=NexusRegistry(context).findLocation(item.locationId,hit.sha256)
+                        check(selected!=null && selected.displayName==item.displayName){"Selected original unavailable"}
+                        check(NexusBookIndex(context).resolveHit(hit.sha256,hit.chapter,query)?.crossesSection()==hit.boundary){
+                            "Indexed match changed; refresh the results"
+                        }
                     }
-                    NexusFileOpen.openIndexedMatch(activity,hit.sha256,item.mime,item.displayName,hit.chapter,query)
+                    NexusFileOpen.openIndexedMatch(activity,item,hit,query)
                 }
             }} to NexusFederationPolicy.nextOffset(offset,matches.size,matches.size==64)
         }

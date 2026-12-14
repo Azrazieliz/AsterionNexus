@@ -208,8 +208,15 @@ class NexusAnimationSequenceActivity:ComponentActivity(){
                 Slider(take.recall.toFloat(),{take=take.copy(recall=it.toDouble())},enabled=global)
                 if(knowledge.isNotEmpty())Text("Optional Knowledge · custom combination, not independently qualified")
                 val studies=remember(knowledge){knowledge.filter{it.getString("profile")=="K06"}.mapTo(hashSetOf()){it.getString("sha256")}}
-                val activeStudies=take.knowledge.count{it in studies}
+                val chosenStudies=remember(take.knowledge,knowledge){
+                    knowledge.filter{it.getString("sha256") in studies&&it.getString("sha256") in take.knowledge}
+                }
+                val activeStudies=chosenStudies.size
                 if(studies.size>1)Text("Several Motion studies can share a clock. Choose matching frame rates, lengths and loop policies. Movement on overlapping regions must agree.")
+                if(activeStudies>1){
+                    val warning=remember(chosenStudies){E04MotionChoice.advice(chosenStudies)}
+                    Text(warning,style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.primary)
+                }
                 if(activeStudies>0){
                     Row(verticalAlignment=Alignment.CenterVertically){
                         Checkbox(take.shotMotion,{take=take.copy(shotMotion=it)},enabled=global&&activeStudies==1)
@@ -229,7 +236,11 @@ class NexusAnimationSequenceActivity:ComponentActivity(){
                                 else->take.shotMotion&&next.any{it in studies}
                             })
                         },enabled=global)
-                        Text(NexusVisualKnowledge.label(item))
+                        Column{
+                            Text(NexusVisualKnowledge.label(item))
+                            if(sha in studies)Text(remember(item){E04MotionChoice.read(item).label()},
+                                style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
                     }
                 }
                 if(take.knowledge.any{sha->knowledge.none{it.getString("sha256")==sha}}){

@@ -32,9 +32,16 @@ public final class NexusBookIndex {
         public final String sha256,title,excerpt;
         public final int chapter;
         public final boolean boundary;
-        Hit(String sha,String title,String excerpt,int chapter){this(sha,title,excerpt,chapter,false);}
-        Hit(String sha,String title,String excerpt,int chapter,boolean boundary){
-            sha256=sha;this.title=title;this.excerpt=excerpt;this.chapter=chapter;this.boundary=boundary;
+        public final long location;
+        Hit(String sha,String title,String excerpt,int chapter){this(sha,title,excerpt,chapter,false,0);}
+        Hit(String sha,String title,String excerpt,int chapter,boolean boundary,long location){
+            sha256=sha;this.title=title;this.excerpt=excerpt;this.chapter=chapter;
+            this.boundary=boundary;this.location=location;
+        }
+        public NexusRegistry.Item displayedItem(NexusRegistry registry){
+            if(location<=0)return registry.find(sha256);
+            NexusRegistry.Item chosen=registry.findLocation(location,sha256);
+            return chosen!=null && title.equals(chosen.displayName)?chosen:null;
         }
     }
     private static final class DB extends SQLiteOpenHelper {
@@ -818,11 +825,14 @@ public final class NexusBookIndex {
         boolean metadata=!order.equals("Relevance")||!literalName.isEmpty()||minimum!=null||maximum!=null;
         String title=metadata?"l.display_name":"b.title";
         ArrayList<String> args=new ArrayList<>(cjk?Arrays.asList(sanitized,sanitized,NexusCjkTerms.query(sanitized),sanitized,sanitized):Arrays.asList(escaped,escaped,escaped));
-        String sql=passageQuery(sanitized,cjk,args)+"SELECT c.sha,"+title+",c.chapter,m.passage,m.boundary "+
+        // Apply a literal-name constraint before selecting a representative
+        // location; an earlier different alias must not hide the matching one.
+        String selectedName=literalName.isEmpty()?"":" AND instr(lower(other.display_name),lower(?))>0";
+        String sql=passageQuery(sanitized,cjk,args)+"SELECT c.sha,"+title+",c.chapter,m.passage,m.boundary,"+(metadata?"l.id":"0")+" "+
             "FROM reader_passages m JOIN chapters c ON c.rowid=m.chapter_row JOIN books b ON c.sha=b.sha"+
-            (metadata?" JOIN registry.originals o ON o.sha256=c.sha JOIN registry.locations l ON l.sha256=c.sha AND l.id=(SELECT MIN(other.id) FROM registry.locations other WHERE other.sha256=c.sha)":"")+
+            (metadata?" JOIN registry.originals o ON o.sha256=c.sha JOIN registry.locations l ON l.sha256=c.sha AND l.id=(SELECT MIN(other.id) FROM registry.locations other WHERE other.sha256=c.sha"+selectedName+")":"")+
             " WHERE c.chapter>=0 AND (b.chapter_count<=0 OR c.chapter<b.chapter_count)";
-        if(!literalName.isEmpty()){sql+=" AND instr(lower(l.display_name),lower(?))>0";args.add(literalName);}
+        if(!literalName.isEmpty())args.add(literalName);
         if(minimum!=null){sql+=" AND o.byte_length>=CAST(? AS INTEGER)";args.add(minimum.toString());}
         if(maximum!=null){sql+=" AND o.byte_length<=CAST(? AS INTEGER)";args.add(maximum.toString());}
         sql+=" ORDER BY "+(order.equals("Relevance")?"b.updated DESC,c.sha":
@@ -836,7 +846,7 @@ public final class NexusBookIndex {
             try{
                 if(metadata)db.execSQL("ATTACH DATABASE ? AS registry",new Object[]{new NexusRegistry(app).searchDatabase().toURI().toASCIIString()+"?mode=ro"});
                 try(Cursor c=db.rawQuery(sql,args.toArray(new String[0]))){
-                    while(c.moveToNext())found.add(new Hit(c.getString(0),c.getString(1),c.getString(3),c.getInt(2),c.getInt(4)!=0));
+                    while(c.moveToNext())found.add(new Hit(c.getString(0),c.getString(1),c.getString(3),c.getInt(2),c.getInt(4)!=0,c.getLong(5)));
                 }
             }finally{if(metadata)db.close();}
         }finally{helper.close();}

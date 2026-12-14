@@ -41,17 +41,20 @@ public final class NexusSearchActivity extends Activity {
     private FgTeraboxSearchIndex index;
     private FgSearchIndex authorizedIndex;
     private final Map<String,List<Result>> safMatches=new LinkedHashMap<>();
-    private String currentTerm="";
     private static final class Result {
         final String type,title,detail,source,id,mime;
         final long size;
-        final int chapter;
+        final NexusRegistry.Item selected;
+        final NexusBookIndex.Hit match;
+        final String textQuery;
         Result(String type,String title,String detail,String source,String id,String mime,long size){
-            this(type,title,detail,source,id,mime,size,-1);
+            this(type,title,detail,source,id,mime,size,null,null,null);
         }
-        Result(String type,String title,String detail,String source,String id,String mime,long size,int chapter){
+        Result(String type,String title,String detail,String source,String id,String mime,long size,
+                NexusRegistry.Item selected,NexusBookIndex.Hit match,String textQuery){
             this.type=type;this.title=title;this.detail=detail;this.source=source;
-            this.id=id;this.mime=mime;this.size=size;this.chapter=chapter;
+            this.id=id;this.mime=mime;this.size=size;
+            this.selected=selected;this.match=match;this.textQuery=textQuery;
         }
     }
     private int dp(int x){return (int)(x*getResources().getDisplayMetrics().density+.5f);}
@@ -137,7 +140,6 @@ public final class NexusSearchActivity extends Activity {
     private void execute(){
         String query=term.getText().toString().trim();
         if(query.length()<2||query.length()>180){status.setText("Enter 2–180 characters");return;}
-        currentTerm=query;
         final int requestId=request.incrementAndGet();
         groups.clear();safMatches.clear();results.removeAllViews();
         List<Uri> authorizedTrees=new NexusSourceRegistry(this).roots();
@@ -153,7 +155,7 @@ public final class NexusSearchActivity extends Activity {
                 ArrayList<Result> found=new ArrayList<>();
                 for(NexusRegistry.Item item:rows)found.add(new Result("local",item.displayName,
                     item.mime+" · "+item.length/1024+" KiB","Local",item.sha256,
-                    item.mime,item.length));
+                    item.mime,item.length,item,null,null));
                 runOnUiThread(()->accept(requestId,"Local",found,null));
             }catch(Exception e){runOnUiThread(()->accept(requestId,"Local",
                 Collections.emptyList(),e.getClass().getSimpleName()));}
@@ -180,12 +182,12 @@ public final class NexusSearchActivity extends Activity {
                 List<NexusBookIndex.Hit> hits=new NexusBookIndex(this).search(query,100);
                 ArrayList<Result> found=new ArrayList<>();
                 for(NexusBookIndex.Hit hit:hits){
-                    NexusRegistry.Item source=new NexusRegistry(this).find(hit.sha256);
+                    NexusRegistry.Item source=hit.displayedItem(new NexusRegistry(this));
                     if(source==null)continue;
                     found.add(new Result("book",source.displayName,
                         "Inside book · "+(hit.boundary?"sections "+(hit.chapter+1)+"–"+(hit.chapter+2):
                             "chapter "+(hit.chapter+1))+" · "+hit.excerpt,
-                        "Private text",hit.sha256,source.mime,source.length,hit.chapter));
+                        "Private text",hit.sha256,source.mime,source.length,source,hit,query));
                 }
                 runOnUiThread(()->accept(requestId,"Text",found,null));
             }catch(Exception e){runOnUiThread(()->accept(requestId,"Text",
@@ -303,7 +305,7 @@ public final class NexusSearchActivity extends Activity {
     private void open(Result r){
         try{
             if("book".equals(r.type)){
-                NexusFileOpen.openIndexedMatch(this,r.id,r.mime,r.title,r.chapter,currentTerm);return;
+                NexusFileOpen.openIndexedMatch(this,r.selected,r.match,r.textQuery);return;
             }
             if("core".equals(r.type)){
                 NexusFileOpen.open(this,Uri.parse(r.id),"image/*",r.title);
@@ -331,7 +333,7 @@ public final class NexusSearchActivity extends Activity {
             }
             if("online".equals(r.type)){openOnline(r);return;}
             Uri uri="local".equals(r.type)?
-                NexusLibraryProvider.uriFor(this,r.id):
+                NexusLibraryProvider.uriForItem(this,r.selected):
                 FgTeraboxDocumentsProvider.uriFor(r.id,r.size);
             NexusFileOpen.open(this,uri,r.mime,r.title);
         }catch(Exception e){status.setText("Cannot open selected source: "+e.getMessage());}

@@ -788,9 +788,16 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
             if(privateQuery!=null){
                 if(canonicalSha==null||privateQuery.isBlank()||privateQuery.length()>180)
                     throw new IOException("Indexed selection has no verified source");
+                NexusRegistry.Item exact=NexusLibraryProvider.selectedOriginal(this,source);
+                if(exact==null || !canonicalSha.equals(exact.sha256) ||
+                        (getIntent().hasExtra("nexus_private_boundary") &&
+                         (!exact.displayName.equals(getIntent().getStringExtra("title")) || !exact.mime.equals(getIntent().getType()))))
+                    throw new IOException("Selected Library location changed. Refresh the search.");
                 indexedChapter=getIntent().getIntExtra("chapter",-1);
                 indexedMatch=new NexusBookIndex(this).resolveHit(canonicalSha,indexedChapter,privateQuery);
-                if(indexedMatch==null)throw new IOException("Indexed match changed; search the private Library again");
+                if(indexedMatch==null || getIntent().hasExtra("nexus_private_boundary") &&
+                        indexedMatch.crossesSection()!=getIntent().getBooleanExtra("nexus_private_boundary",false))
+                    throw new IOException("Indexed match changed; search the private Library again");
             }
             String revision=cloudRevision!=null?cloudRevision:deviceRevision!=null?deviceRevision.identity():canonicalSha;
             // URI-only legacy positions are retained for recovery, not

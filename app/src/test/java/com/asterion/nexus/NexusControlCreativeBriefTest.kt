@@ -138,6 +138,17 @@ class NexusControlCreativeBriefTest {
         request.getJSONArray("shots").getJSONObject(0).put("focus",b.id)
         assertTrue(runCatching{api.parse(who,sign(request))}.isFailure)
     }
+    @Test fun sharedMotionSelectorDistinguishesObservedClockFromOverlap(){
+        fun study(name:String,bits:Int)=JSONObject().put("namespace",name).put("motionRegions",bits)
+            .put("clockHz",24).put("motionFrames",25).put("motionCycle",true)
+        val a=study("a",0xff);val b=study("b",0xff00)
+        assertTrue(E04MotionChoice.read(a).label().contains("24 intervals"))
+        assertTrue(E04MotionChoice.advice(listOf(a,b)).startsWith("Separate regions"))
+        assertTrue(E04MotionChoice.advice(listOf(a,study("other",0x10))).contains("2:1"))
+        assertTrue(E04MotionChoice.advice(listOf(a,study("a",0x8000))).contains("one revision"))
+        assertTrue(E04MotionChoice.advice(listOf(a,b.put("motionCycle",false))).contains("clocks differ"))
+        assertTrue(E04MotionChoice.advice(listOf(a,JSONObject().put("namespace","legacy"))).contains("lack timing"))
+    }
     @Test fun aSharedMotionClockIsExplicitAndKeepsDistinctExactStudyPins(){
         fun study(id:String)=JSONObject().put("profile","K06").put("namespace",id)
             .put("revision",p.digest("revision/"+id)).put("sha256",p.digest("bytes/"+id))

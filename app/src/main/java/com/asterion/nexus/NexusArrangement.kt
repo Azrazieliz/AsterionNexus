@@ -62,6 +62,26 @@ internal object NexusArrangement {
             .put("brief",brief).put("bars",count).put("beats",beats).put("bpm",bpm).put("seed",p.digest(seed))
             .put("choices",JSONArray(lines)).put("rules",knowledge)
         route?.mark(record)
+        require(maximumWave in (1L shl 20)..(1L shl 32))
+        val basis=NexusSoundArrangementLookup.basis(record,project,search,maximumWave)
+        NexusSoundArrangementLookup.read(c,basis)?.let{previous->
+            val dir=File(c.noBackupFilesDir.canonicalFile,"nexus-arrangement/$previous")
+            if(dir.isDirectory){
+                require(dir.canonicalFile==dir)
+                val wave=File(dir,"stream.wav")
+                val journal=File(dir,"windows")
+                require(journal.canonicalFile==journal)
+                RandomAccessFile(journal,"rw").use{log->
+                    (log.channel.tryLock()?:error("Arrangement in use")).use{
+                        if(NexusAudioPublication.recover(c,pin,dir,wave,previous,project,signal){route?.check(c)}){
+                            log.setLength(0);log.fd.sync()
+                            progress("Recovered the exact retained arrangement")
+                            return
+                        }
+                    }
+                }
+            }
+        }
         NexusVisualKnowledge.read(c,pin,signal){native->
             fun invoke(q:JSONObject):JSONObject{
                 signal.throwIfCanceled()
@@ -88,7 +108,6 @@ internal object NexusArrangement {
             if(measured!=null)require(rate==16000&&channels==2&&frames==measured.frames&&frames>window){
                 "Reviewed arrangements require stereo 16 kHz and must extend beyond one native window."
             }
-            require(maximumWave in (1L shl 20)..(1L shl 32))
             require(frames in 1..minOf(Int.MAX_VALUE.toLong(),(0xffff_ffffL-36)/stride)){
                 "The arrangement exceeds this RIFF data field. Shorten it or reduce the channel count."
             }
@@ -229,6 +248,7 @@ internal object NexusArrangement {
                         }
                         route?.check(c)
                         NexusAudioPublication.seal(dir,wave,key,record,signal)
+                        NexusSoundArrangementLookup.retain(c,basis,key,signal)
                         NexusIntegratedResults.retainSound(c,pin,wave,record,signal,project)
                         // Retention may share this immutable inode. Never
                         // truncate it after publication.
