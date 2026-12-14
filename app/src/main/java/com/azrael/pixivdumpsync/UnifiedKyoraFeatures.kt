@@ -83,7 +83,7 @@ internal object UnifiedKyoraFeatures {
             setPadding(ui.px(a,14),ui.px(a,8),ui.px(a,14),ui.px(a,8))}
         val url=editor(a,"https://website.com/album/")
         box.addView(url,ui.lp(a,5))
-        val choices=listOf("Auto detect","Gallery feed","Albums / site")
+        val choices=listOf("Auto detect","Gallery feed","Albums / site","Selected album only")
         val spinner=Spinner(a).apply{
             adapter=ArrayAdapter(a,android.R.layout.simple_spinner_dropdown_item,choices)
         }
@@ -95,7 +95,7 @@ internal object UnifiedKyoraFeatures {
                 val address=url.text.toString().trim()
                 if(address.isBlank()){show(a,"Enter a valid site URL");return@setPositiveButton}
                 val mode=when(spinner.selectedItemPosition){
-                    1->"gallery_only";2->"site";else->"auto"
+                    1->"gallery_only";2->"site";3->"selected_album";else->"auto"
                 }
                 thread(name="asterion-unified-kyora-add"){
                     val result=runCatching{

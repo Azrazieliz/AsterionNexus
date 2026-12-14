@@ -265,12 +265,17 @@ class NexusExecutableResultsActivity:ComponentActivity(){
                         Text(projectTitle(row.opt("project") as? String),style=MaterialTheme.typography.bodySmall)
                         val digest=row.getString("sha256")
                         KnowledgeRevisionLinks(row,enabled=!busy&&pending==null)
-                        if(row.getString("profile")=="K07"){
-                            Text("Retained machine interface · not the active writer selection.",style=MaterialTheme.typography.bodySmall)
+                        val machine=row.getString("profile")=="K07"
+                        if(machine){
+                            Text("Machine-only reference. Selecting it here never transfers or restores writer authority.",
+                                style=MaterialTheme.typography.bodySmall)
                             TextButton(enabled=!busy&&pending==null,onClick={
                                 startActivity(Intent(this@NexusExecutableResultsActivity,NexusNativeMigrationActivity::class.java))
                             }){Text("Review K07 authority")}
-                        }else if(row.getBoolean("selected"))Text("Selected · quality pending review")
+                        }
+                        if(row.optBoolean("workingK07"))return@items
+                        if(row.getBoolean("selected"))Text(if(machine)"Selected reference · not an authority grant"
+                            else "Selected · quality pending review")
                         else{
                             val successor=row.optString("previousSha").isNotEmpty()&&row.optString("previousSha")==row.getString("activeSha")
                             Text(if(successor)"Successor awaiting selection" else "Retained revision")
@@ -292,9 +297,9 @@ class NexusExecutableResultsActivity:ComponentActivity(){
                                     catch(_:LinkageError){message="Native runtime unavailable"}
                                     finally{selectionSignal=null;busy=false}
                                 }
-                            }){Text(if(successor)"Use successor" else "Restore this revision")}
+                            }){Text(if(machine)"Select this reference" else if(successor)"Use successor" else "Restore this revision")}
                         }
-                        if(row.getString("profile")!="K07")TextButton(enabled=!busy&&pending==null,onClick={
+                        if(!machine)TextButton(enabled=!busy&&pending==null,onClick={
                             busy=true
                             scope.launch{
                                 try{
@@ -309,7 +314,7 @@ class NexusExecutableResultsActivity:ComponentActivity(){
                             requestExport(org.json.JSONObject().put("knowledge",row.getString("namespace"))
                                 .put("sha",digest).put("revision",row.getString("revision")),"application/octet-stream",
                                 row.getString("profile")+"-"+row.getString("namespace")+".asterion")
-                        }){Text("Export native Knowledge")}
+                        }){Text(if(machine)"Export machine reference" else "Export native Knowledge")}
                     }
                     if(tab=="Outputs")items(files.orEmpty(),key={it.locator}){file->
                         HorizontalDivider()

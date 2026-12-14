@@ -106,7 +106,7 @@ internal object GalleryRequestLedger {
         val request=entity?.let{Request(mode,it.stableId,
             com.azrael.pixivdumpsync.SiteControls.key(it.canonicalUrl),siteSource=it.source.wireName)}
         if(request!=null)remember(context,request)
-        context.startForegroundService(Intent(context,SyncForegroundService::class.java).apply{
+        checkNotNull(context.startForegroundService(Intent(context,SyncForegroundService::class.java).apply{
             action=SyncForegroundService.ACTION_START
             putExtra(SyncForegroundService.EXTRA_MODE,mode.name)
             if(request!=null){
@@ -114,7 +114,7 @@ internal object GalleryRequestLedger {
                 putExtra(SyncForegroundService.EXTRA_SITE_HOST,request.siteHost)
                 putExtra(SyncForegroundService.EXTRA_SITE_SOURCE,request.siteSource)
             }
-        })
+        })){"The gallery service could not be started. Retry from Downloads."}
     }
 
     fun completed(context:Context,request:Request)=synchronized(lock){

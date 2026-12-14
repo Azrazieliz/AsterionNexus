@@ -13,7 +13,7 @@ internal abstract class DirectGalleryAdapter(
     private val rootUrl: String,
     private val entityName: String,
     override val statusLabel: String
-) : SourceAdapter {
+) : PagedGallerySource {
     override val enabled: Boolean = true
 
     override fun matches(url: String): Boolean = runCatching {
@@ -45,47 +45,39 @@ internal abstract class DirectGalleryAdapter(
         return defaultEntities().first()
     }
 
-    override fun enumerateGalleries(entity: SourceEntity): Sequence<GalleryRef> = sequence {
+    override fun readListing(entity:SourceEntity,address:String):GalleryListingPage {
+        val doc=http.document(address)
         if(entity.kind == "gallery_only") {
-            val doc = http.document(entity.canonicalUrl)
+            GalleryListing.verify(doc,address)
             val id = stablePostId(entity.canonicalUrl)
             val title = doc.selectFirst("h1,meta[property=og:title]")
                 ?.let { if(it.tagName()=="meta") it.attr("content") else it.text() }
                 ?.trim()?.takeIf{it.isNotBlank()} ?:entity.displayName
-            yield(GalleryRef(source,id,entity.stableId,entity.canonicalUrl,title))
-            return@sequence
+            return GalleryListingPage(listOf(GalleryRef(source,id,entity.stableId,entity.canonicalUrl,title)))
         }
-        val seenPages = linkedSetOf<String>()
-        val seenPosts = linkedSetOf<String>()
-        var next: String? = entity.canonicalUrl
+        val rows=ArrayList<GalleryRef>()
+        for (anchor in listingAnchors(doc)) {
+            val href = absolute(anchor, "href")
+            val uri = runCatching { URI(href) }.getOrNull() ?: continue
+            if (!isOwnHost(uri.host.orEmpty())) continue
+            if (!isPostPath(uri.path)) continue
 
-        while (!next.isNullOrBlank() && seenPages.add(next)) {
-            if (!SyncControl.checkpoint()) throw SyncCancelledException()
-            val doc = http.document(next)
-            for (anchor in listingAnchors(doc)) {
-                val href = absolute(anchor, "href")
-                val uri = runCatching { URI(href) }.getOrNull() ?: continue
-                if (!isOwnHost(uri.host.orEmpty())) continue
-                if (!isPostPath(uri.path)) continue
-
-                val canonical = canonicalPostUrl(uri)
-                val id = stablePostId(canonical)
-                if (!seenPosts.add(id)) continue
-                val title = anchor.text().trim()
-                    .ifBlank { anchor.attr("title").trim() }
-                    .ifBlank { id }
-                yield(
-                    GalleryRef(
-                        source = source,
-                        stableId = id,
-                        entityStableId = entity.stableId,
-                        canonicalUrl = canonical,
-                        title = title
-                    )
+            val canonical = canonicalPostUrl(uri)
+            val id = stablePostId(canonical)
+            val title = anchor.text().trim()
+                .ifBlank { anchor.attr("title").trim() }
+                .ifBlank { id }
+            rows.add(
+                GalleryRef(
+                    source = source,
+                    stableId = id,
+                    entityStableId = entity.stableId,
+                    canonicalUrl = canonical,
+                    title = title
                 )
-            }
-            next = nextListingPage(doc, seenPages)
+            )
         }
+        return GalleryListing.page(doc,address,rows)
     }
 
     override fun fetchGallery(gallery: GalleryRef): Pair<GalleryMeta, List<MediaRef>> {
@@ -177,32 +169,6 @@ internal abstract class DirectGalleryAdapter(
             .sortedBy { it.first }
             .map { it.second }
     }
-
-    private fun nextListingPage(doc: Document, visited: Set<String>): String? {
-        doc.selectFirst("a[rel=next],a.next,a.next.page-numbers")?.let { a ->
-            val href = absolute(a, "href")
-            if (href !in visited && runCatching { isOwnHost(URI(href).host.orEmpty()) }.getOrDefault(false)) {
-                return href
-            }
-        }
-
-        val current = pageNumber(doc.baseUri())
-        return doc.select("a[href]").mapNotNull { a ->
-            val href = absolute(a, "href")
-            if (href in visited) return@mapNotNull null
-            val uri = runCatching { URI(href) }.getOrNull() ?: return@mapNotNull null
-            if (!isOwnHost(uri.host.orEmpty())) return@mapNotNull null
-            val page = Regex("/page/(\\d+)/?$").find(uri.path)?.groupValues?.get(1)?.toIntOrNull()
-                ?: return@mapNotNull null
-            if (page <= current) null else page to href
-        }.minByOrNull { it.first }?.second
-    }
-
-    private fun pageNumber(url: String): Int =
-        runCatching {
-            Regex("/page/(\\d+)/?$").find(URI(url).path)
-                ?.groupValues?.get(1)?.toIntOrNull() ?: 1
-        }.getOrDefault(1)
 
     private fun stablePostId(url: String): String {
         val uri = URI(url)

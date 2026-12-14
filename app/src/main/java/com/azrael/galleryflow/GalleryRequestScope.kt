@@ -28,7 +28,7 @@ internal object GalleryRequestScope {
     }
 
     fun resolve(context:android.content.Context,address:String):SourceEntity {
-        require(AdaptiveProviderUrl.parse(address)!=null && '#' !in address &&
+        require(GalleryListing.retainable(address) &&
             !ProviderRetirement.isRetired(address)){"Choose an exact supported HTTPS page"}
         val entity=AdapterRegistry.forUrl(address,context).resolveEntity(address)
         check(sameSelection(address,entity)){

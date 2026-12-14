@@ -7,7 +7,7 @@ import java.security.MessageDigest
 import java.util.Locale
 
 /** Bounded, public-HTML image scraper. JavaScript or protected pages need dedicated adapters. */
-class GenericSiteAdapter(private val http: HttpClient) : SourceAdapter {
+class GenericSiteAdapter(private val http: HttpClient) : PagedGallerySource {
     override val source = SourceId.GENERIC
     override val enabled = true
     override val statusLabel = "Public HTML • image and gallery discovery"
@@ -24,6 +24,7 @@ class GenericSiteAdapter(private val http: HttpClient) : SourceAdapter {
         val uri = validUri(inputUrl)
         val url = canonical(uri)
         val doc = http.document(url)
+        GalleryListing.verify(doc,url)
         val title = doc.selectFirst("meta[property=og:site_name]")?.attr("content")
             ?.takeIf(String::isNotBlank)
             ?: doc.title().substringBefore("|").trim().takeIf(String::isNotBlank)
@@ -33,67 +34,35 @@ class GenericSiteAdapter(private val http: HttpClient) : SourceAdapter {
             title.take(90), url, if (galleryOnly) "gallery_only" else "site")
     }
 
-    override fun enumerateGalleries(entity: SourceEntity): Sequence<GalleryRef> = sequence {
+    override fun listingRoots(entity:SourceEntity):List<String> {
+        val url=canonical(validUri(entity.canonicalUrl))
+        val uri=URI(url)
+        return if(entity.kind=="site"&&uri.host.removePrefix("www.")=="pornpics.com"&&
+            uri.path.trim('/').isBlank()&&uri.rawQuery==null)
+            listOf("https://www.pornpics.com/popular/") else listOf(url)
+    }
+
+    override fun readListing(entity:SourceEntity,address:String):GalleryListingPage {
         if(com.azrael.pixivdumpsync.ProviderRetirement.isRetired(entity.canonicalUrl))
             throw AdapterException("Retired provider: saved originals preserved")
-        val url = canonical(validUri(entity.canonicalUrl))
-        if (entity.kind == "selected_album") {
-            // A directly tapped album is the ONLY requested gallery. The
-            // page's other gallery links are recommendations, not the user's
-            // selected original. Leave collection-style gallery_only intact.
-            yield(toGallery(entity, url, entity.displayName))
-            return@sequence
-        }
-        if (!com.azrael.pixivdumpsync.AdultGalleryActions.automaticCatalogAllowed(url))
+        val url=canonical(validUri(entity.canonicalUrl))
+        if(entity.kind=="selected_album")
+            return GalleryListingPage(listOf(toGallery(entity,url,entity.displayName)))
+        if(!com.azrael.pixivdumpsync.AdultGalleryActions.automaticCatalogAllowed(url))
             throw AdapterException(com.azrael.pixivdumpsync.AdultGalleryActions.AUTOMATION_RESTRICTED)
-        if (entity.kind == "gallery_only") {
-            val doc = documentWithRetry(url)
-            val host = URI(url).host.lowercase(Locale.ROOT)
-            val nestedAlbums = discoverGalleryLinks(doc, host).filter { (link, _) ->
-                link != url && !link.startsWith(url.trimEnd('/') + "/page/")
-            }
-            // A profile/collection may be provided as an album-like URL.
-            if (nestedAlbums.size >= 2) {
-                for ((link, title) in nestedAlbums)
-                    yield(toGallery(entity, link, title))
-            } else yield(toGallery(entity, url, entity.displayName))
-            return@sequence
+        val doc=documentWithRetry(address)
+        GalleryListing.verify(doc,address)
+        val host=URI(address).host.lowercase(Locale.ROOT)
+        val links=discoverGalleryLinks(doc,host).filter{(link,_)->
+            link!=address&&!link.startsWith(url.trimEnd('/')+"/page/")
         }
-        val visited = linkedSetOf<String>()
-        val found = linkedSetOf<String>()
-        val siteHost=URI(url).host.lowercase(Locale.ROOT).removePrefix("www.")
-        // The PornPics homepage is a navigation shell: its actual public
-        // album cards are listed at /popular/, confirmed by live HTML.
-        // The previous site:all backfill inspected the homepage as one
-        // invented gallery and never reached its published original sets.
-        var next: String? = if(siteHost=="pornpics.com" &&
-            URI(url).path.trim('/').isBlank())
-                "https://www.pornpics.com/popular/" else url
-        while (next != null && visited.size < MAX_LISTING_PAGES) {
-            if (!SyncControl.checkpoint()) return@sequence
-            val current = next
-            if (!visited.add(current)) break
-            val doc = documentWithRetry(current)
-            val host = URI(current).host.lowercase(Locale.ROOT)
-            val links = discoverGalleryLinks(doc, host)
-            if (links.isEmpty() && visited.size == 1 &&
-                siteHost in setOf("pornpics.com","celeb.st")) {
-                // These home/feed pages are not media albums. A layout
-                // change is an indexing error, not a completed download.
-                throw AdapterException(
-                    "No original-gallery links in "+siteHost+
-                        " listing; reconnect or update its site adapter")
-            } else if (links.isEmpty() && visited.size == 1) {
-                yield(toGallery(entity, current, doc.title().ifBlank { entity.displayName }))
-            } else for ((link, title) in links) {
-                if (found.add(link)) yield(toGallery(entity, link, title))
-            }
-            next = nextListingPage(doc, current, visited)
-        }
-        if (next != null && visited.size >= MAX_LISTING_PAGES) {
-            throw AdapterException("Reached $MAX_LISTING_PAGES listing pages. " +
-                "Narrow this site to a category or gallery URL.")
-        }
+        if(entity.kind=="gallery_only"&&links.size<2&&address==url)
+            return GalleryListingPage(listOf(toGallery(entity,url,entity.displayName)))
+        val rows=links.map{(link,title)->toGallery(entity,link,title)}
+        if(rows.isEmpty()&&address==url&&host.removePrefix("www.") !in setOf("pornpics.com","celeb.st"))
+            return GalleryListing.page(doc,address,
+                listOf(toGallery(entity,url,doc.title().ifBlank{entity.displayName})))
+        return GalleryListing.page(doc,address,rows)
     }
 
     override fun fetchGallery(gallery: GalleryRef): Pair<GalleryMeta, List<MediaRef>> {
@@ -369,7 +338,8 @@ class GenericSiteAdapter(private val http: HttpClient) : SourceAdapter {
                 Regex("/(?:photo|pic|picture|image)/[^/]+$", RegexOption.IGNORE_CASE)
                     .containsMatchIn(uri.path)) continue
             found.putIfAbsent(canonical(uri), a.text().ifBlank { uri.path })
-            if (found.size >= MAX_GALLERIES) break
+            if(found.size>MAX_GALLERIES)
+                throw AdapterException("This single listing is too large. Choose a narrower category.")
         }
         return found.toList()
     }
@@ -465,8 +435,8 @@ class GenericSiteAdapter(private val http: HttpClient) : SourceAdapter {
     }
 
     private fun canonical(uri: URI) =
-        URI(uri.scheme.lowercase(Locale.ROOT), uri.authority,
-            uri.path.ifBlank { "/" }, uri.query, null).toString()
+        uri.scheme.lowercase(Locale.ROOT)+"://"+uri.rawAuthority+
+            uri.rawPath.orEmpty().ifBlank{"/"}+(uri.rawQuery?.let{"?"+it}?:"")
 
     private fun absolute(base: String, raw: String): String? = runCatching {
         val value = URI(base).resolve(raw.trim())
@@ -491,7 +461,6 @@ class GenericSiteAdapter(private val http: HttpClient) : SourceAdapter {
     companion object {
         const val MAX_GALLERIES = 5000
         const val MAX_IMAGES = 10000
-        const val MAX_LISTING_PAGES = 1500
         const val MAX_GALLERY_PAGES = 1500
         const val MAX_PHOTO_PAGES = 10000
     }

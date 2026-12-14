@@ -717,79 +717,10 @@ internal class AdaptiveProviderEngine(
         return AdaptiveCandidate(url, page, kind)
     }
 
-    private data class Continuation(val address:String?=null,val blocked:Boolean=false)
+    internal data class Continuation(val address:String?=null,val blocked:Boolean=false)
 
-    private fun next(page:Document,catalog:Boolean):Continuation{
-        val current=page.location()
-        val accepted=linkedSetOf<String>()
-        var unsupported=false
-        val controls=page.select("a[rel],link[rel],a.next,a[aria-label],button[aria-label],button.next,"+
-            ".pagination a,.pager a,[data-next-url],[data-next-page]")
-        for(control in controls){
-            if(control.hasAttr("disabled")||control.attr("aria-disabled").equals("true",true)||
-                control.hasClass("disabled"))continue
-            val rel=control.attr("rel").split(SPACE).any{it.equals("next",true)}
-            val label=control.attr("aria-label").trim().lowercase()
-            val explicit=rel || control.hasClass("next") || label in NEXT_LABELS ||
-                control.hasAttr("data-next-url") || control.hasAttr("data-next-page") ||
-                (control.closest(".pagination,.pager")!=null && control.text().trim().lowercase() in NEXT_LABELS)
-            if(!explicit)continue
-            val raw=control.attr("href").ifBlank{control.attr("data-next-url")}.trim()
-            val url=if('#' in raw)null else AdaptiveProviderUrl.resolve(current,raw)
-            if(url==null||!sameProvider(url)){
-                unsupported=true
-                continue
-            }
-            if(sameCursor(current,url))throw AdapterException("Publisher pagination repeats the current page")
-            if(paginationSibling(current,url))accepted+=url
-            // A next-album link is navigation, never an instruction to merge
-            // unrelated albums. Same-path unknown cursors are not exhaustion.
-            else if(catalog || selectionPath(URI(current))==selectionPath(URI(url)))unsupported=true
-        }
-        if(accepted.isEmpty()&&!unsupported){
-            // Numbered controls alone are meaningful only when the exact
-            // successor exists. Never skip a gap or re-enter a prior slice.
-            val selectedOrdinal=page.selectFirst(".pagination [aria-current=page],.pager [aria-current=page],.pagination .active,.pager .active")
-                ?.text()?.trim()?.toIntOrNull()
-            val ordinal=pageOrdinal(current)?:selectedOrdinal?:1
-            var later=false
-            for(control in page.select(".pagination a[href],.pager a[href],a.page-numbers[href]")){
-                val number=control.text().trim().toIntOrNull()?:continue
-                if(number<=ordinal)continue
-                later=true
-                if(number.toLong()!=ordinal+1L)continue
-                val raw=control.attr("href")
-                val url=if('#' in raw)null else AdaptiveProviderUrl.resolve(current,raw)
-                if(url!=null&&sameProvider(url)&&paginationSibling(current,url)&&pageOrdinal(url)==number)
-                    accepted+=url
-            }
-            if(later&&accepted.isEmpty())unsupported=true
-        }
-        if(accepted.size>1)throw AdapterException("Publisher exposes conflicting continuation cursors")
-        return if(unsupported)Continuation(blocked=true) else Continuation(accepted.singleOrNull())
-    }
-
-    private fun pageOrdinal(address:String):Int?{
-        val uri=URI(address)
-        PAGE_PATH.find(uri.rawPath.orEmpty().trimEnd('/'))?.let{return it.value.substringAfterLast('/').toIntOrNull()}
-        return uri.rawQuery.orEmpty().split('&').singleOrNull{
-            it.substringBefore('=').lowercase() in setOf("page","paged","p")
-        }?.substringAfter('=',"")?.toIntOrNull()
-    }
-
-    private fun paginationSibling(current:String,candidate:String):Boolean{
-        val a=URI(current)
-        val b=URI(candidate)
-        if(sameCursor(current,candidate) || selectionPath(a)!=selectionPath(b))return false
-        fun parameters(uri:URI)=uri.rawQuery.orEmpty().split('&').filter{it.isNotBlank()}
-        fun key(pair:String)=pair.substringBefore('=').lowercase()
-        fun identity(uri:URI)=parameters(uri).filterNot{key(it) in PAGE_PARAMETERS}.sorted()
-        if(identity(a)!=identity(b))return false
-        val cursors=parameters(b).filter{key(it) in PAGE_PARAMETERS}
-        if(cursors.any{it.substringAfter('=',"").isBlank()} ||
-            cursors.distinctBy{key(it)}.size!=cursors.size)return false
-        return PAGE_PATH.containsMatchIn(b.rawPath.orEmpty().trimEnd('/')) || cursors.isNotEmpty()
-    }
+    private fun next(page:Document,catalog:Boolean):Continuation=
+        continuation(page,catalog,sameProvider)
 
     private fun ignored(element: Element): Boolean = element.closest(EXCLUDED) != null
     private fun title(page: Document): String =
@@ -817,12 +748,97 @@ internal class AdaptiveProviderEngine(
         private val VIDEO = Regex("""(?i)\.(?:mp4|webm|mov|m4v)$""")
         private val LOW_QUALITY = Regex("""(?i)(?:^|[/_.-])(?:thumb(?:nails?)?|preview|poster|teaser|trailer|preroll|avatar|logo|banner|placeholder|ads?)(?=[/_.-]|$)""")
         private val PAGE_PATH = Regex("""/(?:(?:page|p)/)\d+$""", RegexOption.IGNORE_CASE)
+        private val WORDPRESS_PAGE=Regex("query-[0-9]+-page")
         private val PAGE_PARAMETERS = setOf("page","paged","p","offset","cursor","start",
             "after","before","next","next_cursor","page_cursor","page_token","pagetoken",
             "continuation","continuationtoken","continuation_token","startafter","start_after")
         private val SPACE=Regex("""\s+""")
         private val NEXT_LABELS=setOf("next","next page","more results","load more","suivant","suivante","page suivante","次へ","次のページ")
         private fun selectionPath(uri:URI)=uri.rawPath.orEmpty().trimEnd('/').replace(PAGE_PATH,"")
+        internal fun continuation(page:Document,catalog:Boolean,
+                              sameProvider:(String)->Boolean,native:Boolean=false):Continuation{
+            val current=page.location()
+            val accepted=linkedSetOf<String>()
+            var unsupported=false
+            val controls=page.select("a[rel],link[rel],a.next,a[aria-label],button[aria-label],button.next,"+
+                ".pagination a,.pager a,[data-next-url],[data-next-page]"+
+                if(native)",a[href]:matchesOwn((?i)^Next(?: page)?$)" else "")
+            for(control in controls){
+                if(control.hasAttr("disabled")||control.attr("aria-disabled").equals("true",true)||
+                    control.hasClass("disabled"))continue
+                val rel=control.attr("rel").split(SPACE).any{it.equals("next",true)}
+                val label=control.attr("aria-label").trim().lowercase()
+                val explicit=rel || native&&control.text().trim().lowercase() in NEXT_LABELS || control.hasClass("next") || label in NEXT_LABELS ||
+                    control.hasAttr("data-next-url") || control.hasAttr("data-next-page") ||
+                    (control.closest(".pagination,.pager")!=null && control.text().trim().lowercase() in NEXT_LABELS)
+                if(!explicit)continue
+                val raw=control.attr("href").ifBlank{control.attr("data-next-url")}.trim()
+                val url=if('#' in raw)null else AdaptiveProviderUrl.resolve(current,raw)
+                if(url==null||!sameProvider(url)){
+                    unsupported=true
+                    continue
+                }
+                if(sameCursor(current,url))throw AdapterException("Publisher pagination repeats the current page")
+                if(paginationSibling(current,url)){
+                    val to=pageOrdinal(url)?.toLong()
+                    val from=pageOrdinal(current)?.toLong()?:1L
+                    if(to!=null&&to!=from+1L)unsupported=true else accepted+=url
+                }
+                // A next-album link is navigation, never an instruction to merge
+                // unrelated albums. Same-path unknown cursors are not exhaustion.
+                else if(catalog || selectionPath(URI(current))==selectionPath(URI(url)))unsupported=true
+            }
+            if(accepted.isEmpty()&&!unsupported){
+                // Numbered controls alone are meaningful only when the exact
+                // successor exists. Never skip a gap or re-enter a prior slice.
+                val selectedOrdinal=page.selectFirst(".pagination [aria-current=page],.pager [aria-current=page],.pagination .active,.pager .active")
+                    ?.text()?.trim()?.toIntOrNull()
+                val ordinal=pageOrdinal(current)?:selectedOrdinal?:1
+                var later=false
+                val numbered=if(native)"a[href]" else ".pagination a[href],.pager a[href],a.page-numbers[href]"
+                for(control in page.select(numbered)){
+                    val raw=control.attr("href")
+                    val url=if('#' in raw)null else AdaptiveProviderUrl.resolve(current,raw)
+                    val paging=url!=null&&sameProvider(url)&&paginationSibling(current,url)
+                    if(native&&!paging&&control.closest(".pagination,.pager,.page-numbers")==null)continue
+                    val label=control.text().trim().replace(",","").toIntOrNull()
+                    val number=label?:if(native&&paging)pageOrdinal(requireNotNull(url)) else null
+                    if(number==null)continue
+                    if(number<=ordinal)continue
+                    later=true
+                    if(number.toLong()!=ordinal+1L)continue
+                    if(paging&&url!=null&&pageOrdinal(url)==number)accepted+=url
+                }
+                if(later&&accepted.isEmpty())unsupported=true
+            }
+            if(accepted.size>1)throw AdapterException("Publisher exposes conflicting continuation cursors")
+            return if(unsupported)Continuation(blocked=true) else Continuation(accepted.singleOrNull())
+        }
+
+        private fun pageOrdinal(address:String):Int?{
+            val uri=URI(address)
+            PAGE_PATH.find(uri.rawPath.orEmpty().trimEnd('/'))?.let{return it.value.substringAfterLast('/').toIntOrNull()}
+            return uri.rawQuery.orEmpty().split('&').singleOrNull{
+                val name=it.substringBefore('=').lowercase()
+                name in setOf("page","paged","p")||WORDPRESS_PAGE.matches(name)
+            }?.substringAfter('=',"")?.toIntOrNull()
+        }
+
+        internal fun paginationSibling(current:String,candidate:String):Boolean{
+            val a=URI(current)
+            val b=URI(candidate)
+            if(sameCursor(current,candidate) || selectionPath(a)!=selectionPath(b))return false
+            fun parameters(uri:URI)=uri.rawQuery.orEmpty().split('&').filter{it.isNotBlank()}
+            fun key(pair:String)=pair.substringBefore('=').lowercase()
+            fun cursor(pair:String)=key(pair) in PAGE_PARAMETERS||WORDPRESS_PAGE.matches(key(pair))
+            fun identity(uri:URI)=parameters(uri).filterNot(::cursor).sorted()
+            if(identity(a)!=identity(b))return false
+            val cursors=parameters(b).filter(::cursor)
+            if(cursors.any{it.substringAfter('=',"").isBlank()} ||
+                cursors.distinctBy{key(it)}.size!=cursors.size)return false
+            return PAGE_PATH.containsMatchIn(b.rawPath.orEmpty().trimEnd('/')) || cursors.isNotEmpty()
+        }
+
         internal fun sameCursor(left:String,right:String):Boolean{
             val a=URI(left)
             val b=URI(right)

@@ -6,7 +6,7 @@ import java.net.URI
 import java.security.MessageDigest
 import java.util.Locale
 
-class KiutakuAdapter(private val http: HttpClient) : SourceAdapter {
+class KiutakuAdapter(private val http: HttpClient) : PagedGallerySource {
     override val source = SourceId.KIUTAKU
     override val enabled = true
     override val statusLabel = "Enabled"
@@ -19,6 +19,8 @@ class KiutakuAdapter(private val http: HttpClient) : SourceAdapter {
     override fun resolveEntity(inputUrl: String): SourceEntity {
         val uri = URI(normalizeInput(inputUrl))
         requireHost(uri)
+        if(uri.path.trim('/').isBlank())return SourceEntity(source,
+            "site:kiutaku.com","Kiutaku","https://kiutaku.com/","site")
 
         TAG_PATH.matchEntire(uri.path.trimEnd('/'))?.let { match ->
             val id = match.groupValues[1]
@@ -37,14 +39,6 @@ class KiutakuAdapter(private val http: HttpClient) : SourceAdapter {
             val canonical = "https://kiutaku.com/" + galleryId
             val doc = http.document(canonical)
             val cosplayer = extractCosplayer(doc)
-            if (!cosplayer.isNullOrBlank()) {
-                val tagLink = doc.select("a[href]").firstOrNull { element ->
-                    val href = absolute(element, "href")
-                    val path = runCatching { URI(href).path.trimEnd('/') }.getOrDefault("")
-                    TAG_PATH.matches(path) && element.text().trim().equals(cosplayer, ignoreCase = true)
-                }
-                if (tagLink != null) return resolveEntity(absolute(tagLink, "href"))
-            }
             val title = extractTitle(doc).ifBlank { "Kiutaku gallery " + galleryId }
             return SourceEntity(source, "gallery:" + galleryId, cosplayer ?: title, canonical, "gallery_only")
         }
@@ -52,32 +46,25 @@ class KiutakuAdapter(private val http: HttpClient) : SourceAdapter {
         throw AdapterException("Kiutaku entity must be a /tag/<id> page or a numeric gallery URL.")
     }
 
-    override fun enumerateGalleries(entity: SourceEntity): Sequence<GalleryRef> = sequence {
+    override fun readListing(entity:SourceEntity,address:String):GalleryListingPage {
+        val doc=http.document(address)
         if (entity.kind == "gallery_only") {
             val id = GALLERY_PATH.matchEntire(URI(entity.canonicalUrl).path.trimEnd('/'))
                 ?.groupValues?.get(1) ?: throw AdapterException("Invalid Kiutaku gallery-only entity URL")
-            val doc = http.document(entity.canonicalUrl)
-            yield(GalleryRef(source, id, entity.stableId, entity.canonicalUrl, extractTitle(doc), extractPublishedAt(doc)))
-            return@sequence
+            GalleryListing.verify(doc,address)
+            return GalleryListingPage(listOf(GalleryRef(source, id, entity.stableId, entity.canonicalUrl, extractTitle(doc), extractPublishedAt(doc))))
         }
-
-        val visitedPages = linkedSetOf<String>()
-        val seenGalleries = linkedSetOf<String>()
-        var next: String? = entity.canonicalUrl
-        while (!next.isNullOrBlank() && visitedPages.add(next)) {
-            if (!SyncControl.checkpoint()) throw SyncCancelledException()
-            val doc = http.document(next)
-            for (anchor in doc.select("a[href]")) {
-                val href = absolute(anchor, "href")
-                val match = GALLERY_PATH.matchEntire(runCatching { URI(href).path.trimEnd('/') }.getOrDefault(""))
-                    ?: continue
-                val id = match.groupValues[1]
-                if (!seenGalleries.add(id)) continue
-                val title = anchor.text().trim().ifBlank { "Kiutaku " + id }
-                yield(GalleryRef(source, id, entity.stableId, "https://kiutaku.com/" + id, title))
-            }
-            next = nextListingPage(doc, entity.canonicalUrl, visitedPages)
+        val rows=ArrayList<GalleryRef>()
+        for (anchor in doc.select("a[href]")) {
+            val href = absolute(anchor, "href")
+            if(!matches(href))continue
+            val match = GALLERY_PATH.matchEntire(runCatching { URI(href).path.trimEnd('/') }.getOrDefault(""))
+                ?: continue
+            val id = match.groupValues[1]
+            val title = anchor.text().trim().ifBlank { "Kiutaku " + id }
+            rows.add(GalleryRef(source, id, entity.stableId, "https://kiutaku.com/" + id, title))
         }
+        return GalleryListing.page(doc,address,rows)
     }
 
     override fun fetchGallery(gallery: GalleryRef): Pair<GalleryMeta, List<MediaRef>> {
@@ -216,24 +203,6 @@ class KiutakuAdapter(private val http: HttpClient) : SourceAdapter {
             "data-full-src","data-highres","data-zoom").any{img.hasAttr(it)}
         return publishedOriginal ||
             !(width != null && height != null && width < 200 && height < 200)
-    }
-
-    private fun nextListingPage(doc: Document, entityUrl: String, visited: Set<String>): String? {
-        doc.selectFirst("a[rel=next]")?.let {
-            val href = absolute(it, "href")
-            if (href !in visited) return href
-        }
-        val entityPath = URI(entityUrl).path.trimEnd('/')
-        return doc.select("a[href]").mapNotNull { anchor ->
-            val href = absolute(anchor, "href")
-            if (href in visited) return@mapNotNull null
-            val uri = runCatching { URI(href) }.getOrNull() ?: return@mapNotNull null
-            if (uri.host?.lowercase() != "kiutaku.com" || uri.path.trimEnd('/') != entityPath) return@mapNotNull null
-            val page = Regex("(?:^|&)page=(\\d+)").find(uri.query.orEmpty())
-                ?.groupValues?.get(1)?.toIntOrNull()
-                ?: anchor.text().trim().toIntOrNull()
-            if (page == null) null else page to href
-        }.minByOrNull { it.first }?.second
     }
 
     internal fun advertisedGalleryPage(doc: Document,base: String): Int {

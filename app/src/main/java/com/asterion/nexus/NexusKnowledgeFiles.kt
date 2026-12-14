@@ -41,6 +41,7 @@ internal object NexusKnowledgeFiles {
         require(pin.kind=="knowledge"&&pin.profile.matches(Regex("K0[1-7]"))&&pin.key==pin.sha)
         val row=read(File(folder(c,pin.namespace),pin.sha+".json"))
         require(row.getString("schema")=="nexus.operational-knowledge/1"&&binding(row)==pin)
+        require(!row.optBoolean("workingK07")){"Canonical K07 belongs to the authority review"}
         return row
     }
     fun binding(row:JSONObject)=NexusPrivateReviewSource.Binding("knowledge",row.getString("sha256"),
@@ -109,6 +110,7 @@ internal object NexusKnowledgeFiles {
         }
     }
     fun select(c:Context,requested:JSONObject,expected:String,signal:CancellationSignal){
+        require(!requested.optBoolean("workingK07")){"A working K07 cannot be switched as retained Knowledge"}
         val pin=binding(requested)
         val dir=folder(c,pin.namespace)
         RandomAccessFile(File(dir,"write.lock"),"rw").use{handle->
@@ -135,7 +137,9 @@ internal object NexusKnowledgeFiles {
         }
     }
     fun opening(c:Context,row:JSONObject):Intent{
-        val pin=binding(row);metadata(c,pin)
+        val pin=binding(row)
+        require(pin.profile!="K07"){"K07 is a machine-only reference"}
+        metadata(c,pin)
         return Intent(c,NexusNativeAsterionActivity::class.java).setData(NexusPrivateReviewSource.uri(c,pin))
             .putExtra("title",NexusInitialBaselines.profiles.getValue(pin.profile)+" Knowledge")
     }

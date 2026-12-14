@@ -186,7 +186,7 @@ private fun titleOf(doc: Document, fallback: String): String =
         ?: doc.title().trim().takeIf { it.isNotBlank() }
         ?: fallback
 
-class FourKhdAdapter(private val http: HttpClient) : SourceAdapter {
+class FourKhdAdapter(private val http: HttpClient) : PagedGallerySource {
     override val source = SourceId.FOUR_K_HD
     override val enabled = true
     override val statusLabel = "Enabled • publisher full-resolution album archive"
@@ -216,37 +216,28 @@ class FourKhdAdapter(private val http: HttpClient) : SourceAdapter {
         return defaultEntities()[0]
     }
 
-    override fun enumerateGalleries(entity: SourceEntity): Sequence<GalleryRef> = sequence {
-        if (entity.kind == "gallery_only") {
-            val doc = http.document(entity.canonicalUrl)
-            val id = URI(entity.canonicalUrl).path.removePrefix("/content/").removeSuffix(".html")
-            yield(GalleryRef(source, id, entity.stableId, entity.canonicalUrl, titleOf(doc, id)))
-            return@sequence
-        }
-
-        val visited = linkedSetOf<String>()
-        val seen = linkedSetOf<String>()
-        val listings = if (entity.stableId == "site:all")
-            listOf("https://www.4khd.com/pages/cosplay",
-                   "https://www.4khd.com/pages/album")
+    override fun listingRoots(entity:SourceEntity):List<String> =
+        if(entity.stableId=="site:all"&&entity.kind=="site")
+            listOf("https://www.4khd.com/pages/cosplay","https://www.4khd.com/pages/album")
         else listOf(entity.canonicalUrl)
-        for (start in listings) {
-            var next: String? = start
-            while (!next.isNullOrBlank() && visited.add(next)) {
-                if (!SyncControl.checkpoint()) throw SyncCancelledException()
-                val doc = http.document(next)
-                for (a in doc.select("a[href*=/content/]")) {
-                    val href = absoluteUrl(a, "href")
-                    if (!SelectedAlbumScope.is4khdAlbum(href)) continue
-                    val path = URI(href).path.trimEnd('/')
-                    val id = path.removePrefix("/content/").removeSuffix(".html")
-                    if (!seen.add(id)) continue
-                    yield(GalleryRef(source, id, entity.stableId,
-                        "https://www.4khd.com$path", a.text().trim().ifBlank { id }))
-                }
-                next = nextListing(doc, start, visited)
-            }
+
+    override fun readListing(entity:SourceEntity,address:String):GalleryListingPage {
+        val doc=http.document(address)
+        if (entity.kind == "gallery_only") {
+            GalleryListing.verify(doc,address)
+            val id = URI(entity.canonicalUrl).path.removePrefix("/content/").removeSuffix(".html")
+            return GalleryListingPage(listOf(GalleryRef(source, id, entity.stableId, entity.canonicalUrl, titleOf(doc, id))))
         }
+        val rows=ArrayList<GalleryRef>()
+        for (a in doc.select("a[href*=/content/]")) {
+            val href = absoluteUrl(a, "href")
+            if (!SelectedAlbumScope.is4khdAlbum(href)) continue
+            val path = URI(href).path.trimEnd('/')
+            val id = path.removePrefix("/content/").removeSuffix(".html")
+            rows.add(GalleryRef(source, id, entity.stableId,
+                "https://www.4khd.com$path", a.text().trim().ifBlank { id }))
+        }
+        return GalleryListing.page(doc,address,rows)
     }
 
     override fun fetchGallery(gallery: GalleryRef): Pair<GalleryMeta, List<MediaRef>> {
@@ -256,27 +247,9 @@ class FourKhdAdapter(private val http: HttpClient) : SourceAdapter {
         return GenericSiteAdapter(http).fetchGallery(gallery)
     }
 
-    private fun nextListing(doc: Document, baseUrl: String, visited: Set<String>): String? {
-        doc.selectFirst("a[rel=next]")?.let {
-            val href = absoluteUrl(it, "href")
-            if (href !in visited) return href
-        }
-        val base = URI(baseUrl)
-        return doc.select("a[href]").mapNotNull { a ->
-            val href = absoluteUrl(a, "href")
-            if (href in visited) return@mapNotNull null
-            val uri = runCatching { URI(href) }.getOrNull() ?: return@mapNotNull null
-            if (uri.host?.lowercase(Locale.ROOT) !in setOf("4khd.com", "www.4khd.com")) return@mapNotNull null
-            if (uri.path.trimEnd('/') != base.path.trimEnd('/')) return@mapNotNull null
-            val page = Regex("(?:^|&)(?:query-\\d+-page|page)=(\\d+)").find(uri.query.orEmpty())
-                ?.groupValues?.get(1)?.toIntOrNull()
-                ?: a.text().trim().replace(",", "").toIntOrNull()
-            if (page == null) null else page to href
-        }.minByOrNull { it.first }?.second
-    }
 }
 
-class BuonDuaAdapter(private val http: HttpClient) : SourceAdapter {
+class BuonDuaAdapter(private val http: HttpClient) : PagedGallerySource {
     override val source = SourceId.BUONDUA
     override val enabled = true
     override val statusLabel = "Enabled • whole-site • direct album images"
@@ -306,33 +279,25 @@ class BuonDuaAdapter(private val http: HttpClient) : SourceAdapter {
         return defaultEntities().first()
     }
 
-    override fun enumerateGalleries(entity: SourceEntity): Sequence<GalleryRef> = sequence {
+    override fun readListing(entity:SourceEntity,address:String):GalleryListingPage {
+        val doc=http.document(address)
         if (entity.kind == "gallery_only") {
-            val doc = http.document(entity.canonicalUrl)
+            GalleryListing.verify(doc,address)
             val id = URI(entity.canonicalUrl).path.substringAfterLast('/')
-            yield(GalleryRef(source, id, entity.stableId, entity.canonicalUrl, titleOf(doc, id), published(doc)))
-            return@sequence
+            return GalleryListingPage(listOf(GalleryRef(source, id, entity.stableId, entity.canonicalUrl, titleOf(doc, id), published(doc))))
         }
-
-        val visited = linkedSetOf<String>()
-        val seen = linkedSetOf<String>()
-        var next: String? = entity.canonicalUrl
-        while (!next.isNullOrBlank() && visited.add(next)) {
-            if (!SyncControl.checkpoint()) throw SyncCancelledException()
-            val doc = http.document(next)
-            for (a in doc.select("a[href*=/albums/]")) {
-                val href = absoluteUrl(a, "href")
-                val uri = runCatching { URI(href) }.getOrNull() ?: continue
-                val host = uri.host?.lowercase(Locale.ROOT).orEmpty()
-                if (host != "buondua.net" && host != "www.buondua.net") continue
-                val path = uri.path.trimEnd('/')
-                if (!path.startsWith("/albums/") || path == "/albums") continue
-                val id = path.substringAfterLast('/')
-                if (!seen.add(id)) continue
-                yield(GalleryRef(source, id, entity.stableId, "https://buondua.net$path", a.text().trim().ifBlank { id }))
-            }
-            next = nextListing(doc, entity.canonicalUrl, visited)
+        val rows=ArrayList<GalleryRef>()
+        for (a in doc.select("a[href*=/albums/]")) {
+            val href = absoluteUrl(a, "href")
+            val uri = runCatching { URI(href) }.getOrNull() ?: continue
+            val host = uri.host?.lowercase(Locale.ROOT).orEmpty()
+            if (host != "buondua.net" && host != "www.buondua.net") continue
+            val path = uri.path.trimEnd('/')
+            if (!path.startsWith("/albums/") || path == "/albums") continue
+            val id = path.substringAfterLast('/')
+            rows.add(GalleryRef(source, id, entity.stableId, "https://buondua.net$path", a.text().trim().ifBlank { id }))
         }
+        return GalleryListing.page(doc,address,rows)
     }
 
     override fun fetchGallery(gallery: GalleryRef): Pair<GalleryMeta, List<MediaRef>> {
@@ -374,24 +339,6 @@ class BuonDuaAdapter(private val http: HttpClient) : SourceAdapter {
         }
         if (media.isEmpty()) throw AdapterException("BuonDua album exposed no gallery CDN images.")
         return meta to media.values.toList()
-    }
-
-    private fun nextListing(doc: Document, baseUrl: String, visited: Set<String>): String? {
-        doc.selectFirst("a[rel=next],a:matchesOwn((?i)^Next)")?.let {
-            val href = absoluteUrl(it, "href")
-            if (href !in visited) return href
-        }
-        val basePath = URI(baseUrl).path.trimEnd('/')
-        return doc.select("a[href]").mapNotNull { a ->
-            val href = absoluteUrl(a, "href")
-            if (href in visited) return@mapNotNull null
-            val uri = runCatching { URI(href) }.getOrNull() ?: return@mapNotNull null
-            if (uri.host?.lowercase(Locale.ROOT) !in setOf("buondua.net", "www.buondua.net")) return@mapNotNull null
-            if (uri.path.trimEnd('/') != basePath) return@mapNotNull null
-            val page = Regex("(?:^|&)page=(\\d+)").find(uri.query.orEmpty())?.groupValues?.get(1)?.toIntOrNull()
-                ?: a.text().trim().replace(",", "").toIntOrNull()
-            if (page == null) null else page to href
-        }.minByOrNull { it.first }?.second
     }
 
     private fun isAlbumPage(base: String, candidate: String): Boolean {
@@ -452,7 +399,7 @@ internal fun planCosplayTeleAlbumMedia(
     return directItems+archiveItem
 }
 
-class CosplayTeleAdapter(private val http: HttpClient) : SourceAdapter {
+class CosplayTeleAdapter(private val http: HttpClient) : PagedGallerySource {
     override val source = SourceId.COSPLAYTELE
     override val enabled = true
     override val statusLabel = "Direct images • embedded video when available"
@@ -477,34 +424,26 @@ class CosplayTeleAdapter(private val http: HttpClient) : SourceAdapter {
         return defaultEntities().first()
     }
 
-    override fun enumerateGalleries(entity: SourceEntity): Sequence<GalleryRef> = sequence {
+    override fun readListing(entity:SourceEntity,address:String):GalleryListingPage {
+        val doc=http.document(address)
         if (entity.kind == "gallery_only") {
-            val doc = http.document(entity.canonicalUrl)
+            GalleryListing.verify(doc,address)
             val id = URI(entity.canonicalUrl).path.trim('/').substringBefore('/')
-            yield(GalleryRef(source, id, entity.stableId, entity.canonicalUrl, titleOf(doc, id), published(doc)))
-            return@sequence
+            return GalleryListingPage(listOf(GalleryRef(source, id, entity.stableId, entity.canonicalUrl, titleOf(doc, id), published(doc))))
         }
-
-        val visited = linkedSetOf<String>()
-        val seen = linkedSetOf<String>()
-        var next: String? = entity.canonicalUrl
-        while (!next.isNullOrBlank() && visited.add(next)) {
-            if (!SyncControl.checkpoint()) throw SyncCancelledException()
-            val doc = http.document(next)
-            val anchors = doc.select("article a[href],h2 a[href],h3 a[href],h4 a[href],h5 a[href],.post-title a[href],.entry-title a[href]")
-            for (a in anchors) {
-                val text = a.text().trim()
-                val href = absoluteUrl(a, "href")
-                val uri = runCatching { URI(href) }.getOrNull() ?: continue
-                val host = uri.host?.lowercase(Locale.ROOT).orEmpty()
-                if (host != "cosplaytele.com" && host != "www.cosplaytele.com") continue
-                val slug = uri.path.trim('/')
-                if (slug.isBlank() || '/' in slug || slug in NON_POST_SLUGS) continue
-                if (!seen.add(slug)) continue
-                yield(GalleryRef(source, slug, entity.stableId, "https://cosplaytele.com/$slug/", text.ifBlank { slug }))
-            }
-            next = nextListing(doc, visited)
+        val rows=ArrayList<GalleryRef>()
+        val anchors = doc.select("article a[href],h2 a[href],h3 a[href],h4 a[href],h5 a[href],.post-title a[href],.entry-title a[href]")
+        for (a in anchors) {
+            val text = a.text().trim()
+            val href = absoluteUrl(a, "href")
+            val uri = runCatching { URI(href) }.getOrNull() ?: continue
+            val host = uri.host?.lowercase(Locale.ROOT).orEmpty()
+            if (host != "cosplaytele.com" && host != "www.cosplaytele.com") continue
+            val slug = uri.path.trim('/')
+            if (slug.isBlank() || '/' in slug || slug in NON_POST_SLUGS) continue
+            rows.add(GalleryRef(source, slug, entity.stableId, "https://cosplaytele.com/$slug/", text.ifBlank { slug }))
         }
+        return GalleryListing.page(doc,address,rows)
     }
 
     override fun fetchGallery(gallery: GalleryRef): Pair<GalleryMeta, List<MediaRef>> {
@@ -614,22 +553,6 @@ class CosplayTeleAdapter(private val http: HttpClient) : SourceAdapter {
         }.distinctBy { it.second }
             .sortedBy { it.first }
             .map { it.second }
-    }
-
-    private fun nextListing(doc: Document, visited: Set<String>): String? {
-        doc.selectFirst("a[rel=next],a.next,a.next.page-numbers")?.let {
-            val href = absoluteUrl(it, "href")
-            if (href !in visited) return href
-        }
-        return doc.select("a[href]").mapNotNull { a ->
-            val href = absoluteUrl(a, "href")
-            if (href in visited) return@mapNotNull null
-            val uri = runCatching { URI(href) }.getOrNull() ?: return@mapNotNull null
-            if (uri.host?.lowercase(Locale.ROOT) !in setOf("cosplaytele.com", "www.cosplaytele.com")) return@mapNotNull null
-            val page = Regex("^/page/(\\d+)/?$").matchEntire(uri.path)?.groupValues?.get(1)?.toIntOrNull()
-                ?: return@mapNotNull null
-            page to href
-        }.minByOrNull { it.first }?.second
     }
 
     private fun advertisedVideoCount(title: String): Int =
