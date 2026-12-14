@@ -22,17 +22,37 @@ internal object ThumbnailFailureJournal {
         synchronized(guard){
             val prefs=context.getSharedPreferences(PREF,Context.MODE_PRIVATE)
             if(now-prefs.getLong("when:"+key,0L)<30_000L)return
-            val safe=reason.replace(Regex("""(?i)https?://[^\s'"<>]+"""),"[url]")
-                .replace(Regex("""[\r\n\t]+""")," ").take(170)
-            prefs.edit().putLong("when:"+key,now)
-                .putString(key,now.toString()+" · "+provider+" · "+safe).apply()
+            if(reason.isBlank())return
+            val edit=prefs.edit().putLong("when:"+key,now).remove(key)
+            // Bound the current store while dropping any old untyped
+            // reasons. Keep keyed cooldown history, never provider text.
+            val cutoff=now-7L*24L*60L*60L*1000L
+            if(now-prefs.getLong("compact_at",0L)>=3_600_000L){
+                for((name,value) in prefs.all){
+                    if(name.startsWith("failure:")||
+                        (name.startsWith("when:failure:")&&(value !is Long||value<cutoff)))edit.remove(name)
+                }
+                edit.putLong("compact_at",now)
+            }
+            edit.apply()
         }
     }
+    // Export counts only. Older rows may contain free-form publisher text;
+    // never pass that legacy field or the registered hostname to the clipboard.
     fun report(context:Context,limit:Int=25):String{
-        return context.getSharedPreferences(PREF,Context.MODE_PRIVATE).all
-            .filterKeys{it.startsWith("failure:")}
-            .values.mapNotNull{it as? String}
-            .sortedDescending().take(limit.coerceIn(1,50))
-            .joinToString("\n")
+        val typed=context.getSharedPreferences(PREF,Context.MODE_PRIVATE).all
+        val timestamps=typed.asSequence()
+            .filter{it.key.startsWith("when:failure:")}
+            .mapNotNull{it.value as? Long}.filter{it>0}
+        val recent=java.util.PriorityQueue<Long>()
+        val window=limit.coerceIn(1,50)
+        for(time in timestamps){
+            if(recent.size<window)recent.add(time)
+            else if(time>(recent.peek()?:0L)){recent.poll();recent.add(time)}
+        }
+        if(recent.isEmpty())return ""
+        return "Recent distinct poster failures: "+recent.size+
+            (if(recent.size==window)" (at least)" else "")+
+            " · latest "+java.util.Date(recent.maxOrNull()?:return "")
     }
 }

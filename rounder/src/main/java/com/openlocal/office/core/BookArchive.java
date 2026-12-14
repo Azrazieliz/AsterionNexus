@@ -49,8 +49,10 @@ public final class BookArchive implements Closeable {
     private static final class Chapter {
         final String name;
         final String title;
-        final boolean fixed;
-        Chapter(String name,String title,boolean fixed){this.name=name;this.title=title;this.fixed=fixed;}
+        final boolean fixed,declaredTitle;
+        Chapter(String name,String title,boolean fixed,boolean declaredTitle){
+            this.name=name;this.title=title;this.fixed=fixed;this.declaredTitle=declaredTitle;
+        }
     }
 
     public BookArchive(Context ctx,Uri source,boolean epub) throws Exception {
@@ -239,6 +241,11 @@ public final class BookArchive implements Closeable {
     }
     public String chapterTitle(int index){
         return index>=0&&index<chapters.size()?chapters.get(index).title:"";
+    }
+    /** Navigation labels may themselves be "Chapter N". Do not infer
+     * their origin from the spelling of a Reader fallback. */
+    public boolean chapterHasDeclaredTitle(int index){
+        return index>=0&&index<chapters.size()&&chapters.get(index).declaredTitle;
     }
     public int chapterIndexForAsset(String requestedPath){
         if(requestedPath==null)return -1;
@@ -537,8 +544,8 @@ public final class BookArchive implements Closeable {
             }
         }
         preferredCoverName=manifestCover(packageDoc,opf,name->zip.getEntry(name)!=null);
-        // Navigation documents supply real editorial chapter titles. Only use
-        // filenames as a last resort for malformed or very old EPUBs.
+        // Navigation documents supply real editorial chapter titles. The
+        // ordinal fallback below is only a Reader label, never source text.
         if(navPath!=null) {
             try {
                 org.w3c.dom.Document navigation=document(readSmall(navPath,MAX_METADATA_BYTES));
@@ -588,7 +595,7 @@ public final class BookArchive implements Closeable {
             List<String> properties=Arrays.asList(field(item,"properties").split("\\s+"));
             boolean fixed=properties.contains("rendition:layout-pre-paginated")||
                 (fixedLayout&&!properties.contains("rendition:layout-reflowable"));
-            chapters.add(new Chapter(name,title,fixed));
+            chapters.add(new Chapter(name,title,fixed,navTitles.containsKey(name)));
         }
         if(chapters.isEmpty())throw new IOException("EPUB contains no readable spine chapters");
     }

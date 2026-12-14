@@ -119,18 +119,22 @@ object CrashDiagnostics {
      * and low-memory kill reports. A system kill never invokes Java's
      * Thread.UncaughtExceptionHandler.
      */
-    fun lastReport(context:Context):String?{
+    fun safeForClipboard(context:Context):String?{
         val local=runCatching{
             File(context.filesDir,DIRECTORY).listFiles()
                 .orEmpty().asSequence()
                 .filter{it.isFile && it.name.endsWith(".txt")}
                 .sortedByDescending{it.lastModified()}.take(6)
-                .map{file->file.reader().use{CrashTraceWindow.read(it,12_000)}}.toList()
+                .map{file->
+                    val process=file.nameWithoutExtension.takeIf{it in processSuffixes}.orEmpty().ifBlank{"unknown"}
+                    "Process: "+process+"\nTimestamp: "+Date(file.lastModified())+
+                        "\n"+safeStack(file.reader().use{CrashTraceWindow.read(it,12_000)})
+                }.toList()
                 .joinToString("\n\n--- NEXT PROCESS ---\n\n")
         }.getOrDefault("")
         val legacy=runCatching{
             File(context.filesDir,"last_asterion_crash.txt")
-                .takeIf{it.isFile}?.reader()?.use{CrashTraceWindow.read(it,12_000)}
+                .takeIf{it.isFile}?.reader()?.use{safeStack(CrashTraceWindow.read(it,12_000))}
         }.getOrNull().orEmpty()
         val os=if(Build.VERSION.SDK_INT>=30)runCatching{
             val manager=context.getSystemService(ActivityManager::class.java)
@@ -156,11 +160,10 @@ object CrashDiagnostics {
                     }.getOrNull().orEmpty()
                     "Android recorded: "+type+
                         "\nTimestamp: "+Date(item.timestamp)+
-                        "\nProcess: "+item.processName+
+                        "\nProcess: "+processLabel(item.processName,context.packageName)+
                         (if(item.rss>0)"\nLast recorded RSS: "+item.rss+" KiB" else "")+
                         (if(item.pss>0)"\nLast recorded PSS: "+item.pss+" KiB" else "")+
-                        "\nDescription: "+item.description.orEmpty().take(500)+
-                        (if(trace.isNotBlank())"\nAndroid trace:\n"+trace else "")
+                        (if(trace.isNotBlank())"\n"+safeStack(trace) else "")
                 }.joinToString("\n\n--- NEXT SYSTEM EXIT ---\n\n")
         }.getOrDefault("") else ""
         val sources=listOf(
@@ -170,10 +173,18 @@ object CrashDiagnostics {
         ).filterNotNull()
         return sources.joinToString("\n\n").ifBlank{null}
     }
-    fun safeForClipboard(context:Context):String?=
-        lastReport(context)?.replace(
-            Regex("""(?i)https?://[^\s'\\"<>]+"""),"[URL redacted]")
-            ?.replace(Regex(
-                """(?i)(?:cookie|authorization|token|password|signature)\s*[:=]\s*[^\s;,]+"""),
-                "[credential redacted]")?.take(48_000)
+    private val processSuffixes=setOf("main","emergency","terabox","torrent","videoflow_primary","videoflow_secondary")
+    private fun processLabel(process:String?,owner:String):String{
+        if(process==owner)return "main"
+        if(process==null||!process.startsWith(owner+":"))return "unknown"
+        return process.substringAfter(':').takeIf{it in processSuffixes}?:"unknown"
+    }
+    // Stack and platform descriptions are not safe text. Render only code
+    // signatures that were admitted by the same parser as the Control view.
+    internal fun safeStack(raw:String):String{
+        val signature=CrashSignature.parse(raw)
+        val classes=signature["exception_classes"].orEmpty()
+        val frames=signature["code_frames"].orEmpty()
+        return (classes+frames).joinToString("\n").ifBlank{"No supported code signature in this trace"}
+    }
 }

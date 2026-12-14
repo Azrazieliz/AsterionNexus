@@ -40,12 +40,12 @@ public final class NexusIndexedPhraseFixture {
             db.execSQL("CREATE TABLE book_search_revision(id INTEGER,revision INTEGER)");
             db.execSQL("INSERT INTO book_search_revision VALUES(1,0)");
             db.execSQL("CREATE TABLE chapters(rowid INTEGER PRIMARY KEY,sha TEXT,chapter INTEGER,characters INTEGER,"+
-                "title TEXT,coverage TEXT,cjk_ready INTEGER,cjk_full INTEGER)");
+                "title TEXT,coverage TEXT,cjk_ready INTEGER,cjk_full INTEGER,declared_title INTEGER)");
             db.execSQL("INSERT INTO books VALUES('x','text/plain',2),('y','application/epub+zip',2)");
             for(int i=1;i<=4;i++){
                 String body=(i%2==1)?"barley tea earlier. 🪶日𠮷":"本語 barley tea";
                 String sha=i<=2?"x":"y";
-                db.execSQL("INSERT INTO chapters VALUES(?,?,?,?,'','native_text',0,0)",
+                db.execSQL("INSERT INTO chapters VALUES(?,?,?,?,'','native_text',0,0,NULL)",
                     new Object[]{i,sha,(i-1)%2,body.length()});
                 db.execSQL("INSERT INTO book_text(docid,chapter_id,title,body) VALUES(?,?,'',?)",new Object[]{i,i,body});
             }
@@ -76,6 +76,10 @@ public final class NexusIndexedPhraseFixture {
             check(NexusPlainBoundary.sectionRange(after,"A cup of BARLEY ",false)[0]==9);
             check(NexusPlainBoundary.sectionRange(after,"tea has arrived",true)[1]==3);
             check(NexusPlainBoundary.sectionRange(after,"edited BARLEY ",false)==null);
+            db.execSQL("UPDATE chapters SET title='本の見出し',declared_title=0 WHERE rowid=3");
+            try(Cursor c=spans(db,"見出し")){check(!c.moveToFirst());}
+            db.execSQL("UPDATE chapters SET declared_title=1 WHERE rowid=3");
+            try(Cursor c=spans(db,"見出し")){check(c.moveToFirst()&&c.getInt(0)==3&&!c.moveToNext());}
             db.execSQL("DELETE FROM chapters WHERE rowid=2");
             check(NexusPlainBoundary.resolve(db,"x",0,"barley tea")==null);
         }
@@ -86,11 +90,22 @@ public final class NexusIndexedPhraseFixture {
         try(SQLiteDatabase db=SQLiteDatabase.create(null)){
             db.execSQL("CREATE VIRTUAL TABLE book_text USING fts4(chapter_id,title,body,tokenize=unicode61)");
             db.execSQL("CREATE TABLE books(sha TEXT PRIMARY KEY,mime TEXT)");
-            db.execSQL("CREATE TABLE chapters(rowid INTEGER PRIMARY KEY,sha TEXT,chapter INTEGER)");
+            db.execSQL("CREATE TABLE chapters(rowid INTEGER PRIMARY KEY,sha TEXT,chapter INTEGER,title TEXT,declared_title INTEGER)");
             db.execSQL("INSERT INTO books VALUES('a','application/epub+zip'),('b','text/plain')");
-            db.execSQL("INSERT INTO chapters VALUES(12345,'a',0),(12346,'b',0)");
+            db.execSQL("INSERT INTO chapters VALUES(12345,'a',0,'Heading: echo again',NULL),(12346,'b',0,'Text section 1',NULL)");
             db.execSQL("INSERT INTO book_text(docid,chapter_id,title,body) VALUES(12345,12345,'Heading: echo again',?)",new Object[]{body});
             db.execSQL("INSERT INTO book_text(docid,chapter_id,title,body) VALUES(12346,12346,'Text section 1','Unrelated prose')");
+            db.execSQL("INSERT INTO books VALUES('c','application/epub+zip')");
+            db.execSQL("INSERT INTO chapters VALUES(12347,'c',0,'Chapter 1',NULL)");
+            db.execSQL("INSERT INTO book_text(docid,chapter_id,title,body) VALUES(12347,12347,'Chapter 1','The river')");
+            // Legacy ambiguous display label remains private until its actual
+            // NAV/NCX declaration is seen. The body is always searchable.
+            try(Cursor c=query(db,"Chapter 1",false)){check(!c.moveToFirst());}
+            try(Cursor c=query(db,"river",false)){check(c.moveToFirst()&&c.getInt(0)==2);}
+            db.execSQL("UPDATE chapters SET declared_title=1 WHERE rowid=12347");
+            try(Cursor c=query(db,"Chapter 1",false)){check(c.moveToFirst()&&c.getInt(0)==1&&!c.moveToNext());}
+            db.execSQL("UPDATE chapters SET declared_title=0 WHERE rowid=12347");
+            try(Cursor c=query(db,"Chapter 1",false)){check(!c.moveToFirst());}
             for(boolean one:new boolean[]{false,true}){
                 try(Cursor c=query(db,"12345",one)){check(!c.moveToFirst());}
                 try(Cursor c=query(db,"section",one)){check(!c.moveToFirst());}

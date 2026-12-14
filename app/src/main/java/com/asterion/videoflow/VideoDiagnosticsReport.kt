@@ -5,7 +5,6 @@ import android.content.Context
 import android.os.Build
 import com.azrael.pixivdumpsync.CrashDiagnostics
 import com.azrael.pixivdumpsync.ThumbnailFailureJournal
-import java.net.URI
 import java.util.Date
 
 /**
@@ -21,6 +20,16 @@ internal object VideoDiagnosticsReport {
         raw.replace(url,"[media URL redacted]")
             .replace(credentials,"[credential redacted]")
             .replace(Regex("""[\r\n\t]+""")," ").trim().take(320)
+
+    private val stages=setOf(
+        "preparing","publication_pending","worker_interrupted","held","failure_classified",
+        "retry_wait","failed","source_timeout","receiving","original_engine","original_complete",
+        "transfer","signed_hls_runtime","staging_verified","paused","complete","publishing",
+        "fetching_manifest","resolving","verifying","uploaded","reconnect_required",
+        "yt_dlp","yt_dlp_complete","ffmpeg","merging","downloading","manifest")
+    internal fun stageLabel(value:String?):String=value?.takeIf{it in stages}?:"other"
+    private val states=setOf("active","queued","held","error","paused","retry_wait","completed",
+        "cancelled","downloading","uploading","pending","full_only_hold","disabled","ready")
 
     fun create(context:Context):String {
         val builder=StringBuilder("ASTERION DOWNLOAD DIAGNOSTICS\n")
@@ -66,46 +75,43 @@ internal object VideoDiagnosticsReport {
             }
         }.getOrElse{
             builder.append("Queue read error: ")
-                .append(sanitize(it.message.orEmpty())).append('\n')
+                .append("Database unavailable").append('\n')
             emptyList()
         }
         for((label,video) in rows.take(140)){
-            val host=runCatching{
-                URI(video.url).host.orEmpty().take(90)
-            }.getOrDefault("")
             val stage=VideoTransferJournal.current(context,video.id)
             builder.append(label).append(" #").append(video.id)
-                .append(" host=").append(host)
-                .append(" state=").append(video.status)
+                .append(" state=").append(video.status.takeIf{it in states}?:"other")
                 .append(" progress=").append(video.progress)
-                .append(" stage=").append(stage?.stage?:"unknown")
+                .append(" stage=").append(stageLabel(stage?.stage))
                 .append(" bytes=").append(stage?.verifiedBytes?:0L)
                 .append(" stageUpdatedMs=").append(stage?.updated?:0L)
                 .append(" recordUpdatedMs=").append(video.updated)
-                .append(" lease=").append(video.lease)
-            if(!stage?.detail.isNullOrBlank())
-                builder.append(" lastStageDetail=")
-                    .append(sanitize(stage?.detail.orEmpty()))
+            // Raw extractor/provider messages may contain identifiers,
+            // paths, credentials or media names outside any redactable prefix.
             if(!video.error.isNullOrBlank()){
                 builder.append(" errorKind=")
                     .append(VideoFailurePolicy.classify(video.error))
-                builder.append(" error=")
-                    .append(sanitize(video.error))
             }
             builder.append('\n')
             if(label=="Failed"){
                 val events=runCatching{
                     DownloaderEventJournal.forVideo(context,video.id,16)
                 }.getOrNull()
-                if(events!=null)builder.append("  stageTimeline=")
-                    .append(events.toString()).append('\n')
+                val timeline=events?.optJSONArray("events")
+                if(timeline!=null)for(i in 0 until timeline.length()){
+                    val event=timeline.optJSONObject(i)?:continue
+                    builder.append("  ").append(stageLabel(event.optString("stage")))
+                        .append(" at ").append(event.optLong("utc_ms"))
+                        .append(" · ").append(event.optLong("verified_bytes")).append(" bytes\n")
+                }
             }
         }
         if(rows.size>140)builder.append("Additional entries omitted: ")
             .append(rows.size-140).append('\n')
         builder.append("\nTHUMBNAIL AND POSTER LOAD FAILURES\n")
         builder.append(ThumbnailFailureJournal.report(context,30)
-            .ifBlank{"No locally recorded thumbnail failures"}).append('\n')
+            .ifBlank{"No recorded thumbnail failure in the diagnostic window"}).append('\n')
         val crash=CrashDiagnostics.safeForClipboard(context)
         builder.append("\nANDROID PROCESS EXIT AND CRASH RECORDS\n")
         builder.append(crash?.takeIf{it.isNotBlank()}

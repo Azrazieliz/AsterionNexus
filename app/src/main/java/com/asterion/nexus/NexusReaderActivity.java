@@ -945,6 +945,18 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                     openContinuous(offset,anchor,relative);
                 }
                 else display(initial);
+                if(mode==0&&canonicalSha!=null&&book!=null){
+                    BookArchive opened=book;
+                    String edition=canonicalSha;
+                    prefetch.execute(()->{
+                        if(readerClosed||book!=opened)return;
+                        try{
+                            NexusRegistry.Item exact=NexusLibraryProvider.selectedOriginal(this,source);
+                            if(exact!=null&&edition.equals(exact.sha256))
+                                new NexusBookIndex(this).restoreDeclaredTitles(edition,opened,new java.util.concurrent.atomic.AtomicBoolean());
+                        }catch(Exception ignored){ /* Keep legacy ambiguous labels out of search until a verified reopen. */ }
+                    });
+                }
             });
         }catch(Exception|OutOfMemoryError e){
             NexusPdfSession failedPdf=pdfSession.getAndSet(null);

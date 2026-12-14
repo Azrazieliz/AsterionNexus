@@ -45,7 +45,7 @@ public final class NexusBookIndex {
         }
     }
     private static final class DB extends SQLiteOpenHelper {
-        DB(Context c){super(c,"nexus_book_index_v1.sqlite",null,6);setWriteAheadLoggingEnabled(true);}
+        DB(Context c){super(c,"nexus_book_index_v1.sqlite",null,7);setWriteAheadLoggingEnabled(true);}
         @Override public void onCreate(SQLiteDatabase db){
             db.execSQL("CREATE TABLE books(sha TEXT PRIMARY KEY,title TEXT NOT NULL,mime TEXT NOT NULL,chapter_count INTEGER NOT NULL DEFAULT 0,next_chapter INTEGER NOT NULL DEFAULT 0,state TEXT NOT NULL DEFAULT 'queued',error TEXT,updated INTEGER NOT NULL)");
             db.execSQL("CREATE TABLE chapters(rowid INTEGER PRIMARY KEY AUTOINCREMENT,sha TEXT NOT NULL REFERENCES books(sha),chapter INTEGER NOT NULL,title TEXT NOT NULL,characters INTEGER NOT NULL,UNIQUE(sha,chapter))");
@@ -57,6 +57,12 @@ public final class NexusBookIndex {
             addV4(db);
             addV5(db);
             NexusPlainBoundary.install(db);
+            addV7(db);
+        }
+        private void addV7(SQLiteDatabase db){
+            // NULL is an older index whose display label has no origin
+            // marker. Its body and non-ambiguous titles remain available.
+            db.execSQL("ALTER TABLE chapters ADD COLUMN declared_title INTEGER");
         }
         private void addV5(SQLiteDatabase db){
             db.execSQL("CREATE TABLE book_search_revision(id INTEGER PRIMARY KEY CHECK(id=1),epoch TEXT NOT NULL,revision INTEGER NOT NULL)");
@@ -94,6 +100,7 @@ public final class NexusBookIndex {
             if(before==3&&after>=4){addV4(db);before=4;}
             if(before==4&&after>=5){addV5(db);before=5;}
             if(before==5&&after>=6){NexusPlainBoundary.install(db);before=6;}
+            if(before==6&&after>=7){addV7(db);before=7;}
             if(before==after)return;
             throw new IllegalStateException("No destructive book-index migration");
         }
@@ -223,17 +230,46 @@ public final class NexusBookIndex {
                 helper.getWritableDatabase().execSQL("UPDATE books SET declared_languages=? WHERE sha=?",
                     new Object[]{languages==null?"[]":languages.toString(),p.sha});
             }finally{helper.close();}
+            if(p.next>0)restoreDeclaredTitles(p.sha,archive,stop);
             for(int i=p.next;i<count;i++){
                 if(interrupted(stop)){mark(p.sha,"queued","",i,count);return;}
                 JSONObject chapter=archive.chapter(i);
                 String title=chapter.optString("title","Chapter "+(i+1));
                 String html=chapter.optString("html","");
-                String plain=Jsoup.parseBodyFragment(html).text();
+                String plain=Jsoup.parse(html).body().text();
                 if(plain.length()>MAX_TEXT_CHARS)throw new IOException("Chapter exceeds private index limit");
-                record(p.sha,i,title,plain,count);
+                record(p.sha,i,title,plain,count,"native_text","","",plain.isBlank()?"empty":"native_text",
+                    archive.chapterHasDeclaredTitle(i));
             }
             finishCoverage(p.sha,count,stop);
         }
+    }
+    /** The old archive reader emitted "Chapter N" for both missing
+     * labels and genuine NAV/NCX titles. A normal verified open already
+     * has all chapter labels in memory. Recover only positive exact
+     * matches, without rereading members or rescheduling downloads. */
+    void restoreDeclaredTitles(String sha,BookArchive archive,AtomicBoolean stop){
+        int count=archive.chapterCount();
+        if(sha==null||count<1||count>MAX_CHAPTERS)return;
+        DB helper=new DB(app);
+        try{
+            ArrayList<String> batch=new ArrayList<>(128);
+            for(int i=0;i<count;i++){
+                if(interrupted(stop))return;
+                if(archive.chapterHasDeclaredTitle(i)&&("Chapter "+(i+1)).equals(archive.chapterTitle(i)))
+                    batch.add(Integer.toString(i));
+                if(!batch.isEmpty()&&(batch.size()==128||i==count-1)){
+                    String slots=String.join(",",Collections.nCopies(batch.size(),"?"));
+                    batch.add(sha);
+                    batch.add(Integer.toString(count));
+                    helper.getWritableDatabase().execSQL("UPDATE chapters SET declared_title=1 "+
+                        "WHERE declared_title IS NULL AND title=('Chapter '||(chapter+1)) AND chapter IN ("+slots+") "+
+                        "AND sha IN (SELECT sha FROM books WHERE sha=? AND lower(mime)='application/epub+zip' "+
+                        "AND chapter_count=?)",batch.toArray());
+                    batch.clear();
+                }
+            }
+        }finally{helper.close();}
     }
     private void indexPlainText(Pending p,AtomicBoolean stop)throws Exception {
         NexusRegistry.Item item=new NexusRegistry(app).find(p.sha);
@@ -372,7 +408,7 @@ public final class NexusBookIndex {
         String coverage=result.getText().isBlank()?"ocr_no_text":
             result.getLinesRecognized()<result.getBoxesDetected()?"ocr_partial_regions":"ocr_unvalidated";
         if(result.getText().length()>MAX_TEXT_CHARS)throw new IllegalArgumentException("OCR text budget exceeded");
-        record(sha,page,title,result.getText(),count,"native_ocr",result.getModelId(),result.getModelVersion(),coverage);
+        record(sha,page,title,result.getText(),count,"native_ocr",result.getModelId(),result.getModelVersion(),coverage,false);
     }
     private void finishCoverage(String sha,int count,AtomicBoolean stop)throws IOException{
         if(interrupted(stop))throw new InterruptedIOException("Book index cancelled before coverage");
@@ -450,9 +486,9 @@ public final class NexusBookIndex {
         finishCoverage(p.sha,chunks,stop);
     }
     private void record(String sha,int chapter,String title,String body,int total){
-        record(sha,chapter,title,body,total,"native_text","","",body.isBlank()?"empty":"native_text");
+        record(sha,chapter,title,body,total,"native_text","","",body.isBlank()?"empty":"native_text",false);
     }
-    private void record(String sha,int chapter,String title,String body,int total,String method,String model,String version,String coverage){
+    private void record(String sha,int chapter,String title,String body,int total,String method,String model,String version,String coverage,boolean declaredTitle){
         DB helper=new DB(app);
         SQLiteDatabase db=helper.getWritableDatabase();
         db.beginTransaction();
@@ -467,11 +503,12 @@ public final class NexusBookIndex {
                 if(!c.moveToFirst())throw new IllegalStateException("Chapter ledger insert failed");
                 id=c.getLong(0);
             }
+            String indexedTitle=declaredTitle?title:"";
             db.execSQL("INSERT OR REPLACE INTO book_text(docid,chapter_id,title,body) VALUES(?,?,?,?)",
-                new Object[]{id,id,title,body});
-            db.execSQL("UPDATE chapters SET title=?,characters=?,source_method=?,model_id=?,model_version=?,coverage=? WHERE rowid=?",
-                new Object[]{title,body.length(),method,model,version,coverage,id});
-            writeCjk(db,id,title+"\n"+body);
+                new Object[]{id,id,indexedTitle,body});
+            db.execSQL("UPDATE chapters SET title=?,characters=?,source_method=?,model_id=?,model_version=?,coverage=?,declared_title=? WHERE rowid=?",
+                new Object[]{title,body.length(),method,model,version,coverage,declaredTitle?1:0,id});
+            writeCjk(db,id,indexedTitle+"\n"+body);
             if(total==0)NexusPlainBoundary.capture(db,id);
             db.execSQL("UPDATE books SET next_chapter=?,chapter_count=?,state='running',error=NULL,updated=? WHERE sha=?",
                 new Object[]{chapter+1,total,System.currentTimeMillis(),sha});
@@ -719,7 +756,9 @@ public final class NexusBookIndex {
     }
     // TXT sections, PDF/comic pages and DOCX block ranges have synthetic
     // labels. They are useful in the reader, but are not original prose.
-    static final String READER_FIELD=" AND (preferred.field=2 OR lower(b.mime)='application/epub+zip')";
+    private static final String READER_TITLE="(lower(b.mime)='application/epub+zip' AND "+
+        "(c.declared_title=1 OR (c.declared_title IS NULL AND c.title!=('Chapter '||(c.chapter+1)))))";
+    static final String READER_FIELD=" AND (preferred.field=2 OR "+READER_TITLE+")";
     private static String literalExcerpt(){
         return "CASE WHEN instr(book_text.body,?)=0 THEN substr(c.title,1,240) ELSE "+
             "substr(book_text.body,max(1,instr(book_text.body,?)-60),240) END";
@@ -738,7 +777,7 @@ public final class NexusBookIndex {
                     "CASE WHEN instr(book_text.body,?)>0 THEN length(CAST(substr(book_text.body,1,instr(book_text.body,?)-1) AS BLOB)) ELSE -1 END "+
                      "FROM book_text JOIN chapters c ON book_text.docid=c.rowid JOIN books b ON c.sha=b.sha "+
                     "WHERE c.sha=? AND c.chapter=? AND (b.chapter_count<=0 OR c.chapter<b.chapter_count) AND "+
-                    "(instr(book_text.body,?)>0 OR (lower(b.mime)='application/epub+zip' AND instr(c.title,?)>0))";
+                    "(instr(book_text.body,?)>0 OR ("+READER_TITLE+" AND instr(c.title,?)>0))";
                 try(Cursor c=db.rawQuery(sql,new String[]{query,query,query,query,sha,Integer.toString(chapter),query,query})){
                     if(c.moveToFirst()){
                         long offset=c.getLong(3);
@@ -806,7 +845,7 @@ public final class NexusBookIndex {
             " AS passage,0 AS boundary FROM book_text JOIN chapters c ON book_text.docid=c.rowid JOIN books b ON c.sha=b.sha"+
             (cjk?"":" JOIN preferred ON preferred.chapter_row=c.rowid")+
             (cjk?" WHERE (c.rowid IN (SELECT docid FROM book_cjk WHERE book_cjk MATCH ?) OR c.cjk_ready=0 OR c.cjk_full=0) "+
-                "AND (instr(book_text.body,?)>0 OR (lower(b.mime)='application/epub+zip' AND instr(c.title,?)>0))":
+                "AND (instr(book_text.body,?)>0 OR ("+READER_TITLE+" AND instr(c.title,?)>0))":
                 " WHERE book_text MATCH ?"+READER_FIELD)+
             NexusPlainBoundary.union(query,cjk,args)+") ";
     }
