@@ -74,7 +74,7 @@ class NexusStereoActivity:ComponentActivity(){
                             val camera=if(projection)fraction.toDouble() else null
                             val reference=witness
                             status=withContext(Dispatchers.IO){
-                                NexusStereoSurface.reconstruct(applicationContext,pin,pair,calibration,step,camera,reference,signal,checkNotNull(ceiling) shl 20){detail->
+                                NexusStereoSurface.reconstruct(applicationContext,pin,pair,calibration,step,camera,reference,signal,checkNotNull(ceiling) shl 20,project=intent.getStringExtra("project")){detail->
                                     scope.launch(Dispatchers.Main){if(running===signal)status=detail}
                                 }
                             }
@@ -87,6 +87,8 @@ class NexusStereoActivity:ComponentActivity(){
                 }){Text(if(projection)"Construct camera view" else "Reconstruct visible surface")}
                 else OutlinedButton(onClick={running?.cancel()}){Text("Pause")}
                 Text(status)
+                TextButton(enabled=running==null,onClick={startActivity(NexusExecutableResultsActivity.intent(
+                    this@NexusStereoActivity,pin.profile,intent.getStringExtra("project").orEmpty()))}){Text("Results and export")}
             }
         }}}
     }

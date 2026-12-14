@@ -12,6 +12,11 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
@@ -21,38 +26,62 @@ import kotlinx.coroutines.withContext
 class NexusExecutableResultsActivity:ComponentActivity(){
     companion object{
         private const val PROFILE="nexus.results.profile"
-        fun intent(c:Context,profile:String):Intent{
+        fun intent(c:Context,profile:String,project:String?=null):Intent{
             require(profile in NexusIntegratedExecutables.profiles)
-            return Intent(c,NexusExecutableResultsActivity::class.java).putExtra(PROFILE,profile)
+            return Intent(c,NexusExecutableResultsActivity::class.java).putExtra(PROFILE,profile).putExtra("project",project)
         }
     }
     override fun onCreate(savedInstanceState:Bundle?){
         super.onCreate(savedInstanceState)
         val profile=intent.getStringExtra(PROFILE)?.takeIf{it in NexusIntegratedExecutables.profiles}?:run{finish();return}
+        val selectedProject=intent.getStringExtra("project")
         setContent{NexusSkin{
+            var allProjects by rememberSaveable{mutableStateOf(selectedProject==null)}
+            val project=if(allProjects)null else selectedProject
+            var tab by rememberSaveable{mutableStateOf("Outputs")}
+            var projects by remember{mutableStateOf(emptyMap<String,String>())}
+            var retry by remember{mutableIntStateOf(0)}
+            var loadError by remember{mutableStateOf("")}
+            fun projectTitle(id:String?)=when(id){
+                null->"No recorded project"
+                ""->"Independent work"
+                else->projects[id]?:"Retained project · "+id.take(10)
+            }
             val scope=rememberCoroutineScope()
             var files by remember{mutableStateOf<List<NexusIntegratedResults.Saved>?>(null)}
             var candidates by remember{mutableStateOf<List<NexusIntegratedExecutables.Revision>>(emptyList())}
             var knowledge by remember{mutableStateOf<List<org.json.JSONObject>>(emptyList())}
-            var selectedKnowledge by remember{mutableStateOf<org.json.JSONObject?>(null)}
-            var selected by remember{mutableStateOf<NexusIntegratedResults.Saved?>(null)}
+            // The picker can outlive the composition. Persist only an exact
+            // reference and identity digest, never large native receipt bytes.
+            var pending by rememberSaveable{mutableStateOf<String?>(null)}
+            val visibleKnowledge=remember(knowledge,project){knowledge.filter{
+                project==null||(it.has("project")&&it.getString("project")==project)
+            }}
             var busy by remember{mutableStateOf(false)}
             var exportSignal by remember{mutableStateOf<android.os.CancellationSignal?>(null)}
             DisposableEffect(profile){onDispose{exportSignal?.cancel()}}
             var message by remember{mutableStateOf("")}
-            LaunchedEffect(profile){
+            LaunchedEffect(profile,project,retry){
+                files=null;knowledge=emptyList();loadError=""
                 try{
-                    files=withContext(Dispatchers.IO){NexusIntegratedResults.list(applicationContext,profile)}
-                    candidates=withContext(Dispatchers.IO){NexusIntegratedExecutables.candidates(applicationContext,profile)}
+                    files=withContext(Dispatchers.IO){NexusIntegratedResults.list(applicationContext,profile,project)}
+                    projects=withContext(Dispatchers.IO){
+                        com.asterion.art.creation.DurableWorkspace(java.io.File(filesDir,"art-reconstruction-v1"))
+                            .projects().associate{it.id to it.name}
+                    }
+                }catch(cancel:kotlinx.coroutines.CancellationException){throw cancel}
+                catch(_:Exception){loadError="Result or project references unavailable. Retry to recheck."}
+                try{
                     if(profile=="E09")knowledge=withContext(Dispatchers.IO){NexusKnowledgeFiles.history(applicationContext)}
-                }
-                catch(problem:Exception){message=problem.message?:"Results unavailable";files=emptyList()}
+                    candidates=withContext(Dispatchers.IO){NexusIntegratedExecutables.candidates(applicationContext,profile)}
+                }catch(cancel:kotlinx.coroutines.CancellationException){throw cancel}
+                catch(_:Exception){loadError="Some Knowledge or learning history could not be opened."}
+                catch(_:LinkageError){loadError="Native review is unavailable. You can still open saved media."}
             }
             val destination=rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()){result->
-                val file=selected;selected=null
-                val knowledgeFile=selectedKnowledge;selectedKnowledge=null
+                val selection=pending;pending=null
                 val uri=result.data?.data
-                if(result.resultCode==RESULT_OK&&(file!=null||knowledgeFile!=null)&&uri!=null){
+                if(result.resultCode==RESULT_OK&&selection!=null&&uri!=null){
                     val signal=android.os.CancellationSignal()
                     exportSignal=signal
                     busy=true
@@ -69,13 +98,18 @@ class NexusExecutableResultsActivity:ComponentActivity(){
                                     if(exportSignal===signal&&!signal.isCanceled)message=text
                                 }
                             }
-                            if(knowledgeFile!=null){
-                                NexusKnowledgeFiles.export(applicationContext,knowledgeFile,uri,signal,::progress)
+                            val ref=org.json.JSONObject(selection)
+                            if(ref.has("knowledge")){
+                                val row=NexusKnowledgeFiles.resolve(applicationContext,ref.getString("knowledge"),ref.getString("sha"))
+                                require(row.getString("revision")==ref.getString("revision"))
+                                NexusKnowledgeFiles.export(applicationContext,row,uri,signal,::progress)
                             }else{
-                                val media=checkNotNull(file)
-                                val (current,source)=NexusIntegratedResults.resolve(applicationContext,
-                                    NexusIntegratedResults.uri(applicationContext,media))
-                                require(current==media){"The selected result changed. Reopen it before exporting."}
+                                val (media,source)=NexusIntegratedResults.resolve(applicationContext,android.net.Uri.parse(ref.getString("uri")))
+                                require(media.profile==profile&&media.sha==ref.getString("sha")&&
+                                    media.revision==ref.getString("revision")&&media.producer==ref.getString("producer")&&
+                                    media.bytes==ref.getLong("bytes")&&media.project==ref.opt("project")) {
+                                    "The selected result changed. Reopen it before exporting."
+                                }
                                 NexusNativeOutputGrant.export(applicationContext,source,media.bytes,media.sha,uri,signal,::progress)
                             }
                         };message="Exported and read back"}
@@ -88,21 +122,52 @@ class NexusExecutableResultsActivity:ComponentActivity(){
                     }
                 }
             }
-            Surface(Modifier.fillMaxSize()){
-                LazyColumn(Modifier.fillMaxSize().safeDrawingPadding(),contentPadding=PaddingValues(18.dp),
+            fun requestExport(reference:org.json.JSONObject,mime:String,title:String){
+                if(busy||pending!=null)return
+                pending=reference.toString()
+                try{
+                    destination.launch(Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                        .setType(mime).putExtra(Intent.EXTRA_TITLE,title)
+                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION))
+                }catch(_:Exception){pending=null;message="No document picker is available."}
+            }
+            Column(Modifier.fillMaxSize().safeDrawingPadding()){
+                Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),
+                    verticalAlignment=androidx.compose.ui.Alignment.CenterVertically){
+                    TextButton(onClick={finish()}){Text("‹  Back")}
+                    Text(NexusInitialBaselines.profiles.getValue(profile),style=MaterialTheme.typography.titleMedium,
+                        maxLines=2,overflow=TextOverflow.Ellipsis,modifier=Modifier.weight(1f))
+                    TextButton(enabled=!busy&&pending==null,onClick={retry++}){Text("Refresh")}
+                }
+                if(message.isNotEmpty())Text(message,Modifier.padding(horizontal=16.dp),style=MaterialTheme.typography.bodyMedium)
+                if(loadError.isNotEmpty())Text(loadError,Modifier.padding(horizontal=16.dp),color=NexusVisual.error)
+                if(files==null&&loadError.isEmpty()||busy)LinearProgressIndicator(Modifier.fillMaxWidth())
+                exportSignal?.let{signal->TextButton(onClick={signal.cancel()}){Text("Stop export")}}
+                val list=androidx.compose.foundation.lazy.rememberLazyListState()
+                Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal=12.dp),
+                    horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                    val choices=if(profile=="E09")listOf("Outputs","Knowledge","Learning") else listOf("Outputs","Learning")
+                    for(label in choices)FilterChip(selected=label==tab,enabled=!busy&&pending==null,
+                        onClick={tab=label;scope.launch{list.scrollToItem(0)}},label={Text(label)})
+                }
+                LazyColumn(Modifier.weight(1f).fillMaxWidth(),state=list,contentPadding=PaddingValues(16.dp),
                     verticalArrangement=Arrangement.spacedBy(12.dp)){
-                    item{
-                        TextButton(onClick={finish()}){Text("‹  Workspace")}
-                        Text("Retained results",style=MaterialTheme.typography.headlineSmall)
-                        Text(NexusInitialBaselines.profiles.getValue(profile))
-                        if(message.isNotEmpty())Text(message)
-                        if(files==null||busy)LinearProgressIndicator(Modifier.fillMaxWidth())
-                        exportSignal?.let{signal->
-                            TextButton(onClick={signal.cancel()}){Text("Stop export")}
+                    item(key="scope"){
+                        if(tab=="Learning")Text("Revisions of the permanent intelligence, shared across projects.",
+                            style=MaterialTheme.typography.bodySmall)
+                        else{
+                            Text(if(project==null)"All retained projects" else projectTitle(project),style=MaterialTheme.typography.titleLarge)
+                            if(selectedProject!=null)TextButton(enabled=!busy&&pending==null,onClick={allProjects=!allProjects}){
+                                Text(if(allProjects)"Return to "+projectTitle(selectedProject) else "Show all projects and earlier work")
+                            }
+                            if(files!=null&&loadError.isBlank()&&tab=="Outputs"&&files?.isEmpty()==true)
+                                Text("No retained outputs here yet.")
+                            if(files!=null&&loadError.isBlank()&&tab=="Knowledge"&&visibleKnowledge.isEmpty())
+                                Text("No Knowledge revisions here yet.")
                         }
-                        if(files?.isEmpty()==true&&knowledge.isEmpty()&&candidates.isEmpty())Text("No generated results retained yet.")
                     }
-                    if(candidates.isEmpty())item{NexusEditionHistory(profile,candidates.size)}
+                    if(tab=="Learning"&&candidates.isEmpty())item{NexusEditionHistory(profile,candidates.size)}
+                    if(tab=="Learning")
                     items(candidates,key={it.binding.sha}){candidate->
                         HorizontalDivider()
                         Text("Learned candidate",style=MaterialTheme.typography.titleMedium)
@@ -116,11 +181,12 @@ class NexusExecutableResultsActivity:ComponentActivity(){
                                 .putExtra("title","Trial "+NexusInitialBaselines.profiles.getValue(profile)))
                         }){Text("Try learned candidate")}
                     }
-                    items(knowledge,key={it.getString("namespace")+it.getString("revision")}){row->
+                    if(tab=="Knowledge")items(visibleKnowledge,key={it.getString("namespace")+it.getString("revision")}){row->
                         HorizontalDivider()
                         Text(NexusInitialBaselines.profiles.getValue(row.getString("profile"))+" Knowledge",
                             style=MaterialTheme.typography.titleMedium)
                         Text(NexusVisualKnowledge.label(row))
+                        Text(projectTitle(row.opt("project") as? String),style=MaterialTheme.typography.bodySmall)
                         val digest=row.getString("sha256")
                         val pins=row.optJSONArray("pins")
                         if(pins!=null)for(i in 0 until pins.length()){
@@ -152,34 +218,56 @@ class NexusExecutableResultsActivity:ComponentActivity(){
                                 }
                             }){Text(if(successor)"Use successor" else "Restore this revision")}
                         }
-                        TextButton(onClick={startActivity(NexusKnowledgeFiles.opening(this@NexusExecutableResultsActivity,row))}){
-                            Text("Open and operate Knowledge")
-                        }
-                        TextButton(enabled=!busy&&selected==null&&selectedKnowledge==null,onClick={
-                            selectedKnowledge=row
-                            destination.launch(Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
-                                .setType("application/octet-stream").putExtra(Intent.EXTRA_TITLE,row.getString("profile")+"-"+row.getString("namespace")+".asterion")
-                                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION))
+                        TextButton(enabled=!busy,onClick={
+                            busy=true
+                            scope.launch{
+                                try{
+                                    val next=withContext(Dispatchers.IO){NexusKnowledgeFiles.opening(this@NexusExecutableResultsActivity,row)}
+                                    startActivity(next.putExtra("project",row.opt("project") as? String))
+                                }catch(cancel:kotlinx.coroutines.CancellationException){throw cancel}
+                                catch(_:Exception){message="The selected Knowledge revision could not be opened."}
+                                finally{busy=false}
+                            }
+                        }){Text("Open and operate Knowledge")}
+                        TextButton(enabled=!busy&&pending==null,onClick={
+                            requestExport(org.json.JSONObject().put("knowledge",row.getString("namespace"))
+                                .put("sha",digest).put("revision",row.getString("revision")),"application/octet-stream",
+                                row.getString("profile")+"-"+row.getString("namespace")+".asterion")
                         }){Text("Export native Knowledge")}
                     }
-                    items(files.orEmpty(),key={it.id+it.file}){file->
+                    if(tab=="Outputs")items(files.orEmpty(),key={it.locator}){file->
                         HorizontalDivider()
                         Text(file.name,style=MaterialTheme.typography.titleMedium)
-                        Text(file.mime+" · "+file.bytes+" bytes",style=MaterialTheme.typography.bodySmall)
+                        Text(projectTitle(file.project)+" · "+android.text.format.DateUtils.formatDateTime(
+                            this@NexusExecutableResultsActivity,file.created,android.text.format.DateUtils.FORMAT_SHOW_DATE or
+                                android.text.format.DateUtils.FORMAT_SHOW_TIME),style=MaterialTheme.typography.bodySmall)
+                        Text(file.mime+" · "+NexusDownloadMeter.size(file.bytes)+" · "+file.revision.take(12),style=MaterialTheme.typography.bodySmall)
                         if(profile=="E06"&&file.mime=="audio/wav"&&file.name.startsWith("Voice · "))NexusVoiceReview(applicationContext,file)
                         if(profile=="E07"&&file.mime=="text/plain")WritingEvidence(applicationContext,file)
                         if(profile=="E08"&&file.mime=="application/json")IdentificationEvidence(applicationContext,file)
                         Row{
-                            TextButton(enabled=!busy&&selected==null&&selectedKnowledge==null,onClick={
-                                val uri=NexusIntegratedResults.uri(this@NexusExecutableResultsActivity,file)
-                                NexusFileOpen.open(this@NexusExecutableResultsActivity,uri,
-                                    if(file.mime=="application/json")"text/plain"else file.mime,file.name+"."+file.file.substringAfterLast('.'))
+                            TextButton(enabled=!busy&&pending==null,onClick={
+                                busy=true
+                                scope.launch{
+                                    try{
+                                        val uri=NexusIntegratedResults.uri(applicationContext,file)
+                                        withContext(Dispatchers.IO){
+                                            require(NexusIntegratedResults.resolve(applicationContext,uri).first==file)
+                                        }
+                                        NexusFileOpen.open(this@NexusExecutableResultsActivity,uri,
+                                            if(file.mime=="application/json")"text/plain" else file.mime,
+                                            file.name+"."+file.file.substringAfterLast('.'))
+                                    }catch(cancel:kotlinx.coroutines.CancellationException){throw cancel}
+                                    catch(_:Exception){message="The selected original is unavailable. Refresh Results."}
+                                    finally{busy=false}
+                                }
                             }){Text("Open")}
-                            TextButton(enabled=!busy&&selected==null&&selectedKnowledge==null,onClick={
-                                selected=file
-                                destination.launch(Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
-                                    .setType(file.mime).putExtra(Intent.EXTRA_TITLE,file.name+"."+file.file.substringAfterLast('.'))
-                                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION))
+                            TextButton(enabled=!busy&&pending==null,onClick={
+                                requestExport(org.json.JSONObject()
+                                    .put("uri",NexusIntegratedResults.uri(applicationContext,file).toString())
+                                    .put("sha",file.sha).put("revision",file.revision).put("producer",file.producer)
+                                    .put("bytes",file.bytes).put("project",file.project),
+                                    file.mime,file.name+"."+file.file.substringAfterLast('.'))
                             }){Text("Export")}
                         }
                     }

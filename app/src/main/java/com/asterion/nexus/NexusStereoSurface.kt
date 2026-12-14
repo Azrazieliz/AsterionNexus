@@ -165,7 +165,7 @@ internal object NexusStereoSurface {
 
     @Suppress("DEPRECATION")
     fun reconstruct(c:Context,pin:NexusPrivateReviewSource.Binding,uris:List<Uri>,calibration:List<Double>,spacing:Int,
-                    fraction:Double?,witness:Uri?,signal:CancellationSignal,maximumBytes:Long=256L shl 20,progress:(String)->Unit):String{
+                    fraction:Double?,witness:Uri?,signal:CancellationSignal,maximumBytes:Long=256L shl 20,project:String?=null,progress:(String)->Unit):String{
         require(maximumBytes in (1L shl 20)..(1L shl 32))
         NexusPhoneBudget.ready(c,signal)
         require(if(fraction==null)pin.profile=="E03"&&witness==null else pin.profile=="E02"&&fraction>0&&fraction<1)
@@ -206,6 +206,7 @@ internal object NexusStereoSurface {
                 .put("hiddenGeometryConstructed",false).put("independentlyVerified",false)
             if(fraction!=null)record.put("schema","nexus.stereo-projection/2").put("fraction",fraction)
                 .put("width",w).put("height",h).put("texture","linear-light reprojection of two rectified display images")
+            if(!project.isNullOrBlank())record.put("productionProject",project)
             val revision=p.digest(record)
             val dir=File(c.noBackupFilesDir,"nexus-stereo/$revision")
             require(dir.isDirectory||dir.mkdirs()||dir.isDirectory)
@@ -274,7 +275,7 @@ internal object NexusStereoSurface {
                         record.put("maximumPngBytes",output)
                         NexusProgressiveCanvas.encodeRaw(mesh.points,view,w,h,signal,output)
                         signal.throwIfCanceled()
-                        NexusIntegratedResults.retainCanvas(c,pin,view,record,signal)
+                        NexusIntegratedResults.retainCanvas(c,pin,view,record,signal,project)
                         journal.setLength(0)
                         listOf(mesh.points,mesh.faces,view).forEach{it.delete()}
                         return "Saved a calibrated view. $detail"
@@ -292,7 +293,7 @@ internal object NexusStereoSurface {
                         .put("minimumVertexCorrelation",mesh.minimumCorrelation)
                     val result=mesh.glb(texture,record,signal)
                     signal.throwIfCanceled()
-                    NexusIntegratedResults.retainSurface(c,pin,result,record,signal)
+                    NexusIntegratedResults.retainSurface(c,pin,result,record,signal,project)
                     journal.setLength(0)
                     listOf(result,texture,mesh.faces,mesh.points).forEach{it.delete()}
                     return "Saved ${mesh.vertices} vertices and ${mesh.triangles} faces. Unobserved regions remain open."

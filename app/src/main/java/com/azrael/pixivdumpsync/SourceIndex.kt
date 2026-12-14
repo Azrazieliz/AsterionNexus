@@ -39,7 +39,7 @@ data class IndexedItem(val url:String,val title:String,val preview:String?,val s
     val discoveryQuery:String?=null,val creators:List<String> = emptyList())
 
 class SourceIndexDb(context:Context):
-    SQLiteOpenHelper(context.applicationContext,"asterion_source_index.sqlite",null,12) {
+    SQLiteOpenHelper(context.applicationContext,"asterion_source_index.sqlite",null,13) {
     private val signalContext=context.applicationContext
     override fun onCreate(db:SQLiteDatabase){
         db.execSQL("""CREATE TABLE sources(
@@ -135,6 +135,7 @@ class SourceIndexDb(context:Context):
             db.execSQL("""UPDATE sources SET history_complete=0,cursor=NULL
                 WHERE adapter='adaptive' AND history_complete=1""")
         }
+        if(a<13)SiteControls.migrateExisting(signalContext,db)
     }
 
     private fun createAdaptiveAcquisition(db:SQLiteDatabase){
@@ -257,11 +258,12 @@ class SourceIndexDb(context:Context):
         db.beginTransactionNonExclusive()
         val site:IndexedSource
         try{
-            db.insertWithOnConflict("sources",null,ContentValues().apply{
+            val inserted=db.insertWithOnConflict("sources",null,ContentValues().apply{
                 put("url",url);put("name",name);put("area",area);put("module_area",area)
                 put("adapter",AdaptiveProviderActions.PENDING);put("enabled",0)
                 put("error","Adaptation pending")
             },SQLiteDatabase.CONFLICT_IGNORE)
+            if(inserted!=-1L)SiteControls.startDisabled(signalContext,url)
             site=sources().single{it.url==url}
             check(site.adapter==AdaptiveProviderActions.PENDING&&site.area==area){
                 "Website already registered; existing provider and module retained"

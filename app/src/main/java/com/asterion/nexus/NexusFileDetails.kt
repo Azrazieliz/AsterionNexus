@@ -564,11 +564,22 @@ object NexusFileDetails {
                     val state=runCatching{index.status(sha)}.getOrDefault("Index status unavailable")
                     activity.runOnUiThread{
                         if(!activity.isFinishing&&!activity.isDestroyed){
-                            AlertDialog.Builder(activity).setTitle("Private book index").setMessage(state)
+                            val coverage=AlertDialog.Builder(activity).setTitle("Private book index").setMessage(state)
                                 .setPositiveButton("Close",null)
-                                .setNeutralButton("Retry"){_,_->
-                                    worker.execute{runCatching{index.retry(sha)}}
-                                }.show()
+                                .setNeutralButton("Start / retry",null).show()
+                            coverage.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener{button->
+                                button.isEnabled=false
+                                coverage.setMessage("Checking the original and the private index…")
+                                worker.execute{
+                                    val next=runCatching{index.retry(sha)}.getOrDefault("Indexing could not be queued for this original.")
+                                    activity.runOnUiThread{
+                                        if(coverage.isShowing&&!activity.isFinishing&&!activity.isDestroyed){
+                                            coverage.setMessage(next)
+                                            button.isEnabled=true
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }

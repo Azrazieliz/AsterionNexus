@@ -72,7 +72,7 @@ class NexusArrangementActivity:ComponentActivity(){
                             val lines=score.lines().filter{it.isNotBlank()}
                             val options=listOf(tempo,beats,bars).map{it.trim().toInt()}
                             withContext(Dispatchers.IO){
-                                NexusArrangement.run(applicationContext,pin,brief.trim(),lines,options[0],options[1],options[2],seed,chosen,signal,search,requireNotNull(approved) shl 20){step->
+                                NexusArrangement.run(applicationContext,pin,brief.trim(),lines,options[0],options[1],options[2],seed,chosen,signal,search,requireNotNull(approved) shl 20,project=intent.getStringExtra("project")){step->
                                     scope.launch(Dispatchers.Main){if(job===signal)status=step}
                                 }
                             }
@@ -85,7 +85,7 @@ class NexusArrangementActivity:ComponentActivity(){
                 }){Text("Generate or resume")}
                 else TextButton(onClick={job?.cancel()}){Text("Stop and keep progress")}
                 Text(status)
-                TextButton(onClick={startActivity(NexusExecutableResultsActivity.intent(this@NexusArrangementActivity,pin.profile))}){Text("Open results and export")}
+                TextButton(onClick={startActivity(NexusExecutableResultsActivity.intent(this@NexusArrangementActivity,pin.profile,intent.getStringExtra("project").orEmpty()))}){Text("Open results and export")}
             }
         }
     }

@@ -129,6 +129,7 @@ internal object AdaptiveProviderActions {
     fun statusLabel(message:String?):String {
         val reason=message.orEmpty().trim()
         return when {
+            reason=="Provider route saved; sync update unavailable"->reason
             reason==CONTINUATION_BLOCKED || reason.contains("continuation unsupported",true)->CONTINUATION_BLOCKED
             reason.contains("pagination",true)||reason.contains("continuation",true)->
                 "Website page could not be verified · retry indexing"
@@ -227,7 +228,7 @@ internal object AdaptiveProviderActions {
             if(current.adapter!=ADAPTER)SiteRunControl.stop(context,current.url)
             // Preserve the owner's existing site Sync choice, but no longer
             // schedule the superseded site-level native acquisition route.
-            SiteControls.applyToEngines(context,current.url)
+            check(SiteControls.applyToEngines(context,current.url)){"Provider route saved; sync update unavailable"}
             return Enrollment(entries,catalog.version,catalog.samples,catalog.next,current.area,current.url,
                 continuationBlocked=catalog.continuationBlocked)
         }finally{release(context,site.url,attempt)}
@@ -330,7 +331,7 @@ internal object AdaptiveProviderActions {
                 // Transfer registration is recoverable from the committed
                 // provider row. No automatic original download is started.
                 ensureTransferEntity(context,catalog.entity)
-                SiteControls.applyToEngines(context,current.url)
+                check(SiteControls.applyToEngines(context,current.url)){"Provider route saved; sync update unavailable"}
                 return Enrollment(entries,catalog.version,catalog.samples,catalog.next,current.area,current.url,
                 continuationBlocked=catalog.continuationBlocked)
             }catch(failure:Exception){
@@ -378,15 +379,17 @@ internal object AdaptiveProviderActions {
         val visited = linkedSetOf<String>()
         // A live refresh must not overwrite an unfinished history scan. An
         // actual history slice starts at its durable cursor, even when limited to one page.
+        fun active()=!stop()&&!Thread.currentThread().isInterrupted&&AppPower.enabled(context)&&
+            (manual||previewOnly||SiteControls.sync(context,source.url)||SiteControls.backfill(context,source.url))
         val history = !previewOnly && !source.historyComplete
         var address: String? = if (history) source.cursor ?: source.url else source.url
         val scope = if(!history)1 else maxPages.coerceIn(1,8)
         repeat(scope) {
             val current = address ?: return
-            if (stop() || Thread.currentThread().isInterrupted || !AppPower.enabled(context)) return
+            if(!active())return
             check(visited.add(current)) { "Provider catalog repeated its pagination cursor" }
-            val page=adapter.catalog(source.url,current,requestedArea=source.area)
-            if (stop() || Thread.currentThread().isInterrupted) return
+            val page=adapter.catalogAuthorized(source.url,current,source.area,::active)
+            if(!active())return
             val next = page.next
             if (next != null) {
                 check(next !in visited && next != current) { "Provider catalog repeated its pagination cursor" }

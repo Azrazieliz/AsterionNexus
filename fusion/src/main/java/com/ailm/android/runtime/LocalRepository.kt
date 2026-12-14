@@ -390,6 +390,10 @@ class LocalRepository(
                     "AND organized.state = 'complete' AND organized.organization_complete = 1)"
         }
 
+        options.semanticAfterId?.let {
+            whereClauses += "i.image_id > ?"
+            args += it.toString()
+        }
         options.imageId?.let {
             whereClauses += "i.image_id = ?"
             args += it.toString()
@@ -421,7 +425,7 @@ class LocalRepository(
             repeat(8){args+=term}
         }
         FusionSubjectTraits.filter(options,current)?.let { filter ->
-            if (options.sameSubject) FusionSubjectTraits.refresh(database.writableDatabase)
+            if (options.sameSubject && options.semanticAfterId==null) FusionSubjectTraits.refresh(database.writableDatabase)
             whereClauses += filter.sql
             args += filter.args
         }
@@ -473,12 +477,34 @@ class LocalRepository(
         }
     }
 
+    fun observedArtworkLabels(ids: List<Int>): Map<Int,List<String>> {
+        if (ids.isEmpty()) return emptyMap()
+        val placeholders=ids.joinToString(",") { "?" }
+        val labels=mutableMapOf<Int,MutableList<String>>()
+        database.readableDatabase.rawQuery(
+            """SELECT t.image_id,t.tag_name FROM fusion_image_canonical_tags t JOIN images i ON i.image_id=t.image_id
+                LEFT JOIN fusion_automation_state a ON a.image_id=i.image_id
+                WHERE t.image_id IN ($placeholders) AND t.tag_scope!='character_reference'
+                AND (t.source='manual' OR (t.confidence>=0.65 AND a.pipeline_complete=1 AND a.needs_review=0
+                    AND a.state!='failed' AND a.source_modified_at_ms=COALESCE(i.modified_at_ms,i.last_modified_ms,0)))
+                AND ${NexusArtworkCatalogStore.ELIGIBLE_SCOPE}
+                ORDER BY t.image_id,(t.source='manual') DESC,t.confidence DESC,t.tag_id""",
+            ids.map { it.toString() }.toTypedArray()
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                val list=labels.getOrPut(cursor.getInt(0)) { mutableListOf() }
+                if (list.size<64) cursor.getString(1)?.trim()?.takeIf { it.isNotBlank() }?.let { list.add(it.take(96)) }
+            }
+        }
+        return labels
+    }
+
     fun searchImages(options: LibraryQueryOptions): List<Map<String, Any>> {
         val normalizedPage = if (options.page < 1) 1 else options.page
         val normalizedSize = if (options.pageSize < 0) 0 else options.pageSize
         val offset = (normalizedPage - 1) * normalizedSize
         val (where,args,joinFts)=imageCriteria(options)
-        val orderBy = when (options.sortBy.lowercase()) {
+        val orderBy = if (options.semanticAfterId != null) "i.image_id ASC" else when (options.sortBy.lowercase()) {
             "filename", "filename_asc", "filename_desc" -> {
                 val dir = when (options.sortBy.lowercase()) {
                     "filename_asc" -> "ASC"

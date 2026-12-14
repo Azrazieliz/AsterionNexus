@@ -28,7 +28,7 @@ class NexusKnowledgeCreationActivity:ComponentActivity(){
         super.onCreate(savedInstanceState)
         val requested=intent.getStringExtra(TYPE)
         if(requested==null){
-            setContent{NexusSkin{NexusKnowledgeChoices(this){finish()}}}
+            setContent{NexusSkin{NexusKnowledgeChoices(this,intent.getStringExtra("project")){finish()}}}
             return
         }
         val type=requested.takeIf{it in NexusAstraExecutables.knowledge&&it!="K07"}?:run{finish();return}
@@ -47,7 +47,7 @@ class NexusKnowledgeCreationActivity:ComponentActivity(){
                     if(creator!=null){
                         startActivity(Intent(this@NexusKnowledgeCreationActivity,NexusNativeAsterionActivity::class.java)
                             .setData(NexusPrivateReviewSource.uri(applicationContext,creator.binding))
-                            .putExtra(TYPE,type).putExtra("title","Create "+NexusAstraExecutables.knowledge.getValue(type)))
+                            .putExtra(TYPE,type).putExtra("project",intent.getStringExtra("project")).putExtra("title","Create "+NexusAstraExecutables.knowledge.getValue(type)))
                         finish()
                     }else message="File Creator is initialized. A usable learned state is required to construct Knowledge."
                 }catch(cancel:kotlinx.coroutines.CancellationException){signal.cancel();throw cancel}

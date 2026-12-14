@@ -42,8 +42,8 @@ class NexusExecutableLearningActivity : ComponentActivity() {
                             verticalArrangement=Arrangement.spacedBy(12.dp)){
                             TextButton(onClick={finish()}){Text("‹  Workspace")}
                             Text(NexusInitialBaselines.profiles.getValue(profile),style=MaterialTheme.typography.headlineSmall)
-                            if(profile=="E07")NexusEntailmentUi() else NexusScopedOperationsUi(profile,true)
-                            TextButton(onClick={startActivity(NexusExecutableResultsActivity.intent(this@NexusExecutableLearningActivity,profile))}){Text("Open Results")}
+                            if(profile=="E07")NexusEntailmentUi() else NexusScopedOperationsUi(profile,true,intent.getStringExtra("project"))
+                            TextButton(onClick={startActivity(NexusExecutableResultsActivity.intent(this@NexusExecutableLearningActivity,profile,intent.getStringExtra("project")))}){Text("Open Results")}
                         }
                     }
                 } else if (writing) {

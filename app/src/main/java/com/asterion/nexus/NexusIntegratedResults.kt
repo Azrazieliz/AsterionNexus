@@ -26,7 +26,10 @@ internal object NexusIntegratedResults {
     // The historical cap remains authoritative for legacy unmetered receipts.
     private const val MAX=256L shl 20
     data class Saved(val id:String,val profile:String,val name:String,val mime:String,val file:String,
-                     val bytes:Long,val sha:String,val created:Long)
+                     val bytes:Long,val sha:String,val created:Long,
+                     val project:String?=null,val namespace:String="",val revision:String="",val producer:String=""){
+        val locator:String get()=id+"/"+file
+    }
     private fun root(c:Context)=File(c.filesDir.canonicalFile,"nexus-generated-content").also{
         require(it.canonicalFile==it&&(it.isDirectory||it.mkdirs()||it.isDirectory))
     }
@@ -45,7 +48,7 @@ internal object NexusIntegratedResults {
      * production observation. These outputs share one ceiling even if a
      * later object fails and the observer falls back to retaining the raw
      * result. Never take the producer or numerical allowance from its JSON. */
-    class Delivery(private val owner:NexusPrivateReviewSource.Binding){
+    class Delivery(private val owner:NexusPrivateReviewSource.Binding,val project:String?=null){
         var knowledgeBytes=0L
             private set
         private var ceiling=Long.MAX_VALUE
@@ -210,7 +213,7 @@ internal object NexusIntegratedResults {
             if(files.length()==0)return
             val receipt=JSONObject().put("schema","nexus.generated-content/1").put("id",id).put("profile",pin.profile)
                 .put("namespace",pin.namespace).put("revision",pin.revision).put("executableSha256",pin.sha)
-                .put("created",created).put("files",files).put("nativeResult",output)
+                .put("project",delivery.project.orEmpty()).put("created",created).put("files",files).put("nativeResult",output)
                 .put("retention",JSONObject().put("schema","nexus.edition-output/1")
                     .put("maximum",maximum).put("written",maximum-left).put("knowledgeBytes",delivery.knowledgeBytes))
                 .put("qualityAccepted",false).put("knowledgeFile",false)
@@ -260,7 +263,7 @@ internal object NexusIntegratedResults {
         if(spans!=null)require(spans.length() in 1..256&&spans.length()==handles?.length())
         return ObservationPages(source,saved.bytes,spans,handles)
     }
-    fun retainMask(c:Context,pin:NexusPrivateReviewSource.Binding,mask:JSONObject,provenance:JSONObject,signal:CancellationSignal){
+    fun retainMask(c:Context,pin:NexusPrivateReviewSource.Binding,mask:JSONObject,provenance:JSONObject,signal:CancellationSignal,project:String?=null){
         require(pin.profile=="E08")
         val tmp=File.createTempFile("foreground-", ".pending", c.cacheDir)
         try{
@@ -270,12 +273,12 @@ internal object NexusIntegratedResults {
                 .put("records",JSONArray().put(observation)).toString())
             require(bytes.size.toLong()<=minOf(METADATA,grant(c,pin)))
             tmp.writeBytes(bytes)
-            retainStream(c,pin,tmp,p.copy(provenance).put("executable",pin.sha),"json","application/json","Foreground mask · no identification",signal)
+            retainStream(c,pin,tmp,p.copy(provenance).put("executable",pin.sha),"json","application/json","Foreground mask · no identification",signal,project=project)
         }finally{tmp.delete()}
     }
-    fun retainCanvas(c:Context,pin:NexusPrivateReviewSource.Binding,source:File,record:JSONObject,signal:CancellationSignal?=null){
+    fun retainCanvas(c:Context,pin:NexusPrivateReviewSource.Binding,source:File,record:JSONObject,signal:CancellationSignal?=null,project:String?=null){
         require(pin.kind=="integrated"&&pin.profile in setOf("E01","E02"))
-        retainStream(c,pin,source,record,"png","image/png","Canvas ${record.getInt("width")} × ${record.getInt("height")}",signal)
+        retainStream(c,pin,source,record,"png","image/png","Canvas ${record.getInt("width")} × ${record.getInt("height")}",signal,project=project)
     }
     private fun streamLimit(profile:String,mime:String,record:JSONObject):Long{
         if(profile in setOf("E01","E02")&&mime=="image/png"&&record.optString("schema")=="nexus.progressive-canvas/6"&&record.has("maximumPngBytes")){
@@ -300,17 +303,17 @@ internal object NexusIntegratedResults {
             return p.integer(record,"maximumWaveBytes",1L shl 20,1L shl 32)
         return MAX
     }
-    fun retainSound(c:Context,pin:NexusPrivateReviewSource.Binding,source:File,record:JSONObject,signal:CancellationSignal?=null){
+    fun retainSound(c:Context,pin:NexusPrivateReviewSource.Binding,source:File,record:JSONObject,signal:CancellationSignal?=null,project:String?=null){
         require(pin.kind=="integrated"&&pin.profile=="E05")
-        retainStream(c,pin,source,record,"wav","audio/wav","Arrangement · ${record.getInt("bars")} bars",signal)
+        retainStream(c,pin,source,record,"wav","audio/wav","Arrangement · ${record.getInt("bars")} bars",signal,project=project)
     }
-    fun retainPhrases(c:Context,pin:NexusPrivateReviewSource.Binding,source:File,record:JSONObject,signal:CancellationSignal){
+    fun retainPhrases(c:Context,pin:NexusPrivateReviewSource.Binding,source:File,record:JSONObject,signal:CancellationSignal,project:String?=null){
         require(pin.kind=="integrated"&&pin.profile=="E06"&&record.getString("schema")=="nexus.vocal-phrases/1")
-        retainStream(c,pin,source,record,"wav","audio/wav","Voice · ${record.getJSONArray("phrases").length()} phrases",signal)
+        retainStream(c,pin,source,record,"wav","audio/wav","Voice · ${record.getJSONArray("phrases").length()} phrases",signal,project=project)
     }
-    fun retainSurface(c:Context,pin:NexusPrivateReviewSource.Binding,source:File,record:JSONObject,signal:CancellationSignal?=null){
+    fun retainSurface(c:Context,pin:NexusPrivateReviewSource.Binding,source:File,record:JSONObject,signal:CancellationSignal?=null,project:String?=null){
         require(pin.kind=="integrated"&&pin.profile=="E03")
-        retainStream(c,pin,source,record,"glb","model/gltf-binary","Stereo surface · "+record.getInt("triangles")+" triangles",signal)
+        retainStream(c,pin,source,record,"glb","model/gltf-binary","Stereo surface · "+record.getInt("triangles")+" triangles",signal,project=project)
     }
     /** Direct immutable lookup. Do not enumerate unrelated results (or expose
      * their private native records) when resolving a project revision. */
@@ -332,9 +335,8 @@ internal object NexusIntegratedResults {
             record.getString("executable")==pin.sha&&record.getString("revision")==pin.revision&&
             record.getString("project")==take.project&&record.getString("sequence")==take.sequence&&
             record.getInt("frames")==take.check()&&record.getInt("fps")==take.fps&&record.get("exactTiming")==true)
-        val asset=row.getJSONArray("files").also{require(it.length()==1)}.getJSONObject(0)
-        val saved=Saved(id,"E04",asset.getString("name"),asset.getString("mime"),asset.getString("file"),
-            asset.getLong("bytes"),asset.getString("sha256"),row.getLong("created"))
+        val saved=readFiles(row,id).single()
+        require(saved.project==take.project)
         require(saved.mime=="image/apng"&&saved.file=="output-0.apng"&&p.sha.matches(saved.sha)&&
             saved.bytes in 1..streamLimit("E04",saved.mime,record))
         val file=File(directory,saved.file)
@@ -364,14 +366,14 @@ internal object NexusIntegratedResults {
             val receipt=JSONObject(meta.readText())
             require(receipt.getString("id")==id&&receipt.getString("namespace")==pin.namespace&&
                 receipt.getString("executableSha256")==pin.sha&&p.same(receipt.getJSONObject("nativeResult"),record))
-            val item=list(c,"E04").single{it.id==id&&it.mime=="image/apng"}
+            val item=readFiles(receipt,id).single{it.profile=="E04"&&it.mime=="image/apng"}
             verify(resolve(c,uri(c,item)).second,item,signal)
-        }else retainStream(c,pin,source,record,"apng","image/apng",title,signal,id)
+        }else retainStream(c,pin,source,record,"apng","image/apng",title,signal,id,project=record.getString("project"))
         return id
     }
     private fun retainStream(c:Context,pin:NexusPrivateReviewSource.Binding,source:File,record:JSONObject,
                              suffix:String,mime:String,title:String,signal:CancellationSignal?=null,
-                             id:String=UUID.randomUUID().toString()){
+                             id:String=UUID.randomUUID().toString(),project:String?=null){
         require(record.getString("revision")==pin.revision&&record.getString("executable")==pin.sha)
         NexusIntegratedExecutables.retained(c,pin)
         require(p.uuid.matches(id))
@@ -406,7 +408,7 @@ internal object NexusIntegratedResults {
                 .put("mime",mime).put("file",target.name).put("bytes",target.length()).put("sha256",sha)
             val receipt=JSONObject().put("schema","nexus.generated-content/1").put("id",id).put("profile",pin.profile)
                 .put("namespace",pin.namespace).put("revision",pin.revision).put("executableSha256",pin.sha)
-                .put("created",System.currentTimeMillis()).put("files",JSONArray().put(asset)).put("nativeResult",record)
+                .put("project",project.orEmpty()).put("created",System.currentTimeMillis()).put("files",JSONArray().put(asset)).put("nativeResult",record)
                 .put("qualityAccepted",false).put("knowledgeFile",false)
             val bytes=p.utf8(receipt.toString())
             require(bytes.size<=8*1024*1024)
@@ -414,20 +416,53 @@ internal object NexusIntegratedResults {
             publish(c,dir,id,bytes)
         }finally{if(dir.exists()&&!File(dir,"receipt.json").exists())dir.deleteRecursively()}
     }
-    fun list(c:Context,profile:String):List<Saved>{
+    /** Receipt bytes are the sole authority for project membership and
+     * producer identity. Never adopt the currently selected project at read
+     * time or infer it from untrusted operator output. Legacy files without
+     * an attribution stay explicitly unassigned. */
+    private fun readFiles(row:JSONObject,id:String):List<Saved>{
+        require(p.uuid.matches(id)&&row.getString("schema")=="nexus.generated-content/1"&&row.getString("id")==id)
+        val profile=row.getString("profile")
+        val namespace=row.getString("namespace")
+        val revision=row.getString("revision")
+        val producer=row.getString("executableSha256")
+        require(profile in NexusIntegratedExecutables.profiles&&namespace.isNotBlank()&&p.sha.matches(revision)&&p.sha.matches(producer))
+        val created=row.getLong("created")
+        val project=if(row.has("project"))row.getString("project") else if(profile=="E04"){
+            // Older director releases used a deterministic producer/plan
+            // identity. Never take the project of an arbitrary E04 response.
+            val native=row.optJSONObject("nativeResult")
+            val plan=native?.optString("plan").orEmpty()
+            if(native!=null&&native.optString("schema")==NexusAnimationTakes.SCHEMA&&
+                p.sha.matches(plan)&&UUID.nameUUIDFromBytes(p.utf8("E04/"+producer+"/"+plan)).toString()==id)
+                native.getString("project") else null
+        }else null
+        val files=row.getJSONArray("files")
+        require(files.length() in 1..256)
+        val seen=hashSetOf<String>()
+        return (0 until files.length()).map{index->
+            val f=files.getJSONObject(index)
+            val file=f.getString("file")
+            val bytes=f.getLong("bytes")
+            val sha=f.getString("sha256")
+            require(file.matches(Regex("output-[0-9]+[.](png|apng|wav|glb|txt|json)"))&&
+                seen.add(file)&&bytes>0&&p.sha.matches(sha))
+            Saved(id,profile,f.getString("name"),f.getString("mime"),file,bytes,sha,created,
+                project,namespace,revision,producer)
+        }
+    }
+    internal fun receiptRows(directory:File):List<Saved>{
+        val receipt=File(directory,"receipt.json")
+        require(directory.canonicalFile==directory&&directory.isDirectory&&receipt.canonicalFile==receipt&&
+            receipt.isFile&&receipt.length() in 1..METADATA)
+        return readFiles(JSONObject(receipt.readText()),directory.name)
+    }
+    fun list(c:Context,profile:String,project:String?=null):List<Saved>{
         require(profile in NexusIntegratedExecutables.profiles)
-        return root(c).listFiles().orEmpty().filter{p.uuid.matches(it.name)&&it.isDirectory&&it.canonicalFile==it}
-            .flatMap{directory->runCatching{
-                val receipt=File(directory,"receipt.json");require(receipt.length() in 1..8L*1024*1024)
-                val row=JSONObject(receipt.readText())
-                require(row.getString("schema")=="nexus.generated-content/1"&&row.getString("id")==directory.name)
-                if(row.getString("profile")!=profile)emptyList()else{
-                    val files=row.getJSONArray("files")
-                    (0 until files.length()).map{index->val f=files.getJSONObject(index)
-                        Saved(directory.name,profile,f.getString("name"),f.getString("mime"),f.getString("file"),
-                            f.getLong("bytes"),f.getString("sha256"),row.getLong("created"))}
-                }
-            }.getOrDefault(emptyList())}.sortedByDescending{it.created}
+        return root(c).listFiles().orEmpty().filter{p.uuid.matches(it.name)}
+            .flatMap{directory->runCatching{receiptRows(directory)}.getOrDefault(emptyList())}
+            .filter{it.profile==profile&&(project==null||it.project==project)}
+            .sortedWith(compareByDescending<Saved>{it.created}.thenBy{it.locator})
     }
     fun recover(c:Context)=recover(c,null)
     private fun recover(c:Context,only:String?){
@@ -477,7 +512,9 @@ internal object NexusIntegratedResults {
         require(uri.scheme=="content"&&uri.authority==c.packageName+".generated-content"&&uri.pathSegments.size==3)
         val (profile,id,name)=uri.pathSegments
         require(p.uuid.matches(id)&&name.matches(Regex("output-[0-9]+\\.(png|apng|wav|glb|txt|json)")))
-        val saved=list(c,profile).single{it.id==id&&it.file==name}
+        val directory=File(root(c),id)
+        val saved=receiptRows(directory).single{it.profile==profile&&it.file==name}
+        require(NexusIntegratedResults.uri(c,saved)==uri){"Expected the exact generated-content locator"}
         val file=File(File(root(c),id),name)
         require(file.canonicalFile==file&&file.isFile&&file.length()==saved.bytes)
         return saved to file

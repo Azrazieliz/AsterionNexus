@@ -207,7 +207,7 @@ object SourceIndexPanel {
                     setOnCheckedChangeListener{_,enabled->
                         SiteControls.setSync(a,site.url,enabled)
                         thread(name="nexus-provider-sync"){
-                            SiteControls.applyToEngines(a.applicationContext,site.url)
+                            reconcileSwitch(a,site.url)
                         }
                     }
                 }
@@ -460,10 +460,10 @@ object SourceIndexPanel {
         // Adaptive providers are shown directly in Nexus's specialist
         // module via renderAdaptive. Keep donor/native sections distinct.
         val moduleSources=areas.flatMap{SourceIndex.status(a,it)}.distinctBy{it.url}
-        val adaptiveHosts=moduleSources.filter{it.adapter==AdaptiveProviderActions.ADAPTER}
-            .map{SiteControls.key(it.url)}.toSet()
+        val adaptiveRoutes=moduleSources.filter{it.adapter==AdaptiveProviderActions.ADAPTER}
+            .map{SiteControls.registrationKey(it.url)}.toSet()
         val sources=moduleSources.filter{!AdaptiveProviderActions.isRegistration(it.adapter)&&
-            SiteControls.key(it.url) !in adaptiveHosts}
+            SiteControls.registrationKey(it.url) !in adaptiveRoutes}
         val sourceUrls=sources.mapTo(hashSetOf()){it.url}
         val items=areas.flatMap{area->
             val result=ArrayList<IndexedItem>()
@@ -628,7 +628,7 @@ object SourceIndexPanel {
             val pref=a.getSharedPreferences("asterion_cosplay_manager",0)
             val key="websites_expanded"
             val approved=AlohaSources.by(AlohaArea.COSPLAY)
-                .filter{SiteControls.key(it.url) !in adaptiveHosts}
+                .filter{SiteControls.registrationKey(it.url) !in adaptiveRoutes}
             val registered=sources.groupBy{SiteControls.key(it.url)}
             val manager=LinearLayout(a).apply{orientation=LinearLayout.VERTICAL}
             fun repaint(){
@@ -636,6 +636,7 @@ object SourceIndexPanel {
                 if(!pref.getBoolean(key,false))return
             for(site in approved){
                 val known=registered[SiteControls.key(site.url)].orEmpty()
+                    .filter{SiteControls.sameRegistration(it.url,site.url)}
                 val record=known.firstOrNull{it.adapter=="native"}
                     ?:known.firstOrNull()
                 val url=record?.url?:site.url
@@ -669,7 +670,7 @@ object SourceIndexPanel {
                     setOnCheckedChangeListener{_,on->
                         SiteControls.setSync(a,url,on)
                         thread(name="asterion-cosplay-site-pref"){
-                            SiteControls.applyToEngines(a.applicationContext,url)
+                            reconcileSwitch(a,url)
                         }
                     }
                 }
@@ -777,9 +778,15 @@ object SourceIndexPanel {
                     "Series already followed",Toast.LENGTH_SHORT).show()
         }else AuthenticatedItemDownloader.download(a,item)
     }
+    private fun reconcileSwitch(a:Activity,registration:String){
+        if(!SiteControls.applyToEngines(a.applicationContext,registration))a.runOnUiThread{
+            if(!a.isFinishing&&!a.isDestroyed)Toast.makeText(a,
+                "Sync choice saved. Check the registration and retry its engine update.",Toast.LENGTH_LONG).show()
+        }
+    }
+
     internal fun showStatus(a:Activity,areas:List<String>,label:String){
-        // One host subscription. Registration-specific actions require a
-        // concrete selection and cannot inherit an arbitrary same-host path.
+        // The host groups labels only. Every action is registration-scoped.
         val registrations=SourceIndex.status(a,"ALL").filter{
             ("ALL" in areas||it.moduleArea in areas)&&SiteControls.key(it.url).isNotBlank()
         }
@@ -874,17 +881,16 @@ object SourceIndexPanel {
                 }
                 val flags=ui.row(a)
                 val sync=Switch(a).apply{
-                    text=if(siblings.size>1)"Sync host" else "Sync"
+                    text=if(siblings.size>1)"Sync this registration" else "Sync"
                     textSize=12f
                     setTextColor(ui.white)
                     isEnabled=AdultGalleryActions.automaticCatalogAllowed(site.url)
-                    isChecked=SiteControls.sync(a,site.url,
-                        siblings.any{it.enabled})
+                    isChecked=SiteControls.explicitlyEnabled(a,site.url)
                     contentDescription="Sync new items on "+name
                     setOnCheckedChangeListener{_,enabled->
                         SiteControls.setSync(a,site.url,enabled)
                         thread(name="asterion-site-sync-pref"){
-                            SiteControls.applyToEngines(a.applicationContext,site.url)
+                            reconcileSwitch(a,site.url)
                         }
                     }
                 }
@@ -907,7 +913,7 @@ object SourceIndexPanel {
                                 AdaptiveProviderActions.backfill(a,site.url)
                             else if(site.area=="COSPLAY" &&
                                 AlohaSources.by(AlohaArea.COSPLAY).any{
-                                    SiteControls.key(it.url)==host
+                                    SiteControls.sameRegistration(it.url,site.url)
                                 })
                                 ApprovedCosplayActions.backfill(a,site.url)
                             else if(site.adapter=="generic"){

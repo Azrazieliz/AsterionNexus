@@ -141,7 +141,7 @@ internal fun NexusTaxonomyActions(activity: Activity, close: () -> Unit = {}) {
 }
 
 @Composable
-internal fun NexusKnowledgeChoices(activity: Activity, close: () -> Unit) {
+internal fun NexusKnowledgeChoices(activity: Activity, projectId: String? = null, close: () -> Unit) {
     AlertDialog(onDismissRequest = close, title = { Text("New Knowledge") }, text = {
         LazyColumn(Modifier.heightIn(max = 440.dp)) {
             item {
@@ -153,7 +153,7 @@ internal fun NexusKnowledgeChoices(activity: Activity, close: () -> Unit) {
                 if (!NexusCreatorEntry.draft(code)) NexusTaxonomyActions(activity, close)
                 else Row(Modifier.fillMaxWidth().clickable {
                     close()
-                    activity.startActivity(NexusKnowledgeCreationActivity.intent(activity, code))
+                    activity.startActivity(NexusKnowledgeCreationActivity.intent(activity, code).putExtra("project",projectId))
                 }.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(code, fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.primary)
                     Text(name, Modifier.padding(start = 14.dp), style = MaterialTheme.typography.titleMedium)
@@ -165,7 +165,7 @@ internal fun NexusKnowledgeChoices(activity: Activity, close: () -> Unit) {
 
 @Composable
 internal fun NexusExecutableCommands(mode: NexusAstraProfiles.Mode, project: String, idle: Boolean,
-                                     all: () -> Unit, open: (NexusIntegratedExecutables.Revision) -> Unit) {
+                                     all: () -> Unit, open: (NexusIntegratedExecutables.Revision) -> Unit, projectId: String? = null) {
     val activity = LocalContext.current as Activity
     val app = activity.applicationContext
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -175,7 +175,7 @@ internal fun NexusExecutableCommands(mode: NexusAstraProfiles.Mode, project: Str
     var current by remember(profile) { mutableStateOf<NexusIntegratedExecutables.Revision?>(null) }
     var failure by remember(profile) { mutableStateOf("") }
     var knowledge by remember(profile) { mutableStateOf(false) }
-    if (knowledge) NexusKnowledgeChoices(activity) { knowledge = false }
+    if (knowledge) NexusKnowledgeChoices(activity,projectId) { knowledge = false }
     DisposableEffect(lifecycle, profile) {
         val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_RESUME) epoch++ }
         lifecycle.addObserver(observer)
@@ -221,7 +221,7 @@ internal fun NexusExecutableCommands(mode: NexusAstraProfiles.Mode, project: Str
             activity.startActivity(NexusExecutableLearningActivity.intent(activity, profile))
         }, enabled = idle, modifier = Modifier.fillMaxWidth()) { Text("Learn from approved originals") }
         TextButton(onClick = {
-            activity.startActivity(NexusExecutableResultsActivity.intent(activity, profile))
+            activity.startActivity(NexusExecutableResultsActivity.intent(activity, profile,projectId))
         }, enabled = idle) { Text("Retained results") }
         if (profile == "E08") TextButton(onClick = {
             activity.startActivity(Intent(activity, NexusNativeReferenceActivity::class.java))

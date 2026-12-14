@@ -11,7 +11,6 @@ import com.azrael.galleryflow.SyncMode
 import com.asterion.videoflow.VideoDb
 import com.asterion.videoflow.VideoEngine
 import com.asterion.videoflow.Scheduling
-import java.net.URI
 import kotlin.concurrent.thread
 
 /** Opted-in Aloha domain defaults, reusing Kyora and VideoFlow's original DBs.
@@ -21,9 +20,6 @@ import kotlin.concurrent.thread
 object AlohaDefaults {
     private const val PREF="asterion_approved_sources_20261101"
     private val galleryAreas=setOf(AlohaArea.COSPLAY)
-    private fun host(url:String):String=runCatching{
-        URI(url).host.orEmpty().lowercase().removePrefix("www.")
-    }.getOrDefault("")
     fun ensure(context:Context){
         val app=context.applicationContext
         thread(name="asterion-approved-source-seed"){
@@ -42,7 +38,7 @@ object AlohaDefaults {
                     if(prefs.getBoolean(key,false))continue
                     runCatching{
                         db.addWatch(site.url,site.name)
-                        val watch=db.listWatches().firstOrNull{host(it.address)==site.host}
+                        val watch=db.listWatches().firstOrNull{SiteControls.sameRegistration(it.address,site.url)}
                             ?:error("Video provider was not saved")
                         db.enableWatch(watch.id,SiteControls.explicitlyEnabled(app,site.url))
                         if(SiteControls.explicitlyEnabled(app,site.url))
@@ -59,7 +55,7 @@ object AlohaDefaults {
                     if(prefs.getBoolean(key,false))continue
                     runCatching{
                         val present=existing.filter{
-                            host(it.canonicalUrl)==site.host
+                            it.kind=="site"&&SiteControls.sameRegistration(it.canonicalUrl,site.url)
                         }
                         if(present.isNotEmpty()){
                             for(item in present){

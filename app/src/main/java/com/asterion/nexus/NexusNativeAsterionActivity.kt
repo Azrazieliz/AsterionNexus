@@ -15,7 +15,8 @@ class NexusNativeAsterionActivity:Activity(){
         if(jobId!=null&&(record==null||record.optString("kind")!="production"||
             record.optString("state") in setOf("queued","running","waiting"))){finish();return}
         val opening=if(record!=null)Intent(intent).setData(android.net.Uri.parse(record.getString("receiverUri"))) else intent
-        val project=record?.let{if(it.isNull("productionProject"))null else it.getString("productionProject")}
+        val project=if(record==null)intent.getStringExtra("project")?.takeIf{it.isNotBlank()}
+            else if(record.isNull("productionProject"))null else record.getString("productionProject")
         val retained=if(record!=null)Bundle(state?:Bundle()).apply{putString("nexus.inspectedRevision",record.getString("revision"))} else state
         val next=NexusNativeSurface(this,opening,{selection,request->startActivityForResult(selection,request)},{finish()},
             expectedProfile=record?.getString("targetDerivative"),productionProject=project)

@@ -343,13 +343,34 @@ public final class NexusBookIndex {
         NexusRegistry.Item source=registry.find(sha);
         if(source==null)throw new IOException("Source unavailable after indexing");
         NexusCloudRetention.requireProcessingSource(app,source);
+        if(count<1)throw new IOException("No verified section count");
         DB helper=new DB(app);
-        int uncertain;
-        try(Cursor c=helper.getReadableDatabase().rawQuery(
-            "SELECT count(*),sum(CASE WHEN coverage='native_text' AND characters>0 THEN 1 ELSE 0 END) FROM chapters WHERE sha=?",new String[]{sha})){
-            uncertain=c.moveToFirst()?Math.max(0,count-c.getInt(1)):count;
-        }finally{helper.close();}
-        mark(sha,uncertain==0?"complete":"partial",uncertain==0?"":uncertain+" pages/sections have unvalidated OCR or incomplete text coverage",count,count);
+        SQLiteDatabase db=helper.getWritableDatabase();
+        db.beginTransactionNonExclusive();
+        try{
+            int indexed,verified;
+            // Unique ordinals bound the count to this edition's real extent.
+            // A chapter ledger row without its searchable body is not coverage.
+            try(Cursor c=db.rawQuery("SELECT count(*),coalesce(sum(CASE WHEN c.coverage='native_text' "+
+                "AND c.characters>0 THEN 1 ELSE 0 END),0) "+
+                "FROM chapters c JOIN book_text ON book_text.docid=c.rowid "+
+                "WHERE c.sha=? AND c.chapter>=0 AND c.chapter<?",
+                new String[]{sha,Integer.toString(count)})){
+                if(!c.moveToFirst())throw new IOException("Book coverage read unavailable");
+                indexed=c.getInt(0);verified=c.getInt(1);
+            }
+            int missing=count-indexed;
+            int uncertain=indexed-verified;
+            String detail=missing+" not indexed; "+uncertain+" indexed with unvalidated OCR or incomplete text";
+            ContentValues values=new ContentValues();
+            values.put("state",missing==0&&uncertain==0?"complete":"partial");
+            values.put("error",missing==0&&uncertain==0?"":detail);
+            values.put("next_chapter",count);values.put("chapter_count",count);
+            values.put("updated",System.currentTimeMillis());
+            if(db.update("books",values,"sha=? AND state='running'",new String[]{sha})!=1)
+                throw new IOException("Book became unavailable before coverage was committed");
+            db.setTransactionSuccessful();
+        }finally{db.endTransaction();helper.close();}
     }
     private InputStream openSource(NexusRegistry.Item item)throws IOException{
         InputStream input=app.getContentResolver().openInputStream(NexusLibraryProvider.uriFor(app,item.sha256));
@@ -474,19 +495,47 @@ public final class NexusBookIndex {
         finally{helper.close();}
         schedule();
     }
-    public void retry(String sha){
+    /** Retry only a still-registered, verified supported original selected
+     * by the owner. Never manufacture a book identity from a display URI. */
+    public String retry(String sha){
         if(sha==null||!sha.matches("[0-9a-f]{64}"))throw new IllegalArgumentException("Invalid book identity");
+        NexusRegistry.Item item=new NexusRegistry(app).find(sha);
+        if(item==null||!supported(item.mime))throw new IllegalStateException("Book original unavailable");
+        enqueueRecord(item);
         DB helper=new DB(app);
-        try{helper.getWritableDatabase().execSQL("UPDATE books SET state='queued',error=NULL,translation_checked=0,next_chapter=CASE WHEN state='partial' THEN 0 ELSE next_chapter END WHERE sha=? AND state IN ('blocked_ocr','failed','partial','unsupported')",new Object[]{sha});}
+        try{helper.getWritableDatabase().execSQL(
+            "UPDATE books SET state='queued',error=NULL,translation_checked=0,"+
+            "next_chapter=CASE WHEN state='partial' THEN 0 ELSE next_chapter END WHERE sha=? "+
+            "AND state IN ('blocked_ocr','waiting_remote','failed','partial','unsupported')",new Object[]{sha});}
         finally{helper.close();}
         schedule();
+        return status(sha);
+    }
+    static String coverageStatus(String state,int next,int total,int searchable,String reason){
+        String label=switch(state){
+            case "queued" -> "Indexing queued";
+            case "running" -> "Indexing the original";
+            case "complete" -> "Native text indexed";
+            case "partial" -> "Partial text coverage";
+            case "waiting_remote" -> "Waiting for the verified original";
+            case "blocked_ocr" -> "Compatible offline OCR is unavailable";
+            case "unsupported" -> "No compatible reader";
+            case "failed" -> "Indexing needs attention";
+            default -> "Index status unrecognized";
+        };
+        String count=total>0?searchable+" of "+total+" sections searchable":
+            searchable>0?searchable+" sections searchable; final count unknown":"No searchable sections yet";
+        String progress="running".equals(state)&&next>0?"\n"+next+" sections processed":"";
+        return label+"\n"+count+progress+(reason==null||reason.isBlank()?"":"\n"+reason);
     }
     public String status(String sha){
         DB helper=new DB(app);
-        try(Cursor c=helper.getReadableDatabase().rawQuery("SELECT state,next_chapter,chapter_count,error FROM books WHERE sha=?",new String[]{sha})){
-            if(!c.moveToFirst())return "Not queued";
-            String error=c.getString(3);
-            return c.getString(0)+" · "+c.getInt(1)+" / "+c.getInt(2)+(error==null||error.isEmpty()?"":" · "+error);
+        try(Cursor c=helper.getReadableDatabase().rawQuery("SELECT b.state,b.next_chapter,b.chapter_count,b.error,"+
+            "(SELECT count(*) FROM chapters c JOIN book_text ON book_text.docid=c.rowid WHERE c.sha=b.sha "+
+            "AND c.chapter>=0 AND (b.chapter_count<=0 OR c.chapter<b.chapter_count) AND c.characters>0) "+
+            "FROM books b WHERE b.sha=?",new String[]{sha})){
+            if(!c.moveToFirst())return "This original has not been queued for private indexing.";
+            return coverageStatus(c.getString(0),c.getInt(1),c.getInt(2),c.getInt(4),c.getString(3));
         }finally{helper.close();}
     }
     private void mark(String sha,String state,String error,int chapter,int total){
@@ -534,7 +583,8 @@ public final class NexusBookIndex {
             if(NexusCjkTerms.contains(query)){
                 String sql="SELECT c.source_method,c.coverage,substr(book_text.body,max(1,instr(book_text.body,?)-60),240),"+
                     "CASE WHEN instr(book_text.body,?)>0 THEN length(CAST(substr(book_text.body,1,instr(book_text.body,?)-1) AS BLOB)) ELSE -1 END "+
-                    "FROM book_text JOIN chapters c ON book_text.docid=c.rowid WHERE c.sha=? AND c.chapter=? AND "+
+                     "FROM book_text JOIN chapters c ON book_text.docid=c.rowid JOIN books b ON c.sha=b.sha "+
+                    "WHERE c.sha=? AND c.chapter=? AND (b.chapter_count<=0 OR c.chapter<b.chapter_count) AND "+
                     "(instr(book_text.body,?)>0 OR instr(c.title,?)>0)";
                 try(Cursor c=db.rawQuery(sql,new String[]{query,query,query,sha,Integer.toString(chapter),query,query})){
                     if(c.moveToFirst()){
@@ -546,7 +596,8 @@ public final class NexusBookIndex {
             }else{
                 String escaped="\""+query.replace("\"","\"\"")+"\"";
                 String sql="SELECT c.rowid,c.source_method,c.coverage,snippet(book_text,'','','…',2,36),substr(offsets(book_text),1,4096) "+
-                    "FROM book_text JOIN chapters c ON book_text.docid=c.rowid WHERE c.sha=? AND c.chapter=? AND book_text MATCH ?";
+                     "FROM book_text JOIN chapters c ON book_text.docid=c.rowid JOIN books b ON c.sha=b.sha "+
+                    "WHERE c.sha=? AND c.chapter=? AND (b.chapter_count<=0 OR c.chapter<b.chapter_count) AND book_text MATCH ?";
                 try(Cursor c=db.rawQuery(sql,new String[]{sha,Integer.toString(chapter),escaped})){
                     if(c.moveToFirst()){
                         int[] span=firstBodySpan(c.getString(4));
@@ -601,6 +652,7 @@ public final class NexusBookIndex {
             " FROM book_text JOIN chapters c ON book_text.docid=c.rowid JOIN books b ON c.sha=b.sha"+
             (metadata?" JOIN registry.originals o ON o.sha256=c.sha JOIN registry.locations l ON l.sha256=c.sha AND l.id=(SELECT MIN(other.id) FROM registry.locations other WHERE other.sha256=c.sha)":"")+
             (cjk?" WHERE (c.rowid IN (SELECT docid FROM book_cjk WHERE book_cjk MATCH ?) OR c.cjk_ready=0 OR c.cjk_full=0) AND (instr(book_text.body,?)>0 OR instr(c.title,?)>0)":" WHERE book_text MATCH ?");
+        sql+=" AND c.chapter>=0 AND (b.chapter_count<=0 OR c.chapter<b.chapter_count)";
         ArrayList<String> args=new ArrayList<>(cjk?Arrays.asList(sanitized,NexusCjkTerms.query(sanitized),sanitized,sanitized):Collections.singletonList(escaped));
         if(!literalName.isEmpty()){sql+=" AND instr(lower(l.display_name),lower(?))>0";args.add(literalName);}
         if(minimum!=null){sql+=" AND o.byte_length>=CAST(? AS INTEGER)";args.add(minimum.toString());}

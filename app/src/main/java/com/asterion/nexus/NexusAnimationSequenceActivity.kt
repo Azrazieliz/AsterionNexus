@@ -197,7 +197,7 @@ class NexusAnimationSequenceActivity:ComponentActivity(){
                         finally{job=null;version++}
                     }
                 }){Text("Generate or resume")}
-                TextButton(enabled=idle,onClick={startActivity(NexusExecutableResultsActivity.intent(this@NexusAnimationSequenceActivity,"E04"))}){Text("Results and export")}
+                TextButton(enabled=idle,onClick={startActivity(NexusExecutableResultsActivity.intent(this@NexusAnimationSequenceActivity,"E04",project))}){Text("Results and export")}
             }
         }
     }

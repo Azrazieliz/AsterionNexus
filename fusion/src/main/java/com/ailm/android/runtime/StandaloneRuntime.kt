@@ -14,6 +14,7 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.documentfile.provider.DocumentFile
 import com.ailm.android.runtime.ai.AiTaskTypes
+import com.ailm.android.runtime.ai.ArtworkPairRanking
 import com.ailm.android.runtime.ai.LocalAiManager
 import com.ailm.android.workers.CharacterSheetIndexWorker
 import kotlinx.coroutines.CoroutineScope
@@ -918,6 +919,13 @@ object StandaloneRuntime {
 
     fun semanticSearch(queryVector: List<Float>, payload: Map<String, Any> = emptyMap()): List<Map<String, Any>> {
         ensureInitialized()
+        if (queryVector.isEmpty() && !payload["query"]?.toString().isNullOrBlank()) {
+            @Suppress("UNCHECKED_CAST")
+            val ranked = rankDescription(payload.toQueryOptions(), {true}, {_,_->})["items"] as List<Map<String,Any>>
+            return ranked.take(payload["top_k"].toIntOrNullValue()?.coerceAtLeast(1) ?: ranked.size)
+        }
+        // External vector providers may be listwise; never merge their scores
+        // across batches as if they were independent description logits.
         val candidateLimit = payload["candidate_limit"].toIntOrNullValue()?.coerceIn(1, 2_000) ?: 600
         val baseOptions = payload.toQueryOptions().copy(
             query = null,
@@ -969,21 +977,64 @@ object StandaloneRuntime {
         return ranked.distinctBy { it["image_id"] }.take(topK)
     }
 
-    fun advancedSearch(payload: Map<String, Any>): Map<String, Any> {
+    private fun rankDescription(
+        options: LibraryQueryOptions, stillCurrent: () -> Boolean,
+        progress: (Int,Int) -> Unit,
+    ): Map<String,Any> {
+        val query=requireNotNull(options.query?.trim()?.takeIf{it.isNotBlank()}){"Enter an artwork description."}
+        val stamp=FusionCollectionRevision.stamp(database.readableDatabase)
+        fun current() = stillCurrent() && stamp==FusionCollectionRevision.stamp(database.readableDatabase)
+        fun checkCurrent()=check(current()) { "Artwork index or access changed. Refresh your search." }
+        val base=options.copy(query=null,page=1,pageSize=ArtworkPairRanking.WINDOW)
+        val coverage=repository.artworkSearchCoverage(options.includeInactive)
+        val count=repository.countImages(base)
+        val ranking=FusionArtworkRanking(200)
+        val plan by lazy { localAiManager.artworkRanker() }
+        var after=0
+        progress(0,count)
+        while(ranking.compared<count){
+            checkCurrent()
+            val rows=repository.searchImages(base.copy(semanticAfterId=after))
+            check(rows.isNotEmpty()) { "Artwork index changed. Refresh your search." }
+            val ids=rows.map{it["image_id"].toIntOrNullValue()?:SemanticSearchResultPolicy.invalidContract()}
+            check(ids.first()>after && ids.zipWithNext().all { (a,b) -> a<b })
+            val observed=repository.observedArtworkLabels(ids)
+            val documents=rows.mapIndexed { i,row ->
+                val metadata=row["metadata"] as? Map<*,*>
+                val text=listOfNotNull(
+                    observed[ids[i]]?.joinToString(", "), metadata?.get("user_tags")?.toString(),
+                    metadata?.get("metadata_text")?.toString(),row["filename"]?.toString()
+                ).map{it.trim().take(768)}.filter{it.isNotBlank()}.joinToString(" ").take(2048)
+                mapOf("image_id" to ids[i],"text" to text)
+            }
+            checkCurrent()
+            val matches=localAiManager.rankArtwork(plan,query,documents,::current)
+            checkCurrent()
+            ranking.add(ids.toSet(),matches)
+            after=ids.last()
+            progress(ranking.compared,count)
+        }
+        check(ranking.compared==count)
+        // Rehydrate only winners via current access checks. No stale row or
+        // partial window is returned if the ranking frontier has moved.
+        val items=ranking.results().mapIndexed { index,(id,score) ->
+            val source=repository.searchByImageId(id) ?: error("Artwork access changed. Refresh your search.")
+            source+mapOf("semantic_score" to score,"semantic_rank" to index+1)
+        }
+        checkCurrent()
+        return mapOf("ok" to true,"items" to items,"count" to items.size,
+            "coverage" to (coverage+mapOf("candidates" to count,"compared" to ranking.compared)))
+    }
+
+    fun advancedSearch(payload: Map<String,Any>): Map<String,Any> = advancedSearch(payload,{true},{_,_->})
+
+    fun advancedSearch(payload: Map<String,Any>, stillCurrent: () -> Boolean, progress: (Int,Int) -> Unit): Map<String,Any> {
         ensureInitialized()
         val options = payload.toQueryOptions()
         val route=payload["artwork_route"]?.toString()
+        if(route=="semantic")return rankDescription(options,stillCurrent,progress)
         val coverage=if(route!=null&&options.page==1)
             repository.artworkSearchCoverage(options.includeInactive) else emptyMap()
-        if(route=="semantic"){
-            require(!options.query.isNullOrBlank()){"Enter a description for semantic ranking."}
-            val candidates=repository.countImages(options.copy(query=null))
-            // Only the installed semantic engine can produce a ranking.
-            // Never relabel a filename or tag match as a model result.
-            val matches=semanticSearch(emptyList(),payload+mapOf("candidate_limit" to 600,"top_k" to 200))
-            return mapOf("ok" to true,"items" to matches,"count" to matches.size,
-                "coverage" to (coverage+mapOf("candidates" to candidates,"candidate_limit" to 600)))
-        }
         val items = repository.searchImages(options)
         val total = repository.countImages(options)
         return mapOf(

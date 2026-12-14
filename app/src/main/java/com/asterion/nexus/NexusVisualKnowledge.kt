@@ -366,6 +366,26 @@ internal object NexusVisualKnowledge {
         }
     }
 
+    /** Query syntax is not enrollment. The native K07 parser independently
+     * resolves the literal ID under the selected signed definition; the
+     * historical ordinal must come back with that exact spelling. */
+    internal fun characterLookup(id:String):Boolean{
+        val tail=id.removePrefix("CH")
+        if(tail==id||id.length>1024)return false
+        val stem=tail.substringBefore('-')
+        if(stem.length<6||stem.any{it !in '0'..'9'}||stem.toULongOrNull()==null)return false
+        if(stem==tail)return true
+        val suffix=tail.substringAfter('-')
+        return stem.length==6&&stem.toLong()>0&&suffix.length in 1..128&&
+            suffix.all{it in '0'..'9'||it in 'A'..'Z'||it in 'a'..'z'||it in "._-"}
+    }
+    internal fun exactCharacter(id:String,entry:JSONObject):Boolean{
+        if(!characterLookup(id)||entry.opt("canonicalId")!=id||entry.opt("identity")!=id)return false
+        if('-' !in id)return entry.isNull("historicalIdentityOrdinal")
+        val ordinal=entry.opt("historicalIdentityOrdinal")
+        return (ordinal is Int||ordinal is Long)&&(ordinal as Number).toLong()==id.substring(2,8).toLong()
+    }
+
     private fun comparison(c:Context,rows:List<JSONObject>,signal:CancellationSignal):JSONArray{
         val catalogs=rows.filter{it.optString("profile")=="K07"}
         val subjects=rows.filter{it.optString("profile")=="K01"}
@@ -388,7 +408,7 @@ internal object NexusVisualKnowledge {
                 for(rule in rules){
                     signal.throwIfCanceled()
                     val id=rule.getJSONObject("model").getString("identity")
-                    require(id.matches(Regex("CH[0-9]{6,}"))){"K07 comparison requires an enrolled CH identity"}
+                    require(characterLookup(id)){"K07 comparison requires an enrolled CH identity"}
                     val query=JSONObject().put("method","nativeQuery").put("namespace",pin.namespace).put("revision",pin.revision)
                         .put("operation","canonicalCatalog").put("mode","get").put("canonicalNamespace","CH").put("canonicalId",id)
                     val response=JSONObject(native.request(query.toString()))
@@ -400,7 +420,7 @@ internal object NexusVisualKnowledge {
                     val source=entry?.optJSONObject("character")
                     val association=when{
                         entry==null->"unavailable"
-                        entry.getString("canonicalId")!=id||entry.getString("identity")!=id->error("K07 identity differs")
+                        !exactCharacter(id,entry)->error("The exact signed K07 identity or historical enrollment differs")
                         entry.optString("lifecycle")!="active"->"inactive"
                         entry.optString("associationStatus")!="associated"->"unconfirmed"
                         source==null||source.optString("namespace")!=rule.getString("namespace")||
@@ -508,7 +528,7 @@ internal object NexusVisualKnowledge {
         return JSONObject().put("wave",hex).put("sha256",p.hex(MessageDigest.getInstance("SHA-256").digest(bytes)))
     }
 
-    fun create(c:Context,type:String,brief:String,uris:List<Uri>,prior:JSONObject?,reuse:List<JSONObject>,signal:CancellationSignal,fps:Int,artist:String,documents:List<Uri>,shapes:List<Uri>,progress:(String)->Unit):JSONObject{
+    fun create(c:Context,type:String,brief:String,uris:List<Uri>,prior:JSONObject?,reuse:List<JSONObject>,signal:CancellationSignal,fps:Int,artist:String,documents:List<Uri>,shapes:List<Uri>,project:String?=null,progress:(String)->Unit):JSONObject{
         require(type in roles&&brief.isNotBlank()&&brief.length<=4096&&(uris.isNotEmpty()||(prior!=null&&(documents.isNotEmpty()||shapes.isNotEmpty()||reuse.isNotEmpty()))))
         val creator=checkNotNull(NexusIntegratedExecutables.reconcile(c,"E09",signal)){"File Creator needs a learned revision"}
         val base=if(type=="K01")canonical(c,requireNotNull(prior){"Select a retained signed Character"},signal)else null
@@ -659,6 +679,6 @@ internal object NexusVisualKnowledge {
         require(candidate.getValue("namespace").jsonPrimitive.content==namespace&&candidate.getValue("derivative").jsonPrimitive.content==type)
         if(prior!=null)candidate["expectedRevision"]=JsonPrimitive(prior.getString("revision"))
         progress("Signing and reopening the native candidate")
-        return files.materialize(c,creator.binding,JsonObject(candidate),raw,signal,parents)
+        return files.materialize(c,creator.binding,JsonObject(candidate),raw,signal,parents,NexusIntegratedResults.Delivery(creator.binding,project))
     }
 }

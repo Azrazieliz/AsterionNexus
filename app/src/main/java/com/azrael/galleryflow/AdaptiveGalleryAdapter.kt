@@ -34,6 +34,9 @@ internal class AdaptiveGalleryAdapter(private val context: Context) : SourceAdap
         progress: (String) -> Unit = {}
     ): IndexedCatalog = catalogInternal(seed,page,{!Thread.currentThread().isInterrupted},progress,requestedArea)
 
+    fun catalogAuthorized(seed:String,page:String,requestedArea:String,checkpoint:()->Boolean):IndexedCatalog=
+        catalogInternal(seed,page,checkpoint,{},requestedArea)
+
     fun repairCatalog(seed:String,requestedArea:String,progress:(String)->Unit={},
                       checkpoint:()->Boolean={!Thread.currentThread().isInterrupted}):IndexedCatalog=
         catalogInternal(seed,null,checkpoint,progress,requestedArea,forceRepair=true)

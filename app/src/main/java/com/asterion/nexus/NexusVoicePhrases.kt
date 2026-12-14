@@ -41,7 +41,7 @@ internal object NexusVoicePhrases {
         return JSONObject().put("language",locale).put("text",text).put("phones",JSONArray(phones)).put("notes",JSONArray(notes))
     }
     fun produce(c:Context,pin:NexusPrivateReviewSource.Binding,script:String,seed:String,gapMs:Int,character:JSONObject?,listening:Boolean,
-                signal:CancellationSignal,maximumWave:Long=256L shl 20,progress:(String)->Unit)=store.learningLease(c,pin.profile){
+                signal:CancellationSignal,maximumWave:Long=256L shl 20,project:String?=null,progress:(String)->Unit)=store.learningLease(c,pin.profile){
         require(maximumWave in (1L shl 20)..(1L shl 32)){"Select a WAV limit between 1 and 4,096 MiB"}
         require(pin.kind=="integrated"&&pin.profile=="E06"&&gapMs in 0..5000&&seed.isNotBlank())
         require(p.utf8(script).size<=131072)
@@ -54,6 +54,7 @@ internal object NexusVoicePhrases {
         val identity=JSONObject().put("revision",pin.revision).put("executable",pin.sha)
             .put("schema","nexus.vocal-phrases/1").put("scriptDigest",p.digest(script))
             .put("pauseMs",gapMs).put("seed",p.digest(seed)).put("knowledge",knowledge)
+        if(!project.isNullOrBlank())identity.put("productionProject",project)
         val key=p.digest(identity)
         val dir=File(c.noBackupFilesDir,"nexus-voice-phrases/$key")
         require(dir.isDirectory||dir.mkdirs())
@@ -192,7 +193,7 @@ internal object NexusVoicePhrases {
             identity.put("chain",chain).put("phrases",records).put("frames",frames).put("sampleRate",rate)
                 .put("channels",channels).put("intelligibility","unverified").put("canonicalIdentity",JSONObject.NULL)
             if(reference!=null)identity.put("listeningReference",reference)
-            NexusIntegratedResults.retainPhrases(c,pin,wave,identity,signal)
+            NexusIntegratedResults.retainPhrases(c,pin,wave,identity,signal,project)
             // Cleanup follows durable retention. Only this run's private
             // windows are disposable. A stopped run reopens the same prefix.
             for(i in lines.indices)AtomicFile(File(dir,"$i.json")).delete()
@@ -257,7 +258,7 @@ internal fun NexusVoicePhraseEditor(activity:NexusArrangementActivity,pin:NexusP
             scope.launch{
                 try{
                     withContext(Dispatchers.IO){
-                        NexusVoicePhrases.produce(c,pin,script,seed,gap.toInt(),chosen,listening,signal,checkNotNull(limit) shl 20){step->
+                        NexusVoicePhrases.produce(c,pin,script,seed,gap.toInt(),chosen,listening,signal,checkNotNull(limit) shl 20,project=activity.intent.getStringExtra("project")){step->
                             scope.launch(Dispatchers.Main){if(active===signal)status=step}
                         }
                     }
@@ -269,6 +270,6 @@ internal fun NexusVoicePhraseEditor(activity:NexusArrangementActivity,pin:NexusP
         }){Text("Render or resume phrases")}
         else TextButton(onClick={active?.cancel()}){Text("Stop and keep progress")}
         Text(status)
-        TextButton(onClick={activity.startActivity(NexusExecutableResultsActivity.intent(activity,pin.profile))}){Text("Listen and export")}
+        TextButton(onClick={activity.startActivity(NexusExecutableResultsActivity.intent(activity,pin.profile,activity.intent.getStringExtra("project").orEmpty()))}){Text("Listen and export")}
     }
 }

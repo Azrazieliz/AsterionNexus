@@ -1526,15 +1526,26 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
                     DropdownMenuItem(text={Text("Account")},onClick={
                         providerOptions=false;ctx.startActivity(Intent(ctx,com.azrael.galleryflow.SiteLoginActivity::class.java).putExtra(com.azrael.galleryflow.SiteLoginActivity.EXTRA_URL,provider.url))
                     })
-                    DropdownMenuItem(text={Text(if(liveSync?.value==true)"Pause live sync for host" else "Enable live sync for host")},enabled=!pending,onClick={
+                    DropdownMenuItem(text={Text(if(liveSync?.value==true)"Pause sync for this registration" else "Enable sync for this registration")},enabled=!pending,onClick={
                         providerOptions=false
                         val enabled=liveSync?.value!=true
                         scope.launch{
                             runCatching{withContext(Dispatchers.IO){
-                                SiteControls.setSync(ctx,provider.url,enabled);SiteControls.applyToEngines(ctx,provider.url)
-                            }}.onSuccess{liveSync?.value=enabled;refresh++}.onFailure{message="Sync change failed"}
+                                SiteControls.setSync(ctx,provider.url,enabled)
+                                check(SiteControls.applyToEngines(ctx,provider.url))
+                            }}.onSuccess{liveSync?.value=enabled;refresh++}.onFailure{refresh++;message="Sync update incomplete. Check this registration and retry."}
                         }
                     })
+                    if(provider.adapter==AdaptiveProviderActions.ADAPTER){
+                        DropdownMenuItem(text={Text("Backfill this registration")},onClick={
+                            providerOptions=false
+                            scope.launch{
+                                runCatching{withContext(Dispatchers.IO){
+                                    AdaptiveProviderActions.backfill(ctx,provider.url)
+                                }}.onSuccess{message=it}.onFailure{message="Backfill unavailable. Check this registration and retry."}
+                            }
+                        })
+                    }
                     val nativeCosplay=provider.area=="COSPLAY"&&!AdaptiveProviderActions.isRegistration(provider.adapter)
                     DropdownMenuItem(text={Text(if(nativeCosplay)"Backfill" else "Refresh catalogue")},enabled=!pending,onClick={
                         providerOptions=false

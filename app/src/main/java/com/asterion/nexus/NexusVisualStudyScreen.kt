@@ -147,7 +147,7 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
                     result=null
                     scope.launch{
                         try{
-                            val row=withContext(Dispatchers.IO){studies.create(c,type,brief,uris,prior,reuse,signal,fps.toIntOrNull()?:0,artist,documents,shapes){step->
+                            val row=withContext(Dispatchers.IO){studies.create(c,type,brief,uris,prior,reuse,signal,fps.toIntOrNull()?:0,artist,documents,shapes,project=activity.intent.getStringExtra("project")){step->
                                 scope.launch(Dispatchers.Main){if(active===signal)message=step}
                             }}
                             result=row

@@ -126,7 +126,7 @@ class NexusCanvasActivity:ComponentActivity(){
                             val w=width.toInt();val h=height.toInt()
                             NexusCanvasCapacity.pixels(w,h)
                             withContext(Dispatchers.IO){
-                                NexusProgressiveCanvas.run(applicationContext,pin,brief,w,h,seed,selected,uri,rect,signal,review={findings=NexusSceneGoals.summary(it)},approved=plan){step->
+                                NexusProgressiveCanvas.run(applicationContext,pin,brief,w,h,seed,selected,uri,rect,signal,review={findings=NexusSceneGoals.summary(it)},approved=plan,project=intent.getStringExtra("project")){step->
                                     scope.launch(Dispatchers.Main){if(job===signal)status=step}
                                 }
                             }
@@ -142,7 +142,7 @@ class NexusCanvasActivity:ComponentActivity(){
                     TextButton(onClick={job?.cancel()}){Text("Stop and keep progress")}
                 }
                 Text(status)
-                TextButton(onClick={startActivity(NexusExecutableResultsActivity.intent(this@NexusCanvasActivity,pin.profile))}){Text("Open results and export")}
+                TextButton(onClick={startActivity(NexusExecutableResultsActivity.intent(this@NexusCanvasActivity,pin.profile,intent.getStringExtra("project").orEmpty()))}){Text("Open results and export")}
             }
         }
     }

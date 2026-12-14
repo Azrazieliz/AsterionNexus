@@ -275,6 +275,7 @@ internal object NexusKnowledgeFiles {
                         .put("revision",result.getString("revision")).put("sha256",sha).put("bytes",bytes)
                         .put("opening",opening)
                         .put("producer",producer.namespace).put("producerRevision",producer.revision)
+                        .put("project",delivery.project.orEmpty())
                         .put("qualityAccepted",false).put("previousRevision",expected?:JSONObject.NULL)
                     row.put("manifestChunk",manifest).put("producerSha256",producer.sha)
                     if(extension){

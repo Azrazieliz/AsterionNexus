@@ -1237,6 +1237,52 @@ class LocalAiManager(
         return task.toMap()
     }
 
+    /** A search pins one existing, installed pair scorer across every page. */
+    internal fun artworkRanker(): LocalAiExecutionPlanner.Plan {
+        ensureInitialized()
+        val plan = executionPlanner.plan("text_reranking")
+        val model = plan.model
+        check(model != null && model.hashSha256.isNotBlank()) {
+            "Description search needs an installed text-pair reranker. Use tags or by-image search instead."
+        }
+        val contract = ModelInferenceContract.resolve(model,"text_reranking")
+        check(contract.inputs.any { it.source=="text_ids" } && contract.confidence.type=="identity") {
+            "The installed model cannot score independent text pairs."
+        }
+        return plan
+    }
+
+    internal fun rankArtwork(
+        plan: LocalAiExecutionPlanner.Plan, query: String, candidates: List<Map<String,Any>>,
+        stillCurrent: () -> Boolean,
+    ): List<Map<String,Any>> {
+        val model = requireNotNull(plan.model)
+        fun checkModel() = check(repository.getModel(model.modelId,model.version)?.let {
+            it.installed && it.hashSha256==model.hashSha256 && it.updatedAtMs==model.updatedAtMs
+        } == true) { "Ranking model changed. Refresh the search." }
+        checkModel()
+        val payload = mapOf("query" to query,"candidates" to candidates,
+            "model_sha256" to model.hashSha256,"ranking_contract" to ArtworkPairRanking.SCHEMA)
+        val admitted = ArtworkPairRanking.documents(payload)
+        val timeout = 60_000L
+        val task = executionScheduler.enqueue(
+            taskType = "text_reranking", modelId = model.modelId, version = model.version,
+            runtimeHint = plan.runtimeCandidates.firstOrNull().orEmpty().ifBlank { model.requiredRuntime },
+            priority = 20, maxRetries = 0, timeoutMs = timeout, payload = payload,
+        )
+        val finished = awaitTaskTerminalState(task.taskId,timeout+TASK_SETTLE_WINDOW_MS,stillCurrent)
+            ?: error("Description ranking interrupted. Retry with the current filters.")
+        checkModel()
+        check(finished.status=="succeeded" && finished.result["ranking_contract"]==ArtworkPairRanking.SCHEMA) {
+            "Description ranking did not finish. Check model readiness or narrow the filters."
+        }
+        val matches = extractSemanticMatches(finished.result)
+        check(matches.size==admitted.size && matches.map { it["image_id"].toIntOrNullValue() }.toSet()==admitted.map { it.id }.toSet()) {
+            "The description model did not return every compared artwork."
+        }
+        return matches
+    }
+
     fun semanticSearch(payload: Map<String, Any>): Map<String, Any> {
         ensureInitialized()
         val rawCandidates = (payload["candidates"] as? List<*>)
@@ -1277,7 +1323,12 @@ class LocalAiManager(
             ?: emptyList()
         if (queryEmbedding.isNotEmpty()) {
             taskPayload["query_embedding"] = queryEmbedding
+            taskPayload["candidate_embeddings"] = rawCandidates.flatMap { candidate ->
+                (candidate["embedding"] as? List<*>)?.mapNotNull { it.toDoubleOrNullValue() }.orEmpty()
+            }
         }
+        // Never read a cached result from the old query-only decoder.
+        taskPayload["similarity_contract_revision"] = 2
 
         val task = executionScheduler.enqueue(
             taskType = "similarity_search",
@@ -2167,11 +2218,15 @@ class LocalAiManager(
         return (stageOutput["result"] as? Map<*, *>)?.toStringKeyMap() ?: emptyMap()
     }
 
-    private fun awaitTaskTerminalState(taskId: String, timeoutMs: Long): AiTaskRecord? {
+    private fun awaitTaskTerminalState(taskId: String, timeoutMs: Long, stillCurrent: () -> Boolean = { true }): AiTaskRecord? {
         val deadlineAtMs = System.currentTimeMillis() + timeoutMs.coerceAtLeast(1_000L)
         var latest = repository.getTask(taskId)
         var nextSchedulerHealthCheck = System.currentTimeMillis() + 3_000L
         while (latest != null && latest.status !in TERMINAL_TASK_STATUSES && System.currentTimeMillis() < deadlineAtMs) {
+            if (!stillCurrent()) {
+                executionScheduler.cancelTask(taskId)
+                return null
+            }
             // Worker inference now waits on Dispatchers.IO rather than
             // monopolizing the Default dispatcher needed by this scheduler.
             if (System.currentTimeMillis() >= nextSchedulerHealthCheck) {

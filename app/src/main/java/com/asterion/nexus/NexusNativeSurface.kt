@@ -466,7 +466,7 @@ internal class NexusNativeSurface(
             panel.addView(Button(activity).apply{
                 text=if(sourcePin.profile=="E02")"New view from calibrated cameras" else "Reconstruct from a calibrated stereo pair"
                 setOnClickListener{activity.startActivity(Intent(activity,NexusStereoActivity::class.java)
-                    .setData(NexusPrivateReviewSource.uri(activity,sourcePin)))}
+                    .setData(NexusPrivateReviewSource.uri(activity,sourcePin)).putExtra("project",productionProject))}
             })
         }
         if(integratedExecutable&&privateReview?.profile=="E04"){
@@ -482,7 +482,7 @@ internal class NexusNativeSurface(
             panel.addView(Button(activity).apply{
                 text=if(sourcePin.profile=="E05")"Arrange and continue a score" else "Render speech and singing phrases"
                 setOnClickListener{activity.startActivity(Intent(activity,NexusArrangementActivity::class.java)
-                    .setData(NexusPrivateReviewSource.uri(activity,sourcePin)))}
+                    .setData(NexusPrivateReviewSource.uri(activity,sourcePin)).putExtra("project",productionProject))}
             })
         }
         if(integratedExecutable&&privateReview?.profile=="E08"){
@@ -490,7 +490,7 @@ internal class NexusNativeSurface(
             panel.addView(Button(activity).apply{
                 text="Compare Characters across the original"
                 setOnClickListener{activity.startActivity(Intent(activity,NexusRegionComparisonActivity::class.java)
-                    .setData(NexusPrivateReviewSource.uri(activity,sourcePin)))}
+                    .setData(NexusPrivateReviewSource.uri(activity,sourcePin)).putExtra("project",productionProject))}
             })
         }
         if(integratedExecutable&&privateReview?.profile in setOf("E01","E02")){
@@ -498,7 +498,7 @@ internal class NexusNativeSurface(
             panel.addView(Button(activity).apply{
                 text="Progressive canvas · generate or edit"
                 setOnClickListener{activity.startActivity(Intent(activity,NexusCanvasActivity::class.java)
-                    .setData(NexusPrivateReviewSource.uri(activity,sourcePin)))}
+                    .setData(NexusPrivateReviewSource.uri(activity,sourcePin)).putExtra("project",productionProject))}
             })
         }
         panel.addView(surface,LinearLayout.LayoutParams(-1,-1))
@@ -574,7 +574,7 @@ internal class NexusNativeSurface(
             }
             val outputSignal=CancellationSignal().also{retentionSignal=it}
             surface.setProductionObserver{native,result->
-                val delivery=NexusIntegratedResults.Delivery(pin)
+                val delivery=NexusIntegratedResults.Delivery(pin,productionProject)
                 try{
                     if(pin.profile=="E09")NexusKnowledgeFiles.retain(applicationContext,pin,native,result,outputSignal,delivery)
                 }finally{

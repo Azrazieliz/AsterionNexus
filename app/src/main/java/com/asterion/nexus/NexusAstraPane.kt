@@ -100,7 +100,7 @@ internal object NexusAstraProfiles {
     var resume by remember(workspace){mutableStateOf<NexusAstraRecents.Entry?>(null)}
     var chooseMode by remember{mutableStateOf(false)}
     var newKnowledge by remember(workspace){mutableStateOf(false)}
-    if(newKnowledge)NexusKnowledgeChoices(activity){newKnowledge=false}
+    if(newKnowledge)NexusKnowledgeChoices(activity,projectId){newKnowledge=false}
     var chooseProject by remember{mutableStateOf(false)}
     var showProjectFiles by remember{mutableStateOf(false)}
     var projectFileQuery by remember(projectId){mutableStateOf("")}
@@ -276,10 +276,10 @@ internal object NexusAstraProfiles {
             if(projectId.isNotBlank())TextButton(onClick={showProjectFiles=true}){Text("Files")}
             if(integrated)TextButton(onClick={activity.startActivity(NexusExecutableLearningActivity.intent(activity,mode.profile))}){Text("Learn")}
             else if(selectedUri.isNotEmpty())TextButton(onClick={chooseFile()}){Text("Change file")}
-            if(integrated)TextButton(onClick={activity.startActivity(NexusExecutableLearningActivity.production(activity,mode.profile))}){
+            if(integrated)TextButton(onClick={activity.startActivity(NexusExecutableLearningActivity.production(activity,mode.profile).putExtra("project",projectId))}){
                 Text(if(mode.profile=="E07")"Check statement" else "Fixed-seed production")
             }
-            if(integrated)TextButton(onClick={activity.startActivity(NexusExecutableResultsActivity.intent(activity,mode.profile))}){Text("Results")}
+            if(integrated)TextButton(onClick={activity.startActivity(NexusExecutableResultsActivity.intent(activity,mode.profile,projectId))}){Text("Results")}
         }
         if(failure.isNotEmpty())Text(failure,color=MaterialTheme.colorScheme.error,modifier=Modifier.padding(8.dp))
         if(loading)LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -321,7 +321,7 @@ internal object NexusAstraProfiles {
                 verticalArrangement=Arrangement.spacedBy(10.dp)){
                 item(key="active"){
                     if(integrated){
-                        NexusExecutableCommands(mode,projectTitle,idle,{if(executables)modeId="" else onSpecialist("Executables")},::useIntelligence)
+                        NexusExecutableCommands(mode,projectTitle,idle,{if(executables)modeId="" else onSpecialist("Executables")},::useIntelligence,projectId)
                         if(projectId.isNotBlank())TextButton(onClick={showProjectFiles=true},enabled=idle){
                             Text("All project files and revisions")
                         }

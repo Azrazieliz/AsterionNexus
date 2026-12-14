@@ -81,7 +81,7 @@ private object ScopedProduction {
 }
 
 @Composable
-internal fun NexusScopedOperationsUi(profile:String,workspace:Boolean=false){
+internal fun NexusScopedOperationsUi(profile:String,workspace:Boolean=false,project:String?=null){
     val capability=NexusIntegratedExecutables.scopedCapability(profile)?:return
     if(profile=="E07")return
     val c=LocalContext.current.applicationContext
@@ -119,7 +119,7 @@ internal fun NexusScopedOperationsUi(profile:String,workspace:Boolean=false){
             try{
                 if(restore)message=withContext(Dispatchers.IO){NexusPhoneReview.restore(c,profile)}
                 else if(save)message=withContext(Dispatchers.IO){
-                    NexusPhoneReview.produce(c,profile,ScopedProduction.input(profile,input,arg,score),source,signal)
+                    NexusPhoneReview.produce(c,profile,ScopedProduction.input(profile,input,arg,score),source,signal,project)
                 }
                 else{
                     val result=withContext(Dispatchers.IO){

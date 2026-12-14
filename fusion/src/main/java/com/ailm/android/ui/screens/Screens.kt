@@ -5762,7 +5762,7 @@ private fun SearchScreen(
             if(!semantic)TextButton(onClick={onNavigate(AppDestination.SemanticSearch)}){Text("Semantic")}
         }
         if(!submitted){
-            Text(if(semantic)"Describe an artwork to rank indexed candidates with an installed model."
+            Text(if(semantic)"Rank artwork by observed labels and indexed descriptions with a local text-pair model. This does not compare pixels."
                 else "Search indexed artwork or apply filters to browse.",style=MaterialTheme.typography.bodyMedium)
             if(recent.isNotEmpty())LazyRow(horizontalArrangement=Arrangement.spacedBy(6.dp)){
                 items(recent){term->AssistChip(onClick={query=term},label={Text(term,maxLines=1)})}
@@ -5770,7 +5770,16 @@ private fun SearchScreen(
         }else{
             if(applied["same_subject"]==true)Text("All tags on one observed subject",style=MaterialTheme.typography.bodySmall)
             if(dirty)Text("Unapplied changes · showing the previous search",style=MaterialTheme.typography.bodySmall)
-            if(busy)LinearProgressIndicator(Modifier.fillMaxWidth())
+            if(busy){
+                LinearProgressIndicator(Modifier.fillMaxWidth())
+                if (semantic) Row(verticalAlignment=Alignment.CenterVertically) {
+                    val compared = state.artworkCoverage["compared"]
+                    val candidates = state.artworkCoverage["candidates"]
+                    Text(if(compared!=null && candidates!=null)"Compared $compared of $candidates" else "Checking artwork…",
+                        Modifier.weight(1f),style=MaterialTheme.typography.bodySmall)
+                    TextButton(onClick={vm.clearSearchResults()}){Text("Cancel")}
+                }
+            }
             if(error!=null){
                 AsterionStatusNotice(error,isError=true)
                 TextButton(onClick={vm.runAdvancedSearch(applied+("page" to 1))}){Text("Retry $scope")}
@@ -5789,7 +5798,7 @@ private fun SearchScreen(
                 }
                 if(semantic&&!feedback.offerRecovery){
                     state.artworkCoverage["candidates"]?.let{candidates->
-                        Text("Ranked up to ${minOf(candidates,600)} of $candidates filtered candidates · top 200",
+                        Text("Ranked $candidates descriptions · showing ${results.size} best matches",
                             style=MaterialTheme.typography.bodySmall)
                     }
                 }

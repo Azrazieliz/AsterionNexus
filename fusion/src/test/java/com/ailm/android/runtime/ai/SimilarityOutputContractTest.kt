@@ -9,7 +9,8 @@ class SimilarityOutputContractTest {
         "similarity_search",
         TokenizerContract("none", emptyList(), "", "", "", "", 0),
         ImagePreprocessingContract(false, 0, 0, 0, "rgb", "stretch", 1f, emptyList(), emptyList()),
-        listOf(TensorInputContract("query", "numeric", "float32", "vector", listOf(-1), "query_embedding", 0f, 0)),
+        listOf(TensorInputContract("query", "numeric", "float32", "vector", listOf(-1), "query_embedding", 0f, 0),
+            TensorInputContract("candidates", "numeric", "float32", "vector", listOf(-1), "candidate_embeddings", 0f, 0)),
         listOf(TensorOutputContract("scores", 0, "float32", 0f, 0)),
         OutputDecoderContract("similarity", "scores", emptyList(), "", "", "", 500, null),
         ConfidenceContract("identity", 0f),
@@ -21,9 +22,51 @@ class SimilarityOutputContractTest {
     private fun decode(values: List<Float>, candidates: List<Map<String, Any>>, selected: ModelInferenceContract = contract): List<Map<*, *>> {
         val result = RuntimeOutputMapper.toResult(
             AiExecutionRequest("fixture", "fixture", "similarity_search", model.modelId, "1", "onnx", 1, 0L,
-                mapOf("candidates" to candidates)), model, selected, mapOf("scores" to values), "numeric-fixture",
+                mapOf("candidates" to candidates.mapIndexed { i,row -> row+("embedding" to listOf(i+1f)) },
+                    "query_embedding" to listOf(1f),"candidate_embeddings" to candidates.indices.map { it+1f })),
+            model, selected, mapOf("scores" to values), "numeric-fixture",
         )
         return ((result.details["result"] as Map<*, *>)["matches"] as List<*>).map { it as Map<*, *> }
+    }
+
+    @Test(expected=IllegalArgumentException::class)
+    fun queryOnlyGraphCannotScoreCandidateMetadata() {
+        decode(listOf(0.9f),listOf(mapOf("image_id" to 7,"text" to "mountains")),
+            contract.copy(inputs=contract.inputs.take(1)))
+    }
+
+    @Test(expected=IllegalArgumentException::class)
+    fun mismatchedCandidateTensorOrderFailsClosed() {
+        ArtworkPairRanking.checkNumeric(contract,mapOf(
+            "query_embedding" to listOf(1f),"candidate_embeddings" to listOf(2f,1f),
+            "candidates" to listOf(mapOf("image_id" to 7,"embedding" to listOf(1f)),
+                mapOf("image_id" to 8,"embedding" to listOf(2f)))))
+    }
+
+    @Test fun reorderKeepsScoresBoundToTheSameDocumentTensors() {
+        val pair = contract.copy(taskType="text_reranking",tokenizer=TokenizerContract(
+            "unigram",listOf("<s>","<pad>","</s>","<unk>","▁query","▁red","▁blue"),
+            "<unk>","<s>","</s>","<pad>",16,
+            vocabularyScores=List(7){-1f},pairTemplate="xlm_roberta"),
+            inputs=listOf(TensorInputContract("ids","text_ids","int64","sequence",listOf(1,16),"query",0f,0)),
+            outputs=listOf(contract.outputs.single().copy(shape=listOf(1,1))),
+            outputDecoder=contract.outputDecoder.copy(type="reranking"))
+        val docs=listOf(mapOf("image_id" to 7,"text" to "blue"),mapOf("image_id" to 8,"text" to "red"))
+        fun rank(rows: List<Map<String,Any>>) = kotlinx.coroutines.runBlocking {
+            val request=AiExecutionRequest("fixture","fixture","text_reranking",model.modelId,"1","onnx",1,0L,
+                mapOf("query" to "query","model_sha256" to "fixture","candidates" to rows))
+            // A deterministic scalar from the real encoded document tensor;
+            // different texts must reach the scorer independently of order.
+            ArtworkPairRanking.execute(request,model.copy(hashSha256="fixture"),pair,"fixture",
+                AiProgressReporter { _,_ -> },ModelInputPreprocessor(null)) { inputs ->
+                mapOf("scores" to listOf(inputs.single().longs[4].toFloat()))
+            }.details["matches"] as List<*>
+        }
+        val matches=rank(docs)
+        assertEquals(matches,rank(docs.reversed()))
+        assertEquals(7,(matches.first() as Map<*,*>)["image_id"])
+        assertEquals(6.0,(matches.first() as Map<*,*>)["score"])
+        assertEquals(5.0,(matches.last() as Map<*,*>)["score"])
     }
 
     @Test fun labelFreeSimilarityPreservesAllCandidateIdentitiesAndScores() {

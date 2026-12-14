@@ -11,7 +11,9 @@ final class FusionCollectionRevision {
         db.execSQL("CREATE TABLE IF NOT EXISTS fusion_collection_revision(id INTEGER PRIMARY KEY CHECK(id=1),epoch TEXT NOT NULL,revision INTEGER NOT NULL CHECK(typeof(revision)='integer' AND revision>=0))");
         db.execSQL("INSERT OR IGNORE INTO fusion_collection_revision VALUES(1,lower(hex(randomblob(16))),0)");
         db.execSQL("CREATE TRIGGER IF NOT EXISTS fusion_collection_view_images_folder AFTER UPDATE OF folder_uri ON images WHEN OLD.folder_uri IS NOT NEW.folder_uri BEGIN UPDATE fusion_collection_revision SET revision=revision+1 WHERE id=1; END");
-        for(String table:new String[]{"images","fusion_collections","fusion_collection_images","fusion_image_profiles","fusion_image_characters","fusion_image_series","fusion_image_artists","fusion_image_canonical_tags",
+        db.execSQL("CREATE TRIGGER IF NOT EXISTS fusion_search_view_metadata AFTER UPDATE OF tags_text,taxonomy_text,metadata_text,last_modified_ms,extension,width,height,orientation ON images "+
+            "WHEN OLD.tags_text IS NOT NEW.tags_text OR OLD.taxonomy_text IS NOT NEW.taxonomy_text OR OLD.metadata_text IS NOT NEW.metadata_text OR OLD.last_modified_ms IS NOT NEW.last_modified_ms OR OLD.extension IS NOT NEW.extension OR OLD.width IS NOT NEW.width OR OLD.height IS NOT NEW.height OR OLD.orientation IS NOT NEW.orientation BEGIN UPDATE fusion_collection_revision SET revision=revision+1 WHERE id=1; END");
+        for(String table:new String[]{"fusion_image_subjects","fusion_tag_aliases","fusion_automation_state","images","fusion_collections","fusion_collection_images","fusion_image_profiles","fusion_image_characters","fusion_image_series","fusion_image_artists","fusion_image_canonical_tags",
                 "library_folders","nexus_artwork_catalog_accounts","nexus_artwork_catalog_bindings",
                 "nexus_artwork_catalog_exclusions","nexus_artwork_catalog_roots"}){
             try(Cursor c=db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",new String[]{table})){if(!c.moveToFirst())continue;}
@@ -21,6 +23,7 @@ final class FusionCollectionRevision {
                 // Invalidate keyset pages on access changes, but never on each
                 // scan heartbeat, pagination cursor or seen-generation write.
                 if(event.equals("UPDATE")){
+                    if(table.equals("fusion_automation_state"))when=" WHEN OLD.image_id IS NOT NEW.image_id OR OLD.state IS NOT NEW.state OR OLD.pipeline_complete IS NOT NEW.pipeline_complete OR OLD.needs_review IS NOT NEW.needs_review OR OLD.source_modified_at_ms IS NOT NEW.source_modified_at_ms";
                     if(table.equals("library_folders"))when=" WHEN OLD.enabled IS NOT NEW.enabled OR OLD.folder_uri IS NOT NEW.folder_uri";
                     if(table.equals("nexus_artwork_catalog_accounts"))when=" WHEN OLD.authorized IS NOT NEW.authorized OR OLD.account IS NOT NEW.account";
                     if(table.equals("nexus_artwork_catalog_bindings"))when=" WHEN OLD.authorized IS NOT NEW.authorized OR OLD.conflicted IS NOT NEW.conflicted OR OLD.image_id IS NOT NEW.image_id OR OLD.account IS NOT NEW.account OR OLD.path IS NOT NEW.path OR OLD.remote_id IS NOT NEW.remote_id OR OLD.checksum IS NOT NEW.checksum";

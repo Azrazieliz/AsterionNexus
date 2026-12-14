@@ -187,7 +187,7 @@ class AppViewModel : ViewModel() {
     private var galleryPage = 1
     private var galleryGeneration = 0
     private var collectionGeneration = 0
-    private var searchGeneration = 0
+    @Volatile private var searchGeneration = 0
 
     private var bootstrapClaimed = false
 
@@ -583,7 +583,16 @@ class AppViewModel : ViewModel() {
             searchPagingError = null,
         )
         runIoAction {
-            val result = runCatching { StandaloneRuntime.advancedSearch(payload) }
+            val job = kotlinx.coroutines.currentCoroutineContext()
+            val result = runCatching {
+                StandaloneRuntime.advancedSearch(payload,{ generation==searchGeneration && job.isActive }) { done,total ->
+                    viewModelScope.launch(Dispatchers.Main) {
+                        if (generation==searchGeneration && _uiState.value.searchLoadingMore) {
+                            _uiState.value=_uiState.value.copy(artworkCoverage=mapOf("compared" to done,"candidates" to total))
+                        }
+                    }
+                }
+            }
             withContext(Dispatchers.Main) {
                 if (generation != searchGeneration) return@withContext
                 val current = _uiState.value

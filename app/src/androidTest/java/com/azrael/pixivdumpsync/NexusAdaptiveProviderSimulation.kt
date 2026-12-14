@@ -258,7 +258,38 @@ internal object NexusAdaptiveProviderSimulation {
         }
     }
 
+    private fun separateRegistrationAuthority(context:Context){
+        val host=java.util.UUID.randomUUID().toString()+".example"
+        val first="https://$host/feed/one"
+        val second="https://$host/feed/two"
+        val settings=context.getSharedPreferences("asterion_site_controls_v1",Context.MODE_PRIVATE)
+        val urls=listOf(first,second)
+        try{
+            check(settings.edit().putBoolean("sync:$host",true).putBoolean("backfill:$host",true).commit())
+            SourceIndexDb(context).use{db->
+                db.registerPendingAdaptive(first,"One","ARTWORK")
+                SiteControls.setSync(context,first,true)
+                db.registerPendingAdaptive(second,"Two","ARTWORK")
+                check(SiteControls.sync(context,first))
+                check(!SiteControls.sync(context,second,true)&&!SiteControls.backfill(context,second,true))
+                SiteControls.setBackfill(context,second,true)
+                SiteControls.setSync(context,first,false)
+                check(!SiteControls.backfill(context,first)&&SiteControls.backfill(context,second))
+                check(!SiteControls.explicitlyEnabled(context,first)&&!SiteControls.explicitlyEnabled(context,second))
+            }
+        }finally{
+            SourceIndexDb(context).use{db->urls.forEach{db.writableDatabase.delete("sources","url=?",arrayOf(it))}}
+            val edit=settings.edit().remove("sync:$host").remove("backfill:$host")
+            urls.forEach{address->
+                val key=SiteControls.registrationKey(address)
+                edit.remove("v2:sync:$key").remove("v2:backfill:$key")
+            }
+            edit.commit()
+        }
+    }
+
     private fun durableHistory(context:Context){
+        separateRegistrationAuthority(context)
         val seed="https://adaptive-history-fixture.example/"+java.util.UUID.randomUUID()+"/"
         val second=seed+"?page=2"
         val third=seed+"?page=3"

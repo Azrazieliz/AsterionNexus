@@ -391,7 +391,7 @@ internal object NexusPhoneReview {
         require(result.getString("revision")==selected.revision)
         note+" · "+selected.revision.take(12)+"\n"+result.getString("label")
     }
-    fun produce(c:Context,profile:String,input:JSONObject,image:Uri?,signal:CancellationSignal):String{
+    fun produce(c:Context,profile:String,input:JSONObject,image:Uri?,signal:CancellationSignal,project:String?=null):String{
         require(profile!="E07")
         val condition=when(profile){
             "E06"->if(input.getJSONArray("notes").length()==0)"speech" else "singing"
@@ -424,14 +424,14 @@ internal object NexusPhoneReview {
                     require(output.getString("revision")==selected.revision&&!output.getBoolean("canonicalWrite")&&
                         !output.getBoolean("qualityAccepted")&&p.sha.matches(output.getString("outputDigest")))
                     provenance.put("outputDigest",output.getString("outputDigest"))
-                    NexusIntegratedResults.retainMask(c,selected,output.getJSONObject("maskLogits"),provenance,signal)
+                    NexusIntegratedResults.retainMask(c,selected,output.getJSONObject("maskLogits"),provenance,signal,project)
                 }else{
                     require(output.getString("sourceRevision")==selected.revision&&p.sha.matches(output.getString("operationDigest")))
                     require((output.optJSONArray("artifacts")?.length()?:0)>0||
                         profile=="E09"&&(output.optJSONArray("objects")?.length()?:0)>0){"The producer returned no retainable output"}
                     // E09 delivers a proposal record only. Knowledge signing
                     // and K07 decisions remain in their normal owner flows.
-                    NexusIntegratedResults.retain(c,selected,native,output.put("scopedProduction",provenance).toString(),signal)
+                    NexusIntegratedResults.retain(c,selected,native,output.put("scopedProduction",provenance).toString(),signal,NexusIntegratedResults.Delivery(selected,project))
                 }
             }
             note+" · "+selected.revision.take(12)+"\nSaved in Results."

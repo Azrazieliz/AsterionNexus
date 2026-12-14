@@ -158,6 +158,13 @@ class OnnxRuntimeBackend(
         val handle = loadModel(model) ?: return incompatible("ONNX Runtime cannot execute this model on the current device")
         reporter.report(0.15, "Preparing ONNX Runtime inputs")
         return try {
+            if (request.payload["ranking_contract"] == ArtworkPairRanking.SCHEMA) {
+                return OnnxRuntimeClient.withModelSessionSuspend(model) { session ->
+                    ArtworkPairRanking.execute(request,model,contract,runtimeId,reporter,ModelInputPreprocessor(context)) { tensors ->
+                        OnnxRuntimeClient.runDetailedWithSession(session,tensors).mapValues { it.value.values }
+                    }
+                }
+            }
             val normalizedTask = AiTaskTypes.normalize(request.taskType)
             val effectivePayload = if (normalizedTask == "face_embedding" &&
                 request.payload["face_keypoints"] == null && request.payload["kps"] == null
@@ -302,6 +309,13 @@ class TensorFlowLiteBackend(
         val handle = loadModel(model) ?: return incompatible("TensorFlow Lite cannot execute this model on the current device")
         reporter.report(0.15, "Preparing TensorFlow Lite inputs")
         return try {
+            if (request.payload["ranking_contract"] == ArtworkPairRanking.SCHEMA) {
+                return Interpreter(File(model.installPath)).use { interpreter ->
+                    ArtworkPairRanking.execute(request,model,contract,runtimeId,reporter,ModelInputPreprocessor(context)) { tensors ->
+                        TensorFlowLiteClient.runWithInterpreter(interpreter,tensors,contract.outputs)
+                    }
+                }
+            }
             val inputs = ModelInputPreprocessor(context).prepare(contract, request.payload)
             val output = TensorFlowLiteClient.run(model, inputs, contract.outputs)
             reporter.report(0.90, "Decoding TensorFlow Lite output")
@@ -576,7 +590,13 @@ private object TensorFlowLiteClient {
         inputs: List<PreparedInferenceTensor>,
         outputContracts: List<TensorOutputContract>,
     ): Map<String, List<Float>> {
-        Interpreter(File(model.installPath)).use { interpreter ->
+        return Interpreter(File(model.installPath)).use { interpreter ->
+            runWithInterpreter(interpreter, inputs, outputContracts)
+        }
+    }
+
+    fun runWithInterpreter(interpreter: Interpreter, inputs: List<PreparedInferenceTensor>,
+        outputContracts: List<TensorOutputContract>): Map<String,List<Float>> {
             require(inputs.size == interpreter.inputTensorCount) {
                 "Model expects ${interpreter.inputTensorCount} inputs but its inference contract declares ${inputs.size}"
             }
@@ -607,7 +627,6 @@ private object TensorFlowLiteClient {
             return outputByIndex.entries.associate { (index, output) ->
                 output.name to decodeBuffer(outputs.getValue(index) as ByteBuffer, output)
             }
-        }
     }
 
     private fun inputBuffer(input: PreparedInferenceTensor): ByteBuffer {
@@ -840,6 +859,7 @@ internal object RuntimeOutputMapper {
         outputs: Map<String, List<Float>>,
         result: MutableMap<String, Any>,
     ) {
+        if (taskType == "similarity_search") ArtworkPairRanking.checkNumeric(contract,request.payload)
         val candidates = (request.payload["candidates"] as? List<*>)
             ?.mapNotNull { item -> item as? Map<*, *> }
             ?: throw ModelInferenceContractException("$taskType requires candidates whose scores are produced by the model")

@@ -540,16 +540,30 @@ internal data class PreparedInferenceTensor(
 internal class ModelInputPreprocessor(
     private val context: Context?,
 ) {
+    private var preparedContract: TokenizerContract? = null
+    private var preparedTokenizer: ModelTokenizer? = null
+
     fun prepare(
         contract: ModelInferenceContract,
         payload: Map<String, Any>,
     ): List<PreparedInferenceTensor> {
+        if (contract.taskType == "similarity_search") ArtworkPairRanking.checkNumeric(contract, payload)
         val encodedText = contract.inputs.any { it.source in setOf("text_ids", "attention_mask", "token_type_ids") }
             .takeIf { it }
             ?.let { tokenizer ->
-                val modelTokenizer = ModelTokenizer(materializeTokenizerContract(contract.tokenizer))
+                val modelTokenizer = if (preparedContract === contract.tokenizer) {
+                    requireNotNull(preparedTokenizer)
+                } else ModelTokenizer(materializeTokenizerContract(contract.tokenizer)).also {
+                    preparedContract = contract.tokenizer
+                    preparedTokenizer = it
+                }
                 if (contract.taskType == "text_reranking") {
-                    modelTokenizer.encodePair(readPairValue(payload, "query"), readPairValue(payload, "document"), sequenceLength(contract))
+                    val pair = modelTokenizer.encodePair(readPairValue(payload, "query"), readPairValue(payload, "document"), sequenceLength(contract))
+                    if (payload["ranking_contract"]==ArtworkPairRanking.SCHEMA &&
+                            contract.inputs.all { it.shape.lastOrNull()==-1 }) {
+                        val active = pair.mask.count { it==1 }
+                        TokenizedText(pair.ids.take(active), pair.mask.take(active), pair.typeIds.take(active))
+                    } else pair
                 } else {
                     modelTokenizer.encode(readText(payload), sequenceLength(contract))
                 }
@@ -1150,7 +1164,10 @@ internal class ModelTokenizer(
         val secondIds = unigramEncode(second)
         val startId = tokenIds[contract.startToken] ?: 0
         val endId = tokenIds[contract.endToken] ?: 2
-        val available = (length - 4).coerceAtLeast(0)
+        require(firstIds.isNotEmpty() && secondIds.isNotEmpty() && length >= 6) {
+            "Pair input must retain at least one query token and one document token"
+        }
+        val available = length - 4
         var firstLimit = firstIds.size
         var secondLimit = secondIds.size
         while (firstLimit + secondLimit > available) {
@@ -1177,23 +1194,48 @@ internal class ModelTokenizer(
             .replace(Regex("\\s+"), "▁")
         val input = if (normalized.startsWith("▁")) normalized else "▁$normalized"
         if (input.isEmpty()) return emptyList()
-        val bestScore = MutableList(input.length + 1) { Float.NEGATIVE_INFINITY }
-        val bestTokens = MutableList<List<Int>?>(input.length + 1) { null }
+        // A missing symbol must not collapse an otherwise recognizable
+        // description to one unknown token. Backpointers also avoid copying
+        // every preceding token list at every position in a long description.
+        val unknown = tokenIds[contract.unknownToken] ?: 3
+        val bestScore = FloatArray(input.length+1) { Float.NEGATIVE_INFINITY }
+        val parent = IntArray(input.length+1) { -1 }
+        val tokenId = IntArray(input.length+1)
         bestScore[0] = 0f
         for (start in input.indices) {
             if (!bestScore[start].isFinite()) continue
+            val next = start+Character.charCount(input.codePointAt(start))
+            var single = false
             unigramByPrefix[input[start]].orEmpty().forEach { (token, indexedScore) ->
-                if (!input.startsWith(token, start)) return@forEach
+                if (token.isEmpty() || !input.startsWith(token, start)) return@forEach
                 val end = start + token.length
+                if (end == next) single = true
                 val candidateScore = bestScore[start] + indexedScore.second
                 if (candidateScore > bestScore[end]) {
                     bestScore[end] = candidateScore
-                    bestTokens[end] = (bestTokens[start].orEmpty() + indexedScore.first)
+                    parent[end] = start
+                    tokenId[end] = indexedScore.first
                 }
             }
-            if (bestTokens[start + 1] == null && bestScore[start + 1].isFinite()) continue
+            if (!single && bestScore[start] + unknownScore > bestScore[next]) {
+                bestScore[next] = bestScore[start]+unknownScore
+                parent[next] = start
+                tokenId[next] = unknown
+            }
         }
-        return bestTokens[input.length] ?: listOf(tokenIds[contract.unknownToken] ?: 3)
+        val selected = mutableListOf<Int>()
+        var end = input.length
+        while (end > 0) {
+            if (parent[end] < 0) return listOf(unknown)
+            selected.add(tokenId[end])
+            end = parent[end]
+        }
+        selected.reverse()
+        return selected
+    }
+
+    private val unknownScore by lazy {
+        (contract.vocabularyScores.minOrNull() ?: -20f) - 10f
     }
 
     private fun bertNormalize(text: String): String {

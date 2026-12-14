@@ -398,7 +398,7 @@ internal object NexusProgressiveCanvas {
     }
 
     fun run(c:Context,pin:NexusPrivateReviewSource.Binding,brief:String,width:Int,height:Int,seed:String,
-            selected:List<JSONObject>,uri:Uri?,rect:Rect?,signal:CancellationSignal,measurement:((File,JSONObject)->Unit)?=null,review:((JSONObject)->Unit)?=null,approved:NexusCanvasCapacity.Plan?=null,progress:(String)->Unit){
+            selected:List<JSONObject>,uri:Uri?,rect:Rect?,signal:CancellationSignal,measurement:((File,JSONObject)->Unit)?=null,review:((JSONObject)->Unit)?=null,approved:NexusCanvasCapacity.Plan?=null,project:String?=null,progress:(String)->Unit){
         require(pin.profile in setOf("E01","E02")&&brief.isNotBlank()&&seed.isNotBlank())
         NexusCanvasCapacity.pixels(width,height)
         if(width>4096||height>4096)require(approved!=null&&measurement==null){"Review a large canvas plan before starting"}
@@ -422,6 +422,7 @@ internal object NexusProgressiveCanvas {
         val record=JSONObject().put("schema","nexus.progressive-canvas/6").put("comparison",measurement!=null).put("revision",pin.revision)
             .put("executable",pin.sha).put("width",width).put("height",height).put("brief",brief).put("scene",scene)
             .put("seed",p.digest(seed)).put("rules",rules).put("edit",rect?.flattenToString()).put("source",source?.nameWithoutExtension)
+        if(!project.isNullOrBlank())record.put("productionProject",project)
         val dir=File(c.noBackupFilesDir,"nexus-canvas/"+p.digest(record.toString()))
         require(dir.isDirectory||dir.mkdirs()||dir.isDirectory)
         RandomAccessFile(File(dir,"lock"),"rw").use{lock->
@@ -587,7 +588,7 @@ internal object NexusProgressiveCanvas {
                             BitmapFactory.decodeFile(target.path,bounds)
                             require(bounds.outWidth==width&&bounds.outHeight==height)
                             signal.throwIfCanceled()
-                            NexusIntegratedResults.retainCanvas(c,pin,target,record.put("levels",levels).put("window",spec),signal)
+                            NexusIntegratedResults.retainCanvas(c,pin,target,record.put("levels",levels).put("window",spec),signal,project)
                         }
                         // Keep incomplete journals for recovery. A retained PNG is independent.
                         f.setLength(0)

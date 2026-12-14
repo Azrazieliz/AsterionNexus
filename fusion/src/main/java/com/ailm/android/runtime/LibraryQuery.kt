@@ -22,6 +22,8 @@ data class LibraryQueryOptions(
     val organizationStatus: String = "all",
     val includeInactive: Boolean = false,
     val sameSubject: Boolean = false,
+    // Internal streaming cursor, never accepted from a search form.
+    internal val semanticAfterId: Int? = null,
 )
 
 data class ScanMetadata(

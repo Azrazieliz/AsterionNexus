@@ -39,7 +39,7 @@ internal object NexusArrangement {
     }
 
     fun run(c:Context,pin:NexusPrivateReviewSource.Binding,brief:String,lines:List<String>,bpm:Int,beats:Int,bars:Int,
-            seed:String,artist:JSONObject?,signal:CancellationSignal,search:Boolean=false,maximumWave:Long=256L shl 20,progress:(String)->Unit){
+            seed:String,artist:JSONObject?,signal:CancellationSignal,search:Boolean=false,maximumWave:Long=256L shl 20,project:String?=null,progress:(String)->Unit){
         require(pin.profile=="E05"&&pin.kind=="integrated")
         require(brief.isNotBlank()&&seed.isNotBlank())
         require(bpm in 30..300&&beats in 1..16&&bars in 1..128&&lines.size in 1..128)
@@ -109,6 +109,9 @@ internal object NexusArrangement {
             val recurrence=planned.mapIndexed{i,phrase->planned.indexOf(phrase).takeIf{it<i}?:-1}
             record.put("sectionSource",JSONArray(recurrence))
             record.put("plan",JSONArray(planned)).put("alternatives",comparisons)
+            // Project selection fences its journal; never adopt unassigned
+            // work into another project as a side effect of resuming.
+            if(!project.isNullOrBlank())record.put("productionProject",project)
             // An in-flight older journal must continue with its original
             // take-dependent seed. New takes decouple noise from producer
             // identity, form decisions and Knowledge just like sealed review.
@@ -199,7 +202,7 @@ internal object NexusArrangement {
                         signal.throwIfCanceled()
                         record.put("chain",p.hex(chain)).put("windows",ordinal)
                         require(NexusPhoneBudget.spendable(dir)>=waveBytes+(8L shl 20)){"Keep the completed journal and free space for the retained WAV"}
-                        NexusIntegratedResults.retainSound(c,pin,wave,record,signal)
+                        NexusIntegratedResults.retainSound(c,pin,wave,record,signal,project)
                         log.setLength(0);log.fd.sync();pcm.setLength(0)
                     }
                 }
