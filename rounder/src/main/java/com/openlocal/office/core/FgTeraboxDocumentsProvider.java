@@ -56,7 +56,30 @@ public final class FgTeraboxDocumentsProvider extends DocumentsProvider {
         DocumentsContract.Document.COLUMN_LAST_MODIFIED, DocumentsContract.Document.COLUMN_FLAGS
     };
     private FgTeraboxClient client;
-    private HandlerThread workerThread;
+    // Avoid serialising all readers behind one long Cloud read without
+    // creating an unbounded thread or a full archive cache per descriptor.
+    private final Handler[] rangeWorkers=new Handler[3];
+    private final int[] assigned=new int[rangeWorkers.length];
+    private final FgIndexedWindows indexedWindows=new FgIndexedWindows(
+        Math.min(24L*1024*1024,Runtime.getRuntime().maxMemory()/32));
+    private final class WorkerSlot {
+        private final int index;
+        private boolean released;
+        WorkerSlot(){
+            synchronized(assigned){
+                int least=0;
+                for(int i=1;i<assigned.length;i++)if(assigned[i]<assigned[least])least=i;
+                assigned[least]++;
+                index=least;
+            }
+        }
+        Handler handler(){return rangeWorkers[index];}
+        void release(){
+            synchronized(assigned){
+                if(!released){assigned[index]--;released=true;}
+            }
+        }
+    }
     private final ExecutorService listingWorker=Executors.newSingleThreadExecutor(r->{
         Thread t=new Thread(r,"asterion-saf-list");
         t.setDaemon(true);
@@ -94,12 +117,19 @@ public final class FgTeraboxDocumentsProvider extends DocumentsProvider {
     public static final String PAGE_LIMIT="asterion.page.limit";
     private static final int INDEX_PAGE_SIZE=100;
     private static final long METADATA_FRESH_MS=15*60*1000L;
-    private final ExecutorService pageWorkers=Executors.newFixedThreadPool(4,r->{
+    private final ExecutorService pageWorkers=new java.util.concurrent.ThreadPoolExecutor(
+        4,4,0L,java.util.concurrent.TimeUnit.MILLISECONDS,
+        new java.util.concurrent.ArrayBlockingQueue<>(64),r->{
         Thread thread=new Thread(r,"asterion-metadata-page");
         thread.setDaemon(true);return thread;
     });
     private final Set<String> pageFlights=ConcurrentHashMap.newKeySet();
-    private final Map<String,Long> failedPages=new ConcurrentHashMap<>();
+    private final java.util.concurrent.atomic.AtomicInteger deferredPages=
+        new java.util.concurrent.atomic.AtomicInteger();
+    private final Map<String,Long> failedPages=java.util.Collections.synchronizedMap(
+        new LinkedHashMap<String,Long>(128,0.75f,true){
+            @Override protected boolean removeEldestEntry(Map.Entry<String,Long> eldest){return size()>256;}
+        });
 
 
     public static Uri uriFor(String path) {
@@ -328,8 +358,11 @@ public final class FgTeraboxDocumentsProvider extends DocumentsProvider {
     }
     @Override public boolean onCreate() {
         client = new FgTeraboxClient(getContext());
-        workerThread = new HandlerThread("asterion-terabox-range");
-        workerThread.start();
+        for(int i=0;i<rangeWorkers.length;i++){
+            HandlerThread worker=new HandlerThread("asterion-terabox-range-"+i);
+            worker.start();
+            rangeWorkers[i]=new Handler(worker.getLooper());
+        }
         return true;
     }
     @Override public Cursor queryRoots(String[] projection) {
@@ -551,10 +584,10 @@ public final class FgTeraboxDocumentsProvider extends DocumentsProvider {
             return null;
         }
     }
-    private void queuePage(FgTeraboxClient selected,String scope,String documentId,String folder,int page,String key,File file,boolean exactPage){
+    private void queuePage(FgTeraboxClient selected,String scope,String documentId,String folder,int page,String key,File file,boolean exactPage)throws IOException{
         long now=android.os.SystemClock.elapsedRealtime();
         if(now<failedPages.getOrDefault(key,0L)||!pageFlights.add(key))return;
-        pageWorkers.execute(()->{
+        try{pageWorkers.execute(()->{
             try{
                 // Never restamp a stale browsing snapshot as a fresh KK index page.
                 selected.requireScope(scope);
@@ -579,16 +612,16 @@ public final class FgTeraboxDocumentsProvider extends DocumentsProvider {
                     minimal.put(kept);
                 }
                 // Write metadata only (no thumbnails/original bytes), atomically.
-                File temp=new File(file.getParentFile(),key+".part");
                 byte[] bytes=minimal.toString().getBytes(StandardCharsets.UTF_8);
                 if(bytes.length>256*1024)throw new IOException("Metadata page exceeded size limit");
-                try(FileOutputStream stream=new FileOutputStream(temp)){
-                    stream.write(bytes);stream.getFD().sync();
-                }
-                if(!temp.renameTo(file)){
-                    if(file.exists()&&!file.delete()||!temp.renameTo(file))
-                        throw new IOException("Unable to store metadata page");
-                }
+                File temp=File.createTempFile(key,".part",file.getParentFile());
+                try{
+                    try(FileOutputStream stream=new FileOutputStream(temp)){
+                        stream.write(bytes);stream.getFD().sync();
+                    }
+                    selected.requireScope(scope);
+                    android.system.Os.rename(temp.getAbsolutePath(),file.getAbsolutePath());
+                }finally{if(temp.exists())temp.delete();}
                 failedPages.remove(key);
             }catch(Exception ex){
                 failedPages.put(key,android.os.SystemClock.elapsedRealtime()+5000L);
@@ -600,7 +633,31 @@ public final class FgTeraboxDocumentsProvider extends DocumentsProvider {
                     DocumentsContract.buildChildDocumentsUri(AUTHORITY,documentId),null);
                 }catch(Exception ignored){}
             }
-        });
+        });}catch(java.util.concurrent.RejectedExecutionException saturated){
+            // Other page completions concern different folders. Notify this
+            // cursor as capacity frees, rather than wedging it in "loading".
+            pageFlights.remove(key);
+            if(deferredPages.incrementAndGet()>32){
+                deferredPages.decrementAndGet();
+                throw new IOException("TeraBox is busy; retry the folder after current reads");
+            }
+            long again=now+1500L;
+            failedPages.put(key,again);
+            if(!rangeWorkers[0].postDelayed(()->{
+                deferredPages.decrementAndGet();
+                if(!failedPages.remove(key,again))return;
+                try{
+                    selected.requireScope(scope);
+                    getContext().getContentResolver().notifyChange(
+                        DocumentsContract.buildChildDocumentsUri(AUTHORITY,documentId),null);
+                }catch(Exception ignored){}
+            },1500L)){
+                deferredPages.decrementAndGet();
+                failedPages.remove(key,again);
+                throw new IOException("TeraBox metadata unavailable; reopen the folder");
+            }
+            return;
+        }
         // Fetch the next two pages concurrently, but only on the foreground
         // consumer's request; avoid 100K unbounded queued tasks.
         if(page==1||page%4==0) android.util.Log.d("FG_TERA_PROVIDER","Paged metadata fetch active");
@@ -740,55 +797,74 @@ public final class FgTeraboxDocumentsProvider extends DocumentsProvider {
             final long fileSize=size;
             final FgCloudRevision.Selection revision=revisionForDocument(documentId,cloudPath);
             final FgTeraboxClient.IndexedRange indexed=FgIndexedDocument.isExact(documentId)?
-                selected.new IndexedRange(FgIndexedDocument.parse(documentId),openedScope):null;
+                selected.new IndexedRange(FgIndexedDocument.parse(documentId),openedScope,indexedWindows,signal):null;
+            final int stride=cloudPath.toLowerCase(Locale.ROOT).matches(".*\\.(zip|cbz|epub)$")?
+                2*1024*1024:512*1024;
             StorageManager storage = (StorageManager)getContext().getSystemService(Context.STORAGE_SERVICE);
-            return storage.openProxyFileDescriptor(ParcelFileDescriptor.MODE_READ_ONLY,
-                new ProxyFileDescriptorCallback() {
-                    private long blockOffset = -1;
-                    private byte[] block;
-                    @Override public long onGetSize() { return fileSize; }
-                    @Override public synchronized int onRead(long offset, int request, byte[] data)
-                            throws android.system.ErrnoException {
-                        try {
-                            selected.requireScope(openedScope);
-                            if (signal != null && signal.isCanceled()) throw new IOException("Read cancelled");
-                            if (request == 0 || offset >= fileSize) return 0;
-                            if (offset < 0) throw new IOException("Negative file offset");
-                            int remaining = (int)Math.min(request, fileSize - offset);
-                            int done = 0;
-                            while (done < remaining) {
-                                long position = offset + done;
-                                if (block == null || position < blockOffset ||
-                                    position >= blockOffset + block.length) {
-                                    // Larger image entries in ZIP64 may need many sequential
-                                    // byte ranges. Cache a bounded 2 MiB cloud block
-                                    // in memory only; do not write page data to disk.
-                                    long blockSize=cloudPath.toLowerCase(java.util.Locale.ROOT)
-                                        .matches(".*\\.(zip|cbz|epub)$")?2L*1024*1024:512L*1024;
-                                    int fetch = (int)Math.min(blockSize, fileSize - position);
-                                    byte[] verified=indexed==null?selected.readRange(cloudPath,position,fetch,fileSize,revision):
-                                        indexed.read(position,fetch);
-                                    if(indexed!=null&&signal!=null&&signal.isCanceled())throw new IOException("Read cancelled");
-                                    // Publish a cached block only after the actual fetch
-                                    // succeeds. Failure must not mislabel the prior bytes.
-                                    block=verified;blockOffset=position;
-                                    selected.requireScope(openedScope);
-                                    if (block.length == 0) throw new IOException("Unexpected end of cloud file");
+            final WorkerSlot slot=new WorkerSlot();
+            boolean opened=false;
+            try{
+                ParcelFileDescriptor descriptor=storage.openProxyFileDescriptor(ParcelFileDescriptor.MODE_READ_ONLY,
+                    new ProxyFileDescriptorCallback() {
+                        private long blockOffset = -1;
+                        private byte[] block;
+                        @Override public long onGetSize() { return fileSize; }
+                        @Override public synchronized int onRead(long offset, int request, byte[] data)
+                                throws android.system.ErrnoException {
+                            try {
+                                selected.requireScope(openedScope);
+                                if (signal != null && signal.isCanceled()) throw new IOException("Read cancelled");
+                                if(offset<0||request<0||request>data.length)throw new IOException("Invalid file read");
+                                if(request==0||offset>=fileSize)return 0;
+                                int remaining = (int)Math.min(request, fileSize - offset);
+                                int done = 0;
+                                while (done < remaining) {
+                                    long position = offset + done;
+                                    if(signal!=null&&signal.isCanceled())throw new IOException("Read cancelled");
+                                    if(indexed!=null){
+                                        done+=indexed.copy(position,stride,data,done,remaining-done);
+                                        continue;
+                                    }
+                                    if (block == null || position < blockOffset ||
+                                        position >= blockOffset + block.length) {
+                                        // Larger image entries in ZIP64 may need many sequential
+                                        // byte ranges. Cache a bounded 2 MiB cloud block
+                                        // in memory only; do not write page data to disk.
+                                        int fetch=(int)Math.min(stride,fileSize-position);
+                                        byte[] verified=selected.readRange(cloudPath,position,fetch,fileSize,revision);
+                                        if(signal!=null&&signal.isCanceled())throw new IOException("Read cancelled");
+                                        // Publish a cached block only after the actual fetch
+                                        // succeeds. Failure must not mislabel the prior bytes.
+                                        block=verified;blockOffset=position;
+                                        selected.requireScope(openedScope);
+                                        if (block.length == 0) throw new IOException("Unexpected end of cloud file");
+                                    }
+                                    int index = (int)(position - blockOffset);
+                                    int count = Math.min(remaining - done, block.length - index);
+                                    System.arraycopy(block, index, data, done, count);
+                                    done += count;
                                 }
-                                int index = (int)(position - blockOffset);
-                                int count = Math.min(remaining - done, block.length - index);
-                                System.arraycopy(block, index, data, done, count);
-                                done += count;
+                                selected.requireScope(openedScope);
+                                return done;
+                            } catch (Exception ex) {
+                                android.util.Log.w("FG_TERA_PROVIDER", "Range read unavailable: " + ex.getClass().getSimpleName());
+                                throw new android.system.ErrnoException("TeraBox read", android.system.OsConstants.EIO);
                             }
-                            selected.requireScope(openedScope);
-                            return done;
-                        } catch (Exception ex) {
-                            android.util.Log.w("FG_TERA_PROVIDER", "Range read unavailable: " + ex.getClass().getSimpleName());
-                            throw new android.system.ErrnoException("TeraBox read", android.system.OsConstants.EIO);
                         }
-                    }
-                    @Override public void onRelease() { block = null; }
-                }, new Handler(workerThread.getLooper()));
+                        @Override public synchronized void onRelease(){
+                            block=null;
+                            if(indexed!=null)indexed.close();
+                            slot.release();
+                        }
+                    },slot.handler());
+                opened=true;
+                return descriptor;
+            }finally{
+                if(!opened){
+                    if(indexed!=null)indexed.close();
+                    slot.release();
+                }
+            }
         } catch (Exception ex) { throw unavailable(ex); }
     }
     private static java.io.FileNotFoundException unavailable(Exception exception) {

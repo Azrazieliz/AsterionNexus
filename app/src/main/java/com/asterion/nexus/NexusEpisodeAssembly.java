@@ -124,13 +124,23 @@ public final class NexusEpisodeAssembly {
     private static final class Evidence {
         final MessageDigest[] hashes;
         final long[] counts={0,0};
-        Evidence()throws Exception{hashes=new MessageDigest[]{MessageDigest.getInstance("SHA-256"),MessageDigest.getInstance("SHA-256")};}
-        void add(int k,ByteBuffer sample,int size){
-            hashes[k].update(ByteBuffer.allocate(4).putInt(size).array());
+        final NexusEpisodePacketClock clock;
+        private final byte[] sizeBytes=new byte[4];
+        Evidence()throws Exception{this(null);}
+        Evidence(Evidence expected)throws Exception{
+            clock=expected==null?new NexusEpisodePacketClock():new NexusEpisodePacketClock(expected.clock);
+            hashes=new MessageDigest[]{MessageDigest.getInstance("SHA-256"),MessageDigest.getInstance("SHA-256")};
+        }
+        void add(int k,ByteBuffer sample,int size,long pts,boolean sync,boolean first)throws IOException{
+            clock.observe(k,counts[k],pts,sync,first);
+            sizeBytes[0]=(byte)(size>>>24);sizeBytes[1]=(byte)(size>>>16);
+            sizeBytes[2]=(byte)(size>>>8);sizeBytes[3]=(byte)size;
+            hashes[k].update(sizeBytes);
             ByteBuffer copy=sample.duplicate();copy.position(0);copy.limit(size);
             hashes[k].update(copy);counts[k]++;
         }
         void verify(Evidence actual)throws IOException{
+            actual.clock.requireComplete();
             for(int k=0;k<2;k++)require(counts[k]==actual.counts[k]&&
                 MessageDigest.isEqual(hashes[k].digest(),actual.hashes[k].digest()),"Output sample readback differs from sources");
         }
@@ -183,14 +193,17 @@ public final class NexusEpisodeAssembly {
                 keptLast[k]=time;
                 if(data.capacity()<size)data=ByteBuffer.allocateDirect((int)size);
                 data.clear();int read=extractor.readSampleData(data,0);require(read==size,"Sample truncated");
-                evidence.add(k,data,read);
+                long pts=Math.addExact(offset,time-keepFrom);
+                boolean sync=(flags&MediaExtractor.SAMPLE_FLAG_SYNC)!=0;
+                evidence.add(k,data,read,pts,sync,time==keptFirst[k]);
                 if(muxer!=null){
-                    info.set(0,read,Math.addExact(offset,time-keepFrom),(flags&MediaExtractor.SAMPLE_FLAG_SYNC)!=0?MediaCodec.BUFFER_FLAG_KEY_FRAME:0);
+                    info.set(0,read,pts,sync?MediaCodec.BUFFER_FLAG_KEY_FRAME:0);
                     data.position(0);data.limit(read);muxer.writeSampleData(output[k],data,info);
                 }
             }
             extractor.advance();
         }
+        evidence.clock.endSpan();
         long end=0;
         for(int k=0;k<2;k++)if(l.tracks[k]>=0){
             require(first[k]>=0&&delta[k]>0,"Insufficient track samples");
@@ -380,7 +393,7 @@ public final class NexusEpisodeAssembly {
      * boundary checks. Separate scans read only the retained packet bytes;
      * at most three ordered ranges per original are admitted. */
     private static long transferTimeline(File file,Layout expected,MediaMuxer muxer,int[] tracks,long offset,
-            Evidence evidence,List<NexusRepeatedEdges.Cut> ranges,long duration,LongConsumer progress)throws Exception{
+            Evidence evidence,List<NexusRepeatedEdges.Cut> ranges,long duration,LongConsumer progress,JSONArray intervals)throws Exception{
         long result=offset;
         require(!ranges.isEmpty()&&ranges.size()<=3,"Invalid exact assembly timeline");
         long previous=-1;
@@ -391,7 +404,10 @@ public final class NexusEpisodeAssembly {
             try{
                 Layout l=layout(ex);compatible(expected,l);
                 long until=range.end==duration?Long.MAX_VALUE:range.end;
+                long before=result;
                 result=Math.addExact(result,transfer(ex,l,muxer,tracks,result,evidence,range.start,until,progress));
+                if(intervals!=null)intervals.getJSONObject(ranges.indexOf(range))
+                    .put("output_from_us",before).put("output_until_us",result);
             }finally{ex.release();}
             previous=range.end;
         }
@@ -582,6 +598,7 @@ public final class NexusEpisodeAssembly {
         try{
             Layout expected=null;
             ArrayList<Layout> sourceLayouts=new ArrayList<>();
+            Set<String> declaredAudio=new HashSet<>();
             ArrayList<NexusRepeatedEdges.Episode> episodeEdges=new ArrayList<>();
             for(int index=0;index<ids.size();index++){
                 checkpoint();
@@ -604,8 +621,14 @@ public final class NexusEpisodeAssembly {
                     throw new TranscodingRequiredException(mismatch.getMessage(),mismatch);
                 }finally{extractor.release();}
                 sourceLayouts.add(sourceLayout);
+                String language=sourceLayout.tracks[1]<0?null:NexusEpisodeLanguage.declared(
+                    sourceLayout.formats[1].getString(MediaFormat.KEY_LANGUAGE));
+                if(language!=null)declaredAudio.add(language);
+                if(declaredAudio.size()>1)throw new TranscodingRequiredException(
+                    "Main audio declarations differ; review track selection",null);
                 checkpoint();
-                sources.put(new JSONObject().put("sha256",sha).put("name",item.displayName).put("bytes",item.length));
+                sources.put(new JSONObject().put("sha256",sha).put("name",item.displayName).put("bytes",item.length)
+                    .put("audio_track",sourceLayout.tracks[1]).put("audio_language",language==null?"und":language));
             }
             // Only scan repeated edges after every selected input has passed
             // the format check. A mismatched final clip no longer wastes the
@@ -630,7 +653,7 @@ public final class NexusEpisodeAssembly {
                 List<NexusRepeatedEdges.Cut> ranges=timelines.get(i);
                 if(unchanged(ranges,duration))continue;
                 progress.report("boundaries",i+1,ids.size(),0);
-                try{transferTimeline(inputs.get(i),expected,null,null,0,new Evidence(),ranges,duration,null);}
+                try{transferTimeline(inputs.get(i),expected,null,null,0,new Evidence(),ranges,duration,null,null);}
                 catch(Exception uncertain){preserveOrCancel(uncertain);cutsVerified=false;break;}
             }
             if(!cutsVerified){
@@ -682,7 +705,8 @@ public final class NexusEpisodeAssembly {
                             .put("source_keep_until_us",range.end==duration?JSONObject.NULL:range.end);
                     }
                     offset=transferTimeline(inputs.get(i),expected,muxer,tracks,offset,evidence,ranges,duration,
-                        time->progress.report("assembling",episode,ids.size(),time));
+                        time->progress.report("assembling",episode,ids.size(),time),
+                        sources.getJSONObject(i).getJSONArray("source_keep_ranges_us"));
                     sources.getJSONObject(i).put("end_us",offset);
                 }catch(RemuxIncompatible mismatch){
                     // The partially muxed output is discarded in finally.
@@ -697,7 +721,7 @@ public final class NexusEpisodeAssembly {
             MediaExtractor check=open(output);
             try{
                 Layout l=layout(check);compatible(expected,l);
-                Evidence actual=new Evidence();
+                Evidence actual=new Evidence(evidence);
                 long duration=transfer(check,l,null,null,0,actual,0,Long.MAX_VALUE,
                     time->progress.report("verifying",ids.size(),ids.size(),time));
                 evidence.verify(actual);require(Math.abs(duration-offset)<=1000000,"Output duration verification failed");
@@ -712,7 +736,8 @@ public final class NexusEpisodeAssembly {
             }
             NexusMediaOutputProof.Proof proof=NexusMediaOutputProof.capture(output,()->Thread.currentThread().isInterrupted());
             NexusMediaOutputProof.bind(project,proof);
-            project.put("state","VERIFIED").put("duration_us",offset).put("validation","exact-packet-equality/1");
+            project.put("state","VERIFIED").put("duration_us",offset).put("validation","exact-packet-equality/1")
+                .put("join_validation","exact-av-boundary-pts/1");
             journal(manifest,project);prepared=true;
             checkpoint();
             progress.report("saving",ids.size(),ids.size(),0);

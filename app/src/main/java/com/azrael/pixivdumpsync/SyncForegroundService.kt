@@ -86,6 +86,7 @@ class SyncForegroundService : Service() {
                         ACTION_PAUSE->SyncControl.pause()
                         ACTION_RESUME->SyncControl.resume()
                         ACTION_STOP->{if(currentRun!=null)stopGeneration=runGeneration;SyncControl.stop()}
+                        else->Unit
                     }
                 }
                 if(delivered){

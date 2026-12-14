@@ -49,7 +49,7 @@ internal object NexusControlSources {
             when (type) {
                 NexusControlAssets.MANIFEST -> require(parent == null && P.sha.matches(locator) &&
                     sha256 == anchor && mime == "application/json")
-                "asset.E01", "asset.E02", "asset.E04", "asset.E05", "asset.E06", "asset.E07" ->
+                "asset.E01", "asset.E02", "asset.E03", "asset.E04", "asset.E05", "asset.E06", "asset.E07" ->
                     require(parent == null && P.sha.matches(locator) &&
                         mime == NexusCreativeMedia.mime(type.removePrefix("asset.")))
                 NexusControlCreativeBrief.EDIT -> require(parent == null && P.sha.matches(locator) &&
@@ -259,7 +259,8 @@ internal object NexusControlSources {
      * length, pathname, mtime and provider metadata have not changed. */
     class Session private constructor(
         private val stream: FileInputStream, private val pin: Pin, private val hashes: Array<ByteArray>,
-        private val check: () -> Unit, private val current: () -> Unit
+        private val check: () -> Unit, private val current: () -> Unit,
+        private val surface: NexusCreativeSurface.Projection?
     ) : ControlRangeReader {
         @Volatile private var closed = false
         override fun close() {
@@ -283,6 +284,7 @@ internal object NexusControlSources {
                 if (n <= 0) throw Failure("STALE")
                 copied += n
             }
+            surface?.project(start, buffer, copied)
             length
         }
 
@@ -359,10 +361,15 @@ internal object NexusControlSources {
                 }
             }
 
-            internal fun open(stream: FileInputStream, pin: Pin, check: () -> Unit, current: () -> Unit): Session {
+            internal fun open(stream: FileInputStream, pin: Pin, check: () -> Unit, current: () -> Unit): Session =
+                sealAsset(stream, pin, check, null, current)
+
+            internal fun sealAsset(stream: FileInputStream, pin: Pin, check: () -> Unit,
+                                projection: NexusCreativeSurface.Projection?, current: () -> Unit): Session {
                 try {
+                    if ((projection != null) != (pin.type == "asset.E03")) throw Failure("OUT_OF_SCOPE")
                     val chunks = ((pin.bytes + MAX_READ - 1) / MAX_READ).toInt()
-                    return Session(stream, pin, Array(chunks) { byteArrayOf() }, check, current).also { it.seal() }
+                    return Session(stream, pin, Array(chunks) { byteArrayOf() }, check, current, projection).also { it.seal() }
                 } catch (e: Throwable) {
                     runCatching { stream.close() }
                     throw e

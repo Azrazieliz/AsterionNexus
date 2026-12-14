@@ -1,0 +1,34 @@
+package com.asterion.nexus
+
+import java.util.Locale
+
+/** Container declarations only. Never infer a dub from a filename, country,
+ * script or absent metadata. ISO 639-1/2 aliases must compare identically. */
+internal object NexusEpisodeLanguage {
+    @JvmStatic fun declared(raw:String?):String? {
+        val label=raw?.trim()?.lowercase(Locale.ROOT)?.replace('_','-')?.substringBefore('-')
+            ?.takeIf{it.matches(Regex("[a-z]{2,3}"))} ?: return null
+        if(label in setOf("und","mul","mis","zxx"))return null
+        val language=if(label.length==2)runCatching{Locale.forLanguageTag(label).getISO3Language()}
+            .getOrNull()?.takeIf{it.length==3}?:label else label
+        return when(language){
+            "fre"->"fra";"ger"->"deu";"chi"->"zho";"dut"->"nld";"gre"->"ell";"cze"->"ces"
+            "rum"->"ron";"slo"->"slk";"wel"->"cym";"alb"->"sqi";"arm"->"hye";"baq"->"eus"
+            "bur"->"mya";"geo"->"kat";"ice"->"isl";"mac"->"mkd";"mao"->"mri";"may"->"msa"
+            "per"->"fas";"tib"->"bod"
+            else->language
+        }
+    }
+
+    fun mixed(languages:List<String?>)=languages.mapNotNull(::declared).distinct().size>1
+
+    fun selected(sources:List<NexusVideoExport.Source>,tracks:List<Int>):List<String?> {
+        require(sources.size==tracks.size)
+        return sources.mapIndexed { i,source -> source.audioTracks.firstOrNull{it.index==tracks[i]}?.language }
+    }
+
+    fun requireCoherent(sources:List<NexusVideoExport.Source>,tracks:List<Int>) {
+        if(mixed(selected(sources,tracks)))throw NexusEpisodeFallback.ProfileReviewRequired(
+            "The main audio changes language between episodes. Choose matching tracks, confirm the language change or mute the output.")
+    }
+}

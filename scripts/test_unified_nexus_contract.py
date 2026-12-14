@@ -153,6 +153,9 @@ def check():
     assert "edge<24.dp.toPx()||edge>56.dp.toPx()" in gesture and "event.changes.singleOrNull()?:break" in gesture
     assert "point.isConsumed)break" in gesture and "direction*delta.x>=48.dp.toPx()){requestChrome();break}" in gesture
     assert 'CustomAccessibilityAction("Open navigation")' in shell and 'else->if(!onReturn())' in shell, "Navigation must be reachable by accessibility and Back"
+    assert 'still&&!down.isConsumed' in gesture and 'viewConfiguration.touchSlop' in gesture
+    assert 'CustomAccessibilityAction("Open current view options")' in shell and 'KEYCODE_F10' in shell
+    assert 'select("Astra","Executables")' in shell and 'openSpecialist("Core:PluginManager")' in shell
     assert all(x in shell for x in ['"Home"','"Folders"','"Activity"','"Taxonomy"','"Review"','"Search"','"Transfers"'])
     assert 'NexusWorkspace(section=section' in shell, "Section routing must stay in the same Activity"
     assert "startActivity(Intent(this,NexusSearchActivity::class.java))" not in shell
@@ -338,6 +341,9 @@ def check():
     assert 'if(!checking)TextButton(onClick={readingRetry++;watchingRetry++})' in home
     assert 'TextButton(onClick=onCustomize)' in home and 'onCustomize={customizeHome=true}' in shell
     assert 'BrowseReconnectAction(access){_,verified->onBrowseAccount(verified.scope)}' in home
+    assert 'if(mediaLead)recentShelves()' in home and 'if(!mediaLead)recentShelves()' in home
+    assert 'first_shelf' in home and 'if(previousFirst!=firstShelf)' in home
+    assert 'sourceLedgerForNexus(activity)' in home and 'lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED)' in home
     assert 'AcquisitionModule.Models.route to "Followed models"' in home and 'AcquisitionModule.Models.route->openSpecialist(route)' in shell
     assert 'recentRegistry("Videos",watching,cloudVideos)' in home
     assert 'recentRegistry("Books",reading,cloudBooks)' in home

@@ -1270,8 +1270,9 @@ private fun NexusDonorModules(onRoute: (String) -> Unit){
             catalogueUnavailable=failed
         }
     }
-    LazyVerticalGrid(columns=GridCells.Fixed(2),contentPadding=PaddingValues(start=14.dp,end=14.dp,top=8.dp,bottom=12.dp),
-        horizontalArrangement=Arrangement.spacedBy(12.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
+    val tileWidth=(150f*LocalDensity.current.fontScale.coerceAtLeast(1f)).dp
+    LazyVerticalGrid(columns=GridCells.Adaptive(tileWidth),contentPadding=PaddingValues(start=14.dp,end=14.dp,top=8.dp,bottom=12.dp),
+        horizontalArrangement=Arrangement.spacedBy(18.dp),verticalArrangement=Arrangement.spacedBy(2.dp)){
         if(catalogueUnavailable)item(key="source-retry",span={GridItemSpan(maxLineSpan)}){
             TextButton(onClick={changes.trySend(Unit)}){Text("Website list unavailable · Retry")}
         }
@@ -1297,18 +1298,17 @@ private fun NexusDonorModules(onRoute: (String) -> Unit){
             }
         }
         items(AcquisitionModule.visible(adaptiveAreas),key={it.name}){ module ->
-            Surface(modifier=Modifier.fillMaxWidth().heightIn(min=104.dp)
-                .clip(RoundedCornerShape(18.dp)).clickable { onRoute(module.route) },
-                shape=RoundedCornerShape(18.dp),color=C_CARD,border=BorderStroke(.7.dp,NexusVisual.border)){
-                Column(Modifier.fillMaxWidth().padding(16.dp),
-                    verticalArrangement=Arrangement.spacedBy(12.dp)){
-                    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-                        Icon(painterResource(module.symbol),contentDescription=null,
-                            modifier=Modifier.size(32.dp),tint=C_SILVER)
-                    }
-                    Text(module.title,color=C_TEXT,fontWeight=FontWeight.SemiBold,fontSize=16.sp,
-                        maxLines=2,overflow=TextOverflow.Ellipsis)
+            Column(Modifier.fillMaxWidth().heightIn(min=96.dp)
+                .clickable(onClickLabel="Open "+module.title){onRoute(module.route)}
+                .padding(top=12.dp,bottom=2.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
+                Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)){
+                    Icon(painterResource(module.symbol),contentDescription=null,
+                        modifier=Modifier.size(24.dp),tint=NexusVisual.accent)
+                    Text(module.title,color=C_TEXT,style=MaterialTheme.typography.titleMedium)
                 }
+                Text(module.summary,color=C_MUTED,style=MaterialTheme.typography.bodySmall,
+                    modifier=Modifier.padding(bottom=6.dp))
+                HorizontalDivider(color=C_BORDER)
             }
         }
     }
@@ -2081,7 +2081,7 @@ private fun NexusUnifiedTransfers(){
                 }
             }
         }
-        LazyColumn(state=transferList,modifier=Modifier.weight(1f),contentPadding=PaddingValues(top=6.dp,bottom=68.dp),
+        LazyColumn(state=transferList,modifier=Modifier.weight(1f),contentPadding=PaddingValues(top=6.dp,bottom=12.dp),
             verticalArrangement=Arrangement.spacedBy(4.dp)){
             item(key="download-summary"){
                 Column(verticalArrangement=Arrangement.spacedBy(8.dp)){

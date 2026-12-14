@@ -77,6 +77,7 @@ class NexusVideoEditActivity:ComponentActivity(){
             .put("codec",codec.selectedItemPosition).put("mute",mute.isChecked).put("repeat_review",reviewLog)
             .put("track_selection_confirmed",acceptTrackSelection.isChecked).put("focused_clip",focused)
             .put("editor_receipt_version",2).put("unverified_legacy",unverifiedLegacy)
+            .put("track_scope",trackScope(rows))
         val editor=getSharedPreferences("nexus-video-drafts",MODE_PRIVATE).edit().putString(draftKey,draft.toString())
         return if(synchronous)editor.commit() else{editor.apply();true}
     }
@@ -100,7 +101,8 @@ class NexusVideoEditActivity:ComponentActivity(){
             bitrate.setSelection(d.optInt("bitrate").coerceIn(0,3))
             codec.setSelection(d.optInt("codec").coerceIn(0,1))
             mute.isChecked=d.optBoolean("mute")
-            acceptTrackSelection.isChecked=d.optBoolean("track_selection_confirmed")
+            acceptTrackSelection.isChecked=d.optBoolean("track_selection_confirmed") &&
+                d.optString("track_scope")==trackScope(restored)
             reviewLog=d.optJSONArray("repeat_review")?:org.json.JSONArray()
             unverifiedLegacy=d.optBoolean("unverified_legacy") ||
                 (d.optInt("editor_receipt_version")<2 && intent.getBooleanExtra("automatic",false) &&
@@ -205,7 +207,10 @@ class NexusVideoEditActivity:ComponentActivity(){
             override fun onItemSelected(parent:AdapterView<*>?,view:android.view.View?,position:Int,id:Long){refreshFormat()}
         }
         for(control in listOf(resolution,bitrate,codec))control.onItemSelectedListener=profileListener
-        mute.setOnCheckedChangeListener{_,_->refreshFormat()}
+        mute.setOnCheckedChangeListener{_,_->
+            refreshFormat()
+            if(ready && !running){acceptTrackSelection.isChecked=false;refreshTrackScope();saveDraft()}
+        }
         refreshFormat()
         acceptTrackSelection=CheckBox(this).apply{
             text="Export the chosen audio track only; alternate audio, subtitles and other tracks remain in the originals."
@@ -324,13 +329,27 @@ class NexusVideoEditActivity:ComponentActivity(){
         sequence.value=NexusReviewSequence(rows.map{row->NexusReviewClip(row.source,
             NexusCutLayout.Span(row.start.toLongOrNull(),row.end.toLongOrNull(),row.source.duration))},focused,running)
     }
+    private fun trackScope(items:List<Row>)=NexusOriginalStore.sourceKey(
+        "episode-audio-v1:"+mute.isChecked+":"+items.joinToString(","){it.source.item.sha256+":"+it.audioTrack})
+
+    private fun refreshTrackScope():Boolean {
+        val mixed=!mute.isChecked && NexusEpisodeLanguage.mixed(
+            NexusEpisodeLanguage.selected(rows.map{it.source},rows.map{it.audioTrack}))
+        val ask=mixed || rows.any{it.source.otherTracks>0||it.source.audioTracks.size>1}
+        acceptTrackSelection.visibility=if(ask)android.view.View.VISIBLE else android.view.View.GONE
+        acceptTrackSelection.text=when{
+            mute.isChecked->"Export without audio. Subtitles and other tracks remain in the originals."
+            mixed->"Keep the language changes between selected audio tracks. Alternate tracks and subtitles stay in the originals."
+            else->"Keep the selected audio only. Alternate tracks and subtitles stay in the originals."
+        }
+        return ask
+    }
     private fun renderRows(){
         editor=null;timeline.removeAllViews()
         focused=NexusCutLayout.focus(focused,0,rows.size)
         updateSequence()
         filmstrip.visibility=if(rows.isEmpty())android.view.View.GONE else android.view.View.VISIBLE
-        acceptTrackSelection.visibility=if(rows.any{it.source.otherTracks>0||it.source.audioTracks.size>1})
-            android.view.View.VISIBLE else android.view.View.GONE
+        refreshTrackScope()
         // A single focused form edits the exact row, not the first equal
         // occurrence of a duplicated source. Every cut remains in the EDL.
         rows.getOrNull(focused)?.let{row->
@@ -367,7 +386,7 @@ class NexusVideoEditActivity:ComponentActivity(){
                     contentDescription=when(label){"←"->"Move earlier";"→"->"Move later";else->label}
                     setOnClickListener{
                         if(!running&&rows.getOrNull(i)===row){
-                            sync();fn();focused=NexusCutLayout.focus(i,move,rows.size);renderRows();saveDraft()
+                            sync();fn();acceptTrackSelection.isChecked=false;focused=NexusCutLayout.focus(i,move,rows.size);renderRows();saveDraft()
                         }
                     }
                 },LinearLayout.LayoutParams(0,-2,1f))
@@ -389,7 +408,9 @@ class NexusVideoEditActivity:ComponentActivity(){
                         override fun onNothingSelected(parent:AdapterView<*>?){}
                         override fun onItemSelected(parent:AdapterView<*>?,view:android.view.View?,position:Int,id:Long){
                             val chosen=choices[position]
-                            if(editor?.row===row&&!running&&row.audioTrack!=chosen){row.audioTrack=chosen;saveDraft()}
+                            if(editor?.row===row&&!running&&row.audioTrack!=chosen){
+                                row.audioTrack=chosen;acceptTrackSelection.isChecked=false;refreshTrackScope();saveDraft()
+                            }
                         }
                     }
                 })
@@ -557,6 +578,7 @@ class NexusVideoEditActivity:ComponentActivity(){
                 }.isFailure){status.text="A protected repeated scene or its selected audio would be lost. No change.";return@setPositiveButton}
                 if(updatedLog.toString().length>NexusEpisodeProofReceipt.MAX_REVIEW_CHARS){status.text="Review evidence exceeds the retained limit; timeline unchanged";return@setPositiveButton}
                 reviewLog=updatedLog
+                acceptTrackSelection.isChecked=false
                 rows.clear();rows.addAll(next);renderRows();saveDraft()
                 status.text="Checked cuts applied; review joins before exporting"
             }.setNegativeButton("Keep footage",null).show()
@@ -589,6 +611,7 @@ class NexusVideoEditActivity:ComponentActivity(){
                         if(isDestroyed||isFinishing)return@runOnUiThread
                         running=false
                         result.onSuccess{windows->
+                            acceptTrackSelection.isChecked=false
                             rows.clear();rows.addAll(windows.map{Row(snapshot[it.sourceIndex].source,it.window.start.toString(),it.window.end.toString(),snapshot[it.sourceIndex].audioTrack)})
                             status.text="Motion-based montage suggested; review clip boundaries before export"
                         }.onFailure{status.text="Montage unavailable: "+it.message}
@@ -603,7 +626,7 @@ class NexusVideoEditActivity:ComponentActivity(){
         if(!ready||running||rows.isEmpty())return
         if(rows.size>300||rows.map{it.source.item.sha256}.distinct().size>100){status.text="Timeline exceeds the supported episode or interval limit";return}
         if(draftProblem!=null){status.text=draftProblem;return}
-        if(rows.any{it.source.otherTracks>0||it.source.audioTracks.size>1}&&!acceptTrackSelection.isChecked){
+        if(refreshTrackScope()&&!acceptTrackSelection.isChecked){
             status.text="Confirm which tracks this edited copy will retain before exporting";return
         }
         sync()

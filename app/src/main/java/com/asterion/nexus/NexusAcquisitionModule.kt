@@ -48,16 +48,18 @@ internal enum class AcquisitionModule(val title:String, val symbol:Int) {
     Sources("Monitored sources",com.azrael.pixivdumpsync.R.drawable.ic_source_site);
 
     val summary:String get()=when(this){
-        AdultVideo->"Image and video sources"
-        AnimatedVideo,Video->"Video sources and transfers"
-        Models->"Models and saved profiles"
-        Pixiv,Social->"Artwork and account synchronisation"
+        AdultVideo->"Video sites and albums"
+        AnimatedVideo->"Animated series and clips"
+        Video->"Direct links and monitored sites"
+        Models->"People, aliases and followed profiles"
+        Pixiv->"Artists and followed artwork"
+        Social->"Accounts and public photo watches"
         Artwork->"Independent art website catalogues"
         Audio->"Audio originals and sources"
         Cosplay->"Gallery sources and following"
         Books->"Reading sources and acquisitions"
         Torrents->"Torrent and game acquisitions"
-        Assets->"Models and creative assets"
+        Assets->"Meshes and character assets"
         Sources->"Source management"
     }
     val route: String get() = "Acquire:$name"

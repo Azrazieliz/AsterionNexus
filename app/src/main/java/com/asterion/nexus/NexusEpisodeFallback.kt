@@ -144,6 +144,7 @@ internal object NexusEpisodeFallback {
         load(context,title,ids)?.let{return it}
         require(sources.map{it.item.sha256}==ids)
         val main=sources.map{it.audioTracks.firstOrNull()?.index?:-1}
+        if(!profile.mute)NexusEpisodeLanguage.requireCoherent(sources,main)
         val scanned=NexusEpisodeAssembly.exactPlanForSources(sources,main,progress)
         val durations=sources.associate{it.item.sha256 to it.duration}
         var proofs=scanned.proofs

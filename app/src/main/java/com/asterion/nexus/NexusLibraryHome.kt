@@ -61,6 +61,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.key
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -155,6 +156,11 @@ internal fun NexusLibraryHome(
     val prefs = remember(activity) { activity.getSharedPreferences("nexus_home", Context.MODE_PRIVATE) }
     var continuation by remember { mutableStateOf(prefs.getBoolean("continuation", true)) }
     var showRecent by remember { mutableStateOf(prefs.getBoolean("recent_media", true)) }
+    val firstChoices=linkedMapOf("art" to "Artwork","video" to "Videos","books" to "Books & comics",
+        "continue" to "Continue","shortcuts" to "Shortcuts")
+    var firstShelf by remember{mutableStateOf(prefs.getString("first_shelf","art")
+        ?.takeIf{it in firstChoices}?:"art")}
+    var showAcquisition by remember{mutableStateOf(prefs.getBoolean("home_downloads",true))}
     var showRecommendations by remember { mutableStateOf(prefs.getBoolean("recommendations", true)) }
     var showCreative by remember { mutableStateOf(prefs.getBoolean("creative_continuation",true)) }
     var showNativeWork by remember{mutableStateOf(prefs.getBoolean("native_work",true))}
@@ -247,7 +253,12 @@ internal fun NexusLibraryHome(
         catch(_:Exception){value=null;assemblyUnavailable=true}
     }
     var downloadActivityUnavailable by remember{mutableStateOf(false)}
-    val downloadActivity by produceState<Map<String,com.azrael.pixivdumpsync.UnifiedDownloadsUi.NexusQueueTotals>>(emptyMap(),refresh,resumeEpoch){
+    var downloadPartial by remember{mutableStateOf(false)}
+    val downloadActivity by produceState<Map<String,com.azrael.pixivdumpsync.UnifiedDownloadsUi.NexusQueueTotals>>(
+        emptyMap(),refresh,resumeEpoch,showAcquisition,lifecycle){
+        downloadActivityUnavailable=false;downloadPartial=false
+        if(!refresh||!showAcquisition){value=emptyMap();return@produceState}
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED){
         // Coalesce the existing cross-process invalidation signal rather than
         // rebuild Home at every transfer byte checkpoint.
         val updates=kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
@@ -264,14 +275,19 @@ internal fun NexusLibraryHome(
             while(true){
                 kotlinx.coroutines.withTimeoutOrNull(15000L){updates.receive()}
                 try{
-                    value=kotlinx.coroutines.runInterruptible(Dispatchers.IO){com.azrael.pixivdumpsync.UnifiedDownloadsUi.totalsForNexus(activity)}
-                    downloadActivityUnavailable=false
+                    val counts=kotlinx.coroutines.runInterruptible(Dispatchers.IO){
+                        com.azrael.pixivdumpsync.UnifiedDownloadsUi.sourceLedgerForNexus(activity)
+                    }
+                    value=counts.acquisitions
+                    downloadPartial=counts.unavailable.isNotEmpty()
+                    downloadActivityUnavailable=value.isEmpty()
                 }catch(cancelled:CancellationException){throw cancelled}
                 catch(_:Exception){downloadActivityUnavailable=true}
                 kotlinx.coroutines.delay(2000L)
             }
         }finally{
             updates.close();runCatching{activity.contentResolver.unregisterContentObserver(observer)}
+        }
         }
     }
     var readingRetry by remember{mutableIntStateOf(0)}
@@ -424,6 +440,26 @@ internal fun NexusLibraryHome(
         onDismissRequest=onCloseCustomization,
         title={Text("Home content")},
         text={Column(Modifier.heightIn(max=480.dp).verticalScroll(androidx.compose.foundation.rememberScrollState())){
+            Text("Show first when available",style=MaterialTheme.typography.labelLarge)
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                firstChoices.forEach{(id,label)->
+                    androidx.compose.material3.FilterChip(selected=firstShelf==id,label={Text(label)},onClick={
+                        firstShelf=id;prefs.edit().putString("first_shelf",id).apply()
+                        if(id in setOf("art","video","books")){
+                            showRecent=true;prefs.edit().putBoolean("recent_media",true).apply()
+                        }else if(id=="continue"){
+                            continuation=true;prefs.edit().putBoolean("continuation",true).apply()
+                        }
+                    })
+                }
+            }
+            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                Text("Downloads activity",Modifier.weight(1f))
+                androidx.compose.material3.Switch(checked=showAcquisition,onCheckedChange={
+                    showAcquisition=it;prefs.edit().putBoolean("home_downloads",it).apply()
+                })
+            }
             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
                 Text("Continue reading and watching",Modifier.weight(1f))
                 androidx.compose.material3.Switch(checked=continuation,onCheckedChange={
@@ -473,16 +509,64 @@ internal fun NexusLibraryHome(
             }
         }},confirmButton={TextButton(onClick=onCloseCustomization){Text("Close")}})
     val pinned=shortcutChoices.keys.filter{it in shortcuts}
-    // Actual destinations and active work precede a bounded selection of
-    // media. No repeated module directory or placeholder media shelves.
-    LazyColumn(modifier=modifier,
-        contentPadding=PaddingValues(start=10.dp,end=10.dp,top=8.dp,bottom=8.dp),
-        verticalArrangement=Arrangement.spacedBy(12.dp)){
-        if(status.isNotBlank())item(key="home-action-status"){
-            Text(status,color=NexusVisual.muted,fontSize=12.sp)
+    val homeList=androidx.compose.foundation.lazy.rememberLazyListState()
+    var previousFirst by remember{mutableStateOf(firstShelf)}
+    androidx.compose.runtime.LaunchedEffect(firstShelf){
+        // Preserve the current item on recreation and normal background updates.
+        // Only an explicit change to the lead shelf requests a jump to it.
+        if(previousFirst!=firstShelf){
+            previousFirst=firstShelf
+            homeList.scrollToItem(0)
         }
+    }
+    // Only the visible shelf order changes. Keep each existing owner,
+    // continuation and media locator; never synthesize a lead picture.
+    fun androidx.compose.foundation.lazy.LazyListScope.recentShelves(){
+        if(showRecent){
+            val art=cloudArtwork.map{it to null}+recentArtwork
+                .take((6-cloudArtwork.size).coerceAtLeast(0)).map{null to it}
+            val video=cloudVideos.map{it to null}+recentVideos.take((4-cloudVideos.size).coerceAtLeast(0)).map{null to it}
+            val books=cloudBooks.map{it to null}+recentBooks.take((6-cloudBooks.size).coerceAtLeast(0)).map{null to it}
+            // A Home shelf contains actual media, not a second gallery with
+            // blank cells inserted to complete rows. Preserve stable card slots
+            // and all source aspect ratios until the user opens a folder.
+            for((label,entries,width) in listOf(
+                Triple("Recent artwork",art,132.dp),
+                Triple("Recent videos",video,164.dp),
+                Triple("Recent books & comics",books,112.dp)
+            ).sortedBy{(_,entries,_)->when(firstShelf){
+                "video"->if(entries===video)0 else 1
+                "books"->if(entries===books)0 else 1
+                else->if(entries===art)0 else 1
+            }}){
+                if(entries.isEmpty())continue
+                item(key="home-shelf:"+label){
+                    Column{
+                        HomeShelfHeader(label,null,{})
+                        LazyRow(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                            items(entries,key={(cloud,local)->cloud?.let(::homeMediaKey)?:"registry:"+local!!.locationId}){(cloud,local)->
+                                if(cloud!=null)HomeCloudMediaTile(cloud,onRead,width)
+                                else if(local!=null)HomeRegistryMediaTile(local,onRead,width)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    var accountRetry by remember{mutableIntStateOf(0)}
+    var accountsUnavailable by remember{mutableStateOf(false)}
+    val homeAccounts by produceState<List<FgTeraboxClient.Account>?>(null,refresh,resumeEpoch,accountRetry){
+        value=null;accountsUnavailable=false
+        if(refresh)try{
+            value=withContext(Dispatchers.IO){FgTeraboxClient.accounts(activity)}
+        }catch(cancel:CancellationException){throw cancel}
+        catch(_:Exception){accountsUnavailable=true}
+    }
+    val mediaLead=firstShelf !in setOf("continue","shortcuts")
+    fun androidx.compose.foundation.lazy.LazyListScope.ownerLinks(){
         // Keep Home usable even when every optional shelf is switched off.
-        // This is a scrolling first row, not another floating destination.
+        // These are scrolling owner actions, never another floating destination.
         item(key="owner-shortcuts"){
             @Composable fun PinnedLinks(mod:Modifier){
                 LazyRow(mod,horizontalArrangement=Arrangement.spacedBy(4.dp)){
@@ -492,12 +576,11 @@ internal fun NexusLibraryHome(
                 }
             }
             // A visible account action, independent of the auto-hiding overflow.
-            val access=remember(activity,resumeEpoch,refresh){
-                if(refresh)FgTeraboxClient.accounts(activity) else emptyList()
-            }
+            val access=homeAccounts
             @Composable fun AccountAction(){
-                if(access.isNotEmpty())BrowseReconnectAction(access){_,verified->onBrowseAccount(verified.scope)}
-                else if(refresh)TextButton(onClick={onRoute("CloudConnect")}){Text("Connect TeraBox")}
+                if(access!=null&&access.isNotEmpty())BrowseReconnectAction(access){_,verified->onBrowseAccount(verified.scope)}
+                else if(accountsUnavailable)TextButton(onClick={accountRetry++}){Text("Retry account list")}
+                else if(refresh&&access!=null)TextButton(onClick={onRoute("CloudConnect")}){Text("Connect TeraBox")}
             }
             androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth()){
                 val wide=maxWidth>=320.dp*androidx.compose.ui.platform.LocalDensity.current.fontScale
@@ -507,31 +590,22 @@ internal fun NexusLibraryHome(
                         AccountAction()
                         TextButton(onClick=onCustomize){Text("Customize Home",fontSize=13.sp)}
                     }else{
-                        HomeShelfHeader("Home","Customize Home",onCustomize)
+                        TextButton(onClick=onCustomize){Text("Customize Home")}
                         AccountAction()
                     }
                     if(pinned.isNotEmpty())PinnedLinks(Modifier.fillMaxWidth())
                 }
             }
         }
-        if(creative.isNotEmpty())item(key="creative-continuation"){
-            Column{
-                HomeShelfHeader("Continue creating",null,{})
-                LazyRow(horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                    items(creative,key={it.uri.toString()+":"+it.specialist+":"+it.mode+":"+it.project}){entry->
-                        Surface(Modifier.width(180.dp).clickable{
-                            runCatching{NexusAstraRecents.activate(activity,entry);onRoute("Astra:"+entry.specialist)}
-                                .onFailure{status=it.message?:"Workspace could not be restored"}
-                        },color=NexusVisual.panel,shape=RoundedCornerShape(10.dp)){
-                            Column(Modifier.padding(10.dp)){
-                                Text(entry.namespace,fontSize=13.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
-                                Text(entry.specialist,fontSize=11.sp,color=NexusVisual.muted)
-                            }
-                        }
-                    }
-                }
-            }
+    }
+    LazyColumn(state=homeList,modifier=modifier,
+        contentPadding=PaddingValues(start=10.dp,end=10.dp,top=8.dp,bottom=8.dp),
+        verticalArrangement=Arrangement.spacedBy(12.dp)){
+        if(status.isNotBlank())item(key="home-action-status"){
+            Text(status,color=NexusVisual.muted,fontSize=12.sp)
         }
+        if(firstShelf=="shortcuts")ownerLinks()
+        if(mediaLead)recentShelves()
         // Pending, unavailable and no eligible progress are distinct states.
         // A missing Continue shelf is otherwise indistinguishable from a
         // personalization reset, especially after returning from a viewer.
@@ -621,6 +695,26 @@ internal fun NexusLibraryHome(
                 }
             }
         }
+        if(!mediaLead)recentShelves()
+        if(firstShelf!="shortcuts")ownerLinks()
+        if(creative.isNotEmpty())item(key="creative-continuation"){
+            Column{
+                HomeShelfHeader("Continue creating",null,{})
+                LazyRow(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                    items(creative,key={it.uri.toString()+":"+it.specialist+":"+it.mode+":"+it.project}){entry->
+                        Surface(Modifier.width(180.dp).clickable{
+                            runCatching{NexusAstraRecents.activate(activity,entry);onRoute("Astra:"+entry.specialist)}
+                                .onFailure{status=it.message?:"Workspace could not be restored"}
+                        },color=NexusVisual.panel,shape=RoundedCornerShape(10.dp)){
+                            Column(Modifier.padding(10.dp)){
+                                Text(entry.namespace,fontSize=13.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
+                                Text(entry.specialist,fontSize=11.sp,color=NexusVisual.muted)
+                            }
+                        }
+                    }
+                }
+            }
+        }
         if(locations.isNotEmpty())item(key="locations"){
             Column{
                 HomeShelfHeader("Frequently opened","Browse"){onRoute("Folders")}
@@ -644,9 +738,9 @@ internal fun NexusLibraryHome(
         if(showCreative&&refresh)item(key="retained-creation"){
             NexusRetainedWorkShelf(NexusResultIndex.Filter(),"Recent creations",hideEmpty=true,epoch=resumeEpoch)
         }
-        val active=downloadActivity.values.sumOf{it.active}
-        val queued=downloadActivity.values.sumOf{it.queued}
-        val paused=downloadActivity.values.sumOf{it.paused+it.held}
+        val active=downloadActivity.values.sumOf{it.active.toLong()}
+        val queued=downloadActivity.values.sumOf{it.queued.toLong()}
+        val paused=downloadActivity.values.sumOf{it.paused.toLong()+it.held}
         if(nativeWorkUnavailable)item(key="native-work-unavailable"){
             TextButton(onClick={activity.startActivity(android.content.Intent(activity,NexusNativeAcquisitionActivity::class.java))}){
                 Text("Native work status unavailable — open retained jobs")
@@ -667,10 +761,11 @@ internal fun NexusLibraryHome(
                 }
             }
         }
-        if(downloadActivityUnavailable)item(key="download-unavailable"){
-            TextButton(onClick={onRoute("Transfers")}){Text("Download status unavailable — open queue")}
+        if(showAcquisition&&(downloadActivityUnavailable||downloadPartial))item(key="download-unavailable"){
+            TextButton(onClick={onRoute("Transfers")}){Text(if(downloadActivityUnavailable)"Download status unavailable · open queue"
+                else "Some download sources unavailable · check counts")}
         }
-        if(!downloadActivityUnavailable&&active+queued+paused>0)item(key="download-activity"){
+        if(showAcquisition&&!downloadActivityUnavailable&&active+queued+paused>0)item(key="download-activity"){
             Surface(Modifier.fillMaxWidth().clickable{onRoute("Transfers")},color=NexusVisual.panel,shape=RoundedCornerShape(10.dp)){
                 Row(Modifier.padding(12.dp),verticalAlignment=Alignment.CenterVertically){
                     Column(Modifier.weight(1f)){
@@ -702,33 +797,6 @@ internal fun NexusLibraryHome(
                             Text(description,color=NexusVisual.muted,fontSize=12.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
                         }
                         Text("Open",color=NexusVisual.silver,fontSize=12.sp)
-                    }
-                }
-            }
-        }
-        if(showRecent){
-            val art=cloudArtwork.map{it to null}+recentArtwork
-                .take((6-cloudArtwork.size).coerceAtLeast(0)).map{null to it}
-            val video=cloudVideos.map{it to null}+recentVideos.take((4-cloudVideos.size).coerceAtLeast(0)).map{null to it}
-            val books=cloudBooks.map{it to null}+recentBooks.take((6-cloudBooks.size).coerceAtLeast(0)).map{null to it}
-            // A Home shelf contains actual media, not a second gallery with
-            // blank cells inserted to complete rows. Preserve stable card slots
-            // and all source aspect ratios until the user opens a folder.
-            for((label,entries,width) in listOf(
-                Triple("Recent artwork",art,132.dp),
-                Triple("Recent videos",video,164.dp),
-                Triple("Recent books & comics",books,112.dp)
-            )){
-                if(entries.isEmpty())continue
-                item(key="home-shelf:"+label){
-                    Column{
-                        HomeShelfHeader(label,null,{})
-                        LazyRow(horizontalArrangement=Arrangement.spacedBy(6.dp)){
-                            items(entries,key={(cloud,local)->cloud?.let(::homeMediaKey)?:"registry:"+local!!.locationId}){(cloud,local)->
-                                if(cloud!=null)HomeCloudMediaTile(cloud,onRead,width)
-                                else if(local!=null)HomeRegistryMediaTile(local,onRead,width)
-                            }
-                        }
                     }
                 }
             }

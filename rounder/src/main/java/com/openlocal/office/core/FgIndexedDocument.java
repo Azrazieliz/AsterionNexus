@@ -59,5 +59,11 @@ final class FgIndexedDocument {
             throw new IOException("Indexed original changed or cannot be verified");
         pinnedScope=account;objectId=fs;modified=mtime;
     }
+    // Paths and scopes already exclude control characters; a delimiter cannot
+    // alias two exact revisions. Never emitted as a URL or durable cache key.
+    synchronized String boundRevision()throws IOException{
+        if(pinnedScope==null)throw new IOException("Indexed selector lacks provider proof");
+        return pinnedScope+"\n"+path+"\n"+objectId+"\n"+modified+"\n"+size+"\n"+md5;
+    }
     static boolean fresh(long stamp,long now,long ttl){return stamp>0&&stamp<=now&&now-stamp<=ttl;}
 }

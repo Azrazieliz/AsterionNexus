@@ -76,6 +76,8 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -113,6 +115,15 @@ class NexusPremiumHomeActivity : ComponentActivity() {
     private var loadedCategory:String?=null
     private var nextOffset=0
     private var coldLaunch by mutableStateOf(false)
+    internal var navigationKey by mutableIntStateOf(0)
+        private set
+    override fun onKeyDown(keyCode:Int,event:android.view.KeyEvent):Boolean{
+        if((keyCode==android.view.KeyEvent.KEYCODE_F10||keyCode==android.view.KeyEvent.KEYCODE_MENU)&&event.hasNoModifiers()){
+            if(event.repeatCount==0)navigationKey++
+            return true
+        }
+        return super.onKeyDown(keyCode,event)
+    }
     private var directDialog by mutableStateOf(false)
     private var category by mutableStateOf("All")
     private var activeSection by mutableStateOf("Home")
@@ -746,6 +757,13 @@ private fun NexusHome(
             else->if(!onReturn()){requestChrome();showMore=true}
         }
     }
+    val navigationKey=(activity as? NexusPremiumHomeActivity)?.navigationKey?:0
+    LaunchedEffect(navigationKey){
+        if(navigationKey>0){
+            if(showSearch)closeFolderSearch()
+            requestChrome();showTools=false;toolGroup="";showMore=!showMore
+        }
+    }
     val searchOpen by rememberUpdatedState(showSearch)
     val scrollObserver=remember{
         object:NestedScrollConnection{
@@ -777,6 +795,17 @@ private fun NexusHome(
             kotlinx.coroutines.delay(timeout)
             afterMovement=false
             chromeVisible=false
+        }
+    }
+    // A one-time cue at the first idle hide, not a permanent tutorial,
+    // header or bottom strip. Never interrupt a scroll, dialog or text entry.
+    LaunchedEffect(chromeVisible,focused,showSearch){
+        if(focused&&!showSearch&&!chromeVisible&&!afterMovement&&
+            !navigationPrefs.getBoolean("navigation_reveal_shown_v1",false)){
+            navigationPrefs.edit().putBoolean("navigation_reveal_shown_v1",true).apply()
+            android.widget.Toast.makeText(activity,
+                "Tap empty space or swipe inward just inside either edge for navigation.",
+                android.widget.Toast.LENGTH_LONG).show()
         }
     }
     @Composable fun ContextActions(){
@@ -873,7 +902,8 @@ private fun NexusHome(
                                         }})
                                 }
                                 else->{
-                                    DropdownMenuItem(text={Text("Models and learning")},onClick={done{openSpecialist("Core:PluginManager")}})
+                                    DropdownMenuItem(text={Text("Learn and create in Astra")},onClick={done{select("Astra","Executables")}})
+                                    DropdownMenuItem(text={Text("Installed model tools")},onClick={done{openSpecialist("Core:PluginManager")}})
                                     DropdownMenuItem(text={Text("Knowledge")},onClick={toolGroup="knowledge"})
                                     DropdownMenuItem(text={Text("Processing tools")},onClick={toolGroup="processing"})
                                 }
@@ -901,8 +931,12 @@ private fun NexusHome(
                                 else->downloadingContext
                             },resume=true)
                         }
-                    },modifier=Modifier.size(48.dp)){
-                        NexusActionMark(mark,if(target==destination)NexusVisual.silver else NexusVisual.muted,23,target)
+                    },modifier=Modifier.size(48.dp).semantics{
+                        selected=target==destination
+                        stateDescription=if(target==destination)"Selected · open sections" else "Switch workspace"
+                    }){
+                        NexusActionMark(mark,if(target==destination)NexusVisual.accent else NexusVisual.muted,23,
+                            if(target=="Downloading")"Downloads" else target)
                     }
                     if(target==destination)DropdownMenu(expanded=showMore,onDismissRequest={showMore=false}){
                         contexts.getValue(target).forEach{choice->
@@ -937,22 +971,39 @@ private fun NexusHome(
                 // take a consumed horizontal page swipe or a two-finger zoom.
                 val fromLeft=down.position.x
                 val edge=minOf(fromLeft,size.width-fromLeft)
-                if(edge<24.dp.toPx()||edge>56.dp.toPx())return@awaitEachGesture
+                val swipeZone=!(edge<24.dp.toPx()||edge>56.dp.toPx())
                 val direction=if(fromLeft<size.width/2f)1f else -1f
+                var still=true
                 while(true){
                     val event=awaitPointerEvent(PointerEventPass.Final)
                     val point=event.changes.singleOrNull()?:break
-                    if(point.id!=down.id||!point.pressed||point.isConsumed)break
+                    if(point.id!=down.id||point.isConsumed)break
                     val delta=point.position-down.position
+                    if(delta.getDistance()>viewConfiguration.touchSlop)still=false
+                    if(!point.pressed){
+                        // Never double-dispatch an ordinary tap to the chrome
+                        // and an item, nor interpret a cancelled drag as a tap.
+                        if(still&&!down.isConsumed&&event.type==androidx.compose.ui.input.pointer.PointerEventType.Release&&
+                            point.uptimeMillis-down.uptimeMillis in 0L until viewConfiguration.longPressTimeoutMillis)
+                            requestChrome()
+                        break
+                    }
+                    if(!swipeZone&&!still)break
                     if(kotlin.math.abs(delta.y)>24.dp.toPx())break
-                    if(direction*delta.x>=48.dp.toPx()){requestChrome();break}
+                    if(swipeZone&&direction*delta.x>=48.dp.toPx()){requestChrome();break}
                 }
             }
         }
-        .semantics{customActions=listOf(CustomAccessibilityAction("Open navigation"){
-            if(showSearch)closeFolderSearch()
-            requestChrome();showTools=false;showMore=true;true
-        })}){
+        .semantics{customActions=buildList{
+            add(CustomAccessibilityAction("Open navigation"){
+                if(showSearch)closeFolderSearch()
+                requestChrome();showTools=false;toolGroup="";showMore=true;true
+            })
+            if(destination!="Astra")add(CustomAccessibilityAction("Open current view options"){
+                if(showSearch)closeFolderSearch()
+                requestChrome();showMore=false;toolGroup="";showTools=true;true
+            })
+        }}){
         val stackedChrome=destination!="Astra"&&maxWidth<(if(hasSearchAction)312.dp else 264.dp)
         val transientBottom=when{
             showSearch||!chromeVisible->0.dp

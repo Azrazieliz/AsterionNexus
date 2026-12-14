@@ -18,6 +18,7 @@ internal object NexusCreativeMedia {
     private val pins=listOf("profile","namespace","sha256","revision","manifestChunk")
     fun mime(profile:String)=when(profile){
         "E01","E02"->"image/png"
+        "E03"->"model/gltf-binary"
         "E04"->"video/quicktime"
         "E05","E06"->"audio/wav"
         "E07"->"text/plain"
@@ -146,6 +147,13 @@ internal object NexusCreativeMedia {
                 detail.put("knowledge",dependencies(native.getJSONArray("rules")))
                 if(native.has("source"))detail.put("editedSource",native.getString("source").also{require(p.sha.matches(it))})
             }
+            "E03"->{
+                require(native.getString("revision")==saved.revision&&native.getString("executable")==saved.producer)
+                val view=NexusCreativeSurface.inspect(file,saved.sha,native){signal.throwIfCanceled()}
+                for(k in view.format.keys())format.put(k,view.format.get(k))
+                detail.put("surface",view.detail)
+                sha=view.digest(file){signal.throwIfCanceled()}
+            }
             "E05","E06"->{
                 val sound=E04Sound.approve(c,saved,signal)
                 format.put("sampleRate",sound.rate).put("channels",sound.channels).put("encoding","pcm24le").put("loop",false)
@@ -167,7 +175,9 @@ internal object NexusCreativeMedia {
                 require(letters>0)
                 format.put("encoding","UTF-8").put("locale","unverified").put("markup","plain")
                 detail.put("utf16Units",letters)
-                    .put("dependencyCoverage","retained Writing edition only; no reusable inference dependency claimed")
+                if(native.optString("schema")=="nexus.writing-sequence/1")
+                    detail.put("knowledge",dependencies(native.getJSONArray("knowledge")))
+                else detail.put("dependencyCoverage","retained Writing edition only; no reusable inference dependency claimed")
             }
             "E04"->{
                 val pin=NexusIntegratedExecutables.retainedBinding(c,"E04",saved.producer)

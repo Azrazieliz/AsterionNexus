@@ -1526,32 +1526,65 @@ public final class FgTeraboxClient {
     }
 
     /** Per-descriptor link: never reuse a path-only or unpinned cache entry. */
-    final class IndexedRange {
+    final class IndexedRange implements AutoCloseable {
         private final FgIndexedDocument id;
         private final String scope;
+        private final FgIndexedWindows windows;
+        private final android.os.CancellationSignal signal;
+        private FgIndexedWindows.Lease lease;
         private Link current;
-        IndexedRange(FgIndexedDocument id,String scope)throws IOException{
+        private URL verifiedRoute;
+        private boolean closed;
+        IndexedRange(FgIndexedDocument id,String scope,FgIndexedWindows windows,
+                     android.os.CancellationSignal signal)throws IOException{
             requireScope(scope);
             if(id.scope!=null&&!id.scope.equals(scope))throw new IOException("Indexed account changed");
-            this.id=id;this.scope=scope;
+            this.id=id;this.scope=scope;this.windows=windows;this.signal=signal;
         }
-        private String live(boolean renew)throws Exception{
+        private void requireAccess()throws IOException{
+            if(closed||Thread.currentThread().isInterrupted()||(signal!=null&&signal.isCanceled()))
+                throw new InterruptedIOException("Indexed read cancelled");
             requireScope(scope);
+        }
+        private URL live(boolean renew)throws Exception{
+            requireAccess();
             long now=android.os.SystemClock.elapsedRealtime();
-            if(!renew&&current!=null&&now-current.timestamp<180000L)return current.url;
+            if(!renew&&current!=null&&now>=current.timestamp&&now-current.timestamp<180000L)
+                return verifiedRoute==null?new URL(current.url):verifiedRoute;
             current=null;
+            verifiedRoute=null;
             JSONObject details=fileDetails(id.path);
-            requireScope(scope);
-            if(!"0".equals(details.optString("isdir","")))throw new IOException("Indexed file required");
-            id.requireMatching(scope,details.optString("path",""),details.optString("fs_id",""),
-                details.optString("size",""),details.optString("server_mtime",""),details.optString("md5",""));
+            requireAccess();
+            try{
+                if(!"0".equals(details.optString("isdir","")))throw new IOException("Indexed file required");
+                id.requireMatching(scope,details.optString("path",""),details.optString("fs_id",""),
+                    details.optString("size",""),details.optString("server_mtime",""),details.optString("md5",""));
+            }catch(IOException changed){
+                if(lease!=null)lease.invalidate();
+                throw changed;
+            }
             String url=details.optString("dlink","");
             if(!url.startsWith("https://"))throw new IOException("Indexed stream unavailable");
+            URL resolved=new URL(url);
+            if(lease==null)lease=windows.join(id);
             current=new Link(url,now);
-            return url;
+            return resolved;
         }
-        byte[] read(long offset,int requested)throws Exception{
-            return readRange(id.path,offset,requested,id.size,null,this);
+        private String origin(URL url){
+            return url.getHost().toLowerCase(Locale.ROOT)+":"+(url.getPort()<0?443:url.getPort());
+        }
+        synchronized int copy(long offset,int stride,byte[] data,int start,int count)throws Exception{
+            // Even an in-memory hit requires this descriptor's live metadata and grant.
+            live(false);
+            int copied=lease.copy(offset,stride,data,start,count,this::requireAccess,
+                (position,length)->readRange(id.path,position,length,id.size,null,this));
+            requireAccess();
+            return copied;
+        }
+        @Override public synchronized void close(){
+            closed=true;current=null;verifiedRoute=null;
+            if(lease!=null)lease.close();
+            lease=null;
         }
     }
 
@@ -1566,15 +1599,19 @@ public final class FgTeraboxClient {
         long requestedEnd=offset+requested-1L;
         for(int attempt=0;attempt<2;attempt++){
             if(!scope.isEmpty())requireScope(scope);
-            URL url=new URL(indexed==null?liveLink(safe,revision,false):indexed.live(attempt>0));
+            URL url=indexed==null?new URL(liveLink(safe,revision,false)):indexed.live(indexed.current==null);
             for(int redirect=0;redirect<7;redirect++){
                 if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("Original range interrupted");
-                if(!"https".equalsIgnoreCase(url.getProtocol()))
+                if(!"https".equalsIgnoreCase(url.getProtocol())||url.getUserInfo()!=null||url.getHost().isEmpty())
                     throw new IOException("Insecure TeraBox range redirect");
                 if(!scope.isEmpty())requireScope(scope);
+                if(indexed!=null)indexed.requireAccess();
                 FgProviderRateGate.admit(app);
+                if(indexed!=null)indexed.requireAccess();
                 HttpURLConnection c=(HttpURLConnection)url.openConnection();
                 if(indexed!=null){
+                    String validator=indexed.lease.condition(indexed.origin(url));
+                    if(validator!=null)c.setRequestProperty("If-Match",validator);
                     c.setUseCaches(false);
                     c.setRequestProperty("Cache-Control","no-cache, no-transform");
                 }
@@ -1592,6 +1629,16 @@ public final class FgTeraboxClient {
                 try{
                     int status=c.getResponseCode();
                     if(status==429)throw FgProviderRateGate.throttle(app,c.getHeaderField("Retry-After"));
+                    if(indexed!=null&&status==412){
+                        indexed.lease.invalidate();
+                        throw new IOException("Indexed original changed; reopen the file");
+                    }
+                    if(indexed!=null&&attempt==0&&(status==502||status==503||status==504)){
+                        if(c.getHeaderField("Retry-After")!=null)
+                            throw FgProviderRateGate.throttle(app,c.getHeaderField("Retry-After"));
+                        indexed.verifiedRoute=null;
+                        break;
+                    }
                     if(status>=300&&status<400){
                         String location=c.getHeaderField("Location");
                         if(location==null||location.isEmpty())throw new IOException("Missing redirect");
@@ -1600,7 +1647,7 @@ public final class FgTeraboxClient {
                     }
                     if(expiredLinkStatus(status)&&attempt==0){
                         if(indexed==null){synchronized(linkCache){linkCache.remove(linkKey(safe,revision));}}
-                        else indexed.current=null;
+                        else {indexed.current=null;indexed.verifiedRoute=null;}
                         break;
                     }
                     if(indexed!=null&&status==200&&(requested!=expectedLength||c.getContentLengthLong()!=expectedLength))
@@ -1633,6 +1680,25 @@ public final class FgTeraboxClient {
                             throw new IOException("Cloud original extent changed");
                         if(declared>=0)required=Math.min(required,declared);
                     }
+                    if(indexed!=null){
+                        indexed.requireAccess();
+                        byte[] exact=new byte[requested];
+                        try(InputStream in=c.getInputStream()){
+                            int read=0;
+                            while(read<requested){
+                                indexed.requireAccess();
+                                int n=in.read(exact,read,Math.min(65536,requested-read));
+                                if(n<=0)throw new IOException("Indexed range ended prematurely");
+                                read+=n;
+                            }
+                            if(c.getContentLengthLong()<0&&in.read()!=-1)
+                                throw new IOException("Indexed range exceeded the expected tail");
+                        }
+                        indexed.requireAccess();
+                        indexed.lease.acceptValidator(indexed.origin(url),c.getHeaderField("ETag"));
+                        indexed.verifiedRoute=url;
+                        return exact;
+                    }
                     try(InputStream in=c.getInputStream();
                         ByteArrayOutputStream bytes=new ByteArrayOutputStream(requested)){
                         byte[] buffer=new byte[32768];
@@ -1651,6 +1717,11 @@ public final class FgTeraboxClient {
                         if(!scope.isEmpty())requireScope(scope);
                         return bytes.toByteArray();
                     }
+                }catch(SocketTimeoutException|SocketException transientError){
+                    if(indexed==null||attempt!=0)throw transientError;
+                    indexed.requireAccess();
+                    indexed.verifiedRoute=null;
+                    break;
                 }finally{c.disconnect();}
             }
         }

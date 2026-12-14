@@ -131,6 +131,9 @@ object NexusVideoExport {
         require(profile.omitOtherTracks||sources.none{it.otherTracks>0}){"Explicitly acknowledge subtitles/other tracks retained in originals"}
         val selected=clips.zip(sources).map{(clip,source)->NexusTrackMapping.resolve(source.audioTracks.map{it.index},clip.audioTrack,profile.mute)}
         val hasAudio=selected.any{it>=0}
+        // Reopened legacy automatic plans must obey current language selection
+        // as well. Manual exports confirm mismatched tracks in the editor.
+        if(!ownerEdit && hasAudio && inputs.size>1)NexusEpisodeLanguage.requireCoherent(sources,selected)
         val edl=JSONArray()
         clips.forEachIndexed{i,clip->edl.put(JSONObject().put("sha256",clip.sha).put("start_ms",clip.startMs).put("end_ms",clip.endMs).put("audio_track",selected[i]))}
         val spec=JSONObject().put("version",2).put("title",title).put("clips",edl)

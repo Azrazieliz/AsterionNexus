@@ -28,6 +28,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -176,6 +178,7 @@ class NexusControlLibraryConsentActivity : ComponentActivity() {
                     Text(feedback.getString("diagnostics")+"\nObserved: "+feedback.getString("observed")+
                         "\nViolated: "+feedback.getString("violated")+"\nRequested change: "+feedback.getString("correction"))
                 }
+                if (q.profile == "E03") Text("The mesh shares the full left reference image as a texture, including any visible background. Camera calibration and private receipt fields are removed. Check image rights before continuing.")
                 Text("Check the local project and your rights to deliver the content. Only results saved under that project are eligible. Nothing runs, trains or writes into your project.")
                 for ((id, label) in offer.local) OutlinedButton(enabled = !busy, onClick = {
                     local = id; selected = null; error = ""
@@ -203,6 +206,8 @@ class NexusControlLibraryConsentActivity : ComponentActivity() {
                     val output = picked.output
                     Text(ControlApprovalDetails.label(picked.saved.name) + "\n" + output.mime + " · " +
                         output.file.length() + " bytes\n" + output.sha)
+                    NexusResultPreview(picked.saved,compact = true)
+                    val surfaceAllowed = if (q.profile == "E03") TextureDisclosure(output, !busy) else true
                     Text("Control receives these generation and dependency facts, in addition to the signed brief and the file. No source recordings, executable bytes, project paths or credentials.")
                     val facts = remember(picked) { output.detail.toString(2) }
                     var page by remember(picked) { mutableIntStateOf(0) }
@@ -211,8 +216,8 @@ class NexusControlLibraryConsentActivity : ComponentActivity() {
                         TextButton(enabled = page > 0, onClick = { page -= 2048 }) { Text("Previous") }
                         TextButton(enabled = page + 2048 < facts.length, onClick = { page += 2048 }) { Text("More facts") }
                     }
-                    Button(enabled = !busy, onClick = { confirm = true }) { Text("Review delivery") }
-                    if (confirm) AlertDialog(
+                    Button(enabled = !busy && surfaceAllowed, onClick = { confirm = true }) { Text("Review delivery") }
+                    if (confirm && surfaceAllowed) AlertDialog(
                         onDismissRequest = { confirm = false },
                         title = { Text("Allow this delivery?") },
                         text = { Text(q.project+" · "+body.getString("name")+"\n"+output.sha+
@@ -623,4 +628,41 @@ private fun ControlLibraryPane(title: String, subtitle: String, content: @Compos
         HorizontalDivider()
         content()
     }
+}
+
+/** A mesh thumbnail alone is not sufficient disclosure of a full embedded image. */
+@Composable
+private fun TextureDisclosure(output: NexusCreativeMedia.Asset, enabled: Boolean): Boolean {
+    var sample by remember(output) { mutableStateOf<android.graphics.Bitmap?>(null) }
+    var accepted by remember(output) { mutableStateOf(false) }
+    var failed by remember(output) { mutableStateOf(false) }
+    LaunchedEffect(output) {
+        try {
+            sample = withContext(Dispatchers.IO) {
+                val w = output.format.getInt("textureWidth")
+                val h = output.format.getInt("textureHeight")
+                val options = android.graphics.BitmapFactory.Options().apply {
+                    inScaled = false
+                    inSampleSize = 1
+                    while (maxOf(w, h) / inSampleSize > 768) inSampleSize *= 2
+                }
+                output.file.inputStream().use { source ->
+                    source.channel.position(output.detail.getJSONObject("surface").getLong("pngOffset"))
+                    requireNotNull(android.graphics.BitmapFactory.decodeStream(source, null, options))
+                }
+            }
+        } catch (e: CancellationException) { throw e }
+        catch (_: Exception) { failed = true }
+        catch (_: OutOfMemoryError) { failed = true }
+    }
+    if (failed) Text("Cannot display the embedded image. Sharing is unavailable.", color = MaterialTheme.colorScheme.error)
+    sample?.let {
+        androidx.compose.foundation.Image(it.asImageBitmap(), "Full embedded texture, reduced for review",
+            modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp))
+        Row {
+            androidx.compose.material3.Checkbox(accepted, { accepted = it }, enabled = enabled)
+            Text("Allow the full-resolution left reference image to travel with this mesh, including the background.")
+        }
+    }
+    return accepted && sample != null
 }

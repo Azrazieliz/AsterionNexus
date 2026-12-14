@@ -200,6 +200,19 @@ single-line strings, `name` a logical token matching
   color `unprofiled-rgba8`, scale `native-pixels`. Only the inventoried
   canvas profile without ancillary metadata passes the CRC, stream and
   full decompressed raster checks. No claimed ICC space or automatic UI size.
+- E03 rectified observed surface: format `model/gltf-binary`, version
+  `2.0`, unit `meter`, axes `RH +X right +Y up -Z view`, topology
+  `triangles`, lod 0, skin false, morph false, collision false, textureWidth,
+  textureHeight, uv `TEXCOORD_0`, material `baked-display-baseColor`, color
+  `unprofiled-rgba8`. A single static primitive. The embedded PNG covers
+  the full left display image (including backgrounds); the consent screen
+  calls this out. No metadata, calibration values or original identities
+  are projected from the private extras. A vetted replacement JSON chunk
+  preserves the binary layout. Each read is sealed on the projected bytes.
+  The signed receipt supplies observed bounds, triangle and vertex counts,
+  digests of the interleaved vertices, index stream and texture. Preserve
+  winding and UVs. These are open observed patches, not guaranteed solids,
+  canonical Characters, independent materials, skeletons or collision hulls.
 - E04 timed Director output: format `video/quicktime`, width, height, fps,
   codec `png+sowt`, channels 2 and sampleRate. Choose the retained picture
   belonging to the timed movie. The output is the actual multiplexed movie
