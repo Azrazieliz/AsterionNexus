@@ -17,7 +17,7 @@ import org.json.JSONObject
 @Composable
 internal fun NexusJointActivationUi(profile:String,spec:JSONObject,idle:Boolean,
                                   persist:((CancellationSignal)->JSONObject)->Unit){
-    if(profile=="E09")return // Creator emits Knowledge; it does not consume this form input.
+    if(profile=="E09"){NexusCompositionControlUi(spec,idle,persist);return}
     val c=LocalContext.current.applicationContext
     val binding=spec.optJSONObject("jointKnowledge")
     fun pins(side:String):Map<String,String>{
@@ -86,5 +86,57 @@ internal fun NexusJointActivationUi(profile:String,spec:JSONObject,idle:Boolean,
             val old=JSONObject(before);val next=JSONObject(after)
             persist{signal->NexusJointActivation.propose(c,profile,spec,old,next,signal)}
         }){Text("Save selection before freezing")}
+    }
+}
+
+@Composable
+private fun NexusCompositionControlUi(spec:JSONObject,idle:Boolean,persist:((CancellationSignal)->JSONObject)->Unit){
+    val c=LocalContext.current.applicationContext
+    val marker=spec.optJSONObject(NexusCreatorReview.FIELD)
+    var show by remember(spec){mutableStateOf(false)}
+    var error by remember(spec){mutableStateOf("")}
+    var consumer by remember(spec){mutableStateOf<NexusPrivateReviewSource.Binding?>(null)}
+    var rows by remember(spec){mutableStateOf<List<JSONObject>?>(null)}
+    var selected by remember(spec){mutableStateOf<JSONObject?>(null)}
+    var page by remember(spec){mutableIntStateOf(0)}
+    Text("Private Composition review",style=MaterialTheme.typography.titleSmall)
+    if(marker!=null){
+        Text("Illustration "+marker.getJSONObject("consumer").getString("sha256").take(12)+
+            " · competing Composition "+marker.getJSONObject("competing").getString("sha256").take(12))
+        Text("Both editions use the same Illustration file with no rule, the competing rule and the newly issued rule. No test file enters your Library.")
+    }
+    if(spec.optBoolean("automatic"))return
+    TextButton(enabled=idle,onClick={show=!show}){Text(if(show)"Close controls" else "Choose Illustration and a competing Composition")}
+    if(!show)return
+    LaunchedEffect(spec){
+        val signal=CancellationSignal()
+        try{
+            val (fixed,available)=withContext(Dispatchers.IO){
+                NexusCreatorReview.current(c,signal) to NexusKnowledgeFiles.history(c).filter{
+                    it.optString("profile")=="K03"&&it.optBoolean("visual")
+                }
+            }
+            consumer=fixed;rows=available
+        }catch(cancel:CancellationException){throw cancel}
+        catch(problem:Exception){error=problem.message?:"Could not open the retained comparisons."}
+        finally{signal.cancel()}
+    }
+    if(error.isNotEmpty())Text(error)
+    if(marker!=null)TextButton(enabled=idle,onClick={persist{NexusCreatorReview.propose(c,spec,null,null,it)}}){Text("Remove private issuance permission")}
+    val fixed=consumer?:return
+    Text("Keep Illustration "+fixed.sha.take(12)+" and its interpreter fixed throughout. Choose an independent rule whose sources do not overlap your new checks.")
+    val available=rows?:return
+    if(available.isEmpty())Text("Retain an independent Composition in File Creator first.")
+    if(page>0)TextButton(onClick={page--}){Text("Previous")}
+    for(row in available.drop(8*page).take(8)){
+        TextButton(enabled=idle,onClick={selected=row}){
+            Text((if(selected===row)"Selected: " else "")+NexusVisualKnowledge.label(row)+" · "+row.getString("sha256").take(12))
+        }
+    }
+    if((page+1)*8<available.size)TextButton(onClick={page++}){Text("More")}
+    Text("Each arm makes a real signed Composition in private evaluator storage, reopens it and compares Illustration outputs. Nothing is published or used for learning. Only ordinary first-edition studies are covered, not arbitrary Knowledge or artistic quality.")
+    val rival=selected
+    OutlinedButton(enabled=idle&&rival!=null,onClick={persist{NexusCreatorReview.propose(c,spec,fixed,checkNotNull(rival),it)}}){
+        Text("Approve private issuance and these controls before learning")
     }
 }

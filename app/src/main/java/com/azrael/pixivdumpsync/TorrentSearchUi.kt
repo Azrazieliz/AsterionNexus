@@ -6,7 +6,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import android.widget.Switch
-import android.content.Intent
+import com.asterion.nexus.NexusDescriptorPicker
 
 /** One visible, category-specific native torrent workflow across the main app. */
 object TorrentSearchUi {
@@ -63,30 +63,15 @@ object TorrentSearchUi {
                     status.text="Enter a magnet or direct .torrent URL"
                     return@action
                 }
-                ResourceDownloads.inspectTorrent(a,value,when(area){
-                    TorrentArea.GAMES->"Games"
-                    TorrentArea.BOOKS->"Books"
-                    TorrentArea.ADULT->"Videos"
-                }){message->if(status.isAttachedToWindow)status.text=message}
+                ResourceDownloads.inspectTorrent(a,value,NexusDescriptorPicker.folder(area)){message->if(status.isAttachedToWindow)status.text=message}
             },ui.lp(a,6))
         }
         // Metadata-only direct import is useful when a public magnet cache
         // has no descriptor and peer metadata would enter the native torrent
         // engine's device-safety hold. This opens Android's own file picker;
         // it does not transfer any pieces until files are selected.
-        card.addView(ui.action(a,"PREVIEW LOCAL .TORRENT FILE",false){
-            a.getSharedPreferences("asterion_torrent_search",0).edit()
-                .putString("local_torrent_target_folder",when(area){
-                    TorrentArea.GAMES->"Games"
-                    TorrentArea.BOOKS->"Books"
-                    TorrentArea.ADULT->"Videos"
-                }).apply()
-            a.startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply{
-                type="*/*"
-                addCategory(Intent.CATEGORY_OPENABLE)
-                putExtra(Intent.EXTRA_MIME_TYPES,arrayOf(
-                    "application/x-bittorrent","application/octet-stream"))
-            },5222)
+        card.addView(ui.action(a,"Preview local .torrent · "+NexusDescriptorPicker.folder(area),false){
+            NexusDescriptorPicker.pick(a,area)
         },ui.lp(a,7))
         val results=LinearLayout(a).apply{orientation=LinearLayout.VERTICAL}
         val records=ArrayList<CatalogHit>()

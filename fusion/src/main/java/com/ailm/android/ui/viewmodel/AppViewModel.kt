@@ -1167,7 +1167,8 @@ class AppViewModel : ViewModel() {
                 LibraryAutomationWorker.UNIQUE_WORK_NAME
             ).get().any { !it.state.isFinished }
             val controlStatus = StandaloneRuntime.automationStatus()["automation_status"]
-            val terminalControl=controlStatus in setOf("completed","failed","blocked","stopped","interrupted")
+            val terminalControl=controlStatus in setOf("completed","failed","blocked","stopped","interrupted",
+                "no_work","completed_with_errors","more_pending","review_pending")
             if (alreadyActive && (terminalControl || (resumeRequested && controlStatus in setOf("paused", "pausing")))) {
                 // Retire only stale/finishing terminal work or explicitly
                 // resumed paused work under the current generation guard.

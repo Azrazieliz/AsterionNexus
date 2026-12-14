@@ -50,7 +50,7 @@ class AutomationStartPolicyTest {
     }
 
     @Test fun completedAndFailedPassesReturnToOrdinaryDiscovery() {
-        for (status in listOf("idle", "no_work", "completed", "failed", "completed_with_errors", "interrupted")) {
+        for (status in listOf("idle", "no_work", "completed", "failed", "completed_with_errors", "interrupted","more_pending","review_pending")) {
             assertEquals(AutomationStartPolicy.BackgroundPlan(true, false, false),
                 AutomationStartPolicy.backgroundPlan(status, false, saved(forceAll = true, failedOnly = true)))
         }
@@ -109,5 +109,20 @@ class AutomationStartPolicyTest {
         assertEquals(AutomationStartPolicy.Decision.RUN,
             AutomationStartPolicy.decide(mapOf("ready" to true,
                 "deferred_knowledge_reconciliation" to true)))
+    }
+    @Test fun aReviewReferralIsNotCompletionOrAnOutstandingDecisionCount() {
+        assertEquals(2,AutomationStartPolicy.completed(7,1,1,3))
+        assertEquals(null,AutomationStartPolicy.completed(2,1,0,2))
+        assertEquals("review_pending",AutomationStartPolicy.finishStatus(7,7,0,0,true,3,11,0))
+        assertEquals("review_pending",AutomationStartPolicy.finishStatus(0,0,0,0,true,0,11,0))
+        assertEquals("more_pending",AutomationStartPolicy.finishStatus(6,6,0,0,true,0,0,1))
+        assertEquals("interrupted",AutomationStartPolicy.finishStatus(6,6,0,0,true,7,0,0))
+        val info=mapOf<String,Any>("automation_status" to "completed","automation_total" to 6,
+            "automation_processed" to 6,"automation_catalog_prepared" to true,"automation_failed" to 0,
+            "automation_skipped" to 0,"automation_review" to 3)
+        assertEquals("Checking processing results",AutomationStartPolicy.terminalTitle(info))
+        assertEquals("Review pending",AutomationStartPolicy.terminalTitle(info+("automation_pending_review_count" to 11)))
+        assertEquals("Review up to date",AutomationStartPolicy.terminalTitle(info+("automation_pending_review_count" to 0)))
+        assertEquals(null,AutomationStartPolicy.terminalTitle(info+("automation_status" to "queued")))
     }
 }

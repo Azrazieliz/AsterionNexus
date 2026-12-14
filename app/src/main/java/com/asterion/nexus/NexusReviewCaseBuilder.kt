@@ -143,6 +143,28 @@ internal fun NexusReviewCaseBuilder(profile:String,draft:NexusReviewDraft,idle:B
             }
         }
     }
+    val studies=rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()){files->
+        if(files.isEmpty()||draft.pending!="studies"||!idle)draft.pending=null
+        else {
+            val signal=CancellationSignal()
+            loading=signal
+            scope.launch{
+                try{
+                    require(files.size>=3){"Choose three or more original works."}
+                    val subjects=files.mapIndexed{i,uri->
+                        draft.notice="Checking study original "+(i+1)+" of "+files.size
+                        ("study"+i) to NexusReviewDraft.choose(c,uri,signal)
+                    }.toMap()
+                    if(draft.pending=="studies"){
+                        draft.sources=draft.sources.filterKeys{!it.startsWith("study")}+subjects
+                        draft.notice="Study originals selected. Their bytes will be rechecked before sealing."
+                    }
+                }catch(cancel:CancellationException){throw cancel}
+                catch(problem:Exception){draft.notice=if(signal.isCanceled)"Selection cancelled." else problem.message?:"Could not read these works."}
+                finally{if(loading===signal){loading=null;draft.pending=null}}
+            }
+        }
+    }
     DisposableEffect(draft){onDispose{loading?.cancel();if(loading!=null)draft.pending=null}}
     Text("Independent cases · "+draft.cases.size,style=main.titleMedium)
     Text("Drafts stay in memory until frozen. Finish before closing Results. Select only fresh, permitted references. No answers come from either edition.")
@@ -195,6 +217,15 @@ internal fun NexusReviewCaseBuilder(profile:String,draft:NexusReviewDraft,idle:B
                     },modifier=Modifier.fillMaxWidth(),label={Text(field.title)},enabled=enabled,
                         singleLine=!field.multiline,minLines=if(field.multiline)2 else 1,maxLines=if(field.multiline)6 else 1)
                 }
+            }
+            if(profile=="E09"&&draft.edition){
+                val subjects=draft.sources.filterKeys{it.startsWith("study")}.values
+                OutlinedButton(enabled=enabled,onClick={
+                    draft.pending="studies"
+                    try{studies.launch(arrayOf("image/*"))}
+                    catch(_:Exception){draft.pending=null;draft.notice="The Android document picker is unavailable."}
+                }){Text("Choose study originals · "+subjects.size+" selected")}
+                Text(subjects.joinToString(limit=4){it.name},style=main.bodySmall)
             }
             Button(enabled=enabled,onClick={
                 try{draft.add(form,variant);draft.expanded=false}

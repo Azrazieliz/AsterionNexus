@@ -213,11 +213,15 @@ internal object NexusPhoneReview {
                     plan.condition
                 }else "independent-family"
                 "E06"->if(row.has("target")&&case.getJSONArray("argument").length()==0)"automatic-speech" else if(case.getJSONArray("notes").length()==0)"speech" else "singing"
-                "E09"->case.getString("argument")
+                "E09"->if(row.has("study")){
+                    require(case.getString("argument")=="K03"&&row.getString("target")=="K03"&&
+                        row.getJSONObject("study").getLong("sourceBytes")>0)
+                    row.getString("condition").also{require(it in NexusCreatorReview.conditions)}
+                }else case.getString("argument")
                 else->"independent-family"
             }
             byCondition.getOrPut(condition){linkedSetOf()}.add(family)
-            if(profile=="E09"&&row.getJSONArray("target").rows().any{it.has("related")})relational.add(condition)
+            if(profile=="E09"&&!row.has("study")&&row.getJSONArray("target").rows().any{it.has("related")})relational.add(condition)
         }
         if(profile in setOf("E01","E02")&&rows.getJSONObject(0).has("canvas"))require(byCondition.keys==NexusVisualReview.conditions){
             "Include complete frame creation and protected edits"
@@ -232,7 +236,9 @@ internal object NexusPhoneReview {
             "Include known and unknown appearances as well as multiple visible subjects."
         }
         if(profile=="E06")require(byCondition.keys==if(rows.getJSONObject(0).has("target"))setOf("speech","singing","automatic-speech")else setOf("speech","singing"))
-        if(profile=="E09")require(relational==byCondition.keys){"Include a relational assertion for each chosen Knowledge kind"}
+        if(profile=="E09"&&rows.getJSONObject(0).has("study"))require(byCondition.keys==NexusCreatorReview.conditions){
+            "Include both retained and unfamiliar composition studies."
+        }else if(profile=="E09")require(relational==byCondition.keys){"Include a relational assertion for each chosen Knowledge kind"}
         require(byCondition.isNotEmpty()&&byCondition.values.all{it.size>=12}){"Use at least 12 independent families per condition"}
     }
     private fun job(c:Context,sha:String):AtomicFile{
@@ -297,7 +303,9 @@ internal object NexusPhoneReview {
             NexusNativeTaskOptions.positiveInteger(source.admission.resources,"output_bytes"))else 0L
         val inputMaximum=if(whole&&pin.profile=="E08")minOf(NexusIdentificationEvidence.maximum(c,pin,signal),
             NexusIdentificationEvidence.maximum(c,base,signal))else null
-        val rows=if(writing)NexusWritingReview.originals(text,textLimit)
+        val composition=if(whole&&pin.profile=="E09")q.getJSONObject("edition").getJSONObject("composition")else null
+        val rows=if(composition!=null)NexusSealedCases.compositions(c,pin,text,files,signal,chosen)
+            else if(writing)NexusWritingReview.originals(text,textLimit)
             else if(pin.profile=="E07")originals(text) else NexusSealedCases.originals(c,pin.profile,text,files,signal,whole,chosen,inputMaximum)
         if(inputMaximum!=null)NexusIdentificationReview.verify(rows,q.getJSONObject("edition"))
         protectCases(pin.profile,rows,history,true)
@@ -305,17 +313,40 @@ internal object NexusPhoneReview {
         val pcmBytes=rows.rows().fold(0L){total,row->Math.addExact(total,row.optLong("pcmBytes",0L))}
         val apngBytes=rows.rows().fold(0L){total,row->Math.addExact(total,row.optLong("apngBytes",0L))}
         val animation=if(whole&&pin.profile=="E04")NexusAnimationReview.allowance(c,base,pin,rows,signal) else null
-        val canvas=if(whole&&pin.profile in setOf("E01","E02"))NexusVisualReview.allowance(c,base,pin,rows,signal,memory) else null
+        // One new signed composition is retained per arm. Do not allocate
+        // file-size memory or borrow a later arm's storage. The same E01
+        // reads the complete target for absence, the rival and the new K03.
+        var issued=0L
+        var compositionReads=0L
+        val canvas=if(composition!=null){
+            val consumer=NexusCreatorReview.consumer(c,composition)
+            val rival=composition.getJSONObject("competing").getLong("bytes")
+            val budget=NexusVisualReview.allowance(c,consumer,consumer,rows,signal,memory)
+            val slots=Math.multiplyExact(arms.toLong(),rows.length().toLong())
+            val free=NexusPhoneBudget.spendable(root(c))-48*MIB-NexusVisualReview.scratch(rows)
+            issued=minOf(free/slots,NexusNativeTaskOptions.positiveInteger(old.admission.resources,"output_bytes"),
+                NexusNativeTaskOptions.positiveInteger(source.admission.resources,"output_bytes"))
+            require(issued>0){"Free space is required for the actual private K03 files and canvas scratch."}
+            val controls=Math.multiplyExact(Math.addExact(consumer.bytes,rival),Math.multiplyExact(12L,budget.passes))
+            val retained=Math.multiplyExact(issued,Math.addExact(slots,4L))
+            compositionReads=Math.addExact(controls,retained)
+            for(row in rows.rows()){
+                val study=row.getJSONObject("study").put("maximumBytes",issued)
+                val bytes=Math.addExact(study.getLong("sourceBytes"),Math.multiplyExact(2*MIB,study.getJSONArray("pages").length().toLong()))
+                compositionReads=Math.addExact(compositionReads,Math.multiplyExact(bytes,4L))
+            }
+            NexusVisualReview.Allowance(Math.multiplyExact(budget.passes,6L),Math.multiplyExact(budget.reads,6L))
+        }else if(whole&&pin.profile in setOf("E01","E02"))NexusVisualReview.allowance(c,base,pin,rows,signal,memory) else null
         val units=if(writing)NexusWritingReview.passes(rows)else canvas?.passes?:animation?.passes?:if(whole&&pin.profile=="E05")maxOf(NexusSoundReview.allowance(c,pin,rows,signal),
             NexusSoundReview.allowance(c,base,rows,signal)) else 1L
         val fileReads=Math.multiplyExact(Math.addExact(pin.bytes,base.bytes),Math.multiplyExact(6L,units))
         val originals=if(inputMaximum==null)0L else rows.rows().fold(0L){sum,row->Math.addExact(sum,row.getJSONObject("original").getLong("size"))}
         val mediaReads=Math.addExact(Math.multiplyExact(4L,originals),
             Math.addExact(Math.multiplyExact(2L,pcmBytes),Math.multiplyExact(8L,apngBytes)))
-        val reads=Math.addExact(Math.addExact(128*MIB+pages*2*MIB,mediaReads),Math.addExact(fileReads,canvas?.reads?:textLimit))
+        val reads=Math.addExact(Math.addExact(128*MIB+pages*2*MIB,mediaReads),Math.addExact(fileReads,Math.addExact(compositionReads,canvas?.reads?:textLimit)))
         val work=Math.addExact(Math.addExact(Math.multiplyExact(16_000_000_000L,units),Math.multiplyExact(reads,32L)),Math.multiplyExact(8192L,pcmBytes))
         val limits=JSONObject().put("work",Math.addExact(work,animation?.observationWork?:0L)).put("read_bytes",reads).put("memory_bytes",memory)
-            .put("output_bytes",Math.multiplyExact(16*MIB,units)).put("depth",128).put("branches",Math.multiplyExact(100000L,units))
+            .put("output_bytes",Math.addExact(issued,Math.multiplyExact(16*MIB,units))).put("depth",128).put("branches",Math.multiplyExact(100000L,units))
         q.put("target",target).put("producerTrust",source.admission.trust).put("budget",limits)
             .put("profile",pin.profile).put("operation","phoneReview").put("independentCustody",true)
             .put("evaluatorNamespace",issuer(key)).put("ledger",File(root(c),"ledger").path)
@@ -652,7 +683,9 @@ internal object NexusPhoneReview {
                 available(c,q.getJSONObject("budget").getLong("memory_bytes"))
                 val scratch=if(pin.profile=="E07"&&q.has("edition"))q.getJSONArray("cases").getJSONObject(0).getLong("textBytes")
                     else NexusVisualReview.scratch(q.getJSONArray("cases"))
-                check(NexusPhoneBudget.spendable(root(c))>=48*MIB+scratch){"Preserve space for private review scratch and the next ledger transaction"}
+                val issuance=if(pin.profile=="E09"&&q.has("edition"))q.getJSONArray("cases").getJSONObject(0)
+                    .getJSONObject("study").getLong("maximumBytes")else 0L
+                check(NexusPhoneBudget.spendable(root(c))>=Math.addExact(48*MIB+scratch,issuance)){"Preserve space for private review scratch and the next ledger transaction"}
                 state.put("remaining",state.getInt("remaining")-1)
                 save(file,state)
                 val result=keys.observe(c,q,signal)
@@ -691,7 +724,7 @@ internal fun NexusPhoneReviewUi(pin:NexusPrivateReviewSource.Binding,refresh:sus
     val draft=rememberNexusReviewDraft(pin)
     val whole=draft.edition
     val batch=remember(draft.cases){draft.submission()}
-    val media=profile in setOf("E01","E02","E05","E06","E08")||whole&&profile=="E04"
+    val media=profile in setOf("E01","E02","E05","E06","E08")||whole&&profile in setOf("E04","E09")
     var route by remember(pin.sha){mutableStateOf(false)}
     var bulkText by remember(pin.sha){mutableStateOf("")}
     var bulkFiles by remember(pin.sha){mutableStateOf(emptyList<Uri>())}
@@ -779,6 +812,7 @@ internal fun NexusPhoneReviewUi(pin:NexusPrivateReviewSource.Binding,refresh:sus
         else if(profile=="E07")"Family ⇥ premise ⇥ plan ⇥ statement ⇥ entailed / contradicted / unknown. Include all labels."
         else if(whole&&profile in setOf("E01","E02"))NexusVisualReview.guide
         else if(whole&&profile=="E03")"Family ⇥ original request ⇥ expected instruction ⇥ construction ⇥ width height depth cx cy cz area. Subtract the bounding minimum from the vertex centroid and divide by the longest side. Divide surface area by that side squared."
+        else if(whole&&profile=="E09")NexusCreatorReview.guide
         else if(whole&&profile=="E08")NexusIdentificationReview.guide
         else if(whole&&profile=="E04")NexusAnimationReview.guide
         else if(whole&&profile=="E05")NexusSoundReview.guide
@@ -796,7 +830,9 @@ internal fun NexusPhoneReviewUi(pin:NexusPrivateReviewSource.Binding,refresh:sus
             else "Requires no loss of a correct answer and compares half Brier loss."
         "E08"->if(whole)"Use original images, not crops from the Character roster. Cover each approved Character, unfamiliar out-of-roster subjects, and scenes containing several subjects. Label all visible cells left to right from the top of the original image. Use a different symbol per subject. Whole-image appearance comparisons are not proof of identity or calibration."
             else "Enter a normalized box, ‘absent’ for a negative image, or a grid such as ‘mask 000/011/0?1’. Label background 0, foreground 1 and uncertain areas ?. Each format needs 12 independent families. These checks cover localization only."
-        else->"Include a relational assertion for each chosen Knowledge kind. Checks proposals, not downstream Knowledge behavior."
+        "E09"->if(whole)"Use wholly independent studies with at least three opaque originals each. For familiar layouts use new examples; also include unfamiliar layouts. Keep every Illustration target separate (at least one megapixel). Each privately issued K03 must beat absence and the frozen competing K03 through the same Illustration edition. No Library publication or broader Knowledge qualification."
+            else "Include a relational assertion for each chosen Knowledge kind. Checks proposals, not downstream Knowledge behavior."
+        else->error("Unavailable qualification")
     })
     if(!draft.bulk)NexusReviewCaseBuilder(profile,draft,active==null)
     else{
@@ -825,10 +861,11 @@ internal fun NexusPhoneReviewUi(pin:NexusPrivateReviewSource.Binding,refresh:sus
                 "E05"->if(whole)runCatching{NexusSoundReview.plan(parts[3].trim(),parts[4].trim()).condition}
                     .getOrDefault("invalid sound schedule") else "families"
                 "E06"->if(whole&&parts.getOrNull(3).isNullOrBlank())"automatic-speech" else if(parts.getOrNull(if(whole)4 else 3).isNullOrBlank())"speech" else "singing"
-                "E09"->parts.getOrNull(2)?.trim().orEmpty()
+                "E09"->parts.getOrNull(if(whole)3 else 2)?.trim().orEmpty()
                 else->"families"
             }}.mapValues{(_,cases)->cases.map{it.first().trim().lowercase().replace(Regex("\\s+")," ")}.distinct().size}.toMutableMap()
             if(profile in setOf("E01","E02")&&whole)NexusVisualReview.conditions.forEach{counts.putIfAbsent(it,0)}
+            if(profile=="E09"&&whole)NexusCreatorReview.conditions.forEach{counts.putIfAbsent(it,0)}
             if(profile=="E08"&&whole)NexusIdentificationReview.conditions.forEach{counts.putIfAbsent(it,0)}
             if(profile=="E07"&&whole)listOf(NexusWritingReview.report,NexusWritingReview.revision).forEach{counts.putIfAbsent(it,0)}
             if(profile=="E04"&&whole)NexusAnimationReview.conditions.forEach{counts.putIfAbsent(it,0)}

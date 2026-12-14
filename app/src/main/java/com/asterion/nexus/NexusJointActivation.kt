@@ -23,7 +23,7 @@ internal object NexusJointActivation {
     private const val FIELD="jointKnowledge"
     private const val SCHEMA="nexus.production-knowledge-pair/1"
     private const val CHANGED="nexus.production-knowledge-pair/2"
-    internal fun changesAllowed(profile:String)=profile=="E01"||profile=="E02"||profile=="E03"||profile=="E04"||profile=="E05"||profile=="E06"||profile=="E07"||profile=="E08"
+    internal fun changesAllowed(profile:String)=profile=="E01"||profile=="E02"||profile=="E03"||profile=="E04"||profile=="E05"||profile=="E06"||profile=="E07"||profile=="E08"||profile=="E09"
     private fun matched(profile:String,selection:JSONObject?,old:JSONObject,next:JSONObject){
         if(selection?.optString("schema")!=CHANGED)return
         require(changesAllowed(profile))
@@ -134,12 +134,20 @@ internal object NexusJointActivation {
     fun requirePair(c:Context,profile:String,report:JSONObject,old:JSONObject,next:JSONObject,
                     verified:JSONObject,signal:CancellationSignal){
         val scope=verified.getJSONArray("scope")
-        require((0 until scope.length()).any{scope.getString(it)==operation(profile)}){
+        val spec=report.getJSONObject("frozenCases")
+        val creator=profile=="E09"&&spec.has(NexusCreatorReview.FIELD)
+        val role=if(creator)NexusCreatorReview.ROLE else operation(profile)
+        require((0 until scope.length()).any{scope.getString(it)==role}){
             "A qualified specialist check cannot activate the complete production operation"
         }
-        val selection=pair(report.getJSONObject("frozenCases"))
+        val selection=pair(spec)
         val left=expected(c,profile,old,selection?.getJSONObject("before"),signal)
         val right=expected(c,profile,next,selection?.getJSONObject("after"),signal)
+        if(creator){
+            require(selection==null)
+            val controls=NexusCreatorReview.control(c,spec,signal)
+            NexusCreatorReview.pins(left,controls);NexusCreatorReview.pins(right,controls)
+        }
         // The original E07 external contract bound the self-contained
         // resolver through the producer pins only. Admit that exact layout
         // only for unchanged roots, never an asymmetric or changed pair.
@@ -162,7 +170,7 @@ internal object NexusJointActivation {
     fun development(c:Context,profile:String,spec:JSONObject,side:String):List<JSONObject>{
         require(side=="before"||side=="after")
         val selection=pair(spec)?:return emptyList()
-        if(profile=="E07"||profile=="E08")return emptyList()
+        if(profile=="E07"||profile=="E08"||profile=="E09")return emptyList()
         require(profile in setOf("E01","E02","E03","E04","E05","E06"))
         return roots(c,profile,selection.getJSONObject(side))
     }
@@ -185,9 +193,11 @@ internal object NexusJointActivation {
         require(p.same(actual,selection?.getJSONObject("before")?:JSONObject())){
             "The previous arm must use the exact operational Knowledge selection"
         }
+        val controls=if(profile=="E09")NexusCreatorReview.control(c,spec,signal)else null
         fun arm(owner:JSONObject,side:String):JSONObject{
             val pins=selection?.getJSONObject(side)
             val vector=expected(c,profile,owner,pins,signal)
+            if(controls!=null)NexusCreatorReview.pins(vector,controls)
             val picked=if(profile=="E07"||profile=="E08")roots(c,profile,pins?:JSONObject())else development(c,profile,spec,side)
             val rules=NexusVisualKnowledge.production(c,profile,picked,signal)
             return JSONObject().put("dependencies",vector).put("operators",rules).apply{
@@ -225,6 +235,7 @@ internal object NexusJointActivation {
         matched(profile,selection,before,after)
         if(p.same(before,after))require(p.same(old,next)){"Same pins produced different Knowledge operators"}
         return JSONObject().put("baseline",old).put("candidate",next).put("suite",p.digest(spec))
+            .apply{if(controls!=null)put("composition",controls)}
     }
 
     fun proposals(c:Context,profile:String):List<JSONObject>{

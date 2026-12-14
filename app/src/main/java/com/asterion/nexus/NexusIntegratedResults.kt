@@ -48,7 +48,8 @@ internal object NexusIntegratedResults {
      * production observation. These outputs share one ceiling even if a
      * later object fails and the observer falls back to retaining the raw
      * result. Never take the producer or numerical allowance from its JSON. */
-    class Delivery(private val owner:NexusPrivateReviewSource.Binding,val project:String?=null){
+    class Delivery(private val owner:NexusPrivateReviewSource.Binding,val project:String?=null,
+                   val reviewedStudy:NexusMeasuredProduction.Route?=null){
         // Assigned before Knowledge publication; not a claim that either publication succeeded.
         val outputId:String=UUID.randomUUID().toString()
         var knowledgeBytes=0L

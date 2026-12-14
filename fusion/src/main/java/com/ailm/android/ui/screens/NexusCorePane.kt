@@ -23,6 +23,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.ailm.android.startup.AppBootstrap
 import com.ailm.android.runtime.StandaloneRuntime
+import com.ailm.android.runtime.AutomationStartPolicy
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.CancellationException
@@ -156,9 +157,9 @@ private fun NexusAutomationActivity(vm:AppViewModel,onRoute:(String)->Unit,activ
     val processed=count("processed")
     val failed=count("failed")
     val deferred=count("skipped")
-    val completed=(processed-failed-deferred-count("review")).coerceAtLeast(0)
+    val completed=AutomationStartPolicy.completed(processed,failed,deferred,count("review"))
     val current=count("current_image_id")
-    val reviews=count("pending_review_count")
+    val reviews=(info["automation_pending_review_count"] as? Number)?.toInt()?.takeIf{it>=0}
     var menu by remember{mutableStateOf(false)}
     var stopConfirm by remember{mutableStateOf(false)}
     var pendingRetry by rememberSaveable{mutableStateOf(false)}
@@ -185,22 +186,12 @@ private fun NexusAutomationActivity(vm:AppViewModel,onRoute:(String)->Unit,activ
            Column(Modifier.fillMaxWidth().padding(16.dp),verticalArrangement=Arrangement.spacedBy(10.dp)){
             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
                 Column(Modifier.weight(1f)){
-                    Text(when(status){
+                    Text(AutomationStartPolicy.terminalTitle(info) ?: when(status){
                         null->"Artwork automation"
                         "running"->"Organising artwork"
                         "queued"->"Processing queued"
                         "pausing"->"Finishing current file"
                         "paused"->"Processing paused"
-                        "completed"->when {
-                            info["automation_catalog_prepared"] == false -> "Catalogue preparation incomplete"
-                            total == 0 && processed == 0 -> "No eligible artwork in last run"
-                            processed != total || failed > 0 || deferred > 0 -> "Unresolved processing"
-                            count("review") > 0 -> "Processing pass finished; Review pending"
-                            completed > 0 -> "Processing complete"
-                            else -> "No completed artwork"
-                        }
-                        "no_work"->"No eligible artwork"
-                        "completed_with_errors"->"Finished with unresolved files"
                         "failed","blocked"->"Needs attention"
                         "stopped"->"Processing stopped"
                         "interrupted"->if(info["automation_catalog_prepared"]==false)
@@ -225,8 +216,8 @@ private fun NexusAutomationActivity(vm:AppViewModel,onRoute:(String)->Unit,activ
                 LinearProgressIndicator(progress={(processed.toFloat()/total).coerceIn(0f,1f)},
                     modifier=Modifier.fillMaxWidth().height(4.dp))
                 Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
-                    AutomationMetric("Completed",completed)
-                    AutomationMetric("Review",count("review"))
+                    if(completed!=null)AutomationMetric("Completed",completed)
+                    AutomationMetric("Referred",count("review"))
                     AutomationMetric("Failed",failed)
                     AutomationMetric("Deferred",deferred)
                 }
@@ -236,7 +227,9 @@ private fun NexusAutomationActivity(vm:AppViewModel,onRoute:(String)->Unit,activ
                 else Button(onClick={
                     if(paused)vm.resumeLibraryAutomation(context) else start()
                 }){Text(if(paused)"Resume" else if(waitingForSetup)"Queue organisation" else "Organise")}
-                if(reviews>0)TextButton(onClick={onRoute("Review")}){Text("Review $reviews")}
+                if(reviews==null||reviews>0)TextButton(onClick={onRoute("Review")}){
+                    Text(if(reviews==null)"Open Review" else "Review · $reviews pending")
+                }
                 else if(!ready&&!waitingForSetup&&status!=null)
                     TextButton(onClick={onRoute("Core:PluginManager")}){Text("Models")}
             }

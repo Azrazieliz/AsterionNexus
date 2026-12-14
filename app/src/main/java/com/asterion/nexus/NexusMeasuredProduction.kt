@@ -23,6 +23,8 @@ internal object NexusMeasuredProduction {
             "protect-timing-camera-coverage-and-regional-paths",NexusAnimationReview.conditions)
         "E05"->Domain("Sound · priority development and reprise","delivered-arrangement-path",
             "protect-stereo-window-continuation-and-return",NexusSoundReview.conditions)
+        "E09"->Domain("File Creator · new Illustration composition","issued-composition-usefulness",
+            "protect-consumer-and-beat-absence-and-competing-composition",NexusCreatorReview.conditions)
         "E08"->Domain("Identification · visible instances and Character appearances","visible-support-and-roster",
             "protect-instance-geometry-and-appearance-abstention",NexusIdentificationReview.conditions)
         "E07"->Domain("Writing · chronological report and revision","controlled-report-order-and-revision",
@@ -36,17 +38,18 @@ internal object NexusMeasuredProduction {
     // wrong control never falls through as broad acceptance.
     fun restricted(profile:String,contract:JSONObject):Boolean {
         val expected=domain(profile)?:return false
-        val role=NexusJointActivation.operation(profile)
+        val composition=profile=="E09"&&contract.getJSONObject("capabilities").has(NexusCreatorReview.ROLE)
+        val role=if(composition)NexusCreatorReview.ROLE else NexusJointActivation.operation(profile)
         require(contract.getString("profile")==profile&&contract.getString("activation")=="whole_revision")
         val cap=contract.getJSONObject("capabilities").getJSONObject(role)
         val checks=values(cap.getJSONArray("exactChecks"))
         val metrics=values(cap.getJSONArray("metrics"))
         val conditions=values(cap.getJSONArray("conditions"))
-        if(expected.metric !in metrics&&expected.check !in checks&&conditions!=expected.conditions)return false
+        if(!composition&&expected.metric !in metrics&&expected.check !in checks&&conditions!=expected.conditions)return false
         require(expected.metric in metrics&&expected.check in checks&&conditions.containsAll(expected.conditions)){
             "A partial production contract cannot broaden or substitute a measured operation"
         }
-        return conditions==expected.conditions||metrics.size==1||checks.size==1
+        return composition||conditions==expected.conditions||metrics.size==1||checks.size==1
     }
 
     data class Route(val pin:NexusPrivateReviewSource.Binding,val certificate:String,val general:String,val pins:JSONObject?){

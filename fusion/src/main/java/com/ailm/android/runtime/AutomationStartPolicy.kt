@@ -49,7 +49,8 @@ internal object AutomationStartPolicy {
                 forceAll = checkpoint["force_all"] == true,
                 failedOnly = checkpoint["failed_only"] == true,
             )
-            "idle", "no_work", "completed", "completed_with_errors", "failed", "interrupted" ->
+            "idle", "no_work", "completed", "completed_with_errors", "failed", "interrupted",
+            "more_pending", "review_pending" ->
                 BackgroundPlan(resetCheckpoint = true, forceAll = false, failedOnly = false)
             else -> null
         }
@@ -78,15 +79,54 @@ internal object AutomationStartPolicy {
         }
     }
 
-    /** Preserve existing durable terminal states and watchdog semantics;
-     * incomplete intake never certifies the entire catalogue as processed. */
-    fun finishStatus(total: Int, attempted: Int, failed: Int, deferred: Int, cataloguePrepared: Boolean): String =
-        when {
-            attempted != total || !cataloguePrepared -> "interrupted"
-            failed > 0 || deferred > 0 -> "completed_with_errors"
-            attempted == 0 -> "no_work"
-            else -> "completed"
+    /** Referrals count *images in this pass*. Pending Review counts the
+     * currently open decisions, including earlier passes and multiple issues
+     * on one image. A referral is neither a successful analysis nor proof
+     * that someone still has to make that decision. */
+    fun completed(attempted:Int,failed:Int,deferred:Int,referred:Int):Int? {
+        if(attempted<0 || failed<0 || deferred<0 || referred<0)return null
+        val n=attempted.toLong()-failed-deferred-referred
+        return if(n<0)null else n.toInt()
+    }
+
+    fun finishStatus(total:Int,attempted:Int,failed:Int,deferred:Int,cataloguePrepared:Boolean,
+                     referred:Int=0,pendingReview:Int=0,remaining:Int=0):String=when {
+        completed(attempted,failed,deferred,referred)==null || pendingReview<0 || remaining<0 -> "interrupted"
+        attempted!=total || !cataloguePrepared -> "interrupted"
+        failed>0 || deferred>0 -> "completed_with_errors"
+        remaining>0 -> "more_pending"
+        pendingReview>0 -> "review_pending"
+        attempted==0 -> "no_work"
+        else -> "completed"
+    }
+
+    /** Re-evaluate pending decisions on every heartbeat, even after a run
+     * has ended. Missing historic fields must not look like zero pending. */
+    fun terminalTitle(snapshot:Map<String,Any>):String? {
+        val status=snapshot["automation_status"]?.toString()
+        if(status !in setOf("completed","no_work","completed_with_errors","review_pending","more_pending"))
+            return null
+        fun count(name:String)=(snapshot["automation_"+name] as? Number)?.toInt()?.takeIf{it>=0}
+        val checking="Checking processing results"
+        val total=count("total") ?: return checking
+        val attempted=count("processed") ?: return checking
+        val failed=count("failed") ?: return checking
+        val deferred=count("skipped") ?: return checking
+        val referred=count("review") ?: return checking
+        if(snapshot["automation_catalog_prepared"]!=true)return "Catalogue reconciliation pending"
+        val live=count("pending_review_count") ?: return checking
+        return when {
+            completed(attempted,failed,deferred,referred)==null || attempted!=total -> "Processing needs reconciliation"
+            failed>0 || deferred>0 || status=="completed_with_errors" -> "Unresolved artwork"
+            status=="more_pending" && live>0 -> "More artwork and Review pending"
+            status=="more_pending" -> "More artwork to process"
+            live>0 -> "Review pending"
+            attempted==0 -> "No eligible artwork in last pass"
+            referred>0 || status=="review_pending" -> "Review up to date"
+            status=="no_work" -> "Processing needs reconciliation"
+            else -> "Last processing pass complete"
         }
+    }
 
     fun decide(readiness: Map<String, Any>): Decision = when {
         readiness["ready"] == true -> Decision.RUN

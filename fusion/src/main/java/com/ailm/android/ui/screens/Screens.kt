@@ -117,6 +117,7 @@ import com.ailm.android.R
 import com.ailm.android.startup.AppBootstrap
 import com.ailm.android.runtime.RoundSyncBridge
 import com.ailm.android.runtime.StandaloneRuntime
+import com.ailm.android.runtime.AutomationStartPolicy
 import com.ailm.android.runtime.FolderUriUtils
 import com.ailm.android.ui.components.AsterionEmptyState
 import com.ailm.android.ui.components.GalleryGlyph
@@ -4445,8 +4446,8 @@ private fun AiAutomationScreen(
     val ready = state.aiOverview["automation_readiness_ready"] == true
     val preparing = state.aiOverview["automation_readiness_state"] == "initializing" ||
         state.aiOverview["automation_readiness_deferred_knowledge_reconciliation"] == true
-    val pendingReviewCount = (state.aiOverview["automation_pending_review_count"] as? Number)?.toInt()
-        ?: state.reviewQueue.size
+    val pendingReviewCount = (state.aiOverview["automation_pending_review_count"] as? Number)?.toInt()?.takeIf { it>=0 }
+    val completedCount=AutomationStartPolicy.completed(processed,failed,skipped,review)
     val lastTaggingState = state.aiOverview["automation_last_tagging_state"]?.toString().orEmpty()
     val readinessMessage = state.aiOverview["automation_readiness_message"]?.toString().orEmpty()
     val progress = if (total > 0) (processed.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
@@ -4510,7 +4511,7 @@ private fun AiAutomationScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Text(
-                    when {
+                    AutomationStartPolicy.terminalTitle(state.aiOverview) ?: when {
                         !ready && preparing && !active && !paused -> "Preparing analysis"
                         !ready && !active && !paused -> "Needs attention"
                         status == "running" -> "Analyzing artwork"
@@ -4518,9 +4519,7 @@ private fun AiAutomationScreen(
                         status == "pausing" -> "Finishing current image"
                         status == "paused" -> "Paused"
                         status == "stopping" -> "Stopping"
-                        status == "no_work" || (status == "completed" && total == 0) -> "No eligible artwork"
-                        status == "completed" -> "Finished"
-                        status == "completed_with_errors" -> "Finished with unresolved items"
+                        status == "interrupted" -> "Processing needs reconciliation"
                         status == "failed" -> "Needs attention"
                         status == "stopped" -> "Stopped"
                         else -> "Ready when you are"
@@ -4544,12 +4543,11 @@ private fun AiAutomationScreen(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    AsterionMetric(
-                        value = (processed - failed - skipped).coerceAtLeast(0).toString(),
-                        label = "Analyzed",
+                    if(completedCount!=null && total>0)AsterionMetric(
+                        value=completedCount.toString(), label="Completed",
                     )
                     if (review > 0) Text(
-                        "$review of the analyzed items needed review in this run",
+                        "Sent to Review in this pass: $review",
                         style = MaterialTheme.typography.bodySmall,
                     )
                     if (failed > 0) Text("$failed failed", color = MaterialTheme.colorScheme.error)
@@ -4666,9 +4664,9 @@ private fun AiAutomationScreen(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            if (pendingReviewCount > 0) {
+            if (pendingReviewCount == null || pendingReviewCount > 0) {
                 TextButton(onClick = { onNavigate(AppDestination.ReviewQueue) }) {
-                    Text("Review $pendingReviewCount items")
+                    Text(if(pendingReviewCount==null)"Open Review" else "Review · $pendingReviewCount pending")
                 }
             }
             TextButton(onClick = { onNavigate(AppDestination.FolderBrowser) }) {

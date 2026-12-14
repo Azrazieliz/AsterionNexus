@@ -376,6 +376,67 @@ internal object NexusSealedCases {
         return Sheet(parsed,families,speech,singing,relational)
     }
 
+    /** Isolate both the lower-resolution working views and every native
+     * source survey. Neither a Library file nor the target raster is ever
+     * one of the study examples supplied to File Creator. */
+    fun compositions(c:Context,pin:NexusPrivateReviewSource.Binding,text:String,files:List<Uri>,signal:CancellationSignal,
+                     chosen:Map<String,String>?):JSONArray{
+        require(pin.profile=="E09"&&p.utf8(text).size<=MIB)
+        val byName=mutableMapOf<String,Uri>()
+        for(uri in files){
+            signal.throwIfCanceled()
+            require(byName.put(documentName(c,uri),uri)==null){"Choose works with distinct names."}
+        }
+        val lines=text.lineSequence().filter{it.isNotBlank()}.map{line->
+            val fields=line.split('\t').map(::normalized)
+            val entry=NexusCreatorReview.row(fields)
+            requiredText(fields.first(),254)
+            entry to fields.drop(7)
+        }.toList()
+        val counts=lines.groupBy{it.first.getString("condition")}
+        require(counts.keys==NexusCreatorReview.conditions&&counts.values.all{rows->
+            rows.map{identity(it.first.getString("family"))}.distinct().size>=12
+        }){"Include 12 independent families each of retained and unfamiliar compositions."}
+        val filenames=lines.flatMap{it.second}
+        require(filenames.size==filenames.toSet().size&&filenames.toSet()==byName.keys&&
+            (chosen==null||chosen.keys==byName.keys)){"Match each target and study filename to a different selected file."}
+        val seen=mutableSetOf<String>()
+        fun bind(name:String,sha:String){
+            require(p.sha.matches(sha)&&seen.add(sha)){"Composition studies and held targets require distinct originals."}
+            require(chosen==null||chosen.getValue(name)==sha){"An original changed after selection. Review the case again."}
+        }
+        val dir=mediaDirectory(c)
+        val rows=JSONArray()
+        for((entry,names) in lines){
+            NexusPhoneBudget.ready(c,signal)
+            val target=canvasOriginal(c,dir,byName.getValue(names.first()),entry.getJSONObject("canvas"),signal)
+            val digest=target.getString("sha256")
+            bind(names.first(),digest)
+            val rgba=target.getString("rgba")
+            require(rgba.length==8192&&rgba.chunked(8).all{it.endsWith("ff")}){"Choose an opaque Illustration reference."}
+            val projected=JSONObject().put("rgba",rgba).put("detail",target.getJSONObject("detail")).put("raw",target.getString("raw"))
+            entry.put("source",digest).put("media",persist(dir,JSONObject().put("target",projected),signal))
+            val views=JSONArray();val bank=JSONArray()
+            NexusVisualKnowledge.surveyInputs(c,pin,"K03",views,bank,names.drop(1).map{byName.getValue(it)},signal,true){}
+            require(bank.length()==names.size-1)
+            val pages=JSONArray().put(persist(dir,JSONObject().put("originals",views),signal))
+            var bytes=0L
+            for(group in (0 until bank.length()).chunked(8)){
+                val part=JSONArray()
+                for(i in group){
+                    val survey=bank.getJSONObject(i)
+                    val sha=survey.getString("sha256")
+                    bind(names[i+1],sha)
+                    bytes=Math.addExact(bytes,NexusRasterSurvey.original(c,sha,signal,true).length())
+                    part.put(survey)
+                }
+                pages.put(persist(dir,JSONObject().put("surveys",part),signal))
+            }
+            rows.put(entry.put("study",JSONObject().put("pages",pages).put("sourceBytes",bytes)))
+        }
+        return rows
+    }
+
     fun originals(c: Context, profile: String, text: String, files: List<Uri>, signal: CancellationSignal, whole: Boolean = false,
                   chosen:Map<String,String>?=null,observationMaximum:Long?=null): JSONArray {
         require(p.utf8(text).size <= MIB)

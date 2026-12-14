@@ -32,35 +32,55 @@ internal object TorrentVerifiedExport {
     /** Only the owner's on-screen confirmation may start publishing files. */
     fun request(a:android.app.Activity,id:String) {
         if(!jobPattern.matches(id))return
-        val status=runCatching {
-            File(root(a),"$id.status").readText()
-        }.getOrDefault("")
-        if(!status.contains("QUARANTINED")) {
-            android.widget.Toast.makeText(a,
-                "The selected torrent has not completed integrity checks",
-                android.widget.Toast.LENGTH_LONG).show()
-            return
-        }
-        android.app.AlertDialog.Builder(a)
-            .setTitle("Export verified torrent files?")
-            .setMessage("The selected files passed BitTorrent piece hashes and "+
-                "a preliminary filename/archive review. They have NOT been "+
-                "scanned for malware. An executable or game installer may "+
-                "still be dangerous. Copy selected files to your Downloads "+
-                "folder only if you trust their source. No file will be opened.")
-            .setNegativeButton("Keep quarantined",null)
-            .setPositiveButton("Export selected files"){_,_->
-                runCatching {
-                    a.startForegroundService(android.content.Intent(a,
-                        TorrentTransferService::class.java)
-                        .setAction(TorrentTransferService.EXPORT)
-                        .putExtra("job",id))
-                }.onFailure {
+        val app=a.applicationContext
+        kotlin.concurrent.thread(name="torrent-review-selection"){
+            val selection=runCatching{
+                check(!TorrentWorkLease.busy(app,id))
+                requireQuarantine(app,id)
+                TorrentRelease.selected(app,id)
+            }.getOrNull()
+            a.runOnUiThread{
+                if(a.isFinishing || a.isDestroyed)return@runOnUiThread
+                if(selection==null){
                     android.widget.Toast.makeText(a,
-                        "Unable to export selected torrent: "+it.message.orEmpty(),
+                        "No current verification receipt. Refresh Downloads and resume verification.",
                         android.widget.Toast.LENGTH_LONG).show()
+                    return@runOnUiThread
                 }
-            }.show()
+                val confirmation=selection.proof.confirmation()
+                val files=selection.files
+                val overview=files.take(4).joinToString("\n"){it.path.takeLast(100)}+
+                    if(files.size>4)"\n… and ${files.size-4} more" else ""
+                android.app.AlertDialog.Builder(a)
+                    .setTitle("Export ${files.size} selected files?")
+                    .setMessage(overview+"\n\nThe selected files passed BitTorrent piece hashes and "+
+                        "a preliminary filename/archive review. They have NOT been "+
+                        "scanned for malware. An executable or game installer may "+
+                        "still be dangerous. Copy selected files to Downloads only "+
+                        "if you trust their source. No file will be opened.")
+                    .setNegativeButton("Keep quarantined",null)
+                    .setPositiveButton("Export selected files"){_,_->
+                        runCatching {
+                            checkNotNull(a.startForegroundService(android.content.Intent(a,
+                                TorrentTransferService::class.java)
+                                .setAction(TorrentTransferService.EXPORT)
+                                .putExtra("job",id).putExtra("release",confirmation)))
+                        }.onFailure {
+                            android.widget.Toast.makeText(a,
+                                "Export not started. The selected files remain private.",
+                                android.widget.Toast.LENGTH_LONG).show()
+                        }
+                    }.show()
+            }
+        }
+    }
+
+    private fun requireQuarantine(c:Context,id:String){
+        val status=File(root(c),"$id.status")
+        require(status.isFile && TorrentTransfers.classifyStatus(
+            status.readText(),0L,0L,System.currentTimeMillis()) in setOf("QUARANTINED","EXPORTING")){
+            "Torrent is not a completed, quarantined original"
+        }
     }
 
     fun open(a:android.app.Activity,id:String) {
@@ -214,27 +234,16 @@ internal object TorrentVerifiedExport {
     /** Can only be invoked by the foreground service after the owner accepts
      * the real "not malware scanned" confirmation in the Activity.
      */
-    fun publish(c:Context,id:String,onProgress:(Int,Int)->Unit):Int {
+    fun publish(c:Context,id:String,confirmation:String,onProgress:(Int,Int)->Unit):Int {
         require(jobPattern.matches(id)){"Invalid torrent job"}
-        val root=root(c)
-        val status=File(root,"$id.status")
-        require(status.isFile && TorrentTransfers.classifyStatus(
-            status.readText(),0L,0L,System.currentTimeMillis())=="QUARANTINED"){
-            "Torrent is not a completed, quarantined original"
-        }
-        val review=File(root,"$id.security-review.txt")
-        require(review.isFile &&
-            review.readText().startsWith("UNTRUSTED - NOT CLEARED FOR RELEASE")){
-            "The selected originals have not completed the private review"
-        }
-        val manifest=JSONObject(File(root,"$id.manifest.json").readText())
-            .getJSONArray("files")
+        requireQuarantine(c,id)
+        val selected=TorrentRelease.selected(c,id,confirmation)
         val prefs=c.getSharedPreferences("torrent_transfers",Context.MODE_PRIVATE)
-        val selected=prefs.getString("job_indices_$id","").orEmpty().split(',')
-            .filter{it.isNotBlank()}.map{it.toInt()}.distinct().sorted()
-        require(selected.isNotEmpty() && selected.all{it in 0 until manifest.length()}){
-            "No valid, owner-selected torrent files"
+        val choice=TorrentDeferredSelection.read(id,prefs.all,deferred=false)
+        check(choice!=null&&choice.folder==selected.proof.folder&&choice.indices==selected.proof.indices){
+            "The owner-selected file choice has changed"
         }
+        onProgress(0,selected.files.size)
         val destination=File(c.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
             ?:c.filesDir,"torrent-data/$id").canonicalFile
         val existing=readLedger(c,id,true).associateBy{it.path}.toMutableMap()
@@ -244,11 +253,11 @@ internal object TorrentVerifiedExport {
                 throw IOException("Export stopped. Previously published files retained.")
         }
         var done=0
-        for(index in selected){
+        for((index,item) in selected.files.withIndex()){
             checkActive()
-            val item=manifest.getJSONObject(index)
-            val path=item.getString("path")
-            val size=item.getLong("size")
+            val path=item.path
+            val size=item.size
+            val expected=selected.proof.hashes[index]
             require(size>=0L && TorrentExportPathPolicy.valid(path)){
                 "Unsafe torrent file path"
             }
@@ -265,12 +274,11 @@ internal object TorrentVerifiedExport {
             }
             val old=existing[path]
             if(old!=null){
-                check(old.size==size && source.inputStream().use {
-                    TorrentExportIntegrity.matches(it,size,old.sha256)
-                }){"Selected original no longer matches the recorded export"}
+                check(old.size==size && old.sha256==expected &&
+                    TorrentRelease.digest(source,::checkActive)==expected){"Selected original no longer matches the recorded export"}
                 checkActive()
                 finishPrepared(c,id,old,existing,::checkActive)
-                done++;onProgress(done,selected.size);continue
+                done++;onProgress(done,selected.files.size);continue
             }
             val targetName=path.substringAfterLast('/')
             val parent=path.substringBeforeLast('/',"")
@@ -314,6 +322,7 @@ internal object TorrentVerifiedExport {
                     "Selected torrent original changed during export"
                 }
                 val digest=hash.digest().joinToString(""){"%02x".format(it)}
+                check(digest==expected){"Selected source changed since its private integrity review"}
                 val prepared=Receipt(path,uri.toString(),size,digest,prepared=true)
                 check(pending(c,uri) && readBack(c,prepared)){"Pending export failed readback"}
                 checkActive()
@@ -324,7 +333,7 @@ internal object TorrentVerifiedExport {
                 save(c,id,existing.values.toList())
                 finishPrepared(c,id,prepared,existing,::checkActive)
                 done++
-                onProgress(done,selected.size)
+                onProgress(done,selected.files.size)
                 DownloadStateSignals.changed(c)
             }catch(t:Throwable){
                 if(!retaining)runCatching{if(pending(c,uri))resolver.delete(uri,null,null)}

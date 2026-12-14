@@ -132,11 +132,14 @@ internal fun NexusAcquisitionModule(module: AcquisitionModule) {
     val pixivState=rememberSaveable(module.name,saver=Saver<AsterionAccountPanels.PixivPanelState,String>(
         save={it.save()},restore={AsterionAccountPanels.PixivPanelState.restore(it)}
     )){AsterionAccountPanels.PixivPanelState()}
+    val panelState=rememberSaveable(module.name,saver=Saver<AsterionAcquisitionPanels.State,String>(
+        save={it.save()},restore={AsterionAcquisitionPanels.State.restore(it)}
+    )){AsterionAcquisitionPanels.State()}
     val host=activity as? NexusPremiumHomeActivity
     val focused=host?.websiteFocus
     androidx.compose.runtime.key(module,focused,host?.websiteOpenVersion){
         AndroidView(
-            factory = { AcquisitionPanelView(activity,module,focused,pixivState).also { panel = it } },
+            factory = { AcquisitionPanelView(activity,module,focused,pixivState,panelState).also { panel = it } },
             modifier = Modifier.fillMaxSize().nestedScroll(rememberNestedScrollInteropConnection()),
             onReset = null,
             onRelease = { if (panel === it) panel = null },
@@ -147,13 +150,14 @@ internal fun NexusAcquisitionModule(module: AcquisitionModule) {
 
 private class AcquisitionPanelView(private val activity: Activity, private val module: AcquisitionModule,
                                    private val focusedWebsite:String?,
-                                   private val pixivState:AsterionAccountPanels.PixivPanelState) : ScrollView(activity) {
+                                   private val pixivState:AsterionAccountPanels.PixivPanelState,
+                                   panelState:AsterionAcquisitionPanels.State) : ScrollView(activity) {
     private val body = LinearLayout(activity).apply {
         orientation = LinearLayout.VERTICAL
         val inset = NocturneDesign.px(activity, 12)
         setPadding(inset, 0, inset, inset)
     }
-    private val panels: AsterionAcquisitionPanels = AsterionAcquisitionPanels(activity, body, AsterionAcquisitionPanels.State(), ::refresh) { uri, mime, title ->
+    private val panels: AsterionAcquisitionPanels = AsterionAcquisitionPanels(activity, body, panelState, ::refresh) { uri, mime, title ->
         NexusFileOpen.open(activity, uri, mime, title)
     }
 

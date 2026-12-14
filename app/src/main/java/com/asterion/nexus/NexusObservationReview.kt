@@ -111,6 +111,7 @@ internal fun NexusObservationReview(file:NexusIntegratedResults.Saved){
                         "Knowledge from this proposal")
                 }
             }else{
+                NexusNativeImageMatches(file)
                 val grid=shown.plane
                 if(grid!=null&&shown.bitmap!=null){
                     if(grid.count>1)ObservationStep("Plane ${plane+1} of ${grid.count}",

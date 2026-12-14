@@ -15,7 +15,7 @@ internal class NexusReviewQuestionnaire(val profile:String,val edition:Boolean){
         "E06"->if(edition)listOf("Automatic speech","Speech","Singing")else listOf("Speech","Singing")
         "E07"->if(edition)listOf("Ordered report","Selected revision")else listOf("Statement")
         "E08"->if(edition)listOf("Known appearance","Unknown appearance","Several subjects")else listOf("Rectangle","Mask","Absent")
-        "E09"->listOf("Knowledge facts")
+        "E09"->if(edition)listOf("Retained composition","Unfamiliar composition")else listOf("Knowledge facts")
         else->error("No independent case editor")
     }
     fun shotCount(mode:String,data:Map<String,String>)=if(mode=="Cuts")
@@ -116,7 +116,12 @@ internal class NexusReviewQuestionnaire(val profile:String,val edition:Boolean){
                 media("after","Opaque original")
                 }
             }
-            "E09"->{
+            "E09"->if(edition){
+                text("consumerRequest","Illustration request")
+                text("consumerBrief","Expected Illustration instruction")
+                text("width","Pixel width");text("height","Pixel height")
+                media("after","Independent Illustration target")
+            }else{
                 choice("kind","Knowledge kind",(1..7).map{"K0"+it})
                 text("path","Fact path · separate nested names with /")
                 val operations=listOf("literal","same","different","less","sum","product","ratio")
@@ -222,7 +227,14 @@ internal class NexusReviewQuestionnaire(val profile:String,val edition:Boolean){
                 }
                 row+=v("after")
             }
-            "E09"->{
+            "E09"->if(edition){
+                val condition=if(mode=="Retained composition")NexusCreatorReview.retained else NexusCreatorReview.novel
+                row+=listOf(condition,v("consumerRequest"),v("consumerBrief"),join("width","height"),v("after"))
+                val size=data.keys.count{it.startsWith("study")}
+                require(size>=3){"Select at least three distinct original works for the composition study."}
+                for(i in 0 until size)row+=v("study"+i)
+                NexusCreatorReview.row(row)
+            }else{
                 val op=v("operator")
                 require('=' !in v("path"))
                 val assertion=if(op=="literal")v("value").also{require(!it.startsWith('@')){"Select the relationship explicitly"}}
@@ -233,7 +245,7 @@ internal class NexusReviewQuestionnaire(val profile:String,val edition:Boolean){
             }
         }
         require(row.none{value->value.any{it=='\t'||it=='\r'||it=='\n'}}){"Only one case per entry"}
-        if(profile!="E07")NexusSealedCases.validateEntry(profile,edition,row.joinToString("\t"))
+        if(profile!="E07"&&!(edition&&profile=="E09"))NexusSealedCases.validateEntry(profile,edition,row.joinToString("\t"))
         return row
     }
 }

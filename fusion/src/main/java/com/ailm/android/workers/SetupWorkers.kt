@@ -560,13 +560,25 @@ class LibraryAutomationWorker(
                 }
                 // Discovery must survive even a fully successful pass.
                 scheduleDeferredRecovery(generation)
-                val label = AutomationStartPolicy.finishStatus(total, processed, failed, skipped, cataloguePrepared)
-                val counts = "Attempted $processed of $total. Completed ${(processed - failed - skipped - review).coerceAtLeast(0)}, review $review, failed $failed, deferred $skipped."
-                val message = when {
+                // A keyset cursor can miss a new or changed row behind
+                // it. Inspect ordinary eligibility independently of a forced
+                // or failed-only run. Never allocate the remaining ID set.
+                val remaining=if(cataloguePrepared && failed==0 && skipped==0)
+                    StandaloneRuntime.countAutomationImages(forceAll=false,failedOnly=false) else 0
+                val live=StandaloneRuntime.automationStatus()
+                if(live["automation_generation"]!=generation ||
+                    !StandaloneRuntime.automationRunIsCurrent(generation))return Result.success()
+                val pending=(live["automation_pending_review_count"] as? Number)?.toInt() ?: -1
+                val label=AutomationStartPolicy.finishStatus(total,processed,failed,skipped,
+                    cataloguePrepared,review,pending,remaining)
+                val completed=AutomationStartPolicy.completed(processed,failed,skipped,review)
+                val counts=if(completed==null)"Image counters need reconciliation." else
+                    "Attempted $processed of $total. Completed $completed, referred $review, failed $failed, deferred $skipped."
+                val message=when {
                     !cataloguePrepared -> "Catalogue preparation remains incomplete. $counts Reconciliation remains scheduled."
-                    processed != total -> "The eligible catalogue changed. $counts Reconciliation remains scheduled."
-                    processed == 0 -> "No eligible artwork in the prepared catalogue; discovery remains scheduled."
-                    review > 0 -> "$counts Outstanding decisions remain in Review."
+                    processed!=total -> "The eligible catalogue changed. $counts Reconciliation remains scheduled."
+                    remaining>0 -> "$counts $remaining eligible for the next scheduled pass."
+                    processed==0 -> "No new artwork attempted. Discovery remains scheduled."
                     else -> counts
                 }
                 status(label, message)

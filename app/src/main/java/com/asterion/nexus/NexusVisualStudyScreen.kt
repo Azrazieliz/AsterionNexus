@@ -23,6 +23,8 @@ import org.json.JSONObject
 internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other:()->Unit){
     val c=activity.applicationContext
     val studies=NexusVisualKnowledge
+    val permit=activity.intent.getStringExtra(NexusMeasuredProduction.EXTRA)
+    val restricted=permit!=null
     val scope=rememberCoroutineScope()
     var artist by remember{mutableStateOf("")}
     var fps by remember{mutableStateOf("")}
@@ -39,7 +41,7 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
     val enabled=active==null
     DisposableEffect(Unit){onDispose{active?.cancel()}}
     LaunchedEffect(result){
-        available=withContext(Dispatchers.IO){studies.list(c)}
+        available=if(restricted)emptyList()else withContext(Dispatchers.IO){studies.list(c)}
         prior=prior?.let{old->available.find{it.getString("sha256")==old.getString("sha256")}?:old}
     }
     val geometry=rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()){more->
@@ -74,7 +76,8 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
             else if(type=="K06")OutlinedTextField(value=fps,onValueChange={fps=it.filter(Char::isDigit).take(3)},
                 label={Text("Source frames per second (1–240)")},enabled=enabled&&prior==null)
             else if(type!="K01")Text("Use opaque images. Full-resolution originals stay on this device. File Creator studies overlapping regions and keeps up to 16 whole views for its smaller visual heads. The regional study compares against the last distinct work or pair.")
-            TextButton(enabled=enabled,onClick=other){Text("Open the full File Creator workspace")}
+            if(restricted)Text("Reviewed File Creator · new Composition only. This edition was compared through a fixed Illustration edition, not other consumers. New work is not independently qualified.")
+            else TextButton(enabled=enabled,onClick=other){Text("Open the full File Creator workspace")}
             for(row in available.filter{it.getString("profile")==type}){
                 OutlinedButton(enabled=enabled,onClick={
                     result=null
@@ -127,7 +130,7 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
                 OutlinedButton(onClick={picker.launch(arrayOf(if(type=="K05")"audio/*" else "image/*"))},enabled=enabled){Text("Add originals")}
                 TextButton(onClick={uris=uris.dropLast(1)},enabled=enabled&&uris.isNotEmpty()){Text("Remove last")}
             }
-            if(type in setOf("K01","K02","K03")){
+            if(!restricted&&type in setOf("K01","K02","K03")){
                 if(type=="K01")Text("Add scenes about this Character. File Creator keeps narrative associations separate from identity and voice.")
                 Text("Optional written examples · one UTF-8 document per observation. File Creator checks complete texts against available memory and your study limits, including earlier originals. Recurring associations can guide Writing. For canvas relations include lines like @scene moon inside arch in three distinct observations.")
                 val retained=prior?.let{row->row.optInt("writtenCount",
@@ -151,18 +154,24 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
                 }
             }
             if(enabled){
-                Button(enabled=(type!="K01"||prior!=null)&&brief.isNotBlank()&&(uris.isNotEmpty()||(prior?.optBoolean("visual")==true&&(documents.isNotEmpty()||shapes.isNotEmpty()||reuse.isNotEmpty())))&&(type!="K05"||artist.isNotBlank())&&(type!="K06"||(fps.toIntOrNull()?:0) in 1..240),onClick={
+                Button(enabled=(!restricted||type=="K03"&&uris.size>=3)&&(type!="K01"||prior!=null)&&brief.isNotBlank()&&(uris.isNotEmpty()||(prior?.optBoolean("visual")==true&&(documents.isNotEmpty()||shapes.isNotEmpty()||reuse.isNotEmpty())))&&(type!="K05"||artist.isNotBlank())&&(type!="K06"||(fps.toIntOrNull()?:0) in 1..240),onClick={
                     val signal=CancellationSignal()
                     active=signal
                     message=""
                     result=null
                     scope.launch{
                         try{
-                            val row=withContext(Dispatchers.IO){studies.create(c,type,brief,uris,prior,reuse,signal,fps.toIntOrNull()?:0,artist,documents,shapes,project=activity.intent.getStringExtra("project")){step->
+                            val row=withContext(Dispatchers.IO){
+                                val route=if(permit==null)null else {
+                                    val pin=NexusPrivateReviewSource.parse(c,requireNotNull(activity.intent.data))
+                                    checkNotNull(NexusMeasuredProduction.current(c,pin,permit))
+                                }
+                                studies.create(c,type,brief,uris,prior,reuse,signal,fps.toIntOrNull()?:0,artist,documents,shapes,
+                                    project=activity.intent.getStringExtra("project"),reviewed=route){step->
                                 scope.launch(Dispatchers.Main){if(active===signal)message=step}
                             }}
                             result=row
-                            if(row.getBoolean("selected"))prior=row
+                            if(!restricted&&row.getBoolean("selected"))prior=row
                             uris=emptyList()
                             documents=emptyList()
                             shapes=emptyList()

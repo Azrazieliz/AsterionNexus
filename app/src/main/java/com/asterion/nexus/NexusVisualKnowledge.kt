@@ -408,7 +408,7 @@ internal object NexusVisualKnowledge {
      * never the originals, and no exclusion values enter production. */
     fun comparisonEvidence(c:Context,selected:List<JSONObject>,signal:CancellationSignal):JSONArray{
         val excluded=sortedSetOf<String>()
-        for(row in selected.filter{it.getString("profile")=="K01"}){
+        for(row in selected.filter{it.getString("profile") in setOf("K01","K03")}){
             signal.throwIfCanceled()
             val source=study(c,row,signal).record
             require(source.getJSONArray("originals").length()>0&&source.getJSONArray("parents").length()==0)
@@ -631,9 +631,14 @@ internal object NexusVisualKnowledge {
         }
     }
 
-    fun create(c:Context,type:String,brief:String,uris:List<Uri>,prior:JSONObject?,reuse:List<JSONObject>,signal:CancellationSignal,fps:Int,artist:String,documents:List<Uri>,shapes:List<Uri>,project:String?=null,progress:(String)->Unit):JSONObject{
+    fun create(c:Context,type:String,brief:String,uris:List<Uri>,prior:JSONObject?,reuse:List<JSONObject>,signal:CancellationSignal,fps:Int,artist:String,documents:List<Uri>,shapes:List<Uri>,project:String?=null,reviewed:NexusMeasuredProduction.Route?=null,progress:(String)->Unit):JSONObject{
         require(type in roles&&brief.isNotBlank()&&brief.length<=4096&&(uris.isNotEmpty()||(prior!=null&&(documents.isNotEmpty()||shapes.isNotEmpty()||reuse.isNotEmpty()))))
-        val creator=checkNotNull(NexusIntegratedExecutables.reconcile(c,"E09",signal)){"File Creator needs a learned revision"}
+        val creator=if(reviewed!=null){
+            require(type=="K03"&&prior==null&&reuse.isEmpty()&&documents.isEmpty()&&shapes.isEmpty()&&
+                uris.size>=3&&artist.isBlank()&&fps==0){"This reviewed route only supports a new composition from original images."}
+            NexusCreatorReview.check(c,reviewed,signal)
+            NexusIntegratedExecutables.retained(c,reviewed.pin)
+        }else checkNotNull(NexusIntegratedExecutables.reconcile(c,"E09",signal)){"File Creator needs a learned revision"}
         val base=if(type=="K01")canonical(c,requireNotNull(prior){"Select a retained signed Character"},signal)else null
         val predecessor=prior?.takeIf{it.optBoolean("visual")}?.let{require(it.getString("profile")==type);study(c,it,signal)}
         val previous=predecessor?.record
@@ -731,7 +736,11 @@ internal object NexusVisualKnowledge {
         val candidate=Json.parseToJsonElement(raw).jsonObject.toMutableMap()
         require(candidate.getValue("namespace").jsonPrimitive.content==namespace&&candidate.getValue("derivative").jsonPrimitive.content==type)
         if(prior!=null)candidate["expectedRevision"]=JsonPrimitive(prior.getString("revision"))
+        if(reviewed!=null){
+            require(parents.length()==0&&bank.length()==uris.size)
+            NexusCreatorReview.check(c,reviewed,signal)
+        }
         progress("Signing and reopening the native candidate")
-        return files.materialize(c,creator.binding,JsonObject(candidate),raw,signal,parents,NexusIntegratedResults.Delivery(creator.binding,project))
+        return files.materialize(c,creator.binding,JsonObject(candidate),raw,signal,parents,NexusIntegratedResults.Delivery(creator.binding,project,reviewed))
     }
 }

@@ -23,7 +23,18 @@ internal class AsterionAcquisitionPanels(
     class State(
         var bookMode: String = "EPUB",
         var torrentMode: TorrentArea = TorrentArea.GAMES
-    )
+    ) {
+        fun save() = bookMode + "|" + torrentMode.name
+
+        companion object {
+            fun restore(saved: String): State {
+                val fields = saved.split('|', limit = 3)
+                if (fields.size != 2 || fields[0] !in setOf("EPUB", "COMICS")) return State()
+                val area = TorrentArea.entries.firstOrNull { it.name == fields[1] } ?: return State()
+                return State(fields[0], area)
+            }
+        }
+    }
 
     private val design = NocturneDesign
     private fun dp(value: Int) = design.px(activity, value)

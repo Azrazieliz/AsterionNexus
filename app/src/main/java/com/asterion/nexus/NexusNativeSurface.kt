@@ -475,13 +475,15 @@ internal class NexusNativeSurface(
                 "E05"->NexusArrangementActivity::class.java
                 "E07"->NexusWritingSequenceActivity::class.java
                 "E08"->NexusIdentificationEvidenceActivity::class.java
+                "E09"->NexusKnowledgeCreationActivity::class.java
                 else->error("No independent production form")
             }
             panel.addView(Button(activity).apply{
                 text="Reviewed route · "+route.title+" · "+route.pin.revision.take(10)
                 isAllCaps=false
-                setOnClickListener{activity.startActivity(Intent(activity,target)
-                    .setData(NexusPrivateReviewSource.uri(activity,route.pin))
+                setOnClickListener{
+                    val form=if(route.pin.profile=="E09")NexusKnowledgeCreationActivity.intent(activity,"K03")else Intent(activity,target)
+                    activity.startActivity(form.setData(NexusPrivateReviewSource.uri(activity,route.pin))
                     .putExtra("project",productionProject).putExtra(NexusMeasuredProduction.EXTRA,route.certificate))}
             })
             panel.addView(android.widget.TextView(activity).apply{

@@ -100,6 +100,7 @@ import kotlin.math.max
 
 /** Primary Nexus shell. All media cards are backed by real indexed originals. */
 class NexusPremiumHomeActivity : ComponentActivity() {
+    internal val descriptors = NexusDescriptorPicker(this)
     private val worker=Executors.newSingleThreadExecutor()
     private val queryHandler=Handler(Looper.getMainLooper())
     private var queryTask:Runnable?=null

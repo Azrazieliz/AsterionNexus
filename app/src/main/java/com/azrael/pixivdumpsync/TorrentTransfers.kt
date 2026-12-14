@@ -286,6 +286,12 @@ object TorrentTransfers {
             val file=statusFile(c,id)
             if(!file.isFile)return@runCatching null
             val value=file.readText().take(350)
+            val phase=classifyStatus(value,0L,0L,System.currentTimeMillis())
+            if(phase in setOf("QUARANTINED","VERIFYING","EXPORTING")&&!TorrentWorkLease.busy(c,id)){
+                if(file.readText().take(350)!=value)return@runCatching file.readText().take(350)
+                if(phase=="VERIFYING"||!TorrentRelease.exists(c,id))return@runCatching "$id · Paused · Resume to verify the exact private selection before export"
+                if(phase=="EXPORTING")return@runCatching "$id · QUARANTINED · Export interrupted. Review and resume the recorded files."
+            }
             val interrupted=System.currentTimeMillis()-file.lastModified()>15L*60_000L &&
                 value.contains('%') &&
                 classifyStatus(value,0L,0L,System.currentTimeMillis())=="QUEUED"
@@ -565,7 +571,7 @@ class TorrentTransferService : Service() {
                 val admitted=TorrentSafetyGate.begin(applicationContext)
                 if(!admitted.allowed)throw java.io.IOException(admitted.reason)
                 admittedNative=true
-                transfer(id,folder,indices)
+                TorrentWorkLease.run(this,id){transfer(id,folder,indices)}
                 // A completed transfer is QUARANTINED until an actual scanner
                 // clears it. Keep its selected file indices and target
                 // category for the later authorized scan/release workflow.
@@ -703,22 +709,37 @@ class TorrentTransferService : Service() {
             // copies and native peer traffic could again overload this phone.
             if(!TorrentServiceLifetimePolicy.mayStartNative(
                     inFlight.size,metadataWorkers.size,exportWorkers.size,nativeCleanup.get())){
-                update(target,"QUARANTINED · Export deferred until torrent engine idle")
+                Toast.makeText(this,"Export not started. Retry after the active job finishes.",
+                    Toast.LENGTH_LONG).show()
+                stopIfIdle(startId)
                 return START_NOT_STICKY
             }
+            val confirmation=intent.getStringExtra("release")
+            if(confirmation==null||!confirmation.matches(Regex("[a-f0-9]{64}"))){
+                stopIfIdle(startId);return START_NOT_STICKY
+            }
             val worker=thread(start=false,name="asterion-torrent-export"){
+                var accepted=false
                 try{
-                    val total=TorrentVerifiedExport.publish(
-                        applicationContext,target){done,count->
+                    TorrentWorkLease.run(applicationContext,target){
+                        val total=TorrentVerifiedExport.publish(
+                            applicationContext,target,confirmation){done,count->
+                            accepted=true
+                            update(target,"QUARANTINED · Exporting verified file $done/$count")
+                        }
                         update(target,
-                            "QUARANTINED · Exporting verified file $done/$count")
+                            "EXPORTED · $total selected originals saved to Downloads")
                     }
-                    update(target,
-                        "EXPORTED · $total selected originals saved to Downloads")
                 }catch(t:Throwable){
                     if(t is VirtualMachineError || t is ThreadDeath)throw t
-                    update(target,"QUARANTINED · Export failed: "+
+                    // A stale dialog must never relabel a replacement transfer.
+                    if(accepted)update(target,"QUARANTINED · Export stopped: "+
                         (t.message?:t.javaClass.simpleName).take(130))
+                    else android.os.Handler(mainLooper).post{
+                        Toast.makeText(applicationContext,
+                            "File selection changed or unavailable. Review Downloads before exporting.",
+                            Toast.LENGTH_LONG).show()
+                    }
                 }finally{
                     exportWorkers.remove(Thread.currentThread())
                     settleAfterWorker()
@@ -1073,7 +1094,13 @@ class TorrentTransferService : Service() {
                 percent,speed.toLong(),connected,seeds,if(checking)0L else idle,
                 checkedBytes,wantedBytes,speed.toLong())
             update(id,TorrentTransfers.progressText(info.name(),detail),percent)
-            if (status.isFinished()) break // libtorrent has verified selected pieces
+            if(status.isFinished()&&!checking){
+                // End peer traffic now, not after a potentially long local hash
+                // and quarantine review. Normal native shutdown still follows.
+                handle.pause()
+                session.pause()
+                break
+            }
             Thread.sleep(2000)
         }
         // Finish BitTorrent integrity verification, then enforce private
@@ -1082,6 +1109,12 @@ class TorrentTransferService : Service() {
         update(id,"Verifying selected files in private quarantine…",100)
         var checked=0
         val findings=ArrayList<String>()
+        val hashes=ArrayList<String>()
+        fun stillReviewing(){
+            if(stopRequests.contains(id)||Thread.currentThread().isInterrupted||
+                paused.contains(id)||TorrentTransfers.isMarkedCancelled(this,id))
+                throw InterruptedException("Torrent review interrupted; pieces quarantined")
+        }
         for(index in selected.sorted()){
             if(stopRequests.contains(id)||Thread.currentThread().isInterrupted ||
                 TorrentTransfers.isMarkedCancelled(this,id))
@@ -1095,20 +1128,26 @@ class TorrentTransferService : Service() {
             }
             val review=TorrentQuarantineGate.preliminaryReview(source,path)
             findings+=path+" | "+review
+            hashes+=TorrentRelease.digest(source,::stillReviewing)
+            check(source.length()==files.fileSize(index)){"Quarantine source changed"}
             checked++
             update(id,"Private quarantine · reviewed $checked/${selected.size}",100)
         }
         val report=File(File(filesDir,"torrent-jobs"),"$id.security-review.txt")
         val temp=File(report.parentFile,"$id.security-review.tmp")
-        temp.writeText("UNTRUSTED - NOT CLEARED FOR RELEASE\\n"+
-            "BitTorrent verification only; no certified malware scan completed.\\n"+
-            findings.joinToString("\\n"))
+        temp.writeText("UNTRUSTED - NOT CLEARED FOR RELEASE\n"+
+            "BitTorrent verification only; no certified malware scan completed.\n"+
+            findings.joinToString("\n"))
         check(temp.renameTo(report) || run{
             report.delete();temp.renameTo(report)
         }){"Cannot persist quarantine review"}
-        // Descriptor and original payloads are deliberately preserved. A
-        // future scanner must explicitly approve each selected file and
-        // record a verified result before any export is implemented.
+        val proof=TorrentRelease(java.util.UUID.randomUUID().toString(),TorrentRelease.digest(descriptorBytes),
+            TorrentRelease.digest(report,::stillReviewing),folder,encoded,hashes)
+        stillReviewing()
+        TorrentRelease.retain(this,id,proof)
+        stillReviewing()
+        // The review is not malware clearance. Only the owner's separate
+        // confirmation may publish these exact still-matching bytes.
         update(id,"QUARANTINED · $checked files retained privately; malware scan required",100)
 
     }

@@ -224,6 +224,12 @@ internal object NexusKnowledgeFiles {
         val candidate=JSONObject(literal.toString())
         val namespace=candidate.getString("namespace");val profile=candidate.getString("derivative")
         require(p.uuid.matches(namespace)&&namespace!=producer.namespace&&profile.matches(Regex("K0[1-6]")))
+        val route=delivery.reviewedStudy
+        if(route!=null){
+            require(route.pin==producer&&profile=="K03"&&parents?.length()==0&&proposal==null&&
+                !candidate.has("expectedRevision")&&candidate.getJSONArray("dependencies").length()==0)
+            route.check(c)
+        }
         val records=candidate.getJSONObject("records")
         require(records.keys().asSequence().toSet()==setOf("objects","assertions","relations","mechanisms"))
         val extension=parents!=null&&profile=="K01"
@@ -263,8 +269,10 @@ internal object NexusKnowledgeFiles {
                     put("authorityEpoch",System.currentTimeMillis());put("maximumCandidateBytes",maximum)
                     put("budget",NexusNativeTaskOptions.checkedSessionBudget(budget,creator));put("stagingPath",stage.path)
                     put("path",File(directory,"operative-target.asterion").path)
-                    put("discovery",JSONObject().put("knowledgeProducer",JSONObject().put("namespace",producer.namespace)
-                        .put("revision",producer.revision).put("sha256",producer.sha).put("resultSha256",p.digest(receipt))))
+                    val discovery=JSONObject().put("knowledgeProducer",JSONObject().put("namespace",producer.namespace)
+                        .put("revision",producer.revision).put("sha256",producer.sha).put("resultSha256",p.digest(receipt)))
+                    route?.mark(discovery)
+                    put("discovery",discovery)
                 }
                 if(extension){
                     require(old!=null&&old.has("title"))
@@ -330,6 +338,10 @@ internal object NexusKnowledgeFiles {
                         .put("project",delivery.project.orEmpty())
                         .put("qualityAccepted",false).put("previousRevision",expected?:JSONObject.NULL)
                     row.put("manifestChunk",manifest).put("producerSha256",producer.sha)
+                    if(route!=null){
+                        route.mark(row)
+                        row.put("resultSha256",p.digest(receipt))
+                    }
                     if(proposal!=null)row.put("proposalId",delivery.outputId).put("proposalOrdinal",proposal.ordinal)
                         .put("proposalSha256",proposal.digest).put("resultSha256",p.digest(receipt))
                     if(extension){
@@ -373,6 +385,7 @@ internal object NexusKnowledgeFiles {
                     })
                     signal.throwIfCanceled()
                     require(NexusPhoneBudget.spendable(directory)>=(4L shl 20)){"Free space for the retained Knowledge receipts"}
+                    route?.check(c)
                     delivery.charge(c,producer,bytes)
                     // The native preserved reader checked the SHA, signed
                     // manifest, exact namespace, closure and file extent. Do

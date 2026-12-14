@@ -653,7 +653,7 @@ internal object NexusIntegratedExecutables {
             require(p.same(checked,qualification.getJSONObject("verification"))&&
                 checked.getString("baseline")==old.getString("revision"))
             pins=NexusJointActivation.active(report,s.optJSONObject("competenceAuthorities"))
-            if(pins!=null||report.getJSONObject("frozenCases").has("jointKnowledge"))
+            if(pins!=null||report.getJSONObject("frozenCases").has("jointKnowledge")||report.getJSONObject("frozenCases").has(NexusCreatorReview.FIELD))
                 NexusJointActivation.requirePair(c,pin.profile,report,old,row,checked,signal)
             link=activationLink(report,checked,pins)
         }
