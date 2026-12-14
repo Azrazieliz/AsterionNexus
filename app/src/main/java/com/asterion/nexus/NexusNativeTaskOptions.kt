@@ -32,10 +32,11 @@ internal object NexusNativeTaskOptions {
 
     /** Numerical scratch is private and disposable, not the corpus, a
      * permanent model copy, or the durable task journal. Reserve at least
-     * half the observed free volume for ordinary Nexus/device activity and
-     * existing durable jobs. The owner ceilings are never enlarged. */
+     * three quarters of the spendable volume and all of the phone reserve
+     * for ordinary Nexus/device activity and existing durable jobs. The
+     * owner ceilings are never enlarged. */
     fun scratchGrant(admission:Admission,usableBytes:Long):ScratchGrant?{
-        val storage=minOf(admission.maximumScratchStorageBytes,usableBytes.coerceAtLeast(0L)/4)
+        val storage=minOf(admission.maximumScratchStorageBytes,NexusPhoneBudget.spendableFrom(usableBytes)/4)
         val writes=admission.maximumScratchWriteBytes
         return if(storage>=2*MIB&&writes>=MIB)ScratchGrant(storage,writes) else null
     }
@@ -165,6 +166,16 @@ internal object NexusNativeTaskOptions {
         require(UUID.fromString(project).toString()==project){"Exact retained production project required"}
         return "asterion-native-project-tasks/$project/$revision/journal.sqlite"
     }
+    internal fun journalCapacity(maximum:Long,existing:Long,usable:Long):Long{
+        require(maximum>=MIB&&existing>=0L)
+        // The retained footprint is already reflected in the free-space
+        // report. Meter only growth and do not consume the phone reserve.
+        // Clamp the increment before adding to avoid overflow on large
+        // capacities or an invalid existing footprint.
+        require(existing<=maximum){"The retained journal exceeds the owner grant"}
+        val growth=minOf(maximum-existing,NexusPhoneBudget.spendableFrom(usable)/2)
+        return (existing+growth).also{require(it>=MIB){"Insufficient admitted native journal storage"}}
+    }
     fun durable(context:Context,revision:String,admission:Admission,project:String?=null):JSONObject{
         val base=context.noBackupFilesDir.canonicalFile
         val path=File(base,journalRelativePath(revision,project))
@@ -178,8 +189,7 @@ internal object NexusNativeTaskOptions {
         // satisfy a later resource request.
         val existing=listOf(journal,File(directory,"journal.sqlite-wal"),File(directory,"journal.sqlite-shm"),
             File(directory,"journal.sqlite-journal")).sumOf{it.length()}
-        val store=minOf(admission.maximumStoreBytes,Math.addExact(existing,directory.usableSpace/2))
-        require(store>=MIB&&store>=existing){"Insufficient admitted native journal storage"}
+        val store=journalCapacity(admission.maximumStoreBytes,existing,directory.usableSpace)
         val policy=JSONObject().put("max_tasks",100_000L).put("max_running",16L)
             .put("queue_scan",128).put("max_dependencies",4096)
             .put("max_record_bytes",minOf(16*MIB,store)).put("max_store_bytes",store)

@@ -50,8 +50,10 @@ internal object NexusPhoneBudget {
         NexusCreatorSpans.admit(c.noBackupFilesDir.canonicalFile,job,maximum,signal)
         signal.throwIfCanceled()
     }
-    fun reserve(base:File)=maxOf(64*MIB,base.usableSpace/20)
-    fun spendable(base:File)=(base.usableSpace-reserve(base)).coerceAtLeast(0)
+    internal fun reserveFor(usable:Long)=maxOf(64*MIB,usable.coerceAtLeast(0L)/20)
+    internal fun spendableFrom(usable:Long)=(usable.coerceAtLeast(0L)-reserveFor(usable)).coerceAtLeast(0L)
+    fun reserve(base:File)=reserveFor(base.usableSpace)
+    fun spendable(base:File)=spendableFrom(base.usableSpace)
     data class Edition(val source:Long,val candidate:Long,val work:Long=1_000_000_000L,
                        val memory:Long=256*MIB,val output:Long=256*MIB,
                        val scratch:Long=minOf(candidate,256*MIB)) {

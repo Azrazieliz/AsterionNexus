@@ -10,7 +10,7 @@ class NexusNativeResourcePolicyTest {
         JSONObject(),NexusNativeTaskOptions.defaultResources(),128*mib,storage,writes)
 
     @Test fun diskHeadroomAndOwnerLimitsAreIndependent(){
-        val admitted=NexusNativeTaskOptions.scratchGrant(grant(),64*mib)!!
+        val admitted=NexusNativeTaskOptions.scratchGrant(grant(),128*mib)!!
         assertEquals(16*mib,admitted.storageBytes)
         assertEquals(64*mib,admitted.writeBytes)
         assertEquals(32*mib,NexusNativeTaskOptions.scratchGrant(grant(),256*mib)!!.storageBytes)
@@ -74,5 +74,12 @@ class NexusNativeResourcePolicyTest {
         assertEquals(64*mib,parsed.maximumScratchWriteBytes)
         assertTrue(runCatching{NexusNativeTaskOptions.parse(raw.put("inferenceScratch",
             JSONObject().put("directory","/untrusted")).toString())}.isFailure)
+    }
+
+    @Test fun nativeJournalChargesOnlyGrowthAboveThePhoneReserve(){
+        assertEquals(24*mib,NexusNativeTaskOptions.journalCapacity(64*mib,8*mib,96*mib))
+        assertEquals(8*mib,NexusNativeTaskOptions.journalCapacity(64*mib,8*mib,64*mib))
+        org.junit.Assert.assertTrue(runCatching{NexusNativeTaskOptions.journalCapacity(64*mib,0,64*mib)}.isFailure)
+        org.junit.Assert.assertTrue(runCatching{NexusNativeTaskOptions.journalCapacity(64*mib,65*mib,Long.MAX_VALUE)}.isFailure)
     }
 }
