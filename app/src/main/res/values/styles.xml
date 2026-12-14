@@ -21,7 +21,9 @@
         <item name="android:textColorSecondary">@color/nexus_textmuted</item>
         <item name="android:fontFamily">sans-serif</item>
     </style>
-    <style name="NexusLaunchTheme" parent="@style/NexusTheme" />
+    <style name="NexusLaunchTheme" parent="@style/NexusTheme">
+        <item name="android:windowBackground">@drawable/nexus_launch_static</item>
+    </style>
     <style name="NexusDocumentTheme" parent="@style/NexusTheme">
         <item name="android:buttonStyle">@style/NexusDocumentButton</item>
     </style>

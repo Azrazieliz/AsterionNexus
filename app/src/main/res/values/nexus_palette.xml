@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <color name="nexus_obsidian">#020205</color>
     <color name="nexus_canvas">#0D0E13</color>
     <color name="nexus_panel">#161820</color>
     <color name="nexus_raised">#20232D</color>

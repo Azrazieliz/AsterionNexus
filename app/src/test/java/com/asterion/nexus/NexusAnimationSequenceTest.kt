@@ -1,0 +1,40 @@
+package com.asterion.nexus
+
+import java.io.File
+import java.security.MessageDigest
+import org.junit.Assert.*
+import org.junit.Test
+
+class NexusAnimationSequenceTest {
+    @Test fun exactClockAndActualRgbaAreBothRequired(){
+        val movie=NexusAnimationFrames(11,7,5,24)
+        val frames=List(5){i->ByteArray(movie.stride){j->(i*7+j*3).toByte()}}
+        val expected=MessageDigest.getInstance("SHA-256")
+        val file=File.createTempFile("take-", ".apng")
+        try{
+            val hash=movie.write(file){writer->frames.forEach{expected.update(it);writer.frame(it)}}
+            assertArrayEquals(expected.digest(),hash)
+            movie.readback(file,hash){}
+            assertTrue(runCatching{NexusAnimationFrames(11,7,5,25).readback(file,hash){}}.isFailure)
+            assertTrue(runCatching{movie.readback(file,ByteArray(32)){}}.isFailure)
+            file.appendBytes(byteArrayOf(1))
+            assertTrue(runCatching{movie.readback(file,hash){}}.isFailure)
+            assertTrue(runCatching{movie.write(file){it.frame(frames.first())}}.isFailure)
+        }finally{file.delete()}
+    }
+
+    @Test fun cutRevisionsDoNotReassignShotIds(){
+        val a=E04Shot(instruction="Opening",frames=17)
+        val b=E04Shot(instruction="Response",frames=14)
+        val original=E04Take("one",name="A",shots=listOf(a,b))
+        val parent=NexusCorpusProtocol.digest(original.json())
+        val edit=original.copy(parent=parent,shots=listOf(a,b.copy(to=b.to.dropLast(1)+60.0)))
+        val reopened=E04Take.read(edit.json())
+        assertEquals(31,reopened.check())
+        assertEquals(a,reopened.shots[0]);assertEquals(b.id,reopened.shots[1].id)
+        assertEquals(parent,reopened.parent);assertNotEquals(parent,NexusCorpusProtocol.digest(reopened.json()))
+        assertTrue(runCatching{original.copy(shots=listOf(a,a)).check()}.isFailure)
+        assertTrue(runCatching{original.copy(fps=0).check()}.isFailure)
+        assertTrue(runCatching{original.copy(shots=listOf(a.copy(frames=Int.MAX_VALUE),b)).check()}.isFailure)
+    }
+}

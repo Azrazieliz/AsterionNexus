@@ -469,6 +469,14 @@ internal class NexusNativeSurface(
                     .setData(NexusPrivateReviewSource.uri(activity,sourcePin)))}
             })
         }
+        if(integratedExecutable&&privateReview?.profile=="E04"){
+            val sourcePin=checkNotNull(privateReview)
+            panel.addView(Button(activity).apply{
+                text="Direct or revise a sequence"
+                setOnClickListener{activity.startActivity(Intent(activity,NexusAnimationSequenceActivity::class.java)
+                    .setData(NexusPrivateReviewSource.uri(activity,sourcePin)).putExtra("project",productionProject))}
+            })
+        }
         if(integratedExecutable&&privateReview?.profile in setOf("E05","E06")){
             val sourcePin=checkNotNull(privateReview)
             panel.addView(Button(activity).apply{

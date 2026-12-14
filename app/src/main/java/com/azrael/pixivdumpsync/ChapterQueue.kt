@@ -7,9 +7,9 @@ import android.database.sqlite.SQLiteOpenHelper
 
 data class ChapterTask(val id:Long,val url:String,val title:String,val state:String,
     val progress:Int,val error:String?,val savedUri:String?,val attempts:Int,val updated:Long=0L,
-    val syncEnabled:Boolean=true,val lastCheck:Long=0L,val fingerprint:String?=null)
+    val syncEnabled:Boolean=true,val lastCheck:Long=0L,val fingerprint:String?=null,val lease:Long=0L)
 
-class ChapterQueue(context:Context):SQLiteOpenHelper(context,"asterion_chapter_queue.sqlite",null,3){
+class ChapterQueue(context:Context):SQLiteOpenHelper(context,"asterion_chapter_queue.sqlite",null,4){
     override fun onCreate(db:SQLiteDatabase){
         db.execSQL("""CREATE TABLE tasks(
           id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -24,9 +24,11 @@ class ChapterQueue(context:Context):SQLiteOpenHelper(context,"asterion_chapter_q
           sync_enabled INTEGER NOT NULL DEFAULT 1,
           last_check INTEGER NOT NULL DEFAULT 0,
           fingerprint TEXT,
+          lease INTEGER NOT NULL DEFAULT 0,
           requested_by TEXT NOT NULL DEFAULT 'user')""")
     }
     override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){
+        if(oldVersion<4)db.execSQL("ALTER TABLE tasks ADD COLUMN lease INTEGER NOT NULL DEFAULT 0")
         if(oldVersion<2){
             db.execSQL("ALTER TABLE tasks ADD COLUMN sync_enabled INTEGER NOT NULL DEFAULT 1")
             db.execSQL("ALTER TABLE tasks ADD COLUMN last_check INTEGER NOT NULL DEFAULT 0")
@@ -114,15 +116,30 @@ class ChapterQueue(context:Context):SQLiteOpenHelper(context,"asterion_chapter_q
             if(c.moveToFirst() && !c.isNull(0) && !c.isNull(1))
                 c.getString(0) to c.getString(1) else null
         }
-    fun completeCheck(id:Long,saved:String,signature:String){
-        writableDatabase.update("tasks",ContentValues().apply{
-            put("state","done");put("progress",100)
-            put("saved_uri",saved);put("fingerprint",signature)
-            put("last_check",System.currentTimeMillis())
-            put("updated",System.currentTimeMillis())
-            putNull("error")
-        },"id=?",arrayOf(id.toString()))
-    }
+    /** A pause/retry can race worker completion. A stale claim cannot
+     * replace a newer owner's progress, error, or prior verified URI. */
+    private fun changeClaim(task:ChapterTask,values:ContentValues)=writableDatabase.update(
+        "tasks",values,"id=? AND url=? AND state='working' AND lease=?",
+        arrayOf(task.id.toString(),task.url,task.lease.toString()))==1
+    fun stillWorking(task:ChapterTask)=readableDatabase.rawQuery(
+        "SELECT 1 FROM tasks WHERE id=? AND url=? AND state='working' AND lease=?",
+        arrayOf(task.id.toString(),task.url,task.lease.toString())).use{it.moveToFirst()}
+    fun setProgress(task:ChapterTask,pct:Int)=changeClaim(task,ContentValues().apply{
+        put("progress",pct.coerceIn(0,99))
+        put("updated",System.currentTimeMillis())
+    })
+    fun stopClaim(task:ChapterTask,paused:Boolean,reason:String)=changeClaim(task,ContentValues().apply{
+        put("state",if(paused)"paused" else "error")
+        put("error",reason.take(600))
+        put("updated",System.currentTimeMillis())
+    })
+    fun completeCheck(task:ChapterTask,saved:String,signature:String)=changeClaim(task,ContentValues().apply{
+        put("state","done");put("progress",100)
+        put("saved_uri",saved);put("fingerprint",signature)
+        put("last_check",System.currentTimeMillis())
+        put("updated",System.currentTimeMillis())
+        putNull("error")
+    })
     fun recover(){
         writableDatabase.execSQL("UPDATE tasks SET state='queued' WHERE state='working'")
     }
@@ -147,18 +164,18 @@ class ChapterQueue(context:Context):SQLiteOpenHelper(context,"asterion_chapter_q
         try{
             val chosen=db.rawQuery(
                 """SELECT id,url,title,state,progress,error,saved_uri,attempts,
-                   updated,sync_enabled,last_check,fingerprint FROM tasks
+                   updated,sync_enabled,last_check,fingerprint,lease FROM tasks
                    WHERE state='queued' ORDER BY updated ASC LIMIT 1""",null
             ).use{c->
                 if(c.moveToFirst())ChapterTask(
                     c.getLong(0),c.getString(1),c.getString(2),c.getString(3),
                     c.getInt(4),c.getString(5),c.getString(6),c.getInt(7),
-                    c.getLong(8),c.getInt(9)==1,c.getLong(10),c.getString(11))
+                    c.getLong(8),c.getInt(9)==1,c.getLong(10),c.getString(11),Math.addExact(c.getLong(12),1L))
                 else null
             }
             if(chosen==null){db.setTransactionSuccessful();return null}
             val fields=ContentValues().apply{
-                put("state","working");put("attempts",chosen.attempts+1)
+                put("state","working");put("attempts",chosen.attempts+1);put("lease",chosen.lease)
                 put("updated",System.currentTimeMillis())
             }
             val taken=db.update("tasks",fields,"id=? AND state='queued'",

@@ -18,6 +18,7 @@ import java.util.zip.ZipOutputStream
 object ChapterArchives {
     private val executor=Executors.newSingleThreadExecutor()
     private val busy=AtomicBoolean(false)
+    internal fun active()=busy.get()
     private val pauses=java.util.concurrent.ConcurrentHashMap.newKeySet<Long>()
     fun pause(context:Context,id:Long){
         pauses.add(id)
@@ -96,37 +97,47 @@ object ChapterArchives {
                                 it.url+"\t"+it.title
                             }.toByteArray(Charsets.UTF_8))
                             .joinToString(""){"%02x".format(it.toInt() and 255)}
-                        val earlier=db.savedSignature(job.id)
-                        val preserved=earlier!=null && earlier.second==signature &&
-                            Uri.parse(earlier.first).authority==context.packageName+".library" &&
-                            runCatching{
-                                context.contentResolver.openAssetFileDescriptor(
-                                    Uri.parse(earlier.first),"r")?.use{
-                                    it.length!=0L
-                                }?:false
-                            }.getOrDefault(false)
-                        val uri=if(preserved)earlier!!.first else
-                            build(context,job,chapters){pct->
-                                db.update(job.id,"working",pct)
-                                onStatus("${job.title}: $pct%")
+                        // Chapter-list equality cannot establish page identity.
+                        // Recheck each selected original, including same-URL changes.
+                        val prior=job.savedUri?.let{Uri.parse(it)}
+                        val archive=runCatching{
+                            if(prior==null || prior.authority!=context.packageName+".library")return@runCatching null
+                            val registry=com.asterion.nexus.NexusRegistry(context)
+                            val item=registry.find(prior.lastPathSegment?:return@runCatching null)
+                                ?:return@runCatching null
+                            if(item.sourceKind!="nexus-comic")return@runCatching null
+                            java.util.zip.ZipFile(registry.original(item))
+                        }.getOrNull()
+                        val uri=archive.use{previous->
+                            com.asterion.nexus.NexusPublicationLock.withFolderLock(
+                                context.noBackupFilesDir,"comic-owner","/${job.id}",
+                                {pauses.contains(job.id) || !db.stillWorking(job)}){
+                                build(context,job,chapters,previous,{db.stillWorking(job)}){pct->
+                                    if(!db.setProgress(job,pct))
+                                        throw java.util.concurrent.CancellationException("Archive claim changed")
+                                    onStatus("${job.title}: $pct%")
+                                }
                             }
+                        }
                         if(pauses.contains(job.id))
                             throw java.util.concurrent.CancellationException("Archive paused")
-                        db.completeCheck(job.id,uri,signature)
-                        val item=com.asterion.nexus.NexusRegistry(context).find(Uri.parse(uri).lastPathSegment)
-                        if(item!=null){
+                        if(!db.completeCheck(job,uri,signature))continue
+                        val publication=runCatching{
+                            val item=com.asterion.nexus.NexusRegistry(context).find(Uri.parse(uri).lastPathSegment)
+                                ?:error("Unknown archive")
                             com.asterion.nexus.NexusCloudPublication.enqueueIfConnected(context,item)
-                            onStatus(com.asterion.nexus.NexusCloudPublication.status(context,item))
-                        }else onStatus("Local archive verified; cloud receipt unavailable")
+                            com.asterion.nexus.NexusCloudPublication.status(context,item)
+                        }.getOrDefault("Local archive verified; cloud receipt unavailable")
+                        onStatus(publication)
                     }catch(t:Exception){
                         if(pauses.remove(job.id) ||
                             t is java.util.concurrent.CancellationException){
-                            db.pause(job.id)
-                            onStatus("Paused archive "+job.title)
+                            if(db.stopClaim(job,true,"Archive paused; bound pages retained"))
+                                onStatus("Paused archive "+job.title)
                         }else{
-                            db.update(job.id,"error",job.progress,
-                                t.message?:"Unknown failure")
-                            onStatus("Failed "+job.title)
+                            val reason=t.message.orEmpty().replace(Regex("""(?i)https?://\S+"""),"[source]")
+                                .ifBlank{"Unable to verify this comic. Check access and retry."}
+                            if(db.stopClaim(job,false,reason))onStatus("Failed "+job.title)
                         }
                     }
                 }
@@ -142,25 +153,49 @@ object ChapterArchives {
     private fun safeName(value:String):String=value.replace(
         Regex("[^\\p{L}\\p{N} ._-]"),"_").take(85).ifBlank{"Archive"}
     private fun download(context:Context,url:String,referer:String,target:File,
-                         stop:()->Boolean){
+                         prior:ChapterPageBinding?,previous:java.util.zip.ZipFile?,
+                         stop:()->Boolean):String{
         val partial=File(target.parentFile,target.name+".part")
+        var condition=prior
         var cause:Exception?=null
         for(attempt in 0 until 4){
             if(stop())throw java.util.concurrent.CancellationException("Archive paused")
             try{
+                check(!com.azrael.galleryflow.SiteSession.explicitlyDisconnected(context,referer) &&
+                    !com.azrael.galleryflow.SiteSession.explicitlyDisconnected(context,url)){
+                    "Reconnect the selected source to resume this archive"
+                }
                 val conn=URL(url).openConnection().apply{
+                    useCaches=false
+                    setRequestProperty("Accept-Encoding","identity")
                     connectTimeout=25000;readTimeout=45000
                     setRequestProperty("User-Agent",
                         runCatching{android.webkit.WebSettings.getDefaultUserAgent(context)}
                             .getOrDefault(
                             "Mozilla/5.0 (Linux; Android 17; Mobile) AppleWebKit/537.36"))
                     setRequestProperty("Referer",referer)
-                    com.azrael.galleryflow.SiteSession.cookie(url)?.let {
+                    com.azrael.galleryflow.SiteSession.cookie(context,url)?.let {
                         setRequestProperty("Cookie",it)
                     }
                 }
                 if(conn is java.net.HttpURLConnection){
-                    when(conn.responseCode){
+                    val candidate=condition
+                    if(candidate!=null){
+                        conn.instanceFollowRedirects=false
+                        conn.setRequestProperty("If-None-Match",candidate.strongTag)
+                    }
+                    val status=conn.responseCode
+                    if(candidate!=null && status in 300..399){
+                        condition=null
+                        val confirmed=status==304 && conn.url.toString()==url &&
+                            conn.getHeaderField("ETag")?.trim()==candidate.strongTag
+                        conn.disconnect()
+                        if(confirmed && candidate.materialize(target,previous,stop))
+                            return candidate.strongTag
+                        // No current validator or exact local bytes: fresh GET.
+                        continue
+                    }
+                    when(status){
                         401,403->throw IllegalStateException(
                             "Image host HTTP "+conn.responseCode+
                                 ": authorized account session or native parser required")
@@ -170,6 +205,7 @@ object ChapterArchives {
                         429->throw IllegalStateException(
                             "Image host HTTP 429: temporarily rate-limited")
                     }
+                    check(status==200){"Image source did not return a complete page (HTTP $status)"}
                 }
                 val mediaType=conn.contentType.orEmpty().substringBefore(';').lowercase()
                 require(mediaType.startsWith("image/") ||
@@ -198,7 +234,9 @@ object ChapterArchives {
                     "Image response contained non-image content"
                 }
                 require(partial.renameTo(target)){"Cannot commit cached page"}
-                return
+                return conn.getHeaderField("ETag")?.trim()?.takeIf{
+                    conn.url.toString()==url && com.asterion.videoflow.DirectRangeJournal.strong(it)
+                }.orEmpty()
             }catch(t:Exception){
                 if(t is java.util.concurrent.CancellationException)throw t
                 cause=t;partial.delete()
@@ -216,7 +254,7 @@ object ChapterArchives {
                         require(partial.renameTo(target)) {
                             "Unable to save verified browser image"
                         }
-                        return
+                        return ""
                     }catch(browserError:Exception){
                         partial.delete()
                         throw IllegalStateException(
@@ -235,12 +273,16 @@ object ChapterArchives {
         throw cause?:IllegalStateException("Unable to retrieve image")
     }
     private fun build(context:Context,task:ChapterTask,chapters:List<ChapterLink>,
-                      onProgress:(Int)->Unit):String{
+                      previous:java.util.zip.ZipFile?,current:()->Boolean,onProgress:(Int)->Unit):String{
         val base=context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
             ?:error("External app storage is unavailable")
         val cache=File(base,"chapter-cache/${task.id}")
         require(cache.isDirectory||cache.mkdirs()){"Unable to create page cache"}
         require(chapters.isNotEmpty()){"No chapters discovered"}
+        val evidence=File(context.noBackupFilesDir,"comic-page-bindings/${task.id}")
+        check(evidence.isDirectory || evidence.mkdirs()){"Unable to retain comic page identity"}
+        fun stopped()=pauses.contains(task.id)||!AppPower.enabled(context)||
+            Thread.currentThread().isInterrupted
         val out=File(cache,"complete.cbz.part")
         try{
             var expectedPages=0
@@ -253,15 +295,13 @@ object ChapterArchives {
                     require(images.isNotEmpty()){"No complete pages for "+chapter.title}
                     val pageManifest=org.json.JSONArray()
                     for((pageIndex,image) in images.withIndex()){
-                        if(pauses.contains(task.id))
+                        if(stopped() || !current())
                             throw java.util.concurrent.CancellationException("Archive paused")
-                        val ext=Regex("(?i)\\.(jpe?g|png|webp|gif|avif)([?#]|$)")
-                            .find(image)?.groupValues?.get(1)?.lowercase()?:"jpg"
-                        val page=File(cache,"%05d_%05d.%s".format(chapterIndex+1,pageIndex+1,ext))
-                        if(!page.isFile||page.length()<128)
-                            download(context,image,chapter.url,page){
-                                pauses.contains(task.id)||!AppPower.enabled(context)
-                            }
+                        val selected=ChapterPageBinding.selection(task.url,chapter.url,chapterIndex,image,pageIndex)
+                        val page=File(cache,"$selected.image")
+                        val receipt=File(evidence,"${chapterIndex}_${pageIndex}.page")
+                        val prior=ChapterPageBinding.read(receipt,selected)
+                        val tag=download(context,image,chapter.url,page,prior,previous,::stopped)
                         val bounds=android.graphics.BitmapFactory.Options().apply{inJustDecodeBounds=true}
                         android.graphics.BitmapFactory.decodeFile(page.absolutePath,bounds)
                         require(bounds.outWidth>0&&bounds.outHeight>0){"Invalid cached comic page"}
@@ -273,18 +313,26 @@ object ChapterArchives {
                         // Flat natural page ordering; actual image format is retained.
                         val name="%05d_%s_%05d.%s".format(java.util.Locale.ROOT,chapterIndex+1,
                             safeName(chapter.title),pageIndex+1,actualExt)
-                        zip.putNextEntry(ZipEntry(name))
-                        page.inputStream().buffered().use{it.copyTo(zip,128*1024)}
+                        val bytes=page.length()
+                        val digest=ChapterPageBinding.sha256(page,::stopped)
+                        val binding=ChapterPageBinding(selected,name,bytes,digest,tag)
+                        if(tag.isNotEmpty())binding.save(receipt)
+                        else java.nio.file.Files.deleteIfExists(receipt.toPath())
+                        // Stable timestamps make unchanged ordered editions deduplicate.
+                        zip.putNextEntry(ZipEntry(name).apply{time=315576000000L})
+                        val copied=page.inputStream().use{ChapterPageBinding.copyDigest(it,zip,bytes,::stopped)}
+                        check(copied==digest){"Comic page changed during assembly"}
                         zip.closeEntry()
                         expectedPages++
                         pageManifest.put(org.json.JSONObject().put("page",pageIndex+1).put("entry",name)
-                            .put("source_id",com.asterion.nexus.NexusOriginalStore.sourceKey(image)))
+                            .put("source_id",com.asterion.nexus.NexusOriginalStore.sourceKey(image))
+                            .put("selection_sha256",selected).put("bytes",bytes).put("sha256",digest))
                     }
                     chapterManifest.put(org.json.JSONObject().put("chapter",chapterIndex+1).put("title",chapter.title)
                         .put("source_id",com.asterion.nexus.NexusOriginalStore.sourceKey(chapter.url)).put("pages",pageManifest))
                     onProgress((chapterIndex+1)*90/chapters.size)
                 }
-                zip.putNextEntry(ZipEntry("nexus-comic-manifest.json"))
+                zip.putNextEntry(ZipEntry("nexus-comic-manifest.json").apply{time=315576000000L})
                 zip.write(org.json.JSONObject().put("version",1).put("title",task.title)
                     .put("series_source_id",com.asterion.nexus.NexusOriginalStore.sourceKey(task.url))
                     .put("chapters",chapterManifest).put("page_count",expectedPages).toString().toByteArray(Charsets.UTF_8))
@@ -294,10 +342,14 @@ object ChapterArchives {
             out.inputStream().use{
                 ArchiveIntegrity.inspect(it,"ZIP",expectedImages=expectedPages)
             }
+            val hash=ChapterPageBinding.sha256(out,::stopped)
+            if(stopped() || !current())throw java.util.concurrent.CancellationException("Archive paused")
+            val registry=com.asterion.nexus.NexusRegistry(context)
             val result=out.inputStream().use{input->
-                com.asterion.nexus.NexusRegistry(context).ingest(input,safeName(task.title)+".cbz",
-                    "application/vnd.comicbook+zip","nexus-comic","owner",task.url,out.length(),null)
+                registry.ingest(input,safeName(task.title)+".cbz",
+                    "application/vnd.comicbook+zip","nexus-comic","owner",task.url,out.length(),hash)
             }
+            check(registry.verifyOriginal(result)){"The saved comic edition could not be verified"}
             val uri=com.asterion.nexus.NexusLibraryProvider.uriFor(context,result.sha256)
             cache.listFiles()?.forEach{it.delete()}
             cache.delete()

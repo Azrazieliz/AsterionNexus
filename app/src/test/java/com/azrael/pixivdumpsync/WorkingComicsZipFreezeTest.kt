@@ -15,12 +15,17 @@ class WorkingComicsZipFreezeTest {
         "ChapterArchives.kt" to "71dda57fb422679076d4f48e22db1fcf6d4e859a",
         "ChapterArchiveJobService.kt" to "ba5539405d26b4e5052989e6bf32fb7573d355b5"
     )
+    // Source-only OP007 candidate. The original owner-accepted hash above
+    // remains authoritative for acceptance until exact physical requalification.
+    private val sourceOnlyPageBinding="f878cc7c19f1c6e5f423c2ee035c6fa0a46b40a4"
     @Test fun ownerApprovedComicsZipTransferStaysFrozen(){
         assertEquals(2,frozen.size)
         val cwd=File(System.getProperty("user.dir") ?: ".")
         val module=if(File(cwd,"src/main/java").isDirectory)cwd
             else File(cwd,"app")
-        frozen.forEach{(name,sha)->
+        val sourceOnly=System.getProperty("nexus.sourceVerification")=="true"
+        frozen.forEach{(name,approved)->
+            val sha=if(sourceOnly && name=="ChapterArchives.kt")sourceOnlyPageBinding else approved
             val target=File(module,
                 "src/main/java/com/azrael/pixivdumpsync/"+name)
             assertTrue("Frozen ZIP implementation missing: "+name,

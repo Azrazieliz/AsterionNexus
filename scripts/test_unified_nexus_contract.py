@@ -4,6 +4,7 @@
 Checks the production manifest and Kotlin entrypoints; CI Android compilation
 and on-device acceptance remain separate mandatory gates.
 """
+import hashlib
 import pathlib
 import json
 import re
@@ -180,7 +181,30 @@ def check():
         if re.search(r"\bsetContent\s*\{", composition):
             assert not re.search(r"\bsetContent\s*\{(?!\s*NexusSkin\s*\{)", composition), route
     assert icon.startswith(b"\x89PNG\r\n\x1a\n") and len(icon) > 50_000, "Approved raster launcher artwork missing"
+    master = (ROOT / "branding/assets/nexus_icon_master.png").read_bytes()
+    assert hashlib.sha256(master).hexdigest() == "c37f040a89abacf6ff579492245572cf63470c524b3479cd6b5efd14763412c0"
+    for role, name in (("icon","ic_nexus_launcher"), ("roundIcon","ic_nexus_round")):
+        assert attr(application,role) == f"@mipmap/{name}"
+        for density, edge in (("mdpi",48), ("hdpi",72), ("xhdpi",96), ("xxhdpi",144), ("xxxhdpi",192)):
+            layer = (APP / f"res/mipmap-{density}/{name}.png").read_bytes()
+            assert layer[16:24] == edge.to_bytes(4,"big") * 2
+        for api in (26,33):
+            mask = ET.parse(APP / f"res/mipmap-anydpi-v{api}/{name}.xml").getroot()
+            assert mask.tag == "adaptive-icon"
+            assert attr(mask.find("background"), "drawable") == "@color/nexus_obsidian"
+            assert attr(mask.find("foreground"), "drawable") == "@drawable/nexus_foreground"
+            if api == 33:
+                assert attr(mask.find("monochrome"), "drawable") == "@drawable/nexus_monochrome"
+    assert (APP/"res/drawable-nodpi/nexus_wordmark.png").is_file()
     assert (APP/"res/drawable/ic_nexus_splash.xml").is_file()
+    launch = (APP/"java/com/asterion/nexus/NexusColdOpen.kt").read_text(encoding="utf-8")
+    assert all(v in launch for v in ("first.getAndSet(false)", "ValueAnimator.areAnimatorsEnabled()",
+        "safeDrawingPadding()", "withTimeoutOrNull(1_600L)", "R.drawable.ic_asterion_nexus",
+        "R.drawable.nexus_wordmark", "9f / 16f", "progress.animateTo"))
+    assert "NexusColdLaunch.claim(intent,savedInstanceState!=null,activeSection)" in shell
+    assert "onLocalHomeReady={coldLaunch=false}" in shell
+    assert "if(localReady)onLocalHomeReady()" in (APP/"java/com/asterion/nexus/NexusLibraryHome.kt").read_text()
+
     assert 'aspectRatio(ratio)' in shell and 'contentScale=ContentScale.Fit' in shell, "Library must use native-ratio preview images"
     adaptive=(APP/"java/com/asterion/nexus/NexusAdaptiveGallery.kt").read_text(encoding="utf-8")
     assert 'else->3' in shell and 'NexusAdaptiveGallery(visible,columns' in shell and 'calculateZoom()' in adaptive and 'coerceIn(2,5)' in adaptive, "Image-first adaptive gallery and pinch density required"

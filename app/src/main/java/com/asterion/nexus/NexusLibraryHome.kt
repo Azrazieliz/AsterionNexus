@@ -140,6 +140,7 @@ private fun homeCloudLocation(entry:FgTeraboxSearchIndex.HomeMedia)=entry.scope+
 internal fun NexusLibraryHome(
     modifier: Modifier,
     refresh: Boolean,
+    onLocalHomeReady: () -> Unit,
     onRoute: (String) -> Unit,
     onRead: (Uri, String, String, Int) -> Unit,
     onOpenFolder:(NexusFolderTarget)->Unit,
@@ -381,6 +382,15 @@ internal fun NexusLibraryHome(
     val cloudArtwork=cloudHome.filter{it.kind=="image"}.take(6)
     val watchingState=homeHistory(registry,true,continuation,refresh,resumeEpoch,watchingRetry)
     val watching=watchingState.entries
+    // Empty and failed reads are ready states too. Do not wait for account
+    // probes, recommendations, art decoding or an arbitrary minimum duration.
+    val localReady=refresh && (
+        reading.isNotEmpty() || watching.isNotEmpty() || cloudHome.isNotEmpty() ||
+        recentMedia?.values?.any{it.isNotEmpty()}==true || locations.isNotEmpty() ||
+        creative.isNotEmpty() || nativeWork.isNotEmpty() ||
+        ((!showRecent||recentMedia!=null||localMediaFailed)&&!readingState.loading&&!watchingState.loading)
+    )
+    androidx.compose.runtime.LaunchedEffect(localReady){if(localReady)onLocalHomeReady()}
     fun continuedCloud(entries:List<NexusRegistry.Continuation>):Set<String> =
         entries.mapNotNull{entry->
             entry.identity().split(':').takeIf{it.size==4&&entry.uri().authority==FgTeraboxDocumentsProvider.AUTHORITY}

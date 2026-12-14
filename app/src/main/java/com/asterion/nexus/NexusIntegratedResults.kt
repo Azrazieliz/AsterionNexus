@@ -289,6 +289,11 @@ internal object NexusIntegratedResults {
         if(profile=="E03"&&mime=="model/gltf-binary"&&record.optString("schema")=="nexus.rectified-surface/2"&&record.has("maximumGlbBytes")){
             return p.integer(record,"maximumGlbBytes",1,0xffff_ffffL)
         }
+        if(profile=="E04"&&mime=="image/apng"&&record.optString("schema")==NexusAnimationTakes.SCHEMA){
+            val layout=record.getJSONObject("layout")
+            val codec=NexusAnimationFrames(layout.getInt("width"),layout.getInt("height"),record.getInt("frames"),record.getInt("fps"))
+            return p.integer(record,"maximumApngBytes",1,minOf(codec.limit,NexusCreatorSpans.STORAGE_LIMIT))
+        }
         val wave=(profile=="E05"&&record.optString("schema")=="nexus.sound-arrangement/3")||
             (profile=="E06"&&record.optString("schema")=="nexus.vocal-phrases/1")
         if(wave&&mime=="audio/wav"&&record.has("maximumWaveBytes"))
@@ -307,11 +312,40 @@ internal object NexusIntegratedResults {
         require(pin.kind=="integrated"&&pin.profile=="E03")
         retainStream(c,pin,source,record,"glb","model/gltf-binary","Stereo surface · "+record.getInt("triangles")+" triangles",signal)
     }
+    fun retainSequence(c:Context,pin:NexusPrivateReviewSource.Binding,source:File,title:String,
+                       record:JSONObject,signal:CancellationSignal):String{
+        require(pin.kind=="integrated"&&pin.profile=="E04"&&record.getString("schema")==NexusAnimationTakes.SCHEMA)
+        require(record.getString("revision")==pin.revision&&record.getString("executable")==pin.sha)
+        val plan=record.getString("plan")
+        require(p.sha.matches(plan)&&record.getLong("maximumApngBytes")<=grant(c,pin))
+        val id=UUID.nameUUIDFromBytes(p.utf8("E04/"+pin.sha+"/"+plan)).toString()
+        // The owner of this deterministic ID is serialized by the phone
+        // reservation. Recover a sealed result, or park only its unsealed
+        // private copy. Never replace a visible result or another producer.
+        val stage=File(root(c),"pending-"+id)
+        if(stage.exists()){
+            require(stage.canonicalFile==stage&&stage.isDirectory)
+            if(File(stage,"receipt.json").exists())recover(c)
+            else require(stage.renameTo(File(root(c),"unfinished-"+UUID.randomUUID())))
+        }
+        val directory=File(root(c),id)
+        if(directory.exists()){
+            val meta=File(directory,"receipt.json")
+            require(meta.canonicalFile==meta&&meta.isFile&&meta.length() in 1..METADATA)
+            val receipt=JSONObject(meta.readText())
+            require(receipt.getString("id")==id&&receipt.getString("namespace")==pin.namespace&&
+                receipt.getString("executableSha256")==pin.sha&&p.same(receipt.getJSONObject("nativeResult"),record))
+            val item=list(c,"E04").single{it.id==id&&it.mime=="image/apng"}
+            verify(resolve(c,uri(c,item)).second,item,signal)
+        }else retainStream(c,pin,source,record,"apng","image/apng",title,signal,id)
+        return id
+    }
     private fun retainStream(c:Context,pin:NexusPrivateReviewSource.Binding,source:File,record:JSONObject,
-                             suffix:String,mime:String,title:String,signal:CancellationSignal?=null){
+                             suffix:String,mime:String,title:String,signal:CancellationSignal?=null,
+                             id:String=UUID.randomUUID().toString()){
         require(record.getString("revision")==pin.revision&&record.getString("executable")==pin.sha)
         NexusIntegratedExecutables.retained(c,pin)
-        val id=UUID.randomUUID().toString()
+        require(p.uuid.matches(id))
         val dir=File(root(c),"pending-$id")
         require(dir.mkdir())
         try{

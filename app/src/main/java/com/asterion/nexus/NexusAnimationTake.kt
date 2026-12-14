@@ -1,0 +1,131 @@
+package com.asterion.nexus
+
+import android.content.Context
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.util.UUID
+
+/** An edit of Animation, not a new File type or a second animation model.
+ * Shot identity is stable across reorders. A cut resets velocity, not identity. */
+internal data class E04Shot(
+    val id:String=UUID.randomUUID().toString(),
+    val instruction:String="",
+    val frames:Int=24,
+    val from:List<Double> = neutral,
+    val to:List<Double> = neutral,
+    val ease:Boolean=true
+) {
+    companion object {
+        val neutral=listOf(0.0,0.0,1.0,0.0,0.0,0.0,90.0)
+        fun read(row:JSONObject):E04Shot {
+            fun pose(key:String):List<Double>{
+                val values=row.getJSONArray(key)
+                require(values.length()==7)
+                return List(7){values.getDouble(it)}
+            }
+            return E04Shot(row.getString("id"),row.getString("instruction"),row.getInt("frames"),
+                pose("from"),pose("to"),row.getBoolean("ease"))
+        }
+    }
+    fun json():JSONObject=JSONObject().put("id",id).put("instruction",instruction).put("frames",frames)
+        .put("from",JSONArray(from)).put("to",JSONArray(to)).put("ease",ease)
+    fun check(){
+        require(NexusCorpusProtocol.uuid.matches(id)&&frames>0&&instruction.isNotBlank()){"Every shot needs a direction and a positive frame count"}
+        for(camera in listOf(from,to))require(camera.size==7&&camera.all{it.isFinite()}&&camera[2]>0&&camera[6]>0&&camera[6]<180)
+        require(frames!=1||from==to){"A one-frame shot needs one camera position"}
+    }
+}
+internal data class E04Take(
+    val project:String,
+    val sequence:String=UUID.randomUUID().toString(),
+    val name:String="",
+    val parent:String?=null,
+    val fps:Int=24,
+    val seed:String=UUID.randomUUID().toString(),
+    val shots:List<E04Shot> = listOf(E04Shot()),
+    val knowledge:List<String> = emptyList(),
+    val reference:String?=null,
+    val recall:Double=0.25
+) {
+    fun json():JSONObject=JSONObject().put("project",project).put("sequence",sequence).put("name",name)
+        .put("parent",parent).put("fps",fps).put("seed",seed).put("shots",JSONArray(shots.map{it.json()}))
+        .put("knowledge",JSONArray(knowledge)).put("reference",reference).put("recall",recall)
+    fun check():Int {
+        require(NexusCorpusProtocol.uuid.matches(sequence)&&name.isNotBlank()&&seed.isNotBlank()){"Name the sequence"}
+        require(fps in 1..65535&&recall in 0.0..1.0)
+        require(shots.isNotEmpty()&&shots.distinctBy{it.id}.size==shots.size)
+        require(knowledge.all{NexusCorpusProtocol.sha.matches(it)}&&knowledge.distinct().size==knowledge.size)
+        require(listOfNotNull(reference,parent).all{NexusCorpusProtocol.sha.matches(it)})
+        return shots.fold(0){n,shot->shot.check();Math.addExact(n,shot.frames)}
+    }
+    companion object {
+        fun read(doc:JSONObject):E04Take {
+            val rows=doc.getJSONArray("shots");val selected=doc.getJSONArray("knowledge")
+            fun value(key:String)=if(doc.has(key))doc.getString(key) else null
+            return E04Take(doc.getString("project"),doc.getString("sequence"),doc.getString("name"),
+                value("parent"),doc.getInt("fps"),doc.getString("seed"),List(rows.length()){E04Shot.read(rows.getJSONObject(it))},
+                List(selected.length()){selected.getString(it)},value("reference"),doc.getDouble("recall")).also{it.check()}
+        }
+    }
+}
+
+/** Immutable plan snapshots: a cancelled take can be reopened exactly,
+ * independently of later edits, without replacing an earlier result. */
+internal object NexusAnimationTakes {
+    private val p=NexusCorpusProtocol
+    const val SCHEMA="nexus.e04-sequence/1"
+    fun directory(parent:File,key:String):File {
+        require(key.matches(Regex("[a-z0-9-]+")))
+        return File(parent,key).also{
+            require(it.canonicalFile==it&&(it.isDirectory||it.mkdirs()||it.isDirectory))
+        }
+    }
+    fun base(c:Context,pin:NexusPrivateReviewSource.Binding):File{
+        require(pin.kind=="integrated"&&pin.profile=="E04"&&p.sha.matches(pin.sha))
+        return directory(directory(c.noBackupFilesDir.canonicalFile,"nexus-animation"),pin.sha)
+    }
+    fun write(file:File,bytes:ByteArray){
+        require(file.canonicalFile==file)
+        if(file.exists()){require(file.length()==bytes.size.toLong()&&file.readBytes().contentEquals(bytes));return}
+        val dir=checkNotNull(file.parentFile)
+        require(NexusPhoneBudget.spendable(dir)>=bytes.size){"Private storage reserve reached"}
+        val stage=File.createTempFile("take-",null,dir)
+        try{
+            stage.outputStream().use{it.write(bytes);it.fd.sync()}
+            android.system.Os.link(stage.path,file.path)
+            val fd=android.system.Os.open(dir.path,android.system.OsConstants.O_RDONLY,0)
+            try{android.system.Os.fsync(fd)}finally{android.system.Os.close(fd)}
+        }finally{stage.delete()}
+    }
+    fun save(base:File,take:E04Take):String {
+        take.check()
+        val key=p.digest(take.json())
+        if(take.parent!=null){
+            val before=read(base,take.parent)
+            require(before.project==take.project&&before.sequence==take.sequence){"The earlier revision belongs to another project"}
+        }
+        val payload=p.utf8(p.canonical(take.json()))
+        require(payload.size<=metadataBudget()){"The editable shot list exceeds available memory"}
+        write(File(directory(base,"plans"),key),payload)
+        return key
+    }
+    private fun metadataBudget()=minOf(Runtime.getRuntime().maxMemory()/48,Int.MAX_VALUE.toLong())
+    fun read(base:File,key:String):E04Take {
+        require(p.sha.matches(key))
+        val f=File(directory(base,"plans"),key)
+        require(f.isFile&&f.canonicalFile==f&&f.length() in 1..metadataBudget())
+        val raw=f.readText()
+        require(p.digest(raw)==key){"Animation project changed"}
+        return E04Take.read(JSONObject(raw)).also{require(p.digest(it.json())==key)}
+    }
+    data class Saved(val key:String,val name:String,val ready:Boolean)
+    fun history(base:File,project:String):List<Saved> =
+        directory(base,"plans").listFiles().orEmpty().filter{p.sha.matches(it.name)}.sortedByDescending{it.lastModified()}
+            .mapNotNull{f->
+                runCatching{
+                    val source=read(base,f.name)
+                    if(source.project!=project)null else Saved(f.name,source.name,File(base,"published/"+f.name).isFile)
+                }.getOrNull()
+            }
+}

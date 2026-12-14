@@ -112,6 +112,7 @@ class NexusPremiumHomeActivity : ComponentActivity() {
     private var loadedQuery:String?=null
     private var loadedCategory:String?=null
     private var nextOffset=0
+    private var coldLaunch by mutableStateOf(false)
     private var directDialog by mutableStateOf(false)
     private var category by mutableStateOf("All")
     private var activeSection by mutableStateOf("Home")
@@ -316,14 +317,10 @@ class NexusPremiumHomeActivity : ComponentActivity() {
             isAppearanceLightStatusBars=false
             isAppearanceLightNavigationBars=false
         }
+        coldLaunch=NexusColdLaunch.claim(intent,savedInstanceState!=null,activeSection)
         if(android.os.Build.VERSION.SDK_INT>=31){
-            splashScreen.setOnExitAnimationListener{view->
-                if(!android.animation.ValueAnimator.areAnimatorsEnabled())view.remove()
-                else{
-                    view.iconView?.animate()?.alpha(0f)?.setDuration(320L)?.start()
-                    view.animate().alpha(0f).setDuration(320L).withEndAction{view.remove()}.start()
-                }
-            }
+            // The real surface is now ready to draw; don't add a second exit timer.
+            splashScreen.setOnExitAnimationListener{view->view.remove()}
         }
         setContent{
             NexusSkin {
@@ -370,7 +367,7 @@ class NexusPremiumHomeActivity : ComponentActivity() {
                     },
                     onRoute=::navigate,onSwitchDestination=::switchDestination,
                     onReturn=::returnToPrevious,
-                    previewEnabled=previewEnabled,
+                    previewEnabled=previewEnabled,onLocalHomeReady={coldLaunch=false},
                     onOpenAt={item,position->
                         runCatching{NexusFileOpen.openAt(this,NexusLibraryProvider.uriForItem(this,item),
                             item.mime,item.displayName,position)}.onFailure{error="Cannot open video: "+it.javaClass.simpleName}
@@ -387,6 +384,7 @@ class NexusPremiumHomeActivity : ComponentActivity() {
                     }
                 )
                 }
+                if(coldLaunch&&activeSection=="Home"&&!directDialog)NexusColdOpen{coldLaunch=false}
                 if(directDialog)NexusAcquireDialog(
                     onCancel={directDialog=false},
                     onDownloads={id->directDialog=false;openDirectDownload(id)},
@@ -427,6 +425,7 @@ class NexusPremiumHomeActivity : ComponentActivity() {
 
     override fun onNewIntent(intent:Intent){
         super.onNewIntent(intent)
+        coldLaunch=false
         setIntent(intent)
         if(intent.action==NexusDownloadNotice.ACTION_OPEN){
             selectDownload(NexusDownloadNotice.selectedJob(intent),NexusDownloadNotice.opensHistory(intent))
@@ -458,7 +457,7 @@ class NexusPremiumHomeActivity : ComponentActivity() {
         super.onStop()
     }
 
-    override fun onPause(){previewEnabled=false;super.onPause()}
+    override fun onPause(){coldLaunch=false;previewEnabled=false;super.onPause()}
 
     override fun onSaveInstanceState(outState:Bundle){
         outState.putString("nexus_section",activeSection)
@@ -600,7 +599,7 @@ private fun NexusHome(
     showSearch:Boolean,onShowSearch:(Boolean)->Unit,
     onMore:()->Unit,onImport:()->Unit,onOpenFile:()->Unit,onAcquire:()->Unit,
     onOpen:(NexusRegistry.Item)->Unit,onRoute:(String)->Unit,onSwitchDestination:(String)->Unit,onReturn:()->Boolean,
-    previewEnabled:Boolean,onOpenAt:(NexusRegistry.Item,Long)->Unit,
+    previewEnabled:Boolean,onLocalHomeReady:()->Unit,onOpenAt:(NexusRegistry.Item,Long)->Unit,
     onLibraryRefresh:()->Unit,
     onWorkspaceOpen:(Uri,String,String,Int)->Unit
 ){
@@ -973,7 +972,7 @@ private fun NexusHome(
             }
             workspaceStates.SaveableStateProvider(section+":"+cloudMedia+":"+effectiveCloudScope){
             if(section=="Home"){
-                NexusLibraryHome(Modifier.weight(1f).fillMaxWidth(),previewEnabled,
+                NexusLibraryHome(Modifier.weight(1f).fillMaxWidth(),previewEnabled,onLocalHomeReady,
                     onRoute={route->
                         when(route){
                             "Folders"->select("Library","Folders")

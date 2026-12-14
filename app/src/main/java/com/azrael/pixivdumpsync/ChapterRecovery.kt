@@ -24,10 +24,11 @@ object ChapterRecovery {
 class ChapterRecoveryService:JobService(){
     override fun onStartJob(params:JobParameters?):Boolean {
         val pending=ChapterQueue(this).use{db->
-            db.recover()
+            // The archive runner recovers stale claims after acquiring its
+            // process gate. A periodic tick must not requeue live writers.
             db.retryDueFailures()
             db.refreshDue()
-            db.next()!=null
+            db.next()!=null || (!ChapterArchives.active() && db.count("working")>0)
         }
         if(pending)runCatching{ChapterArchives.start(this)}
         return false

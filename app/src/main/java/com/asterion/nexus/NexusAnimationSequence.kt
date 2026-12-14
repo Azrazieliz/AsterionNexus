@@ -1,0 +1,157 @@
+package com.asterion.nexus
+
+import android.content.Context
+import android.os.CancellationSignal
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.security.MessageDigest
+
+/** Only E04 creates or projects frames. Nexus owns shot selection, exact
+ * source pins, window durability, byte-stream encoding and readback. */
+internal object NexusAnimationSequence {
+    private val p=NexusCorpusProtocol
+    private val store=NexusAnimationTakes
+    private val digits="0123456789abcdef"
+    internal fun hex(data:ByteArray)=buildString(Math.multiplyExact(data.size,2)){
+        for(b in data){append(digits[(b.toInt() ushr 4) and 15]);append(digits[b.toInt() and 15])}
+    }
+    internal fun unpack(data:String,size:Int):ByteArray {
+        require(data.length==Math.multiplyExact(size,2))
+        return ByteArray(size){i->((data[i*2].digitToInt(16) shl 4) or data[i*2+1].digitToInt(16)).toByte()}
+    }
+    internal fun sha(bytes:ByteArray)=p.hex(MessageDigest.getInstance("SHA-256").digest(bytes))
+    private data class Window(val bytes:ByteArray,val frames:Int,val id:String)
+
+    /** Address the unframed plate by only its content inputs. Changing a
+     * lens or a different shot never invalidates it. A changed identity
+     * reference DOES invalidate every shot that actually consumes it. */
+    private fun plate(base:File,request:JSONObject,stride:Int,maximum:Int,
+                      continued:Boolean,invoke:(JSONObject)->JSONObject):Window{
+        val key=p.digest(request)
+        val index=File(store.directory(base,"index"),key)
+        val blobs=store.directory(base,"plates")
+        fun checked(data:ByteArray,id:String):Window {
+            require(sha(data)==id&&data.size%stride==0){"A saved Animation window changed"}
+            val n=data.size/stride
+            require(if(continued)n in (maximum-maximum/2)..(maximum-2) else n==maximum)
+            return Window(data,n,id)
+        }
+        if(index.exists()){
+            require(index.isFile&&index.canonicalFile==index&&index.length()==64L)
+            val id=index.readText();require(p.sha.matches(id))
+            val source=File(blobs,id)
+            require(source.isFile&&source.canonicalFile==source&&source.length() in 1..Math.multiplyExact(stride,maximum).toLong())
+            return checked(source.readBytes(),id)
+        }
+        val out=invoke(request)
+        require(out.getInt("frames")==maximum&&out.getBoolean("sourceConditioned")==request.has("anchor"))
+        val n=maximum-out.getInt("splice")
+        require(n in 1..maximum)
+        val result=checked(unpack(out.getString("orderedRgba"),Math.multiplyExact(n,stride)),out.getString("sha256"))
+        store.write(File(blobs,result.id),result.bytes)
+        store.write(index,p.utf8(result.id))
+        return result
+    }
+
+    fun run(c:Context,pin:NexusPrivateReviewSource.Binding,take:E04Take,signal:CancellationSignal,
+            report:(String)->Unit):String=NexusPhoneBudget.exclusive(c,signal){
+        val total=take.check()
+        val base=store.base(c,pin)
+        val key=store.save(base,take)
+        val available=NexusVisualKnowledge.list(c,"E04")
+        val selected=take.knowledge.map{sha->available.singleOrNull{it.getString("sha256")==sha}
+            ?:error("A selected Knowledge revision is no longer available")}
+        val knowledge=NexusVisualKnowledge.production(c,"E04",selected,signal)
+        val closure=JSONArray()
+        for(i in 0 until knowledge.length()){
+            val entry=knowledge.getJSONObject(i)
+            closure.put(JSONObject().apply{
+                for(k in listOf("profile","namespace","revision","sha256","manifestChunk"))put(k,entry.getString(k))
+            })
+        }
+        NexusVisualKnowledge.read(c,pin,signal){native->
+            fun invoke(q:JSONObject):JSONObject {
+                NexusPhoneBudget.ready(c,signal)
+                val response=JSONObject(native.request(q.put("method","nativeAnimationSequence")
+                    .put("expected",pin.revision).toString()))
+                require(response.getString("revision")==pin.revision&&response.getString("namespace")==pin.namespace&&
+                    response.getString("schema")=="asterion.e04-window/1"&&!response.getBoolean("qualityAccepted"))
+                return response
+            }
+            val layout=invoke(JSONObject().put("mode","inspect"))
+            val width=layout.getInt("width");val height=layout.getInt("height")
+            val window=layout.getInt("frames");require(window>=4)
+            val codec=NexusAnimationFrames(width,height,total,take.fps)
+            val stride=codec.stride
+            val windowBytes=Math.multiplyExact(stride,window)
+            require(windowBytes.toLong()*40<Runtime.getRuntime().maxMemory()){"Animation window exceeds managed memory allowance"}
+            val grant=NexusNativeTaskOptions.positiveInteger(NexusIntegratedExecutables.retained(c,pin).admission.resources,"output_bytes")
+            val maximum=minOf(grant,codec.limit,NexusCreatorSpans.STORAGE_LIMIT)
+            val record=JSONObject().put("schema",store.SCHEMA).put("revision",pin.revision).put("executable",pin.sha)
+                .put("project",take.project).put("sequence",take.sequence).put("plan",key).put("previous",take.parent)
+                .put("layout",layout).put("frames",total).put("fps",take.fps).put("maximumApngBytes",maximum)
+                .put("knowledge",closure).put("scope","learned-scene-plates").put("qualityAccepted",false)
+            val work=store.directory(base,"work")
+            val animation=File(work,"$key.apng")
+            require(animation.canonicalFile==animation)
+            val worstCase=Math.multiplyExact(maximum,2L)
+            require(NexusPhoneBudget.spendable(work)+animation.length()>=worstCase){"Not enough room for both APNG copies and the storage reserve"}
+            require(take.reference==null){"The pinned reference must be available to direct this sequence"}
+            var identity:ByteArray?=null
+            val plates=MessageDigest.getInstance("SHA-256")
+            var unseen=0L
+            val proof=codec.write(animation){sink->
+                var done=0
+                for((i,shot) in take.shots.withIndex()){
+                    var previous:ByteArray?=null
+                    var offset=0
+                    while(offset<shot.frames){
+                        NexusPhoneBudget.ready(c,signal)
+                        report("Shot ${i+1} of ${take.shots.size}  ·  $done of $total frames")
+                        val seed=p.digest("${take.seed}/${shot.id}/$offset")
+                        val source=JSONObject().put("schema","nexus.e04-plate/1").put("producer",pin.sha)
+                            .put("layout",layout).put("mode","generate").put("instruction",shot.instruction)
+                            .put("seed",seed).put("knowledge",knowledge)
+                        identity?.let{source.put("anchor",hex(it))}
+                        previous?.let{source.put("previous",hex(it)).put("recall",take.recall)}
+                        val clip=plate(base,source,stride,window,previous!=null,::invoke)
+                        if(identity==null)identity=clip.bytes.copyOfRange(0,stride)
+                        previous=clip.bytes.copyOfRange(clip.bytes.size-2*stride,clip.bytes.size)
+                        val count=minOf(shot.frames-offset,clip.frames)
+                        val used=clip.bytes.copyOf(count*stride)
+                        plates.update(used)
+                        val projection=invoke(JSONObject().put("mode","project").put("count",count)
+                            .put("duration",shot.frames).put("offset",offset).put("plates",hex(used))
+                            .put("from",JSONArray(shot.from)).put("to",JSONArray(shot.to))
+                            .put("interpolation",if(shot.ease)"ease" else "linear"))
+                        val pixels=unpack(projection.getString("orderedRgba"),used.size)
+                        require(projection.getString("projection")=="perspective-z0-plane/1"&&
+                            sha(pixels)==projection.getString("sha256"))
+                        val missing=projection.getJSONArray("unobservedPixels");require(missing.length()==count)
+                        repeat(count){j->
+                            signal.throwIfCanceled()
+                            require(NexusPhoneBudget.spendable(work)>stride+maximum){"Storage reserve reached. The completed Animation windows are safe."}
+                            unseen=Math.addExact(unseen,missing.getLong(j).also{require(it in 0 until stride.toLong()/4)})
+                            sink.frame(pixels.copyOfRange(stride*j,stride*(j+1)))
+                            require(animation.length()<=maximum){"The animation exceeds this edition's output allowance"}
+                        }
+                        done+=count;offset+=count
+                    }
+                }
+            }
+            report("Checking the published clock and every frame")
+            require(animation.length()<=maximum)
+            codec.readback(animation,proof){signal.throwIfCanceled()}
+            record.put("orderedRgbaSha256",p.hex(proof)).put("orderedPlateSha256",p.hex(plates.digest()))
+                .put("coverageGaps",unseen).put("exactTiming",true).put("projection","perspective-z0-plane/1")
+                .put("identityReference",sha(checkNotNull(identity)))
+            signal.throwIfCanceled()
+            val id=NexusIntegratedResults.retainSequence(c,pin,animation,take.name,record,signal)
+            store.write(File(store.directory(base,"published"),key),p.utf8(id))
+            animation.delete()
+            if(unseen>0)report("$unseen pixels fell outside the scene across the sequence and are transparent.")
+        }
+        key
+    }
+}

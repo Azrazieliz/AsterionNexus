@@ -1,0 +1,182 @@
+package com.asterion.nexus
+
+import android.os.Bundle
+import android.os.CancellationSignal
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.*
+import org.json.JSONObject
+
+/** An editing mode of the opener's exact E04 edition. No new runtime or
+ * producer selection. Entering this screen never authorizes learning. */
+class NexusAnimationSequenceActivity:ComponentActivity(){
+    override fun onCreate(savedInstanceState:Bundle?){
+        super.onCreate(savedInstanceState)
+        val pin=runCatching{NexusPrivateReviewSource.parse(this,requireNotNull(intent.data))}
+            .getOrNull()?.takeIf{it.kind=="integrated"&&it.profile=="E04"}?:run{finish();return}
+        val project=intent.getStringExtra("project").orEmpty()
+        setContent{NexusSkin{Director(pin,project)}}
+    }
+    @Composable private fun Director(pin:NexusPrivateReviewSource.Binding,project:String){
+        val scope=rememberCoroutineScope()
+        val account=applicationContext
+        val store=NexusAnimationTakes
+        var take by remember{mutableStateOf(E04Take(project))}
+        var original by remember{mutableStateOf<String?>(null)}
+        var selected by remember{mutableIntStateOf(0)}
+        var history by remember{mutableStateOf(emptyList<NexusAnimationTakes.Saved>())}
+        var knowledge by remember{mutableStateOf(emptyList<JSONObject>())}
+        var job by remember{mutableStateOf<CancellationSignal?>(null)}
+        var status by remember{mutableStateOf("")}
+        var version by remember{mutableIntStateOf(0)}
+        var lens by remember{mutableStateOf(false)}
+        var busy by remember{mutableStateOf(true)}
+        val idle=job==null&&!busy
+        val shot=take.shots[selected]
+        fun update(next:E04Shot){take=take.copy(shots=take.shots.map{if(it.id==next.id)next else it})}
+        fun open(key:String){
+            busy=true
+            scope.launch{
+                try{
+                    val saved=withContext(Dispatchers.IO){store.read(store.base(account,pin),key)}
+                    require(saved.project==project)
+                    selected=0;take=saved;original=key;status="Opened an exact saved revision. Edits keep the original."
+                }catch(e:CancellationException){throw e}
+                catch(e:Exception){status=e.message?:"The saved plan could not be opened"}
+                finally{busy=false}
+            }
+        }
+        DisposableEffect(Unit){onDispose{job?.cancel()}}
+        LaunchedEffect(version){
+            try{
+                history=withContext(Dispatchers.IO){store.history(store.base(account,pin),project)}
+                knowledge=withContext(Dispatchers.IO){NexusVisualKnowledge.list(account,"E04")}
+            }catch(e:CancellationException){throw e}
+            catch(e:Exception){status=e.message?:"Saved animations unavailable"}
+            finally{busy=false}
+        }
+        Surface(Modifier.fillMaxSize()){
+            Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(18.dp),
+                verticalArrangement=Arrangement.spacedBy(12.dp)){
+                Row(verticalAlignment=Alignment.CenterVertically){
+                    TextButton(onClick={finish()}){Text("‹  Animation")}
+                    Spacer(Modifier.weight(1f))
+                    TextButton(enabled=idle,onClick={selected=0;take=E04Take(project);original=null;status=""}){Text("New sequence")}
+                }
+                Text("Direct a sequence",style=MaterialTheme.typography.headlineSmall)
+                Text("Animation · ${pin.revision.take(10)}   /   "+if(project.isBlank())"Independent" else "Selected project",
+                    color=MaterialTheme.colorScheme.onSurfaceVariant)
+                if(history.isNotEmpty()){
+                    Text("Resume or revise",style=MaterialTheme.typography.titleSmall)
+                    Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                        for(saved in history)FilterChip(selected=saved.key==original,enabled=idle,onClick={open(saved.key)},
+                            label={Text(saved.name.take(36)+" · "+saved.key.take(7)+if(saved.ready)" · retained" else " · unfinished")})
+                    }
+                }
+                OutlinedTextField(take.name,{take=take.copy(name=it)},Modifier.fillMaxWidth(),enabled=idle,singleLine=true,label={Text("Sequence name")})
+                Text("Shot list",style=MaterialTheme.typography.titleMedium)
+                Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                    take.shots.forEachIndexed{i,row->
+                        FilterChip(selected==i,{selected=i},label={Text("${i+1}    ${row.frames} fr")},enabled=idle)
+                    }
+                    TextButton(enabled=idle,onClick={take=take.copy(shots=take.shots+E04Shot());selected=take.shots.lastIndex}){Text("+ Cut")}
+                }
+                OutlinedTextField(shot.instruction,{update(shot.copy(instruction=it))},Modifier.fillMaxWidth(),enabled=idle,
+                    minLines=2,label={Text("Shot ${selected+1} · subject and movement")})
+                val frames=take.shots.sumOf{it.frames.toLong()}
+                Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                    OutlinedTextField(shot.frames.takeIf{it>0}?.toString().orEmpty(),{update(shot.copy(frames=it.toIntOrNull()?.coerceAtLeast(0)?:0))},
+                        Modifier.weight(1f),enabled=idle,singleLine=true,label={Text("Frames")})
+                    OutlinedTextField(take.fps.takeIf{it>0}?.toString().orEmpty(),{take=take.copy(fps=it.toIntOrNull()?.coerceAtLeast(0)?:0)},
+                        Modifier.weight(1f),enabled=idle,singleLine=true,label={Text("FPS · all shots")})
+                }
+                if(take.fps>0)Text("$frames frames  ·  "+String.format("%.2f seconds",frames.toDouble()/take.fps))
+                Row(Modifier.horizontalScroll(rememberScrollState())){
+                    fun move(to:Int){val items=take.shots.toMutableList();items.add(to,items.removeAt(selected));take=take.copy(shots=items);selected=to}
+                    TextButton(enabled=idle&&selected>0,onClick={move(selected-1)}){Text("Earlier")}
+                    TextButton(enabled=idle&&selected<take.shots.lastIndex,onClick={move(selected+1)}){Text("Later")}
+                    TextButton(enabled=idle&&take.shots.size>1,onClick={
+                        val next=take.shots.filterNot{it.id==shot.id};selected=minOf(selected,next.lastIndex);take=take.copy(shots=next)
+                    }){Text("Remove shot")}
+                    TextButton(enabled=idle,onClick={lens=!lens}){Text(if(lens)"Hide camera" else "Camera path")}
+                }
+                if(lens)key(shot.id){
+                    Text("Eye and aim are in half-image heights on the learned 2D plate. Unseen edges are transparent. This does not infer a 3D scene.")
+                    var last by remember{mutableStateOf(false)}
+                    Row{
+                        FilterChip(!last,{last=false},label={Text("In")},enabled=idle)
+                        FilterChip(last,{last=true},label={Text("Out")},enabled=idle&&shot.frames>1)
+                        TextButton(enabled=idle,onClick={update(shot.copy(from=E04Shot.neutral,to=E04Shot.neutral))}){Text("Reset camera")}
+                    }
+                    val end=last&&shot.frames>1
+                    val camera=if(end)shot.to else shot.from
+                    val labels=listOf("Eye X","Eye Y","Distance","Aim X","Aim Y","Roll (°)","Vertical field (°)")
+                    for(i in labels.indices){
+                        val range=when(i){2->0.1f..4f;5->-180f..180f;6->5f..155f;else->-2f..2f}
+                        Text(labels[i]+"    "+String.format("%.2f",camera[i]),style=MaterialTheme.typography.labelLarge)
+                        Slider(value=camera[i].toFloat(),enabled=idle,valueRange=range,onValueChange={v->
+                            val changed=camera.toMutableList().apply{set(i,v.toDouble())}
+                            update(if(shot.frames==1)shot.copy(from=changed,to=changed)
+                            else if(end)shot.copy(to=changed) else shot.copy(from=changed))
+                        })
+                    }
+                    Row(verticalAlignment=Alignment.CenterVertically){
+                        Checkbox(shot.ease,{update(shot.copy(ease=it))},enabled=idle)
+                        Text("Ease in and out")
+                    }
+                }
+                HorizontalDivider()
+                Text("Continuity",style=MaterialTheme.typography.titleMedium)
+                Text("The opening frame anchors later cuts. Between cuts the last two frames guide movement. Camera edits keep the original learned frames.")
+                Text("Appearance recall  ${(take.recall*100).toInt()}%",style=MaterialTheme.typography.labelLarge)
+                Slider(take.recall.toFloat(),{take=take.copy(recall=it.toDouble())},enabled=idle)
+                if(knowledge.isNotEmpty())Text("Optional Knowledge · custom combination, not independently qualified")
+                for(item in knowledge){
+                    val sha=item.getString("sha256")
+                    Row(verticalAlignment=Alignment.CenterVertically){
+                        Checkbox(sha in take.knowledge,{on->take=take.copy(knowledge=if(on)take.knowledge+sha else take.knowledge-sha)},enabled=idle)
+                        Text(NexusVisualKnowledge.label(item))
+                    }
+                }
+                if(take.knowledge.any{sha->knowledge.none{it.getString("sha256")==sha}}){
+                    Text("A pinned Knowledge revision is unavailable. Restore it or explicitly clear the selection.")
+                    TextButton(enabled=idle,onClick={take=take.copy(knowledge=emptyList())}){Text("Clear Knowledge")}
+                }
+                Text("Output: one APNG at the learned grid, without audio. Camera coverage and continuity need review. The published draft is not training evidence.")
+                if(status.isNotBlank())Text(status,color=MaterialTheme.colorScheme.primary)
+                if(job!=null)TextButton(onClick={job?.cancel()}){Text("Stop and keep progress")}
+                else Button(enabled=idle&&take.name.isNotBlank()&&take.shots.all{it.instruction.isNotBlank()&&it.frames>0},onClick={
+                    val signal=CancellationSignal()
+                    val prior=original
+                    val edit=if(prior!=null&&NexusCorpusProtocol.digest(take.json())!=prior)take.copy(parent=prior) else take
+                    job=signal;status="Opening the acquired Animation edition"
+                    scope.launch{
+                        try{
+                            var gaps=""
+                            val key=withContext(Dispatchers.IO){
+                                NexusAnimationSequence.run(account,pin,edit,signal){step->
+                                    if(step.contains("transparent"))gaps=" $step"
+                                    scope.launch{if(job===signal)status=step}
+                                }
+                            }
+                            take=edit;original=key;status="Sequence retained. Frame bytes and timing checked.$gaps"
+                        }catch(e:CancellationException){throw e}
+                        catch(e:Exception){status=if(signal.isCanceled)"Stopped. Reopen the plan to reuse completed windows." else e.message?:"Incomplete Animation take"}
+                        catch(_:LinkageError){status="This Animation workspace requires the matching native runtime."}
+                        finally{job=null;version++}
+                    }
+                }){Text("Generate or resume")}
+                TextButton(enabled=idle,onClick={startActivity(NexusExecutableResultsActivity.intent(this@NexusAnimationSequenceActivity,"E04"))}){Text("Results and export")}
+            }
+        }
+    }
+}
