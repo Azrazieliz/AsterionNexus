@@ -61,6 +61,40 @@ class FusionSmartCollections(private val database:LocalDatabase){
             }}
         }
     }
+    data class ManualPage(val rows:List<Collection>,val previous:Boolean,val next:Boolean)
+    /** Filter before keyset pagination. The stable ID breaks name ties and
+     * lets the owner go either direction without caching prior pages. */
+    fun manualPage(anchor:Collection?=null,backwards:Boolean=false,limit:Int=40):ManualPage{
+        require(limit in 1..100&&(!backwards||anchor!=null))
+        val cmp=if(backwards)"<" else ">"
+        val order=if(backwards)"DESC" else "ASC"
+        val after=if(anchor==null)"" else
+            " AND (collection_name COLLATE NOCASE $cmp ? OR (collection_name COLLATE NOCASE = ? AND collection_id $cmp ?))"
+        val args=if(anchor==null)emptyList() else listOf(anchor.name,anchor.name,anchor.id)
+        val rows=database.readableDatabase.rawQuery(
+            "SELECT collection_id,collection_name FROM fusion_collections WHERE collection_kind='manual'"+after+
+                " ORDER BY collection_name COLLATE NOCASE $order,collection_id $order LIMIT ?",
+            (args+(limit+1).toString()).toTypedArray()
+        ).use{c->buildList{while(c.moveToNext())add(Collection(c.getString(0),c.getString(1),"manual",null,true))}}
+        val page=rows.take(limit)
+        return if(backwards)ManualPage(page.reversed(),rows.size>limit,true)
+            else ManualPage(page,anchor!=null,rows.size>limit)
+    }
+
+    /** As in controlProject, hold the definition for just the local
+     * membership mutation, never for network, UI or provider I/O. */
+    fun <T> withManual(selected:Collection,action:()->T):T {
+        val db=database.writableDatabase
+        db.beginTransactionNonExclusive()
+        try {
+            val current=get(db,selected.id)
+            check(current.kind=="manual"&&current.name==selected.name){"Collection changed. Choose it again."}
+            val result=action()
+            db.setTransactionSuccessful()
+            return result
+        }finally{db.endTransaction()}
+    }
+
     fun create(name:String,rule:Rule?):String{
         val title=name.trim()
         require(title.length in 1..100&&!title.any{it.isISOControl()})

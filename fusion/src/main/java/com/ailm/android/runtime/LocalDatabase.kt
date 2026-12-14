@@ -142,7 +142,10 @@ class LocalDatabase @JvmOverloads constructor(
         // Recover the base Fusion schema, revision row and triggers before any
         // dependent maintenance or reads. Same-version legacy databases can
         // have missing artifacts despite a current SQLite user_version.
-        db.transaction { FusionDatabaseSchema.ensureArtifacts(this) }
+        db.transaction {
+            FusionDatabaseSchema.ensureArtifacts(this)
+            if (!isReadOnly) FusionTaxonomyLookup.install(this)
+        }
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_review_pending_page ON review_items(status,last_updated_ms DESC,review_id DESC)")
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_review_image_type ON review_items(image_id,review_type)")
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_images_active_import_order ON images(active, imported_order)")

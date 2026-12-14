@@ -18,6 +18,15 @@ internal class FusionTagPreparation private constructor(
         }
     }
 
+    // Check release coverage by stable IDs, not totals or an eager copy of
+    // every live label/alias. Callers must pin one SQLite generation.
+    fun verifyEach(present: (String) -> Boolean) {
+        check(ready) { message }
+        val missing = required.firstOrNull { !present(it) }
+        check(missing == null) { "Missing owner tag $missing. Retry category preparation." }
+    }
+
+    fun republishBy(present: (String) -> Boolean) = verifiedBy(required, present)
     fun republish(live: Collection<String>) = verified(required, live)
 
     companion object {
@@ -29,6 +38,11 @@ internal class FusionTagPreparation private constructor(
                 error.javaClass.simpleName.ifBlank { "Category read failed" }
             }
             return FusionTagPreparation("$stage: $detail", true, emptySet())
+        }
+
+        fun verifiedBy(required: Set<String>, present: (String) -> Boolean): FusionTagPreparation {
+            require(required.isNotEmpty()) { "The owner taxonomy has no definitions." }
+            return FusionTagPreparation("Categories ready", false, required.toSet()).also { it.verifyEach(present) }
         }
 
         fun verified(required: Set<String>, live: Collection<String>): FusionTagPreparation {

@@ -7,6 +7,7 @@ import android.database.sqlite.SQLiteDatabase;
  * their existing Fusion tables and writer transactions. */
 final class FusionCollectionRevision {
     static void install(SQLiteDatabase db){
+        db.execSQL("CREATE INDEX IF NOT EXISTS fusion_manual_picker ON fusion_collections(collection_name COLLATE NOCASE,collection_id) WHERE collection_kind='manual'");
         db.execSQL("CREATE TABLE IF NOT EXISTS fusion_collection_revision(id INTEGER PRIMARY KEY CHECK(id=1),epoch TEXT NOT NULL,revision INTEGER NOT NULL CHECK(typeof(revision)='integer' AND revision>=0))");
         db.execSQL("INSERT OR IGNORE INTO fusion_collection_revision VALUES(1,lower(hex(randomblob(16))),0)");
         db.execSQL("CREATE TRIGGER IF NOT EXISTS fusion_collection_view_images_folder AFTER UPDATE OF folder_uri ON images WHEN OLD.folder_uri IS NOT NEW.folder_uri BEGIN UPDATE fusion_collection_revision SET revision=revision+1 WHERE id=1; END");

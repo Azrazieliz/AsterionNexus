@@ -114,8 +114,8 @@ private fun EpisodeObserver(id:UUID,pin:String?,title:String,onMissing:(()->Unit
             Text("This notification no longer matches its episode order.",color=MaterialTheme.colorScheme.error)
         else -> AssemblyStatus(job,onStop={manager.cancelWorkById(job.id)},onOpen={sha->
             NexusFileOpen.open(activity,NexusLibraryProvider.uriFor(activity,sha),"video/mp4",title)
-        },onReview={episodes,reviewTitle->
-            NexusVideoEditActivity.open(activity,episodes,reviewTitle,automatic=true)
+        },onReview={episodes,reviewTitle,automatic->
+            NexusVideoEditActivity.open(activity,episodes,reviewTitle,automatic=automatic)
         },onRetry=onRetry)
     }
 }

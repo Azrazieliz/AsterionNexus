@@ -79,11 +79,10 @@ internal class NexusEpisodeAssemblyWorker(context: Context, params: WorkerParame
                         }.sha256
                     }
                     require(ids.distinct().size==ids.size){"Two selected episodes resolve to the same original"}
-                    if(selection.respectDraft){
-                        val draft=NexusOriginalStore.sourceKey(ids.joinToString(":")+":true")
-                        if(app.getSharedPreferences("nexus-video-drafts",Context.MODE_PRIVATE).contains(draft))
-                            throw NexusEpisodeFallback.ProfileReviewRequired("Review the saved timeline before exporting.")
-                    }
+                    // Even jobs queued by pre-fix Library builds must honor
+                    // both automatic scene review and manual trim decisions.
+                    if(NexusTimelineDrafts.saved(app,ids).isNotEmpty())
+                        throw NexusEpisodeFallback.ProfileReviewRequired("Review the saved timeline before exporting.")
                     NexusEpisodeFallback.assemble(app,title,ids,::progress){percent->
                         val now=SystemClock.elapsedRealtime()
                         if(percent==0||percent==100||now-lastUpdate>=750L){

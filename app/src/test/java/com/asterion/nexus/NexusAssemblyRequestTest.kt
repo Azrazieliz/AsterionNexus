@@ -78,4 +78,16 @@ class NexusAssemblyRequestTest {
         assertNull(NexusAssemblyAdmission.output(true,pin,null,a))
         assertNull(NexusAssemblyAdmission.output(true,pin,pin,"partial"))
     }
+
+    @Test fun automaticJobsHonorEitherSavedTimelineEvenAfterLegacyDecode(){
+        assertTrue(NexusAssemblyRequest("Series",listOf(a,b)).respectDraft)
+        val old=order.copy(respectDraft=false).bytes()
+        val decoded=NexusAssemblyRequest.decode(old,NexusAssemblyRequest.digest(old))
+        assertFalse(decoded.respectDraft)
+        val manual=NexusOriginalStore.sourceKey("$a:$b:false")
+        val automatic=NexusOriginalStore.sourceKey("$a:$b:true")
+        assertEquals(listOf(false),NexusTimelineDrafts.modes(decoded.ids){it==manual})
+        assertEquals(listOf(true,false),NexusTimelineDrafts.modes(decoded.ids){it==automatic||it==manual})
+        assertTrue(NexusTimelineDrafts.modes(decoded.ids.reversed()){it==automatic||it==manual}.isEmpty())
+    }
 }

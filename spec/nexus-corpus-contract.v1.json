@@ -5,13 +5,13 @@
   "reviewedConsumer": {
     "repository": "Azrazieliz/.asterion",
     "branch": "dot/nexus-overnight-completion-20261214",
-    "latestInspected": "a60b1d298c1a0e2b2534cb9336f5c19141e87b88",
+    "latestInspected": "f511e5267636d6422c0570c764ff756e976c830e",
     "firstContractInspected": "f5a66222c04f5e8526db542a8b15c7dee50e6efb",
     "readOnly": true,
-    "nexusPinnedRuntime": "a60b1d298c1a0e2b2534cb9336f5c19141e87b88",
-    "nexusPinnedRuntimeTree": "b6af453e1c644119fbf661452f1f8698a08a3a18",
+    "nexusPinnedRuntime": "f511e5267636d6422c0570c764ff756e976c830e",
+    "nexusPinnedRuntimeTree": "67418583a4cbcb6b7ff5f4c471686ac87b3ee1cf",
     "architectureReconciliationIssue": "https://github.com/Azrazieliz/.asterion/issues/2",
-    "previousNexusPinnedRuntime": "5389fa399b0c653276f2480ce7fb06839d090454",
+    "previousNexusPinnedRuntime": "a60b1d298c1a0e2b2534cb9336f5c19141e87b88",
     "runtimeStatus": "Source implementation of retained phone-native learning, scoped matched observations for E01 through E09, signed improvement continuation and dependency-bound activation. Scope, resource and evidence limits remain explicit. Compilation and empirical qualification are not established."
   },
   "authority": {

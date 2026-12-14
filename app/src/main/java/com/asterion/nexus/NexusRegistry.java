@@ -1194,7 +1194,15 @@ public final class NexusRegistry {
         try{
             ContentValues row=new ContentValues();
             row.put("collection_id",collection);row.put("sha256",sha);row.put("added_at",System.currentTimeMillis());
-            helper.getWritableDatabase().insertWithOnConflict("collection_members",null,row,SQLiteDatabase.CONFLICT_IGNORE);
+            SQLiteDatabase db=helper.getWritableDatabase();
+            db.beginTransactionNonExclusive();
+            try{
+                db.insertWithOnConflict("collection_members",null,row,SQLiteDatabase.CONFLICT_IGNORE);
+                try(Cursor cursor=db.rawQuery("SELECT 1 FROM collection_members WHERE collection_id=? AND sha256=?",new String[]{collection,sha})){
+                    if(!cursor.moveToFirst())throw new IllegalStateException("Membership not saved.");
+                }
+                db.setTransactionSuccessful();
+            }finally{db.endTransaction();}
         }finally{helper.close();}
     }
     public void removeCollectionMember(String collection,String sha){
@@ -1540,6 +1548,12 @@ public final class NexusRegistry {
         return collectionPage(kind,value,after,limit,new com.ailm.android.runtime.FusionCollectionOrder.View());
     }
     public List<Item> collectionPage(String kind,String value,long after,int limit,com.ailm.android.runtime.FusionCollectionOrder.View view){
+        return collectionPage(kind,value,after,limit,view,false);
+    }
+    List<Item> collectionEpisodePage(String kind,String value,long after,int limit,com.ailm.android.runtime.FusionCollectionOrder.View view){
+        return collectionPage(kind,value,after,limit,view,true);
+    }
+    private List<Item> collectionPage(String kind,String value,long after,int limit,com.ailm.android.runtime.FusionCollectionOrder.View view,boolean videosOnly){
         if(after<0||limit<1||limit>100)throw new IllegalArgumentException("Invalid collection page");
         String filter;
         ArrayList<String> args=new ArrayList<>();
@@ -1569,6 +1583,7 @@ public final class NexusRegistry {
                 }break;
             default:throw new IllegalArgumentException("Unsupported content collection");
         }
+        if(videosOnly)filter="("+filter+") AND o.mime LIKE 'video/%'";
         ArrayList<Item> rows=new ArrayList<>();
         Database helper=new Database(app);
         try{

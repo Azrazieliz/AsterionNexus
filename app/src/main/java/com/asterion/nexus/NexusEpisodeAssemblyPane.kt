@@ -147,8 +147,8 @@ fun NexusEpisodeAssemblyPane(onRefresh: () -> Unit) {
             if (job != null && job.state.isFinished && !starting) item {
                 AssemblyStatus(job, onStop = {}, onOpen = { sha ->
                     NexusFileOpen.open(activity, NexusLibraryProvider.uriFor(activity, sha), "video/mp4", "Assembled episodes")
-                }, onReview = { episodes, reviewTitle ->
-                    NexusVideoEditActivity.open(activity, episodes, reviewTitle, automatic=true)
+                }, onReview = { episodes, reviewTitle, automatic ->
+                    NexusVideoEditActivity.open(activity, episodes, reviewTitle, automatic=automatic)
                 }, onRetry = { retained -> enqueue { retained } })
             }
             item {
@@ -274,7 +274,7 @@ fun NexusEpisodeAssemblyPane(onRefresh: () -> Unit) {
 
 @Composable
 internal fun AssemblyStatus(job: WorkInfo, onStop: () -> Unit, onOpen: (String) -> Unit,
-                           onReview: ((List<String>, String) -> Unit)? = null,
+                           onReview: ((List<String>, String, Boolean) -> Unit)? = null,
                            onRetry: ((NexusAssemblyRequest) -> Unit)? = null) {
     val app = LocalContext.current.applicationContext
     val pin = NexusEpisodeAssemblyWorker.requestPin(job.tags)
@@ -335,7 +335,16 @@ internal fun AssemblyStatus(job: WorkInfo, onStop: () -> Unit, onOpen: (String) 
             val reviewEpisodes=job.outputData.getStringArray("review_episodes")
             val reviewTitle=job.outputData.getString("review_title")
             if(onReview!=null&&!reviewEpisodes.isNullOrEmpty()&&!reviewTitle.isNullOrBlank()){
-                TextButton(onClick={onReview(reviewEpisodes.toList(),reviewTitle)}){Text("Review timeline and tracks")}
+                val modes by produceState<List<Boolean>?>(null,job.id){
+                    value=runInterruptible(Dispatchers.IO){
+                        NexusTimelineDrafts.saved(app,reviewEpisodes.toList()).ifEmpty{listOf(true)}
+                    }
+                }
+                modes?.forEach{automatic->
+                    TextButton(onClick={onReview(reviewEpisodes.toList(),reviewTitle,automatic)}){
+                        Text(if(automatic)"Review timeline and tracks" else "Review manual edit and tracks")
+                    }
+                }
             } else if (onRetry != null && job.state in setOf(WorkInfo.State.CANCELLED, WorkInfo.State.FAILED)) {
                 retained?.let { selection ->
                     Text("Verified stages can be reused. Unfinished encoding may restart.",

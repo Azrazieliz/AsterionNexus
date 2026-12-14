@@ -1,0 +1,144 @@
+package com.asterion.nexus
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.ailm.android.runtime.FusionCollectionOrder
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runInterruptible
+
+/** A registry cursor per page, never the entire collection. Only the chosen
+ * originals count against the editor's 100-source envelope. */
+internal class NexusEpisodeSubset {
+    private val selected=linkedMapOf<String,Pair<Long,Long>>()
+    fun contains(sha:String)=sha in selected
+    val size get()=selected.size
+    fun toggle(sha:String,location:Long,ordinal:Long){
+        require(location>0L&&ordinal>=0L&&NexusAssemblyRequest.HEX.matches(sha))
+        if(selected.remove(sha)==null){
+            require(selected.size<100&&selected.values.none{it.second==ordinal})
+            selected[sha]=location to ordinal
+        }
+    }
+    fun ordered():List<Pair<String,Long>>{
+        require(size in 2..100)
+        return selected.entries.sortedBy{it.value.second}.map{it.key to it.value.first}
+    }
+}
+
+@Composable
+internal fun NexusCollectionEpisodePicker(title:String,rule:Pair<String,String>,
+                                         view:FusionCollectionOrder.View,onDismiss:()->Unit){
+    val ctx=LocalContext.current
+    val registry=remember(ctx){NexusRegistry(ctx.applicationContext)}
+    val scope=rememberCoroutineScope()
+    val pageSize=40
+    val anchors=remember{mutableStateListOf(0L)}
+    var stamp by remember{mutableStateOf<String?>(null)}
+    var page by remember{mutableStateOf<List<NexusRegistry.Item>>(emptyList())}
+    var loading by remember{mutableStateOf(true)}
+    var admitting by remember{mutableStateOf(false)}
+    var error by remember{mutableStateOf("")}
+    var picked by remember{mutableStateOf(NexusEpisodeSubset())}
+    var count by remember{mutableIntStateOf(0)}
+    var reload by remember{mutableIntStateOf(0)}
+    fun revision()=if(rule.first=="continue_watching")registry.historyViewStamp() else registry.collectionViewStamp()
+    val anchor=anchors.last()
+    val scroll=key(anchor,reload){rememberLazyListState()}
+    LaunchedEffect(anchor,reload){
+        loading=true;error="";page=emptyList()
+        try{
+            val (epoch,rows)=runInterruptible(Dispatchers.IO){
+                val before=revision()
+                check(stamp==null||before==stamp){"Collection changed. Refresh before choosing episodes."}
+                val rows=registry.collectionEpisodePage(rule.first,rule.second,anchor,pageSize+1,view)
+                check(revision()==before){"Collection changed while choosing episodes."}
+                before to rows
+            }
+            stamp=epoch;page=rows
+        }catch(e:CancellationException){throw e}
+        catch(e:Exception){error=e.message?:"Could not read the collection."}
+        finally{loading=false}
+    }
+    fun launchEditor(export:Boolean){
+        if(loading||admitting||count !in 2..100||error.isNotBlank())return
+        admitting=true
+        val order=picked.ordered()
+        scope.launch{
+            try{
+                val ids=order.map{it.first}
+                val modes=runInterruptible(Dispatchers.IO){
+                    check(revision()==stamp){"Collection changed. Refresh before continuing."}
+                    for((sha,location) in order){
+                        check(registry.findLocation(location,sha)?.mime?.startsWith("video/")==true){
+                            "A selected original changed. Refresh before continuing."
+                        }
+                    }
+                    check(revision()==stamp){"Collection changed while checking the selection."}
+                    NexusTimelineDrafts.saved(ctx,ids)
+                }
+                // The worker rechecks drafts after staging, including a draft saved
+                // between this decision and admission. No reviewed edits are discarded.
+                val automatic=export||modes.isEmpty()||modes.contains(true)
+                NexusVideoEditActivity.open(ctx,ids,title,automatic=automatic,autoExport=export)
+                onDismiss()
+            }catch(e:CancellationException){throw e}
+            catch(e:Exception){error=e.message?:"Could not prepare the selected episodes."}
+            finally{admitting=false}
+        }
+    }
+    val ready=!loading&&!admitting&&error.isBlank()
+    AlertDialog(onDismissRequest={if(!admitting)onDismiss()},title={Text("Assemble videos")},text={
+        Column(verticalArrangement=Arrangement.spacedBy(6.dp)){
+            Text("$count of 100 selected · "+view.order,style=MaterialTheme.typography.titleSmall)
+            Text("Select registered videos across pages. Your current filters and sort order apply.",
+                style=MaterialTheme.typography.bodySmall)
+            if(loading||admitting)LinearProgressIndicator(Modifier.fillMaxWidth())
+            if(error.isNotBlank()){
+                Text(error,color=MaterialTheme.colorScheme.error)
+                TextButton(onClick={
+                    anchors.clear();anchors.add(0L);stamp=null;picked=NexusEpisodeSubset();count=0;reload++
+                }){Text("Refresh and clear selection")}
+            }else if(!loading&&page.isEmpty())Text("No matching registered videos")
+            else if(!loading){
+                LazyColumn(Modifier.heightIn(max=300.dp),state=scroll){
+                    itemsIndexed(page.take(pageSize),key={_,item->item.sha256}){i,item->
+                        val checked=remember(count,picked,item.sha256){picked.contains(item.sha256)}
+                        val enabled=ready&&(checked||count<100)
+                        fun toggle(){
+                            picked.toggle(item.sha256,item.locationId,anchors.lastIndex.toLong()*pageSize+i)
+                            count=picked.size
+                        }
+                        Row(Modifier.fillMaxWidth().heightIn(min=48.dp).clickable(enabled=enabled){toggle()},
+                            verticalAlignment=Alignment.CenterVertically){
+                            Checkbox(checked,onCheckedChange=null,enabled=enabled)
+                            Text(item.displayName,Modifier.padding(start=8.dp).weight(1f),maxLines=2,
+                                overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.bodyMedium)
+                        }
+                    }
+                }
+                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically){
+                    TextButton(enabled=ready&&anchors.size>1,onClick={loading=true;anchors.removeAt(anchors.lastIndex)}){Text("Previous")}
+                    Text("Page "+anchors.size)
+                    TextButton(enabled=ready&&page.size>pageSize,onClick={loading=true;anchors.add(page[pageSize-1].locationId)}){Text("Next")}
+                }
+            }
+        }
+    },confirmButton={
+        Column(horizontalAlignment=Alignment.End){
+            TextButton(enabled=ready&&count>=2,onClick={launchEditor(false)}){Text("Review timeline")}
+            Button(enabled=ready&&count>=2,onClick={launchEditor(true)}){Text("Assemble MP4")}
+        }
+    },dismissButton={TextButton(enabled=!admitting,onClick=onDismiss){Text("Cancel")}})
+}

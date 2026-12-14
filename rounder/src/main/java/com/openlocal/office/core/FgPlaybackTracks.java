@@ -1,0 +1,245 @@
+package com.openlocal.office.core;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.net.Uri;
+import android.widget.Toast;
+import androidx.media3.common.C;
+import androidx.media3.common.Format;
+import androidx.media3.common.Player;
+import androidx.media3.common.TrackSelectionOverride;
+import androidx.media3.common.Tracks;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
+
+/** Selects actual available Media3 tracks without replacing the video source. */
+@androidx.media3.common.util.UnstableApi
+final class FgPlaybackTracks implements Player.Listener, AutoCloseable {
+    private static final String OFF = "off";
+    private static final int MAX_SAVED_KEYS = 192;
+    private final Activity host;
+    private final Player player;
+    private final SharedPreferences preferences;
+    private final String originalDigest;
+    private String audioChoice, textChoice;
+    private AlertDialog popup;
+    private boolean closed;
+
+    FgPlaybackTracks(Activity host, Player player, Uri original) {
+        this.host = host;
+        this.player = player;
+        preferences = host.getSharedPreferences("nexus_video_tracks", Context.MODE_PRIVATE);
+        // Persist only for content-addressed Nexus originals, never for a mutable
+        // provider path, temporary stream, filename, URL or unconfirmed revision.
+        List<String> path = original.getPathSegments();
+        originalDigest = "content".equals(original.getScheme())
+            && (host.getPackageName() + ".library").equals(original.getAuthority())
+            && path.size() == 2 && "original".equals(path.get(0))
+            && path.get(1).matches("[a-f0-9]{64}") ? path.get(1) : null;
+        audioChoice = read(C.TRACK_TYPE_AUDIO);
+        textChoice = read(C.TRACK_TYPE_TEXT);
+        player.addListener(this);
+    }
+
+    private String key(int type) { return originalDigest + ":" + type; }
+
+    private String read(int type) {
+        if (originalDigest == null) return null;
+        Object raw = preferences.getAll().get(key(type));
+        if (!(raw instanceof String)) return null;
+        String[] parts = ((String) raw).split(":", 2);
+        if (parts.length != 2) return null;
+        String value = parts[1];
+        return value.matches("[a-f0-9]{64}") || (type == C.TRACK_TYPE_TEXT && OFF.equals(value)) ? value : null;
+    }
+
+    private static long time(Object entry) {
+        if (!(entry instanceof String)) return Long.MIN_VALUE;
+        String value = (String) entry;
+        try { return Long.parseLong(value.substring(0, value.indexOf(':'))); }
+        catch (RuntimeException bad) { return Long.MIN_VALUE; }
+    }
+
+    private void save(int type, String choice) {
+        if (type == C.TRACK_TYPE_AUDIO) audioChoice = choice;
+        else textChoice = choice;
+        if (originalDigest == null) return;
+        String selectedKey = key(type);
+        SharedPreferences.Editor edit = preferences.edit();
+        if (choice == null) { edit.remove(selectedKey).apply(); return; }
+        Map<String, ?> existing = preferences.getAll();
+        if (!existing.containsKey(selectedKey) && existing.size() >= MAX_SAVED_KEYS) {
+            List<String> keys = new ArrayList<>(existing.keySet());
+            keys.sort((a, b) -> Long.compare(time(existing.get(a)), time(existing.get(b))));
+            for (int i = 0; i <= keys.size() - MAX_SAVED_KEYS; i++) edit.remove(keys.get(i));
+        }
+        edit.putString(selectedKey, System.currentTimeMillis() + ":" + choice).apply();
+    }
+
+    private static String identity(Tracks.Group group, int index) {
+        Format f = group.getTrackFormat(index);
+        String[] fields = {group.getMediaTrackGroup().id, f.id, f.label, f.language,
+            f.sampleMimeType, f.codecs, Integer.toString(f.roleFlags), Integer.toString(f.selectionFlags),
+            Integer.toString(f.channelCount), Integer.toString(f.sampleRate)};
+        try {
+            MessageDigest hash = MessageDigest.getInstance("SHA-256");
+            for (String field : fields) {
+                byte[] value = field == null ? null : field.getBytes(StandardCharsets.UTF_8);
+                hash.update(Integer.toString(value == null ? -1 : value.length).getBytes(StandardCharsets.US_ASCII));
+                hash.update((byte) ':');
+                if (value != null) hash.update(value);
+            }
+            StringBuilder result = new StringBuilder(64);
+            for (byte b : hash.digest()) {
+                result.append(Character.forDigit((b & 255) >>> 4, 16));
+                result.append(Character.forDigit(b & 15, 16));
+            }
+            return result.toString();
+        } catch (NoSuchAlgorithmException impossible) {
+            throw new IllegalStateException(impossible);
+        }
+    }
+
+    private static List<Choice> choices(Tracks tracks, int type) {
+        List<Choice> values = new ArrayList<>();
+        for (Tracks.Group group : tracks.getGroups()) {
+            if (group.getType() != type) continue;
+            for (int index = 0; index < group.length; index++) {
+                if (!group.isTrackSupported(index)) continue;
+                values.add(new Choice(group, index, identity(group, index)));
+            }
+        }
+        return values;
+    }
+
+    private static Choice unique(Tracks tracks, int type, String identity) {
+        if (identity == null || OFF.equals(identity)) return null;
+        Choice found = null;
+        for (Choice candidate : choices(tracks, type)) {
+            if (!identity.equals(candidate.identity)) continue;
+            if (found != null) return null;
+            found = candidate;
+        }
+        return found;
+    }
+
+    private boolean apply(int type, boolean off, Choice choice) {
+        if (closed || !player.isCommandAvailable(Player.COMMAND_SET_TRACK_SELECTION_PARAMETERS)) return false;
+        var current = player.getTrackSelectionParameters();
+        var builder = current.buildUpon().clearOverridesOfType(type).setTrackTypeDisabled(type, off);
+        if (choice != null) builder.setOverrideForType(new TrackSelectionOverride(
+            choice.group.getMediaTrackGroup(), choice.index));
+        var updated = builder.build();
+        if (!Objects.equals(current, updated)) player.setTrackSelectionParameters(updated);
+        return true;
+    }
+
+    @Override public void onTracksChanged(Tracks tracks) {
+        if (closed || tracks.isEmpty()) return;
+        // Exact matches only. On fallback/reopen an unavailable selection is not
+        // mapped by row ordinal and does not change the default of another title.
+        Choice audio = unique(tracks, C.TRACK_TYPE_AUDIO, audioChoice);
+        Choice text = unique(tracks, C.TRACK_TYPE_TEXT, textChoice);
+        if (audio != null) apply(C.TRACK_TYPE_AUDIO, false, audio);
+        if (OFF.equals(textChoice) || text != null) apply(C.TRACK_TYPE_TEXT, OFF.equals(textChoice), text);
+    }
+
+    void open() {
+        if (closed) return;
+        Tracks tracks = player.getCurrentTracks();
+        if (tracks.isEmpty()) { inform("Tracks aren’t available until the video opens."); return; }
+        if (!player.isCommandAvailable(Player.COMMAND_SET_TRACK_SELECTION_PARAMETERS)) {
+            inform("This player can’t change tracks for the current video.");
+            return;
+        }
+        show(new AlertDialog.Builder(host).setTitle("Playback tracks")
+            .setItems(new String[]{"Audio language", "Subtitles"}, (dialog, position) ->
+                pick(position == 0 ? C.TRACK_TYPE_AUDIO : C.TRACK_TYPE_TEXT))
+            .setNegativeButton("Close", null));
+    }
+
+    private void pick(int type) {
+        if (closed) return;
+        Tracks snapshot = player.getCurrentTracks();
+        List<Choice> offered = choices(snapshot, type);
+        boolean subtitles = type == C.TRACK_TYPE_TEXT;
+        if (offered.isEmpty()) {
+            inform(subtitles ? "This video has no supported subtitles." : "This video has no supported audio tracks.");
+            return;
+        }
+        int first = subtitles ? 2 : 1;
+        String[] labels = new String[offered.size() + first];
+        labels[0] = "Automatic";
+        if (subtitles) labels[1] = "Off";
+        int checked = subtitles && player.getTrackSelectionParameters().disabledTrackTypes.contains(type) ? 1 : 0;
+        for (int i = 0; i < offered.size(); i++) {
+            Choice choice = offered.get(i);
+            labels[first + i] = choice.label(i + 1);
+            if (choice.group.isTrackSelected(choice.index)) checked = first + i;
+        }
+        show(new AlertDialog.Builder(host).setTitle(subtitles ? "Subtitles" : "Audio language")
+            .setSingleChoiceItems(labels, checked, (dialog, index) -> {
+                dialog.dismiss();
+                if (closed || !snapshot.equals(player.getCurrentTracks())) {
+                    if (!closed) inform("Available tracks changed. Open Tracks to choose again.");
+                    return;
+                }
+                boolean off = subtitles && index == 1;
+                Choice selected = index >= first ? offered.get(index - first) : null;
+                if (!apply(type, off, selected)) { inform("Track selection is unavailable."); return; }
+                // A manual selection is safe for the current group even when
+                // two streams cannot be told apart durably on a later reopen.
+                String id = off ? OFF : selected != null && unique(snapshot, type, selected.identity) != null
+                    ? selected.identity : null;
+                save(type, id);
+            }).setNegativeButton("Cancel", null));
+    }
+
+    private void show(AlertDialog.Builder builder) {
+        if (closed || host.isFinishing() || host.isDestroyed()) return;
+        if (popup != null) popup.dismiss();
+        popup = builder.show();
+    }
+
+    private void inform(String message) { Toast.makeText(host, message, Toast.LENGTH_SHORT).show(); }
+
+    @Override public void close() {
+        closed = true;
+        if (popup != null) { popup.dismiss(); popup = null; }
+        player.removeListener(this);
+    }
+
+    private static final class Choice {
+        final Tracks.Group group;
+        final int index;
+        final String identity;
+
+        Choice(Tracks.Group group, int index, String identity) {
+            this.group = group;
+            this.index = index;
+            this.identity = identity;
+        }
+
+        String label(int ordinal) {
+            Format f = group.getTrackFormat(index);
+            String language = f.language == null || "und".equals(f.language) ? ""
+                : Locale.forLanguageTag(f.language).getDisplayName().trim();
+            String title = f.label == null ? "" : f.label.trim();
+            if (title.isEmpty()) title = language.isEmpty() ? "Language unspecified" : language;
+            else if (!language.isEmpty() && !title.equalsIgnoreCase(language)) title += " · " + language;
+            if ((f.selectionFlags & C.SELECTION_FLAG_FORCED) != 0) title += " · Forced";
+            if ((f.roleFlags & C.ROLE_FLAG_COMMENTARY) != 0) title += " · Commentary";
+            if ((f.roleFlags & C.ROLE_FLAG_DESCRIBES_VIDEO) != 0) title += " · Audio description";
+            if ((f.roleFlags & C.ROLE_FLAG_CAPTION) != 0) title += " · Captions";
+            return ordinal + ". " + title;
+        }
+    }
+}

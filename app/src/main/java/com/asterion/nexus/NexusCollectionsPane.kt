@@ -306,41 +306,14 @@ internal fun NexusCollectionsPane(onOpen:(Uri,String,String,Int)->Unit,onCoreRou
         }else{
             LaunchedEffect(chosen.id){load(true)}
             val collectionRule=if(chosen.kind=="manual")"manual" to chosen.id else registryKind(chosen.rule)
-            val canAssemble=collectionRule!=null&&entries.count{it.sha!=null&&it.mime.startsWith("video/")}>=2
-            val assemble:()->Unit={
-                if(!busy&&collectionRule!=null){
-                busy=true
-                scope.launch{
-                    try{
-                        val videos=withContext(Dispatchers.IO){
-                            val registry=NexusRegistry(ctx)
-                            val result=mutableListOf<NexusRegistry.Item>();var after=0L
-                            repeat(100){
-                                val page=registry.collectionPage(collectionRule.first,collectionRule.second,after,100)
-                                result.addAll(page.filter{it.mime.startsWith("video/")})
-                                if(result.size>100)error("Choose a smaller collection (maximum 100 videos)")
-                                if(page.size<100)return@withContext result
-                                after=page.last().locationId
-                            }
-                            error("Collection exceeds scan limit; choose a smaller collection")
-                        }
-                        if(videos.isEmpty())status="No registered videos in this collection"
-                        else{
-                            val checked=BooleanArray(videos.size)
-                            val dialog=NativeAlertDialog.Builder(ctx).setTitle("Select videos in collection order")
-                                .setMultiChoiceItems(videos.map{it.displayName}.toTypedArray(),checked){_,i,on->checked[i]=on}
-                                .setNegativeButton("Cancel",null)
-                                .setPositiveButton("Prepare assembly"){_,_->
-                                    val ids=videos.filterIndexed{i,_->checked[i]}.map{it.sha256}
-                                    if(ids.size>=2)NexusVideoEditActivity.open(ctx,ids,chosen.name,automatic=true)
-                                    else status="Select at least two videos"
-                                }.create()
-                            dialog.show()
-                        }
-                    }catch(e:Exception){status=e.message?:"Collection scan failed"}
-                    finally{busy=false}
+            val canAssemble=collectionRule!=null&&collectionRule.first!="continue_reading"&&
+                (collectionRule.first!="media_type"||collectionRule.second=="video")
+            var assembling by remember(chosen.id,order,metadata){mutableStateOf(false)}
+            if(assembling&&collectionRule!=null){
+                val assemblyView=remember(order,metadata){
+                    FusionCollectionOrder.View(order,metadata.name,metadata.minimum,metadata.maximum)
                 }
-                }
+                NexusCollectionEpisodePicker(chosen.name,collectionRule,assemblyView){assembling=false}
             }
 
             if(entries.isEmpty()&&!busy&&status.isEmpty())Text("No matching indexed items",modifier=Modifier.padding(16.dp))
@@ -389,7 +362,7 @@ internal fun NexusCollectionsPane(onOpen:(Uri,String,String,Int)->Unit,onCoreRou
                                 DropdownMenuItem(text={Text(current.title,maxLines=2,overflow=TextOverflow.Ellipsis)},enabled=false,onClick={})
                                 DropdownMenuItem(text={Text((pager.currentPage+1).toString()+" / "+entries.size)},enabled=false,onClick={})
                                 DropdownMenuItem(text={Text("File actions")},onClick={mediaOptions=false;withCurrent(current){NexusFileDetails.show(ctx as android.app.Activity,current.uri,current.mime,current.title)}})
-                                if(canAssemble)DropdownMenuItem(text={Text("Assemble videos")},enabled=!busy,onClick={mediaOptions=false;assemble()})
+                                if(canAssemble)DropdownMenuItem(text={Text("Assemble videos")},enabled=!busy,onClick={mediaOptions=false;assembling=true})
                                 if(chosen.kind=="manual")DropdownMenuItem(text={Text("Remove from collection")},enabled=!busy,onClick={
                                     mediaOptions=false;busy=true
                                     val related=(coreRows+localRows+current).filter{it.uri==current.uri}
@@ -616,37 +589,66 @@ private fun CreateCollectionDialog(onClose:()->Unit,onCreated:()->Unit){
 
 object NexusCollectionActions{
     private val worker=Executors.newSingleThreadExecutor()
+    private data class Member(val core:Int?,val sha:String?)
+    private fun resolve(ctx:android.content.Context,uri:Uri,mime:String):Member{
+        val remote=uri.authority==com.openlocal.office.core.FgTeraboxDocumentsProvider.AUTHORITY
+        val sha=if(NexusArchiveOperation.available(ctx,uri))uri.lastPathSegment else if(remote)NexusCloudIdentity.known(ctx,uri) else null
+        val core=if(mime.startsWith("image/")&&(!remote||sha!=null)){
+            StandaloneRuntime.initialize(ctx);StandaloneRuntime.nexusArtworkId(if(remote)"" else uri.toString(),sha)
+        }else null
+        check(core!=null||sha!=null){"Verified item required; verify cloud identity in file details first"}
+        return Member(core,sha)
+    }
     fun add(activity:Activity,uri:Uri,mime:String){
-        worker.execute{
-            val result=runCatching{
-                val ctx=activity.applicationContext
-                val remote=uri.authority==com.openlocal.office.core.FgTeraboxDocumentsProvider.AUTHORITY
-                val sha=if(NexusArchiveOperation.available(ctx,uri))uri.lastPathSegment else if(remote)NexusCloudIdentity.known(ctx,uri) else null
-                val core=if(mime.startsWith("image/")&&(!remote||sha!=null)){
-                    StandaloneRuntime.initialize(ctx);StandaloneRuntime.nexusArtworkId(if(remote)"" else uri.toString(),sha)
-                }else null
-                check(core!=null||sha!=null){"Verified item required; verify cloud identity in file details first"}
-                val collections=StandaloneRuntime.nexusSmartCollections(ctx).list(200).filter{c->c.kind=="manual"}
-                Triple(core,sha,collections)
-            }
-            activity.runOnUiThread{
-                if(activity.isDestroyed||activity.isFinishing)return@runOnUiThread
-                result.onFailure{NativeAlertDialog.Builder(activity).setMessage(if(it is SQLiteException)collectionReadMessage(it) else it.message?:"Collection unavailable").setPositiveButton("Close",null).show()}
-                result.onSuccess{(core,sha,rows)->
-                    if(rows.isEmpty())NativeAlertDialog.Builder(activity).setMessage("Create a manual collection in Library / Collections first.").setPositiveButton("Close",null).show()
-                    else NativeAlertDialog.Builder(activity).setTitle("Add to collection").setItems(rows.map{it.name}.toTypedArray()){_,index->
-                        worker.execute{
-                            val added=runCatching{
-                                if(core!=null)StandaloneRuntime.nexusSmartCollections(activity.applicationContext).add(rows[index].id,core)
-                                else NexusRegistry(activity).addCollectionMember(rows[index].id,sha!!)
-                            }
-                            activity.runOnUiThread{
-                                if(!activity.isFinishing&&!activity.isDestroyed)NativeAlertDialog.Builder(activity).setMessage(if(added.isSuccess)"Collection updated." else "Membership not saved.").setPositiveButton("Close",null).show()
-                            }
-                        }
-                    }.setNegativeButton("Cancel",null).show()
+        val ctx=activity.applicationContext
+        fun feedback(message:String){
+            if(!activity.isFinishing&&!activity.isDestroyed)
+                NativeAlertDialog.Builder(activity).setMessage(message).setPositiveButton("Close",null).show()
+        }
+        fun save(row:FusionSmartCollections.Collection,expected:Member){
+            worker.execute{
+                val added=runCatching{
+                    check(resolve(ctx,uri,mime)==expected){"The original changed. Reopen it before adding."}
+                    val store=StandaloneRuntime.nexusSmartCollections(ctx)
+                    store.withManual(row){
+                        if(expected.core!=null)store.add(row.id,expected.core)
+                        else NexusRegistry(ctx).addCollectionMember(row.id,checkNotNull(expected.sha))
+                    }
+                }
+                activity.runOnUiThread{
+                    feedback(added.fold({"Added to "+row.name+"."},{
+                        if(it is IllegalStateException)it.message?:"Membership not saved."
+                        else "Check membership in "+row.name+" before retrying."
+                    }))
                 }
             }
         }
+        fun page(member:Member?,anchor:FusionSmartCollections.Collection?=null,back:Boolean=false){
+            worker.execute{
+                val result=runCatching{
+                    val selected=member?:resolve(ctx,uri,mime)
+                    selected to StandaloneRuntime.nexusSmartCollections(ctx).manualPage(anchor,back)
+                }
+                activity.runOnUiThread{
+                    if(activity.isDestroyed||activity.isFinishing)return@runOnUiThread
+                    result.onFailure{feedback(if(it is SQLiteException)collectionReadMessage(it) else it.message?:"Collection unavailable")}
+                    result.onSuccess{(selected,current)->
+                        val rows=current.rows
+                        if(rows.isEmpty()){
+                            if(anchor==null)feedback("Create a manual collection in Library / Collections first.")
+                            else page(selected)
+                        }else{
+                            val dialog=NativeAlertDialog.Builder(activity).setTitle("Add to collection")
+                                .setItems(rows.map{it.name}.toTypedArray()){_,index->save(rows[index],selected)}
+                                .setNegativeButton("Cancel",null)
+                            if(current.previous)dialog.setNeutralButton("Previous"){_,_->page(selected,rows.first(),true)}
+                            if(current.next)dialog.setPositiveButton("Next"){_,_->page(selected,rows.last())}
+                            dialog.show()
+                        }
+                    }
+                }
+            }
+        }
+        page(null)
     }
 }

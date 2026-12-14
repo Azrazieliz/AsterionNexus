@@ -660,12 +660,7 @@ object StandaloneRuntime {
         ensureInitialized()
         val normalized = family.trim().uppercase(java.util.Locale.ROOT)
         if (!Regex("^[A-Z]{2}$").matches(normalized)) return emptyList()
-        return fusionTaxonomy.allTags().asSequence()
-            .filter { it.family == normalized }
-            .sortedWith(compareBy({ it.parentId }, { it.name }))
-            .map { mapOf("id" to it.id, "name" to it.name,
-                "category" to it.category) }
-            .toList()
+        return fusionTaxonomy.familyOptions(normalized)
     }
 
     // Neither retries nor imports can race the verified backup or a tag edit.
@@ -710,7 +705,7 @@ object StandaloneRuntime {
             fusionTaxonomy.ensureContentRatingLabels()
             fusionKnowledge.refreshCharacterAliasIndex()
             fusionTaxonomy.invalidateCache()
-            FusionTagPreparation.verified(required, fusionTaxonomy.allTags(refresh = true).map { it.id })
+            fusionTaxonomy.prepare(required)
         }.onSuccess { ready ->
             fusionMigrationProblem = null
             tagRegistry.value = ready
@@ -733,22 +728,16 @@ object StandaloneRuntime {
         }
     }
 
-    private fun verifiedTagCatalog(): List<FusionTaxonomyEngine.Candidate> {
+    internal fun tagEditorSuggestions(query: String): Map<String, Any> = synchronized(tagRegistryLock) {
+        ensureInitialized()
         val state = tagRegistry.value
         check(state.ready) { state.message }
-        return try {
-            fusionTaxonomy.allTags().also { rows -> state.verify(rows.map { it.id }) }
+        try {
+            fusionTaxonomy.withVerifiedIndex(state) { FusionTaxonomyLookup.suggestions(it, query) }
         } catch (error: Exception) {
             tagRegistry.value = FusionTagPreparation.failed("Reading the category index", error)
             throw error
         }
-    }
-
-    internal fun tagEditorSuggestions(query: String): Map<String, Any> = synchronized(tagRegistryLock) {
-        ensureInitialized()
-        val catalog = verifiedTagCatalog()
-        mapOf("families" to fusionTaxonomy.families(query, 26 * 26, catalog),
-            "matches" to fusionTaxonomy.matches(query, 10, catalog))
     }
 
     private fun editReadyTag(edit: () -> Map<String, Any>): Map<String, Any> {
@@ -756,19 +745,21 @@ object StandaloneRuntime {
         if (!current.ready) return mapOf("ok" to false, "status" to "blocked", "message" to current.message)
         return synchronized(tagRegistryLock) {
             check(tagRegistry.value === current) { "Categories changed. Check the selected tag again." }
-            verifiedTagCatalog()
-            edit()
+            var editing = false
+            try {
+                fusionTaxonomy.withVerifiedIndex(current) {
+                    editing = true
+                    edit()
+                }
+            } catch (error: Exception) {
+                if (!editing) tagRegistry.value = FusionTagPreparation.failed("Reading the category index", error)
+                throw error
+            }
         }
     }
 
-    /** Native tag editor reads Fusion directly, not Knowledge JSON or model prompts. */
-    fun tagCategorySuggestions(query: String): Map<String, Any> {
-        ensureInitialized()
-        return mapOf(
-            "families" to fusionTaxonomy.families(query, 100),
-            "matches" to fusionTaxonomy.matches(query, 10),
-        )
-    }
+    /** Review and editor see the same verified release and all its families. */
+    fun tagCategorySuggestions(query: String): Map<String, Any> = tagEditorSuggestions(query)
 
     fun createNativeTag(name: String, family: String): Map<String, Any> {
         ensureInitialized()
@@ -1269,7 +1260,7 @@ object StandaloneRuntime {
             fusionKnowledge.refreshCharacterAliasIndex()
             resolutionStore.resetWaitingForKnowledge()
             repository.rebuildSearchIndex()
-            if (previous.ready) previous.republish(fusionTaxonomy.allTags(refresh = true).map { it.id })
+            if (previous.ready) fusionTaxonomy.republish(previous)
             else previous // An import receipt cannot replace a verified initial release.
         }
         if (reconciliation.isSuccess) {

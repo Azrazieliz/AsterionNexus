@@ -75,6 +75,7 @@ internal class FusionTaxonomyEngine(private val database: LocalDatabase) {
     /** Cache the immutable per-release taxonomy, never per-image full scans. */
     fun invalidateCache() {
         cachedCandidates = null
+        verified = null
     }
 
     /** Current canonical tag value; edit/import changes are read from SQLite,
@@ -120,9 +121,10 @@ internal class FusionTaxonomyEngine(private val database: LocalDatabase) {
         }
     }
 
-    private fun readTags(db: SQLiteDatabase): List<Candidate> {
+    private fun readTags(db: SQLiteDatabase, ratingsOnly: Boolean = false): List<Candidate> {
         val found = linkedMapOf<String, Candidate>()
-        db.rawQuery("SELECT tag_id, canonical_name, category, COALESCE(parent_tag_id,''), metadata_json FROM fusion_tags ORDER BY tag_id", emptyArray())
+        val where = if (ratingsOnly) " WHERE tag_id GLOB 'RT*' " else ""
+        db.rawQuery("SELECT tag_id, canonical_name, category, COALESCE(parent_tag_id,''), metadata_json FROM fusion_tags $where ORDER BY tag_id", emptyArray())
             .use { rows ->
                 while (rows.moveToNext()) {
                     val id = rows.getString(0).orEmpty().uppercase(Locale.ROOT)
@@ -137,7 +139,7 @@ internal class FusionTaxonomyEngine(private val database: LocalDatabase) {
                 }
             }
         val aliases = mutableMapOf<String, MutableList<String>>()
-        db.rawQuery("SELECT tag_id, alias_value FROM fusion_tag_aliases", emptyArray())
+        db.rawQuery("SELECT tag_id, alias_value FROM fusion_tag_aliases $where", emptyArray())
             .use { rows ->
                 while (rows.moveToNext()) {
                     val id = rows.getString(0).orEmpty().uppercase(Locale.ROOT)
@@ -148,97 +150,64 @@ internal class FusionTaxonomyEngine(private val database: LocalDatabase) {
         return snapshot
     }
 
-    fun families(input: String = "", limit: Int = 32, catalog: List<Candidate> = allTags()): List<Map<String, Any>> {
-        val query = normalize(input)
-        val tokens = query.split(' ').filter { it.length >= 2 }
-        return catalog.groupBy(Candidate::family).map { (code, entries) ->
-            val category = entries.map(Candidate::category).filter(String::isNotBlank)
-                .groupingBy { it }.eachCount().maxByOrNull { it.value }?.key ?: code
-            val score = entries.maxOfOrNull { tag ->
-                (listOf(tag.name, tag.category) + tag.aliases).maxOfOrNull { text ->
-                    val value = normalize(text)
-                    when {
-                        query.isEmpty() -> 0
-                        value == query -> 16
-                        value.startsWith(query) -> 12
-                        query in value -> 9
-                        tokens.isNotEmpty() && tokens.all { it in value } -> 7
-                        else -> tokens.count { it in value }
-                    }
-                } ?: 0
-            } ?: 0
-            mapOf<String, Any>("code" to code, "name" to category, "count" to entries.size,
-                "examples" to entries.take(4).map(Candidate::name), "score" to score)
-        }.sortedWith(compareByDescending<Map<String, Any>> { it["score"] as Int }
-            .thenByDescending { it["count"] as Int }.thenBy { it["code"].toString() })
-            .take(limit.coerceIn(1, 26 * 26))
-    }
+    private val lookup get() = FusionTaxonomyLookup
+    @Volatile private var verified: Pair<FusionTagPreparation, Long>? = null
 
-    fun matches(input: String, limit: Int = 12, catalog: List<Candidate> = allTags()): List<Map<String, Any>> {
-        val query = normalize(input)
-        if (query.isEmpty()) return emptyList()
-        return catalog.mapNotNull { tag ->
-            val descriptions = listOf(tag.name) + tag.aliases
-            val score = when {
-                descriptions.any { normalize(it) == query } -> 3
-                descriptions.any { normalize(it).startsWith(query) } -> 2
-                descriptions.any { query in normalize(it) } -> 1
-                else -> 0
+    /** Validate every mandatory owner ID on installation and revision
+     * changes. Do not retain the potentially much larger live catalogue. */
+    private fun <T> checkOwner(db: SQLiteDatabase, action: ((String) -> Boolean) -> T): T =
+        db.compileStatement("SELECT EXISTS(SELECT 1 FROM nexus_tag_label WHERE tag_id=? AND kind=0)").use { stmt ->
+            action { id ->
+                stmt.bindString(1, id)
+                stmt.simpleQueryForLong() == 1L
             }
-            if (score == 0) null else mapOf<String, Any>(
-                "id" to tag.id, "name" to tag.name, "family" to tag.family,
-                "category" to tag.category, "score" to score,
-            )
-        }.sortedWith(compareByDescending<Map<String, Any>> { it["score"] as Int }
-            .thenBy { it["name"].toString() })
-            .take(limit.coerceIn(1, 100))
+        }
+
+    fun prepare(required: Set<String>): FusionTagPreparation {
+        val db = database.writableDatabase
+        return lookup.current(db) { checkOwner(db) { FusionTagPreparation.verifiedBy(required, it) } }
     }
 
-    /** Exact or unique alias match only. Never invent fuzzy canonical IDs. */
+    fun republish(previous: FusionTagPreparation): FusionTagPreparation {
+        val db = database.writableDatabase
+        return lookup.current(db) { checkOwner(db) { previous.republishBy(it) } }
+    }
+
+    // Only called under StandaloneRuntime's registry monitor. Verification,
+    // ranking, and a requested edit share the very same database snapshot.
+    fun <T> withVerifiedIndex(state: FusionTagPreparation, action: (SQLiteDatabase) -> T): T {
+        val db = database.writableDatabase
+        val reusable = !db.inTransaction()
+        return lookup.current(db) { revision ->
+            val current = state to revision
+            if (!reusable || verified != current) {
+                checkOwner(db) { state.verifyEach(it) }
+                if (reusable) verified = current
+            }
+            action(db)
+        }
+    }
+
+    fun familyOptions(code: String): List<Map<String, String>> {
+        val db = database.writableDatabase
+        return lookup.current(db) {
+            db.rawQuery("""SELECT t.tag_id,t.canonical_name,t.category FROM nexus_tag_label l
+                JOIN fusion_tags t ON t.tag_id=l.tag_id WHERE l.code=? AND l.kind=0
+                ORDER BY COALESCE(t.parent_tag_id,''),t.canonical_name,t.tag_id""", arrayOf(code)
+            ).use { rows -> buildList {
+                while (rows.moveToNext()) add(mapOf("id" to rows.getString(0),
+                    "name" to rows.getString(1), "category" to rows.getString(2)))
+            } }
+        }
+    }
+
+    /** Exact or unique alias only. A contested label is not a request to
+     * search progressively looser labels for a different canonical answer. */
     fun resolveByFamily(rawFamily: String, rawLabel: String): Candidate? {
         val family = rawFamily.trim().uppercase(Locale.ROOT)
         if (!Regex("^[A-Z]{2}$").matches(family)) return null
         val label = normalize(rawLabel)
         if (label.isBlank()) return null
-        // Scope every model-time lookup to one indexed Fusion family instead
-        // of materializing the entire taxonomy for every single observation.
-        val db = database.readableDatabase
-        val entries = linkedMapOf<String, Candidate>()
-        db.rawQuery(
-            "SELECT tag_id,canonical_name,category,COALESCE(parent_tag_id,''),metadata_json FROM fusion_tags " +
-                "WHERE substr(tag_id,1,2)=? ORDER BY tag_id",
-            arrayOf(family),
-        ).use { rows ->
-            while (rows.moveToNext()) {
-                val id = rows.getString(0).orEmpty().uppercase(Locale.ROOT)
-                if (canonicalId.matches(id)) entries[id] = Candidate(
-                    id, rows.getString(1).orEmpty(), rows.getString(2).orEmpty(),
-                    parentId = rows.getString(3).orEmpty(),
-                    traitRequirement = parseTraitRequirement(rows.getString(4).orEmpty()),
-                    speciesRules = parseSpeciesRules(rows.getString(4).orEmpty()),
-                    characterScope = parseCharacterScope(rows.getString(4).orEmpty()),
-                )
-            }
-        }
-        val aliases = mutableMapOf<String, MutableList<String>>()
-        db.rawQuery(
-            "SELECT a.tag_id,a.alias_value FROM fusion_tag_aliases a " +
-                "JOIN fusion_tags t ON t.tag_id=a.tag_id WHERE substr(t.tag_id,1,2)=?",
-            arrayOf(family),
-        ).use { rows ->
-            while (rows.moveToNext()) {
-                val id = rows.getString(0).orEmpty().uppercase(Locale.ROOT)
-                if (id in entries) aliases.getOrPut(id) { mutableListOf() } +=
-                    rows.getString(1).orEmpty()
-            }
-        }
-        val candidates = entries.values.map {
-            it.copy(aliases = aliases[it.id].orEmpty())
-        }
-        fun exact(value: String): Candidate? = candidates.filter { tag ->
-            (listOf(tag.id, tag.name) + tag.aliases).any { normalize(it) == value }
-        }.singleOrNull()
-        exact(label)?.let { return it }
         val suffixes = when (family) {
             "HC", "HL", "HS" -> listOf(" hair", " hairstyle", " hair style")
             "EC", "ET" -> listOf(" eye", " eyes", " eye color", " eye colour")
@@ -247,11 +216,20 @@ internal class FusionTaxonomyEngine(private val database: LocalDatabase) {
             "BS" -> listOf(" breasts", " breast size")
             else -> emptyList()
         }
-        suffixes.forEach { suffix ->
-            if (label.endsWith(suffix)) exact(label.removeSuffix(suffix).trim())?.let { return it }
-            else exact(label + suffix)?.let { return it }
+        val db = database.writableDatabase
+        return lookup.current(db) {
+            val owners = lookup.owners(db, family, label, true).ifEmpty {
+                suffixes.flatMap { suffix ->
+                    val alternate = if (label.endsWith(suffix)) label.removeSuffix(suffix).trim() else label + suffix
+                    lookup.owners(db, family, alternate, true)
+                }.distinct()
+            }
+            val key = owners.singleOrNull() ?: return@current null
+            val row = tagById(key) ?: return@current null
+            val aliases = db.rawQuery("SELECT alias_value FROM fusion_tag_aliases WHERE tag_id=? ORDER BY alias_id",
+                arrayOf(key)).use { rows -> buildList { while (rows.moveToNext()) add(rows.getString(0)) } }
+            row.copy(aliases = aliases)
         }
-        return null
     }
 
     /**
@@ -271,7 +249,7 @@ internal class FusionTaxonomyEngine(private val database: LocalDatabase) {
         )
         db.beginTransaction()
         try {
-            val known = allTags(db, refresh = true).filter { it.family == "RT" }.toMutableList()
+            val known = readTags(db, ratingsOnly = true).toMutableList()
             var nextId = (known.mapNotNull { it.id.drop(2).toIntOrNull() }.maxOrNull() ?: 0) + 1
             val now = System.currentTimeMillis()
             for ((target, historical) in legacy) {
@@ -341,23 +319,28 @@ internal class FusionTaxonomyEngine(private val database: LocalDatabase) {
         val db = database.writableDatabase
         db.beginTransaction()
         try {
-            val tags = allTags(db, refresh = true)
-            val familyTags = tags.filter { it.family == family }
-            require(familyTags.isNotEmpty()) { "The selected category is not available in Fusion." }
-            val existing = familyTags.firstOrNull { tag ->
-                (listOf(tag.name) + tag.aliases).any { normalize(it) == normalize(name) }
+            val existing = lookup.current(db) {
+                lookup.owners(db, family, normalize(name), false).firstOrNull()?.let { checkNotNull(tagById(it)) }
             }
             if (existing != null) {
                 db.setTransactionSuccessful()
                 return mapOf("ok" to false, "status" to "already_exists",
                     "id" to existing.id, "message" to ("Already exists: " + existing.name + " (" + existing.id + ")."))
             }
-            val next = familyTags.mapNotNull {
-                canonicalId.matchEntire(it.id)?.groupValues?.get(2)?.toIntOrNull()
-            }.maxOrNull()?.plus(1) ?: 1
-            val id = family + next.toString().padStart(maxOf(3, next.toString().length), '0')
+            var highest = java.math.BigInteger.ZERO
+            val category = db.rawQuery("""SELECT t.tag_id,t.category FROM nexus_tag_label l
+                JOIN fusion_tags t ON t.tag_id=l.tag_id WHERE l.code=? AND l.kind=0 ORDER BY l.tag_id""",
+                arrayOf(family)).use { rows ->
+                require(rows.moveToFirst()) { "The selected category is not available in Fusion." }
+                val category = rows.getString(1).ifBlank { family }
+                do {
+                    val base = rows.getString(0).drop(2).substringBefore('-').toBigInteger()
+                    highest = highest.max(base)
+                } while (rows.moveToNext())
+                category
+            }
+            val id = family + (highest + java.math.BigInteger.ONE).toString().padStart(3, '0')
             val now = System.currentTimeMillis()
-            val category = familyTags.first().category.ifBlank { family }
             val values = ContentValues().apply {
                 put("tag_id", id)
                 put("canonical_name", name)
@@ -432,12 +415,11 @@ internal class FusionTaxonomyEngine(private val database: LocalDatabase) {
                 "SELECT canonical_name FROM fusion_tags WHERE tag_id=? LIMIT 1", arrayOf(id),
             ).use { if (it.moveToFirst()) it.getString(0).orEmpty() else "" }
             require(name.isNotBlank()) { "Tag no longer exists." }
-            val duplicate = allTags(db, refresh = true).firstOrNull { tag ->
-                tag.family == id.take(2) &&
-                    (listOf(tag.name) + tag.aliases).any { normalize(it) == normalize(alias) }
+            val duplicate = lookup.current(db) {
+                lookup.owners(db, id.take(2), normalize(alias), false).firstOrNull()
             }
             require(duplicate == null) {
-                if (duplicate?.id == id) "This name is already attached to the tag."
+                if (duplicate == id) "This name is already attached to the tag."
                 else "This name belongs to another tag in the category."
             }
             val now = System.currentTimeMillis()
@@ -453,9 +435,8 @@ internal class FusionTaxonomyEngine(private val database: LocalDatabase) {
     }
 
     private fun collides(db: SQLiteDatabase, family: String, label: String, exceptId: String): Boolean =
-        allTags(db, refresh = true).any { tag ->
-            tag.family == family && tag.id != exceptId &&
-                (listOf(tag.name) + tag.aliases).any { normalize(it) == normalize(label) }
+        lookup.current(db) {
+            lookup.owners(db, family, normalize(label), false).any { it != exceptId }
         }
 
     private fun appendAlias(db: SQLiteDatabase, id: String, alias: String, now: Long) {
@@ -505,6 +486,5 @@ internal class FusionTaxonomyEngine(private val database: LocalDatabase) {
         return text
     }
 
-    private fun normalize(text: String): String = text.lowercase(Locale.ROOT)
-        .replace(Regex("[^\\p{L}\\p{N}]+"), " ").trim()
+    private fun normalize(text: String): String = lookup.normalize(text)
 }

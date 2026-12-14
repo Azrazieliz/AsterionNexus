@@ -13,7 +13,7 @@ import java.util.UUID
 /** Ordered user selection, not a claim about completed bytes. Only its
  * digest enters WorkManager Data; a 100-episode cloud queue can exceed 10 KiB. */
 internal data class NexusAssemblyRequest(val title:String,val ids:List<String>,
-                                         val cloud:List<Remote> = emptyList(),val respectDraft:Boolean=false) {
+                                         val cloud:List<Remote> = emptyList(),val respectDraft:Boolean=true) {
     data class Remote(val uri:String,val name:String,val mime:String,val identity:String)
     val count get()=ids.size+cloud.size
     init {
@@ -61,6 +61,18 @@ internal data class NexusAssemblyRequest(val title:String,val ids:List<String>,
                 NexusAssemblyRequest(title,ids,cloud,draft)
             }
         }
+    }
+}
+
+/** Editor and worker share exact ordered input identity. The v1 manifest
+ * flag is retained for receipt compatibility; it cannot opt out of review. */
+internal object NexusTimelineDrafts {
+    fun key(ids:List<String>,automatic:Boolean)=NexusOriginalStore.sourceKey(ids.joinToString(":")+":"+automatic)
+    fun modes(ids:List<String>,exists:(String)->Boolean)=
+        listOf(true,false).filter{automatic->exists(key(ids,automatic))}
+    fun saved(context:Context,ids:List<String>):List<Boolean>{
+        val preferences=context.getSharedPreferences("nexus-video-drafts",Context.MODE_PRIVATE)
+        return modes(ids,preferences::contains)
     }
 }
 

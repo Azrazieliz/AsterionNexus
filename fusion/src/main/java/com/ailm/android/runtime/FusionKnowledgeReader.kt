@@ -69,13 +69,8 @@ internal class FusionKnowledgeReader(private val database: LocalDatabase) {
         val source = visibleLabel.trim()
         if (source.isBlank()) return null
         val tags = taxonomy.resolveByFamily(code, source) ?: return null
-        return database.readableDatabase.rawQuery(
-            "SELECT COALESCE(parent_tag_id, '') FROM fusion_tags WHERE tag_id=? LIMIT 1",
-            arrayOf(tags.id),
-        ).use { rows ->
-            val parent = if (rows.moveToFirst()) rows.getString(0).orEmpty() else ""
-            ReferenceTagEntry(tags.id, tags.name, tags.category, parent, tags.aliases)
-        }
+        // Parent and aliases were read under the same indexed generation.
+        return ReferenceTagEntry(tags.id, tags.name, tags.category, tags.parentId, tags.aliases)
     }
 
     /** Map display ratings to existing canonical RT IDs, never to visual media. */

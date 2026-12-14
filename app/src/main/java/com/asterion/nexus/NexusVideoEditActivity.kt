@@ -88,8 +88,8 @@ class NexusVideoEditActivity:ComponentActivity(){
                 val j=a.getJSONObject(i)
                 val src=sources.getValue(j.getString("sha")).source
                 val savedAudio=j.optInt("audio_track",src.audioTracks.firstOrNull()?.index?:-1)
-                val audio=if(savedAudio==-1||src.audioTracks.any{it.index==savedAudio})savedAudio
-                    else src.audioTracks.firstOrNull()?.index?:-1
+                require(savedAudio==-1||src.audioTracks.any{it.index==savedAudio}){"Saved audio track unavailable"}
+                val audio=savedAudio
                 Row(src,j.getString("start"),j.getString("end"),audio)
             }
             titleField.setText(d.optString("title",titleField.text.toString()))
@@ -256,7 +256,7 @@ class NexusVideoEditActivity:ComponentActivity(){
             }
             if(cancel.get()||Thread.currentThread().isInterrupted)return@submit
             val ids=resolved.getOrThrow()
-            draftKey=NexusOriginalStore.sourceKey(ids.joinToString(":")+":"+intent.getBooleanExtra("automatic",false))
+            draftKey=NexusTimelineDrafts.key(ids,intent.getBooleanExtra("automatic",false))
             val result=runCatching{
                 val sources=ids.mapIndexed{index,id->
                     report("Opening episode "+(index+1)+" of "+ids.size)
