@@ -168,12 +168,15 @@ internal object NexusAnimationSequence {
                 original.readBytes().also{data->require(sha(data)==digest)}
             }?:take.reference?.sample(c,width,height,signal)
             val scripts=NexusAnimationWriting.Selection(c,take.project,signal)
+            val pulses=E04PulseSession.Sources(c,take,total,signal)
             val shotEvidence=JSONArray()
             var unseen=0L
             val proof=parent?.let{it.codec.open(it.file,it.digest)}.use{prior->
                 codec.write(animation){sink->
-                var done=0
+                var done=0;var nextFrame=0
                 for((i,shot) in take.shots.withIndex()){
+                    val first=nextFrame
+                    nextFrame=Math.addExact(first,shot.frames)
                     // A later shot depends on the same opening appearance
                     // as a full run, never its own invented first frame.
                     val openingOnly=draft?.needsOpening(i,identity!=null)==true
@@ -216,7 +219,8 @@ internal object NexusAnimationSequence {
                     val guard=take.repair?.let{NexusAnimationRepair(it,shot.frames)}
                     val writing=shot.writing?.let{NexusAnimationWriting.Evidence(it)}
                     val script=shot.writing?.let{scripts.resolve(it).put("duration",shot.frames)}
-                    val stage=if(openingOnly)null else E04Stage.prepare(c,shot,take.project,width,height,windowBytes,signal)
+                    val stage=if(openingOnly)null else E04Stage.prepare(c,shot,take.project,width,height,windowBytes,signal,
+                        pulses.open(shot,first))
                     val mesh=if(openingOnly)null else NexusAnimationSurface.prepare(c,shot.surface,take.project,width,height,windowBytes,pin,signal)
                     val keys=NexusAnimationKeys(shot,stride){art->
                         NexusPhoneBudget.ready(c,signal)
@@ -246,6 +250,7 @@ internal object NexusAnimationSequence {
                         val used=if(count*stride==emitted.size)emitted else emitted.copyOf(count*stride)
                         if(offset+count<limit)previous=keys.prior(previous,used)
                         plates.update(used)
+                        stage?.prepareWindow(offset,count)
                         val camera=shot.camera(offset,count,stage?.target)
                         val surface=mesh?.project(base,camera,signal,::invoke,report)
                         val projection=invoke(camera.put("plates",hex(used)).put("layers",stage?.input)

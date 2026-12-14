@@ -7373,6 +7373,12 @@ object StandaloneRuntime {
             ?.filter { it.isNotBlank() }
             ?: emptyList()
 
+        fun scopedTags(key:String):List<String>{
+            val selected=this[key]?:return emptyList()
+            require(selected is List<*> && selected.all{it is String}){"Invalid artwork tag group"}
+            return selected.map{(it as String).trim()}.filter{it.isNotEmpty()}
+        }
+
         val taxonomy = (this["taxonomy_filters"] as? Map<*, *>)
             ?.entries
             ?.mapNotNull { (k, v) ->
@@ -7410,6 +7416,8 @@ object StandaloneRuntime {
             },
             taxonomyFilters = taxonomy,
             sameSubject = this["same_subject"] == true,
+            anyTags = scopedTags("any_tags"),
+            excludedTags = scopedTags("excluded_tags"),
             organizationStatus = this["organization_status"]?.toString()
                 ?.trim()?.lowercase()?.takeIf { it in setOf("organized", "not_organized") }
                 ?: "all",

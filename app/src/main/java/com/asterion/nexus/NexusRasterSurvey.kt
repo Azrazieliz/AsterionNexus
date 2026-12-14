@@ -206,6 +206,7 @@ internal object NexusRasterSurvey {
                         fun first(k:Int,n:Int)=((k*n+3)/4+edge-1)/edge*edge
                         for(y in first(y0,h) until first(y0+1,h) step edge)
                             for(x in first(x0,w) until first(x0+1,w) step edge){
+                                if(count%8==0)NexusPhoneBudget.ready(c,signal)
                                 val t=Window(x,y,min(edge,w-x),min(edge,h-y),1)
                                 val r=window(t)
                                 if(landmarks)mergePoints(r.getJSONArray("landmarks"))

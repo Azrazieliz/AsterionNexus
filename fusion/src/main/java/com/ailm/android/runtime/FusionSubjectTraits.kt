@@ -88,9 +88,17 @@ internal object FusionSubjectTraits {
     data class Filter(val sql: String, val args: List<String>)
 
     fun filter(options: LibraryQueryOptions, current: String): Filter? {
-        val labels = options.tags.map { it.trim().lowercase() }.filter { it.isNotBlank() }.distinct()
+        fun labelsOf(values:List<String>)=values.map{it.trim().lowercase()}.filter(String::isNotBlank).distinct()
+        val labels=labelsOf(options.tags)
+        val alternatives=labelsOf(options.anyTags)
+        val excluded=labelsOf(options.excludedTags)
         val taxonomy = options.taxonomyFilters.filter { it.key.isNotBlank() && it.value.isNotBlank() }
-        if (labels.isEmpty() && taxonomy.isEmpty()) return null
+        val anchored=labels.isNotEmpty() || taxonomy.isNotEmpty() || alternatives.isNotEmpty()
+        if(!anchored && excluded.isEmpty())return null
+        require(!options.sameSubject || anchored){"Choose a positive label to identify a subject before excluding observations."}
+        require((labels+alternatives+excluded).none{it.contains('\u0000') || it.contains('|')}){
+            "Separate individual labels before searching."
+        }
         val args = mutableListOf<String>()
         val terms = mutableListOf<String>()
         fun match(family: String?, label: String) {
@@ -120,8 +128,37 @@ internal object FusionSubjectTraits {
                         SELECT 1 FROM fusion_image_canonical_tags t WHERE t.image_id=i.image_id $familyClause AND $name)))"""
             }
         }
-        labels.forEach { match(null,it) }
+        /** One bound value per member. Repeating the whole predicate for
+         * a long alternative list would exceed SQLite's expression and
+         * variable budgets. The CTE contains only the requested literals,
+         * never an unfiltered pool of images or character references. */
+        fun group(values:List<String>,all:Boolean=false,negative:Boolean=false){
+            if(values.isEmpty())return
+            val rows=values.joinToString(","){"(?)"}
+            val same="""(lower(t.tag_id)=wanted.word OR lower(t.tag_name)=wanted.word OR EXISTS(
+                SELECT 1 FROM fusion_tag_aliases a WHERE a.tag_id=t.tag_id AND lower(a.alias_value)=wanted.word))"""
+            val observed=if(options.sameSubject){
+                """EXISTS(SELECT 1 FROM fusion_subject_traits x JOIN fusion_image_canonical_tags t
+                   ON t.image_id=s.image_id AND t.tag_id=x.tag_id AND t.tag_scope='character_observed'
+                   WHERE x.subject_id=s.subject_id AND x.tag_id<>'' AND (x.manual=1 OR $current) AND $same)"""
+            }else{
+                """(EXISTS(SELECT 1 FROM fusion_image_canonical_tags t WHERE t.image_id=i.image_id
+                   AND t.tag_scope!='character_reference' AND (t.source='manual' OR (t.confidence>=0.65 AND $current))
+                   AND $same) OR (instr('|'||lower(COALESCE(i.tags_text,''))||'|','|'||wanted.word||'|')>0
+                   AND NOT EXISTS(SELECT 1 FROM fusion_image_canonical_tags t WHERE t.image_id=i.image_id AND $same)))"""
+            }
+            val outer=if(all || negative)"NOT " else ""
+            val inner=if(all)"NOT " else ""
+            terms+="""
+                ${outer}EXISTS(WITH wanted(word) AS (VALUES $rows)
+                    SELECT 1 FROM wanted WHERE ${inner}($observed))"""
+            args.addAll(values)
+        }
+        if(labels.size<=4)labels.forEach { match(null,it) } else group(labels,all=true)
         taxonomy.forEach { (key,value) -> match(key.trim().lowercase(), value.trim().lowercase()) }
+        group(alternatives)
+        group(excluded,negative=true)
+        require(args.size<=900){"Use fewer labels in one search to fit this phone's SQLite query budget."}
         val clauses = terms.joinToString(" AND ")
         return Filter(if (options.sameSubject) """EXISTS(SELECT 1 FROM fusion_image_subjects s
             WHERE s.image_id=i.image_id AND s.subject_index>=0 AND $clauses)""" else clauses,args)

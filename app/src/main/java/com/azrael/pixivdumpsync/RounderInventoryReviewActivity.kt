@@ -28,11 +28,19 @@ import java.util.Date
 class RounderInventoryReviewActivity : ComponentActivity() {
     companion object {
         fun open(activity: Activity) = activity.startActivity(Intent(activity, RounderInventoryReviewActivity::class.java))
+        fun volumes(activity: Activity, id: Long) = activity.startActivity(
+            Intent(activity, RounderInventoryReviewActivity::class.java).putExtra("series", id))
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContent { NexusSkin { InventoryReview { finish() } } }
+        val series = intent.getLongExtra("series", 0L)
+        setContent {
+            NexusSkin {
+                if (series > 0L) com.asterion.nexus.NexusVolumeReview(series) { finish() }
+                else InventoryReview { finish() }
+            }
+        }
     }
 }
 

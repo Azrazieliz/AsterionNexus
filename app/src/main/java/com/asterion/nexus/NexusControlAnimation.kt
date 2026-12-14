@@ -204,6 +204,7 @@ internal object NexusControlAnimation {
                             layer.joint?.let{link->
                                 stat.put("joint",E04JointWitness.verified(sample.getJSONObject("joint"),link.parent,shot.frames))
                             }
+                            layer.pulse?.let{stat.put("pulse",it.verified(sample,shot.frames,take.cues))}
                             if(stat.getLong("unblocked")>0){
                                 val first=sample.getInt("first");val last=sample.getInt("last")
                                 require(first in 0 until shot.frames&&last in first until shot.frames)

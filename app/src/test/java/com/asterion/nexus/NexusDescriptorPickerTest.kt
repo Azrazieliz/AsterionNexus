@@ -23,7 +23,14 @@ class NexusDescriptorPickerTest {
         val restored = AsterionAcquisitionPanels.State.restore(state.save())
         assertEquals("COMICS", restored.bookMode)
         assertEquals(TorrentArea.BOOKS, restored.torrentMode)
-        listOf("COMICS|BOOKS|uri", "SHELF|BOOKS", "COMICS|unknown").forEach {
+        val series = AsterionAcquisitionPanels.State("EPUB", TorrentArea.BOOKS, -31L, "Main | Stories", 42L)
+        val resumed = AsterionAcquisitionPanels.State.restore(series.save())
+        assertEquals(-31L, resumed.seriesBoundary)
+        assertEquals(42L, resumed.expandedSeries)
+        assertEquals("Main | Stories", resumed.seriesQuery)
+        assertEquals("COMICS", AsterionAcquisitionPanels.State.restore("COMICS|BOOKS").bookMode)
+        listOf("COMICS|BOOKS|uri", "SHELF|BOOKS", "COMICS|unknown", "COMICS|BOOKS|-9223372036854775808|0|",
+            "COMICS|BOOKS|1|-1|name").forEach {
             assertEquals("EPUB", AsterionAcquisitionPanels.State.restore(it).bookMode)
         }
     }

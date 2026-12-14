@@ -209,11 +209,15 @@ object AsterionRecommendations {
                 c.addView(row)
                 val isSaved=creator.url in followedUrls
                 c.addView(ui.action(a,if(isSaved)"FOLLOWING" else "FOLLOW & BACKFILL",!isSaved){
-                    if(!CreatorArchiveStore.isSaved(a,creator)){
-                        CreatorArchiveStore.set(a,creator,true)
-                        CreatorArchiveScheduler.backfill(a.applicationContext,creator)
+                    status.text="Saving creator and requesting older originals…"
+                    CreatorArchiveUi.edit(a,box,{app->
+                        if(!CreatorArchiveStore.isSaved(app,creator)){
+                            CreatorArchiveStore.set(app,creator,true)
+                            check(CreatorArchiveScheduler.backfill(app,creator))
+                        }
+                    }){ok->
+                        if(ok)refresh()else status.text="Could not confirm this request. Check Saved creators."
                     }
-                    refresh()
                 },ui.lp(a,8))
                 results.addView(c,ui.lp(a,8))
             }

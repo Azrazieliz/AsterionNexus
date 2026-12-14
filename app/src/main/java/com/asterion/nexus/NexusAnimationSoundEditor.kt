@@ -38,7 +38,8 @@ import java.io.File
     val total=take.shots.sumOf{it.frames.toLong()}
     Text("Add at shot ${selected+1} · frame $startFrame",style=MaterialTheme.typography.titleSmall)
     val idle=enabled&&!busy
-    CreativeResultPicker(listOf("E05","E06"),"audio/wav",idle&&total in 1..Int.MAX_VALUE.toLong()){sound->
+    CreativeResultPicker(listOf("E05","E06"),"audio/wav",idle&&total in 1..Int.MAX_VALUE.toLong(),
+        take.project.takeIf{it.isNotBlank()}){sound->
             busy=true;error=""
             val before=take
             scope.launch{
@@ -104,7 +105,10 @@ import java.io.File
             if(limit>cue.start)TextButton(enabled=idle,onClick={update(cue.copy(end=limit))}){Text("Use up to sample $limit")}
         }
     }
-    TextButton(enabled=idle,onClick={onEdit(take.copy(cues=take.cues.filterNot{it.id==cue.id}))}){Text("Remove cue")}
+    val linked=take.shots.mapIndexedNotNull{n,shot->(n+1).takeIf{shot.layers.any{it.pulse?.cue==cue.id}}}
+    if(linked.isNotEmpty())Text("Linked to shot "+linked.joinToString()+". Unlink the layer responses before removing this cue.")
+    else Text("In Stage subjects & effects you can link this sound to a hinge or opacity.")
+    TextButton(enabled=idle&&linked.isEmpty(),onClick={onEdit(take.copy(cues=take.cues.filterNot{it.id==cue.id}))}){Text("Remove cue")}
 }
 
 /** Only an explicit owner-selected, empty destination gets a copy. No Control

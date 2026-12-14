@@ -37,7 +37,7 @@ internal fun E04Shot.camera(offset:Int,count:Int,fitted:JSONObject?=null):JSONOb
         request.put("focus",fitted)
     }else if(focus!=null){
         val target=layers.single{it.id==focus}
-        require(target.joint==null){"A tracked part needs the fitted anchors on this grid"}
+        require(target.joint==null&&target.pulse==null){"A tracked part needs its fitted anchors and performance on this grid"}
         request.put("focus",JSONObject().put("id",target.id).put("ease",target.ease)
             .put("path",JSONArray(target.path.map{it.json()})))
     }

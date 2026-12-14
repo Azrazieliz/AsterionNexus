@@ -5645,6 +5645,8 @@ private fun SearchScreen(
     var fullText by rememberSaveable(mode){mutableStateOf(applied["full_text"]?.toString().orEmpty())}
     var collection by rememberSaveable(mode){mutableStateOf(applied["collection"]?.toString().orEmpty())}
     var tags by rememberSaveable(mode){mutableStateOf(savedTags.orEmpty().joinToString(", "))}
+    var anyTags by rememberSaveable(mode){mutableStateOf((applied["any_tags"] as? List<*>).orEmpty().joinToString(", "))}
+    var excludedTags by rememberSaveable(mode){mutableStateOf((applied["excluded_tags"] as? List<*>).orEmpty().joinToString(", "))}
     var sameSubject by rememberSaveable(mode){mutableStateOf(applied["same_subject"]==true)}
     var code by rememberSaveable(mode){mutableStateOf(savedFilter?.values?.firstOrNull()?.toString().orEmpty())}
     var tagName by rememberSaveable(mode){mutableStateOf(applied["tag_label"]?.toString().orEmpty())}
@@ -5657,7 +5659,16 @@ private fun SearchScreen(
     var recent by rememberSaveable(mode){mutableStateOf(emptyList<String>())}
     val parsed=imageId.toIntOrNull()
     val validId=imageId.isBlank()||(parsed!=null&&parsed>0)
-    val valid=validId&&(!semantic||query.isNotBlank())
+    fun terms(value:String)=value.split(',', '|').map{it.trim()}.filter{it.isNotBlank()}.distinctBy{it.lowercase()}
+    val labels=terms(tags)
+    val any=terms(anyTags)
+    val excluded=terms(excludedTags)
+    val anchored=labels.isNotEmpty() || any.isNotEmpty() || code.isNotBlank()
+    val missingSubject=sameSubject && !anchored && excluded.isNotEmpty()
+    val forbidden=excluded.map{it.lowercase()}.toSet()
+    val conflict=(labels+code).any{it.isNotBlank() && it.lowercase() in forbidden} ||
+        any.isNotEmpty() && any.all{it.lowercase() in forbidden}
+    val valid=validId && !missingSubject && !conflict && (!semantic||query.isNotBlank())
     val draft=buildMap<String,Any>{
         put("artwork_route",mode);put("query",query.trim());put("page_size",100)
         if(semantic&&optionalPairModel)put("optional_pair_model",true)
@@ -5666,9 +5677,10 @@ private fun SearchScreen(
         if(parsed!=null)put("image_id",parsed)
         if(fullText.isNotBlank())put("full_text",fullText.trim())
         if(collection.isNotBlank())put("collection",collection)
-        val labels=tags.split(',', '|').map{it.trim()}.filter{it.isNotBlank()}
         if(labels.isNotEmpty())put("tags",labels)
-        if(sameSubject&&(labels.isNotEmpty()||code.isNotBlank()))put("same_subject",true)
+        if(any.isNotEmpty())put("any_tags",any)
+        if(excluded.isNotEmpty())put("excluded_tags",excluded)
+        if(sameSubject&&anchored)put("same_subject",true)
         if(code.isNotBlank()){
             put("taxonomy_filters",mapOf(code.take(2) to code))
             put("tag_label",tagName)
@@ -5682,13 +5694,13 @@ private fun SearchScreen(
         vm.runAdvancedSearch(draft+("page" to 1))
     }
     fun reset(){
-        query="";imageId="";fullText="";collection="";tags="";tagName="";code=""
+        query="";imageId="";fullText="";collection="";tags="";anyTags="";excludedTags="";tagName="";code=""
         sort="import_order";descending=true;inactive=false;more=false;sameSubject=false;optionalPairModel=false
         vm.clearSearchResults()
     }
     val dirty=submitted&&draft!=applied
     val scope=if(semantic)"Semantic ranking" else "Artwork index"
-    val count=listOf(code,collection,imageId,fullText,tags).count{it.isNotBlank()}+
+    val count=listOf(code,collection,imageId,fullText,tags,anyTags,excludedTags).count{it.isNotBlank()}+
         (if(inactive)1 else 0)+(if(sort!="import_order"||!descending)1 else 0)
     val folders=remember(state.libraryFolders,state.collections){
         (state.libraryFolders.filter{it["enabled"]!=false}.mapNotNull{it["folder_uri"]?.toString()}+
@@ -5716,19 +5728,33 @@ private fun SearchScreen(
                     if(code.isNotBlank())TextButton(onClick={code="";tagName=""}){Text("Clear")}
                 }
                 if(code.isNotBlank()){
-                    val appended=(tags.split(',', '|').map{it.trim()}.filter{it.isNotBlank()}+code)
-                        .distinctBy{it.lowercase()}.joinToString(", ")
-                    TextButton(onClick={tags=appended;code="";tagName="";chooseTag=true},
-                        enabled=appended.length<=240){Text("Keep this tag and choose another")}
+                    fun withCode(values:List<String>)=(values+code).distinctBy{it.lowercase()}.joinToString(", ")
+                    fun clearPick(){code="";tagName=""}
+                    Text("This pick is required unless you move it to a group.",style=MaterialTheme.typography.bodySmall)
+                    FlowRow(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                        TextButton(onClick={tags=withCode(labels);clearPick();chooseTag=true},
+                            enabled=withCode(labels).length<=240){Text("Require and pick another")}
+                        TextButton(onClick={anyTags=withCode(any);clearPick()},
+                            enabled=withCode(any).length<=240){Text("Add as alternative")}
+                        TextButton(onClick={excludedTags=withCode(excluded);clearPick()},
+                            enabled=withCode(excluded).length<=240){Text("Exclude")}
+                    }
                 }
-                OutlinedTextField(tags,{tags=it.take(240)},label={Text("All tags · comma separated")},singleLine=true)
+                OutlinedTextField(tags,{if(it.length<=240)tags=it},label={Text("Require all")},singleLine=true)
+                OutlinedTextField(anyTags,{if(it.length<=240)anyTags=it},label={Text("Require at least one")},singleLine=true)
+                OutlinedTextField(excludedTags,{if(it.length<=240)excludedTags=it},label={Text("Exclude recorded matches")},singleLine=true)
+                Text("Separate exact names, aliases or tag IDs with commas. Blank groups have no effect.",
+                    style=MaterialTheme.typography.bodySmall)
                 FlowRow(horizontalArrangement=Arrangement.spacedBy(6.dp)){
                     AssistChip(onClick={sameSubject=false},label={Text(if(!sameSubject)"Across artwork ✓" else "Across artwork")})
                     AssistChip(onClick={sameSubject=true},label={Text(if(sameSubject)"One subject ✓" else "One subject")})
                 }
-                Text(if(sameSubject)"All selected tags must be observed on the same person. Unassigned labels and character references don’t count."
-                    else "Match all tags anywhere in the artwork. Use exact names, aliases or tag IDs.",
+                Text(if(sameSubject)"All groups apply to one person. Excluded tags on other people, unassigned labels and character references don’t count."
+                    else "All groups apply across the artwork. Character references don’t count.",
                     style=MaterialTheme.typography.bodySmall)
+                if(excluded.isNotEmpty())Text("An unrecorded trait may still be visible.",style=MaterialTheme.typography.bodySmall)
+                if(missingSubject)Text("Require a tag to identify the subject first.",color=MaterialTheme.colorScheme.error)
+                if(conflict)Text("A required label is also excluded.",color=MaterialTheme.colorScheme.error)
                 if(folders.isNotEmpty()){
                     Text("Collection",style=MaterialTheme.typography.titleSmall)
                     var folderMenu by remember{mutableStateOf(false)}

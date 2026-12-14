@@ -8,10 +8,11 @@ import android.net.Uri
 import com.azrael.pixivdumpsync.RegistrationMedia
 import com.azrael.pixivdumpsync.PerformerQueueGrant
 import com.azrael.pixivdumpsync.NameWatchDb
+import com.azrael.pixivdumpsync.CreatorTransferGrant
 
 data class Video(val id: Long, val url: String, val title: String, val status: String, val progress: Int, val savedUri: String?, val error: String?, val watchId: Long, val updated: Long = 0L, val lease:Long=0L)
 
-class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", null, 7) {
+class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", null, 8) {
     private val appContext = context.applicationContext
     init { setWriteAheadLoggingEnabled(true) }
     private val staleLeaseMs=90_000L
@@ -20,12 +21,14 @@ class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", n
         if(performerReader.isInitialized())performerReader.value.close()
         super.close()
     }
-    internal fun allowed(origin:String):Boolean =
-        !PerformerQueueGrant.bound(origin) ||
-            PerformerQueueGrant.permitted(appContext,performerReader.value,origin)
+    internal fun allowed(origin:String):Boolean =when{
+        CreatorTransferGrant.bound(origin)->CreatorTransferGrant.state(this,origin)==CreatorTransferGrant.State.ACTIVE
+        PerformerQueueGrant.bound(origin)->PerformerQueueGrant.permitted(appContext,performerReader.value,origin)
+        else->true
+    }
 
-    internal fun reconcilePerformer(origin:String){
-        require(PerformerQueueGrant.bound(origin))
+    internal fun reconcileOrigin(origin:String){
+        require(PerformerQueueGrant.bound(origin)||CreatorTransferGrant.bound(origin))
         val now=System.currentTimeMillis()
         val db=writableDatabase
         db.beginTransactionNonExclusive()
@@ -48,6 +51,7 @@ class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", n
         db.execSQL("CREATE TABLE videos(id INTEGER PRIMARY KEY, url TEXT UNIQUE NOT NULL, title TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'queued', progress INTEGER NOT NULL DEFAULT 0, saved_uri TEXT, error TEXT, watch_id INTEGER NOT NULL DEFAULT 0, updated INTEGER NOT NULL DEFAULT 0, attempts INTEGER NOT NULL DEFAULT 0, retry_after INTEGER NOT NULL DEFAULT 0, request_origin TEXT NOT NULL DEFAULT 'user', lease INTEGER NOT NULL DEFAULT 0, heartbeat_at INTEGER NOT NULL DEFAULT 0)")
         db.execSQL("CREATE INDEX video_queue ON videos(state, updated)")
         VideoPublication.install(db)
+        CreatorTransferGrant.install(db)
     }
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         if(oldVersion<2) {
@@ -79,6 +83,7 @@ class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", n
             db.execSQL("UPDATE watches SET revision=hex(randomblob(16))")
         }
         if(oldVersion<7)VideoPublication.install(db)
+        if(oldVersion<8)CreatorTransferGrant.install(db)
     }
     fun addWatch(address:String,label:String=address,enabled:Boolean=true):Boolean {
         val normalized = address.trim()
@@ -508,7 +513,7 @@ class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", n
             arrayOf(id.toString(),lease.toString())).use{if(it.moveToFirst())it.getString(0) else null}
             ?:return false
         if(allowed(origin))return true
-        reconcilePerformer(origin)
+        reconcileOrigin(origin)
         return false
     }
 
@@ -991,12 +996,13 @@ class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", n
         while(true){
             val origins=readableDatabase.rawQuery(
                 """SELECT DISTINCT request_origin FROM videos WHERE request_origin>?
-                    AND (request_origin='performer' OR request_origin GLOB 'performer:*')
+                    AND (request_origin IN ('performer','archive') OR request_origin GLOB 'performer:*'
+                        OR request_origin GLOB 'archive:*')
                     AND (state IN ('queued','running','retry_wait') OR (state='paused' AND error=?))
                     ORDER BY request_origin LIMIT 64""",arrayOf(lower,PerformerQueueGrant.HELD)).use{c->
                 buildList{while(c.moveToNext())add(c.getString(0))}
             }
-            for(origin in origins)reconcilePerformer(origin)
+            for(origin in origins)reconcileOrigin(origin)
             lower=origins.lastOrNull()?:break
         }
         val stmt=writableDatabase.compileStatement(

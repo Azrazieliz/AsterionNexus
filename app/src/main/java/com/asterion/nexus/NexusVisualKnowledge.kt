@@ -571,12 +571,15 @@ internal object NexusVisualKnowledge {
                               uris:List<Uri>,signal:CancellationSignal,review:Boolean,progress:(String)->Unit){
         require(pin.profile=="E09"&&pin.kind=="integrated"&&type in setOf("K01","K02","K03","K04"))
         if(review)require(type=="K03"&&originals.length()==0&&bank.length()==0&&uris.size>=3)
+        val first=bank.length()
+        NexusSurveyCapacity.check(c,type,NexusIntegratedExecutables.retained(c,pin).admission,
+            first.toLong()+uris.size,signal)
         val known=mutableSetOf<String>()
         for(i in 0 until originals.length())known.add(originals.getJSONObject(i).getString("sha256"))
         for(i in 0 until bank.length())known.add(bank.getJSONObject(i).getString("sha256"))
-        val fresh=mutableListOf<JSONObject>()
         read(c,pin,signal){session->
             for((i,uri) in uris.withIndex()){
+                NexusPhoneBudget.ready(c,signal)
                 progress("Preserving original ${i+1} of ${uris.size}")
                 val file=NexusRasterSurvey.capture(c,uri,signal,review=review)
                 require(known.add(file.nameWithoutExtension)){"Repeated original at position ${i+1}"}
@@ -585,37 +588,15 @@ internal object NexusVisualKnowledge {
                 }
                 if(type!="K04")survey.remove("lift")
                 bank.put(survey)
-                fresh.add(survey)
             }
         }
         // Immutable legacy exemplars stay pinned. Select diverse whole
         // views for the small acquired head. Every new work contributes
         // to the separate original-resolution mechanism.
         val size=if(type=="K02")2 else 1
-        val groups=fresh.chunked(size)
-        val limit=minOf((16-originals.length())/size,groups.size)
-        val features=groups.map{group->group.flatMap{survey->
-            val grid=survey.getJSONArray("cells")
-            (0..15).flatMap{i->val cell=grid.getJSONArray(i);(1..5).map{cell.getDouble(it)}}
-        }}
-        val order=mutableListOf<Int>()
-        if(limit>0){
-            val nearest=DoubleArray(groups.size){Double.POSITIVE_INFINITY}
-            var current=groups.lastIndex
-            repeat(limit){
-                order.add(current)
-                for(j in groups.indices){
-                    val d=features[j].indices.sumOf{k->
-                        val diff=features[j][k]-features[current][k]
-                        diff*diff
-                    }
-                    nearest[j]=minOf(nearest[j],d)
-                }
-                nearest[current]= -1.0
-                current=nearest.indices.maxByOrNull{nearest[it]}?:0
-            }
-        }
-        for(index in order.reversed())for(survey in groups[index]){
+        for(index in NexusSurveyCapacity.wholeViews(bank,first,size,originals.length(),signal)){
+            signal.throwIfCanceled()
+            val survey=bank.getJSONObject(index)
             val key=survey.getString("sha256")
             val file=NexusRasterSurvey.original(c,key,signal,review)
             val view=projection(c,Uri.fromFile(file),signal,true,isolated=review)
@@ -652,7 +633,8 @@ internal object NexusVisualKnowledge {
         val scalable=type in setOf("K01","K02","K03","K04")
         val bank=previous?.optJSONArray("surveys")?:JSONArray()
         if(scalable){
-            require(bank.length()+uris.size<=512){"A regional evidence bank holds up to 512 originals"}
+            if(uris.isEmpty()&&bank.length()>0)
+                NexusSurveyCapacity.check(c,type,creator.admission,bank.length().toLong(),signal)
             if(type=="K02")require(uris.size%2==0){"Complete each aligned pair"}
         }else if(type=="K06")NexusMotionCapacity.check(c,creator.admission,originals.length().toLong()+uris.size,signal)
         if(type=="K06"&&previous!=null)require(previous.getJSONObject("evaluation").getJSONObject("motion").getInt("clockHz")==fps){"Match the existing frame rate"}
@@ -759,6 +741,7 @@ internal object NexusVisualKnowledge {
         NexusPhoneBudget.ready(c,signal)
         val raw=read(c,creator.binding,signal){it.request(request.toString())}
         if(type=="K06")NexusMotionCapacity.beforeParse(raw,signal)
+        if(scalable)NexusSurveyCapacity.beforeParse(raw,signal)
         val candidate=Json.parseToJsonElement(raw).jsonObject.toMutableMap()
         require(candidate.getValue("namespace").jsonPrimitive.content==namespace&&candidate.getValue("derivative").jsonPrimitive.content==type)
         if(prior!=null)candidate["expectedRevision"]=JsonPrimitive(prior.getString("revision"))

@@ -142,7 +142,7 @@ internal class NexusControlStaging private constructor(
                     require(p.uuid.matches(params.clean("id")))
                     when(kind){
                         "layer"->params.fields("id","role","origin","blend","ease","path","matte",
-                            *listOf("joint").filter{params.has(it)}.toTypedArray())
+                            *listOf("joint","pulse").filter{params.has(it)}.toTypedArray())
                         "surface"->params.fields("id","from","to","ease",
                             *listOf("keys","plantLowPoint","checkSupport").filter{params.has(it)}.toTypedArray())
                         "cue"->params.fields("id","role","frame","start","end","gain",

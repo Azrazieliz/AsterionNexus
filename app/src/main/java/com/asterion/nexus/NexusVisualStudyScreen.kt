@@ -61,7 +61,11 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
         else if(type=="K05"){
             val next=uris+more
             if(next.toSet().size==next.size)uris=next else message="Repeated recordings were not added. The pair order is unchanged."
-        }else if(uris.size.toLong()+more.size<=512)uris=uris+more else message="Choose up to 512 originals."
+        }else{
+            val next=uris+more
+            if(next.toSet().size==next.size)uris=next
+            else message="Repeated selections were not added. The original order is unchanged."
+        }
     }
     Surface(Modifier.fillMaxSize()){
         Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(18.dp),
@@ -69,7 +73,7 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
             TextButton(onClick={activity.finish()}){Text("‹  Workspace")}
             Text(NexusAstraExecutables.knowledge.getValue(type),style=MaterialTheme.typography.headlineSmall)
             Text(when(type){
-                "K01"->"Select an existing Character and add 2–512 opaque alternate views. Original pixels stay on this device. Identification compares regional variation across distinct views. File Creator anchors the comparison to its signed canonical illustration. Use the full workspace to construct a new Character."
+                "K01"->"Select an existing Character and start with two or more opaque alternate views. Original pixels stay on this device. Identification compares regional variation across distinct views. File Creator anchors the comparison to its signed canonical illustration. Use the full workspace to construct a new Character."
                 "K05"->"Use complete WAV recordings you have permission to keep in this study. Pair each control with an attributed performance of comparable material. Start with two teaching pairs and one comparison pair. New pairs teach the next revision without changing the comparison."
                 "K06"->"Add at least four consecutive frames in time order. File Creator checks the full span against available resources. If the capture returns to its starting image, include that same original again at the end. Open captures play once. Timing adapts to a new clip using reversible matches on 32 × 32 views."
                 "K02"->"Learn colour and local detail corrections. Add three or more aligned before and after pairs, in alternating order."
@@ -160,9 +164,29 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
                         TextButton(enabled=enabled,onClick={uris=uris.toMutableList().apply{removeAt(i)}}){Text("Remove")}
                     }
                 }
-            }else uris.forEachIndexed{i,uri->
-                val role=if(type!="K02")"Example" else if(i%2==0)"Before" else "After"
-                Text((i+1).toString()+" · $role · "+uri.lastPathSegment.orEmpty().takeLast(60))
+            }else if(uris.isNotEmpty()){
+                Text("${uris.size} new originals · complete regional evidence is checked against available resources")
+                if(type=="K02"&&uris.size%2!=0)Text("Complete the last before and after pair.")
+                var page by remember(prior){mutableIntStateOf(0)}
+                val start=page.coerceIn(0,uris.lastIndex/8)*8
+                val end=minOf(start+8,uris.size)
+                for(i in start until end){
+                    val role=if(type!="K02")"Example ${i+1}" else "Pair ${i/2+1} · "+if(i%2==0)"Before" else "After"
+                    Text("$role · "+uris[i].lastPathSegment.orEmpty().takeLast(60))
+                    fun move(to:Int){
+                        uris=uris.toMutableList().apply{add(to,removeAt(i))}
+                        page=to/8
+                    }
+                    Row{
+                        TextButton(enabled=enabled&&i>0,onClick={move(i-1)}){Text("Earlier")}
+                        TextButton(enabled=enabled&&i<uris.lastIndex,onClick={move(i+1)}){Text("Later")}
+                        TextButton(enabled=enabled,onClick={uris=uris.toMutableList().apply{removeAt(i)}}){Text("Remove")}
+                    }
+                }
+                if(uris.size>8)Row{
+                    TextButton(enabled=start>0,onClick={page=start/8-1}){Text("Earlier files")}
+                    TextButton(enabled=end<uris.size,onClick={page=start/8+1}){Text("Next files")}
+                }
             }
             Row{
                 OutlinedButton(onClick={picker.launch(arrayOf(if(type=="K05")"audio/*" else "image/*"))},enabled=enabled){Text("Add originals")}
@@ -192,7 +216,7 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
                 }
             }
             if(enabled){
-                Button(enabled=!openingAreas&&(!restricted||type=="K03"&&uris.size>=3)&&(type!="K01"||prior!=null)&&brief.isNotBlank()&&(uris.isNotEmpty()||(prior?.optBoolean("visual")==true&&(documents.isNotEmpty()||shapes.isNotEmpty()||reuse.isNotEmpty())))&&(type!="K05"||(artist.isNotBlank()&&uris.size%2==0&&(prior!=null||uris.size>=6)))&&(type!="K06"||(fps.toIntOrNull()?:0) in 1..240),onClick={
+                Button(enabled=!openingAreas&&(type!="K02"||uris.size%2==0)&&(!restricted||type=="K03"&&uris.size>=3)&&(type!="K01"||prior!=null)&&brief.isNotBlank()&&(uris.isNotEmpty()||(prior?.optBoolean("visual")==true&&(documents.isNotEmpty()||shapes.isNotEmpty()||reuse.isNotEmpty())))&&(type!="K05"||(artist.isNotBlank()&&uris.size%2==0&&(prior!=null||uris.size>=6)))&&(type!="K06"||(fps.toIntOrNull()?:0) in 1..240),onClick={
                     val signal=CancellationSignal()
                     active=signal
                     message=""

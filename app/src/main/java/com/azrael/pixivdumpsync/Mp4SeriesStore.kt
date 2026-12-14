@@ -19,7 +19,7 @@ data class Mp4OrderedCandidate(val url:String,val title:String,val volume:Int,
 internal data class Mp4SourcePage(val rows:List<Mp4OrderedCandidate>,val previous:Long?,val next:Long?)
 
 class Mp4SeriesStore(context:Context):
-    SQLiteOpenHelper(context,"asterion_mp4_subscriptions.sqlite",null,3) {
+    SQLiteOpenHelper(context,"asterion_mp4_subscriptions.sqlite",null,4) {
     override fun onCreate(db:SQLiteDatabase){
         db.execSQL("""CREATE TABLE subscriptions(
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -34,7 +34,7 @@ class Mp4SeriesStore(context:Context):
             volume INTEGER,type TEXT NOT NULL,state TEXT NOT NULL DEFAULT 'DISCOVERED',
             updated INTEGER NOT NULL,download_id INTEGER)""")
         db.execSQL("CREATE INDEX candidate_work_state ON candidates(work_id,state)")
-        installVolumeScope(db);Mp4VolumeLink.install(db)
+        installVolumeScope(db);Mp4VolumeLink.install(db);Mp4CatalogLedger.install(db)
     }
     private fun installVolumeScope(db:SQLiteDatabase){
         db.execSQL("CREATE INDEX IF NOT EXISTS candidate_number ON candidates(work_id,type,volume)")
@@ -43,20 +43,7 @@ class Mp4SeriesStore(context:Context):
     override fun onUpgrade(db:SQLiteDatabase,old:Int,next:Int){
         if(old<2)installVolumeScope(db)
         if(old<3)Mp4VolumeLink.install(db)
-    }
-    /** Snapshot a completed manual scan, never extend it to later discoveries. */
-    fun authorizeScan(work:Mp4Follow){
-        val db=writableDatabase
-        db.beginTransaction()
-        try{
-            clearScan(work.id)
-            db.execSQL("""INSERT INTO volume_intent(work_id,url)
-                SELECT c.work_id,c.url FROM candidates c JOIN subscriptions s ON s.id=c.work_id
-                WHERE c.work_id=? AND c.type=? AND c.volume>=? AND c.state IN ('READY','PRESENT','FAILED','QUEUED')
-                AND s.first_volume=? AND s.name=? AND s.family=? AND s.type=? AND s.aliases=?""",
-                arrayOf(work.id,work.type,work.firstVolume,work.firstVolume,work.name,work.family,work.type,work.aliases))
-            db.setTransactionSuccessful()
-        }finally{db.endTransaction()}
+        if(old<4)Mp4CatalogLedger.install(db)
     }
     fun clearScan(id:Long){writableDatabase.delete("volume_intent","work_id=?",arrayOf(id.toString()))}
     fun scanAllowed(id:Long,url:String?=null):Boolean{
@@ -103,21 +90,53 @@ class Mp4SeriesStore(context:Context):
         }
         return out
     }
-    fun list():List<Mp4Follow> = works("1",emptyList(),"family COLLATE NOCASE,name COLLATE NOCASE,id")
+    internal data class SeriesPage(val rows:List<Mp4Follow>,val previous:Long?,val next:Long?)
+    internal fun seriesPage(term:String,boundary:Long):SeriesPage{
+        require(term.length<=180 && boundary!=Long.MIN_VALUE)
+        val previous=boundary<0
+        val direction=if(previous)">" else "<"
+        val order=if(previous)"ASC" else "DESC"
+        val filter=if(term.isEmpty())"1" else "instr(lower(family||' '||name||' '||aliases),lower(?))>0"
+        val values=mutableListOf<String>()
+        if(term.isNotEmpty())values.add(term)
+        val key=if(boundary==0L)"" else " AND id $direction ?".also{values.add(kotlin.math.abs(boundary).toString())}
+        val rows=works(filter+key,values,"id $order LIMIT 9")
+        val page=rows.take(8).let{if(previous)it.asReversed() else it}
+        val more=rows.size>page.size
+        return SeriesPage(page,if((previous&&more)||boundary>0)page.firstOrNull()?.id?.let{-it} else null,
+            if(previous||more)page.lastOrNull()?.id else null)
+    }
+    /** Compare the displayed settings, not transient check times or progress. */
+    internal fun requireSelection(shown:Mp4Follow){
+        val current=checkNotNull(find(shown.id))
+        check(current.copy(cursor=shown.cursor,lastScan=shown.lastScan,error=shown.error)==shown)
+    }
+    internal fun updateSelection(shown:Mp4Follow,change:Mp4SeriesStore.()->Unit){
+        val db=writableDatabase
+        db.beginTransactionNonExclusive()
+        try{
+            requireSelection(shown)
+            change()
+            db.setTransactionSuccessful()
+        }finally{db.endTransaction()}
+    }
     fun find(id:Long):Mp4Follow? = works("id=?",listOf(id.toString()),"id").singleOrNull()
     internal fun lastWorkId():Long=readableDatabase.rawQuery("SELECT MAX(id) FROM subscriptions",null).use{
         if(it.moveToFirst())it.getLong(0)else 0L
     }
     /** Do not enqueue one task or retain one object per saved series. */
-    internal fun batch(after:Long,ceiling:Long,transfers:Boolean=false):List<Mp4Follow>{
+    internal fun batch(after:Long,ceiling:Long,transfers:Boolean=false,resume:Boolean=false):List<Mp4Follow>{
         val filter=if(transfers)"""(EXISTS(SELECT 1 FROM volume_intent v WHERE v.work_id=subscriptions.id)
-            OR EXISTS(SELECT 1 FROM candidates c WHERE c.work_id=subscriptions.id AND c.state='QUEUED'))""" else "sync=1"
+            OR EXISTS(SELECT 1 FROM candidates c WHERE c.work_id=subscriptions.id AND c.state='QUEUED'))"""
+            else if(resume)"EXISTS(SELECT 1 FROM catalog_run r WHERE r.work_id=subscriptions.id AND r.status IN ('SCANNING','DISPATCH'))"
+            else "sync=1"
         return works("id>? AND id<=? AND $filter",listOf(after.toString(),ceiling.toString()),"id ASC LIMIT 12")
     }
     internal fun hasActive():Boolean=readableDatabase.rawQuery(
         "SELECT 1 FROM candidates WHERE state='QUEUED' LIMIT 1",null).use{it.moveToFirst()}
 
     fun toggle(id:Long,backfill:Boolean,sync:Boolean){
+        Mp4CatalogLedger(this).invalidate(id)
         if(!sync)clearScan(id)
         writableDatabase.update("subscriptions",ContentValues().apply{
             put("backfill",if(backfill)1 else 0)
@@ -125,6 +144,8 @@ class Mp4SeriesStore(context:Context):
         },"id=?",arrayOf(id.toString()))
     }
     fun setAliases(id:Long,aliases:String){
+        Mp4CatalogLedger(this).invalidate(id)
+        writableDatabase.delete("catalog_source","work_id=?",arrayOf(id.toString()))
         clearScan(id)
         writableDatabase.update("subscriptions",ContentValues().apply{
             put("aliases",aliases.take(600))
@@ -132,6 +153,7 @@ class Mp4SeriesStore(context:Context):
     }
     fun startAt(id:Long,firstVolume:Int){
         require(firstVolume in 1..999)
+        Mp4CatalogLedger(this).invalidate(id)
         clearScan(id)
         writableDatabase.update("subscriptions",ContentValues().apply{
             put("first_volume",firstVolume)
@@ -144,28 +166,12 @@ class Mp4SeriesStore(context:Context):
             if(error==null)putNull("error") else put("error",error.take(240))
         },"id=?",arrayOf(id.toString()))
     }
-    fun observe(work:Mp4Follow,link:Mp4SeriesLink){
-        val kind=when{
-            link.isEpub->"EPUB"
-            link.isImageZip->"ZIP"
-            else->"THREAD"
-        }
-        val status=if(kind==work.type && Mp4SeriesRules.eligible(
-                link.volume,work.firstVolume))"READY" else "REVIEW"
-        val v=ContentValues().apply{
-            put("url",link.url);put("work_id",work.id)
-            put("title",link.title);link.volume?.let{put("volume",it)}
-            put("type",kind);put("state",status)
-            put("updated",System.currentTimeMillis())
-        }
-        writableDatabase.insertWithOnConflict("candidates",null,v,
-            SQLiteDatabase.CONFLICT_IGNORE)
-    }
-    fun items(workId:Long,limit:Int=50):List<Mp4Candidate>{
+    internal fun recentLinks(work:Mp4Follow):List<Mp4Candidate>{
         val out=ArrayList<Mp4Candidate>()
         readableDatabase.rawQuery("""SELECT url,work_id,title,volume,type,state
-            FROM candidates WHERE work_id=? ORDER BY updated DESC LIMIT ?""",
-            arrayOf(workId.toString(),limit.coerceIn(1,300).toString())).use{c->
+            FROM candidates WHERE work_id=? AND type=? AND volume IS NOT NULL AND state!='REVIEW'
+            ORDER BY updated DESC,rowid DESC LIMIT 14""",
+            arrayOf(work.id.toString(),work.type)).use{c->
             while(c.moveToNext())out+=Mp4Candidate(c.getString(0),c.getLong(1),
                 c.getString(2),if(c.isNull(3))null else c.getInt(3),
                 c.getString(4),c.getString(5))

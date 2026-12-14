@@ -17,6 +17,23 @@ import kotlin.concurrent.thread
 
 // Native Android UI for public creator archives. No browser paywall trick or premium credential entry.
 object CreatorArchiveUi {
+    /** Serialize owner choices off the main thread. Never drop a toggle
+     * when another button starts a durable job or the view is detached. */
+    private val edits=java.util.concurrent.ThreadPoolExecutor(1,1,20L,
+        java.util.concurrent.TimeUnit.SECONDS,java.util.concurrent.ArrayBlockingQueue<Runnable>(48)
+    ).apply{allowCoreThreadTimeOut(true)}
+    internal fun edit(a:Activity,body:android.view.View,work:(android.content.Context)->Unit,
+                      done:(Boolean)->Unit){
+        val app=a.applicationContext
+        fun finish(ok:Boolean){
+            a.runOnUiThread{
+                if(!a.isFinishing&&!a.isDestroyed&&body.isAttachedToWindow)done(ok)
+            }
+        }
+        try{
+            edits.execute{finish(runCatching{work(app)}.isSuccess)}
+        }catch(_:java.util.concurrent.RejectedExecutionException){finish(false)}
+    }
     private val services=listOf("All","Patreon","FANBOX","Fantia","Gumroad",
         "OnlyFans","Fansly","SubscribeStar","Boosty","DLsite","Discord")
     private fun pref(a:Activity)=a.getSharedPreferences("asterion_creator_archive_ui",Activity.MODE_PRIVATE)
@@ -124,6 +141,13 @@ object CreatorArchiveUi {
             }
         }
 
+        fun change(message:String,refresh:()->Unit,work:(android.content.Context)->Unit){
+            status.text="Saving your choice…"
+            edit(a,body,work){ok->
+                refresh()
+                status.text=if(ok)message else "Could not confirm that change. Check Saved creators and retry."
+            }
+        }
         fun renderSaved() {
             saved.removeAllViews()
             val watches=CreatorArchiveStore.list(a)
@@ -142,7 +166,10 @@ object CreatorArchiveUi {
                     setTextColor(ui.white)
                     isChecked=CreatorArchiveScheduler.enabled(a,creator)
                     setOnCheckedChangeListener{_,checked->
-                        CreatorArchiveScheduler.enable(a,creator,checked)
+                        isEnabled=false
+                        change(if(checked)"New originals enabled" else "New originals paused",::renderSaved){
+                            CreatorArchiveScheduler.enable(it,creator,checked)
+                        }
                     }
                 }
                 c.addView(toggle,ui.lp(a,5))
@@ -151,7 +178,10 @@ object CreatorArchiveUi {
                     setTextColor(ui.white)
                     isChecked=CreatorArchiveScheduler.older(a,creator)
                     setOnCheckedChangeListener{_,checked->
-                        CreatorArchiveScheduler.enableOlder(a,creator,checked)
+                        isEnabled=false
+                        change(if(checked)"Older originals enabled" else "Older originals paused",::renderSaved){
+                            CreatorArchiveScheduler.enableOlder(it,creator,checked)
+                        }
                     }
                 },ui.lp(a,5))
                 val progress=ui.text(a,"",11f,ui.secondary)
@@ -177,14 +207,16 @@ object CreatorArchiveUi {
                     }
                 },ui.lp(a,6))
                 c.addView(ui.action(a,"Stop manual requests",false){
-                    CreatorArchiveScheduler.stopRequests(a,creator)
-                    progress.text="Manual requests stopped. Already queued files remain in Downloads."
+                    change("Stopped outstanding requests. Saved originals remain in Downloads.",::renderSaved){
+                        CreatorArchiveScheduler.stopRequests(it,creator)
+                    }
                 },ui.lp(a,6))
                 c.addView(progress,ui.lp(a,4))
                 c.addView(ui.action(a,"View posts",true){openCreator(creator,0)},ui.lp(a,7))
                 c.addView(ui.action(a,"Unfollow",false){
-                    CreatorArchiveStore.set(a,creator,false)
-                    renderSaved()
+                    change("Unfollowed. Saved originals were kept.",::renderSaved){
+                        CreatorArchiveStore.set(it,creator,false)
+                    }
                 },ui.lp(a,6))
                 ui.appendTwoColumn(saved,c)
             }
@@ -204,9 +236,9 @@ object CreatorArchiveUi {
                     12f,ui.secondary),ui.lp(a,5))
                 c.addView(ui.action(a,"View posts",true){openCreator(creator,0)},ui.lp(a,7))
                 c.addView(ui.action(a,"Follow",false){
-                    CreatorArchiveStore.set(a,creator,true)
-                    renderSaved()
-                    status.text="Saved "+creator.name+". Choose new or older originals in Saved creators."
+                    change("Saved "+creator.name+". Choose new or older originals in Saved creators.",::renderSaved){
+                        CreatorArchiveStore.set(it,creator,true)
+                    }
                 },ui.lp(a,5))
                 ui.appendTwoColumn(results,c)
             }
@@ -244,7 +276,9 @@ object CreatorArchiveUi {
                         },ui.lp(a,5))
                         if(offset>0)header.addView(ui.action(a,"Previous page",false){openCreator(creator,(offset-50).coerceAtLeast(0))},ui.lp(a,5))
                         header.addView(ui.action(a,"Follow creator",false){
-                            CreatorArchiveStore.set(a,creator,true);renderSaved()
+                            change("Creator saved. Choose automatic updates in Saved creators.",::renderSaved){
+                                CreatorArchiveStore.set(it,creator,true)
+                            }
                         },ui.lp(a,5))
                         posts.addView(header,ui.lp(a,8))
                         if(page.isEmpty())posts.addView(ui.text(a,

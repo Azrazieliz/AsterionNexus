@@ -38,19 +38,20 @@ internal data class E04Layer(
     val art:E04Artwork,val id:String=UUID.randomUUID().toString(),
     val role:String="subject",val origin:String="invented",val light:Boolean=false,
     val ease:Boolean=true,val path:List<E04Pose> = listOf(E04Pose()),val matte:List<E04Point> = emptyList(),
-    val joint:E04Joint?=null
+    val joint:E04Joint?=null,val pulse:E04Pulse?=null
 ){
     fun check(frames:Int,nearest:Double){
         require(NexusCorpusProtocol.uuid.matches(id)&&role in roles&&origin in origins)
         require(path.isNotEmpty()&&path.first().at==0&&path.size<=frames&&path.zipWithNext().all{it.first.at<it.second.at})
         path.forEach{it.check(frames,if(joint==null)nearest else Double.POSITIVE_INFINITY)}
+        require(pulse?.channel!="hinge"||joint!=null){"Attach the part to its parent before driving a hinge"}
         require(matte.isEmpty()||matte.distinct().size>=3){"Finish the outline with at least three points or clear it"}
     }
     fun json(publicView:Boolean=false)=JSONObject().put("id",id).put("role",role).put("origin",origin)
         .put("art",art.json().apply{if(publicView){remove("result");remove("file")}})
         .put("blend",if(light)"screen" else "over").put("ease",ease)
         .put("path",JSONArray(path.map{it.json()})).put("matte",JSONArray(matte.map{it.json()}))
-        .put("joint",joint?.json())
+        .put("joint",joint?.json()).put("pulse",pulse?.json())
 
     companion object {
         val roles=listOf("subject","prop","environment","effect")
@@ -65,14 +66,23 @@ internal data class E04Layer(
                 List(poses.length()){E04Pose.read(poses.getJSONArray(it))},List(points.length()){
                     val pair=points.getJSONArray(it);require(pair.length()==2)
                     E04Point(pair.getDouble(0),pair.getDouble(1))
-                },if(doc.has("joint"))E04Joint.read(doc.getJSONObject("joint"))else null)
+                },if(doc.has("joint"))E04Joint.read(doc.getJSONObject("joint"))else null,
+                doc.optJSONObject("pulse")?.let{E04Pulse.read(it)})
         }
     }
 }
 
 /** Collect the observations from the actual E04 camera. A visible sample
  * is not an assertion that a particular character is recognizable. */
-internal class E04Stage private constructor(val input:JSONArray,private val area:Long,val target:JSONObject?){
+internal class E04Stage private constructor(val input:JSONArray,private val area:Long,private val focus:String?,
+                                           private val pulse:E04PulseSession?){
+    var target=if(pulse==null)E04Joint.target(focus,input)else null
+        private set
+    fun prepareWindow(offset:Int,count:Int){
+        if(pulse==null)return
+        pulse.attach(input,offset,count)
+        target=E04Joint.target(focus,input)
+    }
     private val n=input.length()
     private val sampled=LongArray(n)
     private val unblocked=LongArray(n)
@@ -89,6 +99,7 @@ internal class E04Stage private constructor(val input:JSONArray,private val area
             val row=observations.getJSONObject(i)
             val layer=input.getJSONObject(i)
             for(k in listOf("id","sha256"))require(row.getString(k)==layer.getString(k))
+            if(pulse==null)require(!row.has("pulse"))else pulse.observe(row,i,start,count)
             val joint=joints[i]
             if(joint==null)require(!row.has("joint"))else joint.observe(row.getJSONObject("joint"),count)
             val hit=row.getLong("sampled");val clear=row.getLong("unblocked")
@@ -110,7 +121,7 @@ internal class E04Stage private constructor(val input:JSONArray,private val area
             for(i in 0 until n){
                 val layer=input.getJSONObject(i)
                 put(JSONObject().put("id",layer.getString("id")).put("plate",layer.getString("sha256"))
-                    .put("joint",joints[i]?.finish(frames))
+                    .put("joint",joints[i]?.finish(frames)).put("pulse",pulse?.evidence(i,frames))
                     .put("sampled",sampled[i]).put("unblocked",unblocked[i])
                     .put("first",first[i].takeIf{it>=0}).put("last",last[i].takeIf{it>=0}))
             }
@@ -118,7 +129,9 @@ internal class E04Stage private constructor(val input:JSONArray,private val area
     }
     companion object {
         const val SCHEMA="perspective-staged-planes/1"
-        fun prepare(c:Context,shot:E04Shot,project:String,w:Int,h:Int,windowBytes:Int,signal:CancellationSignal):E04Stage?{
+        fun prepare(c:Context,shot:E04Shot,project:String,w:Int,h:Int,windowBytes:Int,signal:CancellationSignal,
+                    pulse:E04PulseSession?=null):E04Stage?{
+            require((pulse!=null)==shot.layers.any{it.pulse!=null})
             if(shot.layers.isEmpty())return null
             val items=JSONArray()
             val bounds=HashMap<String,RectF>()
@@ -146,7 +159,7 @@ internal class E04Stage private constructor(val input:JSONArray,private val area
                 val applied=link.copy(socket=fitted(link.parent,link.socket),pivot=fitted(layer.id,link.pivot))
                 items.getJSONObject(i).put("joint",applied.json())
             }
-            return E04Stage(items,area,E04Joint.target(shot.focus,items))
+            return E04Stage(items,area,shot.focus,pulse)
         }
     }
 }

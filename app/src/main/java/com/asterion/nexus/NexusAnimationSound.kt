@@ -33,11 +33,12 @@ internal data class E04Sound(
         fun read(row:JSONObject)=E04Sound(row.getString("profile"),row.getString("result"),row.getString("file"),
             row.getString("sha256"),row.getLong("bytes"),row.getString("namespace"),row.getString("revision"),
             row.getString("producer"),row.getInt("rate"),row.getInt("channels"),row.getInt("samples"))
-        private fun resolve(c:Context,selection:NexusIntegratedResults.Saved,signal:CancellationSignal):Pair<E04Sound,File>{
+        private fun resolve(c:Context,selection:NexusIntegratedResults.Saved,signal:CancellationSignal,project:String?=null):Pair<E04Sound,File>{
             require(selection.mime=="audio/wav"&&selection.profile in setOf("E05","E06"))
             val files=NexusIntegratedResults
             val (saved,file)=files.resolve(c,files.uri(c,selection))
             require(saved.bytes==selection.bytes&&saved.sha==selection.sha&&saved.mime==selection.mime)
+            if(project!=null)require(saved.project==project){"Use a cue from this project"}
             val receipt=File(file.parentFile,"receipt.json")
             require(receipt.isFile&&receipt.canonicalFile==receipt&&receipt.length() in 1..8L*1024*1024)
             val row=JSONObject(receipt.readText())
@@ -57,8 +58,8 @@ internal data class E04Sound(
         }
         fun approve(c:Context,selection:NexusIntegratedResults.Saved,signal:CancellationSignal)=resolve(c,selection,signal).first
     }
-    fun source(c:Context,signal:CancellationSignal):File{
-        val (pin,source)=resolve(c,NexusIntegratedResults.Saved(result,profile,"","audio/wav",file,bytes,sha,0L),signal)
+    fun source(c:Context,signal:CancellationSignal,project:String?=null):File{
+        val (pin,source)=resolve(c,NexusIntegratedResults.Saved(result,profile,"","audio/wav",file,bytes,sha,0L),signal,project)
         require(pin==this){"The approved sound edition changed"}
         return source
     }
@@ -134,13 +135,17 @@ internal object NexusAnimationSound{
         ((bytes[offset+1].toInt() and 255) shl 8) or (bytes[offset+2].toInt() shl 16))/8388608.0
     fun render(placements:List<E04Cue.Placement>,files:Map<E04Sound,File>,rate:Int,samples:Long,
                check:()->Unit,sink:(ByteArray,Int)->Unit):String{
-        require(samples in 1..0xffff_ffffL&&rate in 8000..65535&&placements.isNotEmpty())
+        return range(placements,files,rate,0L,samples,check,sink)
+    }
+    internal fun range(placements:List<E04Cue.Placement>,files:Map<E04Sound,File>,rate:Int,first:Long,samples:Long,
+                       check:()->Unit,sink:(ByteArray,Int)->Unit):String{
+        require(first>=0&&first<samples&&samples in 1..0xffff_ffffL&&rate in 8000..65535&&placements.isNotEmpty())
         val hash=MessageDigest.getInstance("SHA-256")
         val block=4096
         val pcm=ByteBuffer.allocate(block*4).order(ByteOrder.LITTLE_ENDIAN)
         val mixed=DoubleArray(block*2)
         val raw=ByteArray((block+2)*6)
-        var at=0L
+        var at=first
         while(at<samples){
             check()
             val n=minOf(block.toLong(),samples-at).toInt()

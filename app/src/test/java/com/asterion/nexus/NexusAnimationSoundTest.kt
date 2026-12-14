@@ -51,6 +51,26 @@ class NexusAnimationSoundTest {
         assertThrows(IllegalArgumentException::class.java){cue.copy(fadeIn=3).place(3,29,48000)}
         assertThrows(IllegalArgumentException::class.java){cue.copy(fadeIn=1).place(3,29,48000)}
     }
+    @Test fun cueEnergyUsesTheExactFadedQuantizedSamplesAcrossCuts(){
+        val cue=E04Cue(source,frame=1,gain=1.0,fadeIn=2,fadeOut=2)
+        val placement=cue.place(3,29,48000)
+        val wav=folder.newFile()
+        wav.writeBytes(NexusArrangement.header(4,24000,1)+byteArrayOf(0,0,0, 0,0,64, 0,0,0, 0,0,-64))
+        val movie=mix(cue)
+        var sum=0L
+        while(movie.hasRemaining()){val x=movie.short.toLong();sum+=x*x}
+        assertTrue(sum>0L)
+        val full=E04Pulse.power(placement,wav,0,3,29,48000){}
+        assertArrayEquals(longArrayOf(0,sum,0),full)
+        val tail=E04Pulse.power(placement,wav,1,2,29,48000){}
+        assertArrayEquals(full.copyOfRange(1,3),tail)
+        val linked=E04Pulse(cue.id,"hinge",-30)
+        assertFalse(linked.overlap(placement,0,1,29,48000))
+        assertTrue(linked.overlap(placement,1,1,29,48000))
+        assertEquals(linked,E04Pulse.read(linked.json()))
+        assertThrows(IllegalArgumentException::class.java){linked.copy(reference=0)}
+        assertThrows(IllegalArgumentException::class.java){linked.copy(channel="opacity")}
+    }
     @Test fun intervalConsentAndEditionAreNotInherited(){
         val cue=E04Cue(source,frame=1)
         val take=E04Take("one",name="A",shots=listOf(E04Shot(instruction="Turn")),cues=listOf(cue))

@@ -19,10 +19,9 @@ import androidx.lifecycle.ViewModelStoreOwner
 import kotlinx.coroutines.*
 import java.security.MessageDigest
 
-/** Unapproved input is deliberately private and volatile. No saved-state
- * Bundle, public cache, persisted document permission or training journal.
- * Rotation can keep a draft; final sealing replaces it with the original
- * signed private grant, not a copy in this editor. */
+/** Private and volatile by default. No saved-state Bundle, public
+ * cache, persistent document permission, or learning journal. An approved
+ * encrypted preparation restores only completed labels and fingerprints. */
 internal class NexusReviewDraft : ViewModel(){
     data class Source(val name:String,val uri:Uri,val sha:String)
     data class Case(val mode:String,val answers:Map<String,String>,val sources:Map<String,Source>,val row:String)
@@ -41,9 +40,26 @@ internal class NexusReviewDraft : ViewModel(){
     var notice by mutableStateOf("")
     var pending by mutableStateOf<String?>(null)
     val changing get()=editing!=null||answers.isNotEmpty()||sources.isNotEmpty()||pending!=null
+    val missing get()=cases.flatMap{it.sources.values}.filter{it.uri==Uri.EMPTY}
     fun submission():Submission{
         val media=cases.flatMap{it.sources.values}
-        return Submission(cases.joinToString("\n"){it.row},media.map{it.uri},media.associate{it.name to it.sha})
+        return Submission(cases.joinToString("\n"){it.row},media.filter{it.uri!=Uri.EMPTY}.map{it.uri},media.associate{it.name to it.sha})
+    }
+    fun open(snapshot:NexusReviewDraftVault.Saved){
+        require(!changing&&cases.isEmpty()&&!bulk)
+        reset()
+        edition=snapshot.edition
+        cases=snapshot.cases
+        page=0;expanded=false
+        notice="Private labels restored. No evaluation was approved."
+    }
+    fun reconnect(choices:List<Source>){
+        val prior=missing.associateBy{it.name}
+        val selected=choices.associateBy{it.name}
+        require(selected.isNotEmpty()&&selected.size==choices.size&&selected.all{(name,row)->
+            row.uri!=Uri.EMPTY&&prior[name]?.sha==row.sha
+        }){"Choose only missing originals with their exact saved names and contents. Edit an unused case separately to change its reference."}
+        cases=cases.map{case->case.copy(sources=case.sources.mapValues{(_,source)->selected[source.name]?:source})}
     }
     fun reset(){
         editing=null;answers=emptyMap();sources=emptyMap();mode="";shot=1;notice="";pending=null
@@ -165,9 +181,40 @@ internal fun NexusReviewCaseBuilder(profile:String,draft:NexusReviewDraft,idle:B
             }
         }
     }
+    val reconnect=rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()){files->
+        if(files.isEmpty()||draft.pending!="reconnect"||!idle)draft.pending=null
+        else{
+            val signal=CancellationSignal()
+            loading=signal
+            scope.launch{
+                try{
+                    val choices=files.mapIndexed{i,uri->
+                        draft.notice="Checking original "+(i+1)+" of "+files.size
+                        NexusReviewDraft.choose(c,uri,signal)
+                    }
+                    if(draft.pending=="reconnect"){
+                        draft.reconnect(choices)
+                        draft.notice="Reattached "+choices.size+" matching originals. No files were replaced."
+                    }
+                }catch(cancel:CancellationException){throw cancel}
+                catch(problem:Exception){draft.notice=if(signal.isCanceled)"Selection cancelled." else problem.message?:"Could not reattach original files."}
+                finally{if(loading===signal){loading=null;draft.pending=null}}
+            }
+        }
+    }
     DisposableEffect(draft){onDispose{loading?.cancel();if(loading!=null)draft.pending=null}}
     Text("Independent cases · "+draft.cases.size,style=main.titleMedium)
-    Text("Drafts stay in memory until frozen. Finish before closing Results. Select only fresh, permitted references. No answers come from either edition.")
+    Text("Edits stay in memory unless you save a private draft. Use only fresh, permitted references. Neither edition supplies the answers.")
+    val missing=remember(draft.cases){draft.missing}
+    if(missing.isNotEmpty()){
+        Text("Reattach "+missing.size+" original files · "+missing.joinToString(limit=5){it.name})
+        OutlinedButton(enabled=enabled&&!draft.changing,onClick={
+            draft.pending="reconnect"
+            try{reconnect.launch(arrayOf("*/*"))}
+            catch(_:Exception){draft.pending=null;draft.notice="The Android document picker is unavailable."}
+        }){Text("Match originals by name and contents")}
+        if(draft.pending=="reconnect")TextButton(onClick={loading?.cancel();draft.pending=null}){Text("Cancel matching")}
+    }
     if(draft.cases.isNotEmpty()){
         val selected=draft.cases[draft.page]
         Text("Case "+(draft.page+1)+" of "+draft.cases.size+" · "+selected.mode+" · "+selected.answers.getValue("family"))

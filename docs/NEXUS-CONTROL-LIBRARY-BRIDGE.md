@@ -378,6 +378,23 @@ Each placement has `delivery` and `kind`. Only these extra fields are allowed:
   records frame count, first and last world socket and peak positional
   rounding residual, including hidden samples, before any repair mask.
   This is a planar cutout rig, not inferred anatomy, skin weights or support.
+  An optional layer `pulse={schema:"e04.cue-energy/1",cue,channel,amount,reference}`
+  links one overlapping timed cue by UUID. The channel `hinge` adds a
+  signed integer turn in degrees (−180..180 except zero) to the linked
+  part's local roll. The channel `opacity` dims the keyed alpha in silence
+  by an integer percentage (1..100). The integer `reference` (1..1000)
+  is the stereo RMS in thousandths of full scale giving maximum response.
+  The cue is rendered in isolation at the movie mix rate with the same
+  trim, resampling, gain, optional fades and PCM16 quantization. For displayed
+  sequence frame f and mix rate R, measure the half-open interval
+  [ceil(fR/fps), ceil((f+1)R/fps)); samples outside the cue contribute zero.
+  Response is clamp(RMS × 1000 / reference, 0..1). E04 applies this before
+  the parent transform, camera tracking, depth and occlusion. Its receipt
+  records active frames, peak response and SHA-256 over one unsigned
+  big-endian 64-bit sum of squared stereo samples per frame, in order,
+  including silence. No acoustic samples, transcript, phoneme alignment,
+  acting judgement or unseen detail are supplied in those fields. A silent
+  draft still computes the same drive from the exact approved cue.
 * `writing` (E07): `shot`, `parameters={section}` with the one-based
   section from a **sectioned** Writing receipt. Older text-only deliveries
   are still readable but cannot be used as passage selectors. Use a new

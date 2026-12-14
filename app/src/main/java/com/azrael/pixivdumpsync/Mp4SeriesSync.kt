@@ -6,7 +6,6 @@ import android.app.job.JobScheduler
 import android.app.job.JobService
 import android.content.ComponentName
 import android.content.Context
-import android.net.Uri
 import com.azrael.galleryflow.HttpClient
 import com.azrael.galleryflow.SiteSession
 import org.jsoup.Jsoup
@@ -18,44 +17,33 @@ import kotlin.concurrent.thread
 
 /** MP4Directs series-level discovery and acquisition through verified originals.
  * Existing local downloads and cloud files are not assumed absent; only an
- * scoped, verified Library receipt can establish presence.
+ * exact, verified Library receipt can establish presence.
  */
 object Mp4SeriesSync {
     private const val PERIODIC=49896
     private const val IMMEDIATE=49897
     private val busy=AtomicBoolean(false)
-    private val running=java.util.concurrent.ConcurrentHashMap<Long,AtomicBoolean>()
-    fun isBackfilling(id:Long):Boolean=running.containsKey(id)
-    fun stopBackfill(id:Long):Boolean{
-        val token=running[id]?:return false
-        token.set(true)
-        return true
-    }
-    fun startBackfill(context:Context,id:Long):Boolean{
-        if(!AppPower.enabled(context))return false
-        val cancelled=AtomicBoolean(false)
-        if(running.putIfAbsent(id,cancelled)!=null)return false
-        thread(name="asterion-mp4-series-"+id){
-            try{
-                Mp4SeriesStore(context.applicationContext).use{db->
-                    val work=db.find(id)
-                        ?:return@use
-                    runCatching{
-                        scanWork(context.applicationContext,db,work,
-                            manual=true,stop={cancelled.get() ||
-                                !AppPower.enabled(context)})
-                    }.onFailure{
-                        if(!cancelled.get())db.checked(id,work.cursor,
-                            it.message?:it.javaClass.simpleName)
-                    }
-                }
-            }finally{running.remove(id)}
+    internal const val CONTINUE=48269
+    /** This is called on the selection worker, never during panel rendering. */
+    internal fun startBackfill(context:Context,id:Long,shown:Mp4Follow):Boolean{
+        if(!AppPower.enabled(context)||shown.id!=id)return false
+        Mp4SeriesStore(context).use{db->
+            if(Mp4CatalogLedger(db).start(shown,manual=true)==null)return false
         }
-        return true
+        return resume(context)
     }
-    private val catalogLn="https://mp4directs.com/forums/ln.178/"
-    private val catalogManga="https://mp4directs.com/threads/manga-download-links-index.2623/"
-    private val alternateManga="https://mp4directs.com/forums/manga-download-list.199/"
+
+    private fun resume(context:Context):Boolean{
+        if(!AppPower.enabled(context))return false
+        val jobs=context.getSystemService(JobScheduler::class.java)
+        if(jobs.getPendingJob(CONTINUE)!=null)return true
+        return jobs.schedule(JobInfo.Builder(CONTINUE,ComponentName(context,Mp4SeriesJob::class.java))
+            .setPersisted(true)
+            .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
+            .setMinimumLatency(1000L)
+            .setBackoffCriteria(30_000L,JobInfo.BACKOFF_POLICY_LINEAR)
+            .build())==JobScheduler.RESULT_SUCCESS
+    }
     fun ensure(context:Context){
         if(!AppPower.enabled(context))return
         val jobs=context.getSystemService(JobScheduler::class.java)
@@ -65,6 +53,11 @@ object Mp4SeriesSync {
                 .setPersisted(true)
                 .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
                 .setPeriodic(6L*60*60*1000).build())
+        // Startup and power restoration also recover a queued one-shot while sync is off.
+        resume(context)
+    }
+    internal fun resumeIfPending(context:Context) {
+        if(AppPower.enabled(context)&&Mp4SeriesStore(context).use { Mp4CatalogLedger(it).unfinished() })resume(context)
     }
     fun scanNow(context:Context){
         if(!AppPower.enabled(context))return
@@ -74,17 +67,22 @@ object Mp4SeriesSync {
                 .setMinimumLatency(1000L)
                 .setOverrideDeadline(30_000L).build())
     }
-    private fun page(context:Context,url:String):Document{
-        require(SourceIndexParser.safe(url) &&
-            URI(url).host.orEmpty().removePrefix("www.")=="mp4directs.com")
+    private fun page(context:Context,url:String,active:()->Boolean):Document{
+        require(Mp4CatalogScope.sameListing(url,url))
+        val runtime=Runtime.getRuntime()
+        val headroom=(runtime.maxMemory()-runtime.totalMemory()+runtime.freeMemory()).coerceAtLeast(0L)
+        // Reserve independent DOM and parser headroom for the two series workers.
+        val budget=(headroom/64L).coerceAtMost(10_000_000L).toInt()
+        check(budget>=64*1024)
         var current=url
         val visited=HashSet<String>()
         try{
             repeat(5){
+                check(active())
                 if(!visited.add(current))
                     error("MP4Directs redirected in a loop")
                 val response=Jsoup.connect(current).userAgent(HttpClient.USER_AGENT)
-                    .timeout(24000).maxBodySize(10_000_000)
+                    .timeout(24000).maxBodySize(budget+1)
                     .followRedirects(false).ignoreHttpErrors(true)
                     .apply{SiteSession.cookie(current)?.let{header("Cookie",it)}}
                     .execute()
@@ -96,10 +94,7 @@ object Mp4SeriesSync {
                     val target=URI(current).resolve(location)
                     // Accept the site's www/canonical redirects, but do not
                     // forward an authenticated session to another provider.
-                    require(target.scheme=="https" &&
-                        target.host.orEmpty().lowercase().removePrefix("www.")==
-                            "mp4directs.com" &&
-                        SourceIndexParser.safe(target.toString())){
+                    require(Mp4CatalogScope.sameListing(url,target.toString())){
                         "MP4Directs redirected outside its authorized domain"
                     }
                     current=target.toString()
@@ -111,13 +106,18 @@ object Mp4SeriesSync {
                     require(status in 200..299){
                         "MP4Directs HTTP "+status
                     }
+                    check(active())
+                    // Jsoup otherwise silently returns a prefix at maxBodySize.
+                    check(response.bodyAsBytes().size<=budget)
                     return response.parse()
                 }
             }
             error("MP4Directs exceeded 5 safe canonical redirects")
-        }catch(problem:Exception){
-            if(!SiteSession.bound(context,current))throw problem
-            return Jsoup.parse(BrowserPageFetch.html(context,current),current)
+        }catch(problem:java.io.IOException){
+            if(!active()||!SiteSession.bound(context,current))throw problem
+            val html=BrowserPageFetch.html(context,current)
+            check(active()&&html.length<=budget)
+            return Jsoup.parse(html,current)
         }
     }
     private fun nameFor(url:String,work:Mp4Follow):String{
@@ -133,80 +133,52 @@ object Mp4SeriesSync {
            !Mp4SeriesRules.eligible(candidate.volume,work.firstVolume) ||
            (work.type=="EPUB" && !candidate.isEpub) ||
            (work.type=="ZIP" && !candidate.isImageZip) ||
-           !SourceIndexParser.safe(candidate.url))return null
+           !Mp4CatalogScope.durable(candidate.url)||!Mp4CatalogScope.durable(referer))return null
         return runCatching{
             val folder=if(work.type=="EPUB")"Books" else "Comics"
             NexusDownloadStaging.enqueue(context,candidate.url,folder,nameFor(candidate.url,work),referer)
         }.getOrNull()
     }
-    private fun scanWork(context:Context,db:Mp4SeriesStore,work:Mp4Follow,
-                         manual:Boolean=false,stop:()->Boolean={false}){
-        if(!manual && !work.sync)return
-        val seed=if(work.type=="ZIP")
-            listOf(catalogManga,alternateManga)
-        else listOf(catalogLn)
-        // Start with latest listings and the retained historical cursor.
-        // Related-work titles must come from a real category/index link.
-        val queue=ArrayDeque<Pair<String,Int>>()
-        seed.forEach{queue.addLast(it to 0)}
-        work.cursor?.takeIf{SourceIndexParser.safe(it)}?.let{
-            queue.addLast(it to 1)
-        }
-        if(work.name==work.family && work.type=="EPUB")
-            queue.addLast(catalogManga to 0)
-        val visited=HashSet<String>()
-        var scanned=0
-        val budget=if(manual)32 else 4
-        while(queue.isNotEmpty() && scanned<budget && !stop() &&
-            AppPower.enabled(context)){
-            val (address,depth)=queue.removeFirst()
-            if(!visited.add(address))continue
-            val doc=page(context,address)
-            scanned++
-            if(address==catalogManga && work.name==work.family &&
-                    work.type=="EPUB"){
-                for(title in Mp4SeriesRules.relatedNames(doc,work.name,work.aliases)){
-                    if(Mp4SeriesRules.normalize(title)!=
-                            Mp4SeriesRules.normalize(work.name))
-                        db.add(work.family,title,1,"ZIP")
+    private fun scanWork(context:Context,db:Mp4SeriesStore,work:Mp4Follow,resumeOnly:Boolean,stop:()->Boolean) {
+        val ledger=Mp4CatalogLedger(db)
+        val run=(if(resumeOnly)ledger.run(work.id) else ledger.start(work,manual=false))?:return
+        if(run.status==Mp4CatalogLedger.BLOCKED)return
+        fun active()=!stop()&&!Thread.currentThread().isInterrupted&&AppPower.enabled(context)
+        fun selected()=active()&&ledger.run(work.id)==run
+        try{
+            // Time slices never discard siblings, nested threads or pagination.
+            val started=android.os.SystemClock.elapsedRealtime()
+            while(run.status==Mp4CatalogLedger.RUNNING&&selected()){
+                val next=ledger.step(work.id)?:error("Missing scan page")
+                db.requireSelection(work)
+                val document=page(context,next.address,::selected)
+                if(!selected())return
+                val observations=Mp4CatalogScope.observations(document,work,next,run.manual)
+                ledger.append(work,run,observations,::active)
+                if(android.os.SystemClock.elapsedRealtime()-started>=18_000L)break
+            }
+            val ready=ledger.run(work.id)?:return
+            if(active()&&ready.token==run.token&&ready.status==Mp4CatalogLedger.READY)
+                Mp4VolumeDispatcher.dispatch(context,db,work)
+        }catch(problem:Exception){
+            if(!active())return
+            val status=ledger.run(work.id)
+            if(status==run&&run.status==Mp4CatalogLedger.RUNNING){
+                val message=when{
+                    problem.message?.contains("429")==true -> "Publisher requested a cooldown. Resume later."
+                    problem.message?.contains("sign-in")==true -> "Check MP4Directs sign-in, then resume the same page."
+                    else -> "Couldn’t verify the next page. Earlier pages are saved. Check access and storage, then resume."
                 }
-            }
-            val links=Mp4SeriesRules.forumLinks(doc,address,work.name,work.aliases)
-            for(link in links.take(150)){
-                db.observe(work,link)
-                if(link.isThread && depth<3){
-                    if(link.url !in visited)queue.addLast(link.url to depth+1)
-                }
-                // Store all numbered releases before choosing the next volume.
-            }
-            if(address.contains("/threads/") && !stop()){
-                for(original in Mp4SeriesRules.threadOriginals(
-                        doc,address,work.type).take(100)){
-                    db.observe(work,original)
-                    // A historical listing is not itself a completed download.
-                }
-            }
-            if(manual && depth<4){
-                val next=SourceIndexParser.next(doc,address,address)
-                if(next!=null && next !in visited &&
-                    SourceIndexParser.sameSite(address,next))
-                    queue.addLast(next to depth+1)
-            }
-            db.checked(work.id,queue.firstOrNull()?.first,null)
-        }
-        // A non-null cursor means historical discovery still has work to do.
-        // Null only means no more pagination was observed in this pass,
-        // NOT that all published volumes or spin-offs necessarily exist here.
-        db.checked(work.id,queue.firstOrNull()?.first,null)
-        // No out-of-order launches while earlier catalogue pages remain.
-        if(queue.isEmpty() && !stop() && AppPower.enabled(context)){
-            if(manual)db.authorizeScan(work)
-            if(stop()){if(manual)db.clearScan(work.id);return}
-            Mp4VolumeDispatcher.dispatch(context,db,work)
+                ledger.block(work,run,message)
+            }else if(status?.token==run.token)db.notice(work.id,"Catalog saved. Check volume order and Downloads.")
         }
     }
-    fun scan(context:Context,stop:()->Boolean={false}){
-        if(!AppPower.enabled(context)||!busy.compareAndSet(false,true))return
+
+    /** Return true only to reschedule the same interrupted job. Continuation
+     * never enrolls a new work or expands a one-shot into a live scan. */
+    internal fun scan(context:Context,resumeOnly:Boolean,stop:()->Boolean):Boolean{
+        if(!AppPower.enabled(context))return false
+        if(!busy.compareAndSet(false,true))return true
         BackfillPerformance.backgroundWorker()
         val pool=java.util.concurrent.Executors.newFixedThreadPool(2){r->
             Thread(r,"asterion-books-series-agent").apply{isDaemon=true}
@@ -214,25 +186,28 @@ object Mp4SeriesSync {
         try{
             Mp4SeriesStore(context).use{store->
                 var after=0L
-                repeat(2){
-                    val ceiling=store.lastWorkId()
-                    while(!stop()&&AppPower.enabled(context)&&after<ceiling){
-                        val works=store.batch(after,ceiling)
-                        if(works.isEmpty()){after=ceiling;break}
-                        // The two workers retain at most one page, not the whole library.
-                        val jobs=works.map{work->
-                            pool.submit {
-                                if(!stop()&&AppPower.enabled(context))Mp4SeriesStore(context).use{db->
-                                    runCatching{scanWork(context,db,work,stop=stop)}.onFailure{
-                                        if(!stop())db.notice(work.id,"The series check was interrupted. Review access and retry.")
-                                    }
+                val ceiling=store.lastWorkId()
+                while(!stop()&&AppPower.enabled(context)&&after<ceiling){
+                    val works=store.batch(after,ceiling,resume=resumeOnly)
+                    if(works.isEmpty())break
+                    // Retain at most one page rather than a task for every subscription.
+                    val jobs=works.map{work->
+                        pool.submit {
+                            if(!stop()&&AppPower.enabled(context))Mp4SeriesStore(context).use{db->
+                                try{scanWork(context,db,work,resumeOnly,stop)}
+                                catch(_:Exception){
+                                    if(!stop()&&db.find(work.id)==work)
+                                        db.notice(work.id,"The series check was interrupted. Review access and retry.")
                                 }
                             }
                         }
-                        for(job in jobs)runCatching{job.get()}
-                        after=works.last().id
                     }
+                    for(job in jobs)job.get()
+                    after=works.last().id
                 }
+                if(stop()||!AppPower.enabled(context))return false
+                if(!Mp4CatalogLedger(store).unfinished())return false
+                return resumeOnly||!resume(context)
             }
         }finally{
             pool.shutdownNow()
@@ -240,18 +215,30 @@ object Mp4SeriesSync {
         }
     }
 }
+
 class Mp4SeriesJob:JobService(){
-    private val stopped=AtomicBoolean(false)
+    private val active=java.util.concurrent.ConcurrentHashMap<Int,AtomicBoolean>()
     override fun onStartJob(params:JobParameters):Boolean{
-        stopped.set(false)
+        val stopped=AtomicBoolean(false)
+        active.put(params.jobId,stopped)?.set(true)
         thread(name="asterion-mp4-series"){
-            try{Mp4SeriesSync.scan(applicationContext){stopped.get()}}
-            finally{jobFinished(params,false)}
+            var retry=true
+            try{
+                retry=Mp4SeriesSync.scan(applicationContext,params.jobId==Mp4SeriesSync.CONTINUE){stopped.get()}
+            }catch(_:Exception){retry=AppPower.enabled(applicationContext)}
+            finally{
+                if(active.remove(params.jobId,stopped)&&!stopped.get()){
+                    jobFinished(params,retry)
+                    // A click arriving after the previous queue check may have
+                    // observed this very job still registered.
+                    if(!retry)runCatching{Mp4SeriesSync.resumeIfPending(applicationContext)}
+                }
+            }
         }
         return true
     }
     override fun onStopJob(params:JobParameters):Boolean{
-        stopped.set(true)
-        return true
+        active.remove(params.jobId)?.set(true)
+        return AppPower.enabled(applicationContext)
     }
 }

@@ -164,6 +164,7 @@ object SiteControls {
         com.asterion.videoflow.VideoDb(app).use{db->
             db.listWatches().filter{matches(it.address)}.forEach{db.enableWatch(it.id,active&&!adaptive)}
         }
+        CreatorArchiveScheduler.reconcile(app,url)
         DownloadStateSignals.catalogChanged(app)
         Unit
     }

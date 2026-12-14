@@ -245,6 +245,7 @@ internal object NexusCreativeMedia {
                                     .put("joint",layer.joint?.let{link->
                                         E04JointWitness.verified(row.getJSONObject("joint"),link.parent,shot.frames)
                                     })
+                                    .put("pulse",layer.pulse?.verified(row,shot.frames,result.take.cues))
                                     .put("sampled",row.getLong("sampled")).put("unblocked",row.getLong("unblocked")))
                             }
                         })

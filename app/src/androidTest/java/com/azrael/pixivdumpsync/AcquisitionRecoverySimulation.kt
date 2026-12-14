@@ -50,8 +50,48 @@ internal object AcquisitionRecoverySimulation {
             batteryAndIncidentHold(context)
             xAttemptRecovery(context)
             monitoredSources(context)
+            creatorTransfers(context)
             status("ACQUISITION_RECOVERY_POLICY_OK invalid battery readings held, durable reboot acknowledgement, X attempt/pause/cancel/source interleavings verified without native torrent execution")
         }finally{context.dispose()}
+    }
+    private fun creatorTransfers(context:IsolatedContext){
+        val creator=ArchiveCreator(CreatorArchiveHost.KEMONO,"patreon","123","Neutral")
+        val other=creator.copy(id="124")
+        val ticket=UUID.randomUUID().toString()
+        val first=com.asterion.videoflow.VideoDb(context).use{videos->
+            val live=CreatorTransferGrant.issue(videos,creator,false,null)
+            val history=CreatorTransferGrant.issue(videos,creator,true,null)
+            val manual=CreatorTransferGrant.issue(videos,creator,true,ticket)
+            val sibling=CreatorTransferGrant.issue(videos,other,false,null)
+            check(listOf(live,history,manual,sibling).distinct().size==4)
+            check(!videos.allowed("archive:00")&&!videos.allowed("archive"))
+            check(CreatorTransferGrant.state(videos,live,other)==CreatorTransferGrant.State.RETIRED)
+            val db=videos.writableDatabase
+            for(origin in listOf(live,history,manual,sibling,"user")){
+                db.execSQL("INSERT INTO videos(url,title,state,request_origin,lease) VALUES(?,?,'running',?,7)",
+                    arrayOf("https://example.invalid/"+origin,"Neutral",origin))
+            }
+            CreatorTransferGrant.set(videos,creator,false,false)
+            check(!videos.allowed(live)&&videos.allowed(history)&&videos.allowed(sibling)&&videos.allowed(manual))
+            check(runCatching{CreatorTransferGrant.issue(videos,creator,false,null)}.isFailure)
+            db.rawQuery("SELECT request_origin,state,lease FROM videos WHERE title='Neutral'",null).use{c->
+                while(c.moveToNext())if(c.getString(0)==live){
+                    check(c.getString(1)=="paused"&&c.getLong(2)>7L)
+                }else check(c.getString(1)=="running"&&c.getLong(2)==7L)
+            }
+            CreatorTransferGrant.stop(videos,creator,ticket)
+            check(!videos.allowed(manual)&&videos.allowed(history))
+            live
+        }
+        com.asterion.videoflow.VideoDb(context).use{videos->
+            check(!videos.allowed(first))
+            CreatorTransferGrant.set(videos,creator,false,true)
+            check(videos.allowed(first))
+            CreatorTransferGrant.retire(videos,creator)
+            check(!videos.allowed(first))
+            val replacement=CreatorTransferGrant.issue(videos,creator,false,null)
+            check(first!=replacement&&videos.allowed(replacement)&&!videos.allowed(first))
+        }
     }
     private fun monitoredSources(context:IsolatedContext){
         com.asterion.videoflow.VideoDb(context).use{db->

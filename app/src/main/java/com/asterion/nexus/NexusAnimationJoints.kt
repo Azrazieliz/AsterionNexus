@@ -68,7 +68,7 @@ internal data class E04Joint(val parent:String,val socket:E04Point,val pivot:E04
                 require(wanted.add(next))
                 next=entries.getValue(next).joint?.parent?:break
             }
-            return before.filter{it.id in wanted}.map{it.copy(path=listOf(it.path.last().copy(at=0)))}
+            return before.filter{it.id in wanted}.map{it.copy(path=listOf(it.path.last().copy(at=0)),pulse=null)}
         }
 
         /** The only depth-page inputs are the fitted transforms of the
@@ -84,6 +84,7 @@ internal data class E04Joint(val parent:String,val socket:E04Point,val pivot:E04
                 val row=requireNotNull(entries.remove(key)){"Repeated or unavailable camera target"}
                 return JSONObject().put("id",key).put("ease",row.getBoolean("ease"))
                     .put("path",row.getJSONArray("path")).put("joint",row.optJSONObject("joint"))
+                    .put("pulse",row.optJSONObject("pulse"))
             }
             val selected=motion(id)
             var next=selected
@@ -158,7 +159,9 @@ internal class E04JointWitness(private val parent:String){
         }
     }
     if(link==null)return
-    TextButton(enabled=enabled,onClick={edit(layer.copy(joint=null))}){Text("Detach part")}
+    val driven=layer.pulse?.channel=="hinge"
+    TextButton(enabled=enabled&&!driven,onClick={edit(layer.copy(joint=null))}){Text("Detach part")}
+    if(driven)Text("Unlink the cue response first to detach this hinge.")
     val parent=choices.firstOrNull{it.id==link.parent}?:return
     Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
         FilterChip(socket,{socket=true},enabled=enabled,label={Text("On parent")})

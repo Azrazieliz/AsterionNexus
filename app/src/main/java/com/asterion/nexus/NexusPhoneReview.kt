@@ -252,12 +252,35 @@ internal object NexusPhoneReview {
         require(p.sha.matches(sha))
         return AtomicFile(File(root(c),"$sha.grant"))
     }
+    // A draft is not an alternative source of sealed cases. Only the
+    // current unsubmitted pair or a ledger-confirmed unused withdrawal can
+    // be edited. The lease serializes recovery against observation.
+    private fun preparation(c:Context,pin:NexusPrivateReviewSource.Binding,signal:CancellationSignal):NexusReviewDraftVault.Owner{
+        require(pin.kind=="integrated"&&store.retained(c,pin).candidate)
+        val existing=load(job(c,pin.sha))
+        require(existing==null||existing.getString("phase")=="withdrawn"&&p.sha.matches(existing.getString("withdrawal"))){
+            "A review already exists. Withdraw an unused reservation first. Retired cases cannot be edited."
+        }
+        val base=checkNotNull(store.current(c,pin.profile,signal)).binding
+        require(base.namespace==pin.namespace&&base.sha!=pin.sha&&store.evidence(c,pin).getString("baselineSha256")==base.sha){
+            "This trial no longer belongs to the current baseline."
+        }
+        return NexusReviewDraftVault.Owner(root(c),pin,base,issuer(enrolled(c,pin.profile)))
+    }
+    fun protectDraft(c:Context,pin:NexusPrivateReviewSource.Binding,signal:CancellationSignal,snapshot:NexusReviewDraftVault.Saved)=
+        store.learningLease(c,pin.profile){preparation(c,pin,signal).save(snapshot,signal)}
+    fun openDraft(c:Context,pin:NexusPrivateReviewSource.Binding,signal:CancellationSignal)=
+        store.learningLease(c,pin.profile){preparation(c,pin,signal).load(signal)}
+    fun discardDraft(c:Context,pin:NexusPrivateReviewSource.Binding)=store.learningLease(c,pin.profile){
+        require(pin.kind=="integrated")
+        NexusReviewDraftVault.erase(root(c),pin.sha)
+    }
     internal fun resumable(c:Context,pin:NexusPrivateReviewSource.Binding):Boolean=store.learningLease(c,pin.profile){
         val state=load(job(c,pin.sha))?:return@learningLease false
         val request=state.getJSONObject("request")
         state.getString("schema")=="nexus.phone-qualification/1"&&request.getString("profile")==pin.profile&&
             request.getJSONObject("target").getString("candidateSha256")==pin.sha&&
-            state.getString("phase") !in setOf("routed","restored","withdrawn")&&
+            !state.optBoolean("reservedOnly")&&state.getString("phase") !in setOf("routed","restored","withdrawn")&&
             (state.getString("phase")=="delivered"||state.getInt("remaining")>0)
     }
     internal fun save(file:AtomicFile,body:JSONObject){
@@ -678,7 +701,7 @@ internal object NexusPhoneReview {
                 val actual=reply.getString("phase")
                 if(actual=="withdrawn"||action=="withdraw"&&actual=="unallocated"){
                     require(actual!="unallocated"||phase=="approved"&&!state.has("allocation")){"Reservation history is missing"}
-                    val message="Unused request withdrawn. You can now submit corrected cases."
+                    val message=if(state.optBoolean("reservedOnly"))"Unused request withdrawn. Reopen the private draft to correct labels and reattach the exact originals." else "Unused request withdrawn. You can now submit corrected cases."
                     save(file,state.put("phase","withdrawn").put("result",message).put("withdrawal",id))
                     return@exclusive message
                 }
@@ -696,12 +719,26 @@ internal object NexusPhoneReview {
             progress:(String)->Unit):String=runWithReferences(c,pin,text,signal,routeIfQualified,emptyList(),256L,false,progress=progress)
     internal fun runWithReferences(c:Context,pin:NexusPrivateReviewSource.Binding,text:String?,signal:CancellationSignal,
             routeIfQualified:Boolean,files:List<Uri>,memoryMiB:Long,whole:Boolean,queue:Boolean=false,worker:String?=null,
-            chosen:Map<String,String>?=null,onFrozen:()->Unit={},productionMonitor:Boolean=false,progress:(String)->Unit):String=store.learningLease(c,pin.profile){
+            chosen:Map<String,String>?=null,onFrozen:()->Unit={},productionMonitor:Boolean=false,
+            reservation:NexusReviewDraftVault.Saved?=null,startReserved:Boolean=false,progress:(String)->Unit):String=store.learningLease(c,pin.profile){
         NexusPhoneBudget.exclusive(c,signal){
             val capability=checkNotNull(store.scopedCapability(pin.profile))
             require(pin.kind=="integrated")
             val file=job(c,pin.sha)
             val previous=load(file)?.takeUnless{it.getString("phase")=="withdrawn"}
+            if(reservation!=null){
+                require(previous==null&&!queue&&worker==null&&!startReserved&&reservation.edition==whole){
+                    "Resolve any existing review before reserving a new independent set."
+                }
+                val selected=reservation.cases.flatMap{it.sources.values}
+                require(reservation.cases.joinToString("\n"){it.row}==text&&selected.map{it.uri}==files&&
+                    selected.associate{it.name to it.sha}==chosen&&selected.none{it.uri==Uri.EMPTY}){
+                    "The independent labels or references changed. Check the complete draft."
+                }
+            }
+            if(previous?.optBoolean("reservedOnly")==true)require(worker==null&&startReserved&&text==null){
+                "Cases are reserved only. Start the sealed review explicitly or withdraw it for correction."
+            }
             fun authorized(){
                 if(worker==null)return
                 val grant=checkNotNull(previous)
@@ -721,7 +758,16 @@ internal object NexusPhoneReview {
                 val memory=Math.multiplyExact(memoryMiB,MIB)
                 available(c,memory)
                 grant(c,pin,base,checkNotNull(text){"No outstanding authorization"},key,history,files,signal,memory,whole,chosen,productionMonitor)
-                    .put("routeIfQualified",routeIfQualified&&!whole).also{save(file,it);onFrozen()}
+                    .put("routeIfQualified",routeIfQualified&&!whole).also{grant->
+                        if(reservation!=null){
+                            // Crash before the journal write: this remains an
+                            // ordinary draft. After it: only authoritative
+                            // withdrawal can make the draft editable again.
+                            NexusReviewDraftVault.Owner(root(c),pin,base,issuer(key)).save(reservation,signal)
+                            grant.put("reservedOnly",true)
+                        }
+                        save(file,grant);onFrozen()
+                    }
             }
             val q=state.getJSONObject("request")
             if(q.has("edition"))require(p.same(q.getJSONObject("edition"),NexusJointActivation.experiment(c,pin,base,signal))){
@@ -732,6 +778,18 @@ internal object NexusPhoneReview {
             require(state.getString("schema")=="nexus.phone-qualification/1"&&q.getString("profile")==pin.profile&&q.getString("evaluatorNamespace")==issuer(key)&&
                 q.getJSONObject("target").getString("baselineSha256")==base.sha&&q.getJSONObject("target").getString("candidateSha256")==pin.sha&&
                 q.getJSONArray("excluded").toString()==history.excluded.toString()){"The producer, acquired roots or development history changed"}
+            // A crash after saving the grant but before key deletion can
+            // only resume this exact job. Destroy the editable preparation
+            // before any step capable of exposing evidence or starting work.
+            if(reservation==null){
+                NexusReviewDraftVault.erase(root(c),pin.sha)
+                if(state.optBoolean("reservedOnly")){
+                    require(startReserved&&worker==null)
+                    signal.throwIfCanceled()
+                    state.remove("reservedOnly")
+                    save(file,state)
+                }
+            }
             if(queue){
                 require(worker==null&&state.getInt("remaining")>0)
                 val generation=p.digest(java.util.UUID.randomUUID().toString())
@@ -759,6 +817,16 @@ internal object NexusPhoneReview {
                 check(NexusPhoneBudget.spendable(root(c))>=Math.addExact(48*MIB+scratch,issuance)){"Preserve space for private review scratch and the next ledger transaction"}
                 state.put("remaining",state.getInt("remaining")-1)
                 save(file,state)
+                if(reservation!=null){
+                    require(state.getBoolean("reservedOnly")&&state.getString("phase")=="approved")
+                    val reply=try{keys.observe(c,q.put("reviewControl","reserve"),signal)}
+                        finally{q.remove("reviewControl")}
+                    val id=reply.getString("allocation")
+                    require(reply.getString("schema")=="asterion.phone-review/1"&&p.sha.matches(id)&&
+                        reply.getString("phase")=="reserved"&&reply.getInt("finishedArms")==0)
+                    save(file,state.put("allocation",id).put("phase","reserved"))
+                    return@exclusive "Reserved. No trial output has been produced. Start this sealed review, or withdraw it and reopen the private draft to correct an entry."
+                }
                 val result=keys.observe(c,q,signal)
                 if(result.getString("schema")=="asterion.independent-outcome/1"){
                     require(result.getJSONObject("diagnosis").getJSONObject("body").getJSONObject("review")
@@ -836,7 +904,36 @@ internal fun NexusPhoneReviewUi(pin:NexusPrivateReviewSource.Binding,refresh:sus
     val references=if(draft.bulk)bulkFiles else batch.files
     val canSwitch=active==null&&!draft.changing&&text.isBlank()&&references.isEmpty()
     fun clearDraft(){bulkText="";bulkFiles=emptyList();draft.wipe()}
-    fun launch(enroll:Boolean,resume:Boolean=false,control:String?=null){
+    var confirmDiscard by remember(pin.sha){mutableStateOf(false)}
+    fun prepare(action:String){
+        val signal=CancellationSignal()
+        active=signal
+        val snapshot=NexusReviewDraftVault.Saved(draft.edition,draft.cases)
+        scope.launch{
+            try{
+                when(action){
+                    "save"->{
+                        withContext(Dispatchers.IO){NexusPhoneReview.protectDraft(c,pin,signal,snapshot)}
+                        message="Encrypted draft saved on this phone. Any later edits must be saved again."
+                    }
+                    "open"->{
+                        val restored=withContext(Dispatchers.IO){NexusPhoneReview.openDraft(c,pin,signal)}
+                        signal.throwIfCanceled()
+                        draft.open(restored)
+                        message="Opened "+restored.cases.size+" cases. Check the labels and reattach original files before freezing."
+                    }
+                    "erase"->{
+                        withContext(Dispatchers.IO){NexusPhoneReview.discardDraft(c,pin)}
+                        message="Saved draft removed. Any open edits are still in memory."
+                    }
+                }
+            }catch(e:CancellationException){throw e}
+            catch(_:java.io.FileNotFoundException){message="No private draft is saved for this trial."}
+            catch(e:Exception){message=if(signal.isCanceled)"Stopped." else e.message?:"The protected draft is unavailable."}
+            finally{active=null}
+        }
+    }
+    fun launch(enroll:Boolean,resume:Boolean=false,control:String?=null,reserve:Boolean=false){
         val signal=CancellationSignal()
         active=signal
         val input=if(resume)null else text
@@ -844,6 +941,7 @@ internal fun NexusPhoneReviewUi(pin:NexusPrivateReviewSource.Binding,refresh:sus
         val edition=whole
         val allowRoute=route&&!edition
         val checkAfterActivation=!resume&&edition&&monitorProduction
+        val snapshot=if(reserve)NexusReviewDraftVault.Saved(edition,draft.cases)else null
         val files=if(resume)emptyList()else references
         val chosen=if(resume||draft.bulk)null else batch.digests
         val grant=if(resume)256L else memory.toLongOrNull()?:0L
@@ -857,10 +955,10 @@ internal fun NexusPhoneReviewUi(pin:NexusPrivateReviewSource.Binding,refresh:sus
                     else if(enroll)"Independent evaluator "+NexusPhoneReview.enroll(c,profile)
                     else{
                         val result=NexusPhoneReview.runWithReferences(c,pin,input,signal,allowRoute,files,grant,edition,queue=enqueue,chosen=chosen,productionMonitor=checkAfterActivation,
-                            onFrozen={android.os.Handler(android.os.Looper.getMainLooper()).post{clearDraft()}}){update->
+                            reservation=snapshot,startReserved=resume,onFrozen={android.os.Handler(android.os.Looper.getMainLooper()).post{clearDraft()}}){update->
                             scope.launch{if(active===signal)message=update}
                         }
-                        val continuation=if(enqueue)null else NexusImprovementCampaign.delivered(c,pin,signal)
+                        val continuation=if(enqueue||reserve)null else NexusImprovementCampaign.delivered(c,pin,signal)
                         listOfNotNull(result,continuation).joinToString("\n")
                     }
                 }
@@ -931,8 +1029,21 @@ internal fun NexusPhoneReviewUi(pin:NexusPrivateReviewSource.Binding,refresh:sus
         if(voiceClock.isNotBlank())Text(voiceClock)
         Text("This reads the inventory only. The earlier edition must agree on every reviewed sound and sample rate.")
     }
-    if(!draft.bulk)NexusReviewCaseBuilder(profile,draft,active==null)
-    else{
+    if(!draft.bulk){
+        NexusReviewCaseBuilder(profile,draft,active==null)
+        Text("Optional private draft · encrypted labels, filenames and fingerprints on this phone only. No permission to reopen files is kept. Starting evaluation retires this editable copy.")
+        if(draft.cases.isEmpty()){
+            OutlinedButton(enabled=active==null&&!draft.changing,onClick={prepare("open")}){Text("Open saved private draft")}
+        }else{
+            OutlinedButton(enabled=active==null&&!draft.changing,onClick={prepare("save")}){Text("Save or replace private draft")}
+        }
+        TextButton(enabled=active==null&&!draft.changing,onClick={confirmDiscard=true}){Text("Remove saved draft")}
+        if(confirmDiscard)AlertDialog(onDismissRequest={confirmDiscard=false},
+            title={Text("Remove this saved draft?")},
+            text={Text("Only the encrypted preparation for this trial is removed. Open edits, original files and the signed review ledger are unchanged.")},
+            confirmButton={TextButton(onClick={confirmDiscard=false;prepare("erase")}){Text("Remove")}},
+            dismissButton={TextButton(onClick={confirmDiscard=false}){Text("Keep")}})
+    }else{
     OutlinedButton(enabled=active==null,onClick={sheet.launch(arrayOf("text/*","application/octet-stream"))}){
         Text("Choose case list")
     }
@@ -1003,14 +1114,18 @@ internal fun NexusPhoneReviewUi(pin:NexusPrivateReviewSource.Binding,refresh:sus
     Switch(checked=background,onCheckedChange={background=it},enabled=active==null)
     Text("Continue this exact sealed review while charging for up to seven days. Android may defer work. Existing campaign comparison and monitoring permissions still apply. No new learning or evidence is authorized.")
     if(!draft.bulk&&draft.changing)Text("Save or cancel the current entry before freezing the complete set.")
-    Button(enabled=active==null&&!draft.changing&&text.isNotBlank()&&(!media||references.isNotEmpty())&&(memory.toLongOrNull()?:0)>0,
-        onClick={launch(false)}){Text(if(background)"Freeze and queue review" else "Freeze and evaluate this pair")}
+    val ready=active==null&&!draft.changing&&(draft.bulk||draft.missing.isEmpty())&&text.isNotBlank()&&(!media||references.isNotEmpty())&&(memory.toLongOrNull()?:0)>0
+    if(!draft.bulk&&!background&&draft.cases.isNotEmpty()){
+        Text("Reserve without running: save or replace the encrypted draft, verify and freeze the cases, then stop before either trial runs. One statistical attempt is spent even if you withdraw. Only you can start a reserved review.")
+        OutlinedButton(enabled=ready,onClick={launch(false,reserve=true)}){Text("Reserve only · keep draft for correction")}
+    }
+    Button(enabled=ready,onClick={launch(false)}){Text(if(background)"Freeze and queue review" else "Freeze and evaluate this pair")}
     if(active==null){
-        TextButton(onClick={launch(false,true)}){Text(if(background)"Queue remaining approved steps" else "Resume sealed review")}
+        TextButton(onClick={launch(false,true)}){Text(if(background)"Start or resume sealed review while charging" else "Start reserved or resume sealed review")}
         TextButton(onClick={launch(false,control="pause")}){Text("Pause background work")}
         TextButton(onClick={launch(false,control="status")}){Text("Check sealed progress")}
         TextButton(onClick={launch(false,control="withdraw")}){Text("Withdraw unused review for correction")}
-        Text("Only an unused reservation can be withdrawn. Retired evidence stays locked. If interruptions exhausted the allowance, approve eight more steps under the same limits.")
+        Text("After an unused withdrawal, open the saved private draft to correct cases. Starting the review erases that draft. Retired evidence stays locked. If interruptions exhausted the allowance, approve eight more steps under the same limits.")
         TextButton(onClick={launch(false,control="extend")}){Text("Approve eight recovery steps")}
     }
     else TextButton(onClick={active?.cancel()}){Text("Stop review")}

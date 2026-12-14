@@ -2,6 +2,7 @@ package com.azrael.pixivdumpsync
 
 import android.app.job.*
 import android.content.*
+import com.asterion.videoflow.VideoDb
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
@@ -37,33 +38,64 @@ object CreatorArchiveScheduler {
         permitsLegacy(prefs(context),creator)&&SiteControls.sync(context,creator.url)
     fun older(context:Context,creator:ArchiveCreator):Boolean=
         permitsLegacy(prefs(context),creator)&&SiteControls.backfill(context,creator.url)
-    internal fun membershipChanged(context:Context,creator:ArchiveCreator)=synchronized(lock){
+    internal fun membershipChanged(context:Context,creator:ArchiveCreator,persist:()->Unit)=synchronized(lock){
+        VideoDb(context).use{CreatorTransferGrant.retire(it,creator)}
         val key=key(creator)
         prefs(context).edit().putString(key+"revision",revision()).putBoolean(key+"choice",true)
             .remove(key+"manualHistory").remove(key+"manualLatest")
             .remove(key+"latestPending").remove(key+"olderPending")
             .remove(key+"latestError").remove(key+"olderError").retain()
-        SiteControls.setSync(context,creator.url,false)
-        SiteControls.setBackfill(context,creator.url,false)
+        SiteControls.recurring(context,creator.url,false,false)
+        persist()
+    }
+
+    /** Site controls may be reached outside the creator panel. Keep the
+     * same exact registration; never infer consent from a publisher host. */
+    internal fun reconcile(context:Context,address:String){
+        val creator=CreatorArchives.parseCreatorUrl(address)?:return
+        if(!SiteControls.sameRegistration(creator.url,address))return
+        val wake=synchronized(lock){
+            if(!CreatorArchiveStore.isSaved(context,creator))return
+            VideoDb(context).use{db->
+                val live=enabled(context,creator)
+                val history=older(context,creator)
+                val first=CreatorTransferGrant.set(db,creator,false,live)
+                val second=CreatorTransferGrant.set(db,creator,true,history)
+                first&&live||second&&history
+            }
+        }
+        if(wake)wakeTransfers(context)
+        ensure(context)
+    }
+    private fun wakeTransfers(context:Context){
+        if(!AppPower.enabled(context))return
+        com.asterion.videoflow.Scheduling.requestImmediate(context,false)
+        NduCloudScheduler.requestImmediate(context)
     }
     fun enable(context:Context,creator:ArchiveCreator,value:Boolean)=
         setRecurring(context,creator,false,value)
     fun enableOlder(context:Context,creator:ArchiveCreator,value:Boolean)=
         setRecurring(context,creator,true,value)
     private fun setRecurring(context:Context,creator:ArchiveCreator,history:Boolean,value:Boolean){
-        synchronized(lock){
+        val wake=synchronized(lock){
             if(!CreatorArchiveStore.isSaved(context,creator))return
             val key=key(creator)
             val p=prefs(context)
-            if(!permitsLegacy(p,creator)){
-                SiteControls.setSync(context,creator.url,false)
-                SiteControls.setBackfill(context,creator.url,false)
+            VideoDb(context).use{db->
+                // Fence existing worker leases before a pause. Conversely
+                // never unpause one before durable permission exists.
+                if(!value)CreatorTransferGrant.set(db,creator,history,false)
+                if(!permitsLegacy(p,creator)){
+                    CreatorTransferGrant.set(db,creator,!history,false)
+                    SiteControls.recurring(context,creator.url,false,false)
+                }
+                SiteControls.recurring(context,creator.url,if(history)null else value,if(history)value else null)
+                p.edit().putString(key+"revision",revision()).putBoolean(key+"choice",true)
+                    .remove(key+if(history)"olderError" else "latestError").retain()
+                value&&CreatorTransferGrant.set(db,creator,history,true)
             }
-            if(history)SiteControls.setBackfill(context,creator.url,value)
-            else SiteControls.setSync(context,creator.url,value)
-            p.edit().putString(key+"revision",revision()).putBoolean(key+"choice",true)
-                .remove(key+if(history)"olderError" else "latestError").retain()
         }
+        if(wake)wakeTransfers(context)
         ensure(context)
     }
 
@@ -76,7 +108,13 @@ object CreatorArchiveScheduler {
     fun stopRequests(context:Context,creator:ArchiveCreator){
         synchronized(lock){
             val k=key(creator)
-            prefs(context).edit().putString(k+"revision",revision())
+            val p=prefs(context)
+            VideoDb(context).use{db->
+                for(history in listOf(false,true))p.getString(k+manualKey(history),null)?.let{
+                    CreatorTransferGrant.stop(db,creator,it)
+                }
+            }
+            p.edit().putString(k+"revision",revision())
                 .remove(k+"manualHistory").remove(k+"manualLatest").retain()
         }
         ensure(context)
@@ -137,7 +175,8 @@ object CreatorArchiveScheduler {
             if(!CreatorArchiveStore.isSaved(app,creator))false
             else{
                 val k=key(creator)
-                prefs(app).edit().putString(k+manualKey(history),revision())
+                val ticket=prefs(app).getString(k+manualKey(history),null)?:revision()
+                prefs(app).edit().putString(k+manualKey(history),ticket)
                     .remove(k+if(history)"olderError" else "latestError").retain()
                 true
             }
@@ -239,9 +278,17 @@ object CreatorArchiveScheduler {
             check(!page.incomplete){"Incomplete publisher page"}
             return page
         }
+        val origin by lazy{
+            synchronized(lock){
+                checkpoint()
+                check(CreatorArchiveStore.isSaved(context,creator))
+                VideoDb(context).use{CreatorTransferGrant.issue(it,creator,history,ticket)}
+            }
+        }
         fun queue(rows:List<ArchivePost>):Boolean{
             checkpoint()
-            val result=CreatorArchiveDownloads.enqueue(context,rows,40,::valid)
+            if(rows.none{it.files.isNotEmpty()})return true
+            val result=CreatorArchiveDownloads.enqueue(context,rows,40,::valid,origin)
             checkpoint()
             queued+=result.queued
             deferred+=result.deferred

@@ -51,6 +51,6 @@ internal object PerformerQueueGrant {
      * also check the actual grant at claim and at progress/publication, so
      * losing this notification cannot silently grant access after a crash. */
     fun reconcile(app:Context,id:Long) {
-        VideoDb(app).use{videos->for(mode in Lane.values())videos.reconcilePerformer(origin(id,mode))}
+        VideoDb(app).use{videos->for(mode in Lane.values())videos.reconcileOrigin(origin(id,mode))}
     }
 }

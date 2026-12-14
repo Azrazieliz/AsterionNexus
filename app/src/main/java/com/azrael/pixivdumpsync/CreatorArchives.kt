@@ -300,16 +300,16 @@ object CreatorArchiveStore {
     @Synchronized fun set(c:Context,creator:ArchiveCreator,enabled:Boolean){
         require(CreatorArchives.parseCreatorUrl(creator.url)?.url==creator.url)
         val previous=list(c)
-        if(previous.any{it.url==creator.url}!=enabled)
-            CreatorArchiveScheduler.membershipChanged(c,creator)
         val all=previous.filterNot{it.url==creator.url}.toMutableList()
         if(enabled)all.add(creator)
         val a=JSONArray()
         all.forEach{a.put(JSONObject().put("host",it.host.name).put("service",it.service)
             .put("id",it.id).put("name",it.name))}
         val editor=prefs(c).edit().putString("creators",a.toString())
-        if(android.os.Looper.myLooper()==android.os.Looper.getMainLooper())editor.apply()
-        else check(editor.commit()){"Unable to retain this creator"}
+        fun persist(){check(editor.commit()){"Unable to retain this creator"}}
+        if(previous.any{it.url==creator.url}!=enabled)
+            CreatorArchiveScheduler.membershipChanged(c,creator,::persist)
+        else persist()
         CreatorArchiveScheduler.ensure(c)
     }
     fun isSaved(c:Context,creator:ArchiveCreator)=list(c).any{it.url==creator.url}
@@ -320,7 +320,7 @@ object CreatorArchiveDownloads {
     private fun filename(s:String):String=s.substringAfterLast('/').replace(
         Regex("[^\\p{L}\\p{N}._ -]"),"_").trim().take(85).ifBlank{"file"}
     fun enqueue(context:Context,posts:List<ArchivePost>,maxFiles:Int=40,
-                authorized:()->Boolean={true}):Result {
+                authorized:()->Boolean={true},origin:String?=null):Result {
         fun current(){
             if(Thread.currentThread().isInterrupted||!AppPower.enabled(context)||!authorized())
                 throw InterruptedException("Creator queue authorization changed")
@@ -332,6 +332,8 @@ object CreatorArchiveDownloads {
             com.asterion.videoflow.VideoDb(context).use{videos->
                 for(post in posts)for((index,file) in post.files.withIndex()){
                     current()
+                    if(origin!=null&&CreatorTransferGrant.state(videos,origin,post.creator)!=CreatorTransferGrant.State.ACTIVE)
+                        throw InterruptedException("Creator transfer grant changed")
                     if(CreatorArchives.fileUrl(post.creator.host,file.url)!=file.url){failed++;continue}
                     val kind=ArchiveContent.category(file,post)
                     // VideoFlow owns and deduplicates its own persistent queue. A cached
@@ -343,7 +345,7 @@ object CreatorArchiveDownloads {
                         if(queued>=maxFiles){deferred++;continue}
                         current()
                         val accepted=runCatching{
-                            videos.addVideo(file.url,post.title+" · "+file.title,0L)
+                            videos.addVideo(file.url,post.title+" · "+file.title,0L,origin?:"user")
                         }.getOrDefault(false)
                         if(accepted){
                             queued++

@@ -127,6 +127,22 @@ class NexusAnimationStagingTest{
         assertTrue(runCatching{shot.copy(layers=listOf(tip,part,layer.copy(joint=link.copy(parent=tip.id)))).check()}.isFailure)
         assertTrue(runCatching{link.copy(bindHeight=0.0)}.isFailure)
     }
+    @Test fun anAcousticTurnRequiresAnExactHingeAndNamedOverlappingCue(){
+        val sound=E04Sound("E06",uuid,"output-0.wav",p.digest("voice"),56L,uuid,
+            p.digest("revision"),p.digest("producer"),24000,1,4)
+        val cue=E04Cue(sound,frame=1)
+        val joint=E04Joint(layer.id,E04Point(0.6,0.5),E04Point(0.3,0.7),1.0)
+        val part=E04Layer(art,joint=joint,pulse=E04Pulse(cue.id,"hinge",10))
+        fun linked(node:E04Layer)=take.copy(shots=listOf(a.copy(layers=listOf(layer,node)),b),cues=listOf(cue))
+        val plan=linked(part)
+        assertEquals(plan,E04Take.read(plan.json()))
+        assertTrue(runCatching{linked(part.copy(joint=null)).check()}.isFailure)
+        assertTrue(runCatching{plan.copy(cues=listOf(cue.copy(frame=a.frames))).check()}.isFailure)
+        assertTrue(runCatching{plan.copy(cues=emptyList()).check()}.isFailure)
+        val target=checkNotNull(E04Joint.target(part.id,JSONArray(listOf(layer.json(),part.json()))))
+        assertEquals(cue.id,target.getJSONObject("pulse").getString("cue"))
+        assertNull(E04Joint.carry(listOf(layer,part),listOf(layer),part.id).single().pulse)
+    }
     @Test fun aHingeReceiptCoversAllWindowsAndNoPrivateFields(){
         fun report(start:Double,end:Double)=JSONObject().put("schema",E04JointWitness.SCHEMA)
             .put("parent",layer.id).put("frames",2).put("maximumError",0.0)

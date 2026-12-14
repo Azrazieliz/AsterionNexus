@@ -74,14 +74,26 @@ internal object Mp4VolumeDispatcher {
 
     fun dispatch(context:Context,db:Mp4SeriesStore,work:Mp4Follow):Boolean {
         if(!AppPower.enabled(context)||!workers.add(work.id))return false
-        try{return runOrdered(context,db,work)}
-        finally{workers.remove(work.id)}
+        try{
+            val ledger=Mp4CatalogLedger(db)
+            val receipt=ledger.run(work.id)
+            val result=runOrdered(context,db,work)
+            if(receipt?.status==Mp4CatalogLedger.READY&&AppPower.enabled(context)&&!Thread.currentThread().isInterrupted)
+                ledger.acknowledge(work.id,receipt)
+            return result
+        }finally{workers.remove(work.id)}
     }
 
     private fun runOrdered(context:Context,db:Mp4SeriesStore,work:Mp4Follow):Boolean{
         while(true){
             val current=db.transferring(work)?:break
             if(pending(context,db,work,current))return true
+        }
+        val catalog=Mp4CatalogLedger(db)
+        val snapshot=catalog.run(work.id)
+        if(snapshot!=null&&snapshot.status!=Mp4CatalogLedger.READY){
+            db.notice(work.id,"Finish the saved catalog review before requesting later volumes.")
+            return false
         }
         val last=db.lastNumber(work)
         for(number in work.firstVolume..last){
@@ -129,7 +141,7 @@ internal object Mp4VolumeDispatcher {
                     }else if(row.state=="READY"||row.state=="PRESENT"){
                         // Legacy title-only PRESENT claims have no download id.
                         if(row.state=="PRESENT")db.mark(row.url,"READY")
-                        if(earliest==null)earliest=row
+                        if(earliest==null&&catalog.source(work,row)!=null)earliest=row
                         if(chosen==null && db.scanAllowed(work.id,row.url))chosen=row
                     }
                 }
@@ -146,11 +158,16 @@ internal object Mp4VolumeDispatcher {
             if(fresh.family!=work.family||fresh.name!=work.name||fresh.aliases!=work.aliases||
                 fresh.firstVolume!=work.firstVolume||fresh.type!=work.type||!AppPower.enabled(context))return false
             val ready=chosen?.takeIf{db.scanAllowed(work.id,it.url)}
-                ?:earliest?.takeIf{fresh.sync}?:return false
+                ?:earliest?.takeIf{fresh.sync}
+            if(ready==null){
+                db.notice(work.id,"Volume "+number+" needs a matching source or an explicit backfill.")
+                return false
+            }
             val actual=db.candidate(fresh,number,ready.url)?:return false
-            if(actual.rowId!=ready.rowId || actual.state!="READY")return false
+            if(actual.rowId!=ready.rowId || actual.state!="READY" || catalog.run(work.id)!=snapshot)return false
+            val source=catalog.source(work,ready)?:ready.url.takeIf{db.scanAllowed(work.id,it)}?:return false
             val link=Mp4SeriesLink(ready.url,ready.title,ready.volume,work.type=="EPUB",false,work.type=="ZIP")
-            val id=Mp4SeriesSync.enqueue(context,fresh,link,ready.url)?.takeIf{it>0}
+            val id=Mp4SeriesSync.enqueue(context,fresh,link,source)?.takeIf{it>0}
                 ?:activeRequest(context,work,ready,CrossSourceDedup(context).use{it.claim(ready.url)})
                 ?:return hold(db,work,ready)
             db.mark(ready.url,"QUEUED",id)

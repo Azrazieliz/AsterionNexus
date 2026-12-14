@@ -23,16 +23,23 @@ internal class AsterionAcquisitionPanels(
 ) {
     class State(
         var bookMode: String = "EPUB",
-        var torrentMode: TorrentArea = TorrentArea.GAMES
+        var torrentMode: TorrentArea = TorrentArea.GAMES,
+        var seriesBoundary: Long = 0L,
+        var seriesQuery: String = "",
+        var expandedSeries: Long = 0L
     ) {
-        fun save() = bookMode + "|" + torrentMode.name
+        fun save() = bookMode + "|" + torrentMode.name + "|" + seriesBoundary + "|" + expandedSeries + "|" + seriesQuery
 
         companion object {
             fun restore(saved: String): State {
-                val fields = saved.split('|', limit = 3)
-                if (fields.size != 2 || fields[0] !in setOf("EPUB", "COMICS")) return State()
+                val fields = saved.split('|', limit = 5)
+                if (fields.size !in setOf(2,5) || fields[0] !in setOf("EPUB", "COMICS")) return State()
                 val area = TorrentArea.entries.firstOrNull { it.name == fields[1] } ?: return State()
-                return State(fields[0], area)
+                if (fields.size == 2) return State(fields[0], area)
+                val boundary = fields[2].toLongOrNull()?.takeIf { it != Long.MIN_VALUE } ?: return State()
+                val expanded = fields[3].toLongOrNull()?.takeIf { it >= 0L } ?: return State()
+                val search = fields[4].takeIf { it.length <= 180 && it.none(Char::isISOControl) } ?: return State()
+                return State(fields[0], area, boundary, search, expanded)
             }
         }
     }
@@ -211,7 +218,7 @@ internal class AsterionAcquisitionPanels(
                     bookUi.edit().putBoolean("light_novels",!lightNovelOpen).apply()
                     refresh()
                 },4)
-                if(lightNovelOpen)Mp4SeriesPanel.render(this,body,reviewVolume){refresh()}
+                if(lightNovelOpen)Mp4SeriesPanel.render(this,body,state,reviewVolume)
             }
             else->{
                 AsterionComicFollowing.render(this,body){refresh()}

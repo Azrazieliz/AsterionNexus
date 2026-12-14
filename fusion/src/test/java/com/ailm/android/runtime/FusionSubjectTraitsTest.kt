@@ -27,6 +27,39 @@ class FusionSubjectTraitsTest {
         assertFalse(filter.sql.contains("fusion_image_subjects"))
     }
 
+    @Test fun alternativesAndExclusionsStayInsideTheSameObservedSubject() {
+        val filter=checkNotNull(FusionSubjectTraits.filter(LibraryQueryOptions(
+            tags=listOf("Blue"), anyTags=listOf("Alice","BOB"," alice "),
+            excludedTags=listOf("Brown","Wren’s badge"),sameSubject=true), "fresh"))
+        assertEquals(1, Regex("FROM fusion_image_subjects s").findAll(filter.sql).count())
+        assertEquals(3, Regex("x.subject_id=s.subject_id").findAll(filter.sql).count())
+        assertEquals(3, Regex("tag_scope='character_observed'").findAll(filter.sql).count())
+        assertTrue(filter.sql.contains("NOT EXISTS(WITH wanted"))
+        assertFalse(filter.sql.contains("tags_text"))
+        assertFalse(filter.sql.contains("Wren",ignoreCase=true))
+        assertEquals(filter.sql.count{it=='?'},filter.args.size)
+        assertEquals(listOf("alice","bob","brown","wren’s badge"),filter.args.takeLast(4))
+    }
+
+    @Test fun excludeOnlySearchRequiresArtworkScope() {
+        val options=LibraryQueryOptions(excludedTags=listOf("portrait"))
+        val filter=checkNotNull(FusionSubjectTraits.filter(options,"fresh"))
+        assertTrue(filter.sql.contains("tag_scope!='character_reference'"))
+        assertTrue(filter.sql.contains("tags_text"))
+        assertEquals(listOf("portrait"),filter.args)
+        assertTrue(runCatching{FusionSubjectTraits.filter(options.copy(sameSubject=true),"fresh")}
+            .exceptionOrNull() is IllegalArgumentException)
+    }
+
+    @Test fun longRequiredGroupsBindEachLiteralOnceAndRejectMissingMembers() {
+        val labels=(1..120).map{"AB$it"}
+        val filter=checkNotNull(FusionSubjectTraits.filter(LibraryQueryOptions(tags=labels),"fresh"))
+        assertEquals(labels.map{it.lowercase()},filter.args)
+        assertEquals(filter.args.size,filter.sql.count{it=='?'})
+        assertTrue(filter.sql.contains("NOT EXISTS(WITH wanted"))
+        assertTrue(filter.sql.contains("FROM wanted WHERE NOT"))
+    }
+
     @Test fun rejectUnseenRejectedOrMalformedObservations() {
         assertFalse(FusionSubjectTraits.admitted(1.0,false))
         assertFalse(FusionSubjectTraits.admitted(null,true))

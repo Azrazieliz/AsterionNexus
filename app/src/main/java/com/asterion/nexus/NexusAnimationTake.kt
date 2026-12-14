@@ -121,7 +121,15 @@ internal data class E04Take(
         }
         require(cues.distinctBy{it.id}.size==cues.size)
         val rate=mixRate
-        cues.forEach{it.place(total,fps,rate)}
+        val placements=cues.associate{it.id to it.place(total,fps,rate)}
+        var first=0
+        for(shot in shots){
+            for(layer in shot.layers)layer.pulse?.let{drive->
+                val item=requireNotNull(placements[drive.cue]){"Choose an existing cue for this performance"}
+                require(drive.overlap(item,first,shot.frames,fps,rate)){"The linked cue is outside this shot. Move the cue or remove the response."}
+            }
+            first=Math.addExact(first,shot.frames)
+        }
         return total
     }
     fun checkTarget(before:E04Take){

@@ -22,6 +22,10 @@ data class LibraryQueryOptions(
     val organizationStatus: String = "all",
     val includeInactive: Boolean = false,
     val sameSubject: Boolean = false,
+    // Existing tags and family picks stay conjunctive. Alternatives are
+    // one additional group; exclusions veto only observed matches.
+    val anyTags: List<String> = emptyList(),
+    val excludedTags: List<String> = emptyList(),
     // Internal streaming cursor, never accepted from a search form.
     internal val semanticAfterId: Int? = null,
 )

@@ -229,7 +229,7 @@ import kotlinx.coroutines.*
         take.shots.take(selected).asReversed().flatMap{it.layers}.filter{used.add(it.id)}
     }
     if(carry.isNotEmpty()){
-        Text("Carry the last pose and artwork from a previous cut, including any missing hinge parents",style=MaterialTheme.typography.labelLarge)
+        Text("Carry artwork, last pose and missing hinge parents. Choose cue responses again for this cut.",style=MaterialTheme.typography.labelLarge)
         Row(Modifier.horizontalScroll(rememberScrollState())){
             for(item in carry)TextButton(enabled=enabled,onClick={
                 val source=take.shots.take(selected).last{cut->cut.layers.any{it.id==item.id}}
@@ -268,6 +268,7 @@ import kotlinx.coroutines.*
         }
         if(matte)AnimationArtPoints(layer,enabled,::edit)
         AnimationJointEditor(shot,layer,enabled,::edit)
+        AnimationPulseEditor(take,selected,layer,enabled,::edit)
         Row(verticalAlignment=Alignment.CenterVertically){
             Checkbox(layer.light,{edit(layer.copy(light=it))},enabled=enabled)
             Text("Screen blend · light effect")
