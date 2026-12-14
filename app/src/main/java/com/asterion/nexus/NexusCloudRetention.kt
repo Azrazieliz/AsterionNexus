@@ -183,6 +183,33 @@ object NexusCloudRetention{
         }catch(error:Exception){temp.delete();throw error}
     }
 
+    /** A preflighted format adapter may reopen one range of exactly this
+     * registry-backed copy. Do not substitute a different account or copy.
+     * The consumer still has to prove the member bytes, not just the path. */
+    internal fun <T> readSelectedRange(context:Context,item:NexusRegistry.Item,
+                                      expected:NexusRegistry.RemoteLocation,
+                                      block:(ParcelFileDescriptor)->T):T {
+        val registry=NexusRegistry(context)
+        fun current():NexusRegistry.RemoteLocation {
+            val selected=registry.findLocation(item.locationId,item.sha256)?:throw SourceUnavailable()
+            val actual=if(selected.sourceKind=="cloud-verified")registry.exactVerifiedCloudLocation(selected)
+                else registry.evictedLocation(selected)
+            if(actual==null||selected.length!=item.length||selected.sourceKind!=item.sourceKind||
+                selected.accountKey!=item.accountKey||actual.account!=expected.account||actual.fsId!=expected.fsId||
+                actual.path!=expected.path||actual.length!=item.length||actual.sha256!=item.sha256||
+                actual.md5!=expected.md5||expected.sha256!=item.sha256||expected.length!=item.length)
+                throw SourceUnavailable()
+            return actual
+        }
+        val client=requireRemote(context,current())
+        val result=(context.contentResolver.openFileDescriptor(uri(expected),"r")?:throw SourceUnavailable()).use {
+            client.requireScope(expected.account)
+            block(it)
+        }
+        requireRemote(context,current()).requireScope(expected.account)
+        return result
+    }
+
     @JvmStatic fun openExactRemote(context:Context,item:NexusRegistry.Item):ParcelFileDescriptor{
         val remote=NexusRegistry(context).exactVerifiedCloudLocation(item)
             ?:throw SourceUnavailable()

@@ -372,7 +372,9 @@ internal object NexusPhoneReview {
         NexusPhoneBudget.exclusive(c,signal){
             val capability=checkNotNull(store.scopedCapability(profile))
             val route=store.scopedRoute(c,profile,capability)
-            val base=checkNotNull(store.current(c,profile,signal)).binding
+            // A measured whole-file comparison did not certify generic
+            // scoped fallback invocations on that newer package either.
+            val base=store.generalUse(c,checkNotNull(store.current(c,profile,signal)),signal).binding
             var selected=base
             var note="Original "+profile+" edition"
             if(route!=null){

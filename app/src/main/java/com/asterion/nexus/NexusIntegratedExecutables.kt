@@ -598,7 +598,7 @@ internal object NexusIntegratedExecutables {
         if(NexusMeasuredProduction.domain(profile)==null)return null
         return locked(c,profile){dir->routing(dir,state(dir,profile),profile)?.limited}
     }
-    private fun generalUse(c:Context,head:Revision,signal:CancellationSignal):Revision{
+    internal fun generalUse(c:Context,head:Revision,signal:CancellationSignal):Revision{
         val profile=head.binding.profile
         if(NexusMeasuredProduction.domain(profile)==null)return head
         return locked(c,profile){dir->

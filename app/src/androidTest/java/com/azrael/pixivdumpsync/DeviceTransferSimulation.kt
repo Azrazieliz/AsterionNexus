@@ -36,6 +36,7 @@ class DeviceTransferSimulation:Instrumentation() {
     private var cacheRestart=false
     private var liveAdaptive=false
     private var archiveFixture=false
+    private var sevenZipFixture=false
     private var pdfFixture=false
     private var correctionFixture=false
     private var creatorFixture=false
@@ -44,6 +45,7 @@ class DeviceTransferSimulation:Instrumentation() {
         cacheRestart=arguments?.getString("nexus_cache_restart")=="true"
         liveAdaptive=arguments?.getString("nexus_live_adaptive")=="true"
         archiveFixture=arguments?.getString("nexus_archive_fixture")=="true"
+        sevenZipFixture=arguments?.getString("nexus_seven_zip_fixture")=="true"
         pdfFixture=arguments?.getString("nexus_pdf_fixture")=="true"
         correctionFixture=arguments?.getString("nexus_correction_fixture")=="true"
         creatorFixture=arguments?.getString("nexus_creator_fixture")=="true"
@@ -96,6 +98,14 @@ class DeviceTransferSimulation:Instrumentation() {
                 com.asterion.nexus.NexusRar5DecodeTest.verify(targetContext)
                 status("NATIVE_RAR5_FIXTURE_PASS")
                 finish(0,Bundle().apply{putString("result","NATIVE_RAR5_FIXTURE_PASS")})
+            }catch(t:Throwable){reportFailure(t)}
+            return
+        }
+        if(sevenZipFixture){
+            try{
+                com.asterion.nexus.NexusSevenZipDecodeFixture.verify(targetContext)
+                status("NATIVE_7Z_FIXTURE_PASS")
+                finish(0,Bundle().apply{putString("result","NATIVE_7Z_FIXTURE_PASS")})
             }catch(t:Throwable){reportFailure(t)}
             return
         }
