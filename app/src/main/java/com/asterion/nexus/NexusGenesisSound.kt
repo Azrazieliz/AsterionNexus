@@ -175,7 +175,7 @@ internal object NexusGenesisSound {
             check()
             val size=input.channel.size()
             require(size in 1..policy.maximum)
-            val plan=JSONObject(NexusGenesisInput.exact(bytes,6 shl 20))
+            val plan=JSONObject(NexusJournalWire.planText(bytes))
             if(preview&&pair.target.profile!="E05")checkPreview(plan,pair,target.originals,resolver.originals)
             else checkPayload(plan,pair,target.originals,resolver.originals)
             val chunks=plan.getJSONArray("chunks")

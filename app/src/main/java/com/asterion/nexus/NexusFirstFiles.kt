@@ -31,8 +31,8 @@ internal object NexusFirstFiles {
     internal fun constructIntegrated(request:String,s:CancellationSignal)=invokeHost(request,s,false)
     internal fun reviewLocal(request:String,s:CancellationSignal)=invokeHost(request,s,true)
     private fun invokeHost(request:String,s:CancellationSignal,review:Boolean):JSONObject{
-        val raw=p.utf8(request)
-        require(raw.size in 1..8*1024*1024)
+        val raw=if(review)p.utf8(request).also{require(it.size in 1..8*1024*1024)}
+            else NexusJournalWire.stageWire(request)
         s.throwIfCanceled()
         System.loadLibrary("asterion_store")
         System.loadLibrary("nexus_first_files")
@@ -102,7 +102,7 @@ internal object NexusFirstFiles {
     fun readPlan(c:Context,grant:Uri,plan:Uri,s:CancellationSignal):NexusFirstPlan.Plan{
         distinct(c,listOf(grant,plan))
         return NexusFirstPlan.parse(NexusNativeMigration.readText(c,grant,s,128*1024),
-            NexusNativeMigration.readText(c,plan,s,6*1024*1024))
+            NexusNativeMigration.readText(c,plan,s,NexusJournalWire.selectedPlanLimit()))
     }
     private fun distinct(c:Context,inputs:List<Uri>){
         val ids=inputs.map{NexusNativeOutputGrant.identity(c,it)}
@@ -159,8 +159,7 @@ internal object NexusFirstFiles {
             require(selected.length()==plan.sourceBytes){"Select the complete original signed chunk pack"}
             return NexusNativeMigration.pinned(c,signer,s,32){key->
                 require(key.length()==32L){"Exact Ed25519 package signing capability required"}
-                val wire=p.utf8(envelope(plan,selected,key,stage,target))
-                require(wire.size in 1..8*1024*1024)
+                val wire=NexusJournalWire.stageWire(envelope(plan,selected,key,stage,target))
                 s.throwIfCanceled()
                 // Only file descriptors cross this boundary, never key
                 // material. Cancellation after native entry is observed
@@ -250,7 +249,7 @@ internal object NexusFirstFiles {
     fun create(c:Context,plan:NexusFirstPlan.Plan,grant:Uri,lowering:Uri,source:Uri?,signer:Uri?,s:CancellationSignal):JSONObject{
         distinct(c,listOfNotNull(grant,lowering,source,signer))
         require(plan.authoritySha==p.digest(NexusNativeMigration.readText(c,grant,s,128*1024))&&
-            plan.planSha==p.digest(NexusNativeMigration.readText(c,lowering,s,6*1024*1024))){
+            plan.planSha==p.digest(NexusNativeMigration.readText(c,lowering,s,NexusJournalWire.selectedPlanLimit()))){
             "The reviewed authority or lowering changed. Select and review both again."
         }
         require(plan.genesisSha256==null)

@@ -84,7 +84,7 @@ internal class NexusGenesisSoundIssue private constructor(
     fun plan(material:NexusGenesisJournal.Material,key:PublicKey):NexusFirstPlan.Plan{
         require(NexusGenesisInput.sha(material.plan)==prepared.planSha256&&material.lineage.contentEquals(permit.lineage()))
         val plan=NexusFirstPlan.nativePlan(grant,grantSha256,p.hex(key.encoded),p.hex(material.signature),
-            NexusGenesisInput.exact(material.plan,6 shl 20))
+            NexusJournalWire.planText(material.plan))
         require(plan.profile=="E05"&&plan.namespace==prepared.namespace&&plan.operator==permit.pair.operator&&
             plan.planSha==prepared.planSha256&&plan.sourceBytes==prepared.sourceBytes&&
             plan.payload.getJSONArray("chunks").length()==prepared.chunks&&plan.maximum==maximum)

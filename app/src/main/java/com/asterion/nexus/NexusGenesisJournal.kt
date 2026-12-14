@@ -18,7 +18,7 @@ import java.security.MessageDigest
 internal class NexusGenesisJournal(private val base:File) {
     private val ready=child(base,"ready")
     private val pending=child(base,"writing")
-    private val manifest=mapOf("plan" to 6*1024*1024,"lineage" to 256*1024,"plan.sig" to 128,"lineage.sig" to 128)
+    private val manifest=mapOf("plan" to NexusJournalWire.plan,"lineage" to 256*1024,"plan.sig" to 128,"lineage.sig" to 128)
     private val allowed=manifest.keys+"chunks"
     private fun child(parent:File,name:String)=File(parent,name).also{
         require(it.canonicalFile==it&&!Files.isSymbolicLink(it.toPath()))
@@ -32,6 +32,7 @@ internal class NexusGenesisJournal(private val base:File) {
         return file.inputStream().use{stream->
             val size=stream.channel.size()
             require(size in 1..cap.toLong())
+            NexusJournalWire.admit(size.toInt(),cap)
             val data=ByteArray(size.toInt())
             DataInputStream(stream).readFully(data)
             require(stream.read()==-1)

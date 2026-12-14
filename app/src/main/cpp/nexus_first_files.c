@@ -45,9 +45,37 @@ Java_com_asterion_nexus_NexusFirstFiles_close0(JNIEnv *env, jobject receiver, jl
     dlclose(store);
 }
 
+/* Repeat the managed check at the actual JNI transfer, before malloc. A
+ * plan cannot set its own admission. The Files visitor independently meters
+ * shape, allocation and work while the exact control bytes remain live. */
+static int stage_extent(JNIEnv *env, jsize count) {
+    if (count <= 0 || count > (64 << 20)) return 0;
+    jclass type = (*env)->FindClass(env, "java/lang/Runtime");
+    if (!type) return 0;
+    jmethodID runtime = (*env)->GetStaticMethodID(env, type, "getRuntime", "()Ljava/lang/Runtime;");
+    if (!runtime) return 0;
+    jmethodID maximum = (*env)->GetMethodID(env, type, "maxMemory", "()J");
+    if (!maximum) return 0;
+    jmethodID total = (*env)->GetMethodID(env, type, "totalMemory", "()J");
+    if (!total) return 0;
+    jmethodID free_bytes = (*env)->GetMethodID(env, type, "freeMemory", "()J");
+    if (!free_bytes) return 0;
+    jobject vm = (*env)->CallStaticObjectMethod(env, type, runtime);
+    if ((*env)->ExceptionCheck(env) || !vm) return 0;
+    jlong heap = (*env)->CallLongMethod(env, vm, maximum);
+    if ((*env)->ExceptionCheck(env) || heap <= 0) return 0;
+    jlong committed = (*env)->CallLongMethod(env, vm, total);
+    if ((*env)->ExceptionCheck(env) || committed < 0 || committed > heap) return 0;
+    jlong available = (*env)->CallLongMethod(env, vm, free_bytes);
+    if ((*env)->ExceptionCheck(env) || available < 0 || available > committed) return 0;
+    jlong plan = heap / 32;
+    if (plan < (6 << 20)) plan = 6 << 20;
+    return count <= plan + (2 << 20) && count <= (heap - committed + available) / 4;
+}
+
 static jbyteArray stage_file(JNIEnv *env, jbyteArray request, uint64_t ticket, int reviewing) {
     const jsize count = request ? (*env)->GetArrayLength(env, request) : 0;
-    if (count <= 0 || count > (8 << 20))
+    if (reviewing ? (count <= 0 || count > (8 << 20)) : !stage_extent(env, count))
         return failed(env, "First-file construction envelope exceeds its limit");
     void *store = dlopen("libasterion_store.so", RTLD_NOW | RTLD_LOCAL | RTLD_NOLOAD);
     if (!store) return failed(env, "The integrated Files runtime is unavailable");

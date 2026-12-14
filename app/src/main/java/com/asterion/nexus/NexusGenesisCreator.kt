@@ -88,7 +88,7 @@ internal class NexusGenesisCreator private constructor(
         require(pair.digest==NexusGenesisInput.sha(scope)&&target.job==pair.target.job&&resolver.job==pair.resolver.job)
         val seed=NexusGenesisInput.sha(statement)
         fun plan(bytes:ByteArray):JSONObject{
-            val row=JSONObject(NexusGenesisInput.exact(bytes,6 shl 20))
+            val row=JSONObject(NexusJournalWire.planText(bytes))
             require(row.get("schema")=="nexus.first-file-plan/1"&&row.get("profile")=="E09"&&
                 row.get("namespace")==policy.namespace&&row.get("seedObservationSha256")==seed&&
                 p.integer(row,"authorityEpoch",0,Long.MAX_VALUE)==policy.epoch&&row.getJSONArray("dependencies").length()==0)
@@ -110,7 +110,7 @@ internal class NexusGenesisCreator private constructor(
             NexusGenesisJobs.verifyStream(input,size,plan(lowered).getJSONArray("chunks"),true,live)
             Summary(pair.digest,NexusGenesisInput.sha(lowered),seed,size,null)
         }
-        require(material.plan.size in 1..(6 shl 20)&&material.lineage.size in 1..(256 shl 10)&&
+        require(material.plan.size in 1..NexusJournalWire.plan&&material.lineage.size in 1..(256 shl 10)&&
             material.signature.size in 1..128&&material.lineageSignature.size in 1..128)
         val signed=NexusGenesisJournal.Material(material.plan.clone(),material.signature.clone(),
             material.lineage.clone(),material.lineageSignature.clone())

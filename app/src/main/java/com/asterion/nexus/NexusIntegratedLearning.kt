@@ -214,7 +214,7 @@ internal object NexusIntegratedLearning {
                             bytes
                         }
                         signal.throwIfCanceled()
-                        val literal=Json.parseToJsonElement(NexusGenesisInput.exact(plan,6 shl 20)).jsonObject
+                        val literal=Json.parseToJsonElement(NexusJournalWire.planText(plan)).jsonObject
                         require(literal["schema"]==JsonPrimitive("nexus.first-file-plan/1")&&
                             literal["profile"]==JsonPrimitive(profile)&&literal["namespace"]==JsonPrimitive(namespace)&&
                             literal["authorityEpoch"]==JsonPrimitive(epoch)&&literal.getValue("dependencies").jsonArray.isEmpty())

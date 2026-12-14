@@ -304,7 +304,7 @@ internal object NexusGenesisJobs {
             fun checkSource(bytes:ByteArray,input:InputStream,size:Long):Int{
                 current()
                 require(size in 1..maximum&&NexusGenesisInput.sha(bytes)==permit.planSha256)
-                val plan=JSONObject(NexusGenesisInput.exact(bytes,6 shl 20))
+                val plan=JSONObject(NexusJournalWire.planText(bytes))
                 NexusGenesisSound.checkPayload(plan,pair,target.originals,resolver.originals)
                 target.checkEvidence(plan,JSONArray(permit.policy.heldOut.sorted()))
                 val chunks=plan.getJSONArray("chunks")
@@ -537,7 +537,7 @@ internal object NexusGenesisJobs {
         val q=auth.permit
         val plan=run.input.lower(q.namespace,q.epoch,q.maximumSourceBytes,q.preCreatorDigest,out)
         s.throwIfCanceled()
-        NexusGenesisInput.exact(plan,6*1024*1024)
+        NexusJournalWire.planText(plan)
         val lineage=p.utf8(p.canonical(lineage(run,auth,NexusGenesisInput.sha(plan))))
         return NexusGenesisJournal.Material(plan,sign(plan),lineage,sign(lineage))
     }
@@ -547,7 +547,7 @@ internal object NexusGenesisJobs {
         // the owner then confirms this exact lowered plan at Create.
         val q=auth.permit
         val plan=NexusFirstPlan.nativePlan(auth.grant,q.grantSha256,p.hex(auth.operator.encoded),
-            p.hex(material.signature),NexusGenesisInput.exact(material.plan,6*1024*1024))
+            p.hex(material.signature),NexusJournalWire.planText(material.plan))
         require(plan.profile==auth.grant.getString("profile")&&plan.operator==q.operatorSpkiPin&&plan.namespace==q.namespace)
         return plan
     }

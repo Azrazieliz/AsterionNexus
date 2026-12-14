@@ -11,6 +11,34 @@ internal object NexusJournalWire {
         .coerceIn(2L shl 20, 64L shl 20).toInt()
     val request = progress / 2
 
+    /** Mirrors InitialAcquisition.planLimit() and native JournalBudget.plan.
+     * The final 2 MiB of the 64 MiB control ABI are reserved for independent
+     * host fields, not source bytes. Retain the prior 6 MiB plan syntax and
+     * check live headroom separately so a transient refusal is recoverable. */
+    internal fun planWindow(heap:Long):Int {
+        require(heap>0)
+        return (heap/32L).coerceIn(6L shl 20,62L shl 20).toInt()
+    }
+    val plan=planWindow(Runtime.getRuntime().maxMemory())
+    val envelope=Math.addExact(plan,2 shl 20)
+    fun selectedPlanLimit():Int{
+        val vm=Runtime.getRuntime()
+        val available=vm.maxMemory()-(vm.totalMemory()-vm.freeMemory())
+        return minOf(plan.toLong(),available/16).also{
+            if(it<=0L)throw NexusResidentBudget.MemoryPressure()
+        }.toInt()
+    }
+    fun planText(bytes:ByteArray):String {
+        admit(bytes.size,plan,16)
+        return NexusGenesisInput.exact(bytes,plan)
+    }
+    fun stageWire(text:String):ByteArray{
+        // Check before making even the transient UTF-8 copy. The character
+        // count is a lower bound on the encoded byte count.
+        admit(text.length,envelope,8)
+        return NexusCorpusProtocol.utf8(text).also{admit(it.size,envelope,4)}
+    }
+
     fun admit(bytes: Int, limit: Int, copies: Int = 4) {
         require(bytes > 0 && copies > 0)
         if (bytes > limit) throw NexusResidentBudget.MemoryPressure()
