@@ -4,12 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.Paint
 import android.graphics.Rect
-import android.graphics.Typeface
-import android.text.Layout
-import android.text.StaticLayout
-import android.text.TextPaint
 import android.util.AtomicFile
 import org.json.JSONArray
 import org.json.JSONObject
@@ -25,7 +20,6 @@ internal object NexusComicEdition {
     fun supports(mime:String)=mime in setOf("application/vnd.comicbook+zip","application/x-cbz")||NexusRarBook.supported(mime)
     private const val MAX_PIXELS=12_000_000L
     private const val MAX_COMPONENT=240_000
-    private const val MAX_TOTAL=900L*1024*1024
     private data class Line(val id:Int,val text:String,val confidence:Double,val box:Rect)
     private data class Bubble(val box:Rect,val color:Int)
     private fun near(pixel:Int,color:Int,tolerance:Int=15):Boolean=
@@ -132,6 +126,14 @@ internal object NexusComicEdition {
             val canvas=Canvas(out)
             val unresolved=JSONArray()
             val replaced=JSONArray()
+            val mismatch=result.sourceWidth<=0 || result.sourceHeight<=0 ||
+                abs(result.sourceWidth.toLong()*h-result.sourceHeight.toLong()*w)>maxOf(w,h,result.sourceWidth,result.sourceHeight)
+            if(mismatch){
+                unresolved.put(JSONObject().put("reason","OCR geometry does not map to the complete original. No pixels changed."))
+                return out to JSONObject().put("width",w).put("height",h).put("replaced",replaced).put("unresolved",unresolved)
+                    .put("ocr_model",result.modelId).put("ocr_version",result.modelVersion).put("detected",result.boxesDetected)
+                .put("source_language",language)
+            }
             val groups=linkedMapOf<Rect,Pair<Bubble,MutableList<Line>>>()
             val localLines=mutableListOf<Line>()
             val recognized=mutableListOf<Line>()
@@ -209,33 +211,22 @@ internal object NexusComicEdition {
                 val availableWidth=lettering.width()-padding*2
                 val availableHeight=lettering.height()-padding*2
                 if(availableWidth<=0||availableHeight<=0){reject("Insufficient lettering area");continue}
-                val paint=TextPaint(Paint.ANTI_ALIAS_FLAG).apply{color=Color.BLACK;typeface=Typeface.create("sans-serif",Typeface.NORMAL)}
-                var layout:StaticLayout?=null
                 val largest=minOf(96,maxOf(10,lines.map{minOf(it.box.width(),it.box.height())}.average().roundToInt()))
-                for(size in largest downTo 10){
-                    paint.textSize=size.toFloat()
-                    val candidate=StaticLayout.Builder.obtain(text,0,text.length,paint,availableWidth)
-                        .setAlignment(Layout.Alignment.ALIGN_CENTER).setIncludePad(false).setLineSpacing(0f,1.05f).build()
-                    if(candidate.height<=availableHeight&&(0 until candidate.lineCount).all{candidate.getLineWidth(it)<=availableWidth+0.5f}){
-                        layout=candidate;break
+                val layer=NexusComicInk.fit(text,Color.BLACK,lettering,padding,largest,stop)
+                if(layer==null){rejectWording("No verified complete lettering fit",text);continue}
+                layer.use {
+                    for (y in box.top + 1 until box.bottom - 1) {
+                        for (x in box.left + 1 until box.right - 1) {
+                            if (masks.none { it.contains(x, y) }) continue
+                            val fill = restoredFill(box, x, y, pixel)
+                            if (inkOn(pixel(x, y), fill)) out.setPixel(x, y, fill)
+                        }
                     }
+                    layer.apply(canvas)
                 }
-                if(layout==null){rejectWording("English text does not fit",text);continue}
-                for (y in box.top + 1 until box.bottom - 1) {
-                    for (x in box.left + 1 until box.right - 1) {
-                        if (masks.none { it.contains(x, y) }) continue
-                        val fill = restoredFill(box, x, y, pixel)
-                        if (inkOn(pixel(x, y), fill)) out.setPixel(x, y, fill)
-                    }
-                }
-                val saved=canvas.save()
-                canvas.clipRect(lettering)
-                canvas.translate((lettering.left+padding).toFloat(),(lettering.top+(lettering.height()-layout.height)/2).toFloat())
-                layout.draw(canvas)
-                canvas.restoreToCount(saved)
                 val changed = Rect(box).apply { union(lettering) }
                 replaced.put(wordingEvidence().put("english",text).put("rect",rect(changed))
-                    .put("restoration",JSONObject().put("method","enclosed-fill-ink-mask/1")))
+                    .put("lettering",layer.evidence).put("restoration",JSONObject().put("method","enclosed-fill-ink-mask/1")))
             }
 
             // Recover only local predictable backgrounds for OCR regions
@@ -311,30 +302,21 @@ internal object NexusComicEdition {
                     (maxOf(background,inkLum)+0.05)/(minOf(background,inkLum)+0.05)>=4.5
                 }}
                 if(!contrast){reject("English lettering has insufficient local contrast",text);continue}
-                val paint=TextPaint(Paint.ANTI_ALIAS_FLAG).apply{color=ink;typeface=Typeface.create("sans-serif",Typeface.NORMAL)}
-                var layout:StaticLayout?=null
                 val largest=minOf(96,maxOf(10,ordered.map{minOf(it.box.width(),it.box.height())}.average().roundToInt()))
-                for(size in largest downTo 10){
-                    paint.textSize=size.toFloat()
-                    val candidate=StaticLayout.Builder.obtain(text,0,text.length,paint,aw)
-                        .setAlignment(Layout.Alignment.ALIGN_CENTER).setIncludePad(false).setLineSpacing(0f,1.05f).build()
-                    if(candidate.height<=ah&&(0 until candidate.lineCount).all{candidate.getLineWidth(it)<=aw+0.5f}){
-                        layout=candidate;break
+                val layer=NexusComicInk.fit(text,ink,lettering,padding,largest,stop)
+                if(layer==null){reject("No verified complete fit inside the restored area",text);continue}
+                layer.use {
+                    // Do not erase original ink before an actual complete,
+                    // unclipped native glyph raster is available.
+                    for(i in pixels.indices){
+                        if(i%4096==0&&stop())throw InterruptedIOException("Comic edition paused")
+                        if(mask.mask[i])out.setPixel(patch.left+i%pw,patch.top+i/pw,mask.background[i])
                     }
+                    layer.apply(canvas)
                 }
-                if(layout==null){reject("English text does not fit the proven lettering region",text);continue}
-                // No output change occurs until the complete local mask,
-                // translation, fit and contrast checks have passed.
-                for(i in pixels.indices){
-                    if(i%4096==0&&stop())throw InterruptedIOException("Comic edition paused")
-                    if(mask.mask[i])out.setPixel(patch.left+i%pw,patch.top+i/pw,mask.background[i])
-                }
-                val saved=canvas.save()
-                canvas.clipRect(lettering)
-                canvas.translate((lettering.left+padding).toFloat(),(lettering.top+(lettering.height()-layout.height)/2).toFloat())
-                layout.draw(canvas);canvas.restoreToCount(saved)
                 val changed=pad(region,1,w,h)
                 replaced.put(row().put("english",text).put("rect",rect(changed))
+                    .put("lettering",layer.evidence)
                     .put("restoration",JSONObject().put("method",mask.method)
                         .put("period_x",if(mask.periodX>0)mask.periodX else JSONObject.NULL)
                         .put("period_y",if(mask.periodY>0)mask.periodY else JSONObject.NULL)
@@ -346,6 +328,7 @@ internal object NexusComicEdition {
             }
             return out to JSONObject().put("width",w).put("height",h).put("replaced",replaced).put("unresolved",unresolved)
                 .put("ocr_model",result.modelId).put("ocr_version",result.modelVersion).put("detected",result.boxesDetected)
+                .put("source_language",language)
         }catch(e:Throwable){out.recycle();throw e}
     }
     private fun atomic(file:File,bytes:ByteArray){
@@ -375,11 +358,6 @@ internal object NexusComicEdition {
             target.finishWrite(raw)
         }catch(e:Throwable){target.failWrite(raw);throw e}
     }
-    private fun sha(file:File):String=file.inputStream().use{stream->
-        val digest=java.security.MessageDigest.getInstance("SHA-256");val buffer=ByteArray(65536)
-        while(true){val n=stream.read(buffer);if(n<0)break;if(n>0)digest.update(buffer,0,n)}
-        digest.digest().joinToString(""){"%02x".format(it.toInt() and 255)}
-    }
     fun step(context:Context,item:NexusRegistry.Item,work:File,next:Int,language:String,revision:String,
              stop:()->Boolean,translate:(String)->String,checkpoint:(Int,Int)->Unit):File?=
         step(context,item,work,next,language,revision,stop,translate,checkpoint){_,_,_->null}
@@ -393,7 +371,9 @@ internal object NexusComicEdition {
             fun retained(i:Int)=NexusTranslationCheckpoint.retainedPage(File(work,"comic-"+i+".json"),8*1024*1024,stop,{proof->
                 proof.getString("source")==item.sha256&&proof.getString("revision")==revision&&proof.getInt("page")==i&&
                     proof.getInt("width")>0&&proof.getInt("height")>0&&proof.getJSONArray("replaced").length()<=10000&&
-                    proof.getJSONArray("unresolved").length()<=10000
+                    proof.getJSONArray("unresolved").length()<=10000&&
+                    proof.getJSONObject("pixel_readback").getString("type")=="native-png-argb-stripes/1"&&
+                    proof.getJSONObject("pixel_readback").getInt("outside_changes")==0
             },mapOf("sha256" to File(work,"comic-"+i+".png")))
             if(next<count){
                 if(stop())throw InterruptedException()
@@ -403,21 +383,25 @@ internal object NexusComicEdition {
                 try{
                     val input=File.createTempFile("comic-ocr-",".png",context.cacheDir)
                     val ocr=try{
-                        png(original,input,minOf(128L*1024*1024,context.cacheDir.usableSpace-64L*1024*1024),stop)
+                        png(original,input,minOf(128L*1024*1024,NexusPhoneBudget.spendable(context.cacheDir)),stop)
                         input.inputStream().use{NexusBookOcr.recognize(context,it,language)}
                     }finally{AtomicFile(input).delete()}
                     require(ocr.sourceWidth>0&&ocr.sourceHeight>0){"OCR geometry unavailable"}
                     val (rendered,receipt)=render(original,ocr,language,translate,stop){key,source->corrected(next,key,source)}
-                    try{
-                        val page=File(work,"comic-"+next+".png")
-                        val existing=work.listFiles()?.filter{it.name.startsWith("comic-")&&it.name.endsWith(".png")&&it!=page}?.sumOf{it.length()}?:0L
-                        png(rendered,page,minOf(MAX_TOTAL-existing,work.usableSpace-64L*1024*1024),stop)
-                        receipt.put("source",item.sha256).put("revision",revision).put("page",next).put("sha256",sha(page))
-                        val receiptBytes=receipt.toString().toByteArray(Charsets.UTF_8)
-                        require(receiptBytes.size<=8*1024*1024){"Page review evidence exceeds bounded receipt storage"}
-                        atomic(File(work,"comic-"+next+".json"),receiptBytes)
-                        checkpoint(next+1,count)
+                    val page=File(work,"comic-"+next+".png")
+                    val expected=try{
+                        png(rendered,page,NexusPhoneBudget.spendable(work),stop)
+                        NexusComicOutputProof.planned(rendered,stop)
                     }finally{rendered.recycle()}
+                    receipt.put("pixel_readback",NexusComicOutputProof.verify(original,page,receipt,expected,stop))
+                        .put("source",item.sha256).put("revision",revision).put("page",next)
+                        .put("sha256",page.inputStream().use{NexusTranslationCheckpoint.sha(it,stop)})
+                    val receiptBytes=receipt.toString().toByteArray(Charsets.UTF_8)
+                    require(receiptBytes.size<=8*1024*1024&&receiptBytes.size<=NexusPhoneBudget.spendable(work)){
+                        "Page review evidence exceeds available receipt storage"
+                    }
+                    atomic(File(work,"comic-"+next+".json"),receiptBytes)
+                    checkpoint(next+1,count)
                 }finally{original.recycle()}
                 }
                 if(next+1<count)return null
@@ -432,29 +416,61 @@ internal object NexusComicEdition {
                     .put("page_sha256",proof.getString("sha256"))
                     .put("receipt_sha256",File(work,"comic-"+i+".json").inputStream().use{NexusTranslationCheckpoint.sha(it,stop)}))
                 replacements+=proof.getJSONArray("replaced").length();unresolved+=proof.getJSONArray("unresolved").length()
-                total+=page.length()+File(work,"comic-"+i+".json").length()
+                total=Math.addExact(total,Math.addExact(page.length(),File(work,"comic-"+i+".json").length()))
             }
             // Even when every region is unresolved, retain a reviewable
             // independent draft. Never pretend that untouched pages are translated.
-            require(total<=MAX_TOTAL&&work.usableSpace>total+64L*1024*1024){"Insufficient output storage"}
+            val summary=JSONObject().put("status","visual_review_required").put("source",item.sha256)
+                .put("revision",revision).put("receipt_format",2).put("page_count",count)
+                .put("replaced_bubbles",replacements).put("unresolved",unresolved).put("pages",reports)
+                .toString().toByteArray(Charsets.UTF_8)
+            require(summary.size<=32*1024*1024){"Comic review summary exceeds reader budget"}
+            // Retained checkpoints already occupy disk. Account separately
+            // for the final archive and the independent Library intake.
+            val estimate=Math.addExact(total,summary.size.toLong()+(count*2L+1)*512L+4096L)
+            require(estimate<=NexusPhoneBudget.spendable(work)/2){"Insufficient storage for the archive and Library copy"}
             val output=File(work,"edition.cbz")
             ZipOutputStream(BufferedOutputStream(FileOutputStream(output))).use{zip->
+                fun copy(file:File,name:String){
+                    // PNG is already compressed. Stored entries permit an
+                    // exact peak bound without another compressed buffer.
+                    val crc=java.util.zip.CRC32()
+                    val bytes=ByteArray(65536)
+                    val length=file.length()
+                    fun pass(write:Boolean)=file.inputStream().use { input->
+                        var copied=0L
+                        while(true){
+                            if(stop()||Thread.currentThread().isInterrupted)throw InterruptedException()
+                            val n=input.read(bytes)
+                            if(n<0)break
+                            check(n>0&&n<=length-copied)
+                            if(write)zip.write(bytes,0,n)else crc.update(bytes,0,n)
+                            copied+=n
+                        }
+                        check(copied==length)
+                    }
+                    pass(false)
+                    val member=ZipEntry(name).apply{method=ZipEntry.STORED;size=length;compressedSize=length}
+                    member.crc=crc.value
+                    zip.putNextEntry(member);pass(true);zip.closeEntry()
+                }
                 for(i in 0 until count){
-                    if(stop())throw InterruptedException()
-                    val name=String.format(java.util.Locale.ROOT,"%05d.png",i+1)
-                    zip.putNextEntry(ZipEntry(name));File(work,"comic-"+i+".png").inputStream().use{it.copyTo(zip)};zip.closeEntry()
-                    zip.putNextEntry(ZipEntry("nexus-review/pages/"+String.format(java.util.Locale.ROOT,"%05d.json",i+1)))
-                    File(work,"comic-"+i+".json").inputStream().use{it.copyTo(zip)};zip.closeEntry()
+                    val index=String.format(java.util.Locale.ROOT,"%05d",i+1)
+                    copy(File(work,"comic-"+i+".png"),index+".png")
+                    copy(File(work,"comic-"+i+".json"),"nexus-review/pages/"+index+".json")
                 }
                 zip.putNextEntry(ZipEntry("nexus-review.json"))
-                zip.write(JSONObject().put("status","visual_review_required").put("source",item.sha256)
-                    .put("revision",revision).put("receipt_format",2).put("page_count",count)
-                    .put("replaced_bubbles",replacements).put("unresolved",unresolved).put("pages",reports).toString().toByteArray(Charsets.UTF_8))
+                zip.write(summary)
                 zip.closeEntry()
             }
-            val plan=NexusZipExtraction.inspect(output)
+            require(output.length()<=NexusPhoneBudget.spendable(work)){"The storage reserve changed before Library intake"}
+            val plan=NexusZipExtraction.open(output){stop()}.use{it.plan}
             require(plan.files.size==count*2+1){"Comic archive incomplete"}
             ZipFile(output).use{zip->
+                val index=zip.getEntry("nexus-review.json")?:error("Comic review summary missing")
+                require(index.size==summary.size.toLong()&&zip.getInputStream(index).use{
+                    NexusTranslationCheckpoint.sha(it,stop)
+                }==summary.inputStream().use{NexusTranslationCheckpoint.sha(it,stop)}){"Comic review summary mismatch"}
                 for(i in 0 until count){
                     if(stop())throw InterruptedException()
                     val entry=zip.getEntry(String.format(java.util.Locale.ROOT,"%05d.png",i+1))?:error("Comic page missing")

@@ -19,7 +19,7 @@ internal object NexusVisualKnowledge {
     private val files=NexusKnowledgeFiles
     private val p=NexusCorpusProtocol
     private val roles=mapOf("K01" to "CharacterRegions","K05" to "ArtistContrast","K06" to "Motion","K03" to "Layout","K04" to "Tone","K02" to "Affine")
-    private fun writingRelations(value:JSONObject?):Boolean=value!=null&&
+    internal fun writingRelations(value:JSONObject?):Boolean=value!=null&&
         ((value.optJSONArray("rules")?.length()?:0)>0||
             (value.optJSONObject("semanticMemory")?.optJSONObject("signatures")?.length()?:0)>0)
     fun accepts(row:JSONObject,consumer:String):Boolean{
@@ -30,7 +30,7 @@ internal object NexusVisualKnowledge {
             "E01","E02"->row.optString("profile") in setOf("K01","K02","K03","K04")
             "E03"->row.optString("profile") in setOf("K02","K03","K04")
             "E04"->row.optString("profile") in setOf("K01","K02","K03","K04","K06")
-            "E07"->writingRelations(row.optJSONObject("comparison")?.optJSONObject("relations"))
+            "E07"->row.optBoolean("writingRelations")||writingRelations(row.optJSONObject("comparison")?.optJSONObject("relations"))
             "E05"->row.optString("profile")=="K05"
             "E09"->row.optString("profile") in roles
             else->false
@@ -110,6 +110,7 @@ internal object NexusVisualKnowledge {
         val options=p.copy(admission.trust).put("compute",true).put("edit",false)
             .put("revision",pin.revision).put("preservedBaselineSha256",pin.sha)
         NexusNativeTaskOptions.applyOpeningGrant(options,admission)
+        NexusResidentBudget.requireOpening(c,options)
         return NativePackage.openEmbedded(target,options.toString(),NexusNativeHost.workspaceLibrary(c)).use{native->
             signal.setOnCancelListener(native::cancel)
             try{signal.throwIfCanceled();block(native)}finally{signal.setOnCancelListener(null)}
@@ -285,6 +286,13 @@ internal object NexusVisualKnowledge {
             }
             Study(data,rule)
         }
+    }
+
+    /** Comparison lives in the signed study, not a large duplicate in
+     * each history row. Historical rows retain their original projection. */
+    fun evaluation(c:Context,row:JSONObject,signal:CancellationSignal):JSONObject{
+        val exact=files.metadata(c,files.binding(row))
+        return study(c,exact,signal).record.getJSONObject("evaluation")
     }
 
     // Walk exact revisions, never the latest head. Reopen sequentially to
@@ -642,34 +650,21 @@ internal object NexusVisualKnowledge {
         }
         progress(if(type=="K05")"Comparing spectral differences against matched controls" else if(type=="K06")"Tracking displacement and estimating action phases" else "Fitting and comparing visual mechanisms")
         val written=previous?.optJSONArray("written")?:JSONArray()
-        require(written.length()+documents.size<=24){"Up to 24 written originals per Knowledge file"}
-        fun observation(uri:Uri,maximum:Int):JSONObject{
-            val out=java.io.ByteArrayOutputStream()
-            checkNotNull(c.contentResolver.openInputStream(uri)).use{stream->
-                val block=ByteArray(4096)
-                while(true){
-                    signal.throwIfCanceled()
-                    val count=stream.read(block)
-                    if(count<0)break
-                    require(out.size()+count<=maximum){"File exceeds ${maximum/1024} KiB"}
-                    out.write(block,0,count)
-                }
+        if(written.length()>0||documents.isNotEmpty()){
+            require(type in setOf("K01","K02","K03"))
+            val grant=NexusWrittenStudyAllowance.open(c,creator.admission,written,signal)
+            for((i,uri) in documents.withIndex()){
+                if(i%16==0)NexusPhoneBudget.ready(c,signal)
+                progress("Reading complete observation ${i+1} of ${documents.size}")
+                written.put(grant.append(c,uri,signal))
             }
-            val raw=out.toByteArray()
-            val text=raw.toString(Charsets.UTF_8)
-            require(text.isNotBlank()&&p.utf8(text).contentEquals(raw)){"Use nonempty UTF-8 observations"}
-            return JSONObject().put("text",text).put("sha256",p.digest(text))
-        }
-        for((i,uri) in documents.withIndex()){
-            progress("Reading written observation ${i+1} of ${documents.size}")
-            written.put(observation(uri,8192))
         }
         val meshes=previous?.optJSONArray("meshes")?:JSONArray()
         if(shapes.isNotEmpty()){
             require(type=="K02"&&meshes.length()+shapes.size in setOf(6,8,10,12)){"Supply 3–6 paired OBJ examples in total"}
             for((i,uri) in shapes.withIndex()){
                 progress("Reading paired geometry ${i+1} of ${shapes.size}")
-                meshes.put(observation(uri,32768))
+                meshes.put(NexusWrittenStudyAllowance.read(c,uri,32768,signal,"Paired OBJ exceeds 32 KiB").first)
             }
         }
         val namespace=prior?.getString("namespace")?:UUID.randomUUID().toString()
@@ -688,6 +683,7 @@ internal object NexusVisualKnowledge {
             request.put("identity",original.getString("title")).put("predecessor",JSONObject()
                 .put("profile","K01").put("namespace",namespace).put("revision",original.getString("revision")))
         }else predecessor?.let{request.put("predecessor",it.rule)}
+        NexusPhoneBudget.ready(c,signal)
         val raw=read(c,creator.binding,signal){it.request(request.toString())}
         val candidate=Json.parseToJsonElement(raw).jsonObject.toMutableMap()
         require(candidate.getValue("namespace").jsonPrimitive.content==namespace&&candidate.getValue("derivative").jsonPrimitive.content==type)

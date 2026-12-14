@@ -177,7 +177,8 @@ internal object NexusKnowledgeFiles {
             val candidate=value["nativeCandidate"] as? JsonObject?:value
             // Partial symbolic plans are never converted to descriptive files.
             if(!candidate.containsKey("records")||!candidate.containsKey("exports"))continue
-            materialize(c,producer,candidate,raw,signal,delivery=delivery)
+            materialize(c,producer,candidate,raw,signal,delivery=delivery,
+                proposal=ProposalSpan(i,p.digest(record.toString())))
         }
     }
     fun resolve(c:Context,namespace:String,sha:String):JSONObject{
@@ -193,7 +194,12 @@ internal object NexusKnowledgeFiles {
     private fun knowledgeOpening(creator:NexusNativeTaskOptions.Admission,trust:JSONObject,size:Long):JSONObject{
         val limits=NexusNativeTaskOptions.defaultResources()
         val standard=limits.getLong("output_bytes")
-        limits.put("read_bytes",maxOf(limits.getLong("read_bytes"),Math.multiplyExact(size,4L)))
+        val reads=Math.multiplyExact(size,4L)
+        limits.put("read_bytes",maxOf(limits.getLong("read_bytes"),reads))
+        // Whole byte preservation, signed closure, semantic traversal and
+        // readback are charged separately. Derive this from actual retained
+        // bytes only; never convert an output ceiling into extra work.
+        limits.put("work",maxOf(limits.getLong("work"),Math.addExact(Math.multiplyExact(reads,2L),100_000_000L)))
         for(field in limits.keys().asSequence().toList()){
             limits.put(field,minOf(limits.getLong(field),creator.resources.getLong(field)))
         }
@@ -208,9 +214,12 @@ internal object NexusKnowledgeFiles {
             .put("maximumScratchStorageBytes",minOf(standard,creator.maximumScratchStorageBytes))
             .put("maximumScratchWriteBytes",minOf(standard,creator.maximumScratchWriteBytes))
     }
+    data class ProposalSpan(val ordinal:Int,val digest:String)
     fun materialize(c:Context,producer:NexusPrivateReviewSource.Binding,literal:JsonObject,receipt:String,
                     signal:CancellationSignal=CancellationSignal(),parents:JSONArray?=null,
-                    delivery:NexusIntegratedResults.Delivery=NexusIntegratedResults.Delivery(producer)):JSONObject{
+                    delivery:NexusIntegratedResults.Delivery=NexusIntegratedResults.Delivery(producer),
+                    proposal:ProposalSpan?=null):JSONObject{
+        if(proposal!=null)require(parents==null&&proposal.ordinal in 0 until 256&&p.sha.matches(proposal.digest))
         require(producer.kind=="integrated"&&producer.profile=="E09")
         val candidate=JSONObject(literal.toString())
         val namespace=candidate.getString("namespace");val profile=candidate.getString("derivative")
@@ -321,6 +330,8 @@ internal object NexusKnowledgeFiles {
                         .put("project",delivery.project.orEmpty())
                         .put("qualityAccepted",false).put("previousRevision",expected?:JSONObject.NULL)
                     row.put("manifestChunk",manifest).put("producerSha256",producer.sha)
+                    if(proposal!=null)row.put("proposalId",delivery.outputId).put("proposalOrdinal",proposal.ordinal)
+                        .put("proposalSha256",proposal.digest).put("resultSha256",p.digest(receipt))
                     if(extension){
                         val source=checkNotNull(old)
                         row.put("title",source.getString("title")).put("vocalEvidence",source.optBoolean("vocalEvidence"))
@@ -335,6 +346,17 @@ internal object NexusKnowledgeFiles {
                         val study=actual.getJSONObject("payload").getJSONObject("data").getJSONObject("visualStudy")
                         if(profile=="K05")row.put("artist",study.getJSONArray("originals").getJSONObject(1).getString("attribution"))
                         row.put("visual",true).put("title",study.getString("instruction")).put("comparison",study.getJSONObject("evaluation"))
+                    }
+                    // Listings, history, dependency pins and selection all
+                    // reopen the same immutable signed record. Avoid saving
+                    // full comparison graphs twice more as control records.
+                    val comparison=if(parents!=null)row.getJSONObject("comparison") else null
+                    if(comparison!=null){
+                        row.remove("comparison")
+                        val graph=comparison.optJSONObject("relations")
+                        row.put("writingRelations",NexusVisualKnowledge.writingRelations(graph))
+                            .put("writtenCount",graph?.optJSONArray("originals")?.length()?:0)
+                        if(profile=="K06")row.put("clockHz",comparison.getJSONObject("motion").getInt("clockHz"))
                     }
                     signal.throwIfCanceled()
                     row.put("created",System.currentTimeMillis()).put("previousSha",old?.getString("sha256")?:"")
@@ -356,6 +378,7 @@ internal object NexusKnowledgeFiles {
                     NexusResultIndex.published(c){listOf(NexusResultIndex.knowledge(row))}
                     if(old==null)save(head,row)
                     row.put("selected",old==null)
+                    if(comparison!=null)row.put("comparison",comparison)
                     row
                 }
             }finally{stage.delete()}

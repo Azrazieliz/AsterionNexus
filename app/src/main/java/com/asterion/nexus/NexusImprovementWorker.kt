@@ -45,6 +45,15 @@ internal class NexusImprovementWorker(c:Context,params:WorkerParameters):Worker(
             require(NexusCorpusProtocol.uuid.matches(id))
             return "nexus-improvement-$id"
         }
+        /** The signed host state and WorkManager enqueue are not one disk
+         * transaction. Restore only still-live opt-ins, without replacing a
+         * running worker or resetting its interval on every application boot. */
+        fun recover(c:Context):List<String> = NexusIntegratedExecutables.profiles.mapNotNull{profile->
+            try{
+                NexusImprovementCampaign.backgroundId(c,profile)?.let{schedule(c,profile,it)}
+                null
+            }catch(_:Exception){profile}
+        }
         fun schedule(c:Context,profile:String,id:String){
             require(profile in NexusIntegratedExecutables.profiles)
             val work=PeriodicWorkRequestBuilder<NexusImprovementWorker>(15,TimeUnit.MINUTES)
@@ -52,9 +61,12 @@ internal class NexusImprovementWorker(c:Context,params:WorkerParameters):Worker(
                 .setConstraints(Constraints.Builder().setRequiresCharging(true)
                     .setRequiresBatteryNotLow(true).setRequiresStorageNotLow(true).build())
                 .build()
-            WorkManager.getInstance(c).enqueueUniquePeriodicWork(key(id),ExistingPeriodicWorkPolicy.UPDATE,work)
+            WorkManager.getInstance(c).enqueueUniquePeriodicWork(key(id),ExistingPeriodicWorkPolicy.KEEP,work)
                 .result.get()
         }
         fun stop(c:Context,id:String){WorkManager.getInstance(c).cancelUniqueWork(key(id))}
+        fun stopAndAwait(c:Context,id:String){
+            WorkManager.getInstance(c).cancelUniqueWork(key(id)).result.get(5,TimeUnit.SECONDS)
+        }
     }
 }

@@ -7,7 +7,8 @@ import org.json.JSONObject
  * or claim reconstruction of hidden artwork. */
 internal object NexusComicReviewPolicy{
     fun regionKey(source:String,geometry:String)=NexusLorePolicy.digest(source.length.toString()+":"+source+":"+geometry)
-    fun validWording(text:String)=text.isNotBlank()&&text.length<=8192&&!NexusTranslationQueue.hasCjk(text)
+    fun validWording(text:String)=text.isNotBlank()&&text.length<=8192&&!NexusTranslationQueue.hasCjk(text)&&
+        Charsets.UTF_8.newEncoder().canEncode(text)&&text.none{it.isISOControl()||it.category==CharCategory.FORMAT}
     data class Correction(val page:Int,val key:String,val source:String,val english:String)
     class Corrections(rows:List<Correction>){
         private val values=rows.sortedWith(compareBy<Correction>{it.page}.thenBy{it.key})
@@ -20,7 +21,8 @@ internal object NexusComicReviewPolicy{
     }
     data class Bounds(val left:Int,val top:Int,val right:Int,val bottom:Int)
     data class Entry(val key:String,val source:String,val english:String,val reason:String,
-                     val bounds:Bounds?,val editable:Boolean,val replaced:Boolean)
+                     val bounds:Bounds?,val editable:Boolean,val replaced:Boolean,
+                     val fontPx:Int?=null,val changedPixels:Long?=null)
     private fun bounds(value:JSONArray?,width:Int,height:Int):Bounds?{
         if(value==null||value.length()!=4)return null
         val b=Bounds(value.getInt(0),value.getInt(1),value.getInt(2),value.getInt(3))
@@ -29,7 +31,7 @@ internal object NexusComicReviewPolicy{
     fun entries(receipt:JSONObject):List<Entry>{
         val w=receipt.getInt("width");val h=receipt.getInt("height")
         require(w>0&&h>0)
-        return buildList{
+        val entries=buildList{
             for(kind in listOf("replaced","unresolved")){
                 val rows=receipt.getJSONArray(kind)
                 require(rows.length()<=10000)
@@ -44,9 +46,36 @@ internal object NexusComicReviewPolicy{
                         geometry!=null&&key==regionKey(source,geometry.toString())
                     val id=if(editable)key else NexusLorePolicy.digest(kind+":"+i+":"+row.toString())
                     add(Entry(id,source,english,row.optString("reason",if(kind=="replaced")"Reconstructed lettering" else "Unresolved region"),
-                        b,editable,kind=="replaced"))
+                        b,editable,kind=="replaced",
+                        row.optJSONObject("lettering")?.optInt("font_px")?.takeIf{it>0},
+                        row.optLong("changed_pixels",0L).takeIf{it>0}))
                 }
             }
         }
+        return ordered(entries,receipt.optString("source_language"))
+    }
+
+    /** Prefer spatial neighbors over showing all replacements before all
+     * abstentions. Legacy receipts without language retain their old order.
+     * This is review navigation; it does not certify semantic panel order. */
+    fun ordered(entries:List<Entry>,language:String):List<Entry>{
+        if(language!="ja" && language!="ko")return entries
+        val sorted=entries.filter{it.bounds!=null}.sortedBy{it.bounds!!.top}
+        val out=ArrayList<Entry>(entries.size)
+        var first=0
+        while(first<sorted.size){
+            val anchor=sorted[first].bounds!!
+            val band=anchor.top+(anchor.bottom-anchor.top)/2
+            var after=first+1
+            while(after<sorted.size && sorted[after].bounds!!.top<=band)after++
+            val group=sorted.subList(first,after)
+            out.addAll(group.sortedWith(compareBy<Entry>{
+                val box=it.bounds!!
+                if(language=="ja")-box.right else box.left
+            }.thenBy{it.bounds!!.top}))
+            first=after
+        }
+        out.addAll(entries.filter{it.bounds==null})
+        return out
     }
 }

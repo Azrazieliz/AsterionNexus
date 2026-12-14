@@ -49,6 +49,8 @@ internal object NexusIntegratedResults {
      * later object fails and the observer falls back to retaining the raw
      * result. Never take the producer or numerical allowance from its JSON. */
     class Delivery(private val owner:NexusPrivateReviewSource.Binding,val project:String?=null){
+        // Assigned before Knowledge publication; not a claim that either publication succeeded.
+        val outputId:String=UUID.randomUUID().toString()
         var knowledgeBytes=0L
             private set
         private var ceiling=Long.MAX_VALUE
@@ -91,7 +93,7 @@ internal object NexusIntegratedResults {
         signal.throwIfCanceled()
         require(pin.kind=="integrated"&&pin.profile in NexusIntegratedExecutables.profiles&&raw.length<=METADATA&&p.utf8(raw).size<=METADATA)
         val output=JSONObject(raw)
-        val id=UUID.randomUUID().toString()
+        val id=delivery.outputId
         val maximum=delivery.remaining(c,pin)
         val directory=File(root(c),"pending-$id");check(directory.mkdir())
         val files=JSONArray()
@@ -219,6 +221,7 @@ internal object NexusIntegratedResults {
                 .put("retention",JSONObject().put("schema","nexus.edition-output/1")
                     .put("maximum",maximum).put("written",maximum-left).put("knowledgeBytes",delivery.knowledgeBytes))
                 .put("qualityAccepted",false).put("knowledgeFile",false)
+            if(pin.profile=="E09")receipt.put("resultSha256",p.digest(raw))
             val bytes=p.utf8(receipt.toString());require(bytes.size<=8*1024*1024)
             signal.throwIfCanceled()
             publish(c,directory,id,bytes)
@@ -228,14 +231,17 @@ internal object NexusIntegratedResults {
      * object per page. Always verify its digest and original object ID.
      * Legacy documents have no index and were capped at one metadata window. */
     class ObservationPages internal constructor(private val source:File,private val size:Long,
-                                               private val spans:JSONArray?,private val handles:JSONArray?){
+                                               private val spans:JSONArray?,private val handles:JSONArray?,
+                                               private val owner:Saved?=null,private val resultSha:String?=null){
         val count=spans?.length()?:1
-        fun read(page:Int,signal:CancellationSignal):JSONArray {
+        data class Verified(val records:JSONArray,val origin:String?)
+        fun read(page:Int,signal:CancellationSignal)=verified(page,signal).records
+        fun verified(page:Int,signal:CancellationSignal):Verified {
             signal.throwIfCanceled()
             require(page in 0 until count&&source.length()==size)
             if(spans==null){
                 require(size in 1..METADATA)
-                return JSONObject(source.readText()).getJSONArray("records")
+                return Verified(JSONObject(source.readText()).getJSONArray("records"),null)
             }
             val span=spans.getJSONObject(page)
             val n=p.integer(span,"bytes",1,METADATA)
@@ -246,7 +252,9 @@ internal object NexusIntegratedResults {
             require(p.hex(MessageDigest.getInstance("SHA-256").digest(bytes))==span.getString("sha256"))
             val record=JSONObject(bytes.toString(Charsets.UTF_8))
             require(record.getString("id")==checkNotNull(handles).getJSONObject(page).getString("object"))
-            return JSONArray().put(record)
+            val origin=if(owner==null||resultSha==null)null else
+                NexusProposal.origin(owner,page,span.getString("sha256"),resultSha)
+            return Verified(JSONArray().put(record),origin)
         }
     }
     fun observations(c:Context,saved:Saved,signal:CancellationSignal):ObservationPages {
@@ -263,7 +271,7 @@ internal object NexusIntegratedResults {
         val spans=file.optJSONArray("recordSpans")
         val handles=receipt.getJSONObject("nativeResult").optJSONArray("objects")
         if(spans!=null)require(spans.length() in 1..256&&spans.length()==handles?.length())
-        return ObservationPages(source,saved.bytes,spans,handles)
+        return ObservationPages(source,saved.bytes,spans,handles,saved,receipt.opt("resultSha256") as? String)
     }
     fun retainMask(c:Context,pin:NexusPrivateReviewSource.Binding,mask:JSONObject,provenance:JSONObject,signal:CancellationSignal,project:String?=null){
         require(pin.profile=="E08")

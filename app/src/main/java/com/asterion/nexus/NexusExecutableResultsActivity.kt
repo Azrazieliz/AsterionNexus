@@ -335,6 +335,7 @@ class NexusExecutableResultsActivity:ComponentActivity(){
                         if(profile=="E06"&&file.mime=="audio/wav"&&file.name.startsWith("Voice · "))NexusVoiceReview(applicationContext,file)
                         if(profile=="E07"&&file.mime=="text/plain")WritingEvidence(applicationContext,file)
                         if(profile=="E08"&&file.mime=="application/json")IdentificationEvidence(applicationContext,file)
+                        if(profile=="E09"&&file.mime=="application/json")NexusProposalReview(file)
                         Row{
                             TextButton(enabled=!busy&&pending==null,onClick={
                                 busy=true

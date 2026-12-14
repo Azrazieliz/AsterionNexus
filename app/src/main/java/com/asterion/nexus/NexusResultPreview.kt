@@ -65,8 +65,10 @@ private fun inspectObservation(c:Context,f:Artifact,signal:CancellationSignal):S
     val kind=observed.optString("type").takeIf{it.matches(Regex("[a-zA-Z0-9._/-]{1,80}"))}
     val count=if(pages.count>1)pages.count else rows.length()
     val fields=observed.keys().asSequence().filter{it.matches(Regex("[a-zA-Z][a-zA-Z0-9._-]{0,48}"))}.take(8).toList()
-    if(f.profile=="E09")return Sample("Creator proposal · $count retained records · not issued Knowledge",
-        text=listOfNotNull(kind,fields.joinToString(" · ").ifBlank{null}).joinToString("\n"))
+    if(f.profile=="E09"){
+        val summary=NexusCreatorObservation.inspect(observed)
+        return Sample(summary.title+" · $count retained records · not issued Knowledge",text=summary.lines.joinToString("\n"))
+    }
     val grid=observed.optJSONObject("maskLogits")?:observed.optJSONObject("observations")?.optJSONObject("mask_logits")
     if(grid==null)return Sample("Identification · $count records · no canonical update",
         text=listOfNotNull(kind,fields.joinToString(" · ").ifBlank{null}).joinToString("\n"))

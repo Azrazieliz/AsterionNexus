@@ -50,7 +50,7 @@ internal object NexusRasterEdition{
     }
     internal interface Pages:Closeable{val count:Int;fun page(i:Int):Bitmap}
     internal fun open(context:Context,item:NexusRegistry.Item,native:Boolean=false):Pages{
-        val uri=NexusLibraryProvider.uriFor(context,item.sha256)
+        val uri=NexusLibraryProvider.uriForItem(context,item)
         if(item.mime=="application/pdf"){
             val fd=context.contentResolver.openFileDescriptor(uri,"r")?:error("PDF original unavailable")
             val pdf=try{PdfRenderer(fd)}catch(e:Exception){fd.close();throw e}

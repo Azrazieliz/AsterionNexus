@@ -63,28 +63,25 @@ internal object NexusSceneGoals {
             val relations=rule.optJSONObject("relations")?:continue
             val geometry=relations.optJSONObject("geometry")?:continue
             require(!geometry.getBoolean("canonical")&&!relations.getBoolean("canonical"))
-            val sources=relations.getJSONArray("originals")
-            require(sources.length() in 3..24)
+            val count=NexusObservedSources.population(relations)
             for(status in listOf("active","unresolved")){
                 val group=geometry.getJSONArray(status)
                 for(j in 0 until group.length()){
                     val row=group.getJSONObject(j)
                     val terms=row.getJSONArray("terms")
+                    val contrary=NexusObservedSources.opposed(row,count,status=="active")
                     val a=names.indexOf(terms.getString(0));val z=names.indexOf(terms.getString(2))
                     if(a<0||z<0)continue
                     val op=terms.getString(1)
                     require(a!=z&&op in setOf("left","above","inside","larger","touch","focus"))
-                    val positive=row.getInt("support")
-                    val reverse=row.getInt("opposing")
-                    require(positive in 1 until (1 shl sources.length())&&reverse in 0 until (1 shl sources.length()))
                     val key=Triple(a,op,z)
                     if(status=="active"){
-                        require(Integer.bitCount(positive)>=3&&reverse==0)
                         proposals.getOrPut(key){mutableListOf()}.add(rule.getString("revision"))
                     }
-                    if(reverse!=0)proposals.getOrPut(key){mutableListOf()}
+                    if(contrary)proposals.getOrPut(key){mutableListOf()}
                     evidence.put(JSONObject().put("terms",terms).put("status",status).put("revision",rule.getString("revision"))
-                        .put("support",positive).put("opposing",reverse))
+                        .put("sourceCount",count).put("support",row.get("support")).put("opposing",row.get("opposing"))
+                        .put("unconfirmed",row.get("unconfirmed")))
                 }
             }
         }

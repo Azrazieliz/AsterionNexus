@@ -85,6 +85,7 @@ internal object NexusControlKnowledge {
         require(p.uuid.matches(origin.getString("namespace"))&&origin.get("namespace")==row.get("producer")&&
             origin.get("revision")==row.get("producerRevision")&&origin.get("sha256")==row.get("producerSha256"))
         for(k in listOf("revision","sha256","resultSha256"))require(p.sha.matches(origin.getString(k)))
+        if(row.has("proposalId")||row.has("resultSha256"))require(origin.get("resultSha256")==row.get("resultSha256"))
     }
 
     internal fun admission(report:JSONObject,metadata:JSONObject):String{

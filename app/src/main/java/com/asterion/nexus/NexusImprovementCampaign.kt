@@ -25,6 +25,7 @@ internal object NexusImprovementCampaign {
     private const val WEEK=7L*24*60*60*1000
     private val store=NexusIntegratedExecutables
     private val p=NexusCorpusProtocol
+    private class Busy:IllegalStateException("An improvement action is running. Stop it or wait for the next checkpoint.")
     private class Gate{
         val busy=AtomicBoolean(false)
         val dirty=AtomicBoolean(false)
@@ -43,16 +44,15 @@ internal object NexusImprovementCampaign {
     // this same short transaction; AtomicFile is not a concurrent reader.
     private fun <T> transaction(c:Context,profile:String,operation:(AtomicFile,JSONObject?)->T):T {
         val guard=guards.getValue(profile)
-        val message="An improvement action is running. Stop it or wait for the next checkpoint."
         // Only a short UI read can hold this monitor. Never wait here
         // for an acquisition, comparison, or another lease holder.
-        synchronized(guard){check(guard.busy.compareAndSet(false,true)){message}}
+        synchronized(guard){if(!guard.busy.compareAndSet(false,true))throw Busy()}
         try{
             val f=file(c,profile)
             val lock=File(directory(c),"$profile.lock")
             require(lock.canonicalFile==lock)
             return RandomAccessFile(lock,"rw").use{channel->
-                checkNotNull(channel.channel.tryLock()){message}.use{
+                (channel.channel.tryLock()?:throw Busy()).use{
                     val state=NexusPhoneReview.load(f)
                     if(state!=null)require(state.getString("schema")==SCHEMA&&
                         state.getString("profile")==profile&&p.uuid.matches(state.getString("id")))
@@ -150,39 +150,58 @@ internal object NexusImprovementCampaign {
         if(background)NexusImprovementWorker.schedule(c,profile,nextId)
         return result
     }
-    fun close(c:Context,profile:String,id:String):String {
-        NexusImprovementWorker.stop(c,id)
-        val closed=store.learningLease(c,profile){
+    private fun <T> joinBoundary(signal:CancellationSignal,action:()->T):T{
+        val deadline=android.os.SystemClock.elapsedRealtime()+5000L
+        while(true){
+            signal.throwIfCanceled()
+            try{return action()}
+            catch(e:IllegalStateException){
+                if(e !is Busy&&e.message!="This intelligence is already learning")throw e
+                if(android.os.SystemClock.elapsedRealtime()>=deadline)throw e
+                Thread.sleep(75)
+            }
+        }
+    }
+    fun close(c:Context,profile:String,id:String,signal:CancellationSignal):String {
+        NexusImprovementWorker.stopAndAwait(c,id)
+        return joinBoundary(signal){
+            store.learningLease(c,profile){
+                transaction(c,profile){file,row->
+                    val s=checkNotNull(current(row))
+                    require(s.getString("id")==id)
+                    signal.throwIfCanceled()
+                    save(file,s,"closed","Campaign closed. Signed checkpoints, trials and existing routes were kept.")
+                }
+            }
+        }
+    }
+
+    fun setBackground(c:Context,profile:String,id:String,allowed:Boolean,signal:CancellationSignal):String {
+        // Work cancellation signals the active native slice; only after it
+        // relinquishes the campaign lease can a signed opt-out take effect.
+        if(!allowed)NexusImprovementWorker.stopAndAwait(c,id)
+        val updated=joinBoundary(signal){
             transaction(c,profile){file,row->
                 val s=checkNotNull(current(row))
                 require(s.getString("id")==id)
-                save(file,s,"closed","Campaign closed. Signed checkpoints, trials and existing routes were kept.")
+                if(allowed)live(s)
+                signal.throwIfCanceled()
+                save(file,s.put("background",allowed),s.getString("phase"),s.getString("message"))
             }
-        }
-        return closed
-    }
-
-    fun setBackground(c:Context,profile:String,id:String,allowed:Boolean):String {
-        // Cancel a running slice first so it relinquishes its producer lease.
-        // The signed switch is still required: a stale queue is not a grant.
-        if(!allowed)NexusImprovementWorker.stop(c,id)
-        val updated=transaction(c,profile){file,row->
-            val s=checkNotNull(current(row))
-            require(s.getString("id")==id)
-            if(allowed)live(s)
-            save(file,s.put("background",allowed),s.getString("phase"),s.getString("message"))
         }
         if(allowed)NexusImprovementWorker.schedule(c,profile,id)
         return updated
     }
 
-    /** A stale locator from WorkManager must never authorize another campaign. */
-    fun ownsBackground(c:Context,profile:String,id:String):Boolean=transaction(c,profile){_,row->
-        val s=current(row)?:return@transaction false
-        if(s.getString("id")!=id||!s.optBoolean("background"))return@transaction false
+    /** A stale worker locator never authorizes another campaign. Use the
+     * signed state, not the UI's cached snapshot, for boot re-enrollment. */
+    fun backgroundId(c:Context,profile:String):String?=transaction(c,profile){_,row->
+        val s=current(row)?:return@transaction null
+        if(!s.optBoolean("background"))return@transaction null
         val started=s.getLong("created")
-        System.currentTimeMillis() in started..Math.addExact(started,WEEK)
+        s.getString("id").takeIf{System.currentTimeMillis() in started..Math.addExact(started,WEEK)}
     }
+    fun ownsBackground(c:Context,profile:String,id:String):Boolean=backgroundId(c,profile)==id
 
     /** Called under the original learning lease, after explicit source approval
      * and before signing. An old journal cannot take a new campaign's grant. */
@@ -527,10 +546,10 @@ internal fun NexusImprovementCampaignUi(profile:String){
         if(current.phase !in setOf("ready","claimed"))OutlinedButton(onClick={run{campaign.resume(c,profile,current.id,it)}}){
             Text("Continue from signed records")
         }
-        TextButton(onClick={run{campaign.setBackground(c,profile,current.id,!current.background)}}){
+        TextButton(onClick={run{campaign.setBackground(c,profile,current.id,!current.background,it)}}){
             Text(if(current.background)"Pause background continuation" else "Continue approved steps while charging")
         }
-        TextButton(onClick={run{campaign.close(c,profile,current.id)}}){Text("End campaign and keep results")}
+        TextButton(onClick={run{campaign.close(c,profile,current.id,it)}}){Text("End campaign and keep results")}
     }else{
         Text("For seven days, link the next new approved acquisition to this baseline, the selected optimizer settings and the frozen workload. Keep this page open: the exact curriculum can continue past three minutes, with the same power, heat and storage checks. Stop at any checkpoint.")
         Text("Approve teaching material and independent review separately. A verified whole-edition certificate triggers the frozen comparison, activation only on authorized gains, then one regression replay with rollback. Allow up to 8 MiB of private workload recovery records for this intelligence. Scoped review keeps its own route choice.")

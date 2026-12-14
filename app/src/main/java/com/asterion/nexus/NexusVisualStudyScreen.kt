@@ -46,7 +46,9 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
         if(shapes.size+more.size<=12)shapes=shapes+more else message="Choose up to six mesh pairs."
     }
     val writings=rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()){more->
-        if(documents.size+more.size<=24)documents=documents+more else message="Choose up to 24 written observations."
+        val merged=(documents+more).distinct()
+        if(merged.size-documents.size<more.size)message="Repeated selections were not added twice."
+        documents=merged
     }
     val picker=rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()){more->
         val limit=if(type in setOf("K01","K02","K03","K04"))512 else 16
@@ -78,7 +80,9 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
                     prior=if(prior===row)null else row
                     brief=prior?.getString("title").orEmpty()
                     if(type=="K05")artist=prior?.getString("artist").orEmpty()
-                    if(type=="K06")fps=prior?.getJSONObject("comparison")?.getJSONObject("motion")?.getInt("clockHz")?.toString().orEmpty()
+                    if(type=="K06")fps=prior?.let{item->
+                        item.optInt("clockHz").takeIf{it>0}?:item.optJSONObject("comparison")?.optJSONObject("motion")?.optInt("clockHz")
+                    }?.toString().orEmpty()
                     reuse=emptyList()
                 }){Text((if(prior===row)"Adding to " else "Improve ")+studies.label(row))}
             }
@@ -123,7 +127,10 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
             }
             if(type in setOf("K01","K02","K03")){
                 if(type=="K01")Text("Add scenes about this Character. File Creator keeps narrative associations separate from identity and voice.")
-                Text("Optional written examples · one UTF-8 document per observation, up to 8 KiB each. Recurring associations can guide Writing. For canvas relations include lines like @scene moon inside arch in three distinct observations.")
+                Text("Optional written examples · one UTF-8 document per observation. File Creator checks complete texts against available memory and your study limits, including earlier originals. Recurring associations can guide Writing. For canvas relations include lines like @scene moon inside arch in three distinct observations.")
+                val retained=prior?.let{row->row.optInt("writtenCount",
+                    row.optJSONObject("comparison")?.optJSONObject("relations")?.optJSONArray("originals")?.length()?:0)}?:0
+                if(retained>0)Text("$retained earlier observations will stay in the study.")
                 Row{
                     OutlinedButton(enabled=enabled,onClick={writings.launch(arrayOf("text/plain"))}){Text("Add texts · ${documents.size}")}
                     TextButton(enabled=enabled&&documents.isNotEmpty(),onClick={documents=documents.dropLast(1)}){Text("Remove last")}
@@ -181,7 +188,28 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
                     KnowledgePreview(activity,row,enabled)
                 }
             }
-            (result?:prior)?.optJSONObject("comparison")?.let{report->
+            val visible=result?:prior
+            var reopened by remember(visible?.optString("sha256")){mutableStateOf<JSONObject?>(null)}
+            val reportView=visible?.optJSONObject("comparison")?:reopened
+            if(visible!=null&&visible.optBoolean("visual")&&reportView==null){
+                OutlinedButton(enabled=enabled,onClick={
+                    val signal=CancellationSignal()
+                    active=signal
+                    message="Opening this signed study…"
+                    scope.launch{
+                        try{
+                            val report=withContext(Dispatchers.IO){studies.evaluation(c,visible,signal)}
+                            signal.throwIfCanceled()
+                            reopened=report
+                            message=""
+                        }catch(cancel:CancellationException){throw cancel}
+                        catch(_:LinkageError){message="The native runtime is unavailable."}
+                        catch(e:Exception){message=if(signal.isCanceled)"Cancelled" else e.message?:"Comparison unavailable"}
+                        finally{active=null}
+                    }
+                }){Text("Open signed comparison")}
+            }
+            reportView?.let{report->
                 report.optJSONObject("relations")?.optJSONObject("geometry")?.let{g->
                     Text("Canvas relationships · "+g.getJSONArray("active").length()+" supported · "+
                         g.getJSONArray("unresolved").length()+" unresolved")
@@ -288,11 +316,23 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
                             Text("Region "+row.getInt("from")+" · "+row.getString("relation")+" · region "+row.getInt("to")+
                                 " · "+row.getJSONArray("examples").length()+" supporting · "+row.getJSONArray("opposingExamples").length()+" opposing")
                         }
+                        data.optJSONObject("contextCoverage")?.let{coverage->
+                            Text("${coverage.getLong("documents")} texts · ${coverage.getLong("measuredWindows")} windows · ${coverage.getLong("observedUtf8Bytes")} UTF-8 bytes compared")
+                            Text("${coverage.getLong("unresolved")} ambiguous · ${coverage.getLong("noProse")} without prose. Blank fragments and @ directives do not vote for image matches.")
+                        }
                         val links=data.getJSONArray("contextCandidates")
-                        for(i in 0 until links.length()){
+                        var start by remember(report){mutableIntStateOf(0)}
+                        val stop=minOf(start+8,links.length())
+                        for(i in start until stop){
                             val link=links.getJSONObject(i)
                             Text("Text "+link.getString("document").take(10)+" · closest projection "+link.getString("image").take(10)+
                                 " · alternative "+link.getString("alternative").take(10)+" · identity unresolved")
+                            if(link.has("supportingBytes"))Text("UTF-8 bytes · ${link.getLong("supportingBytes")} for · ${link.getLong("competingBytes")} competing · ${link.getLong("unresolvedBytes")} inconclusive")
+                        }
+                        if(links.length()>8)Row{
+                            TextButton(enabled=start>0,onClick={start-=8}){Text("Earlier")}
+                            Text("${start+1}–$stop of ${links.length()}")
+                            TextButton(enabled=stop<links.length(),onClick={start=stop}){Text("Next")}
                         }
                     }
                     if(!graph.optBoolean("semanticOnly"))Text("Written associations · ${rules.length()} retained",style=MaterialTheme.typography.titleMedium)
@@ -428,7 +468,10 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
                     scope.launch{
                         try{
                             withContext(Dispatchers.IO){NexusKnowledgeFiles.select(c,row,row.getString("previousSha"),signal)}
-                            result=JSONObject(row.toString()).put("selected",true)
+                            result=JSONObject().apply{
+                                for(name in row.keys())put(name,row.get(name))
+                                put("selected",true)
+                            }
                             prior=result
                             message="Revision selected. Independent quality remains unevaluated."
                         }catch(cancel:CancellationException){throw cancel}

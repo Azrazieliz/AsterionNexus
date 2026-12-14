@@ -249,7 +249,15 @@ class NexusTranslationQueue(context:Context){
      * an exact source page and OCR geometry; it is not a series glossary or
      * permission to erase unknown artwork. The prior edition remains registered. */
     internal fun recordComicReview(source:String,draft:String,revision:String,page:Int,
-            entry:NexusComicReviewPolicy.Entry,decision:String,english:String){
+            entry:NexusComicReviewPolicy.Entry,decision:String,english:String,
+            sourceLocation:Long,draftLocation:Long,expected:String?,stop:()->Boolean){
+        checkStop(stop)
+        val original=registry.findLocation(sourceLocation,source)?:error("Restore the reviewed original")
+        val output=registry.findLocation(draftLocation,draft)?:error("Restore the reviewed draft")
+        NexusCloudRetention.requireProcessingSource(app,original)
+        checkStop(stop)
+        NexusCloudRetention.requireProcessingSource(app,output)
+        checkStop(stop)
         require(page>=0&&registry.translationSourceMatches(draft,source,revision)){"Draft provenance changed"}
         require(decision in setOf("reviewed","needs_revision","abstain","correct"))
         if(decision=="correct"){
@@ -260,6 +268,13 @@ class NexusTranslationQueue(context:Context){
         try{
             val db=h.writableDatabase;db.beginTransactionNonExclusive()
             try{
+                checkStop(stop)
+                val prior=db.rawQuery("""SELECT decision FROM comic_review_events
+                    WHERE source_sha=? AND draft_sha=? AND revision=? AND page=? AND region_key=?
+                    ORDER BY id DESC LIMIT 1""",arrayOf(source,draft,revision,page.toString(),entry.key)).use{
+                    if(it.moveToFirst())it.getString(0)else null
+                }
+                require(prior==expected){"This region was reviewed elsewhere. Reopen it before saving."}
                 if(decision=="correct"){
                     require(db.rawQuery("SELECT 1 FROM jobs WHERE sha=? AND output=? AND model=? AND state='draft_verified'",arrayOf(source,draft,revision)).use{it.moveToFirst()}){"A newer translation is active or available; review that draft"}
                 }
@@ -269,15 +284,16 @@ class NexusTranslationQueue(context:Context){
                     put("english",english);put("reviewed",System.currentTimeMillis())
                 })
                 if(decision=="correct"){
-                    db.insertWithOnConflict("comic_wording",null,ContentValues().apply{
+                    check(db.insertWithOnConflict("comic_wording",null,ContentValues().apply{
                         put("source_sha",source);put("page",page);put("region_key",entry.key);put("source_text",entry.source)
                         put("english",english);put("event_id",event)
-                    },SQLiteDatabase.CONFLICT_REPLACE)
+                    },SQLiteDatabase.CONFLICT_REPLACE)>=0)
                     check(db.update("jobs",ContentValues().apply{
                         put("state","queued");put("next",0);put("total",0);putNull("model");putNull("run_token");putNull("error")
                         put("updated",System.currentTimeMillis())
                     },"sha=? AND output=? AND state='draft_verified'",arrayOf(source,draft))==1)
                 }
+                checkStop(stop)
                 db.setTransactionSuccessful()
             }finally{db.endTransaction()}
         }finally{h.close()}
@@ -671,7 +687,7 @@ class NexusTranslationQueue(context:Context){
             NexusCloudRetention.requireProcessingSource(app,item)
             val memory=lore.snapshot(job.sha)
             val comic=if(NexusComicEdition.supports(job.mime))comicCorrections(job.sha) else null
-            val baseRevision=engine.identity+":lore-v1:"+memory.policy+(if(comic!=null)":comic-paragraph-v5:review:"+comic.fingerprint else if(job.mime=="application/epub+zip")":epub-reading-order-v6" else if(job.mime=="text/plain")":utf8-ranges-v5" else ":prose-paragraph-v4")
+            val baseRevision=engine.identity+":lore-v1:"+memory.policy+(if(comic!=null)":comic-native-readback-v6:review:"+comic.fingerprint else if(job.mime=="application/epub+zip")":epub-reading-order-v6" else if(job.mime=="text/plain")":utf8-ranges-v5" else ":prose-paragraph-v4")
             val revision=if(comic!=null)baseRevision else DB(app).use{h->
                 NexusProseReview.revision(baseRevision,job.language,NexusProseReview.epoch(h.readableDatabase,job.sha,job.language))
             }

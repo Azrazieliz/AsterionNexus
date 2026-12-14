@@ -49,8 +49,8 @@ internal object NexusResultIndex {
     data class Page(val items:List<Item>,val next:Cursor?,val incomplete:Boolean,val previous:Cursor?=null)
     data class Filter(val project:String?=null,val profile:String?=null,val mediaOnly:Boolean=false,
                       val query:String="",val mime:String="",val minimum:Long?=null,val maximum:Long?=null,
-                      val knowledgeOnly:Boolean=false,val uses:String?=null){
-        fun scope():String=p.digest(listOf(project,profile,mediaOnly,query,mime,minimum,maximum,knowledgeOnly,uses)
+                      val knowledgeOnly:Boolean=false,val uses:String?=null,val proposal:String?=null){
+        fun scope():String=p.digest(listOf(project,profile,mediaOnly,query,mime,minimum,maximum,knowledgeOnly,uses,proposal)
             .joinToString(""){value->value?.toString()?.let{it.length.toString()+":"+it}?:"-"})
     }
 
@@ -88,8 +88,10 @@ internal object NexusResultIndex {
         }
 
     private fun dependencies(row:JSONObject):Set<String>{
-        val pins=row.optJSONArray("pins")?:return emptySet()
         return buildSet{
+            // A prefixed key cannot collide with a native parent's bare SHA.
+            NexusProposal.origin(row)?.let{add("proposal:"+it)}
+            val pins=row.optJSONArray("pins")?:return@buildSet
             for(i in 0 until pins.length()){
                 val digest=pins.getJSONObject(i).getString("sha256")
                 require(p.sha.matches(digest));add(digest)
@@ -185,6 +187,10 @@ internal object NexusResultIndex {
             require(p.sha.matches(parent))
             where("locator IN (SELECT child FROM result_knowledge_edges WHERE parent_sha=?)",parent)
         }
+        filter.proposal?.let{fingerprint->
+            require(filter.knowledgeOnly&&p.sha.matches(fingerprint))
+            where("locator IN (SELECT child FROM result_knowledge_edges WHERE parent_sha=?)","proposal:"+fingerprint)
+        }
         filter.profile?.let{where("profile=?",it)}
         filter.project?.let{where("project=?",it)}
         if(filter.mime.isNotEmpty())where("instr(mime,?)=1",filter.mime)
@@ -216,6 +222,9 @@ internal object NexusResultIndex {
             try{
                 val item=resolve(c,ref)
                 filter.uses?.let{parent->require(ref.knowledge&&parent in dependencies(NexusKnowledgeFiles.resolve(c,ref.id,ref.sha)))}
+                filter.proposal?.let{fingerprint->
+                    require(ref.knowledge&&NexusProposal.origin(NexusKnowledgeFiles.resolve(c,ref.id,ref.sha))==fingerprint)
+                }
                 item
             }catch(stop:InterruptedIOException){throw stop}
             catch(_:Exception){incomplete=true;null}

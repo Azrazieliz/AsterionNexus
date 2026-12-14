@@ -660,7 +660,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
             if(canonicalSha!=null&&current>=0&&(mode==2||mode==6)&&
                 NexusComicReviewDialog.available(this,canonicalSha))
                 menu.getMenu().add("Review lettering").setOnMenuItemClickListener(item->{
-                    NexusComicReviewDialog.show(this,canonicalSha,current);return true;});
+                    NexusComicReviewDialog.show(this,source,current);return true;});
         }
         menu.getMenu().add("File metadata").setOnMenuItemClickListener(item->{showReaderMetadata();return true;});
         menu.getMenu().add("File actions").setOnMenuItemClickListener(item->{
