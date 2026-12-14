@@ -901,6 +901,14 @@ class SourceIndexDb(context:Context):
         }
         return out
     }
+    internal fun retainGallerySource(url:String,name:String):IndexedSource{
+        require(SourceIndexParser.safe(url)&&!ProviderRetirement.isRetired(url))
+        writableDatabase.insertWithOnConflict("sources",null,ContentValues().apply{
+            put("url",url);put("name",name.take(160));put("area","COSPLAY")
+            put("adapter","native");put("enabled",0)
+        },SQLiteDatabase.CONFLICT_IGNORE)
+        return checkNotNull(exactSource(url)){"Gallery source could not be retained"}
+    }
     internal fun retainVideoWatch(url:String,name:String,area:String,enabled:Boolean):IndexedSource{
         require(area in setOf("ADULT","HENTAI","VIDEOS","CREATORS") &&
             SourceIndexParser.safe(url)&&!ProviderRetirement.isRetired(url))

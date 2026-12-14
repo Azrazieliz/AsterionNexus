@@ -307,7 +307,9 @@ object CreatorArchiveStore {
         val a=JSONArray()
         all.forEach{a.put(JSONObject().put("host",it.host.name).put("service",it.service)
             .put("id",it.id).put("name",it.name))}
-        prefs(c).edit().putString("creators",a.toString()).apply()
+        val editor=prefs(c).edit().putString("creators",a.toString())
+        if(android.os.Looper.myLooper()==android.os.Looper.getMainLooper())editor.apply()
+        else check(editor.commit()){"Unable to retain this creator"}
         CreatorArchiveScheduler.ensure(c)
     }
     fun isSaved(c:Context,creator:ArchiveCreator)=list(c).any{it.url==creator.url}

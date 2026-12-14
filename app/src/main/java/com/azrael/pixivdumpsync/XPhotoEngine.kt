@@ -33,6 +33,10 @@ object XPhotoEngine {
         // Stops historical pagination only. Existing live Sync stays unchanged.
         XPhotoQueue(context).use{it.setMode(source,"backfill_enabled",false)}
     }
+    internal fun startSelectedProfile(context:Context,source:String,history:Boolean){
+        if(history)stoppedSources.remove(source)
+        start(context,false,source)
+    }
     fun startSourceBackfill(context:Context,source:String){
         stoppedSources.remove(source)
         XPhotoQueue(context).use{it.backfill(source)}

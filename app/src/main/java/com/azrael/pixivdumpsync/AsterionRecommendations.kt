@@ -159,8 +159,8 @@ object AsterionRecommendations {
                             candidate.url))
                 },ui.lp(a,6))
                 c.addView(ui.action(a,"FOLLOW & BACKFILL PROFILE",true){
-                    AsterionSmartAdd.followLinkedProfile(a,candidate.url){result->
-                        CrossPlatformCreatorDb(a).use{
+                    AsterionSmartAdd.followLinkedProfile(a,candidate.url){accepted,result->
+                        if(accepted)CrossPlatformCreatorDb(a).use{
                             it.followed(candidate.source,candidate.url)
                         }
                         Toast.makeText(a,result,Toast.LENGTH_LONG).show()

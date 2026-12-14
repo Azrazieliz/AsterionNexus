@@ -49,8 +49,8 @@ internal object CrossPlatformProfileParser {
     )
     internal fun normalized(raw:String):Pair<String,String>?=runCatching{
         val uri=URI(raw.trim())
-        if(uri.scheme!="https" || uri.userInfo!=null ||
-            !SearchRanking.validUrl(raw))return@runCatching null
+        if(uri.scheme!="https" || uri.userInfo!=null || uri.port !in setOf(-1,443) ||
+            uri.rawFragment!=null || uri.rawQuery!=null || !SearchRanking.validUrl(raw))return@runCatching null
         val host=uri.host.orEmpty().lowercase(Locale.ROOT)
             .removePrefix("www.").removePrefix("mobile.").removePrefix("m.")
         val canonical=when(host){
@@ -75,8 +75,25 @@ internal object CrossPlatformProfileParser {
                 carrdSubdomain->"LINK_HUB"
                 else->null
             } ?: return@runCatching null
-        val path=uri.path.orEmpty().trimEnd('/')
+        val path=uri.rawPath.orEmpty().trimEnd('/')
+        if("//" in path||uri.normalize().rawPath!=uri.rawPath||
+            Regex("(?i)%(?:2f|5c|2e|23|3f)").containsMatchIn(path))return@runCatching null
         val sections=path.trim('/').split('/').filter{it.isNotBlank()}
+        // A linked post, collection, sign-in or unsupported path is not
+        // evidence of authority to follow its parent account. Canonicalize
+        // using the same exact parser that the corresponding donor uses.
+        when(provider){
+            "ARCHIVE"->return@runCatching CreatorArchives.parseCreatorUrl("https://"+canonical+path)
+                ?.let{it.url to provider}
+            "PIXIV"->{
+                val artist=Regex("^/(?:en/)?users/([1-9][0-9]*)$").matchEntire(path)
+                    ?.groupValues?.get(1)?:return@runCatching null
+                if(artist.toLongOrNull()==null)return@runCatching null
+                return@runCatching "https://pixiv.net/users/$artist" to provider
+            }
+            "X"->return@runCatching XProfileUrlPolicy.parse("https://"+canonical+path)
+                ?.let{it.canonical to provider}
+        }
         // FANBOX creators commonly use username.fanbox.cc/ without a profile
         // path. This subdomain itself is the provider-assigned creator ID.
         if(sections.isEmpty()){
@@ -90,13 +107,8 @@ internal object CrossPlatformProfileParser {
                 "tag","tags","about","home","settings","intent","share","hashtag",
                 "notifications","compose","messages","discover"))return@runCatching null
         val profile=when(provider){
-            "PIXIV"->sections.size==2 && first=="users" &&
-                sections[1].toLongOrNull()!=null
-            "X"->sections.size==1 && Regex("[A-Za-z0-9_]{1,15}")
-                .matches(sections[0])
             "FANTIA"->sections.size==2 && first=="fanclubs" &&
                 sections[1].toLongOrNull()!=null
-            "ARCHIVE"->sections.size>=3 && sections[1]=="user"
             "BLUESKY"->sections.size==2 && first=="profile"
             "FEDIVERSE"->sections.size==1 && sections[0].startsWith("@")
             "FANBOX"->if(fanboxSubdomain)false else sections.size in 1..2

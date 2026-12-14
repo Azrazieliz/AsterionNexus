@@ -663,9 +663,7 @@ object AsterionSearchHub {
                 term.startsWith("magnet:?xt=urn:",true)){
                 invalidateSearch()
                 cancelSearch.visibility=android.view.View.GONE
-                AsterionSmartAdd.enrollFromSearch(a,term,status){
-                    status.text="Source saved to its module · select that module to manage Sync"
-                }
+                AsterionSmartAdd.enrollFromSearch(a,term,status){}
                 return@action
             }
             val selectedAtStart=selected

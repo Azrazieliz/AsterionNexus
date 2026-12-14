@@ -2,15 +2,15 @@ package com.azrael.pixivdumpsync
 
 import android.app.Activity
 import android.app.AlertDialog
-import android.content.Intent
 import android.net.Uri
 import android.widget.*
-import com.azrael.galleryflow.AdapterRegistry
+import com.azrael.galleryflow.GalleryRequestLedger
+import com.azrael.galleryflow.GalleryRequestScope
+import com.azrael.galleryflow.GalleryListing
 import com.azrael.galleryflow.GalleryDb
-import com.azrael.galleryflow.SiteLoginActivity
 import com.azrael.galleryflow.SyncMode
-import com.azrael.galleryflow.SyncForegroundService as GalleryService
 import com.asterion.videoflow.VideoDb
+import com.asterion.videoflow.VideoWatchCommands
 import com.asterion.videoflow.VideoEngine
 import java.net.URI
 import kotlin.concurrent.thread
@@ -64,6 +64,9 @@ object AsterionSmartAdd {
         }
     }
     private fun record(a:Activity,kind:Kind,address:String,status:String){
+        // A transfer receipt, including a signed download or magnet, is never
+        // authority to store that URL in the list of websites.
+        if(!GalleryListing.retainable(address))return
         val p=a.getSharedPreferences("asterion_custom_site_enrollment",0)
         val key=kind.name+"|"+address
         val current=p.getStringSet("sites",emptySet()).orEmpty().toMutableSet()
@@ -107,6 +110,186 @@ object AsterionSmartAdd {
         SourceIndex.enroll(a.applicationContext,address,area,
             URI(address).host.orEmpty(),native)
     }
+    private enum class Action(val live:Boolean,val history:Boolean){
+        SAVE(false,false),NEW(true,false),OLDER(false,true),FOLLOW_BACKFILL(true,true)
+    }
+
+    /** Adding a page to a module, following a verified profile and
+     * requesting history are different grants, not three side effects of
+     * pasting the same URL. Use the native source ledgers for each. */
+    private fun saveSource(a:Activity,address:String,kind:Kind,action:Action,
+                           result:(Boolean,String)->Unit){
+        val app=a.applicationContext
+        val pixivOwner=if(kind==Kind.PIXIV)SessionStore.verifiedAccount(app) else null
+        thread(name="nexus-source-intent"){
+            val outcome=runCatching{
+                require(GalleryListing.retainable(address)&&!ProviderRetirement.isRetired(address))
+                val creator=CreatorArchives.parseCreatorUrl(address)
+                when{
+                    creator!=null->{
+                        CreatorArchiveStore.set(app,creator,true)
+                        if(action.live)CreatorArchiveScheduler.enable(app,creator,true)
+                        if(action.history)check(CreatorArchiveScheduler.backfill(app,creator))
+                        when{
+                            action.history->"Creator saved. Backfill requested for this profile only."
+                            action.live->"Creator saved. Automatic new originals enabled."
+                            else->"Creator saved. Automatic checks unchanged."
+                        }
+                    }
+                    kind==Kind.PIXIV->{
+                        val owner=checkNotNull(pixivOwner)
+                        val profile=checkNotNull(CrossPlatformProfileParser.normalized(address))
+                        require(profile.second=="PIXIV")
+                        val artist=profile.first.substringAfterLast('/')
+                        AppDb(app,owner).use{db->
+                            db.addArtist(artist,activate=false)
+                            if(action.live)db.setArtistSync(artist,true)
+                            checkNotNull(db.artist(artist))
+                        }
+                        if(action.live)Scheduler.ensure(app)
+                        if(action.history)PixivForegroundAdmission.launch(app,
+                            android.content.Intent(app,SyncForegroundService::class.java)
+                                .putExtra(SyncForegroundService.EXTRA_MODE,
+                                    com.azrael.pixivdumpsync.SyncMode.BACKFILL.name)
+                                .putExtra(SyncForegroundService.EXTRA_TARGET_ARTIST_ID,artist)
+                                .putExtra(SyncForegroundService.EXTRA_SELECTED_ONLY,false),owner)
+                        when{
+                            action.history->"Pixiv artist saved. History requested for this artist only."
+                            action.live->"Pixiv artist followed for new originals."
+                            else->"Pixiv artist saved. Automatic checks unchanged."
+                        }
+                    }
+                    kind==Kind.X->{
+                        val url=XPhotoQueue(app).use{
+                            it.retainProfile(address,action.live,action.history)
+                        }
+                        if(action.live||action.history)XPhotoScheduler.ensure(app)
+                        if(action.live||action.history)
+                            XPhotoEngine.startSelectedProfile(app,url,action.history)
+                        when{
+                            action.history->"X photo history enabled for this profile. Check Downloads for progress."
+                            action.live->"X profile followed for new photos."
+                            else->"X profile saved. Automatic checks unchanged."
+                        }
+                    }
+                    kind==Kind.COSPLAY->{
+                        val entity=GalleryRequestScope.resolve(app,address)
+                        val url=entity.canonicalUrl
+                        val indexed=SourceIndexDb(app).use{it.retainGallerySource(url,entity.displayName)}
+                        check(indexed.area=="COSPLAY"&&indexed.adapter=="native")
+                        GalleryDb(app).use{db->
+                            db.ensureManualEntity(entity)
+                            if(action.live){
+                                SiteControls.setSync(app,url,true)
+                                db.setSelected(entity.source,entity.stableId,true)
+                                db.setLiveEnabled(entity.source,entity.stableId,true)
+                            }
+                        }
+                        if(action.live){
+                            SourceIndexDb(app).use{it.enable(url,true)}
+                            com.azrael.galleryflow.Scheduler.ensure(app)
+                        }
+                        if(action.history)GalleryRequestLedger.launch(app,SyncMode.BACKFILL,entity)
+                        when{
+                            action.history->"Gallery saved. Backfill requested for this selection."
+                            action.live->"Gallery saved. New originals enabled for scheduled gallery checks."
+                            else->"Gallery saved. Automatic checks unchanged."
+                        }
+                    }
+                    kind==Kind.VIDEO->{
+                        VideoDb(app).use{db->
+                            val watch=VideoWatchCommands.save(app,db,address,
+                                URI(address).host.orEmpty(),monitor=action.live)
+                            when{
+                                action.history&&VideoWatchCommands.backfill(app,db,watch)->
+                                    "Video page saved. Older titles requested for review."
+                                action.history->"Page saved. Reopen its history controls to resume."
+                                action.live->{
+                                    VideoEngine.launch(app,true,SiteControls.registrationKey(watch.address))
+                                    "Monitoring new video cards. Choose originals to download."
+                                }
+                                else->"Video page saved. Automatic checks unchanged."
+                            }
+                        }
+                    }
+                    else->error("Unsupported source")
+                }
+            }
+            a.runOnUiThread{
+                if(!a.isFinishing&&!a.isDestroyed)outcome.fold({result(true,it)},{
+                    result(false,"Could not confirm this source. Check its saved module and exact page before retrying.")
+                })
+            }
+        }
+    }
+
+    private fun review(a:Activity,address:String,kind:Kind,report:(String)->Unit,done:()->Unit){
+        val creator=CreatorArchives.parseCreatorUrl(address)
+        if(!GalleryListing.retainable(address)){
+            report("This is not a stable website address. Use Downloads → Add a link for this item.")
+            return
+        }
+        if(creator==null&&CreatorArchiveHost.values().any{URI(it.origin).host==URI(address).host}){
+            report("Choose the exact creator profile. A post does not authorize a whole archive.")
+            return
+        }
+        if(creator==null&&kind !in setOf(Kind.COSPLAY,Kind.VIDEO,Kind.X,Kind.PIXIV)){
+            register(a,address,kind,report,done)
+            return
+        }
+        if(kind==Kind.PIXIV&&creator==null){
+            if(CrossPlatformProfileParser.normalized(address)?.second!="PIXIV"){
+                report("Choose a Pixiv artist profile, not an artwork or search.");return
+            }
+            if(SessionStore.verifiedAccount(a)==null){
+                report("Connect your Pixiv account before saving this artist.");return
+            }
+        }
+        if(kind==Kind.X&&XProfileUrlPolicy.parse(address)==null){
+            report("Choose the exact X account, not a post or search.");return
+        }
+        val plan=com.asterion.nexus.NexusSelectedLink.plan(address)
+        if(plan.route==com.asterion.nexus.NexusSelectedLink.Route.NATIVE&&plan.kind in setOf("gallery","video")){
+            AlertDialog.Builder(a).setTitle("Download just this item?")
+                .setMessage("This does not follow the creator or monitor the website.")
+                .setNegativeButton("Cancel",null).setPositiveButton("Choose original"){_,_->
+                    if(plan.kind=="video"){
+                        if(!SelectedVideoRouter.request(a,address,"Selected video","VIDEOS"))
+                            report("Use Downloads → Add a link for this item.")
+                    }else thread(name="nexus-exact-gallery"){
+                        val queued=runCatching{ApprovedCosplayActions.enqueueExactOriginal(
+                            a.applicationContext,address,address,"Selected gallery")}.getOrDefault(false)
+                        a.runOnUiThread{
+                            if(!a.isFinishing&&!a.isDestroyed)report(
+                                if(queued)"Selected gallery requested" else "Gallery not queued. Check the source.")
+                        }
+                    }
+                }.show()
+            return
+        }
+        val video=kind==Kind.VIDEO&&creator==null
+        if(video&&!VideoWatchCommands.listing(address)){
+            report("Choose a video listing, or use Downloads → Add a link for a single original.")
+            return
+        }
+        val options=arrayOf("Save only",
+            if(video)"Monitor new video cards" else "Follow and queue new originals",
+            when{
+                video->"Index older video cards now"
+                kind==Kind.X->"Enable older photos until history is complete"
+                else->"Queue older originals now"
+            })
+        AlertDialog.Builder(a).setTitle(if(creator!=null)"Creator profile" else kind.label)
+            .setItems(options){_,which->
+                val action=listOf(Action.SAVE,Action.NEW,Action.OLDER)[which]
+                report("Saving this source…")
+                saveSource(a,address,kind,action){accepted,message->
+                    report(message)
+                    if(accepted)done()
+                }
+            }.setNegativeButton("Cancel",null).show()
+    }
+
     private fun register(a:Activity,url:String,kind:Kind,report:(String)->Unit,done:()->Unit){
         val address=url.trim()
         if(!SearchRanking.validUrl(address)){
@@ -116,46 +299,7 @@ object AsterionSmartAdd {
         val app=a.applicationContext
         report("Adding to "+kind.label+"…")
         when(kind){
-            Kind.PIXIV->{
-                val ids=InputParser.parseUserIds(address)
-                if(ids.isEmpty()){report("A Pixiv artist profile or ID is required");return}
-                AppDb(a).use{db->ids.forEach{db.addArtist(it)}}
-                record(a,kind,address,"Pixiv artists imported")
-                report("Added "+ids.size+" Pixiv artists; start their backfill in Pixiv")
-                done()
-            }
-            Kind.X->{
-                if(!XPhotoQueue(a).use{it.addSource(address)}){
-                    report("Invalid or already followed X account")
-                    return
-                }
-                XPhotoScheduler.ensure(a)
-                XPhotoEngine.start(a)
-                record(a,kind,address,"X photo backfill queued")
-                report("X account followed · backfill started");done()
-            }
-            Kind.COSPLAY->thread(name="asterion-enroll-gallery"){
-                val result=runCatching{
-                    val entity=AdapterRegistry.forUrl(address).resolveEntity(address)
-                    GalleryDb(app).use{db->
-                        db.addEntity(entity)
-                        db.setSelected(entity.source,entity.stableId,true)
-                        db.setLiveEnabled(entity.source,entity.stableId,true)
-                    }
-                    app.startForegroundService(Intent(app,GalleryService::class.java).apply{
-                        action=GalleryService.ACTION_START
-                        putExtra(GalleryService.EXTRA_MODE,SyncMode.BACKFILL.name)
-                        putExtra(GalleryService.EXTRA_SITE_ID,entity.stableId)
-                    })
-                    entity.displayName
-                }
-                a.runOnUiThread {
-                    result.onSuccess{
-                        record(a,kind,address,"Gallery followed; backfill queued")
-                        report(it+" · following and backfill queued");done()
-                    }.onFailure{report("Gallery adapter error: "+it.message)}
-                }
-            }
+            Kind.PIXIV,Kind.X,Kind.COSPLAY,Kind.VIDEO->review(a,address,kind,report,done)
             Kind.PHOTO_ALBUM->thread(name = "nexus-adult-photo-source") {
                 val result = runCatching {
                     if (AdultGalleryActions.isAlbum(address, address))
@@ -174,28 +318,6 @@ object AsterionSmartAdd {
                     report(result.getOrElse { it.message ?: "Photo source could not be added" })
                     if (result.isSuccess) done()
                 }
-            }
-            Kind.VIDEO->{
-                val archived=CreatorArchives.parseCreatorUrl(address)
-                if(archived!=null){
-                    CreatorArchiveStore.set(a,archived,true)
-                    CreatorArchiveScheduler.ensure(a)
-                    CreatorArchiveScheduler.scanNow(a)
-                    record(a,kind,address,"Creator archive follows · backfill queued")
-                    report("Creator archive added; checking original attachments");done()
-                    return
-                }
-                val saved=VideoDb(a).use{db->
-                    val added=db.addWatch(address,Uri.parse(address).host.orEmpty())
-                    val w=db.listWatches().firstOrNull{it.address==address}
-                    if(w!=null)db.enableWatch(w.id,true)
-                    added||w!=null
-                }
-                if(saved){
-                    VideoEngine.launch(a,true)
-                    record(a,kind,address,"Video monitoring and backfill queued")
-                    report("Video source enabled; historical scan requested");done()
-                } else report("Video site cannot be enrolled")
             }
             Kind.COMICS->{
                 val domain=Uri.parse(address).host.orEmpty().removePrefix("www.")
@@ -267,11 +389,7 @@ object AsterionSmartAdd {
             Kind.ASSETS->{
                 val archive=CreatorArchives.parseCreatorUrl(address)
                 if(archive!=null){
-                    CreatorArchiveStore.set(a,archive,true)
-                    CreatorArchiveScheduler.ensure(a)
-                    CreatorArchiveScheduler.scanNow(a)
-                    record(a,kind,address,"Creator archive followed · attachment backfill queued")
-                    report("Creator archive added to 3D assets");done()
+                    review(a,address,kind,report,done)
                 }else{
                     record(a,kind,address,"Saved under 3D assets · indexing supported originals")
                     report("3D assets source enrolled; previews will appear in Assets");done()
@@ -282,32 +400,43 @@ object AsterionSmartAdd {
     /** Follow an explicit cross-platform creator profile using the same native
      * enrollment paths as Add Site. No new, parallel downloader is introduced.
      */
-    fun followLinkedProfile(a:Activity,url:String,onDone:(String)->Unit){
+    fun followLinkedProfile(a:Activity,url:String,onDone:(Boolean,String)->Unit){
         val parsed=CrossPlatformProfileParser.normalized(url)
-        if(parsed==null){
-            onDone("Not a supported creator-profile URL");return
+        if(parsed==null||!GalleryListing.retainable(parsed.first)){
+            onDone(false,"Not a supported creator-profile URL");return
         }
-        val kind=guess(parsed.first)
-        if(kind!=null){
-            var status = ""
-            register(a, parsed.first, kind, { status = it }) { onDone(status) }
+        val address=parsed.first
+        val kind=guess(address)
+        if(kind in setOf(Kind.PIXIV,Kind.X,Kind.COSPLAY,Kind.VIDEO)||
+            CreatorArchives.parseCreatorUrl(address)!=null){
+            saveSource(a,address,kind?:Kind.ASSETS,Action.FOLLOW_BACKFILL,onDone)
             return
         }
-        val archive=CreatorArchives.parseCreatorUrl(parsed.first)
-        if(archive!=null){
-            CreatorArchiveStore.set(a,archive,true)
-            CreatorArchiveScheduler.ensure(a)
-            CreatorArchiveScheduler.scanNow(a)
-            onDone("Creator archive enrolled for backfill")
-            return
+        // A profile on a mixed-content provider does not establish an
+        // asset feed, comic series, book or torrent grant by domain alone.
+        val app=a.applicationContext
+        thread(name="nexus-followed-creator"){
+            val accepted=runCatching{
+                check(SourceIndexParser.safe(address)&&!ProviderRetirement.isRetired(address))
+                SourceIndexDb(app).use{db->
+                    db.add(address,URI(address).host.orEmpty(),"CREATORS","generic")
+                    val source=checkNotNull(db.exactSource(address))
+                    check(source.area=="CREATORS"&&source.adapter=="generic")
+                    SiteControls.setSync(app,address,true)
+                    db.enable(address,true)
+                }
+                CreatorNames.remember(app,address.substringAfterLast('/'),"CREATORS",true)
+                SiteRunControl.start(app,address,"CREATORS")
+            }
+            a.runOnUiThread{
+                if(!a.isFinishing&&!a.isDestroyed)accepted.fold({started->
+                    onDone(true,if(started)"Creator followed. History requested."
+                        else "Creator followed. Check history in its source controls.")
+                },{onDone(false,"Creator profile could not be confirmed")})
+            }
         }
-        // Creator platforms without a native API use the existing scoped
-        // SourceIndex fallback and the account's already authorized session.
-        SourceIndex.enroll(a.applicationContext,parsed.first,"CREATORS",
-            Uri.parse(parsed.first).host.orEmpty(),false)
-        CreatorNames.remember(a,parsed.first.substringAfterLast('/'),"CREATORS",true)
-        onDone("Creator profile enrolled; originals and access checked by SourceIndex")
     }
+
     /** The Search input is also the sole Add input. No second tab or form. */
     fun enrollFromSearch(a:Activity,raw:String,status:TextView,done:()->Unit) =
         enrollFromSearch(a, raw, { status.text = it }, done)
@@ -324,6 +453,10 @@ object AsterionSmartAdd {
                     }.setNegativeButton("Cancel",null).show()
                 return
             }
+            if(!GalleryListing.retainable(url)){
+                report("Use Downloads → Add a link to inspect this item without saving a website.")
+                return
+            }
             val filename=SelectedOriginalDestination.exactFilename(url)
             if(filename!=null){
                 val area=SelectedOriginalDestination.areaForName(filename,"")
@@ -337,7 +470,8 @@ object AsterionSmartAdd {
                 return
             }
             val proposed=guess(url)
-            if(proposed!=null)register(a,url,proposed,report,done)
+            if(proposed!=null)review(a,url,proposed,report,done)
+            else if(CreatorArchives.parseCreatorUrl(url)!=null)review(a,url,Kind.ASSETS,report,done)
             else if (AdaptiveProviderActions.supports(url)) {
                 if(AdaptiveProviderActions.websiteAddress(url)==null){
                     report(AdaptiveProviderActions.CLEAN_WEBSITE);return
@@ -358,7 +492,7 @@ object AsterionSmartAdd {
             else if(SearchRanking.validUrl(url)){
                 AlertDialog.Builder(a).setTitle("Choose content type")
                     .setItems(Kind.values().map{it.label}.toTypedArray()){_,which->
-                        register(a,url,Kind.values()[which],report,done)
+                        review(a,url,Kind.values()[which],report,done)
                     }.setNegativeButton("Cancel",null).show()
             }else report("Enter a valid site or profile URL")
     }
@@ -371,7 +505,7 @@ object AsterionSmartAdd {
 
     fun render(a:Activity,p:LinearLayout,done:()->Unit){
         p.addView(ui.text(a,"Add a source",23f,ui.white,true),ui.lp(a,14))
-        p.addView(ui.text(a,"Enter a creator or site URL. It stays in its category and syncs with that module.",
+        p.addView(ui.text(a,"Enter a creator or website to review the available source and download choices.",
             12f,ui.secondary),ui.lp(a,5))
         val box=ui.card(a)
         val field=EditText(a).apply{
@@ -380,7 +514,7 @@ object AsterionSmartAdd {
         }
         box.addView(field,ui.lp(a,0))
         val status=ui.text(a,"",12f,ui.secondary)
-        box.addView(ui.action(a,"SAVE SOURCE & SYNC",true){
+        box.addView(ui.action(a,"REVIEW SOURCE",true){
             enrollFromSearch(a,field.text.toString().trim(),status,done)
         },ui.lp(a,8))
         box.addView(status,ui.lp(a,8))

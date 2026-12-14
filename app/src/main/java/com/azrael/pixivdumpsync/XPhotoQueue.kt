@@ -127,6 +127,37 @@ class XPhotoQueue internal constructor(private val context:Context,private val c
         return writableDatabase.insertWithOnConflict(
             "sources",null,row,SQLiteDatabase.CONFLICT_IGNORE)>0
     }
+    /** A profile selection may enable one mode, not every mode that was
+     * set before its master switch was turned off. Keep prior history and
+     * never remap an old URL under a changed publisher handle. */
+    internal fun retainProfile(address:String,live:Boolean,history:Boolean):String{
+        val profile=requireNotNull(XProfileUrlPolicy.parse(address))
+        val db=writableDatabase
+        db.beginTransactionNonExclusive()
+        try{
+            addPausedSource(profile.canonical)
+            val url=db.rawQuery("SELECT url,state FROM sources WHERE lower(handle)=? LIMIT 2",
+                arrayOf(profile.handle)).use{c->
+                check(c.moveToFirst())
+                val retained=c.getString(0)
+                val disabled=c.getString(1)=="disabled"
+                check(!c.moveToNext()&&XProfileUrlPolicy.parse(retained)==profile)
+                if(live||history){
+                    check(db.update("sources",ContentValues().apply{
+                        if(live||disabled)put("live_enabled",if(live)1 else 0)
+                        if(history||disabled)put("backfill_enabled",if(history)1 else 0)
+                        if(history)put("history_complete",0)
+                        put("state","queued");putNull("last_error")
+                        put("updated",System.currentTimeMillis())
+                    },"url=? AND lower(handle)=?",arrayOf(retained,profile.handle))==1)
+                }
+                retained
+            }
+            db.setTransactionSuccessful()
+            return url
+        }finally{db.endTransaction()}
+    }
+
     /** Commit one authorized Following page atomically. Preserve the settings
      * and cursors of existing subscriptions and never remove them on import. */
     fun mergeFollowedPage(handles:Collection<String>):Int{

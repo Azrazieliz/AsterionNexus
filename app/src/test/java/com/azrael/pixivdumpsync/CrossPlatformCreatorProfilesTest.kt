@@ -5,6 +5,18 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CrossPlatformCreatorProfilesTest {
+    @Test fun linkedProfileSelectionUsesTheExactNativeIdentity(){
+        fun owner(url:String)=CrossPlatformProfileParser.normalized(url)?.first
+        assertEquals("https://x.com/tina",owner("https://twitter.com/TiNa/"))
+        assertEquals("https://pixiv.net/users/123",owner("https://www.pixiv.net/en/users/123"))
+        assertEquals("https://kemono.cr/patreon/user/123",owner("https://kemono.cr/patreon/user/123/posts"))
+        listOf("https://kemono.cr/patreon/user/123/post/88",
+            "https://www.pixiv.net/users/123/artworks",
+            "https://pixiv.net/users/123?item=321","https://x.com/tina#post",
+            "https://x.com/tina/status/1","https://x.com/notifications",
+            "https://x.com:8888/tina","https://x.com/other/../tina",
+            "https://x.com/artist%2fstatus").forEach{assertNull(it,owner(it))}
+    }
     @Test fun linkedCreatorProfilesUseExplicitProfileEvidence(){
         val source="https://www.patreon.com/artist_one"
         val page=Jsoup.parse("""<html><head>
