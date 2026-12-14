@@ -203,7 +203,7 @@ internal object NexusIntegratedLearning {
                     val unusedTarget=File(dir,"internal-state.asterion")
                     try {
                         NexusPhoneBudget.ready(c,signal)
-                        if(limits.memory>NexusResidentBudget.capacity(c))throw NexusResidentBudget.MemoryPressure()
+                        val packingMemory=NexusResidentBudget.preparationWindow(limits.memory,NexusResidentBudget.unclaimed(c))
                         val sourceRoom=limits.sourceRoom(dir)
                         val scope=if(writing==null)null else JSONObject()
                             .put("schema",if(profile=="E09")"asterion.integrated-creator-initialization/1" else "asterion.initial-native-genesis-pair-lowering/1")
@@ -215,7 +215,7 @@ internal object NexusIntegratedLearning {
                         val rawScope=scope?.let{p.utf8(p.canonical(it).replace("\\/","/"))}
                         val signature=rawScope?.let(NexusExecutableKeys::sign)
                         var nextResourceCheck=0L
-                        val packed=NexusEditionPack.write(source,limits.source,sourceRoom,limits.memory,{
+                        val packed=NexusEditionPack.write(source,limits.source,sourceRoom,packingMemory,{
                             signal.throwIfCanceled()
                             val now=android.os.SystemClock.elapsedRealtime()
                             if(now>=nextResourceCheck){
@@ -256,9 +256,10 @@ internal object NexusIntegratedLearning {
                         NexusPhoneBudget.ready(c,signal)
                         require(limits.candidate<=NexusPhoneBudget.spendable(dir)){"Insufficient private space after source preparation"}
                         val prepared=NexusExecutableKeys.withSigner(c){signer->
+                            val stagingMemory=NexusResidentBudget.preparationWindow(limits.memory,NexusResidentBudget.unclaimed(c))
                             val envelope=p.copy(admission.trust).put("construct",true).put("edit",true)
                                 .put("namespace",namespace).put("profile",profile).put("authorityEpoch",epoch)
-                                .put("maximumCandidateBytes",limits.candidate).put("budget",limits.stagingBudget(admission))
+                                .put("maximumCandidateBytes",limits.candidate).put("budget",limits.stagingBudget(admission,stagingMemory))
                                 .put("path",unusedTarget.path).put("stagingPath",candidate.path).put("signingKeyFile",signer.path)
                                 .put("sourcePack",packed.locator)
                             if(old!=null)envelope.put("baseFile",NexusIntegratedExecutables.file(c,old.binding).path)

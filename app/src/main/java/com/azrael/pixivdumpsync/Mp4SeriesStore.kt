@@ -18,7 +18,7 @@ data class Mp4OrderedCandidate(val url:String,val title:String,val volume:Int,
     val state:String,val downloadId:Long?)
 
 class Mp4SeriesStore(context:Context):
-    SQLiteOpenHelper(context,"asterion_mp4_subscriptions.sqlite",null,1) {
+    SQLiteOpenHelper(context,"asterion_mp4_subscriptions.sqlite",null,2) {
     override fun onCreate(db:SQLiteDatabase){
         db.execSQL("""CREATE TABLE subscriptions(
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -33,8 +33,43 @@ class Mp4SeriesStore(context:Context):
             volume INTEGER,type TEXT NOT NULL,state TEXT NOT NULL DEFAULT 'DISCOVERED',
             updated INTEGER NOT NULL,download_id INTEGER)""")
         db.execSQL("CREATE INDEX candidate_work_state ON candidates(work_id,state)")
+        installVolumeScope(db)
     }
-    override fun onUpgrade(db:SQLiteDatabase,old:Int,next:Int){}
+    private fun installVolumeScope(db:SQLiteDatabase){
+        db.execSQL("CREATE INDEX IF NOT EXISTS candidate_number ON candidates(work_id,type,volume)")
+        db.execSQL("CREATE TABLE IF NOT EXISTS volume_intent(work_id INTEGER NOT NULL,url TEXT PRIMARY KEY)")
+    }
+    override fun onUpgrade(db:SQLiteDatabase,old:Int,next:Int){if(old<2)installVolumeScope(db)}
+    /** Snapshot a completed manual scan, never extend it to later discoveries. */
+    fun authorizeScan(work:Mp4Follow){
+        val db=writableDatabase
+        db.beginTransaction()
+        try{
+            clearScan(work.id)
+            db.execSQL("""INSERT INTO volume_intent(work_id,url)
+                SELECT c.work_id,c.url FROM candidates c JOIN subscriptions s ON s.id=c.work_id
+                WHERE c.work_id=? AND c.type=? AND c.volume>=? AND c.state IN ('READY','PRESENT','FAILED','QUEUED')
+                AND s.first_volume=? AND s.name=? AND s.family=? AND s.type=? AND s.aliases=?""",
+                arrayOf(work.id,work.type,work.firstVolume,work.firstVolume,work.name,work.family,work.type,work.aliases))
+            db.setTransactionSuccessful()
+        }finally{db.endTransaction()}
+    }
+    fun clearScan(id:Long){writableDatabase.delete("volume_intent","work_id=?",arrayOf(id.toString()))}
+    fun scanAllowed(id:Long,url:String?=null):Boolean{
+        val args=mutableListOf(id.toString())
+        val predicate=if(url!=null){args+=url;" AND url=?"}else ""
+        return readableDatabase.rawQuery("SELECT 1 FROM volume_intent WHERE work_id=?"+predicate+" LIMIT 1",
+            args.toTypedArray()).use{it.moveToFirst()}
+    }
+    fun consume(id:Long,volume:Int){
+        writableDatabase.delete("volume_intent","work_id=? AND url IN (SELECT url FROM candidates WHERE work_id=? AND volume=?)",
+            arrayOf(id.toString(),id.toString(),volume.toString()))
+    }
+    fun authorizeRetry(work:Mp4Follow,url:String){
+        writableDatabase.execSQL("""INSERT OR IGNORE INTO volume_intent(work_id,url) SELECT work_id,url FROM candidates
+            WHERE url=? AND work_id=? AND type=? AND volume>=? AND state='FAILED'""",
+            arrayOf(url,work.id,work.type,work.firstVolume))
+    }
     @Synchronized fun add(family:String,name:String,firstVolume:Int=1,
                           type:String="EPUB",aliases:String=""):Long {
         require(name.isNotBlank() && name.length<=180 && family.length in 1..180)
@@ -65,18 +100,21 @@ class Mp4SeriesStore(context:Context):
         return out
     }
     fun toggle(id:Long,backfill:Boolean,sync:Boolean){
+        if(!sync)clearScan(id)
         writableDatabase.update("subscriptions",ContentValues().apply{
             put("backfill",if(backfill)1 else 0)
             put("sync",if(sync)1 else 0)
         },"id=?",arrayOf(id.toString()))
     }
     fun setAliases(id:Long,aliases:String){
+        clearScan(id)
         writableDatabase.update("subscriptions",ContentValues().apply{
             put("aliases",aliases.take(600))
         },"id=?",arrayOf(id.toString()))
     }
     fun startAt(id:Long,firstVolume:Int){
         require(firstVolume in 1..999)
+        clearScan(id)
         writableDatabase.update("subscriptions",ContentValues().apply{
             put("first_volume",firstVolume)
         },"id=?",arrayOf(id.toString()))
@@ -116,27 +154,40 @@ class Mp4SeriesStore(context:Context):
         }
         return out
     }
-    /** Sequences are scoped to one work, never across unrelated novels.
-     * Old records without a DownloadManager id stay unverified.
-     */
-    fun orderedCandidates(workId:Long,type:String):List<Mp4OrderedCandidate>{
+    /** One number at a time. A long list of alternate editions for early
+     * volumes must not hide later releases behind a global SQL limit. */
+    fun volume(work:Mp4Follow,number:Int):List<Mp4OrderedCandidate>{
         val out=ArrayList<Mp4OrderedCandidate>()
         readableDatabase.rawQuery(
             """SELECT url,title,volume,state,download_id FROM candidates
-               WHERE work_id=? AND type=? AND volume IS NOT NULL
-               ORDER BY volume ASC,updated ASC LIMIT 1000""",
-            arrayOf(workId.toString(),type)).use{c->
+               WHERE work_id=? AND type=? AND volume=?
+               ORDER BY updated ASC,url ASC""",arrayOf(work.id.toString(),work.type,number.toString())).use{c->
             while(c.moveToNext())out+=Mp4OrderedCandidate(
                 c.getString(0),c.getString(1),c.getInt(2),c.getString(3),
                 if(c.isNull(4))null else c.getLong(4))
         }
         return out
     }
+    fun transferring(work:Mp4Follow):Mp4OrderedCandidate?=readableDatabase.rawQuery(
+        """SELECT url,title,volume,state,download_id FROM candidates
+           WHERE work_id=? AND type=? AND volume IS NOT NULL AND state='QUEUED'
+           ORDER BY volume,updated,url LIMIT 1""",arrayOf(work.id.toString(),work.type)).use{c->
+        if(!c.moveToFirst())null else Mp4OrderedCandidate(c.getString(0),c.getString(1),c.getInt(2),
+            c.getString(3),if(c.isNull(4))null else c.getLong(4))
+    }
+    fun lastNumber(work:Mp4Follow):Int=readableDatabase.rawQuery(
+        "SELECT MAX(volume) FROM candidates WHERE work_id=? AND type=? AND volume BETWEEN 1 AND 999",
+        arrayOf(work.id.toString(),work.type)).use{if(it.moveToFirst())it.getInt(0) else 0}
+    fun notice(id:Long,message:String?){
+        writableDatabase.update("subscriptions",ContentValues().apply{
+            if(message==null)putNull("error")else put("error",message.take(240))
+        },"id=?",arrayOf(id.toString()))
+    }
     fun mark(url:String,state:String,downloadId:Long?=null){
         require(state in setOf("READY","REVIEW","QUEUED","PRESENT","FAILED"))
         writableDatabase.update("candidates",ContentValues().apply{
             put("state",state);put("updated",System.currentTimeMillis())
-            downloadId?.let{put("download_id",it)}
+            if(downloadId!=null)put("download_id",downloadId) else putNull("download_id")
         },"url=?",arrayOf(url))
     }
 }

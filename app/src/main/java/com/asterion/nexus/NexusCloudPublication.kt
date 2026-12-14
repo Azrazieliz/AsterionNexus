@@ -30,6 +30,16 @@ object NexusCloudPublication {
     fun publicationScope(context:Context):String=if(canPublish(context))context.getSharedPreferences(PREF,0).getString("browser","").orEmpty() else ""
     internal fun uploadScope(context:Context):String?=
         NduSettings.currentAccountScope(context).takeIf{canPublish(context)}
+    /** Existing explicit upload binding, including a temporarily disconnected
+     * destination. A browsing-only reconnect is not a new upload selection. */
+    @Synchronized internal fun directDestination(context:Context):String?{
+        if(!NduSettings.enabled(context)||!NduSettings.cloudOnly(context))return null
+        val binding=context.getSharedPreferences(PREF,0)
+        val selected=NduSettings.currentAccountScope(context)
+        val browser=binding.getString("browser",null)?:return null
+        return selected.takeIf{it.isNotBlank()&&it==binding.getString("upload",null)&&
+            NduSettings.uploadAccount(context,browser)?.scope==it}
+    }
     fun hasUploadAccount(context:Context,scope:String):Boolean=NduSettings.hasAccount(context,scope)
     @Synchronized fun addAccount(context:Context,label:String,input:String):FgTeraboxClient.Account{
         val token=NduSettings.parseNdus(input)
@@ -461,12 +471,13 @@ object NexusCloudPublication {
             item
         }
     private fun recordedUploadScope(item:NexusRegistry.Item):String?=
-        item.accountKey.takeIf{item.sourceKind.startsWith("downloader/")&&it.matches(Regex("[0-9a-f-]{36}"))}
+        item.accountKey.takeIf{(item.sourceKind.startsWith("downloader/")||item.sourceKind=="downloader-direct")&&
+            it.matches(Regex("[0-9a-f-]{36}"))}
 
     private fun targetUploadScope(context:Context,item:NexusRegistry.Item):String?{
         // Hierarchy members belong only to their explicit path/identity
         // reservations. Generic automatic routing must never adopt them.
-        if(item.sourceKind=="nexus-extraction-folder")return null
+        if(item.sourceKind in setOf("nexus-extraction-folder","device-direct","torrent-local"))return null
         if(item.sourceKind!="nexus-translation"){
             recordedUploadScope(item)?.let{return it}
             // Legacy automatic artwork has no reliable account provenance.
@@ -513,6 +524,7 @@ object NexusCloudPublication {
         }.onFailure{NduUploadEngine.reconsiderUnassigned()}.getOrDefault(false)
     }
     fun status(context:Context,item:NexusRegistry.Item):String{
+        if(item.sourceKind in setOf("device-direct","torrent-local"))return "Verified in Library · no cloud upload selected"
         if(item.sourceKind=="nexus-extraction-folder")return "Archive member · review exact destination receipts in Activity"
         val uri=NexusLibraryProvider.uriFor(context,item.sha256).toString()
         val route=NexusRegistry(context).galleryRouteForLocation(item.locationId)

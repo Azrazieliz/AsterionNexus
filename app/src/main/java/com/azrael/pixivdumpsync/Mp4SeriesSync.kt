@@ -18,7 +18,7 @@ import kotlin.concurrent.thread
 
 /** MP4Directs series-level discovery and acquisition through verified originals.
  * Existing local downloads and cloud files are not assumed absent; only an
- * authoritative Rounder inventory item can establish remote presence.
+ * scoped, verified Library receipt can establish presence.
  */
 object Mp4SeriesSync {
     private const val PERIODIC=49896
@@ -134,12 +134,9 @@ object Mp4SeriesSync {
            (work.type=="EPUB" && !candidate.isEpub) ||
            (work.type=="ZIP" && !candidate.isImageZip) ||
            !SourceIndexParser.safe(candidate.url))return null
-        if(RounderInventoryIndex.isConfirmedPresent(context,work.name,
-                candidate.volume,work.type))return -1L
         return runCatching{
             val folder=if(work.type=="EPUB")"Books" else "Comics"
             NexusDownloadStaging.enqueue(context,candidate.url,folder,nameFor(candidate.url,work),referer)
-                ?: CrossSourceDedup(context).use{if(it.alreadyHandled(candidate.url))-1L else null}
         }.getOrNull()
     }
     private fun scanWork(context:Context,db:Mp4SeriesStore,work:Mp4Follow,
@@ -202,8 +199,11 @@ object Mp4SeriesSync {
         // NOT that all published volumes or spin-offs necessarily exist here.
         db.checked(work.id,queue.firstOrNull()?.first,null)
         // No out-of-order launches while earlier catalogue pages remain.
-        if(queue.isEmpty() && !stop() && AppPower.enabled(context))
+        if(queue.isEmpty() && !stop() && AppPower.enabled(context)){
+            if(manual)db.authorizeScan(work)
+            if(stop()){if(manual)db.clearScan(work.id);return}
             Mp4VolumeDispatcher.dispatch(context,db,work)
+        }
     }
     fun scan(context:Context,stop:()->Boolean={false}){
         if(!AppPower.enabled(context)||!busy.compareAndSet(false,true))return

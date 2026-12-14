@@ -64,13 +64,25 @@ class CrossSourceDedup(context:Context):
         }
     }
     /** Bind a duplicate cross-app request to its existing transfer receipt. */
-    data class Claim(val state:String,val managerId:Long?)
+    data class Claim(val state:String,val managerId:Long?,val created:Long=0){
+        /** Keep the same unattached lease as reserve(). A missing manager id
+         * is never evidence of a complete or a forever-running transfer. */
+        fun activeAt(now:Long)=state=="active"&&(managerId!=null||now-created<2*60*60*1000L)
+    }
     @Synchronized fun claim(url:String):Claim?=
-        readableDatabase.rawQuery("SELECT state,manager_id FROM claims WHERE key=?",
+        readableDatabase.rawQuery("SELECT state,manager_id,created FROM claims WHERE key=?",
             arrayOf(safeKey(url))).use{c->
             if(!c.moveToFirst())null
-            else Claim(c.getString(0),if(c.isNull(1))null else c.getLong(1))
+            else Claim(c.getString(0),if(c.isNull(1))null else c.getLong(1),c.getLong(2))
         }
+    /** Explicit retry of a missing completed edition only. Never release
+     * another worker's newly installed or still-active reservation. */
+    @Synchronized internal fun retryMissing(url:String,shown:Claim):Boolean{
+        if(shown.state!="complete"||shown.created<=0L)return false
+        val args=mutableListOf(safeKey(url),shown.created.toString())
+        val manager=shown.managerId?.let{args+=it.toString();"manager_id=?"}?:"manager_id IS NULL"
+        return writableDatabase.delete("claims","key=? AND state='complete' AND created=? AND "+manager,args.toTypedArray())==1
+    }
     @Synchronized fun attach(url:String,id:Long){
         writableDatabase.update("claims",ContentValues().apply{put("manager_id",id)},
             "key=?",arrayOf(safeKey(url)))

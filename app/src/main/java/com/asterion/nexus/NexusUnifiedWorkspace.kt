@@ -468,6 +468,7 @@ private fun NexusPrivateSearch(
     onCoreRoute:(String)->Unit
 ){
     var visual by rememberSaveable{mutableStateOf(false)}
+    var nativeVisual by rememberSaveable{mutableStateOf(false)}
     androidx.activity.compose.BackHandler(visual){visual=false}
     var draft by rememberSaveable{mutableStateOf("")}
     var submitted by rememberSaveable{mutableStateOf("")}
@@ -484,7 +485,18 @@ private fun NexusPrivateSearch(
     Column(Modifier.fillMaxSize()){
         if(visual){
             TextButton(onClick={visual=false}){Text("Back to Library search")}
-            NexusVisualComparison(initialName=draft.trim().take(180))
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal=6.dp),
+                horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                FilterChip(selected=!nativeVisual,onClick={nativeVisual=false},label={Text("Analysed artwork")})
+                FilterChip(selected=nativeVisual,onClick={nativeVisual=true},label={Text("Nexus observations")})
+            }
+            if(nativeVisual){
+                Text("Open a saved Identification observation to compare the learned visual responses of compatible originals.",
+                    color=C_MUTED,modifier=Modifier.padding(10.dp))
+                NexusRetainedWorkShelf(NexusResultIndex.Filter(profile="E08",mediaOnly=true,mime="application/json",
+                    query=draft.trim().take(180)),"Choose an observed image")
+                if(draft.isNotBlank())TextButton(onClick={draft=""}){Text("Clear name filter")}
+            }else NexusVisualComparison(initialName=draft.trim().take(180))
             return@Column
         }
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal=6.dp),

@@ -30,8 +30,8 @@ RUNTIME = {"libasterion_store.so", "libasterion_accel.so"}
 QAIRT_SHA = "e821833cff67b0c55a413c920658cf9132a92e06309b6c26900149fd1a8809da"
 MAX_META = 1024 * 1024
 # Reviewed isolated Files source, not a floating branch, build or product acceptance result.
-FILES_COMMIT = "346a3fdcf6007e6ceb968c71f03ca1fa3005ea4e"
-FILES_TREE = "c6738904a94708bbd88c3faabae29face7143f39"
+FILES_COMMIT = "954454a971a184ce1c0baadb5a0b89bc62eec660"
+FILES_TREE = "a431d663b01e8745b6f457fadd514a83db807d3f"
 LOCK_SHA = "280b0bb21feed6441b97d1e7eccf16bc96c9e47ca6127313ec7539fa78ac73b7"
 MANIFEST_SHA = "fe23393a1eac639d85c70881be1647dc3adb15c16ad653cbbd9af3cee5c16a86"
 RECEIPT_ASSET = "assets/asterion/native-build-receipt.json"
@@ -168,7 +168,7 @@ RESOLVER_VERIFY_NATIVE = {b"verify0": b"([B[B[BJ[B[B[BJ[B[B[B[B[B)[B"}
 
 # Deliberately unavailable until an exact, independently reviewed Files
 # commit AND tree enable the Creator bridge. Never infer it from input bytes.
-CREATOR_PAIR = ("346a3fdcf6007e6ceb968c71f03ca1fa3005ea4e", "c6738904a94708bbd88c3faabae29face7143f39")
+CREATOR_PAIR = ("954454a971a184ce1c0baadb5a0b89bc62eec660", "a431d663b01e8745b6f457fadd514a83db807d3f")
 CREATOR_INPUTS = PAIR_INPUTS + b"[B[B[BLjava/security/PublicKey;"
 RESOLVER_CREATOR = {
     b"lowerOperationalCreatorStored": PAIR_INPUTS + b"Ljava/io/OutputStream;)[B",

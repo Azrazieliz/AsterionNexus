@@ -84,11 +84,13 @@ internal object NexusPhoneBudget {
             .put("memory_bytes",memory).put("output_bytes",output)
         // The staging meter charges the retained file AND its receipt.
         // Do not confer that extra output on a reopened production session.
-        fun stagingBudget(admission:NexusNativeTaskOptions.Admission):JSONObject {
+        fun stagingBudget(admission:NexusNativeTaskOptions.Admission,workingMemory:Long=memory):JSONObject {
             require(admission.maximumStoreBytes==candidate&&admission.resources.getLong("work")==work&&
                 admission.resources.getLong("memory_bytes")==memory&&admission.resources.getLong("output_bytes")==output&&
                 admission.resources.getLong("read_bytes")==reads)
-            return NexusNativeTaskOptions.sessionBudget(admission).put("output_bytes",Math.addExact(candidate,2*MIB))
+            require(workingMemory in NexusCreatorSpans.MIN_BYTES..memory)
+            return NexusNativeTaskOptions.sessionBudget(admission).put("memory_bytes",workingMemory)
+                .put("output_bytes",Math.addExact(candidate,2*MIB))
         }
         internal fun physicalRoom(spendable:Long):Long{
             require(spendable>candidate){"Insufficient space for the candidate and the phone reserve"}

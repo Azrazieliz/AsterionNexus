@@ -33,7 +33,8 @@ object NexusDirectAcquisition {
         context:Context,url:String,referer:String?,origin:String,
         cancelled:()->Boolean,progress:(Int)->Unit,publish:Boolean,
         route:NetworkRoute.AcquisitionBinding?=null,onBytesComplete:()->Unit={},
-        measured:((Long,Long?)->Unit)?=null
+        measured:((Long,Long?)->Unit)?=null,
+        destination:String?=com.asterion.nexus.NexusCloudPublication.directDestination(context)
     ):NexusRegistry.Item {
         admissionProblem(url)?.let { throw IllegalArgumentException(it) }
         // Every public entry point, including synchronous callers, must own
@@ -42,7 +43,7 @@ object NexusDirectAcquisition {
         binding.checkCurrent()
         if(cancelled())throw java.util.concurrent.CancellationException("Direct request cancelled")
         return withStage(context,origin,url,referer,cancelled){privateStage->
-            receive(context,url,referer,origin,cancelled,progress,publish,binding,onBytesComplete,privateStage,measured)
+            receive(context,url,referer,origin,cancelled,progress,publish,binding,onBytesComplete,privateStage,measured,destination)
         }
     }
 
@@ -89,7 +90,7 @@ object NexusDirectAcquisition {
     private fun receive(context:Context,url:String,referer:String?,origin:String,
                         cancelled:()->Boolean,progress:(Int)->Unit,publish:Boolean,
                         binding:NetworkRoute.AcquisitionBinding,onBytesComplete:()->Unit,
-                        privateStage:File,measured:((Long,Long?)->Unit)?):NexusRegistry.Item{
+                        privateStage:File,measured:((Long,Long?)->Unit)?,destination:String?):NexusRegistry.Item{
         check(privateStage.isDirectory || privateStage.mkdirs()){"Private transfer staging unavailable"}
         fun retained()=privateStage.listFiles()?.firstOrNull{
             it.name.endsWith(".part") || (it.name.startsWith("selected-original.") &&
@@ -110,24 +111,32 @@ object NexusDirectAcquisition {
                 "Downloader transfer receipt does not match the original bytes"
             }
             val sha=receipt.readText(Charsets.US_ASCII).trim().substringAfter('|')
-            requireVideo(media)
+            try{requireVideo(media)}catch(e:java.io.IOException){
+                // Do not return the same invalid 200 response forever. Keep
+                // bytes until a replacement is ready, but revoke the transport
+                // receipt so the user's next retry really reopens the source.
+                java.nio.file.Files.deleteIfExists(receipt.toPath())
+                throw e
+            }
             if(cancelled())throw java.util.concurrent.CancellationException("Direct intake cancelled")
             registry.job(origin, "BYTES_COMPLETE", media.length(), null)
             val result = media.inputStream().use { input ->
-                registry.ingestForPublication(input, URI(url).path.substringAfterLast('/').ifBlank { media.name },
-                    "video/" + when(media.extension.lowercase()) {
+                val title=URI(url).path.substringAfterLast('/').ifBlank { media.name }
+                val mime="video/" + when(media.extension.lowercase()) {
                         "mp4", "m4v" -> "mp4"
                         "webm" -> "webm"
                         "mov" -> "quicktime"
                         "ts" -> "mp2t"
                         else -> "x-matroska"
-                    }, "downloader-direct", "owner", origin, media.length(), sha)
+                    }
+                if(destination==null)registry.ingest(input,title,mime,"device-direct","device",origin,media.length(),sha)
+                else registry.ingestForPublication(input,title,mime,"downloader-direct",destination,origin,media.length(),sha)
             }
             check(result.sha256==sha && registry.verifyOriginal(result)){"Registry readback failed"}
             registry.job(origin, "VERIFIED", result.length, null)
             registry.job(origin, "INDEXED", result.length, null)
             privateStage.deleteRecursively()
-            if(publish)com.asterion.nexus.NexusCloudPublication.enqueueIfConnected(context,result)
+            if(publish&&destination!=null)com.asterion.nexus.NexusCloudPublication.enqueueIfConnected(context,result)
             return result
         } catch (cancelled: java.util.concurrent.CancellationException) {
             registry.job(origin, "CANCELLED", retained(), "CANCELLED")

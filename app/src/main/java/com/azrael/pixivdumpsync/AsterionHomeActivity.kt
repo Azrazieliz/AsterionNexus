@@ -187,8 +187,7 @@ class AsterionHomeActivity:Activity(){
                     }
                     runOnUiThread{
                         result.onSuccess{count->
-                            toast("Rounder confirmed cloud records: "+count)
-                            Mp4SeriesSync.scanNow(this)
+                            toast("Rounder review hints: "+count+". Match Library editions before skipping volumes.")
                         }.onFailure{toast("Inventory import failed: "+it.message)}
                         if(::body.isInitialized)render()
                     }
@@ -1067,7 +1066,7 @@ class AsterionHomeActivity:Activity(){
             }
         },9)
         put(body,diagnostics,12)
-        section("Storage & cloud backup","Local saved files and confirmed cloud inventory.")
+        section("Storage & cloud backup","Saved files and Rounder discovery hints.")
         RounderDispatch.render(this,body)
         val inventory=card()
         put(inventory,text("ROUNDER INVENTORY",14f,theme.white,true),0)
@@ -1080,7 +1079,7 @@ class AsterionHomeActivity:Activity(){
                     Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
             },5221)
         },8)
-        put(inventory,button("IMPORT VERIFIED ROUNDER INVENTORY"){
+        put(inventory,button("Import Rounder inventory hints"){
             startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply{
                 type="application/json"
                 addCategory(Intent.CATEGORY_OPENABLE)

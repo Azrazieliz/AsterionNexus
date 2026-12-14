@@ -33,11 +33,12 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
     override fun doWork():Result {
         val app=applicationContext
         val sealed=inputData.getString("sealedAddress") ?: return Result.failure(workDataOf("problem" to "Direct request is missing."))
-        val address=try{DirectRetryVault.reveal(sealed)}catch(e:Exception){
-            return Result.failure(workDataOf("problem" to "Direct request credentials are unavailable. Submit the selected original again."))
-        }
         val root=try{inputData.getString("originalJob")?.let(UUID::fromString)?:id}
         catch(e:IllegalArgumentException){return Result.failure(workDataOf("problem" to "Direct request identity is invalid."))}
+        val submitted=try{DirectSubmission.decode(root,DirectRetryVault.reveal(sealed))}catch(e:Exception){
+            return Result.failure(workDataOf("problem" to "Direct request credentials are unavailable. Submit the selected original again."))
+        }
+        val address=submitted.address
         val selected=try{SelectedPageTransfer.parse(address)}catch(_:Exception){
             return Result.failure(workDataOf("problem" to "Selected item is no longer supported. Check its provider."))
         }
@@ -75,7 +76,10 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
             var lastAt=0L
             var previous=-1L
             var total:Long?=null
-            val existing=registry.findSourceIdentity("downloader-direct","owner",origin)
+            val existing=if(submitted.destination!=null)
+                registry.findSourceIdentity("downloader-direct",submitted.destination,origin)
+            else registry.findSourceIdentity("device-direct","device",origin)
+                ?:registry.findSourceIdentity("downloader-direct","owner",origin)
             val item=if(existing!=null){
                 // A restart after the registry commit must not fetch changed bytes for this ID.
                 check(registry.verifyOriginal(existing)) { "Retained original no longer verifies" }
@@ -105,13 +109,13 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
                             setProgressAsync(transferProgress(received,expected,true))
                             DownloadStateSignals.changed(app)
                         }
-                    })
+                    },destination=submitted.destination)
             }
             // Publication is separate from durable verified acquisition. A failure there
             // must not lose the saved original or force the source to be downloaded again.
             val location=NexusLibraryProvider.uriForItem(app,item).toString()
             val publication=runCatching {
-                NexusCloudPublication.enqueueIfConnected(app,item)
+                if(submitted.destination!=null)NexusCloudPublication.enqueueIfConnected(app,item)
                 NexusCloudPublication.status(app,item)
             }.getOrDefault("Original verified; storage publication status unavailable.")
             Result.success(workDataOf("uri" to location,"mime" to item.mime,"bytes" to item.length,"publication" to publication.take(200)))
@@ -199,12 +203,13 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
         /** Invoke off the main thread; report the ID only once WorkManager confirms insertion. */
         internal fun submit(context:Context,address:String,job:UUID=UUID.randomUUID()):UUID{
             NexusDirectAcquisition.admissionProblem(address)?.let{throw IllegalArgumentException(it)}
-            val sealed=DirectRetryVault.protect(address)
+            val sealed=DirectRetryVault.protect(DirectSubmission(job,address,
+                NexusCloudPublication.directDestination(context)).encode())
             return enqueue(context,address,sealed,job,job)
         }
         internal fun submitSelected(context:Context,address:String,area:String,job:UUID):UUID{
             val value=SelectedPageTransfer.request(context,address,area).encoded()
-            return enqueue(context,value,DirectRetryVault.protect(value),job,job)
+            return enqueue(context,value,DirectRetryVault.protect(DirectSubmission(job,value,null).encode()),job,job)
         }
         /** Retry the exact failed logical request, not a new original. Keep
          * every attempt's WorkManager receipt, but reuse the registry origin.
@@ -224,7 +229,7 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
                 }
                 return newer.id
             }
-            val address=DirectRetryVault.reveal(sealed)
+            val address=DirectSubmission.decode(root,DirectRetryVault.reveal(sealed)).address
             if(SelectedPageTransfer.parse(address)==null)
                 NexusDirectAcquisition.admissionProblem(address)?.let{throw IllegalArgumentException(it)}
             return enqueue(context,address,sealed,UUID.randomUUID(),root)

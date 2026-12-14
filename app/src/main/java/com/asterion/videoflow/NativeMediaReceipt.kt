@@ -71,6 +71,17 @@ internal object NativeMediaReceipt {
         contents==payload(media)
     }.getOrDefault(false)
 
+    /** Final byte ownership is recorded before renaming a completed part.
+     * Only a matching, full transfer receipt may move a part on recovery;
+     * the range ledger or the byte count alone is not a completion proof. */
+    internal fun promote(part:File,destination:File,receipt:File):Boolean{
+        require(part.parentFile==destination.parentFile&&part.parentFile==receipt.parentFile)
+        if(!matches(part,receipt))return false
+        java.nio.file.Files.move(part.toPath(),destination.toPath(),
+            java.nio.file.StandardCopyOption.ATOMIC_MOVE,java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+        return true
+    }
+
     fun write(media:File,receipt:File){
         require(media.isFile && media.length()>0L){
             "Cannot attest an empty or missing original media file"
@@ -80,13 +91,13 @@ internal object NativeMediaReceipt {
         }
         val temporary=File(receipt.parentFile,receipt.name+".tmp")
         try {
-            temporary.writeText(payload(media),Charsets.US_ASCII)
-            check(temporary.length()>0L){"Native media receipt was empty"}
-            if(receipt.exists() && !receipt.delete())
-                error("Could not replace stale media receipt")
-            check(temporary.renameTo(receipt)){
-                "Could not commit completed native media receipt"
+            temporary.outputStream().use{
+                it.write(payload(media).toByteArray(Charsets.US_ASCII))
+                it.fd.sync()
             }
+            check(temporary.length()>0L){"Native media receipt was empty"}
+            java.nio.file.Files.move(temporary.toPath(),receipt.toPath(),
+                java.nio.file.StandardCopyOption.ATOMIC_MOVE,java.nio.file.StandardCopyOption.REPLACE_EXISTING)
         }finally{temporary.delete()}
     }
 }

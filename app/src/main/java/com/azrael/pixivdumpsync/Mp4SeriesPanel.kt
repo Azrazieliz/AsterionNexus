@@ -57,7 +57,7 @@ object Mp4SeriesPanel {
             val card=ui.card(a)
             card.addView(ui.text(a,work.name,16f,ui.white,true),ui.lp(a,2))
             card.addView(ui.text(a,work.type+" · "+work.family+
-                " · per-volume Rounder inventory reconciliation",12f,ui.secondary),ui.lp(a,3))
+                " · ordered by verified Library copies",12f,ui.secondary),ui.lp(a,3))
             if(!work.error.isNullOrBlank())
                 card.addView(ui.text(a,work.error.take(180),11f,ui.danger),ui.lp(a,4))
             val controls=ui.row(a)
@@ -102,22 +102,38 @@ object Mp4SeriesPanel {
             for(hit in candidates){
                 val line=ui.row(a)
                 val label=ui.text(a,"v"+hit.volume+" · "+
-                    hit.title.take(75)+" · "+hit.state,11f,
+                    hit.title.take(75)+" · "+when(hit.state){
+                        "PRESENT"->"Recorded · rechecked before advancing"
+                        "FAILED"->"Needs review"
+                        "QUEUED"->"In Downloads"
+                        else->"Waiting"
+                    },11f,
                     if(hit.state=="FAILED")ui.danger else ui.secondary)
                 line.addView(label,LinearLayout.LayoutParams(0,-2,1f))
                 if(hit.state=="FAILED"){
                     line.addView(ui.action(a,"RETRY",false){
-                        CrossSourceDedup(a).use{it.release(hit.url)}
-                        Mp4SeriesStore(a).use{it.mark(hit.url,"READY")}
-                        Mp4VolumeDispatcher.advance(a.applicationContext)
-                        refresh()
+                        AlertDialog.Builder(a).setTitle("Retry volume "+hit.volume+"?")
+                            .setMessage("Check the exact Library receipt first. If missing, this can request the original again. No existing book is deleted.")
+                            .setNegativeButton("Cancel",null).setPositiveButton("Check and retry"){_,_->
+                                kotlin.concurrent.thread(name="nexus-volume-retry"){
+                                    val accepted=runCatching{Mp4VolumeDispatcher.retry(a.applicationContext,work,hit)}.getOrDefault(false)
+                                    a.runOnUiThread{
+                                        if(a.isFinishing||a.isDestroyed)return@runOnUiThread
+                                        if(!accepted)Toast.makeText(a,"Refresh the series or check its existing copy and Downloads first.",Toast.LENGTH_LONG).show()
+                                        refresh()
+                                    }
+                                }
+                            }.show()
                     })
                 }
                 card.addView(line,ui.lp(a,5))
             }
-            val active=Mp4SeriesSync.isBackfilling(work.id)
+            val active=Mp4SeriesSync.isBackfilling(work.id)||Mp4SeriesStore(a).use{it.scanAllowed(work.id)}
             card.addView(ui.action(a,if(active)"STOP BACKFILL" else "BACKFILL",false){
-                if(active)Mp4SeriesSync.stopBackfill(work.id)
+                if(active){
+                    Mp4SeriesSync.stopBackfill(work.id)
+                    Mp4SeriesStore(a).use{it.clearScan(work.id)}
+                }
                 else if(!AppPower.enabled(a))Toast.makeText(a,
                     "Resume transfers before backfilling",Toast.LENGTH_LONG).show()
                 else Mp4SeriesSync.startBackfill(a,work.id)

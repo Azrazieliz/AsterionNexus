@@ -136,6 +136,14 @@ internal object NativeMediaDownloader {
             measured?.invoke(destination.length(),destination.length())
             return destination
         }
+        if(durableDirect&&matchesExistingSource&&NativeMediaReceipt.promote(partial,destination,receipt)){
+            measured?.invoke(destination.length(),destination.length())
+            return destination
+        }
+        // Never write a new origin while an earlier candidate still has a
+        // valid receipt in this same directory. An interrupted replacement
+        // could otherwise make candidate A's bytes look like candidate B.
+        java.nio.file.Files.deleteIfExists(receipt.toPath())
         // Native candidates of one video can share this staging directory.
         // Never resume another candidate's bytes (nor a pre-upgrade partial
         // without an origin binding) merely because the extension matches.
@@ -273,7 +281,10 @@ internal object NativeMediaDownloader {
                     else partial.delete()
                     validator.delete()
                 }
-                if(!matchesOrigin || !origin.isFile)origin.writeText(originHash)
+                if(!matchesOrigin || !origin.isFile)origin.outputStream().use{proof->
+                    proof.write(originHash.toByteArray(Charsets.US_ASCII))
+                    if(durableDirect)proof.fd.sync()
+                }
                 // Misconfigured hosters sometimes reply 206 even though the
                 // If-Range validator no longer matches. Fail closed and
                 // preserve the ability to restart instead of corrupting
@@ -369,15 +380,22 @@ internal object NativeMediaDownloader {
                         throw IOException(
                             "Selected provider returned non-MP4 or invalid first media bytes")
                 }
-                if(destination.exists() && !destination.delete())
-                    throw IOException("Cannot replace staged media file")
-                check(partial.renameTo(destination)){
-                    "Cannot finalize downloaded native original media"
+                if(durableDirect){
+                    // A crash before or after the atomic rename can recover
+                    // the same response without fetching a new revision.
+                    FileOutputStream(partial,true).use{it.fd.sync()}
+                    NativeMediaReceipt.write(partial,receipt)
+                    java.nio.file.Files.move(partial.toPath(),destination.toPath(),
+                        java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                        java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+                }else{
+                    if(destination.exists() && !destination.delete())
+                        throw IOException("Cannot replace staged media file")
+                    check(partial.renameTo(destination)){
+                        "Cannot finalize downloaded native original media"
+                    }
+                    NativeMediaReceipt.write(destination,receipt)
                 }
-                // Persist a length+SHA256 receipt only after the exact full
-                // response was downloaded and the staged file finalized.
-                // Interrupted receipt writes force revalidation, never reuse.
-                NativeMediaReceipt.write(destination,receipt)
                 measured?.invoke(destination.length(),destination.length())
                 validator.delete()
                 // Keep only this SHA-256 source binding (never a private URL)

@@ -53,6 +53,17 @@ internal object NexusResidentBudget {
         return minOf(available,(counters[0]-counters[1]-4096L).coerceAtLeast(0L))
     }
 
+    /** A preparation ceiling authorizes at most this much, not a fixed
+     * reservation. Independently recheck the window immediately before the
+     * writer opens; retaining the edition does not persist the temporary
+     * pressure reduction as its future production policy. */
+    internal fun preparationWindow(ceiling:Long,available:Long):Long {
+        val live=available.coerceAtLeast(0L)
+        val guarded=live-live/8L
+        val result=minOf(ceiling,guarded)
+        if(result<NexusCreatorSpans.MIN_BYTES)throw MemoryPressure()
+        return result
+    }
     /** Recheck immediately before a trusted opening. A competing operation
      * may consume a reservation after this snapshot; native admission still
      * arbitrates the final claim atomically, including the process registry. */

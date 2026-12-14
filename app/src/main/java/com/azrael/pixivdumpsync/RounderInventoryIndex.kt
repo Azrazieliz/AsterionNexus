@@ -2,13 +2,16 @@ package com.azrael.pixivdumpsync
 
 import android.content.ContentValues
 import android.content.Context
+import com.asterion.nexus.NexusBookChoice
+import com.asterion.nexus.NexusCloudPublication
+import com.asterion.nexus.NexusRegistry
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import org.json.JSONObject
 import java.io.InputStream
 import java.io.ByteArrayOutputStream
 
-/** Read-only confirmed inventory bridge. Does not interpret filenames.
+/** Read-only v1 discovery hints. Does not interpret filenames.
  * Rounder may export this JSON structure without exposing cloud credentials:
  * { "source":"asterion-rounder", "version":1, "items":[
  *   {"work":"Series title","volume":23,"format":"EPUB",
@@ -46,7 +49,9 @@ object RounderInventoryIndex {
         }
         override fun onUpgrade(db:SQLiteDatabase,old:Int,next:Int){}
     }
-    fun isConfirmedPresent(ctx:Context,work:String,volume:Int,type:String):Boolean{
+    /** A v1 "confirmed" flag has no scoped content proof or source binding.
+     * It may guide the owner's review but can never advance a volume. */
+    fun hasLegacyHint(ctx:Context,work:String,volume:Int,type:String):Boolean{
         if(volume<1 || type !in setOf("EPUB","ZIP"))return false
         return Db(ctx).use{db->
             db.readableDatabase.rawQuery(
@@ -55,12 +60,36 @@ object RounderInventoryIndex {
             ).use{it.moveToFirst()}
         }
     }
-    fun confirmedCount(ctx:Context):Int=Db(ctx).use{db->
+    fun hintCount(ctx:Context):Int=Db(ctx).use{db->
         db.readableDatabase.rawQuery("SELECT COUNT(*) FROM (SELECT 1 FROM inventory "+
             "GROUP BY work_key,volume,format)",null).use{
             if(it.moveToFirst())it.getInt(0) else 0
         }
     }
+    enum class Presence { VERIFIED, NOT_LINKED, UNAVAILABLE }
+
+    /** Consult the canonical acquisition receipt, not a name, a provider id
+     * supplied by an export, the old PRESENT bit, or a downloader claim.
+     * The caller has already scoped candidate to this exact subscription. */
+    internal fun published(ctx:Context, work:Mp4Follow, candidate:Mp4OrderedCandidate):Presence {
+        val category=when(work.type){"EPUB"->"books";"ZIP"->"comics";else->return Presence.UNAVAILABLE}
+        if(candidate.volume !in work.firstVolume..999)return Presence.UNAVAILABLE
+        val registry=NexusRegistry(ctx)
+        val scope=NexusCloudPublication.uploadScope(ctx)
+        val original=sequenceOf(scope,"device").filterNotNull().distinct().mapNotNull{account->
+            registry.findSourceIdentity("downloader/"+category,account,candidate.url)
+        }.firstOrNull()?:return Presence.NOT_LINKED
+        if(!NexusBookChoice.accepts(work.type,original.mime)||original.length<=0L||
+            (work.type=="ZIP"&&original.mime=="application/zip"))return Presence.UNAVAILABLE
+        val edition=NexusBookChoice.snapshot(registry,original,NexusBookChoice.scope(ctx))?:return Presence.UNAVAILABLE
+        return try{
+            edition.requireCurrent(ctx,work.type)
+            val selected=registry.findSourceIdentity("downloader/"+category,original.accountKey,candidate.url)
+            if(selected!=null&&edition.matches(selected)&&scope==NexusCloudPublication.uploadScope(ctx))
+                Presence.VERIFIED else Presence.UNAVAILABLE
+        }catch(_:Exception){Presence.UNAVAILABLE}
+    }
+
     fun importSnapshot(ctx:Context,stream:InputStream):Int{
         val bytes=boundedSnapshot(stream)
         require(bytes.size>=2){"Invalid or empty inventory"}

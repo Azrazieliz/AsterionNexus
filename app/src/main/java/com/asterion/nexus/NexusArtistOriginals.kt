@@ -203,7 +203,9 @@ internal class NexusArtistOriginals private constructor(
                         val old=originals.getJSONObject(i)
                         val key=old.getString("sha256")
                         val work=payload((if(i%2==0)controls else credited).getString(i/2))
-                        require(work.getInt("pair")==i/2&&work.getString("sourceSha256")==key)
+                        val ordinal=if(old.has("sourceOrdinal"))p.integer(old,"sourceOrdinal",0,originals.length()-1L)else i.toLong()
+                        require(work.getInt("pair")==i/2&&work.getString("sourceSha256")==key&&
+                            work.optLong("sourceOrdinal",i.toLong())==ordinal)
                         if(i%2==0)require(work.isNull("attribution")&&old.isNull("attribution"))
                         else require(old.getString("attribution")==artist&&work.getString("attribution")==artist)
                         val resource=work.getString("resource")
@@ -223,7 +225,7 @@ internal class NexusArtistOriginals private constructor(
                             }
                         }
                         if(i%2==1)retained.put("attribution",artist)
-                        retained
+                        retained.put("sourceOrdinal",ordinal)
                     }
                 }
             }
@@ -254,7 +256,9 @@ internal class NexusArtistOriginals private constructor(
                         }
                         val current=uris.mapIndexed{i,uri->
                             progress("Preserving full recording ${i+1} of ${uris.size}")
-                            capture.selected(uri).apply{if(i%2==1)put("attribution",artist)}
+                            capture.selected(uri).put("sourceOrdinal",Math.addExact(previous.size,i)).apply{
+                                if(i%2==1)put("attribution",artist)
+                            }
                         }
                         val rows=JSONArray()
                         order(previous,current).forEach{rows.put(it)}

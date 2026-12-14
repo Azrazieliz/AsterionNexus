@@ -22,6 +22,18 @@ class NexusDirectAcquisitionWorkerContractTest {
         assertEquals("selected.mp4",NexusDirectAcquisitionWorker.title(url))
     }
 
+    @Test fun retryDestinationIsFixedAtAdmissionNotBorrowedFromBrowsing(){
+        val root=UUID.randomUUID()
+        val scope=UUID.randomUUID().toString()
+        val value=DirectSubmission(root,"https://media.example.invalid/film.mp4?version=a",scope)
+        assertEquals(value,DirectSubmission.decode(root,value.encode()))
+        assertNull(DirectSubmission.decode(root,value.address).destination)
+        val oneOff=DirectSubmission(root,"selected-page\narea\naddress",null)
+        assertEquals(oneOff,DirectSubmission.decode(root,oneOff.encode()))
+        assertTrue(runCatching{DirectSubmission.decode(UUID.randomUUID(),value.encode())}.isFailure)
+        assertTrue(runCatching{value.copy(destination="owner")}.isFailure)
+    }
+
     @Test fun retryRequiresExactFailedAttemptAndSealedLocator(){
         assertTrue(NexusDirectAcquisitionWorker.retryable(WorkInfo.State.FAILED,"opaque","opaque"))
         assertFalse(NexusDirectAcquisitionWorker.retryable(WorkInfo.State.FAILED,"old","new"))

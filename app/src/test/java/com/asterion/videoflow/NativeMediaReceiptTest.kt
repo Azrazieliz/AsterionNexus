@@ -6,6 +6,25 @@ import java.io.File
 import java.nio.file.Files
 
 class NativeMediaReceiptTest {
+    @Test fun completeTransferCanRecoverEitherSideOfTheAtomicRename(){
+        val dir=Files.createTempDirectory("asterion-native-promotion").toFile()
+        try{
+            val part=File(dir,"original.mp4.part").apply{writeText("completed incoming bytes")}
+            val target=File(dir,"original.mp4").apply{writeText("retained original")}
+            val proof=File(dir,"original.mp4.receipt")
+            assertFalse(NativeMediaReceipt.promote(part,target,proof))
+            assertEquals("retained original",target.readText())
+            NativeMediaReceipt.write(part,proof)
+            part.writeText("completed incoming octet")
+            assertFalse(NativeMediaReceipt.promote(part,target,proof))
+            assertEquals("retained original",target.readText())
+            part.writeText("completed incoming bytes")
+            assertTrue(NativeMediaReceipt.promote(part,target,proof))
+            assertTrue(NativeMediaReceipt.matches(target,proof))
+            assertFalse(NativeMediaReceipt.promote(part,target,proof))
+        }finally{dir.deleteRecursively()}
+    }
+
     @Test fun copiedMediaStoreBytesMustMatchPrivateSelectedOriginalHash(){
         val original=ByteArray(1_000_131){i->(i%251).toByte()}
         val output=java.io.ByteArrayOutputStream()

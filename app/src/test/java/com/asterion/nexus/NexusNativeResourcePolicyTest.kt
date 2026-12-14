@@ -82,4 +82,16 @@ class NexusNativeResourcePolicyTest {
         org.junit.Assert.assertTrue(runCatching{NexusNativeTaskOptions.journalCapacity(64*mib,0,64*mib)}.isFailure)
         org.junit.Assert.assertTrue(runCatching{NexusNativeTaskOptions.journalCapacity(64*mib,65*mib,Long.MAX_VALUE)}.isFailure)
     }
+
+    @Test fun candidatePreparationUsesCurrentHeadroomWithoutChangingTheEditionGrant(){
+        val owner=NexusPhoneBudget.Edition(128*mib,256*mib)
+        val approved=NexusNativeTaskOptions.Admission(JSONObject(),owner.resources(),owner.candidate)
+        val live=NexusResidentBudget.preparationWindow(owner.memory,128*mib)
+        assertEquals(112*mib,live)
+        assertEquals(live,owner.stagingBudget(approved,live).getLong("memory_bytes"))
+        assertEquals(256*mib,approved.resources.getLong("memory_bytes"))
+        assertTrue(runCatching{owner.stagingBudget(approved,owner.memory+1)}.isFailure)
+        assertTrue(runCatching{NexusResidentBudget.preparationWindow(owner.memory,2*mib)}.exceptionOrNull()
+            is NexusResidentBudget.MemoryPressure)
+    }
 }
