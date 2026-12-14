@@ -78,7 +78,7 @@ internal class E04Stage private constructor(val input:JSONArray,private val area
     private var untilFrame=0
 
     fun observe(projection:JSONObject,start:Int,count:Int){
-        require(start==untilFrame&&count>0&&projection.getString("projection")==SCHEMA)
+        require(start==untilFrame&&count>0&&projection.getString("projection") in setOf(SCHEMA,NexusAnimationSurface.SCHEMA))
         val observations=projection.getJSONArray("stageEvidence");require(observations.length()==n)
         untilFrame=Math.addExact(start,count)
         for(i in 0 until n){

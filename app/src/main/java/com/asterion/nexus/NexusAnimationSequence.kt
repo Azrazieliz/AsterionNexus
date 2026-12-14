@@ -161,6 +161,7 @@ internal object NexusAnimationSequence {
                         continue
                     }
                     val stage=E04Stage.prepare(c,shot,take.project,width,height,windowBytes,signal)
+                    val mesh=NexusAnimationSurface.prepare(c,shot.surface,take.project,width,height,windowBytes,pin,signal)
                     val opening=shot.keyIn?.sample(c,width,height,signal)
                     val closing=shot.keyOut?.sample(c,width,height,signal)
                     val keys=opening?.let{first->JSONObject().put("from",hex(first)).put("to",closing?.let(::hex))
@@ -186,15 +187,20 @@ internal object NexusAnimationSequence {
                         if(offset==0&&opening!=null)require(used.copyOfRange(0,stride).contentEquals(opening))
                         if(offset+count==shot.frames&&closing!=null)require(used.copyOfRange(used.size-stride,used.size).contentEquals(closing))
                         plates.update(used)
-                        val projection=invoke(JSONObject().put("mode","project").put("count",count)
-                            .put("duration",shot.frames).put("offset",offset).put("plates",hex(used))
+                        val camera=JSONObject().put("mode","project").put("count",count)
+                            .put("duration",shot.frames).put("offset",offset)
                             .put("from",JSONArray(shot.from)).put("to",JSONArray(shot.to))
                             .put("interpolation",if(shot.ease)"ease" else "linear")
-                            .put("layers",stage?.input))
+                        val surface=mesh?.project(base,camera,signal,::invoke,report)
+                        val projection=invoke(camera.put("plates",hex(used)).put("layers",stage?.input)
+                            .put("surface",surface))
                         val pixels=unpack(projection.getString("orderedRgba"),used.size)
                         require(sha(pixels)==projection.getString("sha256"))
-                        if(stage==null)require(projection.getString("projection")=="perspective-z0-plane/1")
-                        else stage.observe(projection,offset,count)
+                        if(mesh==null){
+                            require(!projection.has("surfaceEvidence")&&projection.getString("projection")==
+                                if(stage==null)"perspective-z0-plane/1" else E04Stage.SCHEMA)
+                        }else mesh.observe(projection,checkNotNull(surface),count)
+                        if(stage==null)require(!projection.has("stageEvidence"))else stage.observe(projection,offset,count)
                         val missing=projection.getJSONArray("unobservedPixels");require(missing.length()==count)
                         repeat(count){j->
                             val missingPixels=missing.getLong(j)
@@ -207,7 +213,7 @@ internal object NexusAnimationSequence {
                     }
                     unseen=Math.addExact(unseen,gaps)
                     shotEvidence.put(JSONObject().put("id",shot.id).put("frames",shot.frames)
-                        .put("stage",stage?.evidence(shot.frames))
+                        .put("stage",stage?.evidence(shot.frames)).put("surface",mesh?.evidence(shot.frames,signal))
                         .put("coverageGaps",gaps).put("rgbaSha256",p.hex(content.digest()))
                         .put("plateSha256",p.hex(plates.digest())).put("keyIn",shot.keyIn?.json()).put("keyOut",shot.keyOut?.json())
                         .put("keyInPlate",opening?.let(::sha)).put("keyOutPlate",closing?.let(::sha)))
@@ -226,7 +232,11 @@ internal object NexusAnimationSequence {
             store.write(File(identities,sha(checkNotNull(identity))),checkNotNull(identity))
             record.put("orderedRgbaSha256",p.hex(proof)).put("shotEvidence",shotEvidence)
                 .put("coverageGaps",unseen).put("exactTiming",true)
-                .put("projection",if(take.shots.any{it.layers.isNotEmpty()})E04Stage.SCHEMA else "perspective-z0-plane/1")
+                .put("projection",when{
+                    take.shots.any{it.surface!=null}->NexusAnimationSurface.SCHEMA
+                    take.shots.any{it.layers.isNotEmpty()}->E04Stage.SCHEMA
+                    else->"perspective-z0-plane/1"
+                })
                 .put("identityReference",sha(checkNotNull(identity)))
             signal.throwIfCanceled()
             route?.check(c)

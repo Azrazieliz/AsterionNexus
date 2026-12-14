@@ -41,4 +41,26 @@ class NexusAnimationStagingTest{
         revision.checkTarget(take)
         assertTrue(runCatching{revision.copy(reviseOnly=a.id).checkTarget(take)}.isFailure)
     }
+    @Test fun aRigidObservationCanMoveBetweenShotsButNotChangeItsSource(){
+        val mesh=E04Surface(uuid,"output-0.glb",2000L,p.digest("mesh"),uuid,p.digest("E03"),p.digest("edition"))
+        val turn=mesh.copy(to=mesh.to.toMutableList().apply{set(5,40.0)})
+        val first=a.copy(surface=turn)
+        val second=b.copy(surface=turn.copy(from=turn.to))
+        val plan=take.copy(shots=listOf(first,second))
+        assertEquals(48,plan.check())
+        assertEquals(plan,E04Take.read(JSONObject(p.canonical(plan.json()))))
+        val readable=turn.json(publicView=true)
+        assertFalse(readable.has("result")||readable.has("file"))
+        assertFalse(a.json().has("surface"))
+        fun invalid(next:E04Surface)=runCatching{plan.copy(shots=listOf(first,second.copy(surface=next))).check()}.isFailure
+        assertTrue(invalid(mesh.copy(sha=p.digest("different"))))
+        assertTrue(invalid(mesh.copy(id=layer.id)))
+        assertTrue(invalid(mesh.copy(to=mesh.to.toMutableList().apply{set(2,-0.1)})))
+        assertTrue(invalid(mesh.copy(to=mesh.to.toMutableList().apply{set(2,-0.9)})))
+        assertTrue(invalid(mesh.copy(to=mesh.to.toMutableList().apply{set(3,0.0)})))
+        assertTrue(runCatching{first.copy(frames=1,layers=emptyList()).check()}.isFailure)
+        val revision=plan.copy(shots=listOf(first.copy(surface=mesh),second),parent=p.digest(plan.json()),reviseOnly=first.id)
+        revision.checkTarget(plan)
+        assertTrue(runCatching{revision.copy(reviseOnly=second.id).checkTarget(plan)}.isFailure)
+    }
 }

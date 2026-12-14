@@ -40,8 +40,8 @@ internal object GalleryRequestLedger {
         val retired get()=siteSource=="4kgirl" ||
             siteHost?.let{com.azrael.pixivdumpsync.ProviderRetirement.isRetired("https://"+it+"/")}==true ||
             albumUrl?.let{com.azrael.pixivdumpsync.ProviderRetirement.isRetired(it)}==true
-        fun signature():String=mode.name+"|"+entityId.orEmpty()+"|"+
-            siteHost.orEmpty()+"|"+albumUrl.orEmpty()+"|"+siteSource.orEmpty()
+        fun signature():String=listOf(mode.name,entityId,siteHost,albumUrl,siteSource)
+            .joinToString(""){value->value?.let{it.length.toString()+":"+it}?:"-:"}
     }
 
     private fun read(context:Context):MutableList<Request>{
@@ -98,6 +98,23 @@ internal object GalleryRequestLedger {
             all+=request
             write(context,all)
         }
+    }
+
+    /** Preserve the exact source as well as the local ID (many providers
+     * legitimately use the identical entity ID "site:all"). */
+    fun launch(context:Context,mode:SyncMode,entity:SourceEntity?=null){
+        val request=entity?.let{Request(mode,it.stableId,
+            com.azrael.pixivdumpsync.SiteControls.key(it.canonicalUrl),siteSource=it.source.wireName)}
+        if(request!=null)remember(context,request)
+        context.startForegroundService(Intent(context,SyncForegroundService::class.java).apply{
+            action=SyncForegroundService.ACTION_START
+            putExtra(SyncForegroundService.EXTRA_MODE,mode.name)
+            if(request!=null){
+                putExtra(SyncForegroundService.EXTRA_SITE_ID,request.entityId)
+                putExtra(SyncForegroundService.EXTRA_SITE_HOST,request.siteHost)
+                putExtra(SyncForegroundService.EXTRA_SITE_SOURCE,request.siteSource)
+            }
+        })
     }
 
     fun completed(context:Context,request:Request)=synchronized(lock){

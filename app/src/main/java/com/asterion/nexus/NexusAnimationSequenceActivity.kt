@@ -245,7 +245,7 @@ class NexusAnimationSequenceActivity:ComponentActivity(){
                 if(permit!=null&&gate!=null)Text("For this custom take use the general Director.")
                 if(permit==null&&gate!=null)Row(verticalAlignment=Alignment.CenterVertically){
                     Checkbox(consent==gate,{consent=if(it)gate else null},enabled=idle)
-                    Text("Use Animation ${pin.revision.take(10)} for this unqualified draft only. Staged layers, references, Knowledge, protected edits and audio aren't covered by basic camera review.")
+                    Text("Use Animation ${pin.revision.take(10)} for this unqualified draft only. Staged layers, 3D surfaces, references, Knowledge, protected edits and audio aren't covered by basic camera review.")
                 }
                 val complete=take.name.isNotBlank()&&take.shots.all{it.instruction.isNotBlank()&&it.frames>0}
                 TextButton(enabled=idle&&complete,onClick={

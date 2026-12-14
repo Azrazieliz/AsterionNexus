@@ -125,17 +125,16 @@ BepisDB Koikatsu|https://db.bepis.moe/koikatsu|ASSETS""".trimIndent()
                 status.text="Connecting "+site.name+" to existing Kyora source adapters…"
                 thread(name="aloha-follow-gallery"){
                     val result=runCatching{
-                        val entity=AdapterRegistry.forUrl(site.url).resolveEntity(site.url)
-                        GalleryDb(a).use{it.addEntity(entity)}
+                        val entity=com.azrael.galleryflow.GalleryRequestScope.resolve(a.applicationContext,site.url)
+                        GalleryDb(a).use{it.ensureManualEntity(entity)}
                         entity
                     }
                     a.runOnUiThread{
                         result.onSuccess{entity->
-                            a.startForegroundService(Intent(a,SyncForegroundService::class.java)
-                                .setAction(SyncForegroundService.ACTION_START)
-                                .putExtra(SyncForegroundService.EXTRA_MODE,SyncMode.BACKFILL.name)
-                                .putExtra(SyncForegroundService.EXTRA_SITE_ID,entity.stableId))
-                            status.text=site.name+" enrolled in Kyora backfill. Review transfer errors in Kyora."
+                            status.text=runCatching{
+                                com.azrael.galleryflow.GalleryRequestLedger.launch(a,SyncMode.BACKFILL,entity)
+                                site.name+" backfill requested. See Downloads for results."
+                            }.getOrElse{"Could not start this backfill. Open Downloads to retry."}
                         }.onFailure{status.text="Site could not be indexed: "+it.message}
                     }
                 }

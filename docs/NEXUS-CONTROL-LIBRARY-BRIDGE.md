@@ -277,3 +277,33 @@ Revisions are the digest of the response **body**. The feedback delivery
 digest is the SHA-256 of the complete signed receipt bytes. These are
 portable content formats, not an engine-native scene, reusable training
 corpus or a claim that a particular consumer has imported them successfully.
+
+### E04 rigid observed surfaces in timed movie receipts
+
+Only the owner can select a same-project retained E03 Stereo surface in Director.
+The E04 camera projects its actual observed triangles. This is separate from
+moving an image matte: perspective division, UV interpolation and per-pixel
+world-space depth decide which parts of the mesh and staged artwork are visible.
+One rigid surface per shot. The original GLB is not embedded in a movie grant.
+There is no inference of the back, collision, skin, skeleton, articulation,
+canonical character, relighting or importer success.
+
+An affected cut has projection `perspective-rigid-surface/1` and a `surface`
+object. To join to a separately authorized E03 GLB receipt, match **all** of
+`vertexSha256`, `indexSha256`, `pngSha256` and the exact E03 producer revision.
+The private retained GLB digest and the projected GLB digest differ intentionally;
+do not use one to authenticate the other. Local result IDs and filenames are
+not returned. `texturePlate` is the digest of the E04 grid sample, not the PNG.
+`depthWindowsDigest` commits to the ordered lowercase ASCII SHA-256 strings of
+the rendered depth windows. `sampled` and `unblocked` count projected samples,
+not tracking accuracy or independent visual acceptance.
+
+Placement starts at the midpoint of the measured source bounding box, maps
+(X,Y,Z) to (X,-Y,-Z), scales its diagonal to the authored span, rotates about
+X, Y, Z in order, then translates to the keyed center. Endpoints on each cut are
+`from` and `to` tuples [center X, center Y, center Z, span, pitch, yaw, roll].
+Angles are degrees; the clock uses frame index / (shot frames - 1), or zero
+for a still. Ease uses t²(3−2t), independently from the camera. With both
+layers and surface present, layer order resolves ties among flat layers while
+the surface depth clips farther samples. The E04 custom draft remains
+unqualified, even with a previously camera-qualified edition.

@@ -52,20 +52,15 @@ internal object UnifiedKyoraFeatures {
         setPadding(ui.px(a,13),ui.px(a,12),ui.px(a,13),ui.px(a,12))
         background=ui.shape(a,ui.raised,12)
     }
-    private fun runSync(a:Activity,mode:GalleryMode,id:String?=null) {
+    private fun runSync(a:Activity,mode:GalleryMode,entity:com.azrael.galleryflow.EntityRecord?=null) {
         if(!AppPower.enabled(a)){show(a,"Resume Asterion first");return}
         if(GalleryControl.snapshot().running){
             show(a,"Gallery sync is already running");return
         }
         val eligible=GalleryDb(a).use{it.listEntities()}
         if(eligible.isEmpty()){show(a,"Add a gallery source first");return}
-        if(id!=null)GalleryRequestLedger.remember(a,
-            GalleryRequestLedger.Request(mode,id))
-        val intent=Intent(a,GalleryService::class.java)
-            .setAction(GalleryService.ACTION_START)
-            .putExtra(GalleryService.EXTRA_MODE,mode.name)
-        if(id!=null)intent.putExtra(GalleryService.EXTRA_SITE_ID,id)
-        runCatching{a.startForegroundService(intent)}
+        runCatching{GalleryRequestLedger.launch(a,mode,
+            entity?.let{com.azrael.galleryflow.GalleryRequestScope.saved(it)})}
             .onSuccess{show(a,"Kyora "+mode.name.lowercase()+" request sent")}
             .onFailure{show(a,"Kyora could not start: "+it.message)}
     }
@@ -106,10 +101,10 @@ internal object UnifiedKyoraFeatures {
                     val result=runCatching{
                         val adapter=AdapterRegistry.forUrl(address,a.applicationContext)
                         check(adapter.enabled){adapter.statusLabel}
-                        val resolved=adapter.resolveEntity(address)
+                        val resolved=com.azrael.galleryflow.GalleryRequestScope.resolve(a.applicationContext,address)
                         val configured=if(adapter.source==SourceId.GENERIC &&
                             mode!="auto")resolved.copy(kind=mode) else resolved
-                        GalleryDb(a.applicationContext).use{it.addEntity(configured)}
+                        GalleryDb(a.applicationContext).use{it.ensureManualEntity(configured)}
                         configured.displayName
                     }
                     a.runOnUiThread{
@@ -206,11 +201,17 @@ internal object UnifiedKyoraFeatures {
                 card.addView(ui.text(a,entity.lastError.take(180),
                     12f,ui.danger),ui.lp(a,7))
             for((label,checked,setter) in listOf(
-                Triple("Include in backfill",entity.selected,{v:Boolean->
-                    GalleryDb(a).use{it.setSelected(entity.source,entity.entityId,v)}
+                Triple("Include in backfill",SiteControls.backfill(a,entity.canonicalUrl),{v:Boolean->
+                    SiteControls.setBackfill(a,entity.canonicalUrl,v)
+                    GalleryDb(a).use{it.setSelected(entity.source,entity.entityId,
+                        v||SiteControls.sync(a,entity.canonicalUrl))}
                 }),
-                Triple("Automatic new posts",entity.liveEnabled,{v:Boolean->
-                    GalleryDb(a).use{it.setLiveEnabled(entity.source,entity.entityId,v)}
+                Triple("Automatic new posts",SiteControls.sync(a,entity.canonicalUrl),{v:Boolean->
+                    SiteControls.setSync(a,entity.canonicalUrl,v)
+                    GalleryDb(a).use{
+                        it.setSelected(entity.source,entity.entityId,v||SiteControls.backfill(a,entity.canonicalUrl))
+                        it.setLiveEnabled(entity.source,entity.entityId,v)
+                    }
                 })
             )){
                 card.addView(Switch(a).apply{
@@ -220,8 +221,8 @@ internal object UnifiedKyoraFeatures {
                 },ui.lp(a,6))
             }
             row(a,card,"CHECK NEW","BACKFILL",
-                {runSync(a,GalleryMode.LIVE,entity.entityId)},
-                {runSync(a,GalleryMode.BACKFILL,entity.entityId)})
+                {runSync(a,GalleryMode.LIVE,entity)},
+                {runSync(a,GalleryMode.BACKFILL,entity)})
             row(a,card,"SITE TAG FILTER","REMOVE WEBSITE",
                 {exclusion(a,entity.entityId)},
                 {

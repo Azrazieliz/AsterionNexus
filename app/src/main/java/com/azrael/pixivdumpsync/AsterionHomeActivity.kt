@@ -899,14 +899,9 @@ class AsterionHomeActivity:Activity(){
                 toast("Resolving gallery…")
                 Thread{
                     val result=runCatching{
-                        val adapter=AdapterRegistry.forUrl(value)
-                        val entity=adapter.resolveEntity(value)
-                        GalleryDb(this).use{it.addEntity(entity)}
-                        val service=Intent(this,com.azrael.galleryflow.SyncForegroundService::class.java)
-                            .setAction(com.azrael.galleryflow.SyncForegroundService.ACTION_START)
-                            .putExtra(com.azrael.galleryflow.SyncForegroundService.EXTRA_MODE,SyncMode.BACKFILL.name)
-                            .putExtra(com.azrael.galleryflow.SyncForegroundService.EXTRA_SITE_ID,entity.stableId)
-                        startForegroundService(service)
+                        val entity=com.azrael.galleryflow.GalleryRequestScope.resolve(applicationContext,value)
+                        GalleryDb(this).use{it.ensureManualEntity(entity)}
+                        com.azrael.galleryflow.GalleryRequestLedger.launch(this,SyncMode.BACKFILL,entity)
                     }
                     runOnUiThread{toast(if(result.isSuccess)"Gallery queued" else
                         "Gallery error: ${result.exceptionOrNull()?.message}")}

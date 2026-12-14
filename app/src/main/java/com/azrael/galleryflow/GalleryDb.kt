@@ -267,6 +267,40 @@ class GalleryDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
             arrayOf(source.wireName, entityId, Long.MAX_VALUE.toString())
         ).use { c -> if (c.moveToFirst()) c.getInt(0) else 0 }
 
+    /** A one-shot command can create its missing parent but never restore
+     * an archived subscription, replace a different path, or enable Live. */
+    internal fun ensureManualEntity(entity:SourceEntity){
+        require(entity.source!=SourceId.FOUR_K_GIRL &&
+            !com.azrael.pixivdumpsync.ProviderRetirement.isRetired(entity.canonicalUrl))
+        val db=writableDatabase
+        db.beginTransactionNonExclusive()
+        try{
+            db.insertWithOnConflict("entities",null,ContentValues().apply{
+                put("source",entity.source.wireName);put("entity_id",entity.stableId)
+                put("display_name",entity.displayName);put("canonical_url",entity.canonicalUrl)
+                put("kind",entity.kind);put("selected",0);put("live_enabled",0);put("archived",0)
+            },SQLiteDatabase.CONFLICT_IGNORE)
+            check(db.rawQuery("SELECT canonical_url FROM entities WHERE source=? AND entity_id=? "+
+                "AND kind=? AND archived=0",arrayOf(entity.source.wireName,entity.stableId,entity.kind)).use{c->
+                c.moveToFirst()&&com.azrael.pixivdumpsync.SiteControls.sameRegistration(
+                    c.getString(0),entity.canonicalUrl)
+            }){"Choose the saved registration again. Its original settings were preserved."}
+            db.setTransactionSuccessful()
+        }finally{db.endTransaction()}
+    }
+
+    internal fun current(entity:EntityRecord,manual:Boolean,mode:SyncMode):Boolean{
+        val condition=when{
+            manual->""
+            mode==SyncMode.LIVE->" AND selected=1 AND live_enabled=1"
+            else->" AND selected=1"
+        }
+        return readableDatabase.rawQuery("SELECT 1 FROM entities WHERE source=? AND entity_id=? "+
+            "AND canonical_url=? AND kind=? AND archived=0"+condition,
+            arrayOf(entity.source.wireName,entity.entityId,entity.canonicalUrl,entity.kind)
+        ).use{it.moveToFirst()}
+    }
+
     fun addEntity(entity: SourceEntity, liveByDefault: Boolean = true) {
         require(entity.source!=SourceId.FOUR_K_GIRL &&
             !com.azrael.pixivdumpsync.ProviderRetirement.isRetired(entity.canonicalUrl)){

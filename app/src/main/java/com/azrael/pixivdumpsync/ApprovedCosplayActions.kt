@@ -30,7 +30,7 @@ internal object ApprovedCosplayActions {
         SourceIndexDb(context).use{db->
             val existing=db.sources().firstOrNull{
                 it.area=="COSPLAY" &&
-                    SiteControls.key(it.url)==SiteControls.key(site.url)
+                    SiteControls.sameRegistration(it.url,site.url)
             }
             if(existing!=null)return existing
             // Preserve existing indexed and downloaded history. Registration
@@ -72,14 +72,7 @@ internal object ApprovedCosplayActions {
 
     private fun enqueueAlbumRun(a:Activity,entity:SourceEntity,
                                 sourceAddress:String,mode:SyncMode){
-        GalleryDb(a).use{db->
-            db.addEntity(entity)
-            db.setSelected(entity.source,entity.stableId,true)
-            // Manual commands work even when automatic Sync is OFF, but
-            // must never silently turn scheduled Live checks ON.
-            db.setLiveEnabled(entity.source,entity.stableId,
-                SiteControls.sync(a,sourceAddress,false))
-        }
+        GalleryDb(a).use{it.ensureManualEntity(entity)}
         val host=SiteControls.key(sourceAddress)
         GalleryRequestLedger.remember(a,GalleryRequestLedger.Request(
             mode,entity.stableId,siteHost=host,
@@ -106,7 +99,7 @@ internal object ApprovedCosplayActions {
         GalleryDb(context).use{db->
             db.listEntities().firstOrNull{record->
                 record.kind=="site" && record.source==adapter.source &&
-                    SiteControls.key(record.canonicalUrl)==host
+                    SiteControls.sameRegistration(record.canonicalUrl,enrolled.url)
             }?.let{record->
                 return SourceEntity(record.source,record.entityId,
                     record.displayName,record.canonicalUrl,"site")
@@ -114,7 +107,7 @@ internal object ApprovedCosplayActions {
         }
         return adapter.defaultEntities().firstOrNull{entity->
             entity.kind=="site" &&
-                SiteControls.key(entity.canonicalUrl)==host
+                SiteControls.sameRegistration(entity.canonicalUrl,enrolled.url)
         }?:adapter.resolveEntity(enrolled.url)
     }
 
@@ -132,12 +125,7 @@ internal object ApprovedCosplayActions {
             return false
         val enrolled=source(context.applicationContext,site.url)
         val root=galleryRoot(context,enrolled)
-        GalleryDb(context).use{db->
-            db.addEntity(root)
-            db.setSelected(root.source,root.stableId,true)
-            db.setLiveEnabled(root.source,root.stableId,
-                SiteControls.sync(context,site.url,false))
-        }
+        GalleryDb(context).use{it.ensureManualEntity(root)}
         val exact=albumAddress.substringBefore('#')
         val host=SiteControls.key(site.url)
         val job=GalleryRequestLedger.Request(SyncMode.BACKFILL,
@@ -246,7 +234,7 @@ internal object ApprovedCosplayActions {
             val host=SiteControls.key(site.url)
             val existing=db.listEntities().firstOrNull{
                 it.kind=="site" && it.source==nativeSource &&
-                    SiteControls.key(it.canonicalUrl)==host
+                    SiteControls.sameRegistration(it.canonicalUrl,site.url)
             }
             val root=existing?.let{record->
                 SourceEntity(record.source,record.entityId,
@@ -256,15 +244,11 @@ internal object ApprovedCosplayActions {
                     nativeSource,a.applicationContext)
                 adapter.defaultEntities().firstOrNull{entity->
                     entity.kind=="site" &&
-                        SiteControls.key(entity.canonicalUrl)==host
+                        SiteControls.sameRegistration(entity.canonicalUrl,site.url)
                 } ?: SourceEntity(nativeSource,
                     "site:"+host,site.name,site.url,"site")
             }
-            if(existing==null){
-                db.addEntity(root)
-                db.setLiveEnabled(root.source,root.stableId,
-                    SiteControls.sync(a,site.url,false))
-            }
+            db.ensureManualEntity(root)
             root
         }
         val exactUrl=tile.url.substringBefore('#')

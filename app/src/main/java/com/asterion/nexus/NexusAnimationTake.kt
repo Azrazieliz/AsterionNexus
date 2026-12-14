@@ -17,7 +17,8 @@ internal data class E04Shot(
     val ease:Boolean=true,
     val keyIn:E04Artwork?=null,
     val keyOut:E04Artwork?=null,
-    val layers:List<E04Layer> = emptyList()
+    val layers:List<E04Layer> = emptyList(),
+    val surface:E04Surface?=null
 ) {
     companion object {
         val neutral=listOf(0.0,0.0,1.0,0.0,0.0,0.0,90.0)
@@ -31,16 +32,19 @@ internal data class E04Shot(
             return E04Shot(row.getString("id"),row.getString("instruction"),row.getInt("frames"),
                 pose("from"),pose("to"),row.getBoolean("ease"),
                 row.optJSONObject("keyIn")?.let{E04Artwork.read(it)},row.optJSONObject("keyOut")?.let{E04Artwork.read(it)},
-                List(staged.length()){E04Layer.read(staged.getJSONObject(it))})
+                List(staged.length()){E04Layer.read(staged.getJSONObject(it))},
+                row.optJSONObject("surface")?.let{E04Surface.read(it)})
         }
     }
     fun json():JSONObject=JSONObject().put("id",id).put("instruction",instruction).put("frames",frames)
         .put("from",JSONArray(from)).put("to",JSONArray(to)).put("ease",ease)
         .put("keyIn",keyIn?.json()).put("keyOut",keyOut?.json())
         .apply{if(layers.isNotEmpty())put("layers",JSONArray(layers.map{it.json()}))}
+        .put("surface",surface?.json())
     fun check(){
         require(NexusCorpusProtocol.uuid.matches(id)&&frames>0&&instruction.isNotBlank()){"Every shot needs a direction and a positive frame count"}
         for(camera in listOf(from,to))require(camera.size==7&&camera.all{it.isFinite()}&&camera[2]>0&&camera[6]>0&&camera[6]<180)
+        surface?.check(frames,minOf(from[2],to[2]))
         require(layers.distinctBy{it.id}.size==layers.size)
         layers.forEach{it.check(frames,minOf(from[2],to[2]))}
         require(keyOut==null||keyIn!=null&&frames>1){"Closing artwork requires opening artwork and at least two frames"}
@@ -78,6 +82,12 @@ internal data class E04Take(
         val identities=mutableMapOf<String,E04Artwork>()
         for(shot in shots)for(layer in shot.layers){
             require(identities.getOrPut(layer.id){layer.art}==layer.art){"A shared stage identity points to different artwork"}
+        }
+        val bodies=mutableMapOf<String,E04Surface>()
+        for(shot in shots)shot.surface?.let{mesh->
+            require(mesh.id !in identities&&bodies.getOrPut(mesh.id){mesh}.sameSource(mesh)){
+                "A shared object identity points to different geometry or artwork"
+            }
         }
         require(cues.distinctBy{it.id}.size==cues.size)
         val rate=mixRate

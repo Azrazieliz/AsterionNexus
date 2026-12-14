@@ -34,7 +34,7 @@ internal object AdultGalleryActions {
         val approved = site(address)
         SourceIndexDb(context).use { db ->
             db.add(approved.url, approved.name, "ADULT", INDEX_ADAPTER)
-            db.sources().filter { SiteControls.key(it.url) == SiteControls.key(approved.url) }.forEach {
+            db.sources().filter { SiteControls.sameRegistration(it.url,approved.url) }.forEach {
                 if (it.area != "ADULT") db.migrateArea(it.url, "ADULT")
                 if (it.adapter != INDEX_ADAPTER) db.setAdapter(it.url, INDEX_ADAPTER)
             }
@@ -48,17 +48,14 @@ internal object AdultGalleryActions {
         return GalleryDb(context).use { db ->
             val saved = db.listEntities().firstOrNull {
                 it.kind == "site" && it.source == adapter.source &&
-                    SiteControls.key(it.canonicalUrl) == host
+                    SiteControls.sameRegistration(it.canonicalUrl,approved.url)
             }
             val entity = saved?.let {
                 SourceEntity(it.source, it.entityId, it.displayName,
                     it.canonicalUrl, "site")
             } ?: SourceEntity(adapter.source, "site:" + host,
                 approved.name, approved.url, "site")
-            if(saved == null) db.addEntity(entity)
-            // Manual checks and selections are independent of automatic Live.
-            db.setLiveEnabled(entity.source, entity.stableId,
-                SiteControls.sync(context, approved.url, false))
+            db.ensureManualEntity(entity)
             entity
         }
     }
@@ -74,7 +71,6 @@ internal object AdultGalleryActions {
         ensureIndex(context, approved.url)
         val entity = root(context, approved.url)
         GalleryDb(context).use { db ->
-            db.setSelected(entity.source, entity.stableId, true)
             if(album != null)
                 db.rearmCancelledSelectedAlbum(entity.source, album)
         }

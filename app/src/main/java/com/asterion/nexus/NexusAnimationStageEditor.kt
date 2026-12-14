@@ -20,6 +20,84 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.*
 
+/** A rigid observation, not a free-view reconstructed body. Closing transforms
+ * are authored independently of the camera. Carrying a previous ending pose
+ * never rescales it to make a new lens appear valid. */
+@Composable private fun AnimationSurfaceEditor(take:E04Take,selected:Int,enabled:Boolean,update:(E04Shot)->Unit){
+    val shot=take.shots[selected]
+    val mesh=shot.surface
+    var expanded by remember(shot.id){mutableStateOf(mesh!=null)}
+    val distance=minOf(shot.from[2],shot.to[2])
+    if(!distance.toFloat().isFinite()||distance.toFloat()<=0f){
+        Text("Review the camera distance before placing a 3D surface.")
+        return
+    }
+    var error by remember(shot.id,mesh){mutableStateOf<String?>(null)}
+    OutlinedButton(enabled=enabled,onClick={expanded=!expanded}){
+        Text(if(expanded)"Hide 3D placement" else if(mesh==null)"Place a 3D surface" else "3D surface · "+mesh.id.take(6))
+    }
+    if(!expanded)return
+    Text("One observed surface per shot. Animation moves the actual triangles, their baked texture and the camera. The unseen back stays open. This does not rig or relight the subject.")
+    if(mesh==null){
+        val earlier=take.shots.take(selected).asReversed().mapNotNull{it.surface}.distinctBy{it.id}
+        for(previous in earlier)TextButton(enabled=enabled,onClick={
+            update(shot.copy(surface=previous.copy(from=previous.to)))
+        }){Text("Keep ending pose · "+previous.id.take(6))}
+        Text("Choose a Stereo surface from this project.",style=MaterialTheme.typography.labelLarge)
+        CreativeResultPicker(listOf("E03"),"model/gltf-binary",enabled,take.project){source->
+            val next=try{E04Surface.select(source,distance)}catch(_:Exception){null}
+            if(next==null)error="This result has no supported Stereo surface receipt."
+            else update(shot.copy(surface=next))
+        }
+        error?.let{Text(it,color=MaterialTheme.colorScheme.error)}
+        return
+    }
+    fun put(next:E04Surface)=update(shot.copy(surface=next))
+    var end by remember(mesh.id,shot.frames){mutableStateOf(false)}
+    val pose=if(end)mesh.to else mesh.from
+    Text("Object "+mesh.id.take(6)+" · retained E03 revision "+mesh.revision.take(10),style=MaterialTheme.typography.titleSmall)
+    if(shot.frames>1)Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+        FilterChip(selected=!end,enabled=enabled,onClick={end=false},label={Text("Opening")})
+        FilterChip(selected=end,enabled=enabled,onClick={end=true},label={Text("Closing")})
+    }
+    val labels=listOf("Center X","Center Y · down","Depth · nearer is negative","Diagonal span","Pitch (°)","Yaw (°)","Roll (°)")
+    for(i in labels.indices){
+        val range=when(i){
+            2->-distance.toFloat()..0f
+            3->0f..distance.toFloat()
+            in 4..6->-360f..360f
+            else->-4f..4f
+        }
+        Text(labels[i]+"   "+String.format("%.3f",pose[i]),style=MaterialTheme.typography.labelLarge)
+        Slider(value=pose[i].toFloat().coerceIn(range),enabled=enabled,valueRange=range,onValueChange={value->
+            val revised=pose.toMutableList().apply{set(i,value.toDouble())}
+            put(when{
+                shot.frames==1->mesh.copy(from=revised,to=revised)
+                end->mesh.copy(to=revised)
+                else->mesh.copy(from=revised)
+            })
+        })
+    }
+    val ready=try{mesh.check(shot.frames,distance);true}catch(_:IllegalArgumentException){false}
+    if(!ready)Text("The object must fit between the camera and the background at both ends. Adjust depth and span, or reset this pose.",color=MaterialTheme.colorScheme.error)
+    if(shot.frames>1)Row(verticalAlignment=Alignment.CenterVertically){
+        Checkbox(mesh.ease,{put(mesh.copy(ease=it))},enabled=enabled)
+        Text("Ease the object’s motion")
+    }
+    Row(Modifier.horizontalScroll(rememberScrollState())){
+        TextButton(enabled=enabled,onClick={
+            val neutral=E04Surface.neutral.toMutableList().apply{set(2,-distance/2);set(3,distance*0.65)}
+            put(when{
+                shot.frames==1->mesh.copy(from=neutral,to=neutral)
+                end->mesh.copy(to=neutral)
+                else->mesh.copy(from=neutral)
+            })
+        }){Text("Reset pose")}
+        TextButton(enabled=enabled,onClick={put(mesh.copy(from=pose,to=pose))}){Text("Hold this pose")}
+        TextButton(enabled=enabled,onClick={update(shot.copy(surface=null))}){Text("Remove surface")}
+    }
+}
+
 /** Only the owner draws the matte. Its vertices refer to source artwork,
  * not screen pixels or a particular output grid. */
 @Composable private fun MatteEditor(layer:E04Layer,enabled:Boolean,change:(E04Layer)->Unit){
@@ -83,9 +161,11 @@ import kotlinx.coroutines.*
     var expanded by remember{mutableStateOf(false)}
     var focus by remember{mutableStateOf<String?>(null)}
     OutlinedButton(onClick={expanded=!expanded},enabled=enabled){
-        Text(if(expanded)"Hide staging" else "Stage subjects & effects · "+layers.size)
+        Text(if(expanded)"Hide staging" else "Stage subjects & effects · "+(layers.size+if(shot.surface==null)0 else 1))
     }
     if(!expanded)return
+    AnimationSurfaceEditor(take,selected,enabled,update)
+    HorizontalDivider()
     Text("Place approved artwork at different depths. These are flat layers, not inferred bodies. Move the camera independently; the closest layer covers the next.")
     val nearest=minOf(shot.from[2],shot.to[2])
     fun add(layer:E04Layer){

@@ -192,7 +192,7 @@ internal object NexusControlAssets {
         check()
         val projection=if(pin.type=="asset.E03"){
             require(item.profile=="E03")
-            NexusCreativeSurface.inspect(file,item.sha,null,check).also{
+            NexusCreativeSurface.inspect(file,item.sha,null,check=check).also{
                 require(p.same(body.getJSONObject("technical"),it.format)&&
                     p.same(body.getJSONObject("dependencies").getJSONObject("surface"),it.detail))
             }

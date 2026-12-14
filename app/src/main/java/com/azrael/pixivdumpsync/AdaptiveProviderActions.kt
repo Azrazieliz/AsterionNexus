@@ -449,10 +449,7 @@ internal object AdaptiveProviderActions {
     }
 
     private fun ensureTransferEntity(context:Context,entity:com.azrael.galleryflow.SourceEntity){
-        GalleryDb(context).use{db->
-            if(db.listEntities().none{it.source==entity.source&&it.entityId==entity.stableId})
-                db.addEntity(entity,liveByDefault=false)
-        }
+        GalleryDb(context).use{it.ensureManualEntity(entity)}
     }
 
     fun acquire(context: Context, source: String, target: String, title: String): String =
@@ -480,9 +477,6 @@ internal object AdaptiveProviderActions {
         val id = AdaptiveGalleryAdapter.entityId(seed)
         ensureTransferEntity(context,com.azrael.galleryflow.SourceEntity(SourceId.ADAPTIVE,id,
             registration.name,registration.url,"site"))
-        GalleryDb(context).use { db ->
-            db.setSelected(SourceId.ADAPTIVE, id, true)
-        }
         val mode = SyncMode.BACKFILL
         val work = GalleryRequestLedger.Request(mode, id,
             albumUrl = target, albumTitle = title?.take(160), siteSource = SourceId.ADAPTIVE.wireName)

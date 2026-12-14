@@ -434,14 +434,9 @@ object AsterionAccountPanels {
             }
         }
     }
-    private fun cosplaySync(a:Activity,mode:GallerySyncMode,id:String?=null){
-        val service=Intent(a,com.azrael.galleryflow.SyncForegroundService::class.java).apply{
-            action=com.azrael.galleryflow.SyncForegroundService.ACTION_START
-            putExtra(com.azrael.galleryflow.SyncForegroundService.EXTRA_MODE,mode.name)
-            if(id!=null)putExtra(
-                com.azrael.galleryflow.SyncForegroundService.EXTRA_SITE_ID,id)
-        }
-        runCatching{a.startForegroundService(service)}
+    private fun cosplaySync(a:Activity,mode:GallerySyncMode,
+                            entity:com.azrael.galleryflow.SourceEntity?=null){
+        runCatching{com.azrael.galleryflow.GalleryRequestLedger.launch(a,mode,entity)}
             .onSuccess{say(a,"Cosplay "+mode.name.lowercase()+" started")}
             .onFailure{say(a,"Cosplay sync error: "+it.message)}
     }
@@ -473,16 +468,8 @@ object AsterionAccountPanels {
             say(a,"Kyora source adapters scanning original galleries for videos and images; "+watched+" video pages monitored")
         }
         action(a,controls,"COSPLAYTELE · FULL VIDEO / GALLERY BACKFILL",true){
-            val selected=GalleryDb(a).use{db->
-                val matches=db.listEntities().filter{it.canonicalUrl.contains("cosplaytele.com")}
-                matches.forEach{
-                    db.setSelected(it.source,it.entityId,true)
-                    db.setLiveEnabled(it.source,it.entityId,true)
-                }
-                matches.size
-            }
-            if(selected>0)cosplaySync(a,GallerySyncMode.BACKFILL)
-            else say(a,"CosplayTele source not in current library; add its main site first")
+            runCatching{ApprovedCosplayActions.backfill(a,"https://cosplaytele.com/")}
+                .onSuccess{say(a,it)}.onFailure{say(a,"Reopen the CosplayTele source and retry")}
         }
         action(a,controls,"FULL GALLERY MANAGER & TAG FILTERS",false){
             a.startActivity(Intent(a,com.azrael.galleryflow.MainActivity::class.java))
@@ -518,9 +505,14 @@ object AsterionAccountPanels {
             }
             Thread{
                     val result=runCatching{
-                        val entity=AdapterRegistry.forUrl(url).resolveEntity(url)
-                        GalleryDb(a).use{it.addEntity(entity)}
-                        entity.stableId
+                        val entity=com.azrael.galleryflow.GalleryRequestScope.resolve(a.applicationContext,url)
+                        GalleryDb(a).use{db->
+                            db.ensureManualEntity(entity)
+                            SiteControls.setSync(a,entity.canonicalUrl,true)
+                            db.setSelected(entity.source,entity.stableId,true)
+                            db.setLiveEnabled(entity.source,entity.stableId,true)
+                        }
+                        entity
                     }
                     a.runOnUiThread{
                         result.onSuccess{
@@ -543,9 +535,9 @@ object AsterionAccountPanels {
             }else{
                 Thread{
                     val result=runCatching{
-                        val entity=AdapterRegistry.forUrl(link).resolveEntity(link)
-                        GalleryDb(a).use{it.addEntity(entity)}
-                        entity.stableId
+                        val entity=com.azrael.galleryflow.GalleryRequestScope.resolve(a.applicationContext,link)
+                        GalleryDb(a).use{it.ensureManualEntity(entity)}
+                        entity
                     }
                     a.runOnUiThread{
                         result.onSuccess{
@@ -625,12 +617,16 @@ object AsterionAccountPanels {
             switch(a,c,"Include in sync",entity.selected){
                 GalleryDb(a).use{db->db.setSelected(entity.source,entity.entityId,it)}
             }
-            switch(a,c,"Auto-sync creator",entity.liveEnabled){
-                GalleryDb(a).use{db->db.setLiveEnabled(entity.source,entity.entityId,it)}
+            switch(a,c,"Auto-sync creator",entity.liveEnabled&&SiteControls.sync(a,entity.canonicalUrl)){enabled->
+                SiteControls.setSync(a,entity.canonicalUrl,enabled)
+                GalleryDb(a).use{db->
+                    db.setLiveEnabled(entity.source,entity.entityId,enabled)
+                    if(enabled)db.setSelected(entity.source,entity.entityId,true)
+                }
             }
             pair(a,c,"CHECK NEW","BACKFILL",
-                {cosplaySync(a,GallerySyncMode.LIVE,entity.entityId)},
-                {cosplaySync(a,GallerySyncMode.BACKFILL,entity.entityId)})
+                {cosplaySync(a,GallerySyncMode.LIVE,com.azrael.galleryflow.GalleryRequestScope.saved(entity))},
+                {cosplaySync(a,GallerySyncMode.BACKFILL,com.azrael.galleryflow.GalleryRequestScope.saved(entity))})
         }
         if(entities.size>25) action(a,p,"SHOW ALL ${entities.size} SOURCES",false){
             a.startActivity(Intent(a,com.azrael.galleryflow.MainActivity::class.java))

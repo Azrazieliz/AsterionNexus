@@ -214,6 +214,29 @@ internal object NexusCreativeMedia {
                             }
                         })
                     }
+                    shot.surface?.let{mesh->
+                        val facts=result.record.getJSONArray("shotEvidence").getJSONObject(index).getJSONObject("surface")
+                        require(facts.getString("id")==mesh.id&&facts.getString("sha256")==mesh.sha)
+                        val geometry=facts.getJSONObject("geometry")
+                        val surface=mesh.json(publicView=true)
+                        // The E03 receipt covers a GLB with a newly redacted JSON chunk.
+                        // Join the three invariant binary spans, not private GLB bytes.
+                        surface.remove("sha256");surface.remove("bytes")
+                        for(field in listOf("vertexSha256","indexSha256","pngSha256")){
+                            val hash=geometry.getString(field);require(p.sha.matches(hash))
+                            surface.put(field,hash)
+                        }
+                        for(field in listOf("texturePlate","depthWindowsDigest")){
+                            val hash=facts.getString(field);require(p.sha.matches(hash))
+                            surface.put(field,hash)
+                        }
+                        val sampled=facts.getLong("sampled");val visible=facts.getLong("unblocked")
+                        require(sampled>=0&&visible in 0..sampled)
+                        surface.put("sampled",sampled).put("unblocked",visible)
+                            .put("sourceSpace","E03 meters, +Y up, -Z view").put("shotSpace","X right, Y down, +Z view")
+                            .put("placement","center XYZ, diagonal span, pitch yaw roll degrees; rotate X then Y then Z")
+                        cut.put("projection",NexusAnimationSurface.SCHEMA).put("surface",surface)
+                    }
                     cuts.put(cut)
                 }
                 detail.put("plan",result.record.getString("plan")).put("frames",result.codec.count).put("cuts",cuts)

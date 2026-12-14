@@ -89,14 +89,15 @@ internal object NexusCreativeSurface {
         }""")
     }
 
-    fun inspect(file:File,privateDigest:String,expected:JSONObject?,check:()->Unit):Projection{
+    fun inspect(file:File,privateDigest:String,expected:JSONObject?,
+                maximum:Long=NexusControlSources.MAX_BYTES,check:()->Unit):Projection{
         check()
         val length=file.length()
-        require(length in 64..NexusControlSources.MAX_BYTES&&file.canonicalFile==file&&file.isFile)
+        require(maximum in 64L..0xffff_ffffL&&length in 64L..maximum&&file.canonicalFile==file&&file.isFile)
         val physical=MessageDigest.getInstance("SHA-256")
         return DataInputStream(DigestInputStream(file.inputStream(),physical).buffered(131072)).use{inside->
             with(inside){
-                require(little()==0x46546c67&&little()==2&&little().toLong()==length)
+                require(little()==0x46546c67&&little()==2&&(little().toLong() and 0xffff_ffffL)==length)
                 val jsonBytes=little()
                 require(jsonBytes in 4..(1 shl 20)&&jsonBytes%4==0&&little()==0x4e4f534a)
                 val privateJson=ByteArray(jsonBytes).also{readFully(it)}
@@ -110,7 +111,7 @@ internal object NexusCreativeSurface {
                 val vertices=record.getInt("vertices");val triangles=record.getInt("triangles")
                 require(w in 32..65536&&h in 32..65536&&vertices>=3&&triangles>0)
                 val mesh=20L*vertices+12L*triangles
-                val bin=little().toLong()
+                val bin=little().toLong() and 0xffff_ffffL
                 require(bin>mesh&&length==28+jsonBytes+bin&&little()==0x004e4942)
                 val png=source.getJSONArray("bufferViews").getJSONObject(2).getLong("byteLength")
                 require(png in 1..bin-mesh&&bin==(mesh+png+3)/4*4)

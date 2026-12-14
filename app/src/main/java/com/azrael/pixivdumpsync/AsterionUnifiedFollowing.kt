@@ -319,24 +319,20 @@ object AsterionUnifiedFollowing {
                 SiteControls.setSync(a,entity.canonicalUrl,enabled)
                 GalleryDb(a).use{db->
                     db.setLiveEnabled(entity.source,entity.entityId,enabled)
-                    db.setSelected(entity.source,entity.entityId,enabled)
+                    db.setSelected(entity.source,entity.entityId,enabled||SiteControls.backfill(a,entity.canonicalUrl))
                 }
             }
             pair(a,c,"CHECK NEW","BACKFILL",{
                 if(!AppPower.enabled(a))notice(a,"Background work is paused")
                 else runCatching{
-                    a.startForegroundService(Intent(a,GalleryService::class.java)
-                        .setAction(GalleryService.ACTION_START)
-                        .putExtra(GalleryService.EXTRA_MODE,SyncMode.LIVE.name)
-                        .putExtra(GalleryService.EXTRA_SITE_ID,entity.entityId))
+                    com.azrael.galleryflow.GalleryRequestLedger.launch(a,SyncMode.LIVE,
+                        com.azrael.galleryflow.GalleryRequestScope.saved(entity))
                 }.onFailure{notice(a,it.message?:"Sync did not start")}
             },{
                 if(!AppPower.enabled(a))notice(a,"Background work is paused")
                 else runCatching{
-                    a.startForegroundService(Intent(a,GalleryService::class.java)
-                        .setAction(GalleryService.ACTION_START)
-                        .putExtra(GalleryService.EXTRA_MODE,SyncMode.BACKFILL.name)
-                        .putExtra(GalleryService.EXTRA_SITE_ID,entity.entityId))
+                    com.azrael.galleryflow.GalleryRequestLedger.launch(a,SyncMode.BACKFILL,
+                        com.azrael.galleryflow.GalleryRequestScope.saved(entity))
                 }.onFailure{notice(a,it.message?:"Backfill did not start")}
             })
             action(a,c,if(SiteSession.bound(a,entity.canonicalUrl))

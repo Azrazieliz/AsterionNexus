@@ -26,7 +26,7 @@ object ProviderBackfillActions {
         // generic SourceIndex/SiteRunControl calls only populated previews.
         if(site.area=="COSPLAY" &&
             AlohaSources.by(AlohaArea.COSPLAY).any{
-                SiteControls.key(it.url)==host
+                SiteControls.sameRegistration(it.url,site.url)
             })return ApprovedCosplayActions.backfill(a,site.url)
         if(host in setOf("onejav.com","sukebei.nyaa.si","xxxclub.to")){
             // scanAsync runs only feeds with automatic Sync enabled. A manual
@@ -76,46 +76,32 @@ object ProviderBackfillActions {
             // Approved native sites may be registered in SourceIndex before
             // GalleryFlow has ever saved a native entity. Explicit BACKFILL
             // must enroll the actual site profile, not silently do nothing.
-            val exists=GalleryDb(a).use{db->db.listEntities().any{
-                SiteControls.key(it.canonicalUrl)==host
-            }}
-            if(!exists){
-                val enrolled=runCatching{
-                    val adapter=com.azrael.galleryflow.AdapterRegistry.forUrl(site.url,a.applicationContext)
-                    val entity=adapter.resolveEntity(site.url)
-                    GalleryDb(a).use{it.addEntity(entity)}
-                }
-                if(enrolled.isFailure)
-                    return "Provider profile unavailable · "+
-                        (enrolled.exceptionOrNull()?.message?:"adapter needs repair")
-            }
+            val adapter=com.azrael.galleryflow.AdapterRegistry.forUrl(site.url,a.applicationContext)
             val selected=GalleryDb(a).use{db->
-                val matched=db.listEntities().filter{entity->
-                    SiteControls.key(entity.canonicalUrl)==host
+                val matches=db.listEntities().filter{
+                    it.source==adapter.source && SiteControls.sameRegistration(it.canonicalUrl,site.url)
                 }
-                // An explicit BACKFILL is allowed even when automatic Sync
-                // is off. Do not switch automatic Live back on.
-                for(entity in matched){
-                    db.setSelected(entity.source,entity.entityId,true)
-                    db.setLiveEnabled(entity.source,entity.entityId,
-                        SiteControls.explicitlyEnabled(a,site.url))
+                check(matches.size<=1){"Choose a single saved gallery registration"}
+                val entity=matches.singleOrNull()?.let{
+                    com.azrael.galleryflow.SourceEntity(it.source,it.entityId,it.displayName,it.canonicalUrl,it.kind)
+                }?:adapter.resolveEntity(site.url)
+                check(SiteControls.sameRegistration(entity.canonicalUrl,site.url)){
+                    "This adapter cannot retain the selected gallery scope"
                 }
-                matched.size
+                db.ensureManualEntity(entity)
+                entity
             }
-            if(selected==0)return "Site has no native gallery profile; use its dedicated adapter or connect account"
-            // Manual history acquisition is independent of live Sync, never
-            // downgraded to a new-items check due to the Sync switch.
             val mode=GalleryMode.BACKFILL
+            com.azrael.galleryflow.GalleryRequestLedger.remember(a,
+                com.azrael.galleryflow.GalleryRequestLedger.Request(mode,selected.stableId,host,
+                    siteSource=selected.source.wireName))
             a.startForegroundService(Intent(a,GallerySync::class.java)
                 .setAction(GallerySync.ACTION_START)
                 .putExtra(GallerySync.EXTRA_MODE,mode.name)
+                .putExtra(GallerySync.EXTRA_SITE_ID,selected.stableId)
+                .putExtra(GallerySync.EXTRA_SITE_SOURCE,selected.source.wireName)
                 .putExtra(GallerySync.EXTRA_SITE_HOST,host))
-            // The count is the native root-site record (normally one
-            // 'site:all'), NOT the number of albums or performer profiles.
-            // Original Kyora will enumerate every selected source album.
-            return "Site-wide "+host+" backfill requested · "+
-                "original Kyora gallery scanner · "+
-                "check Downloads for verified files or specific errors"
+            return "Gallery backfill requested for "+site.name+" · check Downloads for saved files"
         }
         if(site.area=="BOOKS" && NovelEpubParser.supportedSeries(site.url)){
             NovelEpubService.enqueue(a,site.url,site.name)

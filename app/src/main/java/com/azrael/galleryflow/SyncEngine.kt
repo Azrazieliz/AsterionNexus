@@ -130,7 +130,7 @@ class SyncEngine(private val context: Context) {
             }else {
                 // Legacy manual site:all requests without their owning host
                 // must never fan out across every native gallery provider.
-                require(targetEntityId!="site:all" || targetSiteHost!=null){
+                require(targetEntityId!="site:all" || targetSiteHost!=null || targetSiteSource!=null){
                     "Manual site check needs its provider identity; select CHECK NEW on that site"
                 }
                 when (mode) {
@@ -208,6 +208,8 @@ class SyncEngine(private val context: Context) {
         val ref=GalleryRef(entity.source,id,entity.entityId,selected,
             title?.take(160)?.ifBlank{rawUrl}.orEmpty().ifBlank{rawUrl})
         val adapter=AdapterRegistry.forSource(entity.source,context)
+        check(adapter.enabled){adapter.statusLabel}
+        check(db.current(entity,true,SyncMode.BACKFILL)){"The selected gallery registration changed."}
         // An exact owner selection is the only action allowed to override a
         // previously cancelled gallery and its unsaved media identities.
         db.rearmCancelledSelectedAlbum(entity.source,selected)
@@ -232,14 +234,9 @@ class SyncEngine(private val context: Context) {
         targetSiteSource: String? = null
     ) {
         val targeted=targetEntityId!=null || targetSiteHost!=null || targetSiteSource!=null
-        val entities = db.listEntities().filter {
-            it.selected &&
-                (targeted || (it.liveEnabled &&
-                    com.azrael.pixivdumpsync.SiteControls.sync(context,
-                        it.canonicalUrl,it.liveEnabled))) &&
-                (targetEntityId == null || it.entityId == targetEntityId) &&
-                (targetSiteHost==null || com.azrael.pixivdumpsync.SiteControls.key(it.canonicalUrl)==targetSiteHost) &&
-                (targetSiteSource==null || it.source.wireName==targetSiteSource)
+        val entities=GalleryRequestScope.select(db.listEntities(),targetEntityId,
+            targetSiteHost,targetSiteSource){
+            it.liveEnabled&&com.azrael.pixivdumpsync.SiteControls.sync(context,it.canonicalUrl)
         }
         stats.entities = maxOf(stats.entities, entities.size)
         for ((entityIndex, entity) in entities.withIndex()) {
@@ -254,6 +251,7 @@ class SyncEngine(private val context: Context) {
                 CosplayTeleVideoCompleteness.exactEntitySelection(
                     targetEntityId,entity.entityId,entity.kind)
             if (!adapter.enabled) {
+                stats.errors++
                 db.setEntityError(entity.source, entity.entityId, adapter.statusLabel)
                 continue
             }
@@ -264,16 +262,13 @@ class SyncEngine(private val context: Context) {
                 // A first manual check gets the newest ONE album rather than
                 // silently creating a cursor and downloading nothing. Backfill
                 // remains the separate action for the complete site history.
-                val galleries = if(entity.liveCursor.isNullOrBlank())
-                    // Never crawl a thousand historical pages merely to
-                    // establish the baseline, whether automatic or manual.
-                    adapter.enumerateGalleries(entity.toSourceEntity()).take(1).toList()
-                else adapter.enumerateGalleries(entity.toSourceEntity())
-                    .takeWhile{it.stableId!=entity.liveCursor}
-                    .take(101).toList()
-                if(galleries.size>100)throw AdapterException(
-                    "More than 100 new galleries or an expired cursor; use BACKFILL "+
-                    "to reconcile history without an unbounded CHECK NEW scan.")
+                val galleries=GalleryRequestScope.checkedHead(
+                    adapter.enumerateGalleries(entity.toSourceEntity()),entity.liveCursor)
+                if(!db.current(entity,targeted,SyncMode.LIVE) ||
+                    !targeted&&!com.azrael.pixivdumpsync.SiteControls.sync(context,entity.canonicalUrl)){
+                    if(targeted)stats.errors++
+                    continue
+                }
                 val newest = galleries.firstOrNull()?.stableId
                 if (entity.liveCursor.isNullOrBlank()) {
                     if(galleries.isNotEmpty()){
@@ -292,17 +287,20 @@ class SyncEngine(private val context: Context) {
                             db.setEntityError(entity.source,entity.entityId,"Initial album incomplete; retry retained")
                         }
                     }else{
+                        stats.errors++
                         db.setEntityError(entity.source,entity.entityId,"No albums returned")
                     }
                     continue
                 }
-                val newOnes = galleries.takeWhile { it.stableId != entity.liveCursor }
                 var incomplete=false
-                for (gallery in newOnes.asReversed()) {
+                for (gallery in galleries.asReversed()) {
                     if (!SyncControl.checkpoint()) return
-                    if(!targeted &&
-                        !com.azrael.pixivdumpsync.SiteControls.sync(context,entity.canonicalUrl))
+                    if(!db.current(entity,targeted,SyncMode.LIVE) ||
+                        !targeted&&!com.azrael.pixivdumpsync.SiteControls.sync(context,entity.canonicalUrl)){
+                        incomplete=true
+                        if(targeted)stats.errors++
                         break
+                    }
                     if (processGallery(entity, gallery, adapter, db, files, flow,
                             stats, progress,exactSelection=exactAlbumRequest,
                             manuallyRequestedSite=targeted &&
@@ -342,13 +340,9 @@ class SyncEngine(private val context: Context) {
         // The switch still controls untargeted scheduled background passes.
         val targeted = targetEntityId != null || targetSiteHost != null ||
             targetSiteSource != null
-        val entities = db.listEntities().filter {
-            it.selected &&
-                (targeted || com.azrael.pixivdumpsync.SiteControls.backfill(
-                    context,it.canonicalUrl,it.selected)) &&
-                (targetEntityId == null || it.entityId == targetEntityId) &&
-                (targetSiteHost==null || com.azrael.pixivdumpsync.SiteControls.key(it.canonicalUrl)==targetSiteHost) &&
-                (targetSiteSource==null || it.source.wireName==targetSiteSource)
+        val entities=GalleryRequestScope.select(db.listEntities(),targetEntityId,
+            targetSiteHost,targetSiteSource){
+            com.azrael.pixivdumpsync.SiteControls.backfill(context,it.canonicalUrl)
         }
         stats.entities = maxOf(stats.entities, entities.size)
         for ((entityIndex, entity) in entities.withIndex()) {
@@ -358,6 +352,7 @@ class SyncEngine(private val context: Context) {
                 continue
             val adapter = AdapterRegistry.forSource(entity.source,context)
             if (!adapter.enabled) {
+                stats.errors++
                 db.setEntityError(entity.source, entity.entityId, adapter.statusLabel)
                 continue
             }
