@@ -20,19 +20,19 @@ internal object PixivPreviewViewport {
             image.setImageDrawable(null)
         }
         fun reconcile(){
-            if(image.isAttachedToWindow&&scope.isShown&&scope.windowVisibility==View.VISIBLE&&
+            if(image.isAttachedToWindow&&scope.isShown&&scope.hasWindowFocus()&&scope.windowVisibility==View.VISIBLE&&
                 scope.getGlobalVisibleRect(rect)&&!rect.isEmpty&&allowed()){
                 if(!live){live=true;load()}
             }else release()
         }
         val onScroll=ViewTreeObserver.OnScrollChangedListener{reconcile()}
         val onLayout=ViewTreeObserver.OnGlobalLayoutListener{reconcile()}
-        val onWindow=ViewTreeObserver.OnWindowVisibilityChangeListener{reconcile()}
+        val onWindow=ViewTreeObserver.OnWindowFocusChangeListener{reconcile()}
         fun detach(){
             observer?.takeIf{it.isAlive}?.let{
                 it.removeOnScrollChangedListener(onScroll)
                 it.removeOnGlobalLayoutListener(onLayout)
-                it.removeOnWindowVisibilityChangeListener(onWindow)
+                it.removeOnWindowFocusChangeListener(onWindow)
             }
             observer=null;release()
         }
@@ -40,7 +40,7 @@ internal object PixivPreviewViewport {
             if(observer!=null)return
             scope.viewTreeObserver.takeIf{it.isAlive}?.let{
                 observer=it;it.addOnScrollChangedListener(onScroll);it.addOnGlobalLayoutListener(onLayout)
-                it.addOnWindowVisibilityChangeListener(onWindow)
+                it.addOnWindowFocusChangeListener(onWindow)
             }
             reconcile()
         }

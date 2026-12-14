@@ -187,7 +187,7 @@ class ArchivebateWatchActivity:Activity() {
             }
         },LinearLayout.LayoutParams(0,-2,2f))
         root.addView(actions)
-        setContentView(root)
+        com.asterion.nexus.NexusViewRoles.install(this,root)
 
         info.text="Locating this exact recording's published player…"
         thread(name="asterion-selected-archivebate-player"){

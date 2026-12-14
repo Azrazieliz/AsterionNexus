@@ -125,12 +125,12 @@ class FollowingActivity : Activity() {
             text = "Archive"
             UiKit.styleSecondaryButton(this@FollowingActivity, this)
             setOnClickListener { finish() }
-        }, LinearLayout.LayoutParams(0, dp(44), 1f))
+        }, LinearLayout.LayoutParams(0, -2, 1f))
         tabs.addView(Button(this).apply {
             text = "New artworks"
             UiKit.stylePrimaryButton(this@FollowingActivity, this)
             isEnabled = false
-        }, LinearLayout.LayoutParams(0, dp(44), 1f).apply {
+        }, LinearLayout.LayoutParams(0, -2, 1f).apply {
             leftMargin = dp(8)
         })
         root.addView(tabs)
@@ -223,7 +223,7 @@ class FollowingActivity : Activity() {
             ViewGroup.LayoutParams.WRAP_CONTENT
         ).apply { topMargin = dp(12) })
 
-        setContentView(scroll)
+        com.asterion.nexus.NexusViewRoles.install(this,scroll)
     }
 
     private fun loadFeed(force: Boolean = false) {
@@ -375,7 +375,7 @@ class FollowingActivity : Activity() {
             text = "Open"
             UiKit.styleSecondaryButton(this@FollowingActivity, this)
             setOnClickListener { openPixiv(preview.id) }
-        }, LinearLayout.LayoutParams(0, dp(44), 1f))
+        }, LinearLayout.LayoutParams(0, -2, 1f))
 
         actions.addView(Button(this).apply {
             text = if (downloaded) "Saved to TeraBox" else "Download"
@@ -386,7 +386,7 @@ class FollowingActivity : Activity() {
                 UiKit.stylePrimaryButton(this@FollowingActivity, this)
                 setOnClickListener { startDirectDownload(preview,owner) }
             }
-        }, LinearLayout.LayoutParams(0, dp(44), 1f).apply {
+        }, LinearLayout.LayoutParams(0, -2, 1f).apply {
             leftMargin = dp(8)
         })
         card.addView(actions)

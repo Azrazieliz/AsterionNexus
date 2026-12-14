@@ -196,9 +196,26 @@ internal object NexusCreativeMedia {
                 }
                 val cuts=JSONArray()
                 fun redact(art:E04Artwork?)=art?.json()?.apply{remove("result");remove("file")}
-                for(shot in result.take.shots)cuts.put(shot.json().apply{
-                    remove("instruction");put("keyIn",redact(shot.keyIn));put("keyOut",redact(shot.keyOut))
-                })
+                for((index,shot) in result.take.shots.withIndex()){
+                    val cut=JSONObject().put("id",shot.id).put("frames",shot.frames).put("from",JSONArray(shot.from))
+                        .put("to",JSONArray(shot.to)).put("ease",shot.ease)
+                        .put("keyIn",redact(shot.keyIn)).put("keyOut",redact(shot.keyOut))
+                    if(shot.layers.isNotEmpty()){
+                        val evidence=result.record.getJSONArray("shotEvidence").getJSONObject(index).getJSONArray("stage")
+                        require(evidence.length()==shot.layers.size)
+                        cut.put("layers",JSONArray(shot.layers.map{it.json(publicView=true)}))
+                        cut.put("projection",E04Stage.SCHEMA)
+                        cut.put("visibility",JSONArray().apply{
+                            for((j,layer) in shot.layers.withIndex()){
+                                val row=evidence.getJSONObject(j)
+                                require(row.getString("id")==layer.id&&p.sha.matches(row.getString("plate")))
+                                put(JSONObject().put("id",layer.id).put("plate",row.getString("plate"))
+                                    .put("sampled",row.getLong("sampled")).put("unblocked",row.getLong("unblocked")))
+                            }
+                        })
+                    }
+                    cuts.put(cut)
+                }
                 detail.put("plan",result.record.getString("plan")).put("frames",result.codec.count).put("cuts",cuts)
                     .put("appearance",redact(result.take.reference)).put("knowledge",dependencies(native.getJSONArray("knowledge")))
                     .put("audioCues",tracks).put("pictureDigest",movie.getString("pictureSamplesSha256"))

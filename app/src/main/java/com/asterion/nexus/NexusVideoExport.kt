@@ -115,7 +115,8 @@ object NexusVideoExport {
         catch(e:Exception){atomic.failWrite(stream);throw e}
     }
     private fun stopped(cancel:AtomicBoolean){if(cancel.get()||Thread.currentThread().isInterrupted)throw IOException("Export cancelled")}
-    @Synchronized fun export(context:Context,title:String,clips:List<Clip>,profile:Profile,cancel:AtomicBoolean,reviewEvidence:String="[]",ownerEdit:Boolean=false,onProgress:(Int)->Unit):NexusRegistry.Item {
+    @Synchronized fun export(context:Context,title:String,clips:List<Clip>,profile:Profile,cancel:AtomicBoolean,reviewEvidence:String="[]",ownerEdit:Boolean=false,
+        onJournal:(String)->Unit={},onProgress:(Int)->Unit):NexusRegistry.Item {
         require(title.isNotBlank()&&title.length<=150&&title.none{it=='/'||it=='\\'||it.isISOControl()}){"Invalid output name"}
         // One automatically retained episode may contain up to three
         // intervals. The number of distinct admitted originals stays bounded.
@@ -151,6 +152,7 @@ object NexusVideoExport {
         val dir=File(context.filesDir,"nexus-video-projects").canonicalFile
         check(dir.isDirectory||dir.mkdirs()||dir.isDirectory)
         val receipt=File(dir,identity.substringAfter(':')+".json")
+        onJournal(identity.substringAfter(':'))
         val prior=try{
             JSONObject(AtomicFile(receipt).readFully().toString(Charsets.UTF_8))
         }catch(_:java.io.FileNotFoundException){null}
@@ -169,10 +171,12 @@ object NexusVideoExport {
         var preserveComplete=false
         var durableState="PROCESSING"
         var proof:NexusMediaOutputProof.Proof?=null
+        var intervalProof:JSONArray?=null
         fun journal(state:String,error:String?=null){
             val row=JSONObject(spec.toString()).put("state",state)
             proof?.let{NexusMediaOutputProof.bind(row,it)}
             if(state in setOf("VERIFIED","INDEXED"))row.put("validation","track, duration and representative decode")
+            intervalProof?.let{row.put("join_validation",NexusEpisodeJoinReadback.METHOD).put("reopened_intervals",it)}
             if(error!=null)row.put("error",error.take(500))
             save(receipt,row)
         }
@@ -184,6 +188,7 @@ object NexusVideoExport {
             NexusMediaOutputProof.requireExact(output,exact,cancel::get)
             if(durableState!="VERIFIED"){
                 validate(output,duration,profile,mime,hasAudio)
+                if(clips.size>1)intervalProof=NexusEpisodeJoinReadback.inspect(output,clips,selected){stopped(cancel)}
                 sources.distinctBy{it.item.sha256}.forEach{
                     stopped(cancel);check(NexusOriginalStore.matches(it.file,it.item.length,it.item.sha256)){"Original changed during export"}
                 }
@@ -202,6 +207,8 @@ object NexusVideoExport {
         if(prior!=null&&prior.optString("state") in setOf("BYTES_COMPLETE","VERIFIED","INDEXED")&&output.isFile){
             if(prior.optString("output_proof")=="complete-sha256/1"){
                 proof=NexusMediaOutputProof.read(prior)
+                if(prior.optString("join_validation")==NexusEpisodeJoinReadback.METHOD)
+                    intervalProof=prior.optJSONArray("reopened_intervals")
                 preserveComplete=true
                 durableState=if(prior.optString("state")=="BYTES_COMPLETE")"BYTES_COMPLETE" else "VERIFIED"
                 // A failed validation or registration retains exact completed

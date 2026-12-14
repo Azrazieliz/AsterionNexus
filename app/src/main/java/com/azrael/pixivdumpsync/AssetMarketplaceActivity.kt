@@ -64,22 +64,33 @@ class AssetMarketplaceActivity:Activity(){
             setPadding(ui.px(this@AssetMarketplaceActivity,8),ui.px(this@AssetMarketplaceActivity,7),
                 ui.px(this@AssetMarketplaceActivity,8),ui.px(this@AssetMarketplaceActivity,7))
         }
-        body.addView(ui.text(this,"ASSETS · GUMROAD ORIGINALS",20f,ui.white,true),ui.lp(this,5))
         status=ui.text(this,"Browse products or sign in. Tap an accessible original file to download it.",
             12f,ui.secondary)
-        body.addView(status,ui.lp(this,7))
+        val searchRow=ui.row(this)
         val address=EditText(this).apply{
             hint="Product URL, artist or model name"
             setSingleLine(true);setTextColor(ui.white);setHintTextColor(ui.secondary)
         }
-        body.addView(address,ui.lp(this,4))
-        body.addView(ui.action(this,"OPEN PRODUCT / SEARCH ASSETS",true){
+        address.minHeight=ui.px(this,48)
+        address.imeOptions=android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH
+        searchRow.addView(address,LinearLayout.LayoutParams(0,-2,1f))
+        val submit=ui.action(this,"Open",true){
             val query=address.text.toString().trim()
-            val target=if(query.startsWith("https://"))query
-                else "https://gumroad.com/discover?query="+Uri.encode(query.ifBlank{"3d model"})
-            if(trustedGumroad(target))browser.loadUrl(target)
-            else warn("Only secure Gumroad product/store pages can open here")
-        },ui.lp(this,5))
+            if(query.isBlank())address.error="Enter a product URL, artist or model"
+            else {
+                val target=if(query.startsWith("https://"))query
+                    else "https://gumroad.com/discover?query="+Uri.encode(query)
+                if(trustedGumroad(target))browser.loadUrl(target)
+                else warn("Only secure Gumroad product/store pages can open here")
+            }
+        }
+        submit.contentDescription="Open a product or search Gumroad"
+        address.setOnEditorActionListener { _,action,_ ->
+            action==android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH&&submit.performClick()
+        }
+        searchRow.addView(submit)
+        body.addView(searchRow)
+        body.addView(status,ui.lp(this,6,6))
         browser=WebView(this).apply{
             settings.javaScriptEnabled=true
             settings.domStorageEnabled=true
@@ -113,7 +124,7 @@ class AssetMarketplaceActivity:Activity(){
             }
         }
         body.addView(browser,LinearLayout.LayoutParams(-1,0,1f))
-        setContentView(body)
+        com.asterion.nexus.NexusViewRoles.install(this,body)
         val launch=intent.getStringExtra(EXTRA_URL).orEmpty()
         browser.loadUrl(if(trustedGumroad(launch))launch else HOME)
     }

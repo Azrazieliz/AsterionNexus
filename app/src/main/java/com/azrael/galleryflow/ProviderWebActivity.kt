@@ -3,10 +3,10 @@ package com.azrael.galleryflow
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
-import android.graphics.Color
+import com.asterion.nexus.NexusViewRoles
+import com.azrael.pixivdumpsync.NocturneDesign as Design
 import android.net.Uri
 import android.os.Bundle
-import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.DownloadListener
 import android.webkit.URLUtil
@@ -19,7 +19,6 @@ import com.azrael.pixivdumpsync.NovelEpubParser
 import android.view.View
 import android.widget.LinearLayout
 import android.widget.TextView
-import android.view.Gravity
 import android.widget.Toast
 import java.net.URI
 import java.util.Locale
@@ -27,7 +26,6 @@ import java.util.Locale
 class ProviderWebActivity : Activity() {
     private lateinit var webView: WebView
     private lateinit var status: TextView
-    private lateinit var archiveNovel: TextView
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -58,11 +56,14 @@ class ProviderWebActivity : Activity() {
             return
         }
 
-        window.statusBarColor = Color.rgb(17, 18, 22)
-        window.navigationBarColor = Color.rgb(17, 18, 22)
+        window.statusBarColor = NexusViewRoles.CANVAS
+        window.navigationBarColor = NexusViewRoles.CANVAS
 
         status = TextView(this).apply {
-            setTextColor(Color.WHITE)
+            setTextColor(NexusViewRoles.TEXT)
+            maxLines=2
+            ellipsize=android.text.TextUtils.TruncateAt.END
+            accessibilityLiveRegion=View.ACCESSIBILITY_LIVE_REGION_POLITE
             textSize = 13f
             setPadding(dp(12), dp(10), dp(12), dp(10))
             text = "Provider page"
@@ -93,10 +94,8 @@ class ProviderWebActivity : Activity() {
                 }
                 override fun onPageFinished(view: WebView?, pageUrl: String?) {
                     CookieManager.getInstance().flush()
-                    status.text = pageUrl ?: "Provider page"
-                    if(::archiveNovel.isInitialized)
-                        archiveNovel.visibility=if(pageUrl!=null &&
-                            NovelEpubParser.supportedSeries(pageUrl)) View.VISIBLE else View.GONE
+                    // Do not echo account fragments or temporary download links into chrome.
+                    status.text = pageUrl?.let { Uri.parse(it).host } ?: "Provider page"
                 }
             }
             webChromeClient = WebChromeClient()
@@ -110,71 +109,48 @@ class ProviderWebActivity : Activity() {
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.rgb(17, 18, 22))
-            addView(
-                status,
-                LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-                )
-            )
-            addView(
-                webView,
-                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
-            )
+            setBackgroundColor(NexusViewRoles.CANVAS)
         }
-        val collect = TextView(this).apply {
-            text = "SAVE MEDIA LOADED ON THIS PAGE"
-            textSize=12f
-            setTextColor(Color.WHITE)
-            gravity=Gravity.CENTER
-            setPadding(dp(12),dp(12),dp(12),dp(12))
-            setBackgroundColor(Color.rgb(45,48,57))
-            isClickable=true
-            isFocusable=true
-            contentDescription="Queue accessible media links loaded in this website"
-            setOnClickListener{collectVisibleMedia()}
-        }
-        root.addView(collect,1,LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.WRAP_CONTENT))
-        archiveNovel = TextView(this).apply {
-            text="ARCHIVE ALL NOVEL CHAPTERS · READABLE ZIP / EPUB"
-            textSize=12f
-            setTextColor(Color.WHITE)
-            gravity=Gravity.CENTER
-            setPadding(dp(12),dp(12),dp(12),dp(12))
-            setBackgroundColor(Color.rgb(34,75,68))
-            visibility=if(NovelEpubParser.supportedSeries(url))View.VISIBLE else View.GONE
-            isClickable=true
-            setOnClickListener{
-                val current=webView.url.orEmpty()
-                if(NovelEpubParser.supportedSeries(current))
-                    ResourceDownloads.route(this@ProviderWebActivity,current,"Books")
-                else status.text="Navigate to an eligible novel series page first"
-            }
-        }
-        root.addView(archiveNovel,1,LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.WRAP_CONTENT))
-        val connect=TextView(this).apply {
-            text="CONNECT / CHANGE WEBSITE ACCOUNT"
-            textSize=12f
-            gravity=Gravity.CENTER
-            setTextColor(Color.WHITE)
-            setPadding(dp(12),dp(10),dp(12),dp(10))
-            setBackgroundColor(Color.rgb(43,45,54))
-            isClickable=true
-            setOnClickListener {
-                val site=webView.url.orEmpty().takeIf{it.startsWith("https://")}
-                    ?:url
-                startActivity(Intent(this@ProviderWebActivity,SiteLoginActivity::class.java)
-                    .putExtra(SiteLoginActivity.EXTRA_URL,site))
-                status.text="Use your own eligible website account; credentials are not embedded in the APK"
-            }
-        }
-        root.addView(connect,1,LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.WRAP_CONTENT))
-        setContentView(root)
+        val tools = Design.row(this)
+        tools.addView(status,LinearLayout.LayoutParams(0,-2,1f))
+        tools.addView(Design.action(this,"Page actions"){ showActions(tools,url) })
+        root.addView(tools,LinearLayout.LayoutParams(-1,-2))
+        root.addView(webView, LinearLayout.LayoutParams(-1, 0, 1f))
+        NexusViewRoles.install(this,root)
         webView.loadUrl(url)
+    }
+
+    /** Preserve the browser viewport at high font scale. Context operations
+     * apply only to the page that was visible when the menu was opened. */
+    private fun showActions(anchor:View,initial:String){
+        val page=webView.url
+        val menu=android.widget.PopupMenu(this,anchor,android.view.Gravity.END)
+        menu.menu.add("Save media loaded on this page").setOnMenuItemClickListener {
+            if(page!=null&&webView.url==page)collectVisibleMedia()
+            else status.text="Wait for the page to load and try again"
+            true
+        }
+        if(page!=null&&NovelEpubParser.supportedSeries(page)){
+            menu.menu.add("Archive all chapters · ZIP / EPUB").setOnMenuItemClickListener {
+                if(page==webView.url&&NovelEpubParser.supportedSeries(page))
+                    ResourceDownloads.route(this,page,"Books")
+                else status.text="Return to the novel series before saving chapters"
+                true
+            }
+        }
+        menu.menu.add("Connect or change website account").setOnMenuItemClickListener {
+            val site=page?.takeIf{it.startsWith("https://")}?:initial
+            if(webView.url!=page)status.text="Page changed. Choose the account action again."
+            else startActivity(Intent(this,SiteLoginActivity::class.java)
+                .putExtra(SiteLoginActivity.EXTRA_URL,site))
+            true
+        }
+        menu.menu.add("Read page status").setOnMenuItemClickListener {
+            android.app.AlertDialog.Builder(this).setTitle("Provider page")
+                .setMessage(status.text).setPositiveButton("Done",null).show()
+            true
+        }
+        menu.show()
     }
 
     override fun onBackPressed() {
@@ -245,7 +221,7 @@ class ProviderWebActivity : Activity() {
                         item.optString("filename"))
                 }.filter{com.azrael.pixivdumpsync.VisibleMediaSupport.accepted(page,it)}
             }
-            parsed.onFailure{status.text="Browser media scan failed: "+it.message}
+            parsed.onFailure{status.text="Could not inspect loaded media. Let the page finish loading and try again."}
             parsed.onSuccess{files->
                 if(files.isEmpty()){
                     status.text="No direct media files are loaded. Scroll posts, sign in if required, and scan again."

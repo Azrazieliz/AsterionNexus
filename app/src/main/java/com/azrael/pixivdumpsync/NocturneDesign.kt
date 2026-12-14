@@ -97,12 +97,7 @@ object NocturneDesign {
             if (primaryAction) primary else Color.TRANSPARENT)
         setTextColor(ColorStateList(arrayOf(intArrayOf(-android.R.attr.state_enabled), intArrayOf()),
             intArrayOf(subdued,if(primaryAction) NocturneDesign.background else white)))
-        setAccessibilityDelegate(object:View.AccessibilityDelegate(){
-            override fun onInitializeAccessibilityNodeInfo(host:View,info:android.view.accessibility.AccessibilityNodeInfo){
-                super.onInitializeAccessibilityNodeInfo(host,info)
-                info.className=android.widget.Button::class.java.name
-            }
-        })
+        com.asterion.nexus.NexusViewRoles.action(this)
         isClickable = true
         isFocusable = true
         setOnClickListener { onTap() }
@@ -116,6 +111,8 @@ object NocturneDesign {
         setPadding(px(context, 14), px(context, 10), px(context, 14), px(context, 10))
         background = touch(context, if (selected) primary else raised, 18,
             if (selected) primary else border)
+        com.asterion.nexus.NexusViewRoles.action(this)
+        isSelected=selected
         isClickable = true
         isFocusable = true
         setOnClickListener { onTap() }

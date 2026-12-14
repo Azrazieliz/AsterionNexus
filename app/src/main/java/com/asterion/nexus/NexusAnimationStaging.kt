@@ -1,0 +1,132 @@
+package com.asterion.nexus
+
+import android.content.Context
+import android.os.CancellationSignal
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.UUID
+
+/** Per-shot coordinates. One unit is half the backdrop height. +Y goes
+ * down; camera looks toward +Z. Keys use exact local frame ordinals. */
+internal data class E04Pose(
+    val at:Int=0,val x:Double=0.0,val y:Double=0.0,val z:Double=0.0,
+    val height:Double=1.0,val roll:Double=0.0,val opacity:Double=1.0
+) {
+    fun json()=JSONArray().put(at).put(x).put(y).put(z).put(height).put(roll).put(opacity)
+    fun check(frames:Int,nearest:Double){
+        require(at in 0 until frames&&listOf(x,y,z,height,roll,opacity).all{it.isFinite()}){"A stage key falls outside its shot"}
+        require(z> -nearest&&z<=0&&height>0&&opacity in 0.0..1.0){"Place each layer between the closest camera and the background"}
+    }
+    companion object {
+        fun read(row:JSONArray):E04Pose{
+            require(row.length()==7)
+            return E04Pose(row.getInt(0),row.getDouble(1),row.getDouble(2),row.getDouble(3),
+                row.getDouble(4),row.getDouble(5),row.getDouble(6))
+        }
+    }
+}
+
+internal data class E04Point(val u:Double,val v:Double){
+    init{require(u in 0.0..1.0&&v in 0.0..1.0)}
+    fun json()=JSONArray().put(u).put(v)
+}
+
+/** Reusing a stable entity carries its appearance, separately from its
+ * camera, placement, velocity, occlusion and owner-drawn local matte. */
+internal data class E04Layer(
+    val art:E04Artwork,val id:String=UUID.randomUUID().toString(),
+    val role:String="subject",val origin:String="invented",val light:Boolean=false,
+    val ease:Boolean=true,val path:List<E04Pose> = listOf(E04Pose()),val matte:List<E04Point> = emptyList()
+){
+    fun check(frames:Int,nearest:Double){
+        require(NexusCorpusProtocol.uuid.matches(id)&&role in roles&&origin in origins)
+        require(path.isNotEmpty()&&path.first().at==0&&path.size<=frames&&path.zipWithNext().all{it.first.at<it.second.at})
+        path.forEach{it.check(frames,nearest)}
+        require(matte.isEmpty()||matte.distinct().size>=3){"Finish the outline with at least three points or clear it"}
+    }
+    fun json(publicView:Boolean=false)=JSONObject().put("id",id).put("role",role).put("origin",origin)
+        .put("art",art.json().apply{if(publicView){remove("result");remove("file")}})
+        .put("blend",if(light)"screen" else "over").put("ease",ease)
+        .put("path",JSONArray(path.map{it.json()})).put("matte",JSONArray(matte.map{it.json()}))
+
+    companion object {
+        val roles=listOf("subject","prop","environment","effect")
+        val origins=listOf("invented","inferred","observed")
+        fun read(doc:JSONObject):E04Layer{
+            val points=doc.getJSONArray("matte")
+            val poses=doc.getJSONArray("path")
+            val blend=doc.getString("blend")
+            require(blend=="screen"||blend=="over")
+            return E04Layer(E04Artwork.read(doc.getJSONObject("art")),doc.getString("id"),doc.getString("role"),
+                doc.getString("origin"),blend=="screen",doc.getBoolean("ease"),
+                List(poses.length()){E04Pose.read(poses.getJSONArray(it))},List(points.length()){
+                    val pair=points.getJSONArray(it);require(pair.length()==2)
+                    E04Point(pair.getDouble(0),pair.getDouble(1))
+                })
+        }
+    }
+}
+
+/** Collect the observations from the actual E04 camera. A visible sample
+ * is not an assertion that a particular character is recognizable. */
+internal class E04Stage private constructor(val input:JSONArray,private val area:Long){
+    private val n=input.length()
+    private val sampled=LongArray(n)
+    private val unblocked=LongArray(n)
+    private val first=IntArray(n){-1}
+    private val last=IntArray(n){-1}
+    private var untilFrame=0
+
+    fun observe(projection:JSONObject,start:Int,count:Int){
+        require(start==untilFrame&&count>0&&projection.getString("projection")==SCHEMA)
+        val observations=projection.getJSONArray("stageEvidence");require(observations.length()==n)
+        untilFrame=Math.addExact(start,count)
+        for(i in 0 until n){
+            val row=observations.getJSONObject(i)
+            val layer=input.getJSONObject(i)
+            for(k in listOf("id","sha256"))require(row.getString(k)==layer.getString(k))
+            val hit=row.getLong("sampled");val clear=row.getLong("unblocked")
+            require(hit in 0..Math.multiplyExact(area,count.toLong())&&clear in 0..hit)
+            sampled[i]=Math.addExact(sampled[i],hit);unblocked[i]=Math.addExact(unblocked[i],clear)
+            if(clear==0L){
+                require(row.get("first")==JSONObject.NULL&&row.get("last")==JSONObject.NULL)
+            }else{
+                val a=row.getInt("first");val z=row.getInt("last")
+                require(a in start until untilFrame&&z in a until untilFrame)
+                if(first[i]<0)first[i]=a
+                last[i]=z
+            }
+        }
+    }
+    fun evidence(frames:Int):JSONArray{
+        require(untilFrame==frames)
+        return JSONArray().apply{
+            for(i in 0 until n){
+                val layer=input.getJSONObject(i)
+                put(JSONObject().put("id",layer.getString("id")).put("plate",layer.getString("sha256"))
+                    .put("sampled",sampled[i]).put("unblocked",unblocked[i])
+                    .put("first",first[i].takeIf{it>=0}).put("last",last[i].takeIf{it>=0}))
+            }
+        }
+    }
+    companion object {
+        const val SCHEMA="perspective-staged-planes/1"
+        fun prepare(c:Context,shot:E04Shot,project:String,w:Int,h:Int,windowBytes:Int,signal:CancellationSignal):E04Stage?{
+            if(shot.layers.isEmpty())return null
+            val items=JSONArray()
+            val area=w.toLong()*h
+            val free=Runtime.getRuntime().let{it.maxMemory()-(it.totalMemory()-it.freeMemory())}
+            val footprint=Math.multiplyExact(96L*area,shot.layers.size.toLong())
+            require(Math.addExact(footprint,windowBytes*20L)<free/2){"Not enough free memory for this shot’s staged plates"}
+            for(layer in shot.layers){
+                NexusPhoneBudget.ready(c,signal)
+                val rgba=layer.art.sample(c,w,h,signal,layer.matte,project.takeIf{it.isNotBlank()})
+                require((3 until rgba.size step 4).any{rgba[it].toInt()!=0}){"A selected layer has no covered pixels at the Animation grid"}
+                items.put(JSONObject().put("id",layer.id).put("blend",if(layer.light)"screen" else "over")
+                    .put("path",JSONArray(layer.path.map{it.json()})).put("ease",layer.ease)
+                    .put("rgba",NexusAnimationSequence.hex(rgba)).put("sha256",NexusAnimationSequence.sha(rgba)))
+            }
+            return E04Stage(items,area)
+        }
+    }
+}

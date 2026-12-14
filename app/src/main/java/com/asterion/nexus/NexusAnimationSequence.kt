@@ -154,6 +154,7 @@ internal object NexusAnimationSequence {
                         done+=shot.frames
                         continue
                     }
+                    val stage=E04Stage.prepare(c,shot,take.project,width,height,windowBytes,signal)
                     val opening=shot.keyIn?.sample(c,width,height,signal)
                     val closing=shot.keyOut?.sample(c,width,height,signal)
                     val keys=opening?.let{first->JSONObject().put("from",hex(first)).put("to",closing?.let(::hex))
@@ -181,10 +182,12 @@ internal object NexusAnimationSequence {
                         val projection=invoke(JSONObject().put("mode","project").put("count",count)
                             .put("duration",shot.frames).put("offset",offset).put("plates",hex(used))
                             .put("from",JSONArray(shot.from)).put("to",JSONArray(shot.to))
-                            .put("interpolation",if(shot.ease)"ease" else "linear"))
+                            .put("interpolation",if(shot.ease)"ease" else "linear")
+                            .put("layers",stage?.input))
                         val pixels=unpack(projection.getString("orderedRgba"),used.size)
-                        require(projection.getString("projection")=="perspective-z0-plane/1"&&
-                            sha(pixels)==projection.getString("sha256"))
+                        require(sha(pixels)==projection.getString("sha256"))
+                        if(stage==null)require(projection.getString("projection")=="perspective-z0-plane/1")
+                        else stage.observe(projection,offset,count)
                         val missing=projection.getJSONArray("unobservedPixels");require(missing.length()==count)
                         repeat(count){j->
                             val missingPixels=missing.getLong(j)
@@ -197,6 +200,7 @@ internal object NexusAnimationSequence {
                     }
                     unseen=Math.addExact(unseen,gaps)
                     shotEvidence.put(JSONObject().put("id",shot.id).put("frames",shot.frames)
+                        .put("stage",stage?.evidence(shot.frames))
                         .put("coverageGaps",gaps).put("rgbaSha256",p.hex(content.digest()))
                         .put("plateSha256",p.hex(plates.digest())).put("keyIn",shot.keyIn?.json()).put("keyOut",shot.keyOut?.json())
                         .put("keyInPlate",opening?.let(::sha)).put("keyOutPlate",closing?.let(::sha)))
@@ -214,7 +218,8 @@ internal object NexusAnimationSequence {
             }
             store.write(File(identities,sha(checkNotNull(identity))),checkNotNull(identity))
             record.put("orderedRgbaSha256",p.hex(proof)).put("shotEvidence",shotEvidence)
-                .put("coverageGaps",unseen).put("exactTiming",true).put("projection","perspective-z0-plane/1")
+                .put("coverageGaps",unseen).put("exactTiming",true)
+                .put("projection",if(take.shots.any{it.layers.isNotEmpty()})E04Stage.SCHEMA else "perspective-z0-plane/1")
                 .put("identityReference",sha(checkNotNull(identity)))
             signal.throwIfCanceled()
             val id=NexusIntegratedResults.retainSequence(c,pin,animation,take.name,record,signal)

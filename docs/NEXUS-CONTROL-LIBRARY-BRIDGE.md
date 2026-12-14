@@ -218,6 +218,16 @@ single-line strings, `name` a logical token matching
   belonging to the timed movie. The output is the actual multiplexed movie
   plus signed cut poses, cue positions, dependency digests, sample hashes
   and timing. Original drawings, WAVs and generation prompts remain private.
+  If the owner explicitly staged a layer, the signed cut includes its
+  stable ID, role, owner-annotated origin, redacted producer and artwork
+  pins, normalized matte points, blend (`over` or `screen`), ease flag and
+  path of [zero-based shot frame, x, y, z, height, roll degrees, opacity].
+  Positions and height are in half-backdrop heights, +X right, +Y down,
+  +Z toward the background at z=0. The last pose holds; closer layers
+  occlude farther ones and later entries win depth ties. Visibility is a
+  sample count, not semantic diagnosis. Artwork pixels remain visible in
+  the movie as composed; separate originals and local IDs are not granted.
+  This does not extend remote animation briefs to request private assets.
 - E05 arrangement / E06 phrases: format `audio/wav`, sampleRate, channels
   (1 or 2), encoding `pcm24le`, loop false. The receipt includes the actual
   section or phrase sample intervals. No private transcript, script, model,

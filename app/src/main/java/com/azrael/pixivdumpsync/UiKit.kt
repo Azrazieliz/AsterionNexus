@@ -90,7 +90,7 @@ object UiKit {
         button.textSize = 14f
         button.typeface = Typeface.DEFAULT_BOLD
         button.setTextColor(danger)
-        button.minHeight = dp(context, 44)
+        button.minHeight = dp(context, 48)
         button.background = ripple(
             context,
             surfaceAlt,

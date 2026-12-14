@@ -162,14 +162,14 @@ class MainActivity : Activity() {
             text = "Archive"
             UiKit.stylePrimaryButton(this@MainActivity, this)
             isEnabled = false
-        }, LinearLayout.LayoutParams(0, dp(44), 1f))
+        }, LinearLayout.LayoutParams(0, -2, 1f))
         tabs.addView(Button(this).apply {
             text = "New artworks"
             UiKit.styleSecondaryButton(this@MainActivity, this)
             setOnClickListener {
                 startActivity(Intent(this@MainActivity, FollowingActivity::class.java))
             }
-        }, LinearLayout.LayoutParams(0, dp(44), 1f).apply {
+        }, LinearLayout.LayoutParams(0, -2, 1f).apply {
             leftMargin = dp(8)
         })
         root.addView(tabs)
@@ -443,7 +443,7 @@ class MainActivity : Activity() {
             UiKit.styleSecondaryButton(this@MainActivity, this)
             setOnClickListener { showExcludedTagsDialog() }
         }, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, dp(46)
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ).apply { topMargin = dp(12) })
         root.addView(filterCard, cardParams())
         root.addView(section("T ERABOX CLOUD BACKUP".replace(" ", "")), sectionParams())
@@ -461,7 +461,7 @@ class MainActivity : Activity() {
             text = "TeraBox settings"
             UiKit.styleSecondaryButton(this@MainActivity, this)
             setOnClickListener { TeraboxSettingsDialog.show(this@MainActivity) }
-        }, LinearLayout.LayoutParams(-1, dp(46)).apply { topMargin = dp(12) })
+        }, LinearLayout.LayoutParams(-1, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(12) })
         cloudCard.addView(Button(this).apply {
             text = "Upload existing / pending"
             UiKit.stylePrimaryButton(this@MainActivity, this)
@@ -498,7 +498,7 @@ class MainActivity : Activity() {
             text = "Configure direct TeraBox"
             UiKit.styleSecondaryButton(this@MainActivity,this)
             setOnClickListener { NduSettingsDialog.show(this@MainActivity) }
-        },LinearLayout.LayoutParams(-1,dp(46)).apply { topMargin=dp(12) })
+        },LinearLayout.LayoutParams(-1,ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin=dp(12) })
         ndusCard.addView(Button(this).apply {
             text = "Upload pending NDUS queue"
             UiKit.stylePrimaryButton(this@MainActivity,this)
@@ -508,7 +508,7 @@ class MainActivity : Activity() {
             text = "Queue all existing Pixiv / cosplay images"
             UiKit.styleSecondaryButton(this@MainActivity,this)
             setOnClickListener { NduSettingsDialog.start(this@MainActivity,true) }
-        },LinearLayout.LayoutParams(-1,dp(46)).apply { topMargin=dp(8) })
+        },LinearLayout.LayoutParams(-1,ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin=dp(8) })
         root.addView(ndusCard,cardParams())
 
 
@@ -614,14 +614,14 @@ class MainActivity : Activity() {
         followImportButton = Button(this).apply {
             text = "Import Pixiv follows"
             UiKit.styleSecondaryButton(this@MainActivity, this)
-            minHeight = dp(44)
+            minHeight = dp(48)
             setOnClickListener { importPixivFollows() }
         }
         root.addView(
             followImportButton,
             LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                dp(46)
+                ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { topMargin = dp(9) }
         )
 
@@ -643,7 +643,7 @@ class MainActivity : Activity() {
             setPadding(dp(8), dp(24), dp(8), 0)
         })
 
-        setContentView(scroll)
+        com.asterion.nexus.NexusViewRoles.install(this,scroll)
     }
 
     private fun showExcludedTagsDialog() {
@@ -765,7 +765,7 @@ class MainActivity : Activity() {
                     Button(this).apply {
                         text = "Show ${minOf(20, remaining)} more • $remaining remaining"
                         UiKit.styleSecondaryButton(this@MainActivity, this)
-                        minHeight = dp(46)
+                        minHeight = dp(48)
                         setOnClickListener {
                             visibleArtistLimit += 20
                             enrichStarted = false

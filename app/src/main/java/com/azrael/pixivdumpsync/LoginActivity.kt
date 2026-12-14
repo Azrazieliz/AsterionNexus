@@ -201,7 +201,7 @@ class LoginActivity : Activity() {
             ).apply { topMargin = dp(10) }
         )
 
-        setContentView(root)
+        com.asterion.nexus.NexusViewRoles.install(this,root)
 
         val cookies = CookieManager.getInstance()
         cookies.setAcceptCookie(true)

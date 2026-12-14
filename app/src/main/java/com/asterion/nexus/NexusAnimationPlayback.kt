@@ -99,7 +99,20 @@ import kotlinx.coroutines.*
                   }
                 }
             }
-            message="Checked all ${clock.count} frames · displayed $shown of ${end-start} · "+if(movie==null)"no audio" else "timed stereo"
+            message=buildString{
+                append("Checked all ${clock.count} frames · displayed $shown of ${end-start} · ")
+                append(if(movie==null)"no audio" else "timed stereo")
+                if(target!=null){
+                    val stage=saved.record.getJSONArray("shotEvidence").getJSONObject(target).optJSONArray("stage")
+                    if(stage!=null)for(i in 0 until stage.length()){
+                        val row=stage.getJSONObject(i)
+                        append("\n"+row.getString("id").take(6)+" · ")
+                        if(row.getLong("unblocked")==0L)append("no unblocked samples")
+                        else append("first/last unblocked "+row.getInt("first")+" / "+row.getInt("last")+
+                            " · "+row.getLong("unblocked")+" of "+row.getLong("sampled")+" samples")
+                    }
+                }
+            }
         }catch(e:CancellationException){throw e}
         catch(e:Exception){message=e.message?:"Saved animation unavailable";picture=null}
         finally{signal.cancel();if(playback>0&&currentCoroutineContext().isActive)running=false}

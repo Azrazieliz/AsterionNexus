@@ -29,6 +29,7 @@ internal class NexusEpisodeAssemblyWorker(context: Context, params: WorkerParame
         val pin=inputData.getString("order")
         var ids=emptyList<String>()
         var title=""
+        var encodedJournal:String?=null
         try {
             // Do not start a long assembly if Android denies foreground execution.
             setForeground(foreground())
@@ -83,7 +84,7 @@ internal class NexusEpisodeAssemblyWorker(context: Context, params: WorkerParame
                     // both automatic scene review and manual trim decisions.
                     if(NexusTimelineDrafts.saved(app,ids).isNotEmpty())
                         throw NexusEpisodeFallback.ProfileReviewRequired("Review the saved timeline before exporting.")
-                    NexusEpisodeFallback.assemble(app,title,ids,::progress){percent->
+                    NexusEpisodeFallback.assemble(app,title,ids,::progress,{encodedJournal=it}){percent->
                         val now=SystemClock.elapsedRealtime()
                         if(percent==0||percent==100||now-lastUpdate>=750L){
                             lastUpdate=now
@@ -100,7 +101,9 @@ internal class NexusEpisodeAssemblyWorker(context: Context, params: WorkerParame
                     NexusCloudPublication.status(app, result)
                 }.getOrDefault("Output saved. TeraBox publication status is unavailable.")
             }
+            val journal=encodedJournal?:NexusOriginalStore.sourceKey("assembly-v2:"+title.trim()+":"+ids.joinToString(","))
             return Result.success(workDataOf("original" to result.sha256,"order" to pin,
+                "assembly_journal" to journal,"transcoded" to (encodedJournal!=null),
                 "publication" to publication.take(500)))
         } catch (e: CancellationException) {
             throw e

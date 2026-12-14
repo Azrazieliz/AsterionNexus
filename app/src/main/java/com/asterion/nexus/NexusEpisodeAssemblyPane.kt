@@ -354,6 +354,10 @@ internal fun AssemblyStatus(job: WorkInfo, onStop: () -> Unit, onOpen: (String) 
             }
             job.outputData.getString("publication")?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
             output?.let { sha ->
+                val selected=retained
+                val journal=job.outputData.getString("assembly_journal")
+                if(selected!=null && journal!=null)
+                    NexusEpisodeJoinPanel(journal,job.outputData.getBoolean("transcoded",false),sha,selected)
                 TextButton(onClick = { onOpen(sha) }) { Text("Open assembled video") }
             }
         }

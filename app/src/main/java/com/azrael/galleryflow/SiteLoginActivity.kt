@@ -274,7 +274,7 @@ class SiteLoginActivity:Activity() {
         },LinearLayout.LayoutParams(0,-2,1f))
         actions.setPadding(ui.px(this,12),ui.px(this,8),ui.px(this,12),ui.px(this,8))
         shell.addView(actions)
-        setContentView(shell)
+        com.asterion.nexus.NexusViewRoles.install(this,shell)
         web.loadUrl(address)
     }
     override fun onDestroy(){

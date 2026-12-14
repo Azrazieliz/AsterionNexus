@@ -8,6 +8,16 @@ internal object NexusFolderSelectionPolicy {
         val available=loaded.toHashSet()
         return selected.filter{it in available}
     }
+    /** Saved-state Bundle space is shared with the rest of the Activity.
+     * This only chooses its metadata encoding, never an operation size. */
+    fun fitsParcel(selected:List<String>):Boolean{
+        var bytes=32L
+        for(value in selected){
+            bytes+=16L+value.length.toLong()*2L
+            if(bytes>48L*1024L)return false
+        }
+        return true
+    }
     /** Index pages once, keeping the first exact observation as before.
      * Mutating the selected keys does not rescan or copy either page list. */
     fun <T:Any> index(folders:List<T>,files:List<T>,key:(T)->String):Map<String,T>{
@@ -16,4 +26,18 @@ internal object NexusFolderSelectionPolicy {
         for(item in files)byVersion.putIfAbsent(key(item),item)
         return byVersion
     }
+}
+
+
+/** Same-process Activity recreation can keep the existing immutable vector
+ * without putting it in Binder. Process loss never reconstructs selection
+ * from a different folder, provider scope or ordering. */
+internal class NexusFolderSelectionMemory:androidx.lifecycle.ViewModel(){
+    private val retained=LinkedHashMap<String,Pair<String,List<String>>>(4,.75f,true)
+    fun keep(token:String,scope:String,keys:List<String>){
+        retained[token]=scope to keys
+        while(retained.size>4)retained.remove(retained.keys.first())
+    }
+    fun recover(token:String,scope:String)=retained[token]?.takeIf{it.first==scope}?.second
+    fun discard(token:String){retained.remove(token)}
 }

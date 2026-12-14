@@ -367,7 +367,7 @@ internal object PixivUnifiedFeatures {
         var attempted=false
         var generation=0
         fun requestIfVisible(){
-            if(attempted||!p.isAttachedToWindow||!p.isShown||p.windowVisibility!=View.VISIBLE||
+            if(attempted||!p.isAttachedToWindow||!p.isShown||!p.hasWindowFocus()||p.windowVisibility!=View.VISIBLE||
                 a.isDestroyed||a.isFinishing||!ui.showPreviews(a))return
             if(!p.getGlobalVisibleRect(android.graphics.Rect()))return
             attempted=true
@@ -391,7 +391,7 @@ internal object PixivUnifiedFeatures {
                     actual to found.ids.isEmpty()
                 }
                 p.post{
-                    if(token!=generation||!p.isAttachedToWindow||!p.isShown||p.windowVisibility!=View.VISIBLE||
+                    if(token!=generation||!p.isAttachedToWindow||!p.isShown||!p.hasWindowFocus()||p.windowVisibility!=View.VISIBLE||
                         a.isDestroyed||!p.getGlobalVisibleRect(android.graphics.Rect())||
                         SessionStore.verifiedAccount(app)!=artist.pixivAccount||!ui.showPreviews(app))return@post
                     task=null
@@ -410,7 +410,7 @@ internal object PixivUnifiedFeatures {
             }
         }
         fun reconcile(){
-            if(p.isShown&&p.windowVisibility==View.VISIBLE&&p.getGlobalVisibleRect(android.graphics.Rect()))requestIfVisible()
+            if(p.isShown&&p.hasWindowFocus()&&p.windowVisibility==View.VISIBLE&&p.getGlobalVisibleRect(android.graphics.Rect()))requestIfVisible()
             else if(task!=null){
                 generation++
                 task?.cancel(true);task=null;artistPreviews.purge();attempted=false
@@ -419,14 +419,14 @@ internal object PixivUnifiedFeatures {
         }
         val listener=android.view.ViewTreeObserver.OnScrollChangedListener{reconcile()}
         val layout=android.view.ViewTreeObserver.OnGlobalLayoutListener{reconcile()}
-        val visible=android.view.ViewTreeObserver.OnWindowVisibilityChangeListener{reconcile()}
+        val visible=android.view.ViewTreeObserver.OnWindowFocusChangeListener{reconcile()}
         var observer:android.view.ViewTreeObserver?=null
         fun attach(){
             if(observer==null)p.viewTreeObserver.takeIf{it.isAlive}?.let{
                 observer=it
                 it.addOnScrollChangedListener(listener)
                 it.addOnGlobalLayoutListener(layout)
-                it.addOnWindowVisibilityChangeListener(visible)
+                it.addOnWindowFocusChangeListener(visible)
             }
             p.post{reconcile()}
         }
@@ -437,7 +437,7 @@ internal object PixivUnifiedFeatures {
                 observer?.takeIf{it.isAlive}?.let{
                     it.removeOnScrollChangedListener(listener)
                     it.removeOnGlobalLayoutListener(layout)
-                    it.removeOnWindowVisibilityChangeListener(visible)
+                    it.removeOnWindowFocusChangeListener(visible)
                 }
                 observer=null
                 task?.cancel(true);task=null;artistPreviews.purge();attempted=false

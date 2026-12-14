@@ -1,0 +1,44 @@
+package com.asterion.nexus
+
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+
+class NexusAnimationStagingTest{
+    private val p=NexusCorpusProtocol
+    private val uuid="ec16ff62-da2b-491f-b58d-e8b947969a02"
+    private val art=E04Artwork("E01",uuid,"output-0.png",400L,p.digest("png"),uuid,p.digest("producer"),p.digest("revision"))
+    private val layer=E04Layer(art,path=listOf(E04Pose(),E04Pose(at=23,z=-0.125)))
+    private val a=E04Shot(instruction="Start",layers=listOf(layer))
+    private val b=E04Shot(instruction="Continue",layers=listOf(layer.copy(path=listOf(layer.path.last().copy(at=0)))))
+    private val take=E04Take("local",name="Stage",shots=listOf(a,b))
+
+    @Test fun cutRetainsAStableActorButNeverInheritsTimingImplicitly(){
+        assertEquals(48,take.check())
+        val recovered=E04Take.read(JSONObject(p.canonical(take.json())))
+        assertEquals(take,recovered)
+        val cut=recovered.shots.last().layers.single()
+        assertEquals(layer.id,cut.id)
+        assertEquals(0,cut.path.single().at)
+        assertEquals(-0.125,cut.path.single().z,0.0)
+        val redacted=cut.json(publicView=true).getJSONObject("art")
+        assertFalse(redacted.has("file")||redacted.has("result"))
+        assertEquals(art.sha,redacted.get("sha256"))
+    }
+    @Test fun visibilityKeysCannotEscapeTheShotOrChangeIdentityUnderTheSameId(){
+        fun invalid(bad:E04Layer)=runCatching{take.copy(shots=listOf(a,b.copy(layers=listOf(bad)))).check()}.isFailure
+        assertTrue(invalid(layer.copy(art=art.copy(sha=p.digest("other")))))
+        assertTrue(invalid(layer.copy(path=listOf(E04Pose(z=-1.0)))))
+        assertTrue(invalid(layer.copy(path=layer.path+E04Pose(at=24))))
+        assertTrue(invalid(layer.copy(path=layer.path+E04Pose(at=22))))
+        assertTrue(invalid(layer.copy(matte=listOf(E04Point(0.2,0.9)))))
+        assertTrue(runCatching{a.copy(layers=listOf(layer,layer)).check()}.isFailure)
+    }
+    @Test fun layerMotionIsPartOfTheProtectedShot(){
+        val before=p.digest(take.json())
+        val edit=b.copy(layers=listOf(layer.copy(path=listOf(E04Pose(opacity=0.2)))))
+        val revision=take.copy(shots=listOf(a,edit),parent=before,reviseOnly=b.id)
+        revision.checkTarget(take)
+        assertTrue(runCatching{revision.copy(reviseOnly=a.id).checkTarget(take)}.isFailure)
+    }
+}

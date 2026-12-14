@@ -180,6 +180,7 @@ class NexusAnimationSequenceActivity:ComponentActivity(){
                         }
                     }
                 }
+                key(shot.id,original){AnimationStageEditor(take,selected,canChange,::update)}
                 if(lens)key(shot.id){
                     Text("Eye and aim are in half-image heights on the learned 2D plate. Unseen edges are transparent. This does not infer a 3D scene.")
                     var last by remember{mutableStateOf(false)}
@@ -228,7 +229,7 @@ class NexusAnimationSequenceActivity:ComponentActivity(){
                 key(original){AnimationSoundEditor(take,selected,global){take=it}}
                 if(take.cues.isEmpty())Text("Output: silent APNG at the learned grid.")
                 else Text("Output: silent APNG and a timed QuickTime movie with lossless PNG pictures and stereo 16-bit PCM. The mix is anchored to the picture clock. Engine support needs checking.")
-                Text("Camera and timing checks do not qualify identity, contact, artistic coherence, cue accuracy or lip sync. This draft is not training evidence.")
+                Text("Camera and timing checks do not qualify staging, identity, contact, artistic coherence, cue accuracy or lip sync. This draft is not training evidence.")
                 val prior=original
                 val saved=ready
                 val edit=if(prior!=null&&NexusCorpusProtocol.digest(take.json())!=prior){
@@ -238,11 +239,28 @@ class NexusAnimationSequenceActivity:ComponentActivity(){
                 var consent by remember(gate){mutableStateOf<String?>(null)}
                 if(gate!=null)Row(verticalAlignment=Alignment.CenterVertically){
                     Checkbox(consent==gate,{consent=if(it)gate else null},enabled=idle)
-                    Text("Use Animation ${pin.revision.take(10)} for this unqualified draft only. Custom references, Knowledge, protected edits and audio aren't covered by basic camera review.")
+                    Text("Use Animation ${pin.revision.take(10)} for this unqualified draft only. Staged layers, references, Knowledge, protected edits and audio aren't covered by basic camera review.")
                 }
+                val complete=take.name.isNotBlank()&&take.shots.all{it.instruction.isNotBlank()&&it.frames>0}
+                TextButton(enabled=idle&&complete,onClick={
+                    busy=true
+                    scope.launch{
+                        try{
+                            val (key,retained)=withContext(Dispatchers.IO){
+                                val base=store.base(account,pin)
+                                val key=store.save(base,edit)
+                                key to store.published(base,key)
+                            }
+                            original=key;ready=retained;take=edit
+                            status=if(retained)"This exact take is already retained." else "Saved the editable plan. No generation or learning started."
+                        }catch(e:CancellationException){throw e}
+                        catch(e:Exception){status=e.message?:"The draft could not be retained"}
+                        finally{busy=false;after=null;version++}
+                    }
+                }){Text("Save draft without generating")}
                 if(status.isNotBlank())Text(status,color=MaterialTheme.colorScheme.primary)
                 if(job!=null)TextButton(onClick={job?.cancel()}){Text("Stop and keep progress")}
-                else Button(enabled=idle&&gate==consent&&take.name.isNotBlank()&&take.shots.all{it.instruction.isNotBlank()&&it.frames>0},onClick={
+                else Button(enabled=idle&&gate==consent&&complete,onClick={
                     val signal=CancellationSignal()
                     val decision=consent
                     job=signal;status="Opening the acquired Animation edition"

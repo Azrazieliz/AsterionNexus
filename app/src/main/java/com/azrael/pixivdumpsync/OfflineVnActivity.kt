@@ -35,7 +35,7 @@ class OfflineVnActivity:Activity(){
         }
         status=ui.text(this,"Preparing HTML5 game archive…",15f,ui.white,true)
         layout.addView(status,ui.lp(this,12))
-        setContentView(layout)
+        com.asterion.nexus.NexusViewRoles.install(this,layout)
         thread(name="asterion-html5-vn-import"){
             try {
                 val extraction=unpack(source)

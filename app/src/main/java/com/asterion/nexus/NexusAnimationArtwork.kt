@@ -34,10 +34,11 @@ internal data class E04Artwork(
     companion object{
         fun read(row:JSONObject)=E04Artwork(row.getString("profile"),row.getString("result"),row.getString("file"),
             row.getLong("bytes"),row.getString("sha256"),row.getString("namespace"),row.getString("producer"),row.getString("revision"))
-        private fun resolve(c:Context,selection:NexusIntegratedResults.Saved,signal:CancellationSignal):Pair<E04Artwork,File>{
+        private fun resolve(c:Context,selection:NexusIntegratedResults.Saved,signal:CancellationSignal,project:String?=null):Pair<E04Artwork,File>{
             require(selection.mime=="image/png"&&selection.profile in setOf("E01","E02"))
             val files=NexusIntegratedResults
             val (saved,file)=files.resolve(c,files.uri(c,selection))
+            if(project!=null)require(saved.project==project){"A staged source must belong to this project"}
             require(saved.bytes==selection.bytes&&saved.sha==selection.sha&&saved.mime==selection.mime)
             val receipt=File(file.parentFile,"receipt.json")
             require(receipt.isFile&&receipt.canonicalFile==receipt&&receipt.length() in 1..8L*1024*1024)
@@ -53,9 +54,10 @@ internal data class E04Artwork(
 
     /** Inference input only. Decode at a safe scale, fit rather than stretch,
      * retain transparent margins, and keep the original PNG immutable. */
-    fun sample(c:Context,w:Int,h:Int,signal:CancellationSignal):ByteArray{
+    fun sample(c:Context,w:Int,h:Int,signal:CancellationSignal,matte:List<E04Point> = emptyList(),
+               project:String?=null,bounds:((RectF)->Unit)?=null):ByteArray{
         val selected=NexusIntegratedResults.Saved(result,profile,"","image/png",file,bytes,sha,0L)
-        val (current,source)=resolve(c,selected,signal)
+        val (current,source)=resolve(c,selected,signal,project)
         require(current==this){"The approved artwork changed. Restore it or explicitly choose another."}
         val opts=BitmapFactory.Options().apply{inJustDecodeBounds=true}
         BitmapFactory.decodeFile(source.path,opts)
@@ -78,7 +80,21 @@ internal data class E04Artwork(
             val target=Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888)
             try{
                 val x=(w-sampledWidth).toFloat()/2;val y=(h-sampledHeight).toFloat()/2
-                Canvas(target).drawBitmap(decoded,null,RectF(x,y,w-x,h-y),Paint(Paint.FILTER_BITMAP_FLAG))
+                val rect=RectF(x,y,w-x,h-y)
+                bounds?.invoke(RectF(rect))
+                val canvas=Canvas(target)
+                if(matte.isNotEmpty()){
+                    require(matte.size>=3)
+                    val clip=android.graphics.Path()
+                    for((i,point) in matte.withIndex()){
+                        val px=x+point.u.toFloat()*rect.width()
+                        val py=y+point.v.toFloat()*rect.height()
+                        if(i==0)clip.moveTo(px,py)else clip.lineTo(px,py)
+                    }
+                    clip.close()
+                    require(canvas.clipPath(clip)){"The outline falls outside the selected artwork"}
+                }
+                canvas.drawBitmap(decoded,null,rect,Paint(Paint.FILTER_BITMAP_FLAG))
                 val row=IntArray(w)
                 val picture=ByteArray(Math.multiplyExact(Math.multiplyExact(w,h),4))
                 repeat(h){line->
@@ -96,7 +112,7 @@ internal data class E04Artwork(
     }
 }
 
-@Composable internal fun AnimationArtPicker(enabled:Boolean,onSelected:(E04Artwork)->Unit){
+@Composable internal fun AnimationArtPicker(enabled:Boolean,project:String?=null,onSelected:(E04Artwork)->Unit){
     val app=LocalContext.current.applicationContext
     val scope=rememberCoroutineScope()
     val accept by rememberUpdatedState(onSelected)
@@ -109,7 +125,7 @@ internal data class E04Artwork(
     TextButton(onClick={open=!open;error=""},enabled=enabled&&!busy){Text(if(open)"Close artwork" else "Choose retained artwork")}
     if(open){
         Text("Only choose artwork you may use for this animation. This won't train a model or share the source.")
-        CreativeResultPicker(listOf("E01","E02"),"image/png",enabled&&!busy){item->
+        CreativeResultPicker(listOf("E01","E02"),"image/png",enabled&&!busy,project){item->
                 busy=true
                 scope.launch{
                     try{

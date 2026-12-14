@@ -26,6 +26,7 @@ class XMediaCaptureActivity:Activity() {
     }
     private lateinit var browser:WebView
     private lateinit var status:TextView
+    private lateinit var stop:TextView
     private var handle=""
     private var listUrl=""
     private var feed=false
@@ -67,10 +68,16 @@ class XMediaCaptureActivity:Activity() {
             setPadding(ui.px(this@XMediaCaptureActivity,10),ui.px(this@XMediaCaptureActivity,10),
                 ui.px(this@XMediaCaptureActivity,10),ui.px(this@XMediaCaptureActivity,10))
         }
-        outer.addView(ui.text(this,if(feed)"X · FOLLOWING FEED" else if(listUrl.isBlank())"X · @"+handle+" media"
-            else "X · selected list",20f,ui.white,true))
-        status=ui.text(this,"Log into X if needed; scroll or auto-collect visible photos.",13f,ui.secondary)
-        outer.addView(status,ui.lp(this,8))
+        val title=if(feed)"X · Following" else if(listUrl.isBlank())"X · @"+handle else "X · selected list"
+        val header=ui.row(this)
+        header.addView(ui.text(this,title,16f,ui.white,true).apply{
+            maxLines=1;ellipsize=android.text.TextUtils.TruncateAt.END
+            isAccessibilityHeading=true
+        },LinearLayout.LayoutParams(0,-2,1f))
+        header.addView(ui.action(this,"Photos"){showActions(header)})
+        outer.addView(header)
+        status=ui.text(this,"Sign in if needed. Open Photos to collect visible images.",13f,ui.secondary)
+        outer.addView(status,ui.lp(this,2,6))
         browser=WebView(this).apply{
             settings.javaScriptEnabled=true
             settings.domStorageEnabled=true
@@ -80,7 +87,8 @@ class XMediaCaptureActivity:Activity() {
             webViewClient=object:WebViewClient(){
                 override fun onPageFinished(view:WebView?,url:String?){
                     super.onPageFinished(view,url)
-                    if(feed)view?.let{browser->browser.postDelayed({
+                    if(feed)view?.let{browser->browser.postDelayed(following@{
+                        if(isFinishing||isDestroyed||XCaptureSelection.route(browser.url.orEmpty())!=selectedRoute())return@following
                         browser.evaluateJavascript("""(function(){
                           const tabs=Array.from(document.querySelectorAll('[role="tab"]'));
                           const following=tabs.find(x=>x.textContent.trim().toLowerCase()==='following');
@@ -91,22 +99,43 @@ class XMediaCaptureActivity:Activity() {
             }
         }
         outer.addView(browser,LinearLayout.LayoutParams(-1,0,1f))
-        outer.addView(ui.action(this,"CAPTURE VISIBLE PHOTOS",true){capture()},ui.lp(this,7))
-        outer.addView(ui.action(this,"DOWNLOAD CAPTURED PHOTOS",false){
-            queueObserved()
-            XPhotoEngine.start(this)
-            update()
-        },ui.lp(this,6))
-        outer.addView(ui.action(this,"AUTO-SCROLL LIST & DOWNLOAD",true){
-            auto=true;passes=0;idlePasses=0;previousCount=observed.size
-            handler.removeCallbacks(runner);handler.post(runner);update()
-        },ui.lp(this,6))
-        outer.addView(ui.action(this,"STOP AUTO COLLECTION",false){
+        // Always put stopping within a single tap while a collection is running.
+        stop=ui.action(this,"Stop auto-collection and queue captured photos"){
             auto=false;handler.removeCallbacks(runner);queueObserved()
             XPhotoEngine.start(this);update()
-        },ui.lp(this,6))
-        setContentView(outer)
+        }.apply { visibility=android.view.View.GONE }
+        outer.addView(stop,ui.lp(this,4))
+        com.asterion.nexus.NexusViewRoles.install(this,outer)
         browser.loadUrl(if(feed)"https://x.com/home" else if(listUrl.isBlank())"https://x.com/"+handle+"/media" else listUrl)
+    }
+    private fun showActions(anchor:android.view.View){
+        val menu=android.widget.PopupMenu(this,anchor,android.view.Gravity.END)
+        if(!auto){
+            menu.menu.add("Capture visible photos").setOnMenuItemClickListener {
+                capture();true
+            }
+            menu.menu.add("Download captured photos · "+pending.size).setOnMenuItemClickListener {
+                if(pending.isEmpty())Toast.makeText(this,"Capture visible photos first",Toast.LENGTH_SHORT).show()
+                else { queueObserved();XPhotoEngine.start(this);update() }
+                true
+            }
+            menu.menu.add("Auto-scroll and download photos").setOnMenuItemClickListener {
+                auto=true;passes=0;idlePasses=0;previousCount=observed.size
+                handler.removeCallbacks(runner);handler.post(runner);update()
+                true
+            }
+        }else menu.menu.add("Stop auto-collection and queue captured photos").setOnMenuItemClickListener {
+            if(auto)stop.performClick()
+            true
+        }
+        menu.menu.add("Collection details").setOnMenuItemClickListener {
+            android.app.AlertDialog.Builder(this).setTitle("Selected X page")
+                .setMessage("Capture keeps photos only until you leave. Download queues the captures. "+
+                    "Auto-scroll queues as you go. TeraBox publication follows original verification. "+
+                    "Remain in your original signed-in account.").setPositiveButton("Done",null).show()
+            true
+        }
+        menu.show()
     }
     private fun capture(){
         if(capturing)return
@@ -114,7 +143,7 @@ class XMediaCaptureActivity:Activity() {
         val route=selectedRoute()
         if(owner==null||XCaptureSelection.route(browser.url.orEmpty())!=route||
             captureOwner?.let{it!=owner}==true){
-            auto=false;handler.removeCallbacks(runner)
+            auto=false;handler.removeCallbacks(runner);update()
             Toast.makeText(this,"Open the selected X page in its original signed-in account",Toast.LENGTH_SHORT).show()
             return
         }
@@ -184,13 +213,13 @@ class XMediaCaptureActivity:Activity() {
         }
     }
     private fun update(){
-        status.text=observed.size.toString()+" photos found · "+queued+
-            " queued · "+(if(auto)"auto-collect "+passes+"/3000" else "idle")+
-            " · TeraBox publication follows original verification"
+        stop.visibility=if(auto)android.view.View.VISIBLE else android.view.View.GONE
+        status.text=observed.size.toString()+" found · "+pending.size+" captured · "+queued+
+            " queued"+(if(auto)" · auto "+passes+"/3000" else "")
     }
     override fun onDestroy(){
         auto=false;handler.removeCallbacks(runner)
-        browser.destroy()
+        if(::browser.isInitialized){browser.stopLoading();browser.destroy()}
         super.onDestroy()
     }
 }

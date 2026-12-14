@@ -49,4 +49,13 @@ class NexusConnectedNavigationTest {
         assertEquals(files.asReversed(),selected.mapNotNull{loaded[it]})
         assertEquals(selected,NexusFolderSelectionPolicy.retain(selected,loaded.keys,true))
     }
+    @Test fun aBulkSelectionDoesNotNeedToFitInTheActivityParcel(){
+        val keys=(1..5000).map{"account:provider-folder:object:$it:revision"}
+        assertEquals(false,NexusFolderSelectionPolicy.fitsParcel(keys))
+        assertEquals(true,NexusFolderSelectionPolicy.fitsParcel(keys.take(2)))
+        val retained=NexusFolderSelectionMemory()
+        retained.keep("original-screen","account-a:/media",keys)
+        assertEquals(keys,retained.recover("original-screen","account-a:/media"))
+        assertEquals(null,retained.recover("original-screen","account-b:/media"))
+    }
 }

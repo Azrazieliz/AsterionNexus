@@ -16,7 +16,8 @@ internal data class E04Shot(
     val to:List<Double> = neutral,
     val ease:Boolean=true,
     val keyIn:E04Artwork?=null,
-    val keyOut:E04Artwork?=null
+    val keyOut:E04Artwork?=null,
+    val layers:List<E04Layer> = emptyList()
 ) {
     companion object {
         val neutral=listOf(0.0,0.0,1.0,0.0,0.0,0.0,90.0)
@@ -26,17 +27,22 @@ internal data class E04Shot(
                 require(values.length()==7)
                 return List(7){values.getDouble(it)}
             }
+            val staged=if(row.has("layers"))row.getJSONArray("layers")else JSONArray()
             return E04Shot(row.getString("id"),row.getString("instruction"),row.getInt("frames"),
                 pose("from"),pose("to"),row.getBoolean("ease"),
-                row.optJSONObject("keyIn")?.let{E04Artwork.read(it)},row.optJSONObject("keyOut")?.let{E04Artwork.read(it)})
+                row.optJSONObject("keyIn")?.let{E04Artwork.read(it)},row.optJSONObject("keyOut")?.let{E04Artwork.read(it)},
+                List(staged.length()){E04Layer.read(staged.getJSONObject(it))})
         }
     }
     fun json():JSONObject=JSONObject().put("id",id).put("instruction",instruction).put("frames",frames)
         .put("from",JSONArray(from)).put("to",JSONArray(to)).put("ease",ease)
         .put("keyIn",keyIn?.json()).put("keyOut",keyOut?.json())
+        .apply{if(layers.isNotEmpty())put("layers",JSONArray(layers.map{it.json()}))}
     fun check(){
         require(NexusCorpusProtocol.uuid.matches(id)&&frames>0&&instruction.isNotBlank()){"Every shot needs a direction and a positive frame count"}
         for(camera in listOf(from,to))require(camera.size==7&&camera.all{it.isFinite()}&&camera[2]>0&&camera[6]>0&&camera[6]<180)
+        require(layers.distinctBy{it.id}.size==layers.size)
+        layers.forEach{it.check(frames,minOf(from[2],to[2]))}
         require(keyOut==null||keyIn!=null&&frames>1){"Closing artwork requires opening artwork and at least two frames"}
         require(frames!=1||from==to){"A one-frame shot needs one camera position"}
     }
@@ -69,6 +75,10 @@ internal data class E04Take(
         require(listOfNotNull(parent,brief).all{NexusCorpusProtocol.sha.matches(it)})
         if(reviseOnly!=null)require(parent!=null&&shots.any{it.id==reviseOnly})
         val total=shots.fold(0){n,shot->shot.check();Math.addExact(n,shot.frames)}
+        val identities=mutableMapOf<String,E04Artwork>()
+        for(shot in shots)for(layer in shot.layers){
+            require(identities.getOrPut(layer.id){layer.art}==layer.art){"A shared stage identity points to different artwork"}
+        }
         require(cues.distinctBy{it.id}.size==cues.size)
         val rate=mixRate
         cues.forEach{it.place(total,fps,rate)}
