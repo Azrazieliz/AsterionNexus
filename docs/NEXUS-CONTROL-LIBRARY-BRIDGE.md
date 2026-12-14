@@ -307,3 +307,60 @@ for a still. Ease uses t²(3−2t), independently from the camera. With both
 layers and surface present, layer order resolves ties among flat layers while
 the surface depth clips farther samples. The E04 custom draft remains
 unqualified, even with a previously camera-qualified edition.
+
+### Staged E04 brief and feedback extension (v2)
+
+Same consent actions, signature domains, canonical envelope and bounded IPC
+size as the original E04 exchange. Version 1 remains available as specified.
+Use `schema=asterion.control.library.e04-brief/2` for a staged take. The only
+additional body fields are non-empty `assets` and `placements` arrays. The
+owner must previously have shared each asset through `request_asset` under
+the same Control principal, project, project key, scope, engine/version,
+target and usage. No project transfer, raw Content URI, local filename,
+source recording, weight file, automatic read renewal or training right.
+An owner must approve this use separately, then choose to produce the draft
+in Director, then independently approve the delivery.
+
+Each asset is exactly `{delivery,sha256,profile,slot,revision,license,provenance,scope}`.
+Use the digest of the signed **asset envelope** for delivery, and of the
+delivered file for sha256. The slot UUID, positive asset revision, profile,
+license and provenance are verbatim from that asset's signed brief.
+Scope is `condition-this-sequence-only`. Each delivery must appear exactly once
+in assets and at least once in placements. The app joins to the signed
+receipt, public response, private claim, exact producer and original output;
+the E03 public SHA intentionally differs from the unredacted GLB's SHA.
+
+Each placement has `delivery` and `kind`. Only these extra fields are allowed:
+
+* `reference` (E01/E02): none. One global appearance reference.
+* `opening` or `closing` (E01/E02): `shot` UUID. Closing requires opening.
+* `layer` (E01/E02): `shot`, `parameters={id,role,origin,blend,ease,path,matte}`.
+  UUID identity persists across cuts; roles subject/prop/environment/effect,
+  origins invented/inferred/observed, blend over/screen, ease boolean. Ordered
+  keys are [frame,x,y,z,height,rollDegrees,opacity] beginning at local frame 0.
+  Matte is empty or an outline of normalized source [u,v] pairs.
+* `surface` (E03): `shot`, `parameters={id,from,to,ease}` using the rigid
+  convention above. One per shot. Never select a private GLB from the client.
+* `cue` (E05/E06): `parameters={id,role,frame,start,end,gain}`. Use a UUID,
+  sequence-absolute zero-based frame, [start,end) sample frames of the
+  delivered WAV and gain in (0,1]. Roles score/effect/ambience for E05,
+  dialogue/singing for E06. No silent trim, auto-voice or inferred sync.
+
+Start with v1 constraints. Change editable to `nexus.e04-shot-list/2` and
+projection to `perspective-rigid-surface/1` if any surface is present, else
+`perspective-staged-planes/1` if any layer is present, else retain the plane.
+With cues, omit playCount, set format to `video/quicktime`, audio to
+`sowt-stereo-max-source-or-48000`, and add `pictures=full-rgba8-png`.
+The sample rate is max(48000, all source rates). Unsupported combinations
+fail before approval.
+
+The signed `asterion.control.library.e04-delivery/2` is the editable item
+`E04.edit`, paired with **either** `E04.apng` **or** `E04.mov`, never
+another asset or a write grant. Its media digest and byte length describe
+the actual returned file. For timed movies, audio.cueSamples records the
+half-open mixed sample interval for each UUID. Picture, PCM and index
+digests are from the retained timed file. Shot evidence excludes locators
+and private E03 hashes. Resolve editable dependencies only from separately
+authorized assets. Revision feedback binds that exact media digest and
+delivery; preserve the asset list, source closure, soundtrack, other cuts
+and global clock, changing only the targeted shot. The original remains.

@@ -215,7 +215,8 @@ internal class NexusControlGrants(directory: File, private val now: () -> Long =
         // source reads, a write grant, private models or unrelated projects.
         if (items.size != 2) return false
         val pair = items.map { it.type }.toSet()
-        val animation = pair == setOf(NexusControlCreativeBrief.EDIT, NexusControlCreativeBrief.MOVIE)
+        val animation = pair == setOf(NexusControlCreativeBrief.EDIT, NexusControlCreativeBrief.MOVIE) ||
+            pair == setOf(NexusControlCreativeBrief.EDIT, NexusControlCreativeBrief.TIMED)
         val specialist = NexusControlAssets.MANIFEST in pair && pair.size == 2 &&
             pair.all { it.startsWith("asset.") }
         if (!animation && !specialist) return false

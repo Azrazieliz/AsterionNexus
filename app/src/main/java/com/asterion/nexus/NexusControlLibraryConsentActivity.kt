@@ -281,7 +281,29 @@ class NexusControlLibraryConsentActivity : ComponentActivity() {
                 Text("Project signing key · " + request.key + "\nBrief · " + request.digest +
                     "\nAnimation edition · " + review.edition.revision)
                 Text("Acceptance: " + q.getString("acceptance"))
-                Text("Silent APNG · " + q.getInt("fps") + " fps · learned grid · one depth plane · no engine or quality approval")
+                val format = if (request.timed) "QuickTime · PNG + stereo PCM" else "Silent APNG"
+                Text(format + " · " + q.getInt("fps") + " fps · learned grid · no engine or quality approval")
+                request.staging?.let { staged ->
+                    Text("Previously delivered assets", style = MaterialTheme.typography.titleMedium)
+                    Text("Approve their use in this sequence only. This doesn’t renew an earlier read grant, share the source files again or let Nexus train on them.")
+                    for ((id, input) in staged.assets) {
+                        Text(input.getString("profile") + " · slot " + input.getString("slot") + " · revision " +
+                            input.getInt("revision") + "\nOutput " + input.getString("sha256") + "\nReceipt " + id)
+                        Text(input.getString("license") + " · " + input.getString("provenance"))
+                    }
+                    if (staged.assets.values.any { it.get("profile") == "E03" })
+                        Text("This can display the observed surface and parts of its baked texture, including the background.")
+                    if (staged.assets.values.any { it.get("profile") == "E06" })
+                        Text("This includes the previously delivered vocal performance. Check permission for this use; no voice imitation is authorized.")
+                    val placements = remember(staged) { q.getJSONArray("placements").toString(2) }
+                    var start by remember(staged) { mutableIntStateOf(0) }
+                    Text("Placement and cue details · " + staged.projection)
+                    Text(placements.substring(start, minOf(start + 2048, placements.length)), style = MaterialTheme.typography.bodySmall)
+                    if (placements.length > 2048) Row {
+                        TextButton(enabled = start > 0, onClick = { start -= 2048 }) { Text("Previous") }
+                        TextButton(enabled = start + 2048 < placements.length, onClick = { start += 2048 }) { Text("More details") }
+                    }
+                }
                 request.feedback?.let { f ->
                     Text("Correct only shot " + (request.shots.indexOfFirst { it.id == f.getString("shot") } + 1) +
                         " · prior asset " + f.getString("asset") + "\nIntegration " + f.getString("integration"))
@@ -298,10 +320,11 @@ class NexusControlLibraryConsentActivity : ComponentActivity() {
                     "\n" + source.getString("license") + " · " + source.getString("provenance"))
                 if (result != null) {
                     Text("Astra project · " + review.local.single().second)
-                    Text("${result.codec.w} × ${result.codec.h} · ${result.codec.count} frames · ${result.saved.bytes} bytes" +
-                        "\n" + result.saved.sha + "\nOut-of-view pixels across all frames: " + result.record.getLong("coverageGaps"))
+                    val asset = checkNotNull(review.output)
+                    Text("${result.codec.w} × ${result.codec.h} · ${result.codec.count} frames · ${asset.length} bytes" +
+                        "\n" + asset.digest + "\nOut-of-view pixels across all frames: " + result.record.getLong("coverageGaps"))
                     AnimationPlayback(review.edition, result.record.getString("plan"), 0, !busy)
-                    Text("Control can read the APNG and signed editable shot list, including this brief, camera, exact dependency IDs and hashes, generation evidence and limitations. No originals, model bytes, write access or permission to train.")
+                    Text("Control can read the displayed output and signed editable shot list, including this brief, camera, exact dependency IDs and hashes, generation evidence and limitations. No originals, model bytes, write access or permission to train.")
                 } else {
                     Text(if (review.accepted) "Reopen the same private plan" else "Choose the destination in Astra")
                     for ((local, name) in review.local) OutlinedButton(enabled = !busy, onClick = { project = local }) {

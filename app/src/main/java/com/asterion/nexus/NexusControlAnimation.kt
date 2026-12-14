@@ -41,8 +41,10 @@ internal object NexusControlAnimation {
     private fun first(c:Context,q:NexusControlCreativeBrief.Request)=at(c,"origins",p.digest(q.projectKey+":"+q.sequence))
 
     data class Proposal(val request:NexusControlCreativeBrief.Request,val edition:NexusPrivateReviewSource.Binding,
-        val local:List<Pair<String,String>>,val prior:E04Take?,val accepted:Boolean,val result:NexusAnimationResult?){
-        fun take(project:String)=request.plan(project,prior)
+        val local:List<Pair<String,String>>,val prior:E04Take?,val accepted:Boolean,val result:NexusAnimationResult?,
+        val inputs:Map<String,NexusControlStaging.Input>){
+        fun take(project:String)=request.plan(project,prior,inputs)
+        val output get()=result?.let{joined(it)}
     }
 
     /** Do not create a request-selected directory, activate a candidate, or
@@ -70,13 +72,14 @@ internal object NexusControlAnimation {
             require(parent.getString("projectKey")==q.projectKey&&parent.getString("issuer")==q.key&&
                 body.getString("sequence")==q.sequence&&p.digest(body)==feedback.getString("parent")&&
                 body.getInt("revision")==q.version-1&&parent.getString("sha256")==feedback.getString("asset")&&
-                body.getString("usage")==q.body.getString("usage")&&
+                body.getString("usage")==q.body.getString("usage")&&body.get("schema")==q.body.get("schema")&&
+                p.canonical(body.optJSONArray("assets"))==p.canonical(q.body.optJSONArray("assets"))&&
                 p.canonical(body.getJSONArray("knowledge"))==p.canonical(q.body.getJSONArray("knowledge"))){
                 "Feedback must identify the exact prior delivery and unchanged authorized dependencies"
             }
             val pin=binding(c,parent.getString("producerSha256"))
             val before=NexusIntegratedResults.sequence(c,pin,parent.getString("plan"))
-            require(before.take.brief==feedback.getString("parent")&&before.saved.sha==feedback.getString("asset")&&
+            require(before.take.brief==feedback.getString("parent")&&joined(before).digest==feedback.getString("asset")&&
                 before.take.project==local.single().first)
             pin to before.take
         }else{
@@ -88,7 +91,8 @@ internal object NexusControlAnimation {
         signal.throwIfCanceled()
         val producer=base.first
         if(existing!=null)require(existing.getString("producer")==producer.sha)
-        val plan=q.plan(local.first().first,base.second)
+        val inputs=NexusControlAssets.bindAnimation(c,q,local.first().first,signal,delivery)
+        val plan=q.plan(local.first().first,base.second,inputs)
         val key=p.digest(plan.json())
         if(saved!=null)require(saved.getString("plan")==key&&saved.getString("producer")==producer.sha)
         if(!delivery) {
@@ -102,9 +106,11 @@ internal object NexusControlAnimation {
             q.verifyPins(List(actual.length()){actual.getJSONObject(it)})
             NexusIntegratedResults.verify(published.file,published.saved,signal)
             published.codec.readback(published.file,published.digest){signal.throwIfCanceled()}
+            if(q.timed)NexusAnimationMovie.verified(store.base(c,producer),published,signal)
+            require(joined(published).length in 1..NexusControlSources.MAX_BYTES)
             published
         }else null
-        return Proposal(q,producer,local,base.second,saved!=null,result)
+        return Proposal(q,producer,local,base.second,saved!=null,result,inputs)
     }
 
     @Synchronized fun accept(c:Context,review:Proposal,project:String):String{
@@ -128,18 +134,98 @@ internal object NexusControlAnimation {
     }
 
     /** Reject a hidden extra parent even if it is valid for local projects. */
-    fun validateClosure(c:Context,take:E04Take,pin:NexusPrivateReviewSource.Binding,closure:JSONArray){
+    fun validateClosure(c:Context,take:E04Take,pin:NexusPrivateReviewSource.Binding,closure:JSONArray,signal:CancellationSignal){
         val digest=take.brief?:return
         val accepted=load(at(c,"briefs",digest))
         val q=contract.parse(NexusControlGrants.OWNER,accepted.getString("wire"))
         require(q.digest==digest&&accepted.getString("plan")==p.digest(take.json())&&accepted.getString("producer")==pin.sha)
+        if(q.staging!=null){
+            val inputs=NexusControlAssets.bindAnimation(c,q,take.project,signal,delivery=true)
+            val prior=take.parent?.let{store.read(store.base(c,pin),it)}
+            require(q.plan(take.project,prior,inputs)==take){"Control project dependencies changed"}
+        }
         q.verifyPins(List(closure.length()){closure.getJSONObject(it)})
     }
 
     private fun deliveryBody(c:Context,sha:String):JSONObject{
         val signed=load(at(c,"deliveries",sha))
         require(p.digest(signed)==sha&&contract.verify(signed,contract.RETURN)==NexusAnimationSequence.sha(NexusExecutableKeys.operator().encoded))
-        return signed.getJSONObject("body").also{require(it.getString("schema")==contract.RECEIPT)}
+        return signed.getJSONObject("body").also{require(it.getString("schema") in setOf(contract.RECEIPT,contract.STAGED_RECEIPT))}
+    }
+
+    private fun joined(result:NexusAnimationResult):Output{
+        if(result.take.cues.isEmpty())return Output(result.saved.sha,result.saved.bytes,result.saved.mime,contract.MOVIE)
+        val movie=result.record.getJSONObject("movie")
+        return Output(movie.getString("sha256"),movie.getLong("bytes"),"video/quicktime",contract.TIMED)
+    }
+    data class Output(val digest:String,val length:Long,val mime:String,val type:String)
+
+    /** The local shot evidence can contain source locators and sealed source
+     * digests. Neither the full row nor an exclusion list is an export format. */
+    internal fun publicEvidence(record:JSONObject,take:E04Take):JSONArray{
+        val source=record.getJSONArray("shotEvidence")
+        require(source.length()==take.shots.size)
+        fun digest(row:JSONObject,key:String)=row.getString(key).also{require(p.sha.matches(it))}
+        fun count(row:JSONObject,key:String)=row.getLong(key).also{require(it>=0)}
+        fun visible(row:JSONObject,id:String):JSONObject{
+            require(row.get("id")==id)
+            val sampled=count(row,"sampled");val clear=count(row,"unblocked")
+            require(clear<=sampled)
+            return JSONObject().put("id",id).put("sampled",sampled).put("unblocked",clear)
+        }
+        return JSONArray().apply{
+            for((i,shot) in take.shots.withIndex()){
+                val row=source.getJSONObject(i)
+                require(row.get("id")==shot.id&&row.getInt("frames")==shot.frames)
+                val facts=JSONObject().put("id",shot.id).put("frames",shot.frames)
+                    .put("coverageGaps",count(row,"coverageGaps")).put("rgbaSha256",digest(row,"rgbaSha256"))
+                    .put("plateSha256",digest(row,"plateSha256"))
+                if(shot.keyIn!=null)facts.put("keyInPlate",digest(row,"keyInPlate"))
+                if(shot.keyOut!=null)facts.put("keyOutPlate",digest(row,"keyOutPlate"))
+                if(shot.layers.isNotEmpty()){
+                    val samples=row.getJSONArray("stage")
+                    require(samples.length()==shot.layers.size)
+                    facts.put("stage",JSONArray().apply{
+                        for((j,layer) in shot.layers.withIndex()){
+                            val sample=samples.getJSONObject(j)
+                            val stat=visible(sample,layer.id).put("plate",digest(sample,"plate"))
+                            if(stat.getLong("unblocked")>0){
+                                val first=sample.getInt("first");val last=sample.getInt("last")
+                                require(first in 0 until shot.frames&&last in first until shot.frames)
+                                stat.put("first",first).put("last",last)
+                            }
+                            put(stat)
+                        }
+                    })
+                }
+                shot.surface?.let{mesh->
+                    val sample=row.getJSONObject("surface")
+                    require(sample.getString("sha256")==mesh.sha)
+                    val stat=visible(sample,mesh.id)
+                    for(field in listOf("texturePlate","depthWindowsDigest"))
+                        stat.put(field,digest(sample,field))
+                    for(field in listOf("vertexSha256","indexSha256","pngSha256"))
+                        stat.put(field,digest(sample.getJSONObject("geometry"),field))
+                    facts.put("surface",stat)
+                }
+                put(facts)
+            }
+        }
+    }
+    private fun audio(result:NexusAnimationResult):JSONObject{
+        val movie=result.record.getJSONObject("movie")
+        val rate=result.take.mixRate
+        val rows=JSONArray()
+        for(cue in result.take.cues){
+            val item=cue.place(result.codec.count,result.codec.fps,rate)
+            rows.put(JSONObject().put("id",cue.id).put("firstMixSample",item.first).put("endMixSample",item.until))
+        }
+        val facts=JSONObject().put("rate",rate).put("channels",2).put("audioFrames",movie.getLong("audioFrames"))
+            .put("cueSamples",rows)
+        for(k in listOf("pcmSha256","pictureSamplesSha256","indexSha256")){
+            val hash=movie.getString(k);require(p.sha.matches(hash));facts.put(k,hash)
+        }
+        return facts
     }
 
     private fun body(review:Proposal):JSONObject{
@@ -147,16 +233,24 @@ internal object NexusControlAnimation {
         val output=checkNotNull(review.result)
         val pin=review.edition
         val record=output.record
-        return JSONObject().put("schema",contract.RECEIPT).put("projectKey",q.projectKey).put("issuer",q.key)
+        val asset=joined(output)
+        val schema=if(q.staging==null)contract.RECEIPT else contract.STAGED_RECEIPT
+        return JSONObject().put("schema",schema).put("projectKey",q.projectKey).put("issuer",q.key)
             .put("brief",q.body).put("plan",p.digest(output.take.json())).put("parentPlan",output.take.parent)
             .put("producer","E04").put("producerSha256",pin.sha).put("producerNamespace",pin.namespace)
             .put("producerRevision",pin.revision).put("knowledge",record.getJSONArray("knowledge"))
-            .put("sha256",output.saved.sha).put("bytes",output.saved.bytes).put("mime",output.saved.mime)
+            .put("sha256",asset.digest).put("bytes",asset.length).put("mime",asset.mime)
             .put("width",output.codec.w).put("height",output.codec.h).put("frames",output.codec.count).put("fps",output.codec.fps)
-            .put("rgbaSha256",record.getString("orderedRgbaSha256")).put("shotEvidence",record.getJSONArray("shotEvidence"))
+            .put("rgbaSha256",record.getString("orderedRgbaSha256")).put("shotEvidence",publicEvidence(record,output.take))
             .put("coverageGaps",record.getLong("coverageGaps")).put("identityReference",record.getString("identityReference"))
-            .put("decode","one full RGBA8 SOURCE picture per frame; no disposal; 1/fps; play once; no sound")
-            .put("limitation","Learned scene plates on a single depth plane. Review continuity, coverage and performance in engine.")
+            .put("decode",if(q.timed)"QuickTime · full PNG at 1/fps, interleaved stereo PCM16LE; see audio.cueSamples"
+                else "one full RGBA8 SOURCE picture per frame; no disposal; 1/fps; play once; no sound")
+            .put("limitation",if(q.staging==null)"Learned scene plates on a single depth plane. Review continuity, coverage and performance in engine."
+                else "Learned scene plates with only the stated assets. No full-body, dialogue alignment, closed-surface, engine or performance guarantee.")
+            .apply{
+                if(q.timed)put("audio",audio(output))
+                q.staging?.let{require(it.projection==record.getString("projection"));put("projection",it.projection)}
+            }
             .put("qualityAccepted",false).put("engineValidated",false).put("trainingAuthorized",false)
     }
 
@@ -187,9 +281,11 @@ internal object NexusControlAnimation {
         val slot=p.digest(body.getString("projectKey")+":"+brief.getString("sequence"))
         val plan=body.getString("plan")
         val receipt=at(c,"deliveries",key)
+        val media=joined(result)
+        require(media.digest==body.get("sha256")&&media.length==body.getLong("bytes")&&media.mime==body.get("mime"))
         return listOf(
             NexusControlSources.Pin(plan,contract.EDIT,receipt.length(),key,"application/json","$tag · editable timeline",slot,key),
-            NexusControlSources.Pin(plan,contract.MOVIE,result.saved.bytes,result.saved.sha,"image/apng","$tag · animation",slot,key))
+            NexusControlSources.Pin(plan,media.type,media.length,media.digest,media.mime,"$tag · animation",slot,key))
     }
 
     fun open(c:Context,pin:NexusControlSources.Pin,check:()->Unit):NexusControlSources.Session{
@@ -199,12 +295,18 @@ internal object NexusControlAnimation {
         val response=deliveryBody(c,key)
         val edition=binding(c,response.getString("producerSha256"))
         val result=NexusIntegratedResults.sequence(c,edition,response.getString("plan"))
-        require(p.digest(response.getJSONObject("brief"))==result.take.brief&&response.getString("sha256")==result.saved.sha&&
-            response.getLong("bytes")==result.saved.bytes&&pin in pins(c,response,key,result))
-        val source=if(pin.type==contract.EDIT)signed else result.file
+        require(p.digest(response.getJSONObject("brief"))==result.take.brief&&pin in pins(c,response,key,result))
+        val source=when(pin.type){
+            contract.EDIT->signed
+            contract.TIMED->File(store.directory(store.base(c,edition),"movies"),pin.sha256)
+            contract.MOVIE->result.file
+            else->error("Not an Animation delivery")
+        }
+        require(source.isFile&&source.canonicalFile==source&&source.length()==pin.bytes)
         val seal=signed.length()
         check()
         return NexusControlSources.Session.open(source.inputStream(),pin,check){
+            require(source.isFile&&source.canonicalFile==source&&source.length()==pin.bytes)
             require(signed.isFile&&signed.length()==seal&&signed.canonicalFile==signed&&result.file.isFile&&
                 result.file.canonicalFile==result.file&&result.file.length()==result.saved.bytes)
         }

@@ -17,6 +17,9 @@ import java.security.spec.X509EncodedKeySpec
  */
 internal object NexusControlCreativeBrief {
     const val SCHEMA="asterion.control.library.e04-brief/1"
+    const val STAGED="asterion.control.library.e04-brief/2"
+    const val STAGED_RECEIPT="asterion.control.library.e04-delivery/2"
+    const val TIMED="E04.mov"
     const val SIGN="asterion.control.library.v1.animation.brief\n"
     const val RETURN="asterion.control.library.v1.animation.receipt\n"
     const val RECEIPT="asterion.control.library.e04-delivery/1"
@@ -30,7 +33,8 @@ internal object NexusControlCreativeBrief {
     private const val IPC_BYTES=96*1024
     private val exactPins=listOf("profile","namespace","revision","sha256","manifestChunk")
     data class Request(val wire:String,val body:JSONObject,val key:String,val digest:String,val project:String,
-        val request:String,val sequence:String,val feedback:JSONObject?,val shots:List<E04Shot>,val sources:List<JSONObject>){
+        val request:String,val sequence:String,val feedback:JSONObject?,val shots:List<E04Shot>,val sources:List<JSONObject>,val staging:NexusControlStaging?=null){
+        val timed get()=staging?.timed==true
         val projectKey get()=p.digest(body.getString("owner")+":"+body.getString("signer")+":"+project)
         val version get()=body.getInt("revision")
         fun scope()=JSONObject().apply{
@@ -38,15 +42,16 @@ internal object NexusControlCreativeBrief {
                 put(field,body.getString(field))
             put("key",key)
         }
-        fun plan(local:String,prior:E04Take?):E04Take{
+        fun plan(local:String,prior:E04Take?,bindings:Map<String,NexusControlStaging.Input> = emptyMap()):E04Take{
             val target=feedback?.getString("shot")
             require((target==null)==(prior==null))
-            val take=E04Take(project=local,sequence=sequence,name=body.getString("name"),parent=prior?.let{p.digest(it.json())},
+            val base=E04Take(project=local,sequence=sequence,name=body.getString("name"),parent=prior?.let{p.digest(it.json())},
                 seed=body.getString("seed"),fps=body.getInt("fps"),shots=shots,knowledge=sources.map{it.getString("sha256")},
                 recall=body.getDouble("recall"),reviseOnly=target,brief=digest)
+            val take=if(staging==null){require(bindings.isEmpty());base}else staging.applyTo(base,bindings)
             if(prior!=null){
                 take.checkTarget(prior)
-                require(prior.shots!=shots){"A correction must change the specified shot"}
+                require(prior.shots!=take.shots){"A correction must change the specified shot"}
             }
             return take.also{it.check()}
         }
@@ -117,15 +122,15 @@ internal object NexusControlCreativeBrief {
         val feedback=if(body.get("action")=="revise-shot")body.getJSONObject("feedback") else null
         val names=listOf("schema","project","owner","signer","scope","engine","engineVersion","target","usage","action",
             "authorization","sequence","name","request","seed","revision","fps","recall","shots","knowledge","constraints","acceptance")
-        body.fields(*(if(feedback==null)names else names+"feedback").toTypedArray())
-        require(body.get("schema")==SCHEMA&&body.get("owner")==who.packageName&&body.get("signer")==who.signerSha256)
+        val extended=body.get("schema")==STAGED
+        val expected=if(extended)names+listOf("assets","placements")else names
+        body.fields(*(if(feedback==null)expected else expected+"feedback").toTypedArray())
+        require((extended||body.get("schema")==SCHEMA)&&body.get("owner")==who.packageName&&body.get("signer")==who.signerSha256)
         val project=body.clean("project").also{require(id.matches(it))}
         val request=body.clean("request").also{require(p.uuid.matches(it))}
         val sequence=body.clean("sequence").also{require(p.uuid.matches(it))}
         for(field in listOf("name","seed","scope","engine","engineVersion","target","usage","acceptance"))body.clean(field)
-        require(body.get("authorization")=="prepare-private-plan-only"&&p.same(body.getJSONObject("constraints"),constraints())){
-            "Only editable silent APNG at the exact learned grid is supported"
-        }
+        require(body.get("authorization")=="prepare-private-plan-only")
         val revision=body.get("revision") as Int
         if(feedback==null)require(body.get("action")=="create"&&revision==1)
         else{
@@ -141,7 +146,7 @@ internal object NexusControlCreativeBrief {
         val shots=List(cuts.length()){index->
             val row=cuts.getJSONObject(index)
             // Do not accept owner-local asset selectors or hidden staging
-            // from remote producers. A future bridge must scope them first.
+            // from remote producers. Staged inputs use the prior receipts below.
             row.fields("id","instruction","frames","from","to","ease")
             row.clean("instruction")
             val shot=E04Shot.read(row)
@@ -161,6 +166,10 @@ internal object NexusControlCreativeBrief {
             row
         }
         require(sources.distinctBy{it.getString("profile")}.size==sources.size)
-        return Request(wire,body,key,p.digest(body),project,request,sequence,feedback,shots,sources)
+        val staging=if(extended)NexusControlStaging.parse(body,shots) else null
+        require(p.same(body.getJSONObject("constraints"),staging?.constraints()?:constraints())){
+            "The requested codec, projection or timing is not supported for these inputs"
+        }
+        return Request(wire,body,key,p.digest(body),project,request,sequence,feedback,shots,sources,staging)
     }
 }

@@ -81,6 +81,50 @@ internal object NexusControlAssets {
             saved.project==link.getString("local")&&saved.producer==link.getString("producer"))
         return selected
     }
+    /** Metadata for a new use, never a resurrection of an expired read
+     * grant. The exact same owner mapping, usage and previous signed delivery
+     * must exist. The new brief still requires explicit owner confirmation. */
+    fun bindAnimation(c:Context,q:NexusControlCreativeBrief.Request,local:String,signal:CancellationSignal,
+                      delivery:Boolean):Map<String,NexusControlStaging.Input>{
+        val staged=q.staging?:return emptyMap()
+        val mapping=projects.load(at(c,"projects",q.projectKey))
+        require(mapping.getString("local")==local&&p.same(mapping.getJSONObject("scope"),q.scope()))
+        return staged.assets.mapValues{(key,source)->
+            signal.throwIfCanceled()
+            val signed=receipt(c,key)
+            val brief=signed.getJSONObject("brief")
+            require(signed.get("issuer")==q.key&&signed.get("sha256")==source.get("sha256"))
+            for(field in listOf("owner","signer","scope","project","engine","engineVersion","target","usage"))
+                require(brief.get(field)==q.body.get(field))
+            for(field in listOf("profile","slot","revision","license","provenance"))
+                require(brief.get(field)==source.get(field))
+            val digest=p.digest(brief)
+            require(signed.getString("slot")==p.digest(q.projectKey+":"+brief.getString("slot")))
+            require(projects.load(at(c,"asset-responses",digest)).getString("delivery")==key)
+            val link=projects.load(at(c,"asset-links",key))
+            require(link.get("local")==local&&link.get("brief")==digest)
+            val original=projects.load(at(c,"claims",p.digest(q.projectKey+":"+brief.getString("request"))))
+            require(p.same(original,link))
+            val producer=signed.getJSONObject("dependencies").getJSONObject("producer")
+            require(producer.get("sha256")==link.get("producer")&&producer.get("profile")==link.get("profile")&&
+                link.get("profile")==source.get("profile"))
+            val pin=NexusIntegratedResults.Saved(link.getString("id"),link.getString("profile"),"",
+                media.picker(source.getString("profile")),link.getString("file"),link.getLong("bytes"),
+                link.getString("sha256"),0L,local,producer.getString("namespace"),producer.getString("revision"),
+                producer.getString("sha256"))
+            val technical=signed.getJSONObject("technical")
+            if(!delivery){
+                val saved=resolve(c,link).first
+                require(pin.copy(name=saved.name,created=saved.created)==saved)
+                val item=media.examine(c,saved,local,signal)
+                require(item.sha==signed.get("sha256")&&item.file.length()==signed.getLong("bytes")&&
+                    p.same(item.format,technical)&&p.same(item.detail,signed.getJSONObject("dependencies"))){
+                    "The previously exported input changed"
+                }
+            }
+            NexusControlStaging.Input(pin,technical)
+        }
+    }
     fun inspect(c:Context,who:ControlPrincipal,wire:String):Offer{
         val request=parse(who,wire)
         val mapping=at(c,"projects",request.projectKey)

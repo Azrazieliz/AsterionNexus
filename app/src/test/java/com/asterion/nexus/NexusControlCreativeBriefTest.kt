@@ -114,4 +114,63 @@ class NexusControlCreativeBriefTest {
         store.revoke(token)
         assertThrows(ControlDenied::class.java){store.list(who,token)}
     }
+
+    @Test fun stagedBriefUsesExactApprovedSourcesNotOwnerSelectors(){
+        val delivery=p.digest("manifest")
+        val voice=p.digest("signed phrase")
+        val request=body().put("schema",api.STAGED)
+        fun source(id:String,profile:String)=JSONObject().put("delivery",id).put("profile",profile)
+            .put("sha256",p.digest(profile)).put("slot",a.id).put("revision",1)
+            .put("license","licensed for this cut").put("provenance","approved")
+            .put("scope","condition-this-sequence-only")
+        val art=source(delivery,"E01")
+        val wav=source(voice,"E06").put("slot",b.id)
+        val opening=JSONObject().put("delivery",delivery).put("kind","opening").put("shot",a.id)
+        val parameters=JSONObject().put("id",b.id).put("role","dialogue").put("frame",24)
+            .put("start",0).put("end",8000).put("gain",0.5)
+        val line=JSONObject().put("delivery",voice).put("kind","cue").put("parameters",parameters)
+        request.put("assets",JSONArray().put(art).put(wav)).put("placements",JSONArray().put(opening).put(line))
+        request.put("constraints",NexusControlStaging.parse(request,listOf(a,b)).constraints())
+        val q=api.parse(who,sign(request))
+        assertTrue(q.timed)
+        fun input(profile:String,bytes:Long,ext:String,format:JSONObject)=NexusControlStaging.Input(
+            NexusIntegratedResults.Saved(a.id,profile,"retained",format.getString("format"),"output-0."+ext,
+                bytes,p.digest(profile),7L,"local",b.id,p.digest("revision"),p.digest("producer")),format)
+        val image=input("E01",500L,"png",JSONObject().put("format","image/png"))
+        val sound=input("E06",24044L,"wav",JSONObject().put("format","audio/wav").put("channels",1).put("sampleRate",8000))
+        val bindings=mapOf(delivery to image,voice to sound)
+        val plan=q.plan("local",null,bindings)
+        assertEquals(p.digest("E01"),plan.shots.first().keyIn?.sha)
+        assertEquals(48000L,plan.cues.single().place(48,24,48000).first)
+        assertTrue(runCatching{q.plan("local",null)}.isFailure)
+        assertTrue(runCatching{q.plan("another",null,bindings)}.isFailure)
+        assertTrue(runCatching{q.plan("local",null,bindings+(delivery to image.copy(
+            result=image.result.copy(sha=p.digest("replaced")))))}.isFailure)
+        assertTrue(runCatching{api.parse(who,sign(request.put("constraints",api.constraints())))}.isFailure)
+        request.put("constraints",NexusControlStaging.parse(request,listOf(a,b)).constraints())
+        parameters.put("file","local.wav")
+        assertTrue(runCatching{api.parse(who,sign(request))}.isFailure)
+        parameters.remove("file");opening.put("delivery",voice)
+        assertTrue(runCatching{api.parse(who,sign(request))}.isFailure)
+    }
+    @Test fun localSurfaceEvidenceNeverEscapesInTheEditableReceipt(){
+        val id="138c3367-2749-4266-9692-813185ee4871"
+        val model=E04Surface(id,"output-0.glb",4096L,p.digest("private"),id,p.digest("producer"),p.digest("revision"))
+        val cut=a.copy(surface=model)
+        val take=E04Take("local",name="Pinned surface",shots=listOf(cut))
+        val geometry=JSONObject().put("vertexSha256",p.digest("vertex")).put("indexSha256",p.digest("index"))
+            .put("pngSha256",p.digest("texture")).put("private","secret")
+        val surface=JSONObject().put("id",model.id).put("sha256",model.sha).put("sampled",37L)
+            .put("unblocked",6L).put("texturePlate",p.digest("sample")).put("depthWindowsDigest",p.digest("depth"))
+            .put("geometry",geometry)
+        val row=JSONObject().put("id",a.id).put("frames",a.frames).put("coverageGaps",2L)
+            .put("rgbaSha256",p.digest("pixels")).put("plateSha256",p.digest("plate"))
+            .put("surface",surface).put("futurePrivateField","secret")
+        val record=JSONObject().put("shotEvidence",JSONArray().put(row))
+        val clean=NexusControlAnimation.publicEvidence(record,take)
+        assertEquals(p.digest("index"),clean.getJSONObject(0).getJSONObject("surface").getString("indexSha256"))
+        for(secret in listOf("secret",model.sha,id))assertFalse(clean.toString().contains(secret))
+        surface.put("unblocked",38L)
+        assertTrue(runCatching{NexusControlAnimation.publicEvidence(record,take)}.isFailure)
+    }
 }

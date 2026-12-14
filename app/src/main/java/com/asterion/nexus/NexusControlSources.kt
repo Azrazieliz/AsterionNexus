@@ -56,6 +56,8 @@ internal object NexusControlSources {
                         mime == NexusCreativeMedia.mime(type.removePrefix("asset.")))
                 NexusControlCreativeBrief.EDIT -> require(parent == null && P.sha.matches(locator) &&
                     sha256 == anchor && mime == "application/json")
+                NexusControlCreativeBrief.TIMED -> require(parent == null && P.sha.matches(locator) &&
+                    mime == "video/quicktime")
                 NexusControlCreativeBrief.MOVIE -> require(parent == null && P.sha.matches(locator) &&
                     mime == "image/apng")
                 "K01" -> require(parent == null && P.sha.matches(locator) && bytes >= 200 &&
@@ -237,7 +239,8 @@ internal object NexusControlSources {
         check()
         if (pin.knowledge != null) return source { NexusControlKnowledge.open(c, pin, check) }
         if (pin.type.startsWith("asset.")) return source { NexusControlAssets.open(c, pin, check) }
-        if (pin.type == NexusControlCreativeBrief.EDIT || pin.type == NexusControlCreativeBrief.MOVIE)
+        if (pin.type == NexusControlCreativeBrief.EDIT || pin.type == NexusControlCreativeBrief.MOVIE ||
+            pin.type == NexusControlCreativeBrief.TIMED)
             return source { NexusControlAnimation.open(c, pin, check) }
         val parent = pin.parent
         if (parent == null) {
