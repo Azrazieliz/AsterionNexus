@@ -114,8 +114,8 @@ private fun EpisodeObserver(id:UUID,pin:String?,title:String,onMissing:(()->Unit
             Text("This notification no longer matches its episode order.",color=MaterialTheme.colorScheme.error)
         else -> AssemblyStatus(job,onStop={manager.cancelWorkById(job.id)},onOpen={sha->
             NexusFileOpen.open(activity,NexusLibraryProvider.uriFor(activity,sha),"video/mp4",title)
-        },onReview={episodes,reviewTitle,automatic->
-            NexusVideoEditActivity.open(activity,episodes,reviewTitle,automatic=automatic)
+        },onReview={episodes,reviewTitle,automatic,locations->
+            NexusVideoEditActivity.openSelection(activity,episodes,reviewTitle,locations,automatic)
         },onRetry=onRetry)
     }
 }
@@ -137,7 +137,8 @@ internal fun NexusEpisodeStrip(selection:NexusAssemblyRequest,episode:Int){
             val clip=selection.cloud.getOrNull(index)
             val sha=selection.ids.getOrNull(index)
             val current=index+1==episode
-            val frame by produceState<EpisodePoster?>(null,clip,sha){
+            val location=selection.locations.getOrNull(index)
+            val frame by key(sha,location,clip){produceState<EpisodePoster?>(null,clip,sha,location){
                 var item:NexusFileOpen.PlaybackItem?=null
                 try{
                     val pixels=if(clip!=null){
@@ -148,7 +149,8 @@ internal fun NexusEpisodeStrip(selection:NexusAssemblyRequest,episode:Int){
                     }else{
                         val source=runInterruptible(Dispatchers.IO){
                             val registry=NexusRegistry(app)
-                            val found=registry.find(requireNotNull(sha))
+                            val found=if(location==null)registry.find(requireNotNull(sha))
+                                else registry.findLocation(location,requireNotNull(sha))
                             if(found!=null&&found.mime.startsWith("video/"))found to registry.localPresent(found) else null
                         }
                         if(source!=null){
@@ -164,7 +166,7 @@ internal fun NexusEpisodeStrip(selection:NexusAssemblyRequest,episode:Int){
                 }catch(e:CancellationException){throw e}
                 catch(_:Exception){value=EpisodePoster(item,null)}
                 catch(_:OutOfMemoryError){value=EpisodePoster(item,null)}
-            }
+            }}
             val playable=frame?.item
             val title=playable?.name()?:clip?.name?:if(frame==null)"Checking…" else "Unavailable"
             val image=frame?.bitmap

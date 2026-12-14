@@ -577,11 +577,10 @@ internal object NexusIntegratedResults {
     fun recover(c:Context)=recover(c,null)
     private fun recover(c:Context,only:String?,signal:CancellationSignal?=null){
         val base=root(c)
-        for(directory in base.listFiles().orEmpty().asSequence().filter{it.name.startsWith("pending-")}){
+        fun candidate(directory:File){
             val id=directory.name.removePrefix("pending-")
-            if(only!=null&&id!=only)continue
             signal?.throwIfCanceled()
-            if(!p.uuid.matches(id)||directory.canonicalFile!=directory||!directory.isDirectory)continue
+            if(!p.uuid.matches(id)||directory.canonicalFile!=directory||!directory.isDirectory)return
             runCatching{
                 val receipt=File(directory,"receipt.json")
                 require(receipt.isFile&&receipt.canonicalFile==receipt&&receipt.length() in 1..8L*1024*1024)
@@ -616,6 +615,17 @@ internal object NexusIntegratedResults {
                 val target=File(base,id)
                 require(!target.exists()&&directory.renameTo(target));sync(base)
                 NexusResultIndex.published(c){receiptRows(target).map(NexusResultIndex::media)}
+            }.onFailure{failure->
+                if(failure is android.os.OperationCanceledException)throw failure
+            }
+        }
+        if(only!=null){
+            require(p.uuid.matches(only))
+            candidate(File(base,"pending-$only"))
+        }else java.nio.file.Files.newDirectoryStream(base.toPath(),"pending-*").use{rows->
+            for(row in rows){
+                if(Thread.currentThread().isInterrupted)throw java.io.InterruptedIOException()
+                candidate(row.toFile())
             }
         }
     }

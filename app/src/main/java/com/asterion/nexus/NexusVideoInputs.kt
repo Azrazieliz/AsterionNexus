@@ -110,6 +110,26 @@ object NexusVideoInputs{
         }finally{part.delete()}
     }
 
+    /** SHA identifies the bytes, not the chosen location or its authority.
+     * A restored location must not be silently replaced with another account
+     * that happens to have the same video. Legacy callers select by SHA. */
+    @JvmStatic fun selected(context:Context,sha:String,location:Long):NexusRegistry.Item {
+        cancelled()
+        require(location>=0)
+        val registry=NexusRegistry(context)
+        val item=if(location==0L)registry.find(sha) else registry.findLocation(location,sha)
+        check(item!=null && item.mime.startsWith("video/") && item.sha256==sha) {
+            "A selected video location is no longer available. Reopen the original."
+        }
+        if(location>0 && (item.sourceKind=="cloud-verified" || !registry.localPresent(item)))
+            NexusCloudRetention.requireProcessingSource(context,item)
+        cancelled()
+        return item
+    }
+    @JvmStatic fun recheck(context:Context,locations:Map<String,Long>){
+        for((sha,location) in locations){require(location>0);selected(context,sha,location)}
+    }
+
     @JvmStatic @JvmOverloads fun file(context:Context,item:NexusRegistry.Item,progress:InputProgress?=null):File=locked{
         cancelled()
         val registry=NexusRegistry(context)

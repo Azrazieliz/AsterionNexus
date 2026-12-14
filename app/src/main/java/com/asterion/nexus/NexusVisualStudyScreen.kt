@@ -342,15 +342,21 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
                         Text(band+" · "+if(d==0.0)"unchanged" else String.format("%+.2f dB",d*20/kotlin.math.ln(10.0)))
                     }
                     assessment.optJSONArray("alternatives")?.let{choices->
-                        Text("Rendered control · band and level spread errors in log amplitude")
-                        fun metric(choice:JSONObject)=String.format("%.4f",choice.getDouble("bandMAE"))+
-                            if(choice.isNull("levelSpreadError"))" · spread unavailable" else String.format(" · %.4f",choice.getDouble("levelSpreadError"))
+                        val attacks=assessment.has("attackRanges")
+                        Text("Rendered control · errors in log amplitude")
+                        if(attacks)Text("Attack compares the strongest recurring rises in 10 ms loudness (90th percentile). It changes the response to new onsets, not their timing.")
+                        fun metric(choice:JSONObject):String=buildString{
+                            append(String.format("bands %.4f",choice.getDouble("bandMAE")))
+                            append(if(choice.isNull("levelSpreadError"))" · spread unavailable" else String.format(" · spread %.4f",choice.getDouble("levelSpreadError")))
+                            if(attacks)append(if(choice.isNull("attackError"))" · attack unavailable" else String.format(" · attack %.4f",choice.getDouble("attackError")))
+                        }
                         assessment.optJSONObject("previous")?.let{old->Text("Previous · "+metric(old))}
                         for(i in 0 until choices.length()){
                             val choice=choices.getJSONObject(i)
                             val settings=if(i==0)"Unchanged" else String.format("Spectrum %.0f%% · dynamics %+.2f",
                                 100*choice.getDouble("spectralStrength"),choice.getDouble("levelExponent"))
-                            Text((if(i==assessment.getInt("selected"))"✓ " else "")+settings+" · "+metric(choice))
+                            val onset=if(choice.isNull("attackExponent"))"" else String.format(" · onset %+.2f",choice.getDouble("attackExponent"))
+                            Text((if(i==assessment.getInt("selected"))"✓ " else "")+settings+onset+" · "+metric(choice))
                         }
                     }
                     Text("The difference may include recording conditions and genre conventions.")

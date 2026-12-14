@@ -75,16 +75,24 @@ internal object NexusEpisodeJoinReview {
             }
         }
         var previous=0L
+        val visited=mutableSetOf<String>()
+        var prior:Interval?=null
         for(span in spans) {
-            require(NexusAssemblyRequest.HEX.matches(span.sha) && span.from>=0 &&
+            require(NexusAssemblyRequest.HEX.matches(span.sha) && span.from>=0 && span.track>=-1 &&
                 (span.until==null || span.until>span.from) && span.start==previous && span.end>span.start)
+            val last=prior
+            if(last!=null && last.sha==span.sha){
+                require(last.until!=null && last.until<=span.from && last.track==span.track)
+            }else require(visited.add(span.sha)){"A source reappears outside its ordered episode."}
+            prior=span
             previous=span.end
         }
         require(previous==duration)
         return spans
     }
 
-    fun read(app:Context,id:String,encoded:Boolean,output:String,order:NexusAssemblyRequest):Review {
+    fun read(app:Context,id:String,encoded:Boolean,output:String,order:NexusAssemblyRequest,
+             locations:List<Long>,binding:String?):Review {
         require(NexusAssemblyRequest.HEX.matches(id) && NexusAssemblyRequest.HEX.matches(output))
         val parent=File(app.filesDir,if(encoded)"nexus-video-projects" else "nexus-assemblies")
         val row=AtomicFile(File(parent,id+".json")).openRead().use {
@@ -95,6 +103,15 @@ internal object NexusEpisodeJoinReview {
         val spans=intervals(row,encoded)
         val ids=spans.map{it.sha}.distinct()
         require(ids.size==order.count && (order.ids.isEmpty() || order.ids==ids))
+        if(binding!=null) {
+            require(order.locations.isEmpty() || order.locations==locations)
+            require(binding==NexusAssemblyAdmission.joinBinding(NexusAssemblyRequest.digest(order.bytes()),
+                ids,locations,output,id,encoded))
+        } else {
+            // Pre-location SHA manifests still identify their exact bytes.
+            // Cloud names and counts alone never establish the resolved SHA.
+            require(order.ids==ids && order.locations.isEmpty() && locations.isEmpty())
+        }
         val identity=if(encoded)"video-edl-v2:"+id else {
             val value="assembly-v2:"+order.title+":"+ids.joinToString(",")
             require(row.getString("project_id")==id && NexusOriginalStore.sourceKey(value)==id)
@@ -105,7 +122,12 @@ internal object NexusEpisodeJoinReview {
             if(encoded)"nexus-video-edit" else "nexus-assembly","device",identity))
         val proof=NexusMediaOutputProof.read(row)
         require(item.sha256==output && proof.sha256()==output && proof.bytes()==item.length)
-        return Review(item,spans,ids.associateWith{registry.find(it)},encoded)
+        val originals=ids.mapIndexed{index,sha->
+            val location=locations.getOrNull(index)
+            val selected=if(location==null)registry.find(sha) else registry.findLocation(location,sha)
+            sha to selected
+        }.toMap()
+        return Review(item,spans,originals,encoded)
     }
 }
 
@@ -114,15 +136,16 @@ private fun joinTime(micros:Long):String {
     return String.format(Locale.ROOT,"%d:%02d:%02d.%03d",ms/3600000,ms/60000%60,ms/1000%60,ms%1000)
 }
 
-@Composable internal fun NexusEpisodeJoinPanel(id:String,encoded:Boolean,sha:String,order:NexusAssemblyRequest) {
+@Composable internal fun NexusEpisodeJoinPanel(id:String,encoded:Boolean,sha:String,order:NexusAssemblyRequest,
+        locations:List<Long>,binding:String?) {
     val activity=LocalContext.current as Activity
     val app=activity.applicationContext
-    var open by rememberSaveable(id,sha){mutableStateOf(false)}
-    var position by rememberSaveable(id,sha){mutableIntStateOf(1)}
-    var result by remember(id,sha){mutableStateOf<NexusEpisodeJoinReview.Review?>(null)}
-    var unavailable by remember(id,sha){mutableStateOf(false)}
-    LaunchedEffect(id,sha) {
-        try { result=runInterruptible(Dispatchers.IO){NexusEpisodeJoinReview.read(app,id,encoded,sha,order)} }
+    var open by rememberSaveable(id,sha,binding){mutableStateOf(false)}
+    var position by rememberSaveable(id,sha,binding){mutableIntStateOf(1)}
+    var result by remember(id,sha,order,locations,binding){mutableStateOf<NexusEpisodeJoinReview.Review?>(null)}
+    var unavailable by remember(id,sha,order,locations,binding){mutableStateOf(false)}
+    LaunchedEffect(id,sha,order,locations,binding) {
+        try { result=runInterruptible(Dispatchers.IO){NexusEpisodeJoinReview.read(app,id,encoded,sha,order,locations,binding)} }
         catch(e:CancellationException){throw e}
         catch(_:Exception){unavailable=true}
     }

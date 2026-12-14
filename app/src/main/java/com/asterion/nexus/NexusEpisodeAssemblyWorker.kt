@@ -28,6 +28,7 @@ internal class NexusEpisodeAssemblyWorker(context: Context, params: WorkerParame
         val app=applicationContext
         val pin=inputData.getString("order")
         var ids=emptyList<String>()
+        var locations=emptyList<Long>()
         var title=""
         var encodedJournal:String?=null
         try {
@@ -61,7 +62,12 @@ internal class NexusEpisodeAssemblyWorker(context: Context, params: WorkerParame
                     }
                     // Acquire the exact selected originals under the same
                     // lease as the assembly. Activity destruction cannot end it.
-                    ids=if(selection.cloud.isEmpty())selection.ids else selection.cloud.mapIndexed{index,clip->
+                    val sources=if(selection.cloud.isEmpty())selection.ids.mapIndexed{index,sha->
+                        val registry=NexusRegistry(app)
+                        val location=selection.locations.getOrNull(index)
+                        val item=if(location==null)registry.find(sha) else registry.findLocation(location,sha)
+                        checkNotNull(item){"Restore the selected episode location before continuing."}
+                    } else selection.cloud.mapIndexed{index,clip->
                         val uri=android.net.Uri.parse(clip.uri)
                         val file=com.openlocal.office.core.FgTeraboxDocumentsProvider.scopedFile(uri)
                         val version=com.openlocal.office.core.FgTeraboxDocumentsProvider.revisionForUri(uri)
@@ -77,14 +83,16 @@ internal class NexusEpisodeAssemblyWorker(context: Context, params: WorkerParame
                         NexusVideoInputs.prepareCloud(app,uri,clip.name,clip.mime,clip.identity,
                             {isStopped||Thread.currentThread().isInterrupted}){received,_->
                             progress("staging_bytes",index+1,selection.count,received)
-                        }.sha256
+                        }
                     }
+                    ids=sources.map{it.sha256}
+                    locations=sources.map{it.locationId}
                     require(ids.distinct().size==ids.size){"Two selected episodes resolve to the same original"}
                     // Even jobs queued by pre-fix Library builds must honor
                     // both automatic scene review and manual trim decisions.
                     if(NexusTimelineDrafts.saved(app,ids).isNotEmpty())
                         throw NexusEpisodeFallback.ProfileReviewRequired("Review the saved timeline before exporting.")
-                    NexusEpisodeFallback.assemble(app,title,ids,::progress,{encodedJournal=it}){percent->
+                    NexusEpisodeFallback.assemble(app,title,ids,ids.zip(locations).toMap(),::progress,{encodedJournal=it}){percent->
                         val now=SystemClock.elapsedRealtime()
                         if(percent==0||percent==100||now-lastUpdate>=750L){
                             lastUpdate=now
@@ -102,14 +110,28 @@ internal class NexusEpisodeAssemblyWorker(context: Context, params: WorkerParame
                 }.getOrDefault("Output saved. TeraBox publication status is unavailable.")
             }
             val journal=encodedJournal?:NexusOriginalStore.sourceKey("assembly-v2:"+title.trim()+":"+ids.joinToString(","))
+            val binding=pin?.let{NexusAssemblyAdmission.joinBinding(it,ids,locations,result.sha256,journal,encodedJournal!=null)}
             return Result.success(workDataOf("original" to result.sha256,"order" to pin,
+                "source_locations" to locations.toLongArray(),"join_binding" to binding,
                 "assembly_journal" to journal,"transcoded" to (encodedJournal!=null),
                 "publication" to publication.take(500)))
         } catch (e: CancellationException) {
             throw e
         } catch (e: NexusEpisodeFallback.ProfileReviewRequired) {
-            return Result.failure(workDataOf("problem" to e.message.orEmpty(),
-                "review_episodes" to ids.toTypedArray(), "review_title" to title))
+            // A hundred SHA strings plus boxed Long locations and an error
+            // may exceed WorkManager Data; keep them as one ordered manifest.
+            val resolvedPin=try {
+                runInterruptible(Dispatchers.IO){
+                    val resolved=NexusAssemblyRequest(title,ids,locations=locations)
+                    if(pin!=null)NexusAssemblyAdmission.requireReview(NexusAssemblyRequests.read(app,pin),resolved)
+                    NexusAssemblyRequests.save(app,resolved)
+                }
+            } catch(c:CancellationException){throw c}
+            catch(_:Exception){
+                return Result.failure(workDataOf("problem" to "Could not retain this review. Reopen the episode selection."))
+            }
+            return Result.failure(workDataOf("problem" to e.message.orEmpty().take(500),
+                "order" to pin,"review_order" to resolvedPin))
         } catch (e: Exception) {
             return Result.failure(workDataOf("problem" to
                 (e.message ?: "Assembly could not be completed").take(500)))

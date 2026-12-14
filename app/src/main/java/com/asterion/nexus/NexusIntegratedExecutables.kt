@@ -962,16 +962,25 @@ internal object NexusIntegratedExecutables {
         require(body.getString("schema")=="nexus.campaign-replay/1"&&body.getString("token")==token&&body.getString("profile")==profile)
         body.getString("summary")
     }
-    fun monitor(c:Context,profile:String,signal:CancellationSignal,expected:String?=null,campaign:String?=null,campaignState:JSONObject?=null):String=learningLease(c,profile){
+    fun monitor(c:Context,profile:String,signal:CancellationSignal,expected:String?=null,campaign:String?=null,campaignState:JSONObject?=null):String{
+        // Campaign entry already owns the phone reservation. Manual replay
+        // must also reserve it before touching the historical evaluator.
+        require((campaign==null)==(campaignState==null))
+        return if(campaign==null)NexusPhoneBudget.exclusive(c,signal){monitorReserved(c,profile,signal,expected,null,null)}
+            else monitorReserved(c,profile,signal,expected,campaign,campaignState)
+    }
+    private fun monitorReserved(c:Context,profile:String,signal:CancellationSignal,expected:String?,
+                                campaign:String?,campaignState:JSONObject?):String=learningLease(c,profile){
         require((campaign==null)==(campaignState==null))
         if(campaign!=null)campaignReplay(c,profile,campaign)?.let{return@learningLease it}
         if(expected!=null)require(current(c,profile,signal)?.binding?.sha==expected){"The edition changed before monitoring"}
         val active=checkNotNull(current(c,profile,signal)).binding
-        val (suite,report)=locked(c,profile){dir->
+        val (suite,report,priorReplay)=locked(c,profile){dir->
             val state=state(dir,profile)
             stable(state,active.sha)
             val accepted=activation(dir,state,active.sha)
-            (accepted.optJSONObject("frozenCases")?:state.getJSONObject("monitorSuite")) to accepted
+            Triple(accepted.optJSONObject("frozenCases")?:state.getJSONObject("monitorSuite"),accepted,
+                state.optJSONObject("monitorResult")?.optJSONObject(NexusProductionHistory.FIELD))
         }
         NexusPairedDecision.verify(report)
         require(report.getString("candidate")==active.sha&&report.getString("specification")==p.digest(suite))
@@ -984,13 +993,17 @@ internal object NexusIntegratedExecutables {
         }
         val result=if(profile in setOf("E01","E02"))NexusImageComparison.monitor(c,active,suite,report,signal,progress)
             else NexusProductionComparison.monitor(c,active,suite,report,signal,progress)
+        val decline=if(profile in setOf("E01","E02"))result.optString("regression").isNotEmpty()
+            else (result.optJSONArray("regressions")?.length()?:0)>0
+        // An unavailable optional check must never obstruct timely rollback
+        // of a regression already observed in the ordinary workload.
+        val regression=decline||NexusProductionHistory.record(result,
+            NexusPhoneReview.productionHistory(c,active,report,priorReplay,signal))
         locked(c,profile){dir->
             val state=state(dir,profile)
             stable(state,active.sha)
             require(p.same(activation(dir,state,active.sha),report))
             state.put("monitorResult",result)
-            val regression=if(profile in setOf("E01","E02"))result.optString("regression").isNotEmpty()
-                else (result.optJSONArray("regressions")?.length()?:0)>0
             if(regression&&state.getJSONObject("activation").optBoolean("rollbackAuthorized")){
                 val target=report.getString("baseline")
                 val revisions=state.getJSONArray("revisions")

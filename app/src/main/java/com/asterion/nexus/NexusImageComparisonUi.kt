@@ -44,6 +44,7 @@ internal fun NexusImageComparisonUi(profile:String){
     NexusArtComparisonUi(profile)
     TextButton(onClick={expanded=!expanded}){Text("Independent reference comparison"+if(spec?.optBoolean("automatic")==true)" · frozen" else "")}
     if(expanded){
+        if(replay)NexusProductionHistoryUi(profile,active==null)
         if(replay)TextButton(enabled=active==null,onClick={
             val signal=CancellationSignal()
             active=signal
@@ -421,6 +422,7 @@ internal fun NexusProbeUi(profile:String){
     val frozen=spec?.optBoolean("automatic")==true
     TextButton(onClick={expanded=!expanded}){Text("Compare learned revisions"+if(frozen)" · frozen" else "")}
     if(!expanded)return
+    if(monitor)NexusProductionHistoryUi(profile,pending==null)
     if(monitor)TextButton(enabled=pending==null,onClick={
         val signal=CancellationSignal();pending=signal
         scope.launch{

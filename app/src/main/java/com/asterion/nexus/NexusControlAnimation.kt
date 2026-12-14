@@ -201,6 +201,9 @@ internal object NexusControlAnimation {
                         for((j,layer) in shot.layers.withIndex()){
                             val sample=samples.getJSONObject(j)
                             val stat=visible(sample,layer.id).put("plate",digest(sample,"plate"))
+                            layer.joint?.let{link->
+                                stat.put("joint",E04JointWitness.verified(sample.getJSONObject("joint"),link.parent,shot.frames))
+                            }
                             if(stat.getLong("unblocked")>0){
                                 val first=sample.getInt("first");val last=sample.getInt("last")
                                 require(first in 0 until shot.frames&&last in first until shot.frames)

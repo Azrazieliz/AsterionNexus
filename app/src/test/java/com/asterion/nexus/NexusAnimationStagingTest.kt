@@ -1,6 +1,7 @@
 package com.asterion.nexus
 
 import org.json.JSONObject
+import org.json.JSONArray
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -101,6 +102,45 @@ class NexusAnimationStagingTest{
         assertTrue(invalid(cut.copy(layers=emptyList())))
         assertTrue(invalid(cut.copy(focus=b.id)))
         assertTrue(runCatching{cut.camera(21,4)}.isFailure)
+    }
+    @Test fun planarAncestryIsIndependentFromStackOrderAndCarriesWithoutOverwriting(){
+        val link=E04Joint(layer.id,E04Point(0.8,0.5),E04Point(0.2,0.4),1.0)
+        val part=E04Layer(art,joint=link)
+        val tip=E04Layer(art,joint=link.copy(parent=part.id))
+        val row=listOf(tip,layer,part)
+        val shot=a.copy(layers=row,focus=tip.id)
+        shot.check()
+        assertEquals(shot,E04Shot.read(JSONObject(p.canonical(shot.json()))))
+        val target=checkNotNull(E04Joint.target(tip.id,JSONArray(row.map{it.json()})))
+        assertEquals(part.id,target.getJSONArray("ancestors").getJSONObject(0).get("id"))
+        assertEquals(layer.id,target.getJSONArray("ancestors").getJSONObject(1).get("id"))
+        assertFalse(target.has("art"))
+        assertEquals(tip.id,shot.camera(0,4,target).getJSONObject("focus").get("id"))
+        assertTrue(runCatching{shot.camera(0,4)}.isFailure)
+        assertTrue(E04Joint.candidates(row,layer.id).isEmpty())
+        assertEquals(listOf(layer),E04Joint.candidates(row,part.id))
+        val carried=E04Joint.carry(row,listOf(layer),tip.id)
+        assertEquals(listOf(tip.id,part.id),carried.map{it.id})
+        assertEquals(link,carried.last().joint)
+        assertTrue(carried.all{it.path.single().at==0})
+        assertTrue(runCatching{shot.copy(layers=listOf(tip,part)).check()}.isFailure)
+        assertTrue(runCatching{shot.copy(layers=listOf(tip,part,layer.copy(joint=link.copy(parent=tip.id)))).check()}.isFailure)
+        assertTrue(runCatching{link.copy(bindHeight=0.0)}.isFailure)
+    }
+    @Test fun aHingeReceiptCoversAllWindowsAndNoPrivateFields(){
+        fun report(start:Double,end:Double)=JSONObject().put("schema",E04JointWitness.SCHEMA)
+            .put("parent",layer.id).put("frames",2).put("maximumError",0.0)
+            .put("firstSocket",JSONArray(listOf(start,0.1,-0.2))).put("lastSocket",JSONArray(listOf(end,0.1,-0.2)))
+            .put("file","private")
+        val witness=E04JointWitness(layer.id)
+        witness.observe(report(1.0,2.0),2)
+        assertTrue(runCatching{witness.finish(4)}.isFailure)
+        witness.observe(report(3.0,4.0),2)
+        val summary=witness.finish(4)
+        assertEquals(1.0,summary.getJSONArray("firstSocket").getDouble(0),0.0)
+        assertEquals(4.0,summary.getJSONArray("lastSocket").getDouble(0),0.0)
+        assertFalse(summary.has("file"))
+        assertTrue(runCatching{E04JointWitness.verified(summary,a.id,4)}.isFailure)
     }
     @Test fun layerMotionIsPartOfTheProtectedShot(){
         val before=p.digest(take.json())

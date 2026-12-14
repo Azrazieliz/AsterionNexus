@@ -25,15 +25,19 @@ internal data class E04CameraKey(val frame:Int,val pose:List<Double>){
 
 /** E04 samples the motion. The editor passes the same exact trajectory
  * and selected subject to every depth page and final projected window. */
-internal fun E04Shot.camera(offset:Int,count:Int):JSONObject{
+internal fun E04Shot.camera(offset:Int,count:Int,fitted:JSONObject?=null):JSONObject{
     require(offset>=0&&count>0&&offset.toLong()+count<=frames)
     val request=JSONObject().put("mode","project").put("count",count)
         .put("duration",frames).put("offset",offset)
         .put("from",JSONArray(from)).put("to",JSONArray(to))
         .put("interpolation",if(ease)"ease" else "linear")
     if(cameraKeys.isNotEmpty())request.put("cameraKeys",JSONArray(cameraKeys.map{it.json()}))
-    if(focus!=null){
+    if(fitted!=null){
+        require(fitted.get("id")==focus)
+        request.put("focus",fitted)
+    }else if(focus!=null){
         val target=layers.single{it.id==focus}
+        require(target.joint==null){"A tracked part needs the fitted anchors on this grid"}
         request.put("focus",JSONObject().put("id",target.id).put("ease",target.ease)
             .put("path",JSONArray(target.path.map{it.json()})))
     }

@@ -139,7 +139,10 @@ import kotlinx.coroutines.*
 
 /** Only the owner draws the matte. Its vertices refer to source artwork,
  * not screen pixels or a particular output grid. */
-@Composable private fun MatteEditor(layer:E04Layer,enabled:Boolean,change:(E04Layer)->Unit){
+@Composable internal fun AnimationArtPoints(layer:E04Layer,enabled:Boolean,change:(E04Layer)->Unit,
+    marker:E04Point?=null,select:((E04Point)->Unit)?=null){
+    val currentSelection by rememberUpdatedState(select)
+    val currentChange by rememberUpdatedState(change)
     val app=LocalContext.current.applicationContext
     var preview by remember(layer.art){mutableStateOf<Pair<Bitmap,RectF>?>(null)}
     var failed by remember(layer.art){mutableStateOf(false)}
@@ -170,14 +173,19 @@ import kotlinx.coroutines.*
     val bounds=pair.second
     val before=layer.matte
     val extent=pair.first.width.toFloat()
-    Text("Tap around the subject to keep its outline. The final edge closes automatically. With no points the whole image moves.")
+    if(marker==null)Text("Tap around the subject to keep its outline. The final edge closes automatically. With no points the whole image moves.")
+    else Text("Tap to place this anchor inside the source image.")
     Box(Modifier.fillMaxWidth().aspectRatio(1f)){
         Image(pair.first.asImageBitmap(),"Approved layer artwork",Modifier.fillMaxSize())
         Canvas(Modifier.fillMaxSize().pointerInput(enabled,layer){
             if(enabled)detectTapGestures{at->
                 val u=(at.x*extent/size.width-bounds.left)/bounds.width()
                 val v=(at.y*extent/size.height-bounds.top)/bounds.height()
-                if(u in 0f..1f&&v in 0f..1f)change(layer.copy(matte=before+E04Point(u.toDouble(),v.toDouble())))
+                if(u in 0f..1f&&v in 0f..1f){
+                    val point=E04Point(u.toDouble(),v.toDouble())
+                    val place=currentSelection
+                    if(place!=null)place(point)else currentChange(layer.copy(matte=before+point))
+                }
             }
         }){
             fun map(p:E04Point)=Offset((bounds.left+bounds.width()*p.u.toFloat())*size.width/extent,
@@ -186,9 +194,14 @@ import kotlinx.coroutines.*
                 if(i>0||before.size>=3)drawLine(tint,map(before[if(i==0)before.lastIndex else i-1]),map(point),2.dp.toPx())
                 drawCircle(tint,3.dp.toPx(),map(point))
             }
+            marker?.let{
+                drawCircle(androidx.compose.ui.graphics.Color.Black,9.dp.toPx(),map(it))
+                drawCircle(androidx.compose.ui.graphics.Color.White,7.dp.toPx(),map(it))
+                drawCircle(tint,4.dp.toPx(),map(it))
+            }
         }
     }
-    Row{
+    if(marker==null)Row{
         TextButton(enabled=enabled&&before.isNotEmpty(),onClick={change(layer.copy(matte=before.dropLast(1)))}){Text("Undo point")}
         TextButton(enabled=enabled&&before.isNotEmpty(),onClick={change(layer.copy(matte=emptyList()))}){Text("Full image")}
     }
@@ -216,9 +229,14 @@ import kotlinx.coroutines.*
         take.shots.take(selected).asReversed().flatMap{it.layers}.filter{used.add(it.id)}
     }
     if(carry.isNotEmpty()){
-        Text("Carry the last pose and exact artwork from a previous cut",style=MaterialTheme.typography.labelLarge)
+        Text("Carry the last pose and artwork from a previous cut, including any missing hinge parents",style=MaterialTheme.typography.labelLarge)
         Row(Modifier.horizontalScroll(rememberScrollState())){
-            for(item in carry)TextButton(enabled=enabled,onClick={add(item.copy(path=listOf(item.path.last().copy(at=0))))}){
+            for(item in carry)TextButton(enabled=enabled,onClick={
+                val source=take.shots.take(selected).last{cut->cut.layers.any{it.id==item.id}}
+                val imported=E04Joint.carry(source.layers,layers,item.id)
+                update(shot.copy(layers=layers+imported))
+                focus=item.id
+            }){
                 Text(item.role+" · "+item.id.take(6))
             }
         }
@@ -248,7 +266,8 @@ import kotlinx.coroutines.*
         TextButton(enabled=enabled,onClick={matte=!matte}){
             Text(if(matte)"Close outline" else "Outline subject · "+layer.matte.size+" points")
         }
-        if(matte)MatteEditor(layer,enabled,::edit)
+        if(matte)AnimationArtPoints(layer,enabled,::edit)
+        AnimationJointEditor(shot,layer,enabled,::edit)
         Row(verticalAlignment=Alignment.CenterVertically){
             Checkbox(layer.light,{edit(layer.copy(light=it))},enabled=enabled)
             Text("Screen blend · light effect")
@@ -279,9 +298,11 @@ import kotlinx.coroutines.*
         }
         fun move(next:E04Pose)=edit(layer.copy(path=layer.path.map{if(it.at==next.at)next else it}))
         val depth=maxOf(-nearest.toFloat()*0.999f,-32f)
-        val fields=listOf("Center X","Center Y","Depth · negative is nearer","Height","Roll (°)","Opacity")
+        val fields=if(layer.joint==null)listOf("Center X","Center Y","Depth · negative is nearer","Height","Roll (°)","Opacity")
+            else listOf("","","","Height at bind","Local roll (°)","Opacity")
         val values=listOf(pose.x,pose.y,pose.z,pose.height,pose.roll,pose.opacity)
         for(i in fields.indices){
+            if(layer.joint!=null&&i<3)continue
             val range=when(i){2->depth..0f;3->0.02f..6f;4->-360f..360f;5->0f..1f;else->-4f..4f}
             Text(fields[i]+"   "+String.format("%.3f",values[i]),style=MaterialTheme.typography.labelLarge)
             Slider(values[i].toFloat().coerceIn(range),enabled=enabled,valueRange=range,onValueChange={raw->
@@ -292,13 +313,15 @@ import kotlinx.coroutines.*
                 })
             })
         }
-        if(layer.path.any{it.at>=shot.frames||it.z<= -nearest})
+        if(layer.path.any{it.at>=shot.frames||(layer.joint==null&&it.z<= -nearest)})
             Text("A pose is behind the camera or beyond this cut. Adjust the pose or shot.",color=MaterialTheme.colorScheme.error)
+        val parentOfAnother=layers.any{it.joint?.parent==layer.id}
+        if(parentOfAnother)Text("Detach this layer’s parts before removing it.")
         Row{
             TextButton(enabled=enabled&&layer!=layers.last(),onClick={update(shot.copy(layers=(layers-layer)+layer))}){
                 Text("Front at same depth")
             }
-            TextButton(enabled=enabled,onClick={update(shot.copy(layers=layers-layer,focus=shot.focus?.takeUnless{it==layer.id}));focus=null}){Text("Remove from shot")}
+            TextButton(enabled=enabled&&!parentOfAnother,onClick={update(shot.copy(layers=layers-layer,focus=shot.focus?.takeUnless{it==layer.id}));focus=null}){Text("Remove from shot")}
         }
     }
 }

@@ -30,9 +30,10 @@ object NexusVideoExport {
         val mute:Boolean,val omitOtherTracks:Boolean=false,val requiredAudioChannels:Int=0,val requiredAudioRate:Int=0)
     data class AudioTrack @JvmOverloads constructor(val index:Int,val language:String,val mime:String,val main:Boolean=false)
     data class Source(val item:NexusRegistry.Item,val file:File,val duration:Long,val videoTrack:Int,val audioTracks:List<AudioTrack>,val otherTracks:Int){val audio:Boolean get()=audioTracks.isNotEmpty()}
-    @JvmOverloads fun source(context:Context,sha:String,progress:NexusVideoInputs.InputProgress?=null):Source {
-        val registry=NexusRegistry(context)
-        val item=registry.find(sha)?:error("Original unavailable")
+    @JvmOverloads fun source(context:Context,sha:String,progress:NexusVideoInputs.InputProgress?=null):Source =
+        sourceAt(context,sha,0L,progress)
+    internal fun sourceAt(context:Context,sha:String,location:Long,progress:NexusVideoInputs.InputProgress?=null):Source {
+        val item=NexusVideoInputs.selected(context,sha,location)
         require(item.mime.startsWith("video/")){"Video required"}
         val file=NexusVideoInputs.file(context,item,progress)
         val extractor=MediaExtractor()
@@ -120,13 +121,15 @@ object NexusVideoExport {
     }
     private fun stopped(cancel:AtomicBoolean){if(cancel.get()||Thread.currentThread().isInterrupted)throw IOException("Export cancelled")}
     @Synchronized fun export(context:Context,title:String,clips:List<Clip>,profile:Profile,cancel:AtomicBoolean,reviewEvidence:String="[]",ownerEdit:Boolean=false,
-        onJournal:(String)->Unit={},onProgress:(Int)->Unit):NexusRegistry.Item {
+        locations:Map<String,Long> = emptyMap(),onJournal:(String)->Unit={},onProgress:(Int)->Unit):NexusRegistry.Item {
         require(title.isNotBlank()&&title.length<=150&&title.none{it=='/'||it=='\\'||it.isISOControl()}){"Invalid output name"}
         // One automatically retained episode may contain up to three
         // intervals. The number of distinct admitted originals stays bounded.
         require(clips.size in 1..300&&clips.map{it.sha}.distinct().size<=100&&profile.width in 320..3840&&profile.height in 240..2160&&profile.width%2==0&&profile.height%2==0&&profile.bitrate in 500000..50000000)
         val registry=NexusRegistry(context)
-        val inputs=clips.map{it.sha}.distinct().associateWith{stopped(cancel);source(context,it)}
+        val originals=clips.map{it.sha}.distinct()
+        require(locations.isEmpty() || (locations.keys==originals.toSet() && locations.values.all{it>0}))
+        val inputs=originals.associateWith{stopped(cancel);sourceAt(context,it,locations[it]?:0L)}
         val sources=clips.map{inputs.getValue(it.sha)}
         val duration=clips.zip(sources).fold(0L){total,(clip,source)->
             require(clip.startMs>=0&&clip.startMs<clip.endMs&&clip.endMs<=source.duration){"Trim outside source duration"}
@@ -198,6 +201,8 @@ object NexusVideoExport {
                 }
                 journal("VERIFIED");durableState="VERIFIED"
             }
+            stopped(cancel)
+            NexusVideoInputs.recheck(context,locations)
             stopped(cancel)
             registry.job(identity,"VERIFIED",exact.bytes(),null)
             val item=output.inputStream().use{registry.ingestForPublication(it,title.trim().removeSuffix(".mp4")+".mp4","video/mp4","nexus-video-edit","device",identity,exact.bytes(),exact.sha256())}

@@ -66,6 +66,7 @@ internal data class E04Shot(
         surface?.check(frames,distance)
         require(layers.distinctBy{it.id}.size==layers.size)
         layers.forEach{it.check(frames,distance)}
+        E04Joint.check(layers)
         require(keyOut==null||keyIn!=null&&frames>1){"Closing artwork requires opening artwork and at least two frames"}
         require(drawings.isEmpty()||keyIn!=null&&drawings.all{it.frame in 1 until frames-1}&&
             drawings.zipWithNext().all{it.first.frame<it.second.frame}){

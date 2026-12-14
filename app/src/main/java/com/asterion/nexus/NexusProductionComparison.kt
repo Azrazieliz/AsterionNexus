@@ -271,8 +271,9 @@ internal object NexusProductionComparison {
         val result=NexusPairedDecision.adjudicate(pin.profile,suite,replay)
         val losses=result.getJSONArray("regressions")
         val limit=when(pin.profile){
-            "E07"->"Entailment only, not document production. "
-            "E08"->"Foreground localization only, not identification. "
+            "E07"->"Development suite: entailment only. "
+            "E08"->"Development suite: foreground localization only. "
+            "E09"->"Development suite: proposal assertions only. "
             else->""
         }
         return JSONObject().put("revision",pin.revision).put("time",System.currentTimeMillis())

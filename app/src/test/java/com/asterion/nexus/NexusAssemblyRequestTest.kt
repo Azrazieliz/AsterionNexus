@@ -21,6 +21,31 @@ class NexusAssemblyRequestTest {
         assertTrue(runCatching{order.copy(ids=listOf(a))}.isFailure)
     }
 
+    @Test fun locationOrderAndResolvedCloudBytesArePartOfTheReview(){
+        val locations=listOf(31L,42L)
+        val selected=order.copy(locations=locations)
+        val token=NexusAssemblyRequest.digest(selected.bytes())
+        assertNotEquals(pin,token)
+        assertEquals(selected,NexusAssemblyRequest.decode(selected.bytes(),token))
+        listOf(listOf(8L),listOf(0L,1L),listOf(3L,3L)).forEach{
+            assertTrue(runCatching{order.copy(locations=it)}.isFailure)
+        }
+        assertTrue(runCatching{NexusAssemblyAdmission.requireReview(selected,order)}.isFailure)
+        assertTrue(runCatching{NexusAssemblyAdmission.requireReview(selected,selected.copy(locations=locations.reversed()))}.isFailure)
+        val cloud=order.copy(ids=emptyList(),cloud=listOf("A","B").map{
+            NexusAssemblyRequest.Remote("content://cloud/$it",it,"video/mp4","revision:$it")
+        })
+        NexusAssemblyAdmission.requireReview(cloud,selected)
+        assertTrue(runCatching{NexusAssemblyAdmission.requireReview(cloud,order)}.isFailure)
+        val original=NexusAssemblyRequest.digest(cloud.bytes())
+        fun binding(sources:List<String>,rows:List<Long>,encoded:Boolean=false)=
+            NexusAssemblyAdmission.joinBinding(original,sources,rows,token,pin,encoded)
+        val bound=binding(order.ids,locations)
+        assertNotEquals(bound,binding(order.ids.reversed(),locations))
+        assertNotEquals(bound,binding(order.ids,locations.reversed()))
+        assertNotEquals(bound,binding(order.ids,locations,true))
+    }
+
     @Test fun noTruncatedTrailingOrReplacedBytes(){
         val bytes=order.bytes()
         val changed=bytes.clone().also{it[it.lastIndex]='f'.code.toByte()}

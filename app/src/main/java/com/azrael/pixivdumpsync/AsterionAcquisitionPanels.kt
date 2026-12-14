@@ -18,6 +18,7 @@ internal class AsterionAcquisitionPanels(
     private val body: LinearLayout,
     private val state: State,
     private val refresh: () -> Unit,
+    private val reviewVolume: ((Long) -> Unit)? = null,
     private val openFile: (Uri, String, String) -> Unit
 ) {
     class State(
@@ -210,7 +211,7 @@ internal class AsterionAcquisitionPanels(
                     bookUi.edit().putBoolean("light_novels",!lightNovelOpen).apply()
                     refresh()
                 },4)
-                if(lightNovelOpen)Mp4SeriesPanel.render(this,body){refresh()}
+                if(lightNovelOpen)Mp4SeriesPanel.render(this,body,reviewVolume){refresh()}
             }
             else->{
                 AsterionComicFollowing.render(this,body){refresh()}

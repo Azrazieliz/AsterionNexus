@@ -218,6 +218,9 @@ internal object NexusCreativeMedia {
                                 val row=evidence.getJSONObject(j)
                                 require(row.getString("id")==layer.id&&p.sha.matches(row.getString("plate")))
                                 put(JSONObject().put("id",layer.id).put("plate",row.getString("plate"))
+                                    .put("joint",layer.joint?.let{link->
+                                        E04JointWitness.verified(row.getJSONObject("joint"),link.parent,shot.frames)
+                                    })
                                     .put("sampled",row.getLong("sampled")).put("unblocked",row.getLong("unblocked")))
                             }
                         })

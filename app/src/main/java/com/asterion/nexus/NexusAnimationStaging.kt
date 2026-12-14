@@ -1,6 +1,7 @@
 package com.asterion.nexus
 
 import android.content.Context
+import android.graphics.RectF
 import android.os.CancellationSignal
 import org.json.JSONArray
 import org.json.JSONObject
@@ -36,18 +37,20 @@ internal data class E04Point(val u:Double,val v:Double){
 internal data class E04Layer(
     val art:E04Artwork,val id:String=UUID.randomUUID().toString(),
     val role:String="subject",val origin:String="invented",val light:Boolean=false,
-    val ease:Boolean=true,val path:List<E04Pose> = listOf(E04Pose()),val matte:List<E04Point> = emptyList()
+    val ease:Boolean=true,val path:List<E04Pose> = listOf(E04Pose()),val matte:List<E04Point> = emptyList(),
+    val joint:E04Joint?=null
 ){
     fun check(frames:Int,nearest:Double){
         require(NexusCorpusProtocol.uuid.matches(id)&&role in roles&&origin in origins)
         require(path.isNotEmpty()&&path.first().at==0&&path.size<=frames&&path.zipWithNext().all{it.first.at<it.second.at})
-        path.forEach{it.check(frames,nearest)}
+        path.forEach{it.check(frames,if(joint==null)nearest else Double.POSITIVE_INFINITY)}
         require(matte.isEmpty()||matte.distinct().size>=3){"Finish the outline with at least three points or clear it"}
     }
     fun json(publicView:Boolean=false)=JSONObject().put("id",id).put("role",role).put("origin",origin)
         .put("art",art.json().apply{if(publicView){remove("result");remove("file")}})
         .put("blend",if(light)"screen" else "over").put("ease",ease)
         .put("path",JSONArray(path.map{it.json()})).put("matte",JSONArray(matte.map{it.json()}))
+        .put("joint",joint?.json())
 
     companion object {
         val roles=listOf("subject","prop","environment","effect")
@@ -62,19 +65,20 @@ internal data class E04Layer(
                 List(poses.length()){E04Pose.read(poses.getJSONArray(it))},List(points.length()){
                     val pair=points.getJSONArray(it);require(pair.length()==2)
                     E04Point(pair.getDouble(0),pair.getDouble(1))
-                })
+                },if(doc.has("joint"))E04Joint.read(doc.getJSONObject("joint"))else null)
         }
     }
 }
 
 /** Collect the observations from the actual E04 camera. A visible sample
  * is not an assertion that a particular character is recognizable. */
-internal class E04Stage private constructor(val input:JSONArray,private val area:Long){
+internal class E04Stage private constructor(val input:JSONArray,private val area:Long,val target:JSONObject?){
     private val n=input.length()
     private val sampled=LongArray(n)
     private val unblocked=LongArray(n)
     private val first=IntArray(n){-1}
     private val last=IntArray(n){-1}
+    private val joints=Array(n){i->input.getJSONObject(i).optJSONObject("joint")?.let{E04JointWitness(it.getString("parent"))}}
     private var untilFrame=0
 
     fun observe(projection:JSONObject,start:Int,count:Int){
@@ -85,6 +89,8 @@ internal class E04Stage private constructor(val input:JSONArray,private val area
             val row=observations.getJSONObject(i)
             val layer=input.getJSONObject(i)
             for(k in listOf("id","sha256"))require(row.getString(k)==layer.getString(k))
+            val joint=joints[i]
+            if(joint==null)require(!row.has("joint"))else joint.observe(row.getJSONObject("joint"),count)
             val hit=row.getLong("sampled");val clear=row.getLong("unblocked")
             require(hit in 0..Math.multiplyExact(area,count.toLong())&&clear in 0..hit)
             sampled[i]=Math.addExact(sampled[i],hit);unblocked[i]=Math.addExact(unblocked[i],clear)
@@ -104,6 +110,7 @@ internal class E04Stage private constructor(val input:JSONArray,private val area
             for(i in 0 until n){
                 val layer=input.getJSONObject(i)
                 put(JSONObject().put("id",layer.getString("id")).put("plate",layer.getString("sha256"))
+                    .put("joint",joints[i]?.finish(frames))
                     .put("sampled",sampled[i]).put("unblocked",unblocked[i])
                     .put("first",first[i].takeIf{it>=0}).put("last",last[i].takeIf{it>=0}))
             }
@@ -114,19 +121,32 @@ internal class E04Stage private constructor(val input:JSONArray,private val area
         fun prepare(c:Context,shot:E04Shot,project:String,w:Int,h:Int,windowBytes:Int,signal:CancellationSignal):E04Stage?{
             if(shot.layers.isEmpty())return null
             val items=JSONArray()
+            val bounds=HashMap<String,RectF>()
             val area=w.toLong()*h
             val free=Runtime.getRuntime().let{it.maxMemory()-(it.totalMemory()-it.freeMemory())}
             val footprint=Math.multiplyExact(96L*area,shot.layers.size.toLong())
             require(Math.addExact(footprint,windowBytes*20L)<free/2){"Not enough free memory for this shot’s staged plates"}
             for(layer in shot.layers){
                 NexusPhoneBudget.ready(c,signal)
-                val rgba=layer.art.sample(c,w,h,signal,layer.matte,project.takeIf{it.isNotBlank()})
+                val rgba=layer.art.sample(c,w,h,signal,layer.matte,project.takeIf{it.isNotBlank()}){bounds[layer.id]=it}
                 require((3 until rgba.size step 4).any{rgba[it].toInt()!=0}){"A selected layer has no covered pixels at the Animation grid"}
                 items.put(JSONObject().put("id",layer.id).put("blend",if(layer.light)"screen" else "over")
                     .put("path",JSONArray(layer.path.map{it.json()})).put("ease",layer.ease)
                     .put("rgba",NexusAnimationSequence.hex(rgba)).put("sha256",NexusAnimationSequence.sha(rgba)))
             }
-            return E04Stage(items,area)
+            // Art is fit without stretching. Rebase original anchors onto
+            // this edition's exact fitted grid, not a preview aspect ratio.
+            fun fitted(id:String,point:E04Point):E04Point{
+                val rect=bounds.getValue(id)
+                val x=rect.left.toDouble()+rect.width()*point.u
+                val y=rect.top.toDouble()+rect.height()*point.v
+                return E04Point((x/w).coerceIn(0.0,1.0),(y/h).coerceIn(0.0,1.0))
+            }
+            for((i,layer) in shot.layers.withIndex())layer.joint?.let{link->
+                val applied=link.copy(socket=fitted(link.parent,link.socket),pivot=fitted(layer.id,link.pivot))
+                items.getJSONObject(i).put("joint",applied.json())
+            }
+            return E04Stage(items,area,E04Joint.target(shot.focus,items))
         }
     }
 }

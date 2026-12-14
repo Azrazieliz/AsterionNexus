@@ -212,10 +212,10 @@ internal object NexusEpisodeFallback {
                 throw ProfileReviewRequired("This earlier cut plan has no surviving-scene bounds. Review the original episodes before exporting.")
         }
     }
-    fun export(context:Context,title:String,plan:Plan,onJournal:(String)->Unit,onProgress:(Int)->Unit):NexusRegistry.Item {
+    fun export(context:Context,title:String,plan:Plan,locations:Map<String,Long>,onJournal:(String)->Unit,onProgress:(Int)->Unit):NexusRegistry.Item {
         requireAutomaticProof(plan)
         return NexusVideoExport.export(context,title,plan.clips,plan.profile,AtomicBoolean(false),
-            reviewEvidence=plan.evidence,onJournal=onJournal,onProgress=onProgress)
+            reviewEvidence=plan.evidence,locations=locations,onJournal=onJournal,onProgress=onProgress)
     }
 
     class ProfileReviewRequired(message:String):Exception(message)
@@ -224,16 +224,16 @@ internal object NexusEpisodeFallback {
      * use exactly the same retained automatic project. The caller holds its
      * input lease until this function returns; cancellation propagates on
      * the worker thread and the codec keeps its own lease while draining. */
-    fun assemble(context:Context,title:String,ids:List<String>,
+    fun assemble(context:Context,title:String,ids:List<String>,locations:Map<String,Long>,
                  progress:NexusEpisodeAssembly.ProgressListener,onJournal:(String)->Unit,onPercent:(Int)->Unit):NexusRegistry.Item{
-        load(context,title,ids)?.let{return export(context,title,it,onJournal,onPercent)}
+        load(context,title,ids)?.let{return export(context,title,it,locations,onJournal,onPercent)}
         var admitted:List<NexusVideoExport.Source>?=null
         fun sources():List<NexusVideoExport.Source>{
             admitted?.let{return it}
             return ids.mapIndexed{index,sha->
                 if(Thread.currentThread().isInterrupted)throw java.io.InterruptedIOException("Assembly cancelled")
                 progress.report("transcode_preparing",index+1,ids.size,0)
-                try{NexusVideoExport.source(context,sha)}
+                try{NexusVideoExport.sourceAt(context,sha,locations[sha]?:0L)}
                 catch(failure:IllegalArgumentException){
                     if(Thread.currentThread().isInterrupted)throw java.io.InterruptedIOException("Assembly cancelled")
                     throw ProfileReviewRequired("Episode "+(index+1)+" cannot be mapped: "+failure.message.orEmpty().take(180))
@@ -241,20 +241,20 @@ internal object NexusEpisodeFallback {
             }.also{admitted=it}
         }
         return try{
-            NexusEpisodeAssembly.assemble(context,title,ids,progress){proofs->
+            NexusEpisodeAssembly.assemble(context,title,ids,progress,locations){proofs->
                 val sourceFiles=try{sources()}catch(_:ProfileReviewRequired){null}
                 val profile=sourceFiles?.let{NexusVideoExport.automaticAssemblyProfile(it)}
                 sourceFiles!=null&&profile!=null&&prepareDecoded(context,title,ids,sourceFiles,profile,progress,proofs)
             }
         }catch(mismatch:NexusEpisodeAssembly.TranscodingRequiredException){
             if(Thread.currentThread().isInterrupted)throw java.io.InterruptedIOException("Assembly cancelled")
-            load(context,title,ids)?.let{return export(context,title,it,onJournal,onPercent)}
+            load(context,title,ids)?.let{return export(context,title,it,locations,onJournal,onPercent)}
             val sourceFiles=sources()
             val profile=NexusVideoExport.automaticAssemblyProfile(sourceFiles)
                 ?:throw ProfileReviewRequired("A selected episode has an unsupported display or track layout. Originals retained.")
             val plan=prepare(context,title,ids,sourceFiles,profile,progress)
             onPercent(0)
-            export(context,title,plan,onJournal,onPercent)
+            export(context,title,plan,locations,onJournal,onPercent)
         }
     }
 }

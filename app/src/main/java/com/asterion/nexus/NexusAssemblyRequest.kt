@@ -13,7 +13,8 @@ import java.util.UUID
 /** Ordered user selection, not a claim about completed bytes. Only its
  * digest enters WorkManager Data; a 100-episode cloud queue can exceed 10 KiB. */
 internal data class NexusAssemblyRequest(val title:String,val ids:List<String>,
-                                         val cloud:List<Remote> = emptyList(),val respectDraft:Boolean=true) {
+                                         val cloud:List<Remote> = emptyList(),val respectDraft:Boolean=true,
+                                         val locations:List<Long> = emptyList()) {
     data class Remote(val uri:String,val name:String,val mime:String,val identity:String)
     val count get()=ids.size+cloud.size
     init {
@@ -22,6 +23,8 @@ internal data class NexusAssemblyRequest(val title:String,val ids:List<String>,
         }
         require(count in 2..100 && (ids.isEmpty() != cloud.isEmpty())){"Choose 2–100 episodes from one selection"}
         require(ids.distinct().size==ids.size && ids.all{HEX.matches(it)}){"Choose distinct verified episodes"}
+        require(locations.isEmpty() || (ids.size==locations.size && locations.all{it>0} &&
+            locations.distinct().size==locations.size)){"Choose one location for each registered original"}
         require(cloud.distinctBy{it.uri}.size==cloud.size && cloud.all {
             it.uri.length in 1..12288 && it.name.length in 1..2048 && it.mime.startsWith("video/") &&
                 it.mime.length<=256 && it.identity.length in 1..12288
@@ -31,9 +34,10 @@ internal data class NexusAssemblyRequest(val title:String,val ids:List<String>,
     fun bytes():ByteArray {
         val buffer=ByteArrayOutputStream()
         DataOutputStream(buffer).use{out->
-            out.writeUTF("nexus-episode-order/1")
+            out.writeUTF(if(locations.isEmpty())"nexus-episode-order/1" else "nexus-episode-order/2")
             out.writeUTF(title);out.writeBoolean(respectDraft);out.writeBoolean(cloud.isNotEmpty());out.writeInt(count)
             ids.forEach(out::writeUTF)
+            locations.forEach(out::writeLong)
             cloud.forEach{clip->
                 out.writeUTF(clip.uri);out.writeUTF(clip.name);out.writeUTF(clip.mime);out.writeUTF(clip.identity)
                 require(buffer.size()<=LIMIT){"Episode selection exceeds the private manifest limit"}
@@ -50,15 +54,20 @@ internal data class NexusAssemblyRequest(val title:String,val ids:List<String>,
         fun decode(raw:ByteArray,pin:String):NexusAssemblyRequest {
             require(raw.size in 1..LIMIT && HEX.matches(pin) && digest(raw)==pin){"Episode selection changed"}
             return DataInputStream(ByteArrayInputStream(raw)).use{input->
-                require(input.readUTF()=="nexus-episode-order/1")
+                val version=input.readUTF()
+                require(version=="nexus-episode-order/1"||version=="nexus-episode-order/2")
                 val title=input.readUTF();val draft=input.readBoolean();val remote=input.readBoolean()
                 val count=input.readInt();require(count in 2..100)
                 val ids=if(remote)emptyList() else List(count){input.readUTF()}
+                val locations=if(version=="nexus-episode-order/1")emptyList() else {
+                    require(!remote)
+                    List(count){input.readLong()}
+                }
                 val cloud=if(!remote)emptyList() else List(count){
                     Remote(input.readUTF(),input.readUTF(),input.readUTF(),input.readUTF())
                 }
                 require(input.read()==-1){"Unexpected data after the last episode"}
-                NexusAssemblyRequest(title,ids,cloud,draft)
+                NexusAssemblyRequest(title,ids,cloud,draft,locations)
             }
         }
     }
@@ -82,6 +91,23 @@ internal object NexusAssemblyAdmission {
     fun output(succeeded:Boolean,pin:String?,receipt:String?,sha:String?):String? =
         sha?.takeIf { succeeded && pin==receipt && NexusAssemblyRequest.HEX.matches(it) &&
             (pin==null || NexusAssemblyRequest.HEX.matches(pin)) }
+
+    fun requireReview(chosen:NexusAssemblyRequest,resolved:NexusAssemblyRequest) {
+        require(chosen.title==resolved.title && chosen.count==resolved.count && resolved.cloud.isEmpty())
+        if(chosen.cloud.isNotEmpty())require(resolved.locations.isNotEmpty())
+        else require(chosen.ids==resolved.ids && (chosen.locations.isEmpty() || chosen.locations==resolved.locations))
+    }
+
+    /** In a cloud request the SHA values are learned at verified intake,
+     * after the selection pin was issued. Bind the ordered source rows and
+     * exact renderer journal back to that pin for subsequent join review. */
+    fun joinBinding(pin:String,ids:List<String>,locations:List<Long>,output:String,journal:String,encoded:Boolean):String{
+        require(listOf(pin,output,journal).all{NexusAssemblyRequest.HEX.matches(it)})
+        require(ids.size in 2..100 && ids.distinct().size==ids.size && ids.all{NexusAssemblyRequest.HEX.matches(it)})
+        require(locations.size==ids.size && locations.all{it>0} && locations.distinct().size==locations.size)
+        val sequence=ids.indices.joinToString(","){ids[it]+":"+locations[it]}
+        return NexusOriginalStore.sourceKey("nexus-episode-joins/1:$pin:$sequence:$output:$journal:$encoded")
+    }
 
     data class Seen(val id:UUID,val pin:String?,val finished:Boolean)
     // Unlike concurrent KEEP admission, a notification must never attach

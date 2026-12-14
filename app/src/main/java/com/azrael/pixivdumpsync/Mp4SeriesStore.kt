@@ -18,7 +18,7 @@ data class Mp4OrderedCandidate(val url:String,val title:String,val volume:Int,
     val state:String,val downloadId:Long?)
 
 class Mp4SeriesStore(context:Context):
-    SQLiteOpenHelper(context,"asterion_mp4_subscriptions.sqlite",null,2) {
+    SQLiteOpenHelper(context,"asterion_mp4_subscriptions.sqlite",null,3) {
     override fun onCreate(db:SQLiteDatabase){
         db.execSQL("""CREATE TABLE subscriptions(
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -33,13 +33,16 @@ class Mp4SeriesStore(context:Context):
             volume INTEGER,type TEXT NOT NULL,state TEXT NOT NULL DEFAULT 'DISCOVERED',
             updated INTEGER NOT NULL,download_id INTEGER)""")
         db.execSQL("CREATE INDEX candidate_work_state ON candidates(work_id,state)")
-        installVolumeScope(db)
+        installVolumeScope(db);Mp4VolumeLink.install(db)
     }
     private fun installVolumeScope(db:SQLiteDatabase){
         db.execSQL("CREATE INDEX IF NOT EXISTS candidate_number ON candidates(work_id,type,volume)")
         db.execSQL("CREATE TABLE IF NOT EXISTS volume_intent(work_id INTEGER NOT NULL,url TEXT PRIMARY KEY)")
     }
-    override fun onUpgrade(db:SQLiteDatabase,old:Int,next:Int){if(old<2)installVolumeScope(db)}
+    override fun onUpgrade(db:SQLiteDatabase,old:Int,next:Int){
+        if(old<2)installVolumeScope(db)
+        if(old<3)Mp4VolumeLink.install(db)
+    }
     /** Snapshot a completed manual scan, never extend it to later discoveries. */
     fun authorizeScan(work:Mp4Follow){
         val db=writableDatabase

@@ -23,8 +23,13 @@ class NexusVideoEditActivity:ComponentActivity(){
 
         fun open(context:Context,ids:List<String>,title:String,automatic:Boolean=false)=
             open(context,ids,title,automatic,false)
-        fun open(context:Context,ids:List<String>,title:String,automatic:Boolean,autoExport:Boolean){
+        fun open(context:Context,ids:List<String>,title:String,automatic:Boolean,autoExport:Boolean)=
+            openSelection(context,ids,title,emptyList(),automatic,autoExport)
+        internal fun openSelection(context:Context,ids:List<String>,title:String,locations:List<Long>,
+                                   automatic:Boolean=false,autoExport:Boolean=false){
+            require(locations.isEmpty() || locations.size==ids.size && locations.all{it>0})
             context.startActivity(Intent(context,NexusVideoEditActivity::class.java)
+                .putExtra("source_locations",locations.toLongArray())
                 .putStringArrayListExtra("sources",ArrayList(ids)).putExtra("title",title).putExtra("automatic",automatic).putExtra("auto_export",autoExport))
         }
         internal fun openCloud(context:Context,files:List<NexusFileOpen.PlaybackItem>,title:String,
@@ -130,6 +135,9 @@ class NexusVideoEditActivity:ComponentActivity(){
             return
         }
         val registeredIds=intent.getStringArrayListExtra("sources").orEmpty()
+        val registeredLocations=intent.getLongArrayExtra("source_locations")?.toList().orEmpty()
+        if(registeredLocations.isNotEmpty() && (registeredLocations.size!=registeredIds.size ||
+            registeredLocations.any{it<=0})){finish();return}
         val cloudUris=intent.getStringArrayListExtra("cloud_uris").orEmpty()
         val cloudNames=intent.getStringArrayListExtra("cloud_names").orEmpty()
         val cloudTypes=intent.getStringArrayListExtra("cloud_types").orEmpty()
@@ -148,7 +156,7 @@ class NexusVideoEditActivity:ComponentActivity(){
                 NexusAssemblyRequest(intent.getStringExtra("title").orEmpty().trim().ifBlank{"Assembled episodes"},
                     if(cloud)emptyList() else registeredIds.toList(),cloudUris.indices.map{i->
                         NexusAssemblyRequest.Remote(cloudUris[i],cloudNames[i],cloudTypes[i],cloudIdentities[i])
-                    },respectDraft=true)
+                    },respectDraft=true,locations=registeredLocations)
             } catch(e:IllegalArgumentException){
                 Toast.makeText(this,e.message?:"Cannot verify the episode order",Toast.LENGTH_LONG).show()
                 finish();return
@@ -251,6 +259,7 @@ class NexusVideoEditActivity:ComponentActivity(){
             fun report(message:String){
                 runOnUiThread{if(!isDestroyed&&!isFinishing&&!cancel.get())status.text=message}
             }
+            val locations=mutableListOf<Long>()
             val resolved=runCatching{
                 if(cloud)cloudUris.indices.map{index->
                     val stopped={cancel.get()||Thread.currentThread().isInterrupted}
@@ -259,8 +268,8 @@ class NexusVideoEditActivity:ComponentActivity(){
                     NexusVideoInputs.prepareCloud(applicationContext,android.net.Uri.parse(cloudUris[index]),
                         cloudNames[index],cloudTypes[index],cloudIdentities[index],stopped){read,total->
                         report("Reading episode "+(index+1)+" of "+cloudUris.size+" · "+read/1048576+" / "+total/1048576+" MiB")
-                    }.sha256
-                }else registeredIds
+                    }.also{locations.add(it.locationId)}.sha256
+                }else registeredIds.also{locations.addAll(registeredLocations)}
             }
             if(resolved.isFailure){
                 val problem=resolved.exceptionOrNull()?.message?:"Original unavailable"
@@ -275,7 +284,7 @@ class NexusVideoEditActivity:ComponentActivity(){
             val result=runCatching{
                 val sources=ids.mapIndexed{index,id->
                     report("Opening episode "+(index+1)+" of "+ids.size)
-                    NexusVideoExport.source(applicationContext,id,NexusVideoInputs.InputProgress{stage,bytes->
+                    NexusVideoExport.sourceAt(applicationContext,id,locations.getOrNull(index)?:0L,NexusVideoInputs.InputProgress{stage,bytes->
                         report(assemblyStageLabel(stage,index+1,ids.size)+" · "+bytes/1048576L+" MiB")
                     })
                 }
@@ -662,12 +671,13 @@ class NexusVideoEditActivity:ComponentActivity(){
         if(name.isBlank()||name.length>150){titleField.error="Enter an output title (1–150 characters)";return}
         if(!saveDraft(true)){status.text="Could not retain the exact export timeline";return}
         val reviewEvidence=reviewLog.toString()
+        val selectedLocations=rows.associate{it.source.item.sha256 to it.source.item.locationId}
         running=true;cancel.set(false);renderRows();exportButton.isEnabled=false;highlightButton.isEnabled=false;repeatsButton.isEnabled=false;cancelButton.isEnabled=true
         for(control in listOf(titleField,resolution,bitrate,codec,mute,acceptTrackSelection))control.isEnabled=false
         status.text="Preparing export…"
         worker.execute{
             val result=runCatching{
-                val item=NexusVideoExport.export(applicationContext,name,clips,profile,cancel,reviewEvidence,ownerEdit=true){percent->runOnUiThread{if(!isDestroyed)status.text="Exporting · $percent%"}}
+                val item=NexusVideoExport.export(applicationContext,name,clips,profile,cancel,reviewEvidence,ownerEdit=true,locations=selectedLocations){percent->runOnUiThread{if(!isDestroyed)status.text="Exporting · $percent%"}}
                 NexusCloudPublication.enqueueIfConnected(applicationContext,item)
                 item
             }

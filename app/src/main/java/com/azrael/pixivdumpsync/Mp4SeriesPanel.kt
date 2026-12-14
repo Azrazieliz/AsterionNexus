@@ -20,7 +20,7 @@ object Mp4SeriesPanel {
         setTextColor(ui.white);setHintTextColor(ui.secondary)
         setSingleLine(true)
     }
-    fun render(a:Activity,parent:LinearLayout,refresh:()->Unit){
+    fun render(a:Activity,parent:LinearLayout,reviewVolume:((Long)->Unit)?=null,refresh:()->Unit){
         parent.addView(ui.text(a,"MP4Directs · Follow series",19f,ui.white,true),
             ui.lp(a,12))
         val form=ui.card(a)
@@ -94,11 +94,15 @@ object Mp4SeriesPanel {
                         }.setNegativeButton("Cancel",null).show()
                 }
             },ui.lp(a,3))
+            if(reviewVolume!=null)card.addView(ui.action(a,"All volumes · Match Library copies",false){
+                reviewVolume(work.id)
+            },ui.lp(a,7))
             val candidates=Mp4SeriesStore(a).use{it.items(work.id,300)}
                 .filter{it.type==work.type && it.volume!=null &&
                     it.state!="REVIEW"}
                 .sortedWith(compareBy<Mp4Candidate>{it.volume?:Int.MAX_VALUE}
                     .thenBy{it.title}).take(14)
+            if(candidates.isNotEmpty())card.addView(ui.text(a,"Recent source links",12f,ui.secondary,true),ui.lp(a,5))
             for(hit in candidates){
                 val line=ui.row(a)
                 val label=ui.text(a,"v"+hit.volume+" · "+

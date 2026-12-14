@@ -39,6 +39,7 @@ fun NexusEpisodeAssemblyPane(onRefresh: () -> Unit) {
     var query by rememberSaveable { mutableStateOf("") }
     var page by rememberSaveable { mutableIntStateOf(0) }
     var chosen by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
+    var locations by rememberSaveable { mutableStateOf(android.os.Bundle()) }
     var starting by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf(false) }
     var libraryProblem by remember { mutableStateOf("") }
@@ -53,8 +54,13 @@ fun NexusEpisodeAssemblyPane(onRefresh: () -> Unit) {
     var checkedSelection by remember { mutableStateOf<Set<String>?>(null) }
     var availableIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     val selectionIds = chosen.toSet()
+    val pickedLocations = locations
     val selectionReady = checkedSelection == selectionIds &&
-        availableIds.containsAll(selectionIds) && selectionProblem.isBlank()
+        availableIds.containsAll(selectionIds) && selectionProblem.isBlank() &&
+        selectionIds.all { sha ->
+            val item=selected[sha]
+            item!=null && (!pickedLocations.containsKey(sha) || item.locationId==pickedLocations.getLong(sha))
+        }
     val missingSelection = checkedSelection == selectionIds &&
         !availableIds.containsAll(selectionIds)
     val busy = starting || activeJob != null
@@ -111,13 +117,16 @@ fun NexusEpisodeAssemblyPane(onRefresh: () -> Unit) {
 
     // Reordering a selection does not invalidate its identities. Newly added
     // entries retain their known names while the registry check runs.
-    LaunchedEffect(selectionIds, selectionReload) {
+    LaunchedEffect(selectionIds,pickedLocations,selectionReload) {
         checkedSelection = null
         selectionProblem = ""
         try {
             val resolved = runInterruptible(Dispatchers.IO) {
                 val registry = NexusRegistry(app)
-                selectionIds.mapNotNull { sha -> registry.find(sha)?.let { sha to it } }.toMap()
+                selectionIds.mapNotNull { sha ->
+                    val item=if(pickedLocations.containsKey(sha))registry.findLocation(pickedLocations.getLong(sha),sha) else registry.find(sha)
+                    item?.takeIf{it.mime.startsWith("video/")}?.let { sha to it }
+                }.toMap()
             }
             selected = selected.filterKeys { it in selectionIds } + resolved
             availableIds = resolved.keys
@@ -147,8 +156,8 @@ fun NexusEpisodeAssemblyPane(onRefresh: () -> Unit) {
             if (job != null && job.state.isFinished && !starting) item {
                 AssemblyStatus(job, onStop = {}, onOpen = { sha ->
                     NexusFileOpen.open(activity, NexusLibraryProvider.uriFor(activity, sha), "video/mp4", "Assembled episodes")
-                }, onReview = { episodes, reviewTitle, automatic ->
-                    NexusVideoEditActivity.open(activity, episodes, reviewTitle, automatic=automatic)
+                }, onReview = { episodes, reviewTitle, automatic, selectedLocations ->
+                    NexusVideoEditActivity.openSelection(activity,episodes,reviewTitle,selectedLocations,automatic)
                 }, onRetry = { retained -> enqueue { retained } })
             }
             item {
@@ -170,7 +179,7 @@ fun NexusEpisodeAssemblyPane(onRefresh: () -> Unit) {
                 if(plan!=null)Text(NexusEpisodeOrder.mp4Policy,style=MaterialTheme.typography.bodySmall)
             }
             if (chosen.size >= 2 && selectionReady) item {
-                NexusEpisodeStrip(NexusAssemblyRequest("Selection", chosen.toList()), 0)
+                NexusEpisodeStrip(NexusAssemblyRequest("Selection",chosen.toList(),locations=chosen.map{selected.getValue(it).locationId}),0)
             }
             items(chosen, key = { "selected:$it" }) { sha ->
                 val index = chosen.indexOf(sha)
@@ -200,6 +209,7 @@ fun NexusEpisodeAssemblyPane(onRefresh: () -> Unit) {
                             TextButton(enabled = !busy, onClick = {
                                 chosen = ArrayList(chosen).apply { remove(sha) }
                                 selected = selected - sha
+                                locations=android.os.Bundle(locations).apply{remove(sha)}
                             }) { Text("Remove") }
                         }
                     }
@@ -230,6 +240,7 @@ fun NexusEpisodeAssemblyPane(onRefresh: () -> Unit) {
                     TextButton(enabled = !busy && chosen.size < 100,
                         onClick = {
                             if (entry.sha256 !in chosen) {
+                                locations=android.os.Bundle(locations).apply{putLong(entry.sha256,entry.locationId)}
                                 selected = selected + (entry.sha256 to entry)
                                 chosen = ArrayList(chosen).apply { add(entry.sha256) }
                             }
@@ -253,7 +264,8 @@ fun NexusEpisodeAssemblyPane(onRefresh: () -> Unit) {
                     onClick = {
                         val requestedTitle = title.trim()
                         val requestedOrder = chosen.toList()
-                        enqueue { NexusAssemblyRequest(requestedTitle, requestedOrder) }
+                        val requestedLocations=requestedOrder.map{selected.getValue(it).locationId}
+                        enqueue { NexusAssemblyRequest(requestedTitle,requestedOrder,locations=requestedLocations) }
                     }) { Text("Assemble MP4") }
                 Box {
                     TextButton(enabled = chosen.isNotEmpty() && selectionReady,
@@ -261,11 +273,11 @@ fun NexusEpisodeAssemblyPane(onRefresh: () -> Unit) {
                     DropdownMenu(expanded = editing, onDismissRequest = { editing = false }) {
                         DropdownMenuItem(text = { Text("Trim and reorder") }, onClick = {
                             editing = false
-                            NexusVideoEditActivity.open(activity, chosen, title)
+                            NexusVideoEditActivity.openSelection(activity,chosen,title,chosen.map{selected.getValue(it).locationId})
                         })
                         if (chosen.size >= 2) DropdownMenuItem(text = { Text("Review repeated segments") }, onClick = {
                             editing = false
-                            NexusVideoEditActivity.open(activity, chosen, title, automatic = true)
+                            NexusVideoEditActivity.openSelection(activity,chosen,title,chosen.map{selected.getValue(it).locationId}, automatic = true)
                         })
                     }
                 }
@@ -276,7 +288,7 @@ fun NexusEpisodeAssemblyPane(onRefresh: () -> Unit) {
 
 @Composable
 internal fun AssemblyStatus(job: WorkInfo, onStop: () -> Unit, onOpen: (String) -> Unit,
-                           onReview: ((List<String>, String, Boolean) -> Unit)? = null,
+                           onReview: ((List<String>, String, Boolean,List<Long>) -> Unit)? = null,
                            onRetry: ((NexusAssemblyRequest) -> Unit)? = null) {
     val app = LocalContext.current.applicationContext
     val pin = NexusEpisodeAssemblyWorker.requestPin(job.tags)
@@ -334,16 +346,40 @@ internal fun AssemblyStatus(job: WorkInfo, onStop: () -> Unit, onOpen: (String) 
                 TextButton(onClick = onStop) { Text("Stop assembly") }
             }
             job.outputData.getString("problem")?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-            val reviewEpisodes=job.outputData.getStringArray("review_episodes")
-            val reviewTitle=job.outputData.getString("review_title")
-            if(onReview!=null&&!reviewEpisodes.isNullOrEmpty()&&!reviewTitle.isNullOrBlank()){
-                val modes by produceState<List<Boolean>?>(null,job.id){
-                    value=runInterruptible(Dispatchers.IO){
-                        NexusTimelineDrafts.saved(app,reviewEpisodes.toList()).ifEmpty{listOf(true)}
-                    }
-                }
-                modes?.forEach{automatic->
-                    TextButton(onClick={onReview(reviewEpisodes.toList(),reviewTitle,automatic)}){
+            val selectedLocations=job.outputData.getLongArray("source_locations")?.toList().orEmpty()
+            val resolvedPin=job.outputData.getString("review_order")
+            val legacyEpisodes=job.outputData.getStringArray("review_episodes")
+            if(onReview!=null && (resolvedPin!=null || !legacyEpisodes.isNullOrEmpty())){
+                // Reload exactly the checked sources, never resolve a failed
+                // cloud review by count, title or an arbitrary same-SHA copy.
+                val chosen=retained
+                val review by key(job.id,resolvedPin,chosen){produceState<Pair<NexusAssemblyRequest,List<Boolean>>?>(null){
+                    if(pin!=null && chosen==null)return@produceState
+                    try {
+                        value=runInterruptible(Dispatchers.IO){
+                            val request=if(resolvedPin!=null){
+                                require(pin==job.outputData.getString("order"))
+                                NexusAssemblyRequests.read(app,resolvedPin).also{
+                                    require(it.locations.isNotEmpty() && it.ids.isNotEmpty())
+                                }
+                            }else {
+                                require(chosen==null || chosen.cloud.isEmpty())
+                                NexusAssemblyRequest(job.outputData.getString("review_title").orEmpty(),
+                                    requireNotNull(legacyEpisodes).toList(),locations=selectedLocations)
+                            }
+                            if(chosen!=null)NexusAssemblyAdmission.requireReview(chosen,request)
+                            request to NexusTimelineDrafts.saved(app,request.ids).ifEmpty{listOf(true)}
+                        }
+                    }catch(e:CancellationException){throw e}
+                    catch(_:Exception){value=null}
+                }}
+                val ready=review
+                if(ready==null){
+                    Text("Review requires the original episode order and locations. If unavailable, reopen the selection.")
+                    if(onRetry!=null && chosen!=null)TextButton(onClick={onRetry(chosen)}){Text("Retry same order")}
+                }else ready.second.forEach{automatic->
+                    val request=ready.first
+                    TextButton(onClick={onReview(request.ids,request.title,automatic,request.locations)}){
                         Text(if(automatic)"Review timeline and tracks" else "Review manual edit and tracks")
                     }
                 }
@@ -359,7 +395,8 @@ internal fun AssemblyStatus(job: WorkInfo, onStop: () -> Unit, onOpen: (String) 
                 val selected=retained
                 val journal=job.outputData.getString("assembly_journal")
                 if(selected!=null && journal!=null)
-                    NexusEpisodeJoinPanel(journal,job.outputData.getBoolean("transcoded",false),sha,selected)
+                    NexusEpisodeJoinPanel(journal,job.outputData.getBoolean("transcoded",false),sha,selected,
+                        selectedLocations,job.outputData.getString("join_binding"))
                 TextButton(onClick = { onOpen(sha) }) { Text("Open assembled video") }
             }
         }

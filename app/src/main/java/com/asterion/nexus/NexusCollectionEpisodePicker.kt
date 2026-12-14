@@ -101,7 +101,7 @@ internal fun NexusCollectionEpisodePicker(title:String,rule:Pair<String,String>,
                 // The worker rechecks drafts after staging, including a draft saved
                 // between this decision and admission. No reviewed edits are discarded.
                 val automatic=export||modes.isEmpty()||modes.contains(true)
-                NexusVideoEditActivity.open(ctx,ids,title,automatic=automatic,autoExport=export)
+                NexusVideoEditActivity.openSelection(ctx,ids,title,order.map{it.second},automatic=automatic,autoExport=export)
                 onDismiss()
             }catch(e:CancellationException){throw e}
             catch(e:Exception){error=e.message?:"Could not prepare the selected episodes."}

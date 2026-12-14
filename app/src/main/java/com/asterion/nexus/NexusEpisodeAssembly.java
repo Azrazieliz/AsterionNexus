@@ -554,6 +554,12 @@ public final class NexusEpisodeAssembly {
     }
     public static synchronized NexusRegistry.Item assemble(Context context,String title,List<String> ids,
             ProgressListener progress,DecodedRepeatCheck decoded)throws Exception{
+        return assemble(context,title,ids,progress,Collections.emptyMap(),decoded);
+    }
+    public static synchronized NexusRegistry.Item assemble(Context context,String title,List<String> ids,
+            ProgressListener progress,Map<String,Long> locations,DecodedRepeatCheck decoded)throws Exception{
+        require(locations.isEmpty()||locations.keySet().equals(new HashSet<>(ids))&&
+            locations.values().stream().allMatch(value->value!=null&&value>0),"Incomplete selected episode locations");
         String name=title.trim();
         require(!name.isEmpty()&&name.length()<=150&&!name.contains("/")&&!name.contains("\\")&&!name.matches(".*[\\p{Cntrl}].*"),"Invalid series title");
         require(ids.size()>=2&&ids.size()<=100&&new HashSet<>(ids).size()==ids.size(),"Select 2–100 distinct episodes in order");
@@ -572,6 +578,7 @@ public final class NexusEpisodeAssembly {
         if(previous!=null){
             String state=previous.optString("state");
             requireProject(previous,projectId,name,ids,"INDEXED".equals(state)||"VERIFIED".equals(state));
+            if("INDEXED".equals(state)||"VERIFIED".equals(state))NexusVideoInputs.recheck(app,locations);
             if("INDEXED".equals(state)){
                 NexusRegistry.Item existing=registry.findSourceIdentity("nexus-assembly","device",identity);
                 if(existing!=null&&existing.sha256.equals(previous.optString("output_sha256"))&&
@@ -604,8 +611,7 @@ public final class NexusEpisodeAssembly {
                 checkpoint();
                 progress.report("checking",index+1,ids.size(),0);
                 String sha=ids.get(index);
-                NexusRegistry.Item item=registry.find(sha);
-                require(item!=null&&item.mime.startsWith("video/"),"Verified episode unavailable");
+                NexusRegistry.Item item=NexusVideoInputs.selected(app,sha,locations.getOrDefault(sha,0L));
                 final int episode=index+1;
                 // file() already verifies complete SHA-256 on disk; a second
                 // consecutive read of the same source adds latency, not proof.
@@ -741,6 +747,8 @@ public final class NexusEpisodeAssembly {
             journal(manifest,project);prepared=true;
             checkpoint();
             progress.report("saving",ids.size(),ids.size(),0);
+            NexusVideoInputs.recheck(app,locations);
+            checkpoint();
             NexusRegistry.Item result=registerPrepared(registry,identity,name,ids,output,manifest,project);
             prepared=false;return result;
         }catch(Exception e){

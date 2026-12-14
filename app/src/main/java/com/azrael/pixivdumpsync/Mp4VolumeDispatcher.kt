@@ -86,6 +86,15 @@ internal object Mp4VolumeDispatcher {
         val last=db.lastNumber(work)
         for(number in work.firstVolume..last){
             if(!AppPower.enabled(context)||Thread.currentThread().isInterrupted)return false
+            val linked=Mp4VolumeLink.find(db.readableDatabase,work,number)
+            if(linked!=null){
+                if(!Mp4VolumeLink.verified(context,db.readableDatabase,work,number,linked)){
+                    db.notice(work.id,"The linked copy for volume "+number+" changed or is unavailable. Review its Library match.")
+                    return false
+                }
+                db.consume(work.id,number)
+                continue
+            }
             val options=db.volume(work,number)
             if(options.isEmpty()){
                 db.notice(work.id,"Volume "+number+" is missing. Later volumes are held in order.")
@@ -144,6 +153,25 @@ internal object Mp4VolumeDispatcher {
         return false
     }
 
+    /** An explicit edition change has no network side effect besides reading
+     * the chosen original. Checking the order is a separate owner action. */
+    fun changeMatch(ctx:Context,work:Mp4Follow,number:Int,shown:Mp4VolumeLink?,
+                    selected:com.asterion.nexus.NexusBookChoice?){
+        check(workers.add(work.id)){"This series is being checked. Try again shortly."}
+        try{Mp4SeriesStore(ctx).use{Mp4VolumeLink.change(ctx,it,work,number,shown,selected)}}
+        finally{workers.remove(work.id)}
+    }
+    fun checkOrder(ctx:Context,work:Mp4Follow){
+        check(AppPower.enabled(ctx)){"Resume transfers to check the series"}
+        check(workers.add(work.id)){"This series is being checked. Try again shortly."}
+        try{
+            Mp4SeriesStore(ctx).use{db->
+                check(db.list().singleOrNull{it.id==work.id}==work){"Refresh this series first"}
+                runOrdered(ctx,db,work)
+            }
+        }finally{workers.remove(work.id)}
+    }
+
     /** The UI calls this for precisely one displayed failed row. Never erase
      * another transfer's claim or restart unrelated paused subscriptions. */
     fun retry(context:Context,shown:Mp4Follow,hit:Mp4Candidate):Boolean{
@@ -153,7 +181,7 @@ internal object Mp4VolumeDispatcher {
         try{
             Mp4SeriesStore(context).use{db->
                 val work=db.list().singleOrNull{it.id==shown.id}?:return false
-                if(work!=shown||db.transferring(work)!=null)return false
+                if(work!=shown||db.transferring(work)!=null||Mp4VolumeLink.find(db.readableDatabase,work,number)!=null)return false
                 val row=db.volume(work,number).singleOrNull{it.url==hit.url&&it.state=="FAILED"&&it.title==hit.title}
                     ?:return false
                 CrossSourceDedup(context).use{dedup->

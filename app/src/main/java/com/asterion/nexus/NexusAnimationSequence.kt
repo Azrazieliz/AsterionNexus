@@ -212,7 +212,7 @@ internal object NexusAnimationSequence {
                         val count=used.size/stride
                         previous=keys.prior(previous,used)
                         plates.update(used)
-                        val camera=shot.camera(offset,count)
+                        val camera=shot.camera(offset,count,stage?.target)
                         val surface=mesh?.project(base,camera,signal,::invoke,report)
                         val projection=invoke(camera.put("plates",hex(used)).put("layers",stage?.input)
                             .put("surface",surface))

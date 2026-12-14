@@ -348,6 +348,20 @@ Each placement has `delivery` and `kind`. Only these extra fields are allowed:
   origins invented/inferred/observed, blend over/screen, ease boolean. Ordered
   keys are [frame,x,y,z,height,rollDegrees,opacity] beginning at local frame 0.
   Matte is empty or an outline of normalized source [u,v] pairs.
+  Optional `joint={parent,socket,pivot,bindHeight}` attaches one staged
+  layer to another. Parent is its layer UUID in the same cut. Socket and
+  pivot are [u,v] in the **original** parent and child art respectively,
+  with [0,0] at upper left. BindHeight is the positive reference height
+  of the parent; retain it through cuts. At each frame E04 solves in
+  parent-first order, positioning the child's pivot at the parent's socket
+  with the same depth and inheriting roll. Child height is multiplied by
+  parent world height / bindHeight. Its own roll is relative, opacity is
+  independent, and its free translation and depth are parked until detach.
+  Stack order still decides ties. Cycles, missing parents or a tracking
+  ancestry inconsistent with the placed art fail. Evidence for each hinge
+  records frame count, first and last world socket and peak positional
+  rounding residual, including hidden samples, before any repair mask.
+  This is a planar cutout rig, not inferred anatomy, skin weights or support.
 * `writing` (E07): `shot`, `parameters={section}` with the one-based
   section from a **sectioned** Writing receipt. Older text-only deliveries
   are still readable but cannot be used as passage selectors. Use a new
