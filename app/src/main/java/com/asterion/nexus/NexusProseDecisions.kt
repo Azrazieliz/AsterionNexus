@@ -10,7 +10,11 @@ import java.security.MessageDigest
  * never changes the original bytes, the previous draft, or the engine's
  * technical result. Acceptance covers the exact captured wording only. */
 internal class NexusProseDecisions(context: Context, private val selected: Uri,
-                                  private val pdfPage: Int = -1, private val chapter: String? = null) {
+                                  private val pdfPage: Int = -1, private val chapter: String? = null,
+                                  private val plainPage: TextPage? = null) {
+    data class TextPage(val number:Int,val count:Int,val direct:LongArray?)
+    data class ReaderTarget(val item:NexusRegistry.Item,val chapter:String?=null,val pdfPage:Int=-1,
+                            val textStart:Long=-1L)
     private val app = context.applicationContext
     private val registry = NexusRegistry(app)
     private val lore = NexusLoreStore(app)
@@ -25,7 +29,8 @@ internal class NexusProseDecisions(context: Context, private val selected: Uri,
     data class Pairing(val original: NexusRegistry.Item, val draft: NexusRegistry.Item)
     data class Passage(
         val part: Int, val sequence: Int, val member: String, val key: String,
-        val original: String, val english: String, val pending: String?, val decision: String
+        val original: String, val english: String, val pending: String?, val decision: String,
+        val paragraph: NexusTextBlocks.Span? = null
     )
     data class Page(
         val edition: Edition, val books: Pairing, val passage: Passage, val current: Boolean,
@@ -160,6 +165,14 @@ internal class NexusProseDecisions(context: Context, private val selected: Uri,
                 "AND (s.part,s.sequence) $relation (?,?)"
             }
             Move.READER -> when {
+                e.mime=="text/plain" && plainPage!=null -> {
+                    val bounds=plainPage.direct ?: NexusBookIndex(app).completedPlainBounds(sha,plainPage.count,plainPage.number)
+                    if(bounds.size!=2||bounds[1]<=bounds[0])return null
+                    val side=if(sha==e.source)"source" else "draft"
+                    args.add(bounds[1].toString())
+                    args.add(bounds[0].toString())
+                    "AND t."+side+"_char<? AND t."+side+"_end>?"
+                }
                 e.mime=="application/pdf" && sha==e.source && pdfPage>=0 -> {
                     args.add(pdfPage.toString()); "AND s.part=?"
                 }
@@ -177,7 +190,9 @@ internal class NexusProseDecisions(context: Context, private val selected: Uri,
         }
         val order = if (step==Move.PREVIOUS) "DESC" else "ASC"
         return db.rawQuery("""SELECT s.part,s.sequence,s.member,s.address,s.original,s.english,
-            x.english,d.decision FROM prose_segments s
+            x.english,d.decision,t.source_first,t.source_after,t.source_char,t.source_end,
+            t.draft_first,t.draft_after,t.draft_char,t.draft_end FROM prose_segments s
+            LEFT JOIN prose_text_offsets t ON t.run=s.run AND t.part=s.part
             LEFT JOIN prose_decisions d ON d.id=(SELECT MAX(p.id) FROM prose_decisions p
               WHERE p.run=s.run AND p.draft=? AND p.address=s.address)
             LEFT JOIN prose_edits x ON x.id=(SELECT MAX(t.id) FROM prose_edits t
@@ -187,11 +202,35 @@ internal class NexusProseDecisions(context: Context, private val selected: Uri,
             if (!c.moveToFirst()) null else {
                 val p = Passage(c.getInt(0),c.getInt(1),c.getString(2),c.getString(3),c.getString(4),
                     c.getString(5),c.getString(6)?.takeIf { it.isNotBlank() && it != c.getString(5) },
-                    c.getString(7).orEmpty())
+                    c.getString(7).orEmpty(),if(c.isNull(8))null else NexusTextBlocks.Span(
+                        NexusTextBlocks.Position(c.getLong(8),c.getLong(10)),
+                        NexusTextBlocks.Position(c.getLong(9),c.getLong(11)),
+                        NexusTextBlocks.Position(c.getLong(12),c.getLong(14)),
+                        NexusTextBlocks.Position(c.getLong(13),c.getLong(15))))
                 check(p.part in 0 until e.parts && p.sequence>=0 &&
                     p.key==NexusProseReview.address(e.source,e.language,p.part,p.member,p.sequence,p.original))
                 p
             }
+        }
+    }
+
+    /** An alignment is a navigation hint for a currently linked copy,
+     * not a grant. Rejoin the edition and occurrence at the point of use. */
+    fun target(page:Page,original:Boolean):ReaderTarget {
+        val e=page.edition
+        val pairing=resolve(e,page.books)
+        val item=if(original)pairing.original else pairing.draft
+        val p=useDb{db->checkNotNull(passage(db,e,page.passage,Move.HERE))}
+        check(p.key==page.passage.key&&p.original==page.passage.original&&p.english==page.passage.english)
+        return when(e.mime){
+            "text/plain" -> {
+                val span=p.paragraph
+                ReaderTarget(item,textStart=if(span==null)-1L else if(original)span.origin.chars else span.draft.chars)
+            }
+            "application/pdf" -> if(original)ReaderTarget(item,pdfPage=p.part)
+                else ReaderTarget(item,chapter="EPUB/page-"+p.part+".xhtml")
+            "application/epub+zip" -> ReaderTarget(item,chapter=p.member)
+            else -> ReaderTarget(item)
         }
     }
 

@@ -34,6 +34,7 @@ class MainActivity : Activity() {
         java.util.concurrent.ArrayBlockingQueue<Runnable>(PAGE),java.util.concurrent.ThreadPoolExecutor.DiscardPolicy())
     private val catalogPool=Executors.newSingleThreadExecutor()
     private var siteSource:String?=null
+    private var shownRegistration:SourceEntity?=null
     private var sourcePage=0
     private var seek:GalleryDb.GallerySeek?=null
     @Volatile private var revision=0L
@@ -166,7 +167,7 @@ class MainActivity : Activity() {
     }
 
     private fun directory(){
-        siteFilter=null;siteSource=null;seek=null
+        siteFilter=null;siteSource=null;shownRegistration=null;seek=null
         page=Page.LIBRARY;pageOffset=directoryOffset
         renderCurrent()
     }
@@ -272,6 +273,7 @@ class MainActivity : Activity() {
 
     private fun renderLibrary(){
         val version=revision
+        shownRegistration=null
         val chosen=siteFilter;val provider=siteSource;val boundary=seek
         panel.addView(ui.text(this,"Reading saved websites…",14f,ui.secondary),ui.lp(this,12))
         catalogPool.execute{
@@ -357,6 +359,7 @@ class MainActivity : Activity() {
     }
 
     private fun renderDetail(entity:EntityRecord,data:Snapshot){
+        shownRegistration=GalleryRequestScope.saved(entity)
         val domain = runCatching { java.net.URI(entity.canonicalUrl).host.orEmpty() }
             .getOrDefault(entity.source.wireName)
         heading(entity.displayName, domain)
@@ -694,7 +697,7 @@ class MainActivity : Activity() {
             val result = runCatching { LegacySourceImporter(this).importSites(uri) }
             runOnUiThread {
                 result.onSuccess { count ->
-                    siteFilter=null;siteSource=null;seek=null
+                    siteFilter=null;siteSource=null;shownRegistration=null;seek=null
                     renderEntities()
                     Toast.makeText(this, "Imported $count site entries. Old image records remain in the former app.", Toast.LENGTH_LONG).show()
                 }.onFailure { error ->
@@ -713,19 +716,24 @@ class MainActivity : Activity() {
             Toast.makeText(this,"Resume Nexus before syncing",Toast.LENGTH_LONG).show();return
         }
         val target=siteFilter
-        if(target!=null&&siteSource==null){
+        val displayed=shownRegistration
+        val provider=siteSource
+        if(target!=null&&(displayed==null||displayed.source.wireName!=provider||displayed.stableId!=target)){
             Toast.makeText(this,"Reopen the saved website before syncing",Toast.LENGTH_LONG).show();return
         }
         if(validating)return
-        val request=GalleryRequestLedger.Request(mode,target,siteSource=if(target==null)null else siteSource)
         val version=revision
         validating=true
         catalogPool.execute{
             val eligible=runCatching{
                 GalleryDb(applicationContext).use{db->
-                    db.listEntities().any { entity->
-                        if(target!=null)entity.entityId==target&&entity.source.wireName==request.siteSource
-                        else entity.selected&&when(mode){
+                    val all=db.listEntities()
+                    if(target!=null){
+                        val shown=checkNotNull(displayed)
+                        GalleryRequestScope.exact(all,target,SiteControls.key(shown.canonicalUrl),provider)
+                            ?.takeIf{it.canonicalUrl==shown.canonicalUrl&&it.kind==shown.kind}
+                    }else all.firstOrNull { entity->
+                        entity.selected&&when(mode){
                             SyncMode.LIVE->entity.liveEnabled&&SiteControls.sync(applicationContext,entity.canonicalUrl)
                             SyncMode.BACKFILL->SiteControls.backfill(applicationContext,entity.canonicalUrl)
                         }
@@ -737,17 +745,13 @@ class MainActivity : Activity() {
                 if(isFinishing||isDestroyed||version!=revision)return@runOnUiThread
                 when {
                     eligible.isFailure->Toast.makeText(this,"Could not check saved websites. Retry when available.",Toast.LENGTH_LONG).show()
-                    eligible.getOrNull()!=true->Toast.makeText(this,
-                        if(target!=null)"This website is no longer available."
+                    eligible.getOrNull()==null->Toast.makeText(this,
+                        if(target!=null)"The selected website changed or is no longer available. Reopen it before syncing."
                         else "Select a saved website with the corresponding bulk option first.",Toast.LENGTH_LONG).show()
                     !com.azrael.pixivdumpsync.AppPower.enabled(this)->Toast.makeText(this,"Resume Nexus first",Toast.LENGTH_SHORT).show()
                     else->runCatching{
-                        if(request.targeted)GalleryRequestLedger.remember(this,request)
-                        checkNotNull(startForegroundService(Intent(this,SyncForegroundService::class.java)
-                            .setAction(SyncForegroundService.ACTION_START)
-                            .putExtra(SyncForegroundService.EXTRA_MODE,mode.name)
-                            .putExtra(SyncForegroundService.EXTRA_SITE_ID,target)
-                            .putExtra(SyncForegroundService.EXTRA_SITE_SOURCE,request.siteSource)))
+                        val exact=if(target==null)null else GalleryRequestScope.saved(checkNotNull(eligible.getOrThrow()))
+                        GalleryRequestLedger.launch(this,mode,exact)
                     }.onSuccess{Toast.makeText(this,"Request sent · follow progress in Transfers",Toast.LENGTH_SHORT).show()}
                      .onFailure{Toast.makeText(this,"Gallery sync could not start. Check Downloads.",Toast.LENGTH_LONG).show()}
                 }

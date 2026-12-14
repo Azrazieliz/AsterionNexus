@@ -1,0 +1,71 @@
+package com.asterion.nexus
+
+import android.net.Uri
+import android.os.Bundle
+import android.os.CancellationSignal
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.*
+
+class NexusIdentificationEvidenceActivity:ComponentActivity(){
+    override fun onCreate(savedInstanceState:Bundle?){
+        super.onCreate(savedInstanceState)
+        val pin=runCatching{NexusPrivateReviewSource.parse(this,requireNotNull(intent.data))}.getOrNull()
+        if(pin==null||pin.profile!="E08"||pin.kind!="integrated"){finish();return}
+        setContent{NexusSkin{Evidence(pin,intent.getStringExtra("project").orEmpty())}}
+    }
+    @Composable private fun Evidence(pin:NexusPrivateReviewSource.Binding,project:String){
+        val scope=rememberCoroutineScope()
+        val permit=intent.getStringExtra(NexusMeasuredProduction.EXTRA)
+        var brief by remember{mutableStateOf("")}
+        var image by remember{mutableStateOf<Uri?>(null)}
+        var status by remember{mutableStateOf("")}
+        var job by remember{mutableStateOf<CancellationSignal?>(null)}
+        val pick=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
+            if(uri!=null){image=uri;status=""}
+        }
+        DisposableEffect(Unit){onDispose{job?.cancel()}}
+        Surface{Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(18.dp),
+            verticalArrangement=Arrangement.spacedBy(12.dp)){
+            TextButton(onClick={finish()}){Text("‹  Identification")}
+            Text("Inspect an original",style=MaterialTheme.typography.headlineSmall)
+            Text(pin.revision.take(12)+" · "+if(project.isBlank())"Independent" else "Selected project",style=MaterialTheme.typography.labelMedium)
+            if(permit!=null)Text("Reviewed route · visible support, spatial relations and whole-image Character comparisons only.")
+            Text("Choose a PNG, JPEG or WebP. The original stays intact. Compare only with already approved references. Neither a visual match nor a missing match establishes identity.")
+            OutlinedButton(enabled=job==null,onClick={pick.launch(arrayOf("image/png","image/jpeg","image/webp"))}){
+                Text(if(image==null)"Choose an original" else "Replace selected original")
+            }
+            OutlinedTextField(brief,{brief=it},enabled=job==null,label={Text("What should be observed?")},minLines=2,modifier=Modifier.fillMaxWidth())
+            if(status.isNotBlank())Text(status,color=MaterialTheme.colorScheme.primary)
+            if(job!=null)TextButton(onClick={job?.cancel()}){Text("Stop observation")}
+            else Button(enabled=image!=null&&brief.isNotBlank(),onClick={
+                val selected=checkNotNull(image)
+                val prompt=brief.trim()
+                val signal=CancellationSignal()
+                status="Examining the selected original…"
+                job=signal
+                scope.launch{
+                    try{
+                        status=withContext(Dispatchers.IO){
+                            NexusIdentificationEvidence.observe(applicationContext,pin,project,selected,prompt,permit,signal)
+                        }
+                    }catch(cancel:CancellationException){throw cancel}
+                    catch(e:Exception){status=if(signal.isCanceled)"Observation interrupted." else e.message?:"Observation unavailable"}
+                    finally{job=null}
+                }
+            }){Text("Inspect and save evidence")}
+            TextButton(onClick={startActivity(NexusExecutableResultsActivity.intent(this@NexusIdentificationEvidenceActivity,"E08",project))}){
+                Text("Review saved evidence")
+            }
+        }}
+    }
+}

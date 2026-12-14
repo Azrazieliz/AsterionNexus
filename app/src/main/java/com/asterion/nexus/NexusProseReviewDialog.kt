@@ -29,6 +29,12 @@ internal class NexusProseReviewDialog(private val activity: Activity, private va
         store = NexusProseDecisions(activity,uri,pdfPage,chapter)
         show()
     }
+    fun showText(number:Int,count:Int,bounds:LongArray?) {
+        readerAnchor=true
+        store=NexusProseDecisions(activity,uri,plainPage=NexusProseDecisions.TextPage(number,count,bounds?.clone()))
+        show()
+    }
+
     private val worker = Executors.newSingleThreadExecutor()
     private val closed = AtomicBoolean(false)
     private val panel = LinearLayout(activity).apply {
@@ -161,6 +167,10 @@ internal class NexusProseReviewDialog(private val activity: Activity, private va
         else if (!page.policyMatches) note("Terminology changed. Prepare a fresh draft from the original.")
         else if (page.hasChanges) note("Corrections are saved separately until you prepare a new draft.")
         note(p.member+" · "+(p.part+1)+" / "+e.parts+" · Passage "+(p.sequence+1),true)
+        p.paragraph?.let { span->
+            note("Paragraph range in UTF-8 bytes\nOriginal "+span.origin.bytes+"–"+(span.sourceEnd.bytes-1)+
+                " · Draft "+span.draft.bytes+"–"+(span.draftEnd.bytes-1))
+        }
         note(p.original)
         note(when (p.decision) {
             "reviewed" -> "English · reviewed"
@@ -215,15 +225,31 @@ internal class NexusProseReviewDialog(private val activity: Activity, private va
         button("Previous passage") { move(Move.PREVIOUS) }
         button("Next passage") { move(Move.NEXT) }
         if (page.reviewed<e.total) button("First outstanding passage") { move(Move.UNREVIEWED) }
-        fun open(item: NexusRegistry.Item) {
-            val handled = runCatching {
-                NexusFileOpen.openNative(activity,NexusLibraryProvider.uriForItem(activity,item),
-                    item.mime,item.displayName,-1L)
-            }.getOrDefault(false)
-            if (!handled) toast("No native reader is available for this edition.")
+        fun open(original:Boolean) = unchanged {
+            runWorker({store.target(page,original)}){target->
+                val item=target.item
+                val handled=runCatching {
+                    val uri=NexusLibraryProvider.uriForItem(activity,item)
+                    if(target.textStart<0&&target.pdfPage<0&&target.chapter==null)
+                        NexusFileOpen.openNative(activity,uri,item.mime,item.displayName,-1L)
+                    else {
+                        val intent=android.content.Intent(activity,NexusReaderActivity::class.java)
+                            .setDataAndType(uri,item.mime)
+                            .putExtra("title",item.displayName)
+                            .putExtra("reader_selected_identity",item.sha256)
+                            .putExtra("review_text_start",target.textStart)
+                            .putExtra("review_pdf_page",target.pdfPage)
+                            .putExtra("review_member",target.chapter)
+                            .addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        activity.startActivity(intent)
+                        true
+                    }
+                }.getOrDefault(false)
+                if(!handled)toast("No native reader is available for this edition.")
+            }
         }
-        button("Read original") { open(page.books.original) }
-        button("Read English draft") { open(page.books.draft) }
+        button("Read original") { open(true) }
+        button("Read English draft") { open(false) }
         button("All linked editions") { unchanged { editions() } }
         scroll.scrollTo(0,0)
     }

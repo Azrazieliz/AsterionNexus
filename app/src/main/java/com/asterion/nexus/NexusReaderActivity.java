@@ -647,8 +647,14 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
             if(canonicalSha!=null&&current>=0&&(mode==0||mode==1||mode==3||
                 (mode==4&&"text/plain".equals(getIntent().getType()))))
                 menu.getMenu().add("Review translation").setOnMenuItemClickListener(item->{
-                    String member=mode==0&&book!=null?book.chapterMember(current):null;
-                    new NexusProseReviewDialog(this,source).showAt(mode==1?current:-1,member);
+                    NexusProseReviewDialog review=new NexusProseReviewDialog(this,source);
+                    if(mode==4){
+                        try{review.showText(current,count,indexedPlain?null:NexusBookIndex.plainBounds(plainText,current));}
+                        catch(IOException changed){android.widget.Toast.makeText(this,"Reopen this text page to review its wording.",android.widget.Toast.LENGTH_SHORT).show();}
+                    }else{
+                        String member=mode==0&&book!=null?book.chapterMember(current):null;
+                        review.showAt(mode==1?current:-1,member);
+                    }
                     return true;
                 });
             if(canonicalSha!=null&&current>=0&&(mode==2||mode==6)&&
@@ -702,6 +708,41 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
         web.getSettings().setTextZoom(textScale);
         restoreChapter=current;restoreFraction=previous;
         display(current);
+    }
+
+    /** Resolve a linked prose address against the *opened* original.
+     * A repeated spine entry is ambiguous; do not choose one at random. */
+    private int reviewTarget()throws IOException{
+        if(mode==1){
+            int page=getIntent().getIntExtra("review_pdf_page",-1);
+            return page>=0&&page<count?page:-1;
+        }
+        if(mode==0&&book!=null){
+            String member=getIntent().getStringExtra("review_member");
+            if(member==null||member.isBlank())return -1;
+            int found=-1;
+            for(int i=0;i<count;i++){
+                String exact=book.chapterMember(i);
+                if(exact!=null&&member.equals(java.text.Normalizer.normalize(exact,java.text.Normalizer.Form.NFC))){
+                    if(found>=0)return -1;
+                    found=i;
+                }
+            }
+            return found;
+        }
+        if(mode==4&&"text/plain".equals(getIntent().getType())){
+            long offset=getIntent().getLongExtra("review_text_start",-1L);
+            if(offset<0||offset/NexusBookIndex.PLAIN_PAGE>=count)return -1;
+            int estimated=(int)(offset/NexusBookIndex.PLAIN_PAGE);
+            // A pair split at the nominal page break is carried to the
+            // next page. Confirm actual bounds; never clamp to a nearby page.
+            for(int i=estimated;i<count&&i<=estimated+1;i++){
+                long[] range=indexedPlain?new NexusBookIndex(this).completedPlainBounds(canonicalSha,count,i):
+                    NexusBookIndex.plainBounds(plainText,i);
+                if(offset>=range[0]&&offset<range[1])return i;
+            }
+        }
+        return -1;
     }
 
     private void initialize(String password){
@@ -817,6 +858,10 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                 else bookmark=registry.bookmark(canonicalSha);
             }
             int requested=restoredSession?(restoredRevision!=null&&(restoredMode<0||restoredMode==mode)?restoredPage:-1):getIntent().getIntExtra("chapter",-1);
+            boolean reviewed=!restoredSession&&canonicalSha!=null&&canonicalSha.equals(selected)&&
+                getIntent().hasExtra("review_text_start");
+            if(reviewed)requested=reviewTarget();
+            final boolean unavailableReview=reviewed&&requested<0;
             if((scopedCloud&&cloudRevision==null)||(canonicalSha==null&&!scopedCloud&&deviceRevision==null))requested=-1;
             if(cloudRevision!=null){
                 var currentBinding=NexusPlaybackHistory.bind(getApplicationContext(),
@@ -832,6 +877,8 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
             runOnUiThread(()->{
                 if(readerClosed||isDestroyed())return;
                 initializing=false;ready=true;
+                if(unavailableReview)android.widget.Toast.makeText(this,
+                    "No unique reading page for this entry. Opened the book normally.",android.widget.Toast.LENGTH_LONG).show();
                 textScale=Math.max(80,Math.min(180,getPreferences(Context.MODE_PRIVATE).getInt(sourceKey+":text-scale",100)));
                 web.getSettings().setTextZoom(textScale);
                 boolean bound=canonicalSha!=null||cloudRevision!=null||deviceRevision!=null;
@@ -851,7 +898,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                 if(restoredSession&&restoredBound&&restoredPage==initial&&restoredTextFraction>=0&&!rasterMode()){
                     restoreChapter=initial;restoreFraction=restoredTextFraction;
                 }else if(useBookmark){restoreChapter=initial;restoreFraction=initialBookmark.fraction;}
-                else if(!selectedMatch&&!rasterContinuous()&&samePosition){
+                else if(!selectedMatch&&(!reviewed||unavailableReview)&&!rasterContinuous()&&samePosition){
                     restoreChapter=initial;restoreFraction=preferences.getFloat(sourceKey+":scroll-fraction",0f);
                 }
                 updateLayoutControls();

@@ -123,7 +123,8 @@ internal object NexusImprovementCampaign {
         }
     }
     fun begin(c:Context,profile:String,follow:Boolean,settings:JSONObject,signal:CancellationSignal,
-              background:Boolean=false):String {
+              background:Boolean=false,preparationLimit:Long?=null):String {
+        preparationLimit?.let{NexusCreatorSpans.range(it)}
         var nextId=""
         val result=store.learningLease(c,profile){
             transaction(c,profile){file,old->
@@ -139,6 +140,7 @@ internal object NexusImprovementCampaign {
                     .put("created",System.currentTimeMillis()).put("origin",origin).put("settings",p.copy(settings))
                     .put("follow",follow).put("round",1).put("maximumMeasureBytes",NexusCampaignMeasures.MAX)
                     .put("background",background)
+                if(preparationLimit!=null)state.put("preparationPeakBytes",preparationLimit)
                 nextId=state.getString("id")
                 signal.throwIfCanceled()
                 save(file,state,"ready","Baseline "+baseline.binding.revision.take(12)+
@@ -262,6 +264,26 @@ internal object NexusImprovementCampaign {
         s.getString("request")==learned.optString("requestSha256")&&s.getString("approval")==learned.optString("approvalBinding")&&
         s.getLong("storage")==learned.optLong("maximumStorageBytes")&&s.getString("comparison")==learned.optString("comparison")&&
         s.getJSONObject("origin").getString("parent")==learned.optString("parentCheckpoint")&&learned.optBoolean("complete")
+
+    /** Automatic preparation must honor the same signed limit from every
+     * entry point, including completed acquisition and opening the workspace. */
+    fun preparation(c:Context,profile:String,learned:JSONObject,signal:CancellationSignal):NexusEditionEstimate.Suggestion?{
+        val grant=transaction(c,profile){_,row->
+            val s=current(row)?:return@transaction null
+            if(!matches(s,learned)||!s.has("preparationPeakBytes"))return@transaction null
+            live(s);origin(c,s)
+            NexusCreatorSpans.range(s.getLong("preparationPeakBytes")) to
+                s.getJSONObject("origin").optString("interpreter").takeIf{it.isNotEmpty()}
+        }?:return null
+        val measured=NexusEditionEstimate.inspect(c,profile,learned.getString("checkpointSha256"),signal)
+        require(measured.limits.peak<=grant.first){
+            "The signed checkpoint needs more space than this campaign approved. Review edition preparation limits."
+        }
+        require(measured.basis.resolver==grant.second){
+            "The pinned Writing interpreter changed. No estimate or approval was transferred."
+        }
+        return measured
+    }
 
     // Campaigns compare just once under the verified release outcome, rather
     // than spending the same development budget before and after qualification.
@@ -472,6 +494,7 @@ internal fun NexusImprovementCampaignUi(profile:String){
     var state by remember(profile){mutableStateOf<NexusImprovementCampaign.Status?>(null)}
     var follow by remember(profile){mutableStateOf(false)}
     var background by remember(profile){mutableStateOf(false)}
+    var prepMiB by remember(profile){mutableStateOf("")}
     var expanded by remember(profile){mutableStateOf(false)}
     var operation by remember(profile){mutableStateOf<CancellationSignal?>(null)}
     var message by remember(profile){mutableStateOf("")}
@@ -515,11 +538,14 @@ internal fun NexusImprovementCampaignUi(profile:String){
         Text("If exactly one controlled intervention is supported, archive the failed trial and select that refinement or expansion. Allow one follow-up round with fresh approval. Originals and one-use optimizer settings are not reused.")
         Switch(checked=background,onCheckedChange={background=it})
         Text("Continue signed preparation, comparison and monitoring while charging. Nexus will not choose originals, train from an interrupted source selection or act as your independent reviewer in the background.")
-        Button(onClick={
+        OutlinedTextField(prepMiB,{prepMiB=it.take(10)},label={Text("Optional edition preparation limit (MiB)")},
+            supportingText={Text("Authorize this campaign to estimate and prepare one candidate at a time within this storage limit. Learned bytes, the current edition and Writing are checked again before use. Leave blank for standard preparation.")})
+        val prepLimit=NexusCreatorSpans.fromMiB(prepMiB)
+        Button(enabled=prepMiB.isBlank()||prepLimit!=null,onClick={
             val options=NexusLearningExperiment.settings(profile)
             val retry=follow
             val unattended=background
-            run{campaign.begin(c,profile,retry,options,it,unattended)}
+            run{campaign.begin(c,profile,retry,options,it,unattended,prepLimit)}
         }){Text("Authorize bounded campaign")}
     }
     if(message.isNotEmpty()&&message!=current?.message)Text(message)

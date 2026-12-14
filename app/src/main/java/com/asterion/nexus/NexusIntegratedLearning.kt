@@ -150,7 +150,7 @@ internal object NexusIntegratedLearning {
     }
 
     fun reconcile(c: Context, profile: String, signal: CancellationSignal,
-                  allowance:NexusPhoneBudget.Edition=NexusPhoneBudget.Edition(MAX_SOURCE,MAX_CANDIDATE),
+                  allowance:NexusPhoneBudget.Edition?=null,
                   expectedCheckpoint:String?=null,
                   measured:NexusEditionEstimate.Basis?=null) {
         val learned=checkpoint(c,profile)?:return
@@ -177,9 +177,12 @@ internal object NexusIntegratedLearning {
                     }
                     return
                 }
+                val proposed=if(allowance==null)NexusImprovementCampaign.preparation(c,profile,learned,signal)else null
+                val limits=allowance?:proposed?.limits?:NexusPhoneBudget.Edition(MAX_SOURCE,MAX_CANDIDATE)
+                val basis=measured?:proposed?.basis
                 val resolver=if(profile=="E07")null else NexusIntegratedExecutables.operationalJournal(c,"E07")
-                measured?.checkSource(profile,digest,resolver?.getString("checkpointSha256"))
-                if(measured!=null)measured.checkParent(NexusIntegratedExecutables.preparationHead(c,profile)?.sha)
+                basis?.checkSource(profile,digest,resolver?.getString("checkpointSha256"))
+                if(basis!=null)basis.checkParent(NexusIntegratedExecutables.preparationHead(c,profile)?.sha)
                 if(profile!="E07"&&resolver==null){
                     NexusIntegratedExecutables.learning(c,profile,learned.getString("job"),"learned",
                         "Checkpoint retained. Waiting for the integrated Writing interpreter’s learned state.",learned)
@@ -199,28 +202,28 @@ internal object NexusIntegratedLearning {
                     val unusedTarget=File(dir,"internal-state.asterion")
                     try {
                         NexusPhoneBudget.ready(c,signal)
-                        if(allowance.memory>NexusResidentBudget.capacity(c))throw NexusResidentBudget.MemoryPressure()
-                        val sourceRoom=allowance.sourceRoom(dir)
+                        if(limits.memory>NexusResidentBudget.capacity(c))throw NexusResidentBudget.MemoryPressure()
+                        val sourceRoom=limits.sourceRoom(dir)
                         val scope=if(writing==null)null else JSONObject()
                             .put("schema",if(profile=="E09")"asterion.integrated-creator-initialization/1" else "asterion.initial-native-genesis-pair-lowering/1")
                             .put("target",member(target)).put("resolver",member(writing))
                             .put("hostSpkiPin",target.signer).put("operatorSpkiPin",NexusGenesisInput.sha(operator.encoded))
                             .put("namespace",namespace).put("authorityEpoch",epoch)
-                            .put("maximumSourceBytes",allowance.source).put("heldOutSha256",JSONArray())
+                            .put("maximumSourceBytes",limits.source).put("heldOutSha256",JSONArray())
                             .put("notBeforeUtcMs",epoch).put("expiresAtUtcMs",epoch+600000L)
                         val rawScope=scope?.let{p.utf8(p.canonical(it).replace("\\/","/"))}
                         val signature=rawScope?.let(NexusExecutableKeys::sign)
                         var nextResourceCheck=0L
-                        val packed=NexusEditionPack.write(source,allowance.source,sourceRoom,allowance.memory,{
+                        val packed=NexusEditionPack.write(source,limits.source,sourceRoom,limits.memory,{
                             signal.throwIfCanceled()
                             val now=android.os.SystemClock.elapsedRealtime()
                             if(now>=nextResourceCheck){
                                 NexusPhoneBudget.ready(c,signal)
-                                require(NexusPhoneBudget.spendable(dir)>=allowance.candidate){"Candidate reserve changed"}
+                                require(NexusPhoneBudget.spendable(dir)>=limits.candidate){"Candidate reserve changed"}
                                 nextResourceCheck=now+2000
                             }
                         }){bounded->
-                            if(writing==null)target.lower(namespace,epoch,allowance.source,null,bounded)
+                            if(writing==null)target.lower(namespace,epoch,limits.source,null,bounded)
                                 else if(profile=="E09")target.lowerOperationalCreator(writing,checkNotNull(rawScope),checkNotNull(signature),operator,bounded)
                                 else target.lowerPair(writing,checkNotNull(rawScope),checkNotNull(signature),operator,bounded)
                         }
@@ -237,7 +240,7 @@ internal object NexusIntegratedLearning {
                         }
                         val public=NexusExecutableKeys.publicKey(c)
                         val baseline=NexusIntegratedExecutables.current(c,profile,signal)
-                        measured?.checkParent(baseline?.binding?.sha)
+                        basis?.checkParent(baseline?.binding?.sha)
                         val old=baseline?.takeIf{it.binding.namespace==namespace}
                         val inheritedTrust=old?.admission?.trust?.let(p::copy)?:JSONObject()
                         val trusted=inheritedTrust.optJSONObject("trustedKeys")?:JSONObject()
@@ -245,16 +248,16 @@ internal object NexusIntegratedLearning {
                         val epochs=inheritedTrust.optJSONObject("minimumEpochs")?:JSONObject()
                         epochs.put(namespace,epochs.optLong(namespace,epoch))
                         val opening=inheritedTrust.put("trustedKeys",trusted).put("minimumEpochs",epochs)
-                            .put("resources",allowance.resources()).put("maximumStoreBytes",allowance.candidate)
-                            .put("maximumScratchStorageBytes",allowance.scratch)
-                            .put("maximumScratchWriteBytes",allowance.scratch)
+                            .put("resources",limits.resources()).put("maximumStoreBytes",limits.candidate)
+                            .put("maximumScratchStorageBytes",limits.scratch)
+                            .put("maximumScratchWriteBytes",limits.scratch)
                         val admission=NexusNativeTaskOptions.parse(opening.toString())
                         NexusPhoneBudget.ready(c,signal)
-                        require(allowance.candidate<=NexusPhoneBudget.spendable(dir)){"Insufficient private space after source preparation"}
+                        require(limits.candidate<=NexusPhoneBudget.spendable(dir)){"Insufficient private space after source preparation"}
                         val prepared=NexusExecutableKeys.withSigner(c){signer->
                             val envelope=p.copy(admission.trust).put("construct",true).put("edit",true)
                                 .put("namespace",namespace).put("profile",profile).put("authorityEpoch",epoch)
-                                .put("maximumCandidateBytes",allowance.candidate).put("budget",allowance.stagingBudget(admission))
+                                .put("maximumCandidateBytes",limits.candidate).put("budget",limits.stagingBudget(admission))
                                 .put("path",unusedTarget.path).put("stagingPath",candidate.path).put("signingKeyFile",signer.path)
                                 .put("sourcePack",packed.locator)
                             if(old!=null)envelope.put("baseFile",NexusIntegratedExecutables.file(c,old.binding).path)
@@ -296,7 +299,7 @@ internal object NexusIntegratedLearning {
                             history.put("acquiredRoots",JSONArray(known.toList()))
                         }
                         if(writing!=null)history.put("resolverCheckpoint",writing.checkpointSha)
-                        if(measured!=null&&writing!=null)measured.checkSource(profile,digest,
+                        if(basis!=null&&writing!=null)basis.checkSource(profile,digest,
                             NexusIntegratedExecutables.operationalJournal(c,"E07")?.getString("checkpointSha256"))
                         val retained=NexusIntegratedExecutables.install(c,profile,candidate,admission,signal,baseline?.binding?.sha,image,history,prepared)
                         // The durable identity now owns the exact verified inode.

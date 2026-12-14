@@ -18,4 +18,12 @@ public final class NexusIndexedTextAnchorTest {
         assertNull(NexusBookIndex.firstPhraseSpan("2 0 10 4 2 1 12"));
         assertNull(NexusBookIndex.firstPhraseSpan("2 0 2147483647 1"));
     }
+    @Test public void pairedTextNavigationChoosesPageContainingTheWholeCodePoint()throws Exception{
+        int n=NexusBookIndex.PLAIN_PAGE;
+        String text="a".repeat(n-1)+"🪷本文";
+        assertArrayEquals(new long[]{0L,n-1L},NexusBookIndex.plainBounds(text,0));
+        assertArrayEquals(new long[]{n-1L,text.length()},NexusBookIndex.plainBounds(text,1));
+        try{NexusBookIndex.plainBounds(text,2);fail("No clamping to previous page");}
+        catch(java.io.IOException expected){}
+    }
 }

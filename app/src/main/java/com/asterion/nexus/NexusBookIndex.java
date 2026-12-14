@@ -592,6 +592,31 @@ public final class NexusBookIndex {
             return body;
         }finally{helper.close();}
     }
+    /** UTF-16 bounds for a page of exactly this completed projection.
+     * Summing recorded lengths includes any surrogate carried into a page;
+     * a nominal 32768-character stride alone is not a location proof. */
+    long[] completedPlainBounds(String sha,int count,int page)throws IOException{
+        if(page<0||page>=count||count<=0)throw new IOException("Missing text page");
+        DB helper=new DB(app);
+        try(Cursor c=helper.getReadableDatabase().rawQuery(
+            "SELECT count(*),sum(x.characters),max(CASE WHEN x.chapter=? THEN x.characters ELSE NULL END) "+
+            "FROM chapters x JOIN books b ON b.sha=x.sha JOIN book_text ON book_text.docid=x.rowid "+
+            "WHERE b.sha=? AND b.mime='text/plain' AND b.state IN ('complete','partial') "+
+            "AND b.chapter_count=? AND b.next_chapter=b.chapter_count AND x.chapter>=0 AND x.chapter<=? "+
+            "AND x.characters BETWEEN 0 AND 32769 AND x.source_method='native_text' AND x.coverage IN ('native_text','empty')",
+            new String[]{Integer.toString(page),sha,Integer.toString(count),Integer.toString(page)})){
+            if(!c.moveToFirst()||c.getInt(0)!=page+1||c.isNull(2))throw new IOException("Text page changed");
+            long end=c.getLong(1);
+            return new long[]{end-c.getLong(2),end};
+        }finally{helper.close();}
+    }
+    static long[] plainBounds(String text,int page)throws IOException{
+        if(text==null||page<0||(long)page*PLAIN_PAGE>=text.length())throw new IOException("Missing text page");
+        int start=page*PLAIN_PAGE;
+        int end=(int)Math.min((long)text.length(),(long)start+PLAIN_PAGE);
+        return new long[]{safePlainBoundary(text,start),safePlainBoundary(text,end)};
+    }
+
     private void mark(String sha,String state,String error,int chapter,int total){
         DB helper=new DB(app);
         try{
