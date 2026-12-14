@@ -1,0 +1,212 @@
+package com.asterion.nexus
+
+import android.content.Context
+import android.os.CancellationSignal
+import com.asterion.art.creation.DurableWorkspace
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+
+/**
+ * Append-only owner mapping to a real Nexus workspace. A project ID or
+ * signature alone cannot create a grant, select a producer, or run anything.
+ * Only accept() and share() are invoked after a positive owner decision.
+ */
+internal object NexusControlAnimation {
+    private val p=NexusCorpusProtocol
+    private val store=NexusAnimationTakes
+    private val contract=NexusControlCreativeBrief
+    private val profiles=NexusIntegratedExecutables
+    private fun root(c:Context)=store.directory(c.noBackupFilesDir.canonicalFile,"nexus-control-projects")
+    private fun at(c:Context,kind:String,digest:String):File{
+        require(p.sha.matches(digest))
+        return File(store.directory(root(c),kind),digest).also{require(it.canonicalFile==it)}
+    }
+    private fun load(file:File):JSONObject{
+        require(file.isFile&&file.canonicalFile==file&&file.length() in 1..minOf(8L shl 20,Runtime.getRuntime().maxMemory()/48))
+        val raw=file.readText()
+        return JSONObject(raw).also{require(p.canonical(it)==raw)}
+    }
+    private fun write(file:File,row:JSONObject){
+        val bytes=p.utf8(p.canonical(row))
+        require(bytes.size.toLong()<=minOf(8L shl 20,Runtime.getRuntime().maxMemory()/48))
+        store.write(file,bytes)
+    }
+    private fun exists(file:File)=file.exists().also{if(it)require(file.canonicalFile==file&&file.isFile)}
+    private fun projects(c:Context)=DurableWorkspace(File(c.filesDir,"art-reconstruction-v1")).projects().map{it.id to it.name}
+    private fun binding(c:Context,sha:String)=profiles.retainedBinding(c,"E04",sha)
+    private fun scopeFile(c:Context,q:NexusControlCreativeBrief.Request)=at(c,"projects",q.projectKey)
+    private fun claim(c:Context,q:NexusControlCreativeBrief.Request)=at(c,"claims",p.digest(q.projectKey+":"+q.request))
+    private fun receipt(c:Context,q:NexusControlCreativeBrief.Request)=at(c,"briefs",q.digest)
+    private fun first(c:Context,q:NexusControlCreativeBrief.Request)=at(c,"origins",p.digest(q.projectKey+":"+q.sequence))
+
+    data class Proposal(val request:NexusControlCreativeBrief.Request,val edition:NexusPrivateReviewSource.Binding,
+        val local:List<Pair<String,String>>,val prior:E04Take?,val accepted:Boolean,val result:NexusAnimationResult?){
+        fun take(project:String)=request.plan(project,prior)
+    }
+
+    /** Do not create a request-selected directory, activate a candidate, or
+     * implicitly use the newest development edition on behalf of Control. */
+    fun inspect(c:Context,who:ControlPrincipal,wire:String,delivery:Boolean,signal:CancellationSignal):Proposal{
+        val q=contract.parse(who,wire)
+        val mapped=scopeFile(c,q).takeIf(::exists)?.let(::load)
+        val local=if(mapped!=null){
+            require(p.same(mapped.getJSONObject("scope"),q.scope())){"Control project identity or target changed"}
+            projects(c).filter{it.first==mapped.getString("local")}.also{require(it.size==1)}
+        }else projects(c)
+        require(local.isNotEmpty()){"Create or restore a project in Astra first"}
+        val saved=receipt(c,q).takeIf(::exists)?.let(::load)
+        if(delivery)require(saved!=null){"This request hasn't been approved"}
+        val claim=claim(c,q)
+        val existing=if(exists(claim))load(claim)else null
+        if(existing!=null)require(existing.getString("brief")==q.digest){"That request ID was already used with another brief"}
+        if(saved!=null)require(existing!=null&&mapped!=null&&contract.parse(who,saved.getString("wire")).digest==q.digest)
+        val original=first(c,q)
+        val feedback=q.feedback
+        val base=if(feedback!=null){
+            require(mapped!=null&&exists(original))
+            val parent=deliveryBody(c,feedback.getString("delivery"))
+            val body=parent.getJSONObject("brief")
+            require(parent.getString("projectKey")==q.projectKey&&parent.getString("issuer")==q.key&&
+                body.getString("sequence")==q.sequence&&p.digest(body)==feedback.getString("parent")&&
+                body.getInt("revision")==q.version-1&&parent.getString("sha256")==feedback.getString("asset")&&
+                body.getString("usage")==q.body.getString("usage")&&
+                p.canonical(body.getJSONArray("knowledge"))==p.canonical(q.body.getJSONArray("knowledge"))){
+                "Feedback must identify the exact prior delivery and unchanged authorized dependencies"
+            }
+            val pin=binding(c,parent.getString("producerSha256"))
+            val before=NexusIntegratedResults.sequence(c,pin,parent.getString("plan"))
+            require(before.take.brief==feedback.getString("parent")&&before.saved.sha==feedback.getString("asset")&&
+                before.take.project==local.single().first)
+            pin to before.take
+        }else{
+            if(exists(original))require(load(original).getString("brief")==q.digest){"Use a signed correction for this sequence"}
+            val sha=existing?.getString("producer")?:profiles.editions(c,"E04").firstOrNull()?.sha
+                ?:error("Acquire Animation on this phone first")
+            binding(c,sha) to null
+        }
+        signal.throwIfCanceled()
+        val producer=base.first
+        if(existing!=null)require(existing.getString("producer")==producer.sha)
+        val plan=q.plan(local.first().first,base.second)
+        val key=p.digest(plan.json())
+        if(saved!=null)require(saved.getString("plan")==key&&saved.getString("producer")==producer.sha)
+        if(!delivery) {
+            val available=NexusVisualKnowledge.list(c,"E04")
+            q.verifyPins(q.sources.map{source->available.single{it.getString("sha256")==source.getString("sha256")}})
+        }
+        val result=if(delivery){
+            val published=NexusIntegratedResults.sequence(c,producer,key)
+            require(published.take==plan&&published.record.getString("brief")==q.digest)
+            val actual=published.record.getJSONArray("knowledge")
+            q.verifyPins(List(actual.length()){actual.getJSONObject(it)})
+            NexusIntegratedResults.verify(published.file,published.saved,signal)
+            published.codec.readback(published.file,published.digest){signal.throwIfCanceled()}
+            published
+        }else null
+        return Proposal(q,producer,local,base.second,saved!=null,result)
+    }
+
+    @Synchronized fun accept(c:Context,review:Proposal,project:String):String{
+        val q=review.request
+        require(review.result==null&&review.local.any{it.first==project}&&projects(c).count{it.first==project}==1)
+        val pin=review.edition
+        require(binding(c,pin.sha)==pin)
+        val plan=review.take(project)
+        val key=p.digest(plan.json())
+        write(scopeFile(c,q),JSONObject().put("scope",q.scope()).put("local",project))
+        val owner=JSONObject().put("brief",q.digest).put("producer",pin.sha)
+        write(claim(c,q),owner)
+        if(q.feedback==null)write(first(c,q),owner)
+        val record=receipt(c,q)
+        if(!exists(record))write(record,JSONObject().put("wire",q.wire).put("producer",pin.sha).put("plan",key))
+        val saved=load(record)
+        require(saved.getString("plan")==key&&saved.getString("producer")==pin.sha)
+        // A crash before this last step is resumable by the same signed brief.
+        require(store.save(store.base(c,pin),plan)==key)
+        return key
+    }
+
+    /** Reject a hidden extra parent even if it is valid for local projects. */
+    fun validateClosure(c:Context,take:E04Take,pin:NexusPrivateReviewSource.Binding,closure:JSONArray){
+        val digest=take.brief?:return
+        val accepted=load(at(c,"briefs",digest))
+        val q=contract.parse(NexusControlGrants.OWNER,accepted.getString("wire"))
+        require(q.digest==digest&&accepted.getString("plan")==p.digest(take.json())&&accepted.getString("producer")==pin.sha)
+        q.verifyPins(List(closure.length()){closure.getJSONObject(it)})
+    }
+
+    private fun deliveryBody(c:Context,sha:String):JSONObject{
+        val signed=load(at(c,"deliveries",sha))
+        require(p.digest(signed)==sha&&contract.verify(signed,contract.RETURN)==NexusAnimationSequence.sha(NexusExecutableKeys.operator().encoded))
+        return signed.getJSONObject("body").also{require(it.getString("schema")==contract.RECEIPT)}
+    }
+
+    private fun body(review:Proposal):JSONObject{
+        val q=review.request
+        val output=checkNotNull(review.result)
+        val pin=review.edition
+        val record=output.record
+        return JSONObject().put("schema",contract.RECEIPT).put("projectKey",q.projectKey).put("issuer",q.key)
+            .put("brief",q.body).put("plan",p.digest(output.take.json())).put("parentPlan",output.take.parent)
+            .put("producer","E04").put("producerSha256",pin.sha).put("producerNamespace",pin.namespace)
+            .put("producerRevision",pin.revision).put("knowledge",record.getJSONArray("knowledge"))
+            .put("sha256",output.saved.sha).put("bytes",output.saved.bytes).put("mime",output.saved.mime)
+            .put("width",output.codec.w).put("height",output.codec.h).put("frames",output.codec.count).put("fps",output.codec.fps)
+            .put("rgbaSha256",record.getString("orderedRgbaSha256")).put("shotEvidence",record.getJSONArray("shotEvidence"))
+            .put("coverageGaps",record.getLong("coverageGaps")).put("identityReference",record.getString("identityReference"))
+            .put("decode","one full RGBA8 SOURCE picture per frame; no disposal; 1/fps; play once; no sound")
+            .put("limitation","Learned scene plates on a single depth plane. Review continuity, coverage and performance in engine.")
+            .put("qualityAccepted",false).put("engineValidated",false).put("trainingAuthorized",false)
+    }
+
+    @Synchronized fun share(c:Context,review:Proposal,signal:CancellationSignal):List<ControlItem>{
+        val response=body(review)
+        val output=checkNotNull(review.result)
+        val q=review.request
+        val index=at(c,"responses",q.digest)
+        val key=if(exists(index))load(index).getString("delivery") else{
+            val signed=JSONObject().put("body",response).put("publicKey",p.hex(NexusExecutableKeys.operator().encoded))
+                .put("signature",p.hex(NexusExecutableKeys.sign(p.utf8(contract.RETURN+p.canonical(response)))))
+            val sha=p.digest(signed)
+            write(at(c,"deliveries",sha),signed)
+            write(index,JSONObject().put("delivery",sha))
+            sha
+        }
+        require(p.same(deliveryBody(c,key),response))
+        val pins=pins(c,response,key,output)
+        return pins.map{pin->
+            NexusControlSources.verify(c,pin){signal.throwIfCanceled()}
+            ControlItem(pin.itemId,pin.revision,pin.sha256,pin.bytes,pin.type,pin.json().toString())
+        }
+    }
+
+    private fun pins(c:Context,body:JSONObject,key:String,result:NexusAnimationResult):List<NexusControlSources.Pin>{
+        val brief=body.getJSONObject("brief")
+        val tag=brief.getString("project")
+        val slot=p.digest(body.getString("projectKey")+":"+brief.getString("sequence"))
+        val plan=body.getString("plan")
+        val receipt=at(c,"deliveries",key)
+        return listOf(
+            NexusControlSources.Pin(plan,contract.EDIT,receipt.length(),key,"application/json","$tag · editable timeline",slot,key),
+            NexusControlSources.Pin(plan,contract.MOVIE,result.saved.bytes,result.saved.sha,"image/apng","$tag · animation",slot,key))
+    }
+
+    fun open(c:Context,pin:NexusControlSources.Pin,check:()->Unit):NexusControlSources.Session{
+        check()
+        val key=pin.anchor
+        val signed=at(c,"deliveries",key)
+        val response=deliveryBody(c,key)
+        val edition=binding(c,response.getString("producerSha256"))
+        val result=NexusIntegratedResults.sequence(c,edition,response.getString("plan"))
+        require(p.digest(response.getJSONObject("brief"))==result.take.brief&&response.getString("sha256")==result.saved.sha&&
+            response.getLong("bytes")==result.saved.bytes&&pin in pins(c,response,key,result))
+        val source=if(pin.type==contract.EDIT)signed else result.file
+        val seal=signed.length()
+        check()
+        return NexusControlSources.Session.open(source.inputStream(),pin,check){
+            require(signed.isFile&&signed.length()==seal&&signed.canonicalFile==signed&&result.file.isFile&&
+                result.file.canonicalFile==result.file&&result.file.length()==result.saved.bytes)
+        }
+    }
+}

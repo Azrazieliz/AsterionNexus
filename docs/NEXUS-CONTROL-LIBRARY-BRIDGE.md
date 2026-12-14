@@ -78,3 +78,96 @@ contract is only Nexus-side source until the signed Control client exercises
 selection, native rendering, revocation and dedicated collection creation
 through the real Binder boundary. No owner media or live provider action is
 required for the isolated neutral acceptance fixture.
+
+## Animation collaboration extension (Nexus side; source only)
+
+No new provider or Control/NoWorld changes. Use the same explicit consent
+activity, verified package/signing identity and start-for-result lifecycle.
+Never pass a file path, engine credential, repository token, model, or a read
+or write grant as the brief. The brief signing key supplements the installed
+Control signer. It cannot grant access. The owner maps the Control project to
+one existing named Astra workspace, with a pinned signing key and target.
+An engine/version/scope/key change is not silently accepted as the old project.
+
+1. Action `asterion.control.library.v1.request_animation`; one String extra
+   `brief_json`. The user sees the signed brief and its requested resources.
+   Only an explicit confirmation saves a private plan. Result: `contract`,
+   `brief` (SHA-256 of canonical body) and `state=private-plan-retained`.
+   No token, local path, model, generation grant, or read/write access.
+   The owner directs the exact plan in Animation and chooses Generate or
+   resume. Saved completed windows survive cancellation. Edits made *outside*
+   the signed brief are private revisions, not candidate responses to it.
+2. Action `asterion.control.library.v1.request_animation_result`; same signed
+   brief. Only the exact retained revision qualifies. The user can play the
+   actual sequence, inspect the output digest and grant 15-minute read-only
+   access. Call list/open/close exactly as in the read contract above.
+   Two items: `E04.edit` (JSON timeline + signed receipt) and `E04.apng`.
+   Both are pinned to one plan revision, with stable per-project/sequence
+   item IDs. Verify both extents and digests, the timeline signature,
+   the original brief, plan, exact dependencies, and matching APNG hash.
+   Store the returned receipt digest, not a scope token, for a future edit.
+   Repeating an approved request reuses the plan/response; a fresh read
+   scope always needs consent. A cancellation or failure returns no rights.
+3. For targeted correction send a new signed brief as in step 1 with
+   `action=revise-shot` and the feedback below. Multiple branches may descend
+   from the same immutable parent. Neither feedback nor a delivery is
+   training evidence, evaluation, engine acceptance or a write permission.
+
+### Exact signed payload
+
+A maximum 96 KiB of canonical UTF-8 JSON (Android
+`NexusCorpusProtocol.canonical`: sorted object keys, no whitespace between
+tokens, Android JSONObject.quote/numberToString). No optional unknown fields.
+The envelope is `{body,publicKey,signature}`; publicKey = lowercase hex X.509
+SubjectPublicKeyInfo P-256, signature = lowercase hex SHA256withECDSA DER over
+UTF-8 `asterion.control.library.v1.animation.brief` then one LF byte then
+canonical body. Permission strings, names and prose are nonblank single-line
+text without control/format characters. All SHA-256 values are lowercase hex.
+Required body:
+
+- `schema=asterion.control.library.e04-brief/1`, `owner=com.asterion.control`,
+  `signer` = installed Control certificate SHA-256, `project` matches
+  `[A-Za-z0-9][A-Za-z0-9_-]{0,63}`; `scope`, `engine`, `engineVersion`,
+  `target`, `usage`, `name`, `acceptance`, `seed` strings.
+  `authorization=prepare-private-plan-only`. `sequence` and `request` are
+  lowercase UUIDs. Never reuse a request ID for different instructions.
+- `action=create`, `revision=1` for a new sequence. `fps` integer 1..65535,
+  `recall` number 0..1. Ordered nonempty `shots` array: each object has
+  `id` (unique lowercase UUID), `instruction`, positive integer `frames`,
+  `ease` boolean, `from`, `to` = [eyeX,eyeY,distance,aimX,aimY,roll,FOV].
+  Eye Z = -distance, aim Z = 0, distance positive. Vertical FOV strictly
+  between 0 and 180 degrees. A one-frame shot needs equal poses. Neutral
+  pose [0,0,1,0,0,0,90]. Total frames fit a positive signed 32-bit counter.
+- `knowledge` array (empty allowed); each authorized exact source, including
+  dependencies, requires `profile` (one each of K01/K02/K03/K04/K06 as
+  applicable), `namespace` UUID, `revision`, `sha256`, `manifestChunk`
+  SHA-256, `scope=condition-this-sequence-only`, `license`, `provenance`.
+  Only already available Nexus Knowledge is used. A claim is not a license.
+- `constraints` must exactly equal the following object (canonicalize to sign):
+
+```json
+{"format":"image/apng","editable":"nexus.e04-shot-list/1","grid":"learned-native","clock":"1/fps","audio":"none","projection":"perspective-z0-plane/1","axes":"x-right:y-down:z-forward","units":"half-image-height","angles":"degrees","color":"unprofiled-rgba8-straight","playCount":1,"performance":"measure-in-engine"}
+```
+
+For revision replace action with `revise-shot`, increment its parent's revision,
+and include the full revised shot list plus `feedback`: `parent` = parent brief
+digest, `delivery` = exact E04.edit byte digest, `asset` = E04.apng digest,
+`integration` = integrated engine revision SHA-256, `shot` UUID, and strings
+`diagnostics`, `observed`, `violated`, `correction`. Preserve the timeline,
+authorization and usage, signed Knowledge and unrelated cuts. Nexus verifies
+the predecessor, copies protected frames with exact decoded hashes and uses
+the same acquired E04 edition for the correction. No source originals leave.
+
+The E04.edit envelope uses the same canonical scheme with domain
+`asterion.control.library.v1.animation.receipt` then LF and canonical body.
+Pin the Nexus operator public key via authenticated Nexus delivery; reject an
+unexpected key. The `asterion.control.library.e04-delivery/1` body contains
+the entire original editable `brief`, `plan` and optional `parentPlan`,
+project/issuer fingerprints, producer identity and revision, dependencies,
+`sha256` and `bytes` for the APNG, dimensions, fps, frame count, ordered
+RGBA and per-shot evidence, coverage gaps and limitations. Require the exact
+APNG profile: full unprofiled straight RGBA8 pictures, SOURCE, no disposal,
+1/fps per picture, one play, no audio. Do not silently substitute a static PNG.
+This is a Nexus editing list, not a new .asterion serialization, an engine
+scene file or a geometry/voice contract. Claims about actual visual quality,
+physical imports, unsupported formats and performance remain unverified.

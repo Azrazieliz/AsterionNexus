@@ -65,6 +65,16 @@ class NexusAnimationSequenceActivity:ComponentActivity(){
         LaunchedEffect(version){
             try{
                 history=withContext(Dispatchers.IO){store.history(store.base(account,pin),project)}
+                if(version==0){
+                    val requested=intent.getStringExtra("plan")
+                    if(requested!=null){
+                        val plan=withContext(Dispatchers.IO){store.read(store.base(account,pin),requested)}
+                        require(plan.project==project)
+                        target=if(history.any{it.key==requested&&it.ready})null else plan.reviseOnly
+                        take=plan;original=requested
+                        selected=plan.shots.indexOfFirst{it.id==target}.coerceAtLeast(0)
+                    }
+                }
                 knowledge=withContext(Dispatchers.IO){NexusVisualKnowledge.list(account,"E04")}
             }catch(e:CancellationException){throw e}
             catch(e:Exception){status=e.message?:"Saved animations unavailable"}
@@ -87,6 +97,9 @@ class NexusAnimationSequenceActivity:ComponentActivity(){
                         for(saved in history)FilterChip(selected=saved.key==original,enabled=idle,onClick={open(saved.key)},
                             label={Text(saved.name.take(36)+" · "+saved.key.take(7)+if(saved.ready)" · retained" else " · unfinished")})
                     }
+                }
+                take.brief?.let{
+                    Text("Control brief "+it.take(12)+" · Opening it grants no read access. Local edits become a private alternative; only the exact signed plan can be returned.")
                 }
                 if(ready){
                     AnimationPlayback(pin,checkNotNull(original),selected,idle&&take.shots.indices.contains(selected)&&

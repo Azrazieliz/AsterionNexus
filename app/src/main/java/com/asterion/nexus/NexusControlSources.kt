@@ -47,6 +47,10 @@ internal object NexusControlSources {
             require(bytes in 1..MAX_BYTES && mime.length <= 128 && mimePattern.matches(mime))
             require(label.length <= 96 && label.none { it.isISOControl() })
             when (type) {
+                NexusControlCreativeBrief.EDIT -> require(parent == null && P.sha.matches(locator) &&
+                    sha256 == anchor && mime == "application/json")
+                NexusControlCreativeBrief.MOVIE -> require(parent == null && P.sha.matches(locator) &&
+                    mime == "image/apng")
                 "K01" -> require(parent == null && P.sha.matches(locator) && bytes >= 200 &&
                     mime == NexusAsterionPackage.MIME)
                 "original" -> {
@@ -220,6 +224,8 @@ internal object NexusControlSources {
 
     fun open(c: Context, pin: Pin, check: () -> Unit): Session {
         check()
+        if (pin.type == NexusControlCreativeBrief.EDIT || pin.type == NexusControlCreativeBrief.MOVIE)
+            return source { NexusControlAnimation.open(c, pin, check) }
         val parent = pin.parent
         if (parent == null) {
             val (file, receipt) = first(c, pin)

@@ -306,12 +306,13 @@ object AsterionAccountPanels {
                 val avatar=ImageView(a).apply{
                     scaleType=ImageView.ScaleType.CENTER_CROP
                     contentDescription=null
-                    visibility=View.GONE
                 }
-                head.addView(avatar,LinearLayout.LayoutParams(ui.px(a,40),ui.px(a,40)))
-                RemoteImageLoader.load(a,avatar,artist.avatarUrl,
-                    "https://www.pixiv.net/users/${artist.userId}"){state->
-                    avatar.visibility=if(state==RemotePreviewState.READY)View.VISIBLE else View.GONE
+                val edge=ui.px(a,40)
+                head.addView(avatar,LinearLayout.LayoutParams(edge,edge))
+                PixivPreviewViewport.bind(avatar,head,
+                    allowed={ui.showPreviews(a)&&SessionStore.verifiedAccount(a)==owner}){
+                    RemoteImageLoader.load(a,avatar,artist.avatarUrl,
+                        "https://www.pixiv.net/users/${artist.userId}",requestedPx=edge)
                 }
             }
             val profile=LinearLayout(a).apply{

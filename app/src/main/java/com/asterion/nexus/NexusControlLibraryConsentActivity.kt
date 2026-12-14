@@ -67,7 +67,7 @@ internal object ControlApprovalDetails {
 }
 
 /** Public only for an authenticated startActivityForResult from the signed
- * Control app. Nothing in that Intent can approve, select or name a file. */
+ * Control app. A signed brief may propose a plan, never approve or name a path. */
 class NexusControlLibraryConsentActivity : ComponentActivity() {
     private val grants get() = NexusControlGrants(noBackupFilesDir)
     private lateinit var principal: ControlPrincipal
@@ -78,7 +78,8 @@ class NexusControlLibraryConsentActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         setResult(Activity.RESULT_CANCELED)
         val mode = intent?.action
-        if (mode !in setOf(NexusControlLibraryProvider.APPROVE_READ, NexusControlLibraryProvider.APPROVE_WRITE) ||
+        if (mode !in setOf(NexusControlLibraryProvider.APPROVE_READ, NexusControlLibraryProvider.APPROVE_WRITE,
+                NexusControlCreativeBrief.SUBMIT, NexusControlCreativeBrief.RESULT) ||
             callingPackage != NexusControlCaller.PACKAGE) {
             finish()
             return
@@ -93,7 +94,13 @@ class NexusControlLibraryConsentActivity : ComponentActivity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         window.decorView.filterTouchesWhenObscured = true
         setContent { NexusSkin {
-            if (mode == NexusControlLibraryProvider.APPROVE_READ) ReadConsent() else WriteConsent()
+            when (mode) {
+                NexusControlLibraryProvider.APPROVE_READ -> ReadConsent()
+                NexusControlLibraryProvider.APPROVE_WRITE -> WriteConsent()
+                NexusControlCreativeBrief.SUBMIT -> AnimationConsent(false)
+                NexusControlCreativeBrief.RESULT -> AnimationConsent(true)
+                else -> Unit
+            }
         } }
     }
 
@@ -127,6 +134,131 @@ class NexusControlLibraryConsentActivity : ComponentActivity() {
             pending.getAndSet(null)?.let { abandoned ->
                 withContext(Dispatchers.IO + NonCancellable) { grants.revoke(abandoned) }
             }
+        }
+    }
+
+    @Composable private fun AnimationConsent(sharing: Boolean) {
+        val scope = rememberCoroutineScope()
+        val exchange = NexusControlAnimation
+        val signal = remember { CancellationSignal() }
+        var showing by remember { mutableStateOf<NexusControlAnimation.Proposal?>(null) }
+        var project by remember { mutableStateOf("") }
+        var busy by remember { mutableStateOf(true) }
+        var error by remember { mutableStateOf("") }
+        var confirm by remember { mutableStateOf(false) }
+        DisposableEffect(Unit) { onDispose { signal.cancel() } }
+        LaunchedEffect(Unit) {
+            try {
+                val wire = requireNotNull(intent.getStringExtra("brief_json"))
+                showing = withContext(Dispatchers.IO) {
+                    exchange.inspect(applicationContext, principal, wire, sharing, signal)
+                }
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) {
+                error = if (sharing) "No exact deliverable. Check this signed brief, its saved plan and retained Animation result."
+                    else "Check the project signature and constraints, a named Astra project, the retained Animation edition and every dependency."
+            } finally { busy = false }
+        }
+        ControlLibraryPane(if (sharing) "Deliver this animation?" else "Control · Animation brief",
+            if (sharing) "Two read-only items · 15 minutes" else "Prepare only · no read, production or training grant") {
+            if (busy) Text("Checking the exact project and sources…")
+            if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
+            showing?.let { review ->
+                val request = review.request
+                val q = request.body
+                val result = review.result
+                Text(request.project + " · " + q.getString("name") + " · revision " + request.version,
+                    style = MaterialTheme.typography.titleMedium)
+                Text(q.getString("engine") + " " + q.getString("engineVersion") + " · " + q.getString("target"))
+                Text("Scope: " + q.getString("scope") + "
+Usage: " + q.getString("usage"))
+                Text("Project signing key · " + request.key + "
+Brief · " + request.digest +
+                    "
+Animation edition · " + review.edition.revision)
+                Text("Acceptance: " + q.getString("acceptance"))
+                Text("Silent APNG · " + q.getInt("fps") + " fps · learned grid · one depth plane · no engine or quality approval")
+                request.feedback?.let { f ->
+                    Text("Correct only shot " + (request.shots.indexOfFirst { it.id == f.getString("shot") } + 1) +
+                        " · prior asset " + f.getString("asset") + "
+Integration " + f.getString("integration"))
+                    Text("Observed: " + f.getString("observed") + "
+Diagnostics: " + f.getString("diagnostics") +
+                        "
+Violated: " + f.getString("violated") + "
+Correction: " + f.getString("correction"))
+                }
+                Text("Shot list · appearance recall " + q.getDouble("recall"))
+                request.shots.forEachIndexed { index, shot ->
+                    Text("${index + 1} · ${shot.frames} frames · ${shot.instruction}
+" +
+                        shot.from.joinToString() + " → " + shot.to.joinToString() + if (shot.ease) " · eased" else " · linear")
+                }
+                for (source in request.sources) Text(source.getString("profile") + " · " + source.getString("namespace") +
+                    "
+" + source.getString("revision") + " · " + source.getString("sha256") +
+                    "
+" + source.getString("license") + " · " + source.getString("provenance"))
+                if (result != null) {
+                    Text("Astra project · " + review.local.single().second)
+                    Text("${result.codec.w} × ${result.codec.h} · ${result.codec.count} frames · ${result.saved.bytes} bytes" +
+                        "
+" + result.saved.sha + "
+Out-of-view pixels across all frames: " + result.record.getLong("coverageGaps"))
+                    AnimationPlayback(review.edition, result.record.getString("plan"), 0, !busy)
+                    Text("Control can read the APNG and signed editable shot list, including this brief, camera, exact dependency IDs and hashes, generation evidence and limitations. No originals, model bytes, write access or permission to train.")
+                } else {
+                    Text(if (review.accepted) "Reopen the same private plan" else "Choose the destination in Astra")
+                    for ((local, name) in review.local) OutlinedButton(enabled = !busy, onClick = { project = local }) {
+                        Text((if (project == local) "Selected · " else "") + name + " · " + local.take(10))
+                    }
+                    Text("Confirm your rights to these sources and the mapping to this Control project. Nexus saves a private plan. Generate separately in Animation.")
+                }
+                Button(enabled = !busy && (sharing || project.isNotBlank()), onClick = { confirm = true }) {
+                    Text(if (sharing) "Review read access" else "Review private plan")
+                }
+                if (confirm) AlertDialog(
+                    onDismissRequest = { confirm = false },
+                    title = { Text(if (sharing) "Allow these two reads?" else "Save this plan in Astra?") },
+                    text = { Text(request.project + " · " + request.digest.take(12) + "
+" +
+                        if (sharing) "Control receives read access to this result and editable timeline for 15 minutes."
+                        else "Project: " + review.local.single { it.first == project }.second + ". Open Animation without running it.") },
+                    confirmButton = { TextButton(onClick = {
+                        confirm = false
+                        busy = true
+                        error = ""
+                        scope.launch {
+                            try {
+                                scopeReady()
+                                if (sharing) {
+                                    deliver { expiry ->
+                                        val items = exchange.share(applicationContext, review, signal)
+                                        signal.throwIfCanceled()
+                                        grants.issueRead(principal, items, expiry)
+                                    }
+                                } else {
+                                    val key = withContext(Dispatchers.IO) {
+                                        signal.throwIfCanceled()
+                                        exchange.accept(applicationContext, review, project)
+                                    }
+                                    scopeReady()
+                                    startActivity(Intent(this@NexusControlLibraryConsentActivity, NexusAnimationSequenceActivity::class.java)
+                                        .setData(NexusPrivateReviewSource.uri(applicationContext, review.edition))
+                                        .putExtra("project", project).putExtra("plan", key))
+                                    setResult(Activity.RESULT_OK, Intent().putExtra("contract", NexusControlLibraryProvider.CONTRACT)
+                                        .putExtra("brief", request.digest).putExtra("state", "private-plan-retained"))
+                                    finish()
+                                }
+                            } catch (e: CancellationException) { throw e }
+                            catch (_: Exception) { error = "No access returned. Reopen this exact brief to resume." }
+                            finally { busy = false }
+                        }
+                    }) { Text(if (sharing) "Allow read access" else "Save and direct") } },
+                    dismissButton = { TextButton(onClick = { confirm = false }) { Text("Back") } }
+                )
+            }
+            TextButton(onClick = { signal.cancel(); finish() }) { Text("Cancel") }
         }
     }
 

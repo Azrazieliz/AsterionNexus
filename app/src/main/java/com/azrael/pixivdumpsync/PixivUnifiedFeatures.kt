@@ -28,7 +28,10 @@ internal object PixivUnifiedFeatures {
     @Volatile private var feedAccount=""
     @Volatile private var feedAttempted=false
     @Volatile private var feedProblem=""
-    private val artistPreviews=java.util.concurrent.Executors.newFixedThreadPool(2)
+    private val artistPreviews=java.util.concurrent.ThreadPoolExecutor(2,2,0L,
+        java.util.concurrent.TimeUnit.MILLISECONDS,java.util.concurrent.ArrayBlockingQueue<Runnable>(24),
+        { task->Thread(task,"nexus-pixiv-preview").apply{isDaemon=true} },
+        java.util.concurrent.ThreadPoolExecutor.AbortPolicy())
     private val savedCopies=LatestSuggestionWork()
     @Volatile private var feedPreview:List<PixivApi.ArtworkPreview> = emptyList()
 
@@ -307,14 +310,15 @@ internal object PixivUnifiedFeatures {
                     contentDescription=art.title.ifBlank{"Artwork "+art.id}
                     setOnClickListener{showArtwork(a,art,artist.pixivAccount)}
                 }
-                strip.addView(image,LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT,ui.px(a,96)).apply{
-                    rightMargin=ui.px(a,4)
-                })
-                RemoteImageLoader.load(a,image,art.thumbnailUrl,"https://www.pixiv.net/artworks/"+art.id){outcome->
-                    if(outcome==RemotePreviewState.UNAVAILABLE&&image.isAttachedToWindow&&ui.showPreviews(a)){
-                        image.visibility=View.GONE
-                        status("Artwork preview unavailable")
-                    }else if(outcome==RemotePreviewState.READY)image.visibility=View.VISIBLE
+                val width=ui.px(a,112);val height=ui.px(a,96)
+                strip.addView(image,LinearLayout.LayoutParams(width,height).apply{rightMargin=ui.px(a,4)})
+                PixivPreviewViewport.bind(image,
+                    allowed={ui.showPreviews(a)&&SessionStore.verifiedAccount(a)==artist.pixivAccount}){
+                    RemoteImageLoader.load(a,image,art.thumbnailUrl,"https://www.pixiv.net/artworks/"+art.id,
+                        requestedPx=width){outcome->
+                        if(outcome==RemotePreviewState.UNAVAILABLE&&image.isAttachedToWindow&&ui.showPreviews(a))
+                            status("Artwork preview unavailable")
+                    }
                 }
             }
             scroller.visibility=if(strip.childCount>0)View.VISIBLE else View.GONE
@@ -337,7 +341,7 @@ internal object PixivUnifiedFeatures {
             val token=++generation
             val app=a.applicationContext
             status("Loading artist artwork")
-            task=artistPreviews.submit{
+            task=try{artistPreviews.submit{
                 val result=runCatching{
                     check(SessionStore.verifiedAccount(app)==artist.pixivAccount){"Pixiv account changed"}
                     val retained=AppDb(app,artist.pixivAccount).use{db->ArtworkPreviewCodec.decode(db.artist(artist.userId)?.previewJson)}
@@ -365,9 +369,18 @@ internal object PixivUnifiedFeatures {
                         })
                     }.onFailure{status("Artwork previews unavailable · tap to retry")}
                 }
+            }}catch(_:java.util.concurrent.RejectedExecutionException){
+                status("Artwork preview queue is busy · tap to retry")
+                null
             }
         }
-        val listener=android.view.ViewTreeObserver.OnScrollChangedListener{requestIfVisible()}
+        val listener=android.view.ViewTreeObserver.OnScrollChangedListener{
+            if(p.isShown&&p.getGlobalVisibleRect(android.graphics.Rect()))requestIfVisible()
+            else if(task?.isDone==false){
+                generation++
+                task?.cancel(true);task=null;artistPreviews.purge();attempted=false
+            }
+        }
         fun attach(){
             if(p.viewTreeObserver.isAlive)p.viewTreeObserver.addOnScrollChangedListener(listener)
             p.post{requestIfVisible()}
@@ -377,7 +390,7 @@ internal object PixivUnifiedFeatures {
             override fun onViewDetachedFromWindow(view:View){
                 generation++
                 if(p.viewTreeObserver.isAlive)p.viewTreeObserver.removeOnScrollChangedListener(listener)
-                task?.cancel(true);task=null;attempted=false
+                task?.cancel(true);task=null;artistPreviews.purge();attempted=false
             }
         })
         state.setOnClickListener{if(task?.isDone!=false){attempted=false;requestIfVisible()}}
@@ -542,11 +555,13 @@ internal object PixivUnifiedFeatures {
                 val status=ui.text(a,"Loading preview",12f,ui.secondary)
                 card.addView(image,LinearLayout.LayoutParams(-1,ui.px(a,220)))
                 card.addView(status,ui.lp(a,3))
-                RemoteImageLoader.load(a,image,preview.thumbnailUrl,
-                    "https://www.pixiv.net/artworks/"+preview.id,requestedPx=ui.px(a,220)){state->
-                    image.visibility=if(state==RemotePreviewState.READY)View.VISIBLE else View.GONE
-                    status.visibility=if(state==RemotePreviewState.READY)View.GONE else View.VISIBLE
-                    status.text=if(state==RemotePreviewState.UNAVAILABLE)"Preview unavailable" else "Loading preview"
+                PixivPreviewViewport.bind(image,
+                    allowed={ui.showPreviews(a)&&SessionStore.verifiedAccount(a).orEmpty()==account}){
+                    RemoteImageLoader.load(a,image,preview.thumbnailUrl,
+                        "https://www.pixiv.net/artworks/"+preview.id,requestedPx=ui.px(a,220)){state->
+                        status.visibility=if(state==RemotePreviewState.READY)View.GONE else View.VISIBLE
+                        status.text=if(state==RemotePreviewState.UNAVAILABLE)"Preview unavailable" else "Loading preview"
+                    }
                 }
             }
             card.addView(ui.text(a,preview.title.ifBlank{"Artwork "+preview.id},13f,ui.white,true),ui.lp(a,4))

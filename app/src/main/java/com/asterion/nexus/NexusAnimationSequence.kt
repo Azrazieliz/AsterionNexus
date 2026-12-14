@@ -70,6 +70,7 @@ internal object NexusAnimationSequence {
                 for(k in listOf("profile","namespace","revision","sha256","manifestChunk"))put(k,entry.getString(k))
             })
         }
+        NexusControlAnimation.validateClosure(c,take,pin,closure)
         NexusVisualKnowledge.read(c,pin,signal){native->
             fun invoke(q:JSONObject):JSONObject {
                 NexusPhoneBudget.ready(c,signal)

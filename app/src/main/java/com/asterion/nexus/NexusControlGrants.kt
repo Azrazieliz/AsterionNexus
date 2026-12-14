@@ -189,13 +189,21 @@ internal class NexusControlGrants(directory: File, private val now: () -> Long =
         return bytes.size <= cap && String(bytes, Charsets.UTF_8) == value
     }
 
-    private fun validItems(items: List<ControlItem>): Boolean =
-        items.size in 1..MAX_ITEMS && items.distinctBy { it.itemId }.size == items.size && items.all {
-            hex.matches(it.itemId) && hex.matches(it.revision) && hex.matches(it.sha256) &&
-                it.size in 1..(512L * 1024 * 1024) &&
-                (it.type == "original" || it.type == "K01" && it.size >= 200) &&
-                validText(it.sourcePin, MAX_PIN_BYTES)
-        }
+    private fun validItems(items: List<ControlItem>): Boolean {
+        if (items.size !in 1..MAX_ITEMS || items.distinctBy { it.itemId }.size != items.size || !items.all {
+                hex.matches(it.itemId) && hex.matches(it.revision) && hex.matches(it.sha256) &&
+                    it.size in 1..(512L * 1024 * 1024) && validText(it.sourcePin, MAX_PIN_BYTES)
+            }) return false
+        if (items.all { it.type == "original" || it.type == "K01" && it.size >= 200 }) return true
+        // Creative deliveries are indivisible and never mixed with Library
+        // source reads, a write grant, private models or unrelated projects.
+        if (items.size != 2 || items.map { it.type }.toSet() != setOf(
+                NexusControlCreativeBrief.EDIT, NexusControlCreativeBrief.MOVIE)) return false
+        return try {
+            val (edit, movie) = items.map { NexusControlLibraryProvider.matched(it) }
+            edit.anchor == movie.anchor && edit.locator == movie.locator && edit.revision == movie.revision
+        } catch (_: Exception) { false }
+    }
 
     private fun validWrite(grant: ControlWrite): Boolean =
         project.matches(grant.projectId) && grant.maxBytes in 200..MAX_WRITE_BYTES &&
