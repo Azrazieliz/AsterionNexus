@@ -95,7 +95,10 @@ class SyncEngine(private val context: Context) {
         var incompleteGalleries: Int = 0,
         var interrupted: Boolean = false,
         var adaptiveContinuation:Boolean=false,
-        var adaptiveBackfillComplete:Boolean=false
+        var adaptiveBackfillComplete:Boolean=false,
+        var nativeContinuation:Boolean=false,
+        var nativeBackfillComplete:Boolean=false,
+        var nativeHistoryUsed:Boolean=false
     )
 
     private val http = HttpClient(context)
@@ -157,8 +160,10 @@ class SyncEngine(private val context: Context) {
                     com.azrael.pixivdumpsync.NduUploadService.launch(context)
                 }.onFailure { progress("NDUS upload queued; open Cloud backup to retry") }
             }
-            val label = if (stats.errors > 0 || stats.incompleteGalleries > 0)
-                "Backfill incomplete: ${stats.errors} errors, " +
+            val label = if(stats.nativeContinuation||stats.adaptiveContinuation)
+                "History checkpoint saved · more galleries remain"
+            else if (stats.errors > 0 || stats.incompleteGalleries > 0)
+                "Gallery sync incomplete: ${stats.errors} errors, " +
                     "${stats.incompleteGalleries} incomplete galleries. Check source details."
             else mode.name.lowercase().replaceFirstChar { it.uppercase() } +
                 " complete: ${stats.galleriesCompleted} galleries, " +
@@ -213,6 +218,7 @@ class SyncEngine(private val context: Context) {
         // An exact owner selection is the only action allowed to override a
         // previously cancelled gallery and its unsaved media identities.
         db.rearmCancelledSelectedAlbum(entity.source,selected)
+        db.rearmSelectedRetry(ref)
         progress("Resolving selected media: "+ref.title)
         if(processGallery(entity,ref,adapter,db,files,flow,stats,progress,
                 exactSelection=true)){
@@ -258,72 +264,71 @@ class SyncEngine(private val context: Context) {
             val message = "Live • " + (entityIndex + 1) + "/" + entities.size + " • " + entity.displayName
             SyncControl.updateMessage(message)
             progress(message)
-            try {
-                // A first manual check gets the newest ONE album rather than
-                // silently creating a cursor and downloading nothing. Backfill
-                // remains the separate action for the complete site history.
-                val galleries=GalleryRequestScope.checkedHead(
-                    adapter.enumerateGalleries(entity.toSourceEntity()),entity.liveCursor)
-                if(!db.current(entity,targeted,SyncMode.LIVE) ||
-                    !targeted&&!com.azrael.pixivdumpsync.SiteControls.sync(context,entity.canonicalUrl)){
-                    if(targeted)stats.errors++
-                    continue
-                }
-                val newest = galleries.firstOrNull()?.stableId
-                if (entity.liveCursor.isNullOrBlank()) {
-                    if(galleries.isNotEmpty()){
-                        // Initial sync of an already authorized source must
-                        // process its newest album, not silently skip it.
-                        // Existing tag, source and original validation stays intact.
-                        val latest=galleries.first()
-                        if(processGallery(entity,latest,adapter,db,files,flow,stats,progress,
-                                exactSelection=exactAlbumRequest,
-                            manuallyRequestedSite=targeted &&
-                                entity.source==SourceId.COSPLAYTELE)){
-                            db.setLiveCursor(entity.source,entity.entityId,newest)
-                        }else{
-                            db.queueRetry(latest,"Initial new-album check incomplete")
-                            stats.incompleteGalleries++
-                            db.setEntityError(entity.source,entity.entityId,"Initial album incomplete; retry retained")
-                        }
-                    }else{
-                        stats.errors++
-                        db.setEntityError(entity.source,entity.entityId,"No albums returned")
-                    }
-                    continue
-                }
-                var incomplete=false
-                for (gallery in galleries.asReversed()) {
-                    if (!SyncControl.checkpoint()) return
-                    if(!db.current(entity,targeted,SyncMode.LIVE) ||
-                        !targeted&&!com.azrael.pixivdumpsync.SiteControls.sync(context,entity.canonicalUrl)){
-                        incomplete=true
-                        if(targeted)stats.errors++
-                        break
-                    }
-                    if (processGallery(entity, gallery, adapter, db, files, flow,
-                            stats, progress,exactSelection=exactAlbumRequest,
-                            manuallyRequestedSite=targeted &&
-                                entity.source==SourceId.COSPLAYTELE)) {
-                        db.setLiveCursor(entity.source, entity.entityId, gallery.stableId)
-                    } else {
-                        if(!SyncControl.isStopping()){
-                            db.queueRetry(gallery,"Live album incomplete")
-                            db.setEntityError(entity.source,entity.entityId,"Album incomplete; retry retained")
-                            stats.incompleteGalleries++
-                        }
-                        incomplete=true
-                        break
-                    }
-                }
-                if(!incomplete&&!SyncControl.isStopping())db.setEntityError(entity.source, entity.entityId, null)
-            } catch (t: Throwable) {
-                if (SyncControl.isStopping()) return
+            fun current()=authorized(db,entity,SyncMode.LIVE,targeted)
+            val paged=adapter as? PagedGallerySource
+            val history=try{paged?.let{GalleryHistory(db,entity,it,::current)}}catch(t:Exception){
                 stats.errors++
-                db.setEntityError(entity.source, entity.entityId, t.message ?: t.javaClass.simpleName)
+                db.setEntityError(entity.source,entity.entityId,"Could not open the saved gallery registration")
+                continue
             }
+            var issue:String?=null
+            val branches:List<GalleryHistory.Branch?> = history?.branches()?:listOf(null)
+            for(branch in branches)try{
+                if(!SyncControl.checkpoint())return
+                check(current()){"Gallery registration changed"}
+                val cursor=if(branch!=null)branch.liveCursor else entity.liveCursor
+                val stream=if(branch==null)adapter.enumerateGalleries(entity.toSourceEntity())
+                    else GalleryListing.stream(requireNotNull(paged),entity.toSourceEntity(),branch.root,::current)
+                // A new feed retrieves its latest original. Subsequent scans
+                // must encounter the saved boundary, including empty runs.
+                val galleries=GalleryRequestScope.checkedHead(stream,cursor){
+                    if(branch!=null)requireNotNull(history).lostBoundary(branch)
+                }
+                if(cursor.isNullOrBlank()&&galleries.isEmpty())
+                    throw AdapterException("No original gallery was returned")
+                var owned=branch
+                for(gallery in galleries.asReversed()){
+                    if(!SyncControl.checkpoint())return
+                    check(current()){"Gallery registration changed"}
+                    val completed=processGallery(entity,gallery,adapter,db,files,flow,stats,progress,
+                        exactSelection=exactAlbumRequest,
+                        manuallyRequestedSite=targeted&&entity.source==SourceId.COSPLAYTELE)
+                    if(!SyncControl.checkpoint())return
+                    check(current()){"Gallery registration changed"}
+                    if(!completed){
+                        issue="Album incomplete. Its position and retry were saved."
+                        db.queueRetry(gallery,"Live album incomplete")
+                        stats.incompleteGalleries++
+                        break
+                    }
+                    db.clearRetry(gallery)
+                    if(owned==null)db.setLiveCursor(entity.source,entity.entityId,gallery.stableId)
+                    else {
+                        val ledger=requireNotNull(history)
+                        val previous=requireNotNull(owned)
+                        ledger.saveLive(previous,gallery.stableId)
+                        owned=ledger.branches().single{it.root==previous.root}
+                    }
+                }
+            }catch(t:Exception){
+                if(SyncControl.isStopping()||Thread.currentThread().isInterrupted||t is SyncCancelledException){
+                    stats.interrupted=true
+                    return
+                }
+                stats.errors++
+                issue=if(t is AdapterException)t.message else "Could not finish this gallery check. Reopen the source to retry."
+            }
+            if(current())db.setEntityError(entity.source,entity.entityId,issue)
         }
     }
+
+    /** Nonblocking authority check usable inside an SQLite commit too. */
+    private fun authorized(db:GalleryDb,entity:EntityRecord,mode:SyncMode,targeted:Boolean):Boolean=
+        !SyncControl.isStopping()&&!Thread.currentThread().isInterrupted&&
+            com.azrael.pixivdumpsync.AppPower.enabled(context)&&db.current(entity,targeted,mode)&&
+            (targeted||if(mode==SyncMode.LIVE)
+                com.azrael.pixivdumpsync.SiteControls.sync(context,entity.canonicalUrl)
+                else com.azrael.pixivdumpsync.SiteControls.backfill(context,entity.canonicalUrl))
 
     private fun runBackfill(
         db: GalleryDb,
@@ -371,97 +376,128 @@ class SyncEngine(private val context: Context) {
                     runAdaptiveBackfill(entity,adapter,db,files,flow,stats,progress,targeted)
                     continue
                 }
-                // A per-source continuation offset bounds the NATIVE
-                // enumeration to four NEW albums per invocation. Without
-                // this, one broken provider could create tens of thousands
-                // of retries before any other provider received a turn.
-                val savedOffset=db.backfillOffset(entity.source,entity.entityId)
-                val pages=adapter.enumerateGalleries(entity.toSourceEntity())
-                    .drop(savedOffset)
-                var inspected=0
-                var failedCount = 0
-                val attemptedGalleries=hashSetOf<String>()
-                // Retry a bounded batch of historical failures, then continue onward.
-                for (retry in db.pendingRetries(entity,GalleryBackfillBudget.PRIOR_RETRIES)) {
-                    if(!attemptedGalleries.add(retry.stableId))continue
-                    if (!SyncControl.checkpoint()) return
-                    if(!targeted &&
-                        !com.azrael.pixivdumpsync.SiteControls.backfill(context,entity.canonicalUrl))
-                        break
-                    progress("Retrying failed gallery: " + retry.title)
-                    if (processGallery(entity, retry, adapter, db, files,
-                            flow, stats, progress,
-                            exactSelection=exactAlbumRequest,
-                            manuallyRequestedSite=targeted &&
-                                entity.source==SourceId.COSPLAYTELE)) {
-                        db.clearRetry(retry)
-                    } else {
-                        failedCount++
-                        stats.incompleteGalleries++
-                        db.queueRetry(retry, "Gallery still incomplete")
-                    }
-                }
-                for (gallery in pages) {
-                    if(GalleryBackfillBudget.hasMore(inspected,failedCount>0)){
-                        stats.incompleteGalleries++
-                        progress("Backfill slice completed for "+entity.displayName+
-                            "; continuing on the next pass. Other providers can proceed.")
-                        break
-                    }
-                    inspected++
-                    if(!attemptedGalleries.add(gallery.stableId))continue
-                    if (!SyncControl.checkpoint()) return
-                    if(!targeted &&
-                        !com.azrael.pixivdumpsync.SiteControls.backfill(context,entity.canonicalUrl))
-                        break
-                    val message=if(selectedAlbum)
-                        "Selected album • "+gallery.title+
-                        " • "+stats.mediaDownloaded+" original files received"
-                        else entity.displayName + " / " +
-                            stats.mediaDownloaded + " new images"
-                    SyncControl.updateMessage(message)
-                    progress(message)
-                    val completed = processGallery(entity, gallery, adapter, db, files,
-                        flow, stats, progress,exactSelection=exactAlbumRequest,
-                            manuallyRequestedSite=targeted &&
-                                entity.source==SourceId.COSPLAYTELE)
-                    if (completed) {
-                        db.clearRetry(gallery)
-                    } else {
-                        db.queueRetry(gallery, "Incomplete album or download error")
-                        failedCount++
-                        stats.incompleteGalleries++
-                        progress("Queued failed album for retry: " + gallery.title)
-                    }
-                    // Do not interrupt an explicitly tapped album with
-                    // unrelated Live Sync before its own originals complete.
-                    if (!targeted && serviceQueuedLive(db, files, flow, stats, progress)) {
-                        SyncControl.setMode(SyncMode.BACKFILL)
-                        SyncControl.updateMessage(prefix)
-                        progress("Resuming " + prefix)
-                    }
-                }
-                // Keep the offset only after the bounded slice has
-                // returned. Historical retry records are independent and
-                // remain available for explicit retry/cancel.
-                if(inspected>0)db.setBackfillOffset(entity.source,
-                    entity.entityId,savedOffset+inspected)
-                val retryCount = db.retryCount(entity.source, entity.entityId)
-                db.setEntityError(entity.source, entity.entityId,
-                    if (retryCount > 0) retryCount.toString() +
-                        " galleries need retry; Backfill continued past them." else null)
-                if (failedCount > 0) {
-                    progress(failedCount.toString() + " galleries queued for retry.")
-                }
+                val native=adapter as? PagedGallerySource
+                    ?:throw AdapterException("This gallery provider has no resumable listing")
+                runNativeBackfill(entity,native,db,files,flow,stats,progress,targeted,
+                    exactAlbumRequest,selectedAlbum,prefix)
             } catch (t: Throwable) {
-                if (SyncControl.isStopping() || t is SyncCancelledException) return
+                if (SyncControl.isStopping() || t is SyncCancelledException || Thread.currentThread().isInterrupted){
+                    stats.interrupted=true
+                    return
+                }
                 stats.errors++
-                val reason = "Backfill failed: " +
-                    (t.message ?: t.javaClass.simpleName)
+                val reason = if(t is AdapterException)t.message?:"Publisher listing unavailable"
+                    else "Backfill paused. Check the saved provider and retry."
                 db.setEntityError(entity.source, entity.entityId, reason)
                 SyncControl.updateMessage(reason)
                 progress(reason)
             }
+        }
+    }
+
+    private fun runNativeBackfill(
+        entity:EntityRecord,adapter:PagedGallerySource,db:GalleryDb,files:MediaStoreFiles,
+        flow:FlowLinkEmitter,stats:Stats,progress:(String)->Unit,targeted:Boolean,
+        exactAlbumRequest:Boolean,selectedAlbum:Boolean,prefix:String
+    ){
+        fun current()=authorized(db,entity,SyncMode.BACKFILL,targeted)
+        fun checkpoint(){
+            if(!SyncControl.checkpoint())throw SyncCancelledException()
+            check(current()){"Gallery authorization changed"}
+        }
+        fun receive(gallery:GalleryRef):Boolean {
+            checkpoint()
+            val message=if(selectedAlbum)"Selected album • "+gallery.title+
+                " • "+stats.mediaDownloaded+" original files received"
+                else entity.displayName+" / "+stats.mediaDownloaded+" new originals"
+            SyncControl.updateMessage(message)
+            progress(message)
+            val completed=processGallery(entity,gallery,adapter,db,files,flow,stats,progress,
+                exactSelection=exactAlbumRequest,
+                manuallyRequestedSite=targeted&&entity.source==SourceId.COSPLAYTELE)
+            checkpoint()
+            return completed
+        }
+        stats.nativeHistoryUsed=true
+        checkpoint()
+        val ledger=GalleryHistory(db,entity,adapter,::current)
+        val tried=mutableMapOf<String,Pair<String,Boolean>>()
+        var retryFailed=false
+        var newFailure=false
+        var progressed=false
+        // Existing retry inventory is independent of newly staged work.
+        for(retry in db.pendingRetries(entity,GalleryBackfillBudget.PRIOR_RETRIES)){
+            val ok=receive(retry)
+            tried[retry.stableId]=retry.canonicalUrl to ok
+            if(ok)db.clearRetry(retry) else {
+                retryFailed=true
+                db.queueRetry(retry,"Gallery still incomplete")
+            }
+        }
+        var batch=ledger.pending(GalleryBackfillBudget.NEW_GALLERIES_PER_PASS)
+        if(batch.isEmpty()){
+            // One page, rotating between branches. Do not probe the
+            // already-saved page again just to consume its next four rows.
+            val branch=ledger.branches().filter{it.address!=null}
+                .minWithOrNull(compareBy<GalleryHistory.Branch>{it.blocked}.thenBy{it.serviced})
+            if(branch!=null){
+                checkpoint()
+                val page=GalleryListing.read(adapter,entity.toSourceEntity(),branch.root,requireNotNull(branch.address))
+                checkpoint()
+                progressed=ledger.stage(branch,page)
+                batch=ledger.pending(GalleryBackfillBudget.NEW_GALLERIES_PER_PASS)
+            }
+        }
+        var inspected=0
+        for(work in batch){
+            if(GalleryBackfillBudget.hasMore(inspected,retryFailed||newFailure))break
+            checkpoint()
+            if(!ledger.due(work))continue
+            val ref=work.gallery
+            val earlier=tried[ref.stableId]
+            when{
+                earlier!=null->{
+                    check(earlier.first==ref.canonicalUrl){"Gallery retry identity changed"}
+                    ledger.acknowledge(work,earlier.second)
+                }
+                // Do not turn a restart into another transfer before the
+                // saved retry delay. The exact retry is already durable.
+                db.ownsRetry(ref)->ledger.acknowledge(work,false)
+                receive(ref)->ledger.acknowledge(work,true)
+                else->{
+                    ledger.acknowledge(work,false,"Incomplete album or download error")
+                    newFailure=true
+                }
+            }
+            inspected++
+            progressed=true
+            if(!targeted&&serviceQueuedLive(db,files,flow,stats,progress)){
+                SyncControl.setMode(SyncMode.BACKFILL)
+                SyncControl.updateMessage(prefix)
+                progress("Resuming "+prefix)
+            }
+        }
+        checkpoint()
+        val branches=ledger.branches()
+        val pending=ledger.pending(1).isNotEmpty()
+        val more=pending||branches.any{it.address!=null&&!it.blocked}
+        val blocked=branches.any{it.blocked}
+        val retries=db.retryCount(entity.source,entity.entityId)
+        if(more||blocked||retries>0||newFailure||retryFailed){
+            stats.incompleteGalleries++
+            if(GalleryBackfillBudget.continueAdaptive(targeted,more,progressed,newFailure))
+                stats.nativeContinuation=true
+            val reason=when{
+                blocked->"The next gallery page could not be verified. Current originals and page retained."
+                retries>0->"$retries galleries still need retry. Other pages were preserved."
+                else->"Gallery history checkpoint saved. More originals remain."
+            }
+            db.setEntityError(entity.source,entity.entityId,reason)
+            progress(reason)
+        }else{
+            ledger.finish()
+            stats.nativeBackfillComplete=true
+            db.setEntityError(entity.source,entity.entityId,null)
         }
     }
 
@@ -482,8 +518,11 @@ class SyncEngine(private val context: Context) {
         fun pending(limit:Int)=com.azrael.pixivdumpsync.SourceIndexDb(context).use{
             it.pendingAdaptiveAcquisition(source,limit)
         }
-        fun allowed()=SyncControl.checkpoint()&&(targeted||
-            com.azrael.pixivdumpsync.SiteControls.backfill(context,source))
+        fun allowed():Boolean{
+            if(!SyncControl.checkpoint())return false
+            check(authorized(db,entity,SyncMode.BACKFILL,targeted)){"Gallery authorization changed"}
+            return true
+        }
         var state=registration()
         var failed=false
         var newFailure=false
@@ -511,7 +550,7 @@ class SyncEngine(private val context: Context) {
             // the pending catalogue transaction before it commits.
             com.azrael.pixivdumpsync.AdaptiveProviderActions.scan(context,state,
                 stop={!SyncControl.checkpoint()},manual=targeted,previewOnly=false,maxPages=1,
-                commitAllowed={!SyncControl.isStopping()})
+                commitAllowed={authorized(db,entity,SyncMode.BACKFILL,targeted)})
             if(!SyncControl.checkpoint())return
             state=registration()
             progressed=state.historyComplete||state.cursor!=prior.cursor
@@ -533,6 +572,7 @@ class SyncEngine(private val context: Context) {
                     failed=true;newFailure=true
                 }
             }
+            if(!allowed())return
             // A retry already processed above may also be the first
             // unacknowledged work item after a process death. Its persisted
             // result suffices; do not skip it forever or transfer twice.

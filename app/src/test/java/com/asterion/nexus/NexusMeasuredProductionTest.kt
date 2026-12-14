@@ -16,7 +16,7 @@ class NexusMeasuredProductionTest {
     }
 
     @Test fun wholeRevisionIsNotTheSameAsUnrestrictedUse(){
-        for(profile in listOf("E01","E02","E04","E05","E07")){
+        for(profile in listOf("E01","E02","E04","E05","E07","E08")){
             val c=contract(profile)
             assertTrue(NexusMeasuredProduction.restricted(profile,c))
             val op=c.getJSONObject("capabilities").getJSONObject(NexusJointActivation.operation(profile))

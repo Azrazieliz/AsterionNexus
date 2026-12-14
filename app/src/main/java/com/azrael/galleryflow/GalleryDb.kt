@@ -17,7 +17,7 @@ internal object GalleryRetryBackoff {
         (BASE_MS shl (attempt.coerceIn(1,12)-1)).coerceAtMost(MAX_MS)
 }
 
-class GalleryDb(context: Context) : SQLiteOpenHelper(context.applicationContext, "galleryflow.db", null, 8) {
+class GalleryDb(context: Context) : SQLiteOpenHelper(context.applicationContext, "galleryflow.db", null, 9) {
     private companion object {
         const val ACTIVE_ENTITIES = "archived=0 AND source IN ('kiutaku','4khd','buondua','cosplaytele','everia','generic','adaptive')"
     }
@@ -98,6 +98,7 @@ class GalleryDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
         createRetryTable(db)
         createMigrationTables(db)
         createArchiveReceipts(db)
+        GalleryHistory.create(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -144,6 +145,23 @@ class GalleryDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
         }
         if (oldVersion < 7) createMigrationTables(db)
         if (oldVersion < 8) createArchiveReceipts(db)
+        if (oldVersion < 9) {
+            GalleryHistory.create(db)
+            // The previous source,album primary key allowed one creator's
+            // retry to overwrite another's. Migrate, including held retries,
+            // in SQLiteOpenHelper's upgrade transaction. Never migrate a
+            // mutable numeric offset into a claim of complete history.
+            if(oldVersion>=3){
+                db.execSQL("ALTER TABLE backfill_retries RENAME TO gallery_retries_before_scope")
+                createRetryTable(db)
+                val fields="source,entity_id,gallery_id,canonical_url,title,retry_after,attempts,last_error"
+                db.execSQL("INSERT INTO backfill_retries("+fields+") SELECT "+fields+
+                    " FROM gallery_retries_before_scope")
+                check(db.rawQuery("SELECT (SELECT COUNT(*) FROM gallery_retries_before_scope)="+
+                    "(SELECT COUNT(*) FROM backfill_retries)",null).use{it.moveToFirst()&&it.getInt(0)==1})
+                db.execSQL("DROP TABLE gallery_retries_before_scope")
+            }
+        }
     }
 
     private fun createArchiveReceipts(db:SQLiteDatabase){
@@ -175,7 +193,7 @@ class GalleryDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
                 retry_after INTEGER NOT NULL DEFAULT 0,
                 attempts INTEGER NOT NULL DEFAULT 0,
                 last_error TEXT,
-                PRIMARY KEY(source, gallery_id)
+                PRIMARY KEY(source, entity_id, gallery_id)
             )
         """.trimIndent())
     }
@@ -189,9 +207,19 @@ class GalleryDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
             // so 31k+ failures could each be retried again every minute.
             var previous=0
             db.rawQuery(
-                "SELECT attempts FROM backfill_retries WHERE source=? AND gallery_id=?",
-                arrayOf(ref.source.wireName,ref.stableId)
-            ).use { if(it.moveToFirst())previous=it.getInt(0).coerceAtLeast(0) }
+                "SELECT attempts,canonical_url,retry_after FROM backfill_retries "+
+                    "WHERE source=? AND entity_id=? AND gallery_id=?",
+                arrayOf(ref.source.wireName,ref.entityStableId,ref.stableId)
+            ).use {
+                if(it.moveToFirst()){
+                    check(it.getString(1)==ref.canonicalUrl){"A previous retry refers to a different page"}
+                    if(it.getLong(2)==Long.MAX_VALUE){
+                        db.setTransactionSuccessful()
+                        return
+                    }
+                    previous=it.getInt(0).coerceAtLeast(0)
+                }
+            }
             val attempts=(previous.toLong()+1L).coerceAtMost(12L).toInt()
             val row=ContentValues().apply {
                 put("source",ref.source.wireName)
@@ -206,8 +234,8 @@ class GalleryDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
             }
             db.insertWithOnConflict(
                 "backfill_retries",null,row,SQLiteDatabase.CONFLICT_IGNORE)
-            db.update("backfill_retries",row,"source=? AND gallery_id=?",
-                arrayOf(ref.source.wireName,ref.stableId))
+            check(db.update("backfill_retries",row,"source=? AND entity_id=? AND gallery_id=?",
+                arrayOf(ref.source.wireName,ref.entityStableId,ref.stableId))==1)
             db.setTransactionSuccessful()
         }finally { db.endTransaction() }
     }
@@ -226,22 +254,21 @@ class GalleryDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
         // Cancel All preserves historical retry rows as owner-cancelled
         // inventory. A background scan must not erase that audit trail.
         if(galleryCancelled(ref.source,ref.stableId))return
-        writableDatabase.delete("backfill_retries", "source=? AND gallery_id=?",
-            arrayOf(ref.source.wireName, ref.stableId))
+        writableDatabase.delete("backfill_retries",
+            "source=? AND entity_id=? AND gallery_id=? AND canonical_url=? AND retry_after<?",
+            arrayOf(ref.source.wireName,ref.entityStableId,ref.stableId,ref.canonicalUrl,Long.MAX_VALUE.toString()))
     }
 
-    fun backfillOffset(source:SourceId,entityId:String):Int =
-        readableDatabase.rawQuery(
-            "SELECT backfill_page FROM entities WHERE source=? AND entity_id=? LIMIT 1",
-            arrayOf(source.wireName,entityId)).use{cursor->
-            if(cursor.moveToFirst())cursor.getInt(0).coerceIn(0,500_000) else 0
-        }
-
-    fun setBackfillOffset(source:SourceId,entityId:String,next:Int){
-        writableDatabase.update("entities",ContentValues().apply {
-            put("backfill_page",next.coerceIn(0,500_000))
-        },"source=? AND entity_id=?",arrayOf(source.wireName,entityId))
+    internal fun rearmSelectedRetry(ref:GalleryRef) {
+        writableDatabase.update("backfill_retries",ContentValues().apply{put("retry_after",0L)},
+            "source=? AND entity_id=? AND gallery_id=? AND canonical_url=? AND retry_after=?",
+            arrayOf(ref.source.wireName,ref.entityStableId,ref.stableId,ref.canonicalUrl,Long.MAX_VALUE.toString()))
     }
+
+    internal fun ownsRetry(ref:GalleryRef):Boolean=readableDatabase.rawQuery(
+        "SELECT 1 FROM backfill_retries WHERE source=? AND entity_id=? AND gallery_id=? AND canonical_url=?",
+        arrayOf(ref.source.wireName,ref.entityStableId,ref.stableId,ref.canonicalUrl)
+    ).use{it.moveToFirst()}
 
     fun pendingRetries(entity: EntityRecord, limit: Int = 12): List<GalleryRef> {
         val result = mutableListOf<GalleryRef>()
@@ -663,8 +690,11 @@ class GalleryDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
             val galleries=db.update("galleries",ContentValues().apply{
                 put("state",TransferState.CANCELLED.dbValue)
             },"state IN ('pending','retrying','partial')",null)
+            val queued=db.update("native_gallery_work",ContentValues().apply{
+                put("handled",-1);putNull("title");putNull("published")
+            },"handled=0",null)
             db.setTransactionSuccessful()
-            media+retries+galleries
+            media+retries+galleries+queued
         }finally{db.endTransaction()}
         if(cancelled>0)
             com.azrael.pixivdumpsync.DownloadStateSignals.changed(signalContext)

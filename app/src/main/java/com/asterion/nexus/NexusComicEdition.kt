@@ -18,7 +18,6 @@ import kotlin.math.*
  * Restore ink from the surrounding fill and retain ambiguous areas for review. */
 internal object NexusComicEdition {
     fun supports(mime:String)=mime in setOf("application/vnd.comicbook+zip","application/x-cbz")||NexusRarBook.supported(mime)
-    private const val MAX_PIXELS=12_000_000L
     private const val MAX_COMPONENT=240_000
     private data class Line(val id:Int,val text:String,val confidence:Double,val box:Rect)
     private data class Bubble(val box:Rect,val color:Int)
@@ -103,7 +102,7 @@ internal object NexusComicEdition {
     internal fun render(original:Bitmap,result:NexusBookOcr.Result,language:String,translate:(String)->String,stop:()->Boolean,
                         corrected:(String,String)->String?):Pair<Bitmap,JSONObject>{
         val w=original.width;val h=original.height
-        require(w.toLong()*h<=MAX_PIXELS)
+        NexusComicResources.estimate(w,h) // guard bitmap extent even for direct render callers
         // Keep native resolution without a third page-sized allocation.
         // Bubble discovery revisits neighbouring pixels, so retain small
         // source tiles rather than an entire ARGB array on the JVM heap.
@@ -367,7 +366,8 @@ internal object NexusComicEdition {
         require(supports(item.mime))
         NexusRasterEdition.open(context,item,true).use{pages->
             val count=pages.count
-            require(count in 1..3000&&next in 0..count)
+            require(next in 0..count)
+            NexusComicResources.directory(context,count)
             fun retained(i:Int)=NexusTranslationCheckpoint.retainedPage(File(work,"comic-"+i+".json"),8*1024*1024,stop,{proof->
                 proof.getString("source")==item.sha256&&proof.getString("revision")==revision&&proof.getInt("page")==i&&
                     proof.getInt("width")>0&&proof.getInt("height")>0&&proof.getJSONArray("replaced").length()<=10000&&
@@ -383,14 +383,15 @@ internal object NexusComicEdition {
                 try{
                     val input=File.createTempFile("comic-ocr-",".png",context.cacheDir)
                     val ocr=try{
-                        png(original,input,minOf(128L*1024*1024,NexusPhoneBudget.spendable(context.cacheDir)),stop)
-                        input.inputStream().use{NexusBookOcr.recognize(context,it,language)}
+                        png(original,input,minOf(NexusComicResources.PAGE_BYTES,NexusPhoneBudget.spendable(context.cacheDir)),stop)
+                        if(stop())throw InterruptedException()
+                        NexusBookOcr.stagedPage(context,input,language)
                     }finally{AtomicFile(input).delete()}
                     require(ocr.sourceWidth>0&&ocr.sourceHeight>0){"OCR geometry unavailable"}
                     val (rendered,receipt)=render(original,ocr,language,translate,stop){key,source->corrected(next,key,source)}
                     val page=File(work,"comic-"+next+".png")
                     val expected=try{
-                        png(rendered,page,NexusPhoneBudget.spendable(work),stop)
+                        png(rendered,page,minOf(NexusComicResources.PAGE_BYTES,NexusPhoneBudget.spendable(work)),stop)
                         NexusComicOutputProof.planned(rendered,stop)
                     }finally{rendered.recycle()}
                     receipt.put("pixel_readback",NexusComicOutputProof.verify(original,page,receipt,expected,stop))
@@ -406,6 +407,7 @@ internal object NexusComicEdition {
                 }
                 if(next+1<count)return null
             }
+            NexusComicResources.directory(context,count)
             val reports=JSONArray();var replacements=0;var unresolved=0;var total=0L
             for(i in 0 until count){
                 if(stop())throw InterruptedException()

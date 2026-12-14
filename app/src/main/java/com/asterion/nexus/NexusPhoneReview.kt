@@ -198,6 +198,11 @@ internal object NexusPhoneReview {
                     label
                 }else if(row.optJSONObject("target")?.has("path")==true)"tracked-sequence" else "independent-family"
                 "E08"->when {
+                    row.has("original")->{
+                        val original=row.getJSONObject("original")
+                        require(original.getString("sha256")==row.getString("source")&&original.getLong("size")>0)
+                        row.getJSONObject("target").getString("condition").also{require(it in NexusIdentificationReview.conditions)}
+                    }
                     row.optJSONObject("target")?.optBoolean("absent")==true->"absent-object"
                     row.optJSONObject("target")?.has("mask")==true->"foreground-mask"
                     else->"independent-family"
@@ -222,6 +227,9 @@ internal object NexusPhoneReview {
         }
         if(profile=="E05"&&rows.getJSONObject(0).has("schedule"))require(byCondition.keys==NexusSoundReview.conditions){
             "Include windows, developments and reprises"
+        }
+        if(profile=="E08"&&rows.getJSONObject(0).has("original"))require(byCondition.keys==NexusIdentificationReview.conditions){
+            "Include known and unknown appearances as well as multiple visible subjects."
         }
         if(profile=="E06")require(byCondition.keys==if(rows.getJSONObject(0).has("target"))setOf("speech","singing","automatic-speech")else setOf("speech","singing"))
         if(profile=="E09")require(relational==byCondition.keys){"Include a relational assertion for each chosen Knowledge kind"}
@@ -287,8 +295,11 @@ internal object NexusPhoneReview {
             Math.multiplyExact(memory/24,text.lineSequence().maxOf{it.split('\t',limit=5).getOrNull(3).orEmpty().count{c->c=='/'}.toLong()+2}),
             NexusNativeTaskOptions.positiveInteger(old.admission.resources,"output_bytes"),
             NexusNativeTaskOptions.positiveInteger(source.admission.resources,"output_bytes"))else 0L
+        val inputMaximum=if(whole&&pin.profile=="E08")minOf(NexusIdentificationEvidence.maximum(c,pin,signal),
+            NexusIdentificationEvidence.maximum(c,base,signal))else null
         val rows=if(writing)NexusWritingReview.originals(text,textLimit)
-            else if(pin.profile=="E07")originals(text) else NexusSealedCases.originals(c,pin.profile,text,files,signal,whole,chosen)
+            else if(pin.profile=="E07")originals(text) else NexusSealedCases.originals(c,pin.profile,text,files,signal,whole,chosen,inputMaximum)
+        if(inputMaximum!=null)NexusIdentificationReview.verify(rows,q.getJSONObject("edition"))
         protectCases(pin.profile,rows,history,true)
         val pages=rows.rows().count{it.has("media")}
         val pcmBytes=rows.rows().fold(0L){total,row->Math.addExact(total,row.optLong("pcmBytes",0L))}
@@ -298,7 +309,9 @@ internal object NexusPhoneReview {
         val units=if(writing)NexusWritingReview.passes(rows)else canvas?.passes?:animation?.passes?:if(whole&&pin.profile=="E05")maxOf(NexusSoundReview.allowance(c,pin,rows,signal),
             NexusSoundReview.allowance(c,base,rows,signal)) else 1L
         val fileReads=Math.multiplyExact(Math.addExact(pin.bytes,base.bytes),Math.multiplyExact(6L,units))
-        val mediaReads=Math.addExact(Math.multiplyExact(2L,pcmBytes),Math.multiplyExact(8L,apngBytes))
+        val originals=if(inputMaximum==null)0L else rows.rows().fold(0L){sum,row->Math.addExact(sum,row.getJSONObject("original").getLong("size"))}
+        val mediaReads=Math.addExact(Math.multiplyExact(4L,originals),
+            Math.addExact(Math.multiplyExact(2L,pcmBytes),Math.multiplyExact(8L,apngBytes)))
         val reads=Math.addExact(Math.addExact(128*MIB+pages*2*MIB,mediaReads),Math.addExact(fileReads,canvas?.reads?:textLimit))
         val work=Math.addExact(Math.addExact(Math.multiplyExact(16_000_000_000L,units),Math.multiplyExact(reads,32L)),Math.multiplyExact(8192L,pcmBytes))
         val limits=JSONObject().put("work",Math.addExact(work,animation?.observationWork?:0L)).put("read_bytes",reads).put("memory_bytes",memory)
@@ -612,6 +625,7 @@ internal object NexusPhoneReview {
             if(q.has("edition"))require(p.same(q.getJSONObject("edition"),NexusJointActivation.experiment(c,pin,base,signal))){
                 "The approved Knowledge, interpreter or prospective suite changed"
             }
+            if(pin.profile=="E08"&&q.has("edition"))NexusIdentificationReview.verify(q.getJSONArray("cases"),q.getJSONObject("edition"))
             protectCases(pin.profile,q.getJSONArray("cases"),history,false)
             require(state.getString("schema")=="nexus.phone-qualification/1"&&q.getString("profile")==pin.profile&&q.getString("evaluatorNamespace")==issuer(key)&&
                 q.getJSONObject("target").getString("baselineSha256")==base.sha&&q.getJSONObject("target").getString("candidateSha256")==pin.sha&&
@@ -765,6 +779,7 @@ internal fun NexusPhoneReviewUi(pin:NexusPrivateReviewSource.Binding,refresh:sus
         else if(profile=="E07")"Family ⇥ premise ⇥ plan ⇥ statement ⇥ entailed / contradicted / unknown. Include all labels."
         else if(whole&&profile in setOf("E01","E02"))NexusVisualReview.guide
         else if(whole&&profile=="E03")"Family ⇥ original request ⇥ expected instruction ⇥ construction ⇥ width height depth cx cy cz area. Subtract the bounding minimum from the vertex centroid and divide by the longest side. Divide surface area by that side squared."
+        else if(whole&&profile=="E08")NexusIdentificationReview.guide
         else if(whole&&profile=="E04")NexusAnimationReview.guide
         else if(whole&&profile=="E05")NexusSoundReview.guide
         else if(whole&&profile=="E06")"Family ⇥ original request ⇥ expected words ⇥ supplied phone IDs ⇥ notes in Hz/samples ⇥ expected phone IDs ⇥ WAV name. Include automatic speech (blank supplied IDs), corrected speech and singing. Use 8 kHz stereo PCM16."
@@ -779,7 +794,8 @@ internal fun NexusPhoneReviewUi(pin:NexusPrivateReviewSource.Binding,refresh:sus
         "E06"->"Include both speech and singing. Acoustic checks do not certify words or speaker identity."
         "E07"->if(whole)"Use long reports (at least 1,024 non-repeated prose characters) and protected revisions. Request standalone A < B lines between successive events, with first < last in the conclusion. A revision inserts an event between the chosen pair and keeps an exact clause. Separate controls still need entailed, contradicted and unknown. This checks controlled chronology, not unrestricted literary or semantic quality."
             else "Requires no loss of a correct answer and compares half Brier loss."
-        "E08"->"Enter a normalized box, ‘absent’ for a negative image, or a grid such as ‘mask 000/011/0?1’. Label background 0, foreground 1 and uncertain areas ?. Each format needs 12 independent families. These checks cover localization only."
+        "E08"->if(whole)"Use original images, not crops from the Character roster. Cover each approved Character, unfamiliar out-of-roster subjects, and scenes containing several subjects. Label all visible cells left to right from the top of the original image. Use a different symbol per subject. Whole-image appearance comparisons are not proof of identity or calibration."
+            else "Enter a normalized box, ‘absent’ for a negative image, or a grid such as ‘mask 000/011/0?1’. Label background 0, foreground 1 and uncertain areas ?. Each format needs 12 independent families. These checks cover localization only."
         else->"Include a relational assertion for each chosen Knowledge kind. Checks proposals, not downstream Knowledge behavior."
     })
     if(!draft.bulk)NexusReviewCaseBuilder(profile,draft,active==null)
@@ -801,7 +817,7 @@ internal fun NexusPhoneReviewUi(pin:NexusPrivateReviewSource.Binding,refresh:sus
                 "E07"->if(!whole)"independent-family" else if(parts.getOrNull(5)?.trim()=="keep")NexusWritingReview.report else NexusWritingReview.revision
                 "E04"->if(whole)runCatching{NexusAnimationReview.condition(NexusAnimationReview.shots(parts[2].trim(),parts[4].trim()).size)}
                     .getOrDefault("invalid shot controls") else if(parts.getOrNull(3)?.trim()?.startsWith("path ")==true)"tracked-sequence" else "total-travel"
-                "E08"->when{
+                "E08"->if(whole)parts.getOrNull(3)?.trim().orEmpty() else when{
                     parts.getOrNull(2)?.trim()=="absent"->"absent-object"
                     parts.getOrNull(2)?.trim()?.startsWith("mask ")==true->"foreground-mask"
                     else->"rectangle"
@@ -813,6 +829,7 @@ internal fun NexusPhoneReviewUi(pin:NexusPrivateReviewSource.Binding,refresh:sus
                 else->"families"
             }}.mapValues{(_,cases)->cases.map{it.first().trim().lowercase().replace(Regex("\\s+")," ")}.distinct().size}.toMutableMap()
             if(profile in setOf("E01","E02")&&whole)NexusVisualReview.conditions.forEach{counts.putIfAbsent(it,0)}
+            if(profile=="E08"&&whole)NexusIdentificationReview.conditions.forEach{counts.putIfAbsent(it,0)}
             if(profile=="E07"&&whole)listOf(NexusWritingReview.report,NexusWritingReview.revision).forEach{counts.putIfAbsent(it,0)}
             if(profile=="E04"&&whole)NexusAnimationReview.conditions.forEach{counts.putIfAbsent(it,0)}
             if(profile=="E05"&&whole)NexusSoundReview.conditions.forEach{counts.putIfAbsent(it,0)}

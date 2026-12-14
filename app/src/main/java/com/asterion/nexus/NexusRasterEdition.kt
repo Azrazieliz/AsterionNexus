@@ -26,27 +26,22 @@ internal object NexusRasterEdition{
         val f=AtomicFile(file);val out=f.startWrite()
         try{out.write(bytes);f.finishWrite(out)}catch(e:Exception){f.failWrite(out);throw e}
     }
-    private fun bounded(input:InputStream):ByteArray=input.use{
-        val out=ByteArrayOutputStream();val b=ByteArray(65536)
-        while(true){
-            if(Thread.currentThread().isInterrupted)throw InterruptedIOException("Edition paused")
-            val n=it.read(b);if(n<0)break;if(n==0)continue
-            require(n<=MAX_PAGE_BYTES-out.size()){"Page byte limit"}
-            out.write(b,0,n)
-        }
-        out.toByteArray()
-    }
-    private fun raster(bytes:ByteArray,native:Boolean=false):Bitmap{
+    private fun raster(context:Context,native:Boolean,open:()->InputStream):Bitmap{
         val options=BitmapFactory.Options().apply{inJustDecodeBounds=true}
-        BitmapFactory.decodeByteArray(bytes,0,bytes.size,options)
+        open().use { BitmapFactory.decodeStream(it,null,options) }
         require(options.outWidth>0&&options.outHeight>0){"Source page is not decodable"}
-        if(native)require(options.outWidth.toLong()*options.outHeight<=12_000_000L){"Native page exceeds safe processing memory; tiled processing required"}
+        if(native)NexusComicResources.page(context,options.outWidth,options.outHeight)
         var sample=1
         while(!native&&(maxOf(options.outWidth,options.outHeight)/sample>2048||
             options.outWidth.toLong()/sample*(options.outHeight.toLong()/sample)>4_194_304L))sample*=2
-        return BitmapFactory.decodeByteArray(bytes,0,bytes.size,BitmapFactory.Options().apply{
-            inSampleSize=sample;inPreferredConfig=Bitmap.Config.ARGB_8888
-        })?:error("Page decoding failed")
+        val decoded=open().use{ BitmapFactory.decodeStream(it,null,BitmapFactory.Options().apply{
+            inScaled=false;inSampleSize=sample;inPreferredConfig=Bitmap.Config.ARGB_8888
+        }) }?:error("Page decoding failed")
+        if(native&&(decoded.width!=options.outWidth||decoded.height!=options.outHeight)){
+            decoded.recycle()
+            error("Page dimensions changed during decoding. No downsampled replacement was created.")
+        }
+        return decoded
     }
     internal interface Pages:Closeable{val count:Int;fun page(i:Int):Bitmap}
     internal fun open(context:Context,item:NexusRegistry.Item,native:Boolean=false):Pages{
@@ -69,7 +64,10 @@ internal object NexusRasterEdition{
             val rar=NexusCloudRetention.openRar(context,item)
             return object:Pages{
                 override val count=rar.count()
-                override fun page(i:Int)=raster(rar.page(i),native)
+                override fun page(i:Int):Bitmap {
+                    val bounded=rar.page(i)
+                    return raster(context,native){bounded.inputStream()}
+                }
                 override fun close(){rar.close()}
             }
         }
@@ -78,8 +76,12 @@ internal object NexusRasterEdition{
             override val count=comic.imageCount()
             override fun page(i:Int):Bitmap{
                 val path=Uri.parse(comic.archiveEntry(i)).encodedPath?:error("Comic page path missing")
-                val response=comic.response(path)?:error("Comic page unavailable")
-                return raster(bounded(response.data?:error("Comic page data missing")),native)
+                // BookArchive supplies its own checked member stream on
+                // each pass. Do not duplicate a 128 MiB compressed member.
+                return raster(context,native){
+                    val response=comic.response(path)?:error("Comic page unavailable")
+                    response.data?:error("Comic page data missing")
+                }
             }
             override fun close(){comic.close()}
         }

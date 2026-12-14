@@ -14,7 +14,7 @@ internal class NexusReviewQuestionnaire(val profile:String,val edition:Boolean){
         "E05"->if(edition)listOf("Window","Development","Reprise")else listOf("Sound")
         "E06"->if(edition)listOf("Automatic speech","Speech","Singing")else listOf("Speech","Singing")
         "E07"->if(edition)listOf("Ordered report","Selected revision")else listOf("Statement")
-        "E08"->listOf("Rectangle","Mask","Absent")
+        "E08"->if(edition)listOf("Known appearance","Unknown appearance","Several subjects")else listOf("Rectangle","Mask","Absent")
         "E09"->listOf("Knowledge facts")
         else->error("No independent case editor")
     }
@@ -28,7 +28,7 @@ internal class NexusReviewQuestionnaire(val profile:String,val edition:Boolean){
         text("family","Independent source family")
         if(edition)text("request","Original user request")
         if(edition||profile!="E07")text("brief",when{
-            profile=="E08"->"Item to locate"
+            profile=="E08"&&!edition->"Item to locate"
             profile=="E06"->"Expected words"
             profile=="E07"->"Expected opening brief"
             edition&&profile=="E04"&&mode=="Cuts"->"Expected directions · one per shot"
@@ -106,9 +106,15 @@ internal class NexusReviewQuestionnaire(val profile:String,val edition:Boolean){
                 choice("label","Independent relation",relation)
             }
             "E08"->{
+                if(edition){
+                    if(mode=="Known appearance")text("identity","Independent Character ID")
+                    media("after","Original image")
+                    text("instances","Visible grid · 0 background, 1–9 or A–Z per subject, one row per line",true)
+                }else{
                 if(mode=="Rectangle")for(k in listOf("left","top","right","bottom"))text(k,k+" · normalized 0–1")
                 if(mode=="Mask")text("mask","One row per line · 0 background, 1 foreground, ? unsure",true)
                 media("after","Opaque original")
+                }
             }
             "E09"->{
                 choice("kind","Knowledge kind",(1..7).map{"K0"+it})
@@ -200,7 +206,16 @@ internal class NexusReviewQuestionnaire(val profile:String,val edition:Boolean){
                 if(edition)NexusWritingReview.row(row,1024L)
             }
             "E08"->{
-                row+=when(mode){
+                if(edition){
+                    row+=when(mode){
+                        "Known appearance"->NexusIdentificationReview.known
+                        "Unknown appearance"->NexusIdentificationReview.unknown
+                        "Several subjects"->NexusIdentificationReview.multiple
+                        else->error("Choose the independently observed situation")
+                    }
+                    row+=if(mode=="Known appearance")v("identity")else "-"
+                    row+=lines("instances").joinToString("/")
+                }else row+=when(mode){
                     "Rectangle"->join("left","top","right","bottom")
                     "Mask"->"mask "+lines("mask").joinToString("/")
                     else->"absent"

@@ -22,9 +22,9 @@ internal object GalleryCompletionPolicy {
         if(job.albumUrl!=null)
             return result.galleriesCompleted>0
         if(result.entities<=0)return false
-        return if(job.mode==SyncMode.BACKFILL)
-            result.galleriesSeen>0||(job.siteSource=="adaptive"&&result.adaptiveBackfillComplete)
-            else true
+        if(job.mode!=SyncMode.BACKFILL)return true
+        if(result.nativeHistoryUsed)return result.nativeBackfillComplete&&!result.nativeContinuation
+        return result.galleriesSeen>0||(job.siteSource=="adaptive"&&result.adaptiveBackfillComplete)
     }
 }
 
@@ -167,8 +167,8 @@ class SyncForegroundService : Service() {
                     next=synchronized(pending){
                         if(token!=workerGeneration)null
                         else {
-                            if(job.siteSource=="adaptive"&&job.mode==SyncMode.BACKFILL&&
-                                job.albumUrl==null&&result.adaptiveContinuation&&
+                            if(job.targeted&&job.mode==SyncMode.BACKFILL&&job.albumUrl==null&&
+                                (result.nativeContinuation||result.adaptiveContinuation)&&
                                 pending.none{it.signature()==job.signature()})pending.addLast(job)
                             (if(pending.isEmpty())null else pending.removeFirst()).also{activeRequest=it}
                         }

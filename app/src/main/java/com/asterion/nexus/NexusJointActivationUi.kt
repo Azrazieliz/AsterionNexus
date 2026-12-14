@@ -59,6 +59,7 @@ internal fun NexusJointActivationUi(profile:String,spec:JSONObject,idle:Boolean,
         catch(cancel:CancellationException){throw cancel}
         catch(e:Exception){error=e.message?:"Retained Knowledge is unavailable"}
     }
+    if(profile=="E08")Text("For production review, compare at least two distinct Characters. Leave taxonomy unchanged. Single-capability checks still measure localization only.")
     if(flexible)Text("The previous producer keeps its actual defaults. Adding or removing a file compares both producers with and without that file. Changes are qualified as one set.")
     else Text("Choose the exact revisions to compare. The baseline uses the existing binding or the selected Library edition. The new edition must be independently measured with this producer and its embedded interpreter. A local probe alone cannot authorize it.")
     if(error.isNotEmpty())Text(error)

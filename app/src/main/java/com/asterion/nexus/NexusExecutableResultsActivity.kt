@@ -334,8 +334,7 @@ class NexusExecutableResultsActivity:ComponentActivity(){
                         }){Text(when(a){token->"Reference A · clear";null->"Use as comparison A";else->"Compare with A"})}
                         if(profile=="E06"&&file.mime=="audio/wav"&&file.name.startsWith("Voice · "))NexusVoiceReview(applicationContext,file)
                         if(profile=="E07"&&file.mime=="text/plain")WritingEvidence(applicationContext,file)
-                        if(profile=="E08"&&file.mime=="application/json")IdentificationEvidence(applicationContext,file)
-                        if(profile=="E09"&&file.mime=="application/json")NexusProposalReview(file)
+                        if(profile in setOf("E08","E09")&&file.mime=="application/json")NexusObservationReview(file)
                         Row{
                             TextButton(enabled=!busy&&pending==null,onClick={
                                 busy=true
@@ -371,100 +370,6 @@ class NexusExecutableResultsActivity:ComponentActivity(){
                 }
             }
         }}
-    }
-}
-
-@Composable
-private fun IdentificationEvidence(context:Context,file:NexusIntegratedResults.Saved){
-    var expanded by remember(file){mutableStateOf(false)}
-    TextButton(onClick={expanded=!expanded}){Text(if(expanded)"Hide comparisons" else "Review Character comparisons")}
-    if(!expanded)return
-    var comparisons by remember(file){mutableStateOf(emptyList<org.json.JSONObject>())}
-    var detail by remember(file){mutableStateOf("")}
-    val signal=remember(file){android.os.CancellationSignal()}
-    DisposableEffect(file){onDispose{signal.cancel()}}
-    var pages by remember(file){mutableStateOf<NexusIntegratedResults.ObservationPages?>(null)}
-    var page by remember(file){mutableStateOf(0)}
-    LaunchedEffect(file){
-        detail="Verifying the retained observation…"
-        try{
-            pages=withContext(Dispatchers.IO){NexusIntegratedResults.observations(context,file,signal)}
-        }catch(e:kotlinx.coroutines.CancellationException){throw e}
-        catch(e:Exception){detail=e.message?:"Evidence unavailable"}
-    }
-    val opened=pages
-    if(opened!=null&&opened.count>1)Row{
-        TextButton(enabled=page>0,onClick={page--}){Text("Previous")}
-        Text("Record "+(page+1)+" of "+opened.count)
-        TextButton(enabled=page+1<opened.count,onClick={page++}){Text("Next")}
-    }
-    LaunchedEffect(opened,page){
-        val view=opened?:return@LaunchedEffect
-        val index=page
-        comparisons=emptyList()
-        detail="Reading observation…"
-        try{
-            comparisons=withContext(Dispatchers.IO){
-                val records=view.read(index,signal)
-                buildList{
-                    for(i in 0 until records.length()){
-                        val evidence=records.getJSONObject(i).optJSONObject("payload")?.optJSONObject("appearanceComparison")?:continue
-                        require(!evidence.getBoolean("canonicalWrite")&&evidence.getBoolean("requiresIndependentIdentification"))
-                        val rows=evidence.getJSONArray("comparisons")
-                        for(j in 0 until rows.length())add(rows.getJSONObject(j))
-                    }
-                }
-            }
-            detail=if(comparisons.isEmpty())"No Character region comparison retained in this record." else ""
-        }catch(e:kotlinx.coroutines.CancellationException){throw e}
-        catch(e:Exception){detail=e.message?:"Evidence unavailable"}
-    }
-    if(detail.isNotEmpty())Text(detail)
-    for(row in comparisons){
-        Text(row.getString("candidate")+" · uncalibrated comparison",style=MaterialTheme.typography.titleMedium)
-        val regions=row.getJSONArray("regions")
-        Text("${regions.length()} corresponding regions · ${row.getJSONArray("missing").length()} unresolved")
-        NexusRegionGeometry(row)
-        Text("${row.getInt("preservedContacts")} preserved contacts · ${row.getInt("disruptedContacts")} disrupted")
-        for(i in 0 until regions.length()){
-            val match=regions.getJSONObject(i)
-            val delta=match.getDouble("colorDistance")
-            val spread=match.getDouble("observedSpread")
-            Text("Region ${match.getInt("region")+1} · "+String.format("RGB distance %.3f · source variation %.3f",delta,spread))
-        }
-        row.optString("coverage").takeIf{it.isNotBlank()}?.let{state->
-            Text(state.replace('-',' ')+" · ${row.optInt("outsideMedianSpread")} beyond the median source distance")
-        }
-        row.optJSONObject("taxonomy")?.let{authority->
-            Text("K07 · "+authority.getString("revision").take(12)+" · "+authority.getString("association"))
-            authority.optJSONArray("conflicts")?.let{conflicts->
-                if(conflicts.length()>0)Text("Disputed families · "+(0 until conflicts.length()).joinToString{conflicts.getString(it)})
-            }
-            authority.optJSONObject("canonicalAttributes")?.let{known->
-                Text("Evidence-backed canonical families · ${known.length()}. These describe the candidate only.")
-            }
-            authority.optJSONObject("supportedFamilies")?.let{families->
-                Text("Unknown · ${authority.getJSONArray("unknown").length()}   Inapplicable · ${authority.getJSONArray("inapplicable").length()}")
-                val distinctions=row.optJSONArray("nextObservations")
-                if(distinctions!=null)for(i in 0 until distinctions.length()){
-                    val alternative=distinctions.getJSONObject(i)
-                    val checks=alternative.getJSONArray("check")
-                    Text("Compared with "+alternative.getString("other")+" · ${checks.length()} distinct families, "+
-                        "${alternative.getJSONArray("overlap").length()} overlapping, ${alternative.getJSONArray("incomparable").length()} unresolved")
-                    for(j in 0 until checks.length()){
-                        val family=checks.getString(j)
-                        val v=families.getJSONObject(family)
-                        val values=v.getJSONArray("values")
-                        val labels=(0 until values.length()).joinToString{values.getString(it)}
-                        val interval=v.optJSONObject("range")?.let{r->
-                            " ${r.getDouble("lower")}–${r.getDouble("upper")} ${r.getString("unit")} · ${r.getString("frame")}"
-                        }.orEmpty()
-                        Text("Check $family · $labels$interval · ${v.getInt("evidenceCount")} evidence entries")
-                    }
-                }
-            }
-        }
-        Text("No identity decision or taxonomy change follows from this comparison.")
     }
 }
 

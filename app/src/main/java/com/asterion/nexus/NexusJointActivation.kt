@@ -23,7 +23,7 @@ internal object NexusJointActivation {
     private const val FIELD="jointKnowledge"
     private const val SCHEMA="nexus.production-knowledge-pair/1"
     private const val CHANGED="nexus.production-knowledge-pair/2"
-    internal fun changesAllowed(profile:String)=profile=="E01"||profile=="E02"||profile=="E03"||profile=="E04"||profile=="E05"||profile=="E06"||profile=="E07"
+    internal fun changesAllowed(profile:String)=profile=="E01"||profile=="E02"||profile=="E03"||profile=="E04"||profile=="E05"||profile=="E06"||profile=="E07"||profile=="E08"
     private fun matched(profile:String,selection:JSONObject?,old:JSONObject,next:JSONObject){
         if(selection?.optString("schema")!=CHANGED)return
         require(changesAllowed(profile))
@@ -188,12 +188,38 @@ internal object NexusJointActivation {
         fun arm(owner:JSONObject,side:String):JSONObject{
             val pins=selection?.getJSONObject(side)
             val vector=expected(c,profile,owner,pins,signal)
-            val picked=if(profile=="E07")roots(c,profile,pins?:JSONObject())else development(c,profile,spec,side)
+            val picked=if(profile=="E07"||profile=="E08")roots(c,profile,pins?:JSONObject())else development(c,profile,spec,side)
             val rules=NexusVisualKnowledge.production(c,profile,picked,signal)
-            return JSONObject().put("dependencies",vector).put("operators",rules)
+            return JSONObject().put("dependencies",vector).put("operators",rules).apply{
+                if(profile=="E08")put("comparisonEvidence",NexusVisualKnowledge.comparisonEvidence(c,picked,signal))
+            }
         }
         val old=arm(store.evidence(c,base),"before")
         val next=arm(candidate,"after")
+        if(profile=="E08"){
+            fun catalog(arm:JSONObject):JSONObject{
+                val operators=arm.getJSONArray("operators")
+                val taxonomies=JSONObject()
+                for(i in 0 until operators.length()){
+                    val rule=operators.getJSONObject(i)
+                    val reference=rule.optJSONObject("taxonomy")?:continue
+                    require(reference.getString("association")=="exact"){"A taxonomy reference no longer matches this Character"}
+                    taxonomies.put(rule.getJSONObject("model").getString("identity"),reference)
+                }
+                return taxonomies
+            }
+            require(p.same(catalog(old),catalog(next))){"A changed taxonomy needs separate independent qualification"}
+            fun identities(arm:JSONObject):Set<String>{
+                val roster=arm.getJSONArray("operators")
+                return List(roster.length()){roster.getJSONObject(it).getJSONObject("model").getString("identity")}.toSet().also{
+                    require(it.size==roster.length()){"Repeated Character identity"}
+                }
+            }
+            val people=identities(next)
+            require(people.size>=2&&people.containsAll(identities(old))){
+                "Approve at least two comparison Characters before learning, keeping all existing subjects."
+            }
+        }
         val before=old.getJSONObject("dependencies")
         val after=next.getJSONObject("dependencies")
         matched(profile,selection,before,after)

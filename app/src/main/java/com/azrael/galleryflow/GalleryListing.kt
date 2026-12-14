@@ -20,20 +20,9 @@ interface PagedGallerySource : SourceAdapter {
     fun readListing(entity:SourceEntity,address:String):GalleryListingPage
 
     override fun enumerateGalleries(entity:SourceEntity):Sequence<GalleryRef> = sequence {
-        val pages=hashSetOf<String>()
         val seen=hashSetOf<String>()
-        for(root in listingRoots(entity)){
-            var address:String?=root
-            while(address!=null){
-                if(!SyncControl.checkpoint())throw SyncCancelledException()
-                val current=requireNotNull(address)
-                if(!pages.add(GalleryListing.pageIdentity(current)))
-                    throw AdapterException("The gallery publisher repeated a page")
-                val page=GalleryListing.read(this@PagedGallerySource,entity,root,current)
-                for(row in page.rows)if(seen.add(row.stableId))yield(row)
-                if(page.blocked)throw AdapterException("Gallery continuation unavailable; retry this page")
-                address=page.next
-            }
+        for(root in listingRoots(entity))for(row in GalleryListing.stream(this@PagedGallerySource,entity,root)){
+            if(seen.add(row.stableId))yield(row)
         }
     }
 }
@@ -55,6 +44,28 @@ internal object GalleryListing {
 
     private fun sameHost(a:String,b:String):Boolean=
         URI(a).host.removePrefix("www.").equals(URI(b).host.removePrefix("www."),true)
+
+    fun stream(adapter:PagedGallerySource,entity:SourceEntity,root:String,
+               authorized:()->Boolean={true}):Sequence<GalleryRef> = sequence{
+        val pages=hashSetOf<String>()
+        val seen=hashSetOf<String>()
+        var address:String?=root
+        while(address!=null){
+            if(!SyncControl.checkpoint())throw SyncCancelledException()
+            check(authorized()){"The selected gallery feed changed"}
+            val current=requireNotNull(address)
+            if(!pages.add(pageIdentity(current)))throw AdapterException("The gallery publisher repeated a page")
+            val page=read(adapter,entity,root,current)
+            var discovered=false
+            for(row in page.rows)if(seen.add(row.stableId)){
+                discovered=true
+                yield(row)
+            }
+            if(!discovered||page.blocked)
+                throw AdapterException("Gallery continuation unavailable; retry this page")
+            address=page.next
+        }
+    }
 
     fun read(adapter:PagedGallerySource,entity:SourceEntity,root:String,address:String):GalleryListingPage {
         require(adapter.source==entity.source&&root in adapter.listingRoots(entity)&&

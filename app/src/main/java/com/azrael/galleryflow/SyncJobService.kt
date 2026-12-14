@@ -23,6 +23,8 @@ class SyncJobService : JobService() {
     private val active=AtomicBoolean(false)
     @Volatile private var worker:Future<*>?=null
     @Volatile private var stopped=false
+    @Volatile private var generation=0L
+    @Volatile private var owner:Thread?=null
 
     override fun onStartJob(params:JobParameters?):Boolean {
         if(params==null ||
@@ -31,18 +33,28 @@ class SyncJobService : JobService() {
             SyncControl.snapshot().running ||
             !active.compareAndSet(false,true))return false
         stopped=false
+        val lease=++generation
         return try{
             worker=executor.submit {
+                owner=Thread.currentThread()
+                fun allowed()=lease==generation&&!stopped&&!Thread.currentThread().isInterrupted&&
+                    com.azrael.pixivdumpsync.AppPower.enabled(applicationContext)&&
+                    Prefs.autoSync(applicationContext)
                 try{
-                    if(!stopped && com.azrael.pixivdumpsync.AppPower.enabled(
-                            applicationContext) && Prefs.autoSync(applicationContext)) {
-                        SyncEngine(applicationContext).run(SyncMode.LIVE)
+                    if(allowed()){
+                        val stats=SyncEngine(applicationContext).run(SyncMode.LIVE)
+                        // History is separately opt-in. Its worker admits
+                        // one transactional page and at most four new
+                        // albums per authorized source before yielding.
+                        if(!stats.interrupted&&allowed()&&!SyncControl.snapshot().running)
+                            SyncEngine(applicationContext).run(SyncMode.BACKFILL)
                     }
                 }catch(t:Throwable){
                     Log.e("AsterionGalleryJob","Scheduled gallery sync failed",t)
                 }finally{
-                    active.set(false)
-                    if(!stopped){
+                    owner=null
+                    if(lease==generation)active.set(false)
+                    if(lease==generation&&!stopped){
                         // JobScheduler owns the background lifetime; do not
                         // fabricate a foreground service launch from here.
                         jobFinished(params,false)
@@ -59,8 +71,9 @@ class SyncJobService : JobService() {
 
     override fun onStopJob(params:JobParameters?):Boolean {
         stopped=true
-        if(active.get()){
-            SyncControl.stop()
+        generation++
+        if(active.getAndSet(false)){
+            SyncControl.stopScheduled(owner)
             worker?.cancel(true)
         }
         return com.azrael.pixivdumpsync.AppPower.enabled(this) &&
@@ -69,6 +82,8 @@ class SyncJobService : JobService() {
 
     override fun onDestroy(){
         stopped=true
+        generation++
+        SyncControl.stopScheduled(owner)
         worker?.cancel(true)
         executor.shutdownNow()
         super.onDestroy()

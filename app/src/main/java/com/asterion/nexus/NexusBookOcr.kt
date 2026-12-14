@@ -39,58 +39,74 @@ object NexusBookOcr {
                 }
                 if(total==0L)throw IOException("Empty page")
             }
-            if(language=="ko")return korean(app,file)?:throw EngineUnavailable("Verified offline Korean OCR model unavailable")
-            StandaloneRuntime.initialize(app)
-            val bundled=StandaloneRuntime.ensureBundledBookOcr()
-            val preferred=if(bundled)mapOf<String,Any>("model_id" to "asterion-ppocrv5-cjk","version" to "5.0.1") else emptyMap()
-            val answer=StandaloneRuntime.runOcrPipeline(preferred+mapOf(
-                "image_path" to file.absolutePath,
-                "priority" to 5,
-                "max_retries" to 0,
-                "timeout_ms" to 120000L
-            ))
-            if(answer["ok"]!=true||answer["status"]!="succeeded"){
-                val state=answer["status"]?.toString().orEmpty()
-                if(state in setOf("incompatible","unsupported","invalid"))
-                    throw EngineUnavailable("Compatible verified local OCR model unavailable")
-                throw IOException("Native OCR did not complete: "+state.take(60))
-            }
-            val result=answer["result"] as? Map<*,*>?:throw IOException("Native OCR returned no result")
-            val text=result["text"] as? String?:throw IOException("Native OCR returned no text field")
-            val stage=(answer["stages"] as? List<*>)?.filterIsInstance<Map<*,*>>()
-                ?.lastOrNull{it["stage_type"]=="ocr"&&it["status"]=="succeeded"}
-                ?:throw IOException("Native OCR execution receipt unavailable")
-            val model=stage["model_id"]?.toString().orEmpty()
-            val version=stage["model_version"]?.toString().orEmpty()
-            if(model.isBlank()||version.isBlank())throw IOException("OCR model identity unavailable")
-            val lines=result["lines"] as? List<*>?:throw IOException("OCR region receipt unavailable")
-            val boxes=(result["boxes_detected"] as? Number)?.toInt()
-                ?:throw IOException("OCR detector receipt unavailable")
-            if(boxes<0||lines.size>boxes)throw IOException("Inconsistent OCR region receipt")
-            val width=(result["source_width"] as? Number)?.toInt()?:0
-            val height=(result["source_height"] as? Number)?.toInt()?:0
-            val regions=if(width>0&&height>0)lines.mapNotNull{raw->
-                val line=raw as? Map<*,*>?:return@mapNotNull null
-                val rect=line["bbox"] as? Map<*,*>?:return@mapNotNull null
-                val x=(rect["x"] as? Number)?.toDouble()?:return@mapNotNull null
-                val y=(rect["y"] as? Number)?.toDouble()?:return@mapNotNull null
-                val w=(rect["w"] as? Number)?.toDouble()?:return@mapNotNull null
-                val h=(rect["h"] as? Number)?.toDouble()?:return@mapNotNull null
-                val score=(line["confidence"] as? Number)?.toDouble()?:return@mapNotNull null
-                val value=line["text"] as? String?:return@mapNotNull null
-                if(value.isBlank()||!listOf(x,y,w,h,score).all{it.isFinite()}||x<0||y<0||w<=0||h<=0||x+w>width||y+h>height||score !in 0.0..1.0)return@mapNotNull null
-                Region(value,x/width,y/height,w/width,h/height,score)
-            }else emptyList()
-            val cjk=Result(text,model,version,boxes,lines.size,regions,width,height)
-            // Unknown page language: only prefer Korean on strong Hangul evidence.
-            // Japanese/Chinese explicitly selected pages retain their original recognizer.
-            if(language==null&&scriptCount(text,Character.UnicodeScript.HIRAGANA)+scriptCount(text,Character.UnicodeScript.KATAKANA)<2) {
-                val k=korean(app,file)
-                if(k!=null&&k.regions.isNotEmpty()&&scriptCount(k.text,Character.UnicodeScript.HANGUL)>=3&&
-                    k.regions.filter{scriptCount(it.text,Character.UnicodeScript.HANGUL)>0}.map{it.confidence}.average()>=0.80)
-                    return k
-            }
-            return cjk
+            return recognizeFile(app,file,language)
         }finally{file.delete()}
+    }
+
+    /** A comic writer already has a private bounded PNG in its own cache.
+     * It retains deletion responsibility; never copy the whole page again. */
+    internal fun stagedPage(context:Context,input:File,language:String):Result {
+        val app=context.applicationContext
+        require(input.canonicalFile.parentFile==app.cacheDir.canonicalFile &&
+            java.nio.file.Files.isRegularFile(input.toPath(),java.nio.file.LinkOption.NOFOLLOW_LINKS) &&
+            input.name.startsWith("comic-ocr-") && input.name.endsWith(".png") &&
+            input.length() in 1L..NexusComicResources.PAGE_BYTES){"Invalid staged OCR page"}
+        if(Thread.currentThread().isInterrupted)throw java.io.InterruptedIOException("Book OCR cancelled")
+        return recognizeFile(app,input,language)
+    }
+
+    private fun recognizeFile(app:Context,file:File,language:String?):Result {
+        if(language=="ko")return korean(app,file)?:throw EngineUnavailable("Verified offline Korean OCR model unavailable")
+        StandaloneRuntime.initialize(app)
+        val bundled=StandaloneRuntime.ensureBundledBookOcr()
+        val preferred=if(bundled)mapOf<String,Any>("model_id" to "asterion-ppocrv5-cjk","version" to "5.0.1") else emptyMap()
+        val answer=StandaloneRuntime.runOcrPipeline(preferred+mapOf(
+            "image_path" to file.absolutePath,
+            "priority" to 5,
+            "max_retries" to 0,
+            "timeout_ms" to 120000L
+        ))
+        if(answer["ok"]!=true||answer["status"]!="succeeded"){
+            val state=answer["status"]?.toString().orEmpty()
+            if(state in setOf("incompatible","unsupported","invalid"))
+                throw EngineUnavailable("Compatible verified local OCR model unavailable")
+            throw IOException("Native OCR did not complete: "+state.take(60))
+        }
+        val result=answer["result"] as? Map<*,*>?:throw IOException("Native OCR returned no result")
+        val text=result["text"] as? String?:throw IOException("Native OCR returned no text field")
+        val stage=(answer["stages"] as? List<*>)?.filterIsInstance<Map<*,*>>()
+            ?.lastOrNull{it["stage_type"]=="ocr"&&it["status"]=="succeeded"}
+            ?:throw IOException("Native OCR execution receipt unavailable")
+        val model=stage["model_id"]?.toString().orEmpty()
+        val version=stage["model_version"]?.toString().orEmpty()
+        if(model.isBlank()||version.isBlank())throw IOException("OCR model identity unavailable")
+        val lines=result["lines"] as? List<*>?:throw IOException("OCR region receipt unavailable")
+        val boxes=(result["boxes_detected"] as? Number)?.toInt()
+            ?:throw IOException("OCR detector receipt unavailable")
+        if(boxes<0||lines.size>boxes)throw IOException("Inconsistent OCR region receipt")
+        val width=(result["source_width"] as? Number)?.toInt()?:0
+        val height=(result["source_height"] as? Number)?.toInt()?:0
+        val regions=if(width>0&&height>0)lines.mapNotNull{raw->
+            val line=raw as? Map<*,*>?:return@mapNotNull null
+            val rect=line["bbox"] as? Map<*,*>?:return@mapNotNull null
+            val x=(rect["x"] as? Number)?.toDouble()?:return@mapNotNull null
+            val y=(rect["y"] as? Number)?.toDouble()?:return@mapNotNull null
+            val w=(rect["w"] as? Number)?.toDouble()?:return@mapNotNull null
+            val h=(rect["h"] as? Number)?.toDouble()?:return@mapNotNull null
+            val score=(line["confidence"] as? Number)?.toDouble()?:return@mapNotNull null
+            val value=line["text"] as? String?:return@mapNotNull null
+            if(value.isBlank()||!listOf(x,y,w,h,score).all{it.isFinite()}||x<0||y<0||w<=0||h<=0||x+w>width||y+h>height||score !in 0.0..1.0)return@mapNotNull null
+            Region(value,x/width,y/height,w/width,h/height,score)
+        }else emptyList()
+        val cjk=Result(text,model,version,boxes,lines.size,regions,width,height)
+        // Unknown page language: only prefer Korean on strong Hangul evidence.
+        // Japanese/Chinese explicitly selected pages retain their original recognizer.
+        if(language==null&&scriptCount(text,Character.UnicodeScript.HIRAGANA)+scriptCount(text,Character.UnicodeScript.KATAKANA)<2) {
+            val k=korean(app,file)
+            if(k!=null&&k.regions.isNotEmpty()&&scriptCount(k.text,Character.UnicodeScript.HANGUL)>=3&&
+                k.regions.filter{scriptCount(it.text,Character.UnicodeScript.HANGUL)>0}.map{it.confidence}.average()>=0.80)
+                return k
+        }
+        return cjk
     }
 }

@@ -38,6 +38,11 @@ import kotlin.math.*
 private typealias Artifact=NexusIntegratedResults.Saved
 private val previewPermit=Semaphore(1)
 
+/** Visible previews and expanded evidence share a single decoder budget. */
+internal suspend fun <T> readResultWindow(block:()->T):T=previewPermit.withPermit{
+    runInterruptible(Dispatchers.IO){block()}
+}
+
 internal object NexusResultReference {
     fun save(c:Context,f:Artifact)=JSONObject().put("uri",NexusIntegratedResults.uri(c,f).toString())
         .put("revision",f.revision).put("producer",f.producer).put("sha",f.sha).put("project",f.project)
@@ -62,34 +67,16 @@ private fun inspectObservation(c:Context,f:Artifact,signal:CancellationSignal):S
     val rows=pages.read(0,signal)
     val first=rows.getJSONObject(0)
     val observed=first.optJSONObject("payload")?:first
-    val kind=observed.optString("type").takeIf{it.matches(Regex("[a-zA-Z0-9._/-]{1,80}"))}
     val count=if(pages.count>1)pages.count else rows.length()
-    val fields=observed.keys().asSequence().filter{it.matches(Regex("[a-zA-Z][a-zA-Z0-9._-]{0,48}"))}.take(8).toList()
     if(f.profile=="E09"){
         val summary=NexusCreatorObservation.inspect(observed)
         return Sample(summary.title+" · $count retained records · not issued Knowledge",text=summary.lines.joinToString("\n"))
     }
-    val grid=observed.optJSONObject("maskLogits")?:observed.optJSONObject("observations")?.optJSONObject("mask_logits")
-    if(grid==null)return Sample("Identification · $count records · no canonical update",
-        text=listOfNotNull(kind,fields.joinToString(" · ").ifBlank{null}).joinToString("\n"))
-    val shape=grid.getJSONArray("shape");val values=grid.getJSONArray("values")
-    require(shape.length()==4&&shape.getInt(0)==1)
-    val h=shape.getInt(2);val w=shape.getInt(3);val planes=shape.getInt(1)
-    require(h>0&&w>0&&planes>0&&h.toLong()*w<=values.length()&&h.toLong()*w*planes==values.length().toLong())
-    val scale=max(w,h).coerceAtLeast(256)/256.0
-    val width=max(1,(w/scale).toInt());val height=max(1,(h/scale).toInt())
-    val colors=IntArray(width*height)
-    for(y in 0 until height){
-        signal.throwIfCanceled()
-        for(x in 0 until width){
-            val score=values.getDouble((y*scale).toInt()*w+(x*scale).toInt())
-            require(score.isFinite())
-            val shade=(255/(1.0+exp(-score))).roundToInt()
-            colors[y*width+x]=android.graphics.Color.rgb(shade,shade,shade)
-        }
-    }
-    return Sample("Foreground response · plane 1 of $planes · $w × $h · not an identity",
-        Bitmap.createBitmap(colors,width,height,Bitmap.Config.ARGB_8888))
+    val grid=NexusIdentificationStudy.plane(observed,0,signal::throwIfCanceled)
+    val summary=NexusIdentificationStudy.summary(observed).joinToString("\n")
+    return Sample(grid?.description?:"Identification · $count records · no canonical update",
+        bitmap=grid?.let{Bitmap.createBitmap(it.colors,it.width,it.height,Bitmap.Config.ARGB_8888)},text=summary)
+
 }
 
 private fun inspect(c:Context,f:Artifact,compact:Boolean,signal:CancellationSignal):Sample{
@@ -257,9 +244,7 @@ internal fun NexusResultPreview(f:Artifact,compact:Boolean=false){
         var failed by remember(signal){mutableStateOf(false)}
         LaunchedEffect(signal){
             try{
-                sample=previewPermit.withPermit{
-                    runInterruptible(Dispatchers.IO){inspect(app,f,compact,signal)}
-                }
+                sample=readResultWindow{inspect(app,f,compact,signal)}
             }catch(cancel:CancellationException){throw cancel}
             catch(_:Exception){failed=true}
             catch(_:OutOfMemoryError){failed=true}

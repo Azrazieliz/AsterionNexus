@@ -23,6 +23,8 @@ internal object NexusMeasuredProduction {
             "protect-timing-camera-coverage-and-regional-paths",NexusAnimationReview.conditions)
         "E05"->Domain("Sound · priority development and reprise","delivered-arrangement-path",
             "protect-stereo-window-continuation-and-return",NexusSoundReview.conditions)
+        "E08"->Domain("Identification · visible instances and Character appearances","visible-support-and-roster",
+            "protect-instance-geometry-and-appearance-abstention",NexusIdentificationReview.conditions)
         "E07"->Domain("Writing · chronological report and revision","controlled-report-order-and-revision",
             "protect-chronology-conclusion-correction-and-relation",setOf(NexusWritingReview.report,NexusWritingReview.revision))
         else->null

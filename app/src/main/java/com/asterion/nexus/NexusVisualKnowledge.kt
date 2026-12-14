@@ -403,6 +403,27 @@ internal object NexusVisualKnowledge {
         return (ordinal is Int||ordinal is Long)&&(ordinal as Number).toLong()==id.substring(2,8).toLong()
     }
 
+    /** Reopen the signed Character evidence, not filenames or mutable
+     * Library labels. The private evaluator receives only digest exclusions,
+     * never the originals, and no exclusion values enter production. */
+    fun comparisonEvidence(c:Context,selected:List<JSONObject>,signal:CancellationSignal):JSONArray{
+        val excluded=sortedSetOf<String>()
+        for(row in selected.filter{it.getString("profile")=="K01"}){
+            signal.throwIfCanceled()
+            val source=study(c,row,signal).record
+            require(source.getJSONArray("originals").length()>0&&source.getJSONArray("parents").length()==0)
+            for(name in listOf("originals","surveys")){
+                val originals=source.optJSONArray(name)?:continue
+                for(i in 0 until originals.length()){
+                    val original=originals.getJSONObject(i)
+                    excluded.add(original.getString("sha256").also{require(p.sha.matches(it))})
+                    if(original.has("rgba"))excluded.add(p.digest(original.getString("rgba")))
+                }
+            }
+        }
+        return JSONArray(excluded.toList())
+    }
+
     private fun comparison(c:Context,rows:List<JSONObject>,signal:CancellationSignal):JSONArray{
         val catalogs=rows.filter{it.optString("profile")=="K07"}
         val subjects=rows.filter{it.optString("profile")=="K01"}

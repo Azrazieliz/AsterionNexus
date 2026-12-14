@@ -61,13 +61,14 @@ internal object GalleryRequestScope {
 
     /** If the publisher does not return the saved boundary, neither an
      * empty page nor an arbitrary prefix proves the intervening gap closed. */
-    fun checkedHead(rows:Sequence<GalleryRef>,cursor:String?):List<GalleryRef>{
+    fun checkedHead(rows:Sequence<GalleryRef>,cursor:String?,lost:()->Unit={}):List<GalleryRef>{
         if(cursor.isNullOrBlank())return rows.take(1).toList()
         val fresh=ArrayList<GalleryRef>()
         for(row in rows.take(101)){
             if(row.stableId==cursor)return fresh
             fresh.add(row)
         }
+        lost()
         throw AdapterException("The previous gallery was not reached. Use Backfill to reconcile history.")
     }
 

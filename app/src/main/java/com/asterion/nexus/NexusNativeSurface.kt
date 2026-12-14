@@ -474,6 +474,7 @@ internal class NexusNativeSurface(
                 "E04"->NexusAnimationSequenceActivity::class.java
                 "E05"->NexusArrangementActivity::class.java
                 "E07"->NexusWritingSequenceActivity::class.java
+                "E08"->NexusIdentificationEvidenceActivity::class.java
                 else->error("No independent production form")
             }
             panel.addView(Button(activity).apply{

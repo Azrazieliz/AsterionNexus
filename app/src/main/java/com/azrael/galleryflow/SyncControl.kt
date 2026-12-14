@@ -12,6 +12,7 @@ object SyncControl {
 
     private val lock = Any()
     @Volatile private var active = false
+    private var owner:Thread?=null
     @Volatile private var paused = false
     @Volatile private var stopRequested = false
     @Volatile private var pendingLive = false
@@ -24,6 +25,7 @@ object SyncControl {
             return@synchronized false
         }
         active = true
+        owner=Thread.currentThread()
         paused = false
         stopRequested = false
         pendingLive = false
@@ -55,6 +57,11 @@ object SyncControl {
         }
         NetworkRequestRegistry.cancelAll()
     }
+    /** A scheduled lease ending must not stop a foreground transfer that
+     * took over between the scheduled Live and History passes. */
+    internal fun stopScheduled(worker:Thread?)=synchronized(lock){
+        if(worker!=null&&owner===worker&&active)stop()
+    }
     fun isStopping(): Boolean = stopRequested
     fun updateMessage(value: String) { if (active) message = value }
     fun setMode(value: SyncMode) { if (active) mode = value }
@@ -62,6 +69,7 @@ object SyncControl {
         if (!active || stopRequested || !pendingLive) false else { pendingLive = false; true }
     }
     fun finish(finalMessage: String = "Idle") = synchronized(lock) {
+        owner=null
         active = false; paused = false; stopRequested = false; pendingLive = false; mode = null; message = finalMessage
     }
     fun snapshot(): Snapshot = Snapshot(active, paused, stopRequested, pendingLive, mode, message)

@@ -264,13 +264,14 @@ internal object NexusSealedCases {
             val f = if(utterance==null)columns else columns.filterIndexed{index,_->index!=1}
             val extent = when (profile) {
                 "E01", "E02" -> if (canvas) 4..7 else 3..3
-                "E03", "E08" -> 4..4
+                "E03" -> 4..4
+                "E08" -> if(whole)6..6 else 4..4
                 "E04", "E05" -> if (whole) 5..5 else 4..4
                 "E06" -> if (whole) 6..6 else 5..5
                 "E09" -> 4..Int.MAX_VALUE
                 else -> error("No sealed input adapter for $profile")
             }
-            require(f.size in extent) { if(canvas)NexusVisualReview.guide else if(whole&&profile=="E05")NexusSoundReview.guide else if(whole&&profile=="E04")NexusAnimationReview.guide else guide(profile) }
+            require(f.size in extent) { if(canvas)NexusVisualReview.guide else if(whole&&profile=="E08")NexusIdentificationReview.guide else if(whole&&profile=="E05")NexusSoundReview.guide else if(whole&&profile=="E04")NexusAnimationReview.guide else guide(profile) }
             val family = requiredText(f[0], 254)
             require(p.utf8(identity(family)).size <= 256) { "Family label is too long after normalization" }
             families.add(identity(family))
@@ -338,7 +339,7 @@ internal object NexusSealedCases {
                     speech = speech || !song
                     input.put("argument", JSONArray(phones)).put("notes", notes)
                 }
-                "E08" -> {
+                "E08" -> if(whole)row.put("target",NexusIdentificationReview.target(f[2],f[3],f[4])) else {
                     when {
                         f[2] == "absent" -> row.put("target", JSONObject().put("absent", true))
                         f[2].startsWith("mask ") -> {
@@ -376,7 +377,7 @@ internal object NexusSealedCases {
     }
 
     fun originals(c: Context, profile: String, text: String, files: List<Uri>, signal: CancellationSignal, whole: Boolean = false,
-                  chosen:Map<String,String>?=null): JSONArray {
+                  chosen:Map<String,String>?=null,observationMaximum:Long?=null): JSONArray {
         require(p.utf8(text).size <= MIB)
         val filesByName = mutableMapOf<String, Uri>()
         val canvas = whole && profile in setOf("E01","E02")
@@ -424,6 +425,24 @@ internal object NexusSealedCases {
                         after
                     }else NexusVisualKnowledge.projection(c, uri, signal, review = profile != "E08")
                     val projection = if (profile == "E08") {
+                        if(whole){
+                            val home=checkNotNull(dir)
+                            NexusIdentificationEvidence.capture(c,uri,home,checkNotNull(observationMaximum),signal){file,record->
+                                val key=record.getString("sha256")
+                                require(key==view.getString("sha256")){"The original changed during intake"}
+                                same(filename,key)
+                                val stored=File(home,"$key.image")
+                                synchronized(this){
+                                    if(!stored.exists())require(file.renameTo(stored))
+                                    val fd=android.system.Os.open(home.path,android.system.OsConstants.O_RDONLY,0)
+                                    try{android.system.Os.fsync(fd)}finally{android.system.Os.close(fd)}
+                                }
+                                require(stored.length()==record.getLong("size")&&hash(stored,stored.length(),signal)==key){"The sealed image changed"}
+                                row.put("original",record).put("imageProjection",p.digest(view.getString("rgba")))
+                            }
+                        }
+                        // Prior-review resubmission guard only. The full
+                        // producer route receives the original, never this.
                         JSONObject().put("image", NexusProductionComparison.localizationTensor(view))
                     } else {
                         require(view.getInt("width") >= 16 && view.getInt("height") >= 16)

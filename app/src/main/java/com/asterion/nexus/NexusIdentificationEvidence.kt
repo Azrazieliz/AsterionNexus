@@ -76,11 +76,18 @@ internal object NexusIdentificationEvidence {
             }
         }
         current()
+        val reviewedOriginal=if(route==null)null else{
+            require(rules.length()>=2){"Reopen the reviewed Character roster."}
+            val view=NexusVisualKnowledge.projection(c,uri,signal)
+            NexusProductionComparison.localizationTensor(view)
+            view.getString("sha256")
+        }
         NexusVisualKnowledge.read(c,pin,signal){native->
             val contract=layout(native,pin)
             require(brief.isNotBlank()&&p.utf8(brief).size<=contract.getLong("maximumBrief")){"Shorten the observation brief."}
             val max=contract.getLong("maximumBytes")
             capture(c,uri,c.cacheDir.canonicalFile,max,signal){file,row->
+                require(reviewedOriginal==null||reviewedOriginal==row.getString("sha256")){"The selected original changed. Pick it again."}
                 val input=JSONObject().put("method","nativeImport").put("path",file.path).put("mime",row.getString("mime"))
                     .put("filename","original").put("maximumBytes",max).put("purpose","host-selected production input")
                     .put("expectedBytes",row.getLong("size")).put("expectedSha256",row.getString("sha256"))
