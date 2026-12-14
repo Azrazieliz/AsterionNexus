@@ -85,6 +85,30 @@ object NexusCloudPublication {
         recoverUnassigned(context)
         NduCloudScheduler.requestImmediate(context)
     }
+    /** Reconnect is never enrollment or account selection. Verify the old
+     * account and both provider views first. An expired, unbound legacy slot
+     * cannot be matched on a path or label and stays held for review. */
+    @Synchronized internal fun renewAccount(context:Context,browserScope:String,input:String,
+            publication:Boolean):FgTeraboxClient.Account{
+        val cloud=FgTeraboxClient.forScope(context,browserScope)
+        val account=FgTeraboxClient.accounts(context).single{it.scope==browserScope}
+        check(publication==hasUploadAccount(context,browserScope)){"Account authorization changed"}
+        if(publication){
+            val lease=NduSettings.uploadAccounts(context).single{it.browserScope==browserScope}
+            check(cloud.sameAuthorizedSession(browserScope,lease.token)){"Account binding needs review"}
+            val token=if(input.isBlank())lease.token else NduSettings.parseNdus(input)
+            val change=cloud.prepareRenewal(browserScope,token)
+            NduTeraboxClient(token,lease.host).connectVerified(change)
+            check(NduSettings.stillAuthorized(context,lease)){"Destination changed during reconnect"}
+            NduSettings.renewAuthorized(context,lease,token,change)
+            // Existing account-scoped jobs only. No account selection,
+            // migration, replay of completed jobs, or automatic unpausing.
+            NduCloudScheduler.requestImmediate(context)
+        }else if(input.isBlank())cloud.listPage("/",1)
+        else cloud.prepareRenewal(browserScope,NduSettings.parseNdus(input)).install()
+        cloud.requireScope(browserScope)
+        return account
+    }
     internal fun recoverUnassigned(context:Context){
         // Scope and folder were committed before the provider transfer. This
         // repair is independent of the currently selected upload account.

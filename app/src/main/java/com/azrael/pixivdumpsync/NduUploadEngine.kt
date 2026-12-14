@@ -155,7 +155,10 @@ object NduUploadEngine {
                         val client=clients[account.scope]?:NduTeraboxClient(account.token,account.host).also{
                             com.openlocal.office.core.FgTeraboxClient.forScope(context,account.browserScope)
                                 .requireScope(account.browserScope)
-                            it.connect();clients[account.scope]=it
+                            it.connect()
+                            com.openlocal.office.core.FgTeraboxClient.forScope(context,account.browserScope)
+                                .retainAccountIdentity(account.browserScope)
+                            clients[account.scope]=it
                         }
                         if(stopped())continue
                         val retained=queue.retainedPublication(job)

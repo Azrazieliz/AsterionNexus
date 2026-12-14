@@ -268,6 +268,19 @@ class NduCloudQueue(context: Context) :
             put("last_error",reason.take(180))
         },"category=? AND content_uri=? AND account_scope=? AND obligation_key=? AND state IN ('PENDING','VERIFY_PENDING')",arrayOf(job.category,job.uri,job.accountScope,job.obligationKey))
     }
+    /** Re-open only work delayed by account rejection. Never reset a provider
+     * throttle, an authorization hold, a pause, cancellation, receipt or pin. */
+    internal fun sessionRestored(scope:String):Int{
+        require(scope.isNotBlank())
+        return writableDatabase.update("jobs",ContentValues().apply{
+            put("retry_after",0L);putNull("last_error")
+        },"account_scope=? AND state IN ('PENDING','VERIFY_PENDING') AND ("+
+            "last_error LIKE 'NDUS is expired or the account is not signed in on %' OR "+
+            "last_error LIKE 'TeraBox directory listing error code % (session may have expired)' OR "+
+            "last_error LIKE 'TeraBox file metadata error code % (session may have expired)' OR "+
+            "last_error LIKE 'TeraBox login error code % (session may have expired)' OR "+
+            "last_error='Renew TeraBox access for this destination')",arrayOf(scope))
+    }
     internal fun deferSource(job:Job){
         writableDatabase.update("jobs",ContentValues().apply{
             put("retry_after",System.currentTimeMillis()+30_000L)

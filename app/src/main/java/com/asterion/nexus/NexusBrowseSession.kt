@@ -11,7 +11,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
-import com.azrael.pixivdumpsync.NduSettings
 import com.openlocal.office.core.FgTeraboxClient
 import java.text.DateFormat
 import java.util.Date
@@ -60,9 +59,8 @@ internal fun RecheckBrowseAccess(searches:List<ScopedFolderSearch>){
     }
 }
 
-/** Browsing access only. This never selects a publication destination or
- * reconnects a removed source by name. Choosing a different verified session
- * opens that scope explicitly; saved paths and queued uploads are not moved. */
+/** Existing access only. A publication slot offers explicit same-account
+ * renewal; a read-only slot can never acquire upload authority here. */
 @Composable
 internal fun BrowseReconnectAction(
     accounts: List<FgTeraboxClient.Account>,
@@ -106,34 +104,40 @@ internal fun BrowseReconnect(account:FgTeraboxClient.Account,dismiss:()->Unit,co
     // Never save or log a session, including across recreation.
     var input by remember(account.scope){mutableStateOf("")}
     var busy by remember(account.scope){mutableStateOf(false)}
-    var problem by remember(account.scope){mutableStateOf(false)}
+    var problem by remember(account.scope){mutableStateOf("")}
+    val publication=remember(account.scope){NexusCloudPublication.hasUploadAccount(context,account.scope)}
     AlertDialog(onDismissRequest={if(!busy){input="";dismiss()}},
         title={Text("Reconnect TeraBox · "+account.label)},
         text={
             Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)){
-                Text(account.label+" keeps its saved results. An unrecognized session opens a separate browsing account. Your upload destination and queued files will not change.")
+                Text(if(publication)"Verify this account for browsing and uploads. Waiting transfers can resume to their original folders. Paused and cancelled jobs stay stopped."
+                    else "Verify access to this browsing account only. This will not select an upload destination.")
+                Text("Leave this blank to check saved access, or enter a new session for the same account. No other account will be added.")
                 OutlinedTextField(input,{input=it},enabled=!busy,singleLine=true,label={Text("TeraBox session (ndus)")},
                     keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Password),
                     visualTransformation=PasswordVisualTransformation())
                 if(busy)LinearProgressIndicator(Modifier.fillMaxWidth())
-                if(problem)Text("Unable to verify this session. Check access and retry.",color=MaterialTheme.colorScheme.error)
+                if(problem.isNotEmpty())Text(problem,color=MaterialTheme.colorScheme.error)
             }
         },
-        confirmButton={TextButton(enabled=!busy&&input.isNotBlank(),onClick={
+        confirmButton={TextButton(enabled=!busy,onClick={
             val supplied=input
-            input="";busy=true;problem=false
+            input="";busy=true;problem=""
             tasks.launch{
                 try{
                     val result=runInterruptible(Dispatchers.IO){
-                        FgTeraboxClient.reconnectForBrowsing(context,account.scope,
-                            account.label.take(42)+" · browsing",NduSettings.parseNdus(supplied))
+                        NexusCloudPublication.renewAccount(context,account.scope,supplied,publication)
                     }
                     connected(result)
                 }catch(cancelled:CancellationException){throw cancelled}
-                catch(_:Exception){problem=true}
+                catch(_:FgTeraboxClient.AccountUnproved){
+                    problem="Couldn’t prove this is the same account. Saved files and destinations are unchanged. Check the original session."
+                }
+                catch(_:Exception){problem=if(supplied.isBlank())"Saved access couldn’t be verified. Check your connection or supply a fresh session."
+                    else "Couldn’t confirm renewed access. Check this account and retry."}
                 finally{busy=false}
             }
-        }){Text("Verify and open")}},
+        }){Text(if(publication)"Verify and resume uploads" else "Verify and open")}},
         dismissButton={TextButton(enabled=!busy,onClick={input="";dismiss()}){Text("Cancel")}}
     )
 }

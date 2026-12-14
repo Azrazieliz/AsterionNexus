@@ -2403,7 +2403,8 @@ private fun NexusUnifiedCloud(
     var accountScope by remember{mutableStateOf(accounts.singleOrNull()?.scope.orEmpty())}
     var accountLabel by remember{mutableStateOf(if(connectOnOpen)"Primary" else "")}
     var publicationScope by remember{mutableStateOf(NexusCloudPublication.publicationScope(ctx))}
-    var addingAccount by remember{mutableStateOf(connectOnOpen)}
+    var addingAccount by remember{mutableStateOf(connectOnOpen&&accounts.isEmpty())}
+    var openingReconnect by remember{mutableStateOf(connectOnOpen&&accounts.size==1)}
     var connecting by remember{mutableStateOf(false)}
     var publicationProblem by remember{mutableStateOf(accounts.isNotEmpty()&&publicationScope.isBlank())}
     var showSources by remember{mutableStateOf(false)}
@@ -2531,6 +2532,12 @@ private fun NexusUnifiedCloud(
             Text(if(selectedTree==null)"TeraBox" else "Device folders",color=C_TEXT,
                 fontSize=16.sp,modifier=Modifier.weight(1f))
             TextButton(onClick={showSources=!showSources}){Text("Sources")}
+        }
+        if(openingReconnect)accounts.singleOrNull()?.let{current->
+            BrowseReconnect(current,{openingReconnect=false;onReturn()}){
+                openingReconnect=false
+                onReturn()
+            }
         }
         if(selectedTree==null&&!addingAccount&&accounts.isNotEmpty()){
             val eligible=accounts.filter{accountScope.isEmpty()||it.scope==accountScope}

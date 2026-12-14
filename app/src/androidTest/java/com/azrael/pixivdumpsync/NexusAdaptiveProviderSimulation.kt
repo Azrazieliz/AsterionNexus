@@ -82,6 +82,13 @@ internal object NexusAdaptiveProviderSimulation {
                 val jobs=queue.nextBatchScoped(accountA,20,true)
                 check(jobs.size==1&&jobs.single().destination==firstRoute.destination)
                 check(queue.nextBatchScoped(accountB,20,true).isEmpty())
+                queue.failed(jobs.single(),"Renew TeraBox access for this destination")
+                check(queue.nextBatchScoped(accountA,20,true).isEmpty())
+                check(queue.sessionRestored(accountB)==0)
+                check(queue.sessionRestored(accountA)==1)
+                val recovered=queue.nextBatchScoped(accountA,20,true).single()
+                check(recovered.destination==firstRoute.destination&&recovered.obligationKey==jobs.single().obligationKey)
+                check(queue.sessionRestored(accountA)==0)
                 registry.markGalleryRouteQueued(firstRoute,selected.locationId)
                 check(registry.pendingGalleryPublications(selected.locationId-1,10).none{it.locationId==selected.locationId})
                 // Identical content/name on the same account may have two
@@ -94,7 +101,10 @@ internal object NexusAdaptiveProviderSimulation {
                 val movedPath="/Fixture A/Moved/"+selected.displayName
                 val checksum="0123456789abcdef0123456789abcdef"
                 val proof=NduRemoteReceipt(firstPath,selected.length,1234567L,checksum,System.currentTimeMillis())
-                check(queue.completed(firstJob,proof))
+                val observed=java.security.MessageDigest.getInstance("SHA-256").digest(payload)
+                    .joinToString(""){"%02x".format(it.toInt() and 255)}
+                check(observed==selected.sha256)
+                check(queue.completed(firstJob,proof.withReadback(observed,System.currentTimeMillis())))
                 check(queue.receiptForPublication(uri.toString(),accountA,"images",selected.displayName)==null)
                 check(queue.receiptForPublication(uri.toString(),accountA,"images",selected.displayName,firstRoute.destination)?.path==firstPath)
                 check(queue.receiptForPublication(uri.toString(),accountA,"images",selected.displayName,otherFolder)==null)

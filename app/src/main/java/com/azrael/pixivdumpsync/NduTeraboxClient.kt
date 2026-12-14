@@ -135,7 +135,8 @@ class NduTeraboxClient(private val ndus: String,
         if(code!=0)throw ProviderRejected(step,code)
     }
 
-    fun connect() {
+    fun connect() = connectVerified(null)
+    internal fun connectVerified(renewal:com.openlocal.office.core.FgTeraboxClient.VerifiedRenewal?) {
         // Check cookie before exposing any upload operation.
         val login=request("/api/check/login")
         val status=login.optInt("errno",Int.MIN_VALUE)
@@ -146,6 +147,7 @@ class NduTeraboxClient(private val ndus: String,
                     canonicalHost+" (TeraBox code "+status+")"
                 else "TeraBox NDUS login was not accepted (code "+status+")")
         ok(login,"NDUS authentication")
+        renewal?.requirePublisher(login)
         // Web token is necessary for precreate/create. Sources sometimes ship
         // the token in a URL-encoded inline JS function.
         val c=connection(base,"GET",true)

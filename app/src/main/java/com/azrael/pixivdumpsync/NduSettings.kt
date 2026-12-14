@@ -131,6 +131,7 @@ object NduSettings {
         cipher.init(Cipher.ENCRYPT_MODE,key())
         val encoded=Base64.encodeToString(cipher.iv,Base64.NO_WRAP)+":"+
             Base64.encodeToString(cipher.doFinal(token.toByteArray()),Base64.NO_WRAP)
+        check(!ctx.getSharedPreferences(ACCOUNT_VAULT,0).contains("$browserScope:renewal"))
         check(ctx.getSharedPreferences(ACCOUNT_VAULT,0).edit()
             .putString(browserScope+":cipher",encoded).putString(browserScope+":scope",uploadScope)
             .putString(browserScope+":domain",domain(ctx)).commit()){"Account upload session not saved"}
@@ -140,18 +141,80 @@ object NduSettings {
     internal class UploadAccount(val browserScope:String,val scope:String,val token:String,val host:String,internal val cipherIdentity:String)
     @Synchronized internal fun uploadAccount(ctx:Context,browserScope:String):UploadAccount?{
         val vault=ctx.getSharedPreferences(ACCOUNT_VAULT,0)
+        if(vault.contains("$browserScope:renewal")){
+            try{resolveRenewal(ctx,browserScope)}catch(_:Exception){return null}
+        }
         val encoded=vault.getString(browserScope+":cipher",null)?:return null
         val scope=vault.getString(browserScope+":scope",null)?:return null
         val host=vault.getString(browserScope+":domain",null)?:return null
         if(!browserScope.matches(Regex("[0-9a-f-]{36}"))||!scope.matches(Regex("[0-9a-f-]{36}"))||host !in allowedDomains)return null
-        val token=runCatching{
-            val parts=encoded.split(':',limit=2)
-            require(parts.size==2)
-            val cipher=Cipher.getInstance("AES/GCM/NoPadding")
-            cipher.init(Cipher.DECRYPT_MODE,key(),GCMParameterSpec(128,Base64.decode(parts[0],Base64.NO_WRAP)))
-            String(cipher.doFinal(Base64.decode(parts[1],Base64.NO_WRAP)),Charsets.UTF_8)
-        }.getOrNull()?:return null
+        val token=runCatching{readSession(encoded)}.getOrNull()?:return null
         return UploadAccount(browserScope,scope,token,host,encoded)
+    }
+    private fun sealSession(token:String):String{
+        val cipher=Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE,key())
+        return Base64.encodeToString(cipher.iv,Base64.NO_WRAP)+":"+
+            Base64.encodeToString(cipher.doFinal(token.toByteArray(Charsets.UTF_8)),Base64.NO_WRAP)
+    }
+    private fun readSession(encoded:String):String{
+        val parts=encoded.split(':',limit=2)
+        require(parts.size==2)
+        val cipher=Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE,key(),GCMParameterSpec(128,Base64.decode(parts[0],Base64.NO_WRAP)))
+        return String(cipher.doFinal(Base64.decode(parts[1],Base64.NO_WRAP)),Charsets.UTF_8)
+    }
+
+    /** The browser and publisher have separate encrypted stores. Make the
+     * verified browser replacement the commit point: before it the old lease
+     * wins; afterwards an interrupted change repairs only its original slot.
+     * No credential, provider subject or file address is written in plaintext. */
+    @Synchronized internal fun renewAuthorized(ctx:Context,old:UploadAccount,replacement:String,
+            change:com.openlocal.office.core.FgTeraboxClient.VerifiedRenewal){
+        check(stillAuthorized(ctx,old))
+        val browser=old.browserScope
+        val client=com.openlocal.office.core.FgTeraboxClient.forScope(ctx,browser)
+        check(client.sameAuthorizedSession(browser,old.token)){"Browsing and upload access no longer match"}
+        val vault=ctx.getSharedPreferences(ACCOUNT_VAULT,0)
+        val encoded=sealSession(parseNdus(replacement))
+        check(vault.edit().putString("$browser:renewal",encoded)
+            .putString("$browser:previous",old.cipherIdentity)
+            .putString("$browser:renewal_scope",old.scope)
+            .putString("$browser:renewal_host",old.host).commit()){"Could not prepare renewed access"}
+        change.install()
+        resolveRenewal(ctx,browser)
+        check(vault.getString("$browser:cipher",null)==encoded&&client.sameAuthorizedSession(browser,replacement)){
+            "Renewed access was not retained"
+        }
+    }
+
+    private fun resolveRenewal(ctx:Context,browser:String){
+        val vault=ctx.getSharedPreferences(ACCOUNT_VAULT,0)
+        val encoded=vault.getString("$browser:renewal",null)?:return
+        val previous=checkNotNull(vault.getString("$browser:previous",null))
+        val scope=checkNotNull(vault.getString("$browser:renewal_scope",null))
+        val domain=checkNotNull(vault.getString("$browser:renewal_host",null))
+        check(scope.isNotBlank()&&domain in allowedDomains&&
+            vault.getString("$browser:scope",null)==scope&&
+            vault.getString("$browser:domain",null)==domain&&
+            vault.getString("$browser:cipher",null)==previous)
+        val client=com.openlocal.office.core.FgTeraboxClient.forScope(ctx,browser)
+        val token=readSession(encoded)
+        val edit=vault.edit().remove("$browser:renewal").remove("$browser:previous")
+            .remove("$browser:renewal_scope").remove("$browser:renewal_host")
+        if(client.sameAuthorizedSession(browser,token)){
+            // Do not select an account or re-enable a paused destination here.
+            val active=ctx.getSharedPreferences(PREF,0)
+            if(currentAccountScope(ctx)==scope){
+                check(this.domain(ctx)==domain&&cookie(ctx).let{it==token||it==readSession(previous)})
+                check(active.edit().putString(SECRET,encoded).commit())
+                check(cookie(ctx)==token)
+            }
+            NduCloudQueue(ctx).use{it.sessionRestored(scope)}
+            check(client.sameAuthorizedSession(browser,token))
+            edit.putString("$browser:cipher",encoded)
+        }else check(client.sameAuthorizedSession(browser,readSession(previous)))
+        check(edit.commit()){"Failed to persist renewed access"}
     }
     @Synchronized internal fun uploadAccounts(ctx:Context):List<UploadAccount>{
         val authorized=com.openlocal.office.core.FgTeraboxClient.accounts(ctx).map{it.scope}.toSet()
@@ -161,14 +224,17 @@ object NduSettings {
     }
     @Synchronized internal fun stillAuthorized(ctx:Context,account:UploadAccount):Boolean{
         val vault=ctx.getSharedPreferences(ACCOUNT_VAULT,0)
-        return vault.getString(account.browserScope+":scope",null)==account.scope&&
+        return !vault.contains(account.browserScope+":renewal")&&
+            vault.getString(account.browserScope+":scope",null)==account.scope&&
             vault.getString(account.browserScope+":domain",null)==account.host&&
-            vault.getString(account.browserScope+":cipher",null)==account.cipherIdentity
+            vault.getString(account.browserScope+":cipher",null)==account.cipherIdentity&&
+            com.openlocal.office.core.FgTeraboxClient.scopeActive(ctx,account.browserScope)
     }
     internal fun hasAccount(ctx:Context,browserScope:String):Boolean=
         ctx.getSharedPreferences(ACCOUNT_VAULT,0).contains(browserScope+":cipher")
     @Synchronized internal fun activateAccount(ctx:Context,browserScope:String):String{
         val vault=ctx.getSharedPreferences(ACCOUNT_VAULT,0)
+        resolveRenewal(ctx,browserScope)
         val cipher=vault.getString(browserScope+":cipher",null)?:error("Account upload session unavailable")
         val scope=vault.getString(browserScope+":scope",null)?:error("Account identity unavailable")
         val host=vault.getString(browserScope+":domain","www.terabox.com")?:error("Account host unavailable")
