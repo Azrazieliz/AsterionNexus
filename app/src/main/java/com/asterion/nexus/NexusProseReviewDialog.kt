@@ -119,10 +119,12 @@ internal class NexusProseReviewDialog(private val activity: Activity, private va
                     button("$language · $date · "+e.total+" passages\n"+
                         e.source.take(8)+" → "+e.draft.take(8)) {
                         runWorker({
-                            if (readerAnchor) store.page(e,Move.READER)
+                            val page=if (readerAnchor) store.page(e,Move.READER)
                             else store.page(e,Move.UNREVIEWED) ?: store.page(e)
-                        }) { page ->
+                            page to if(readerAnchor && page==null)store.pdfBridge(e) else null
+                        }) { (page,bridge) ->
                             if (page!=null) render(page)
+                            else if(bridge!=null) showBridge(bridge)
                             else if (readerAnchor) confirm("No translated passages here",
                                 "The displayed page or chapter has no matching captured passages in this draft.",
                                 "Review whole draft") {
@@ -154,6 +156,58 @@ internal class NexusProseReviewDialog(private val activity: Activity, private va
         }
     }
 
+    private fun openTarget(target:NexusProseDecisions.ReaderTarget){
+        val item=target.item
+        val handled=runCatching {
+            val uri=NexusLibraryProvider.uriForItem(activity,item)
+            if(target.textStart<0&&target.pdfPage<0&&target.chapter==null)
+                NexusFileOpen.openNative(activity,uri,item.mime,item.displayName,-1L)
+            else {
+                val intent=android.content.Intent(activity,NexusReaderActivity::class.java)
+                    .setDataAndType(uri,item.mime)
+                    .putExtra("title",item.displayName)
+                    .putExtra("reader_selected_identity",item.sha256)
+                    .putExtra("review_text_start",target.textStart)
+                    .putExtra("review_pdf_page",target.pdfPage)
+                    .putExtra("review_member",target.chapter)
+                    .addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                activity.startActivity(intent)
+                true
+            }
+        }.getOrDefault(false)
+        if(!handled)toast("No native reader is available for this edition.")
+    }
+
+    private fun pdfNote(source:NexusProseDecisions.PdfSource) {
+        val evidence=when {
+            source.noText -> "No readable text was captured. Check for illustrations or missed text in the PDF."
+            source.method=="ocr" -> {
+                val confidence=source.confidence?.let { " · lowest line confidence "+String.format("%.1f%%",it*100) }.orEmpty()
+                "OCR · "+source.lines+" lines"+confidence+". This measures recognition, not translation quality."
+            }
+            else -> "Text extracted from the PDF. Reading order may differ from the page."
+        }
+        note(evidence+" The original PDF retains the artwork and layout.")
+    }
+
+    private fun showBridge(bridge:NexusProseDecisions.PdfBridge) {
+        panel.removeAllViews()
+        val e=bridge.edition
+        val source=bridge.source
+        note("PDF page "+(source.part+1)+" of "+e.parts,true)
+        pdfNote(source)
+        if(!source.noText)note("No English passages were recorded for this page.")
+        button("Read original PDF page") { runWorker({store.target(bridge,true)},::openTarget) }
+        button("Read matching reflowed chapter") { runWorker({store.target(bridge,false)},::openTarget) }
+        button("Review whole draft") {
+            runWorker({ store.page(e,Move.UNREVIEWED) ?: store.page(e) }) {
+                if(it!=null)render(it) else toast("No aligned passages found.")
+            }
+        }
+        button("All linked editions") { editions() }
+        scroll.scrollTo(0,0)
+    }
+
     private fun render(page: Page) {
         val e = page.edition
         val p = page.passage
@@ -167,6 +221,7 @@ internal class NexusProseReviewDialog(private val activity: Activity, private va
         else if (!page.policyMatches) note("Terminology changed. Prepare a fresh draft from the original.")
         else if (page.hasChanges) note("Corrections are saved separately until you prepare a new draft.")
         note(p.member+" · "+(p.part+1)+" / "+e.parts+" · Passage "+(p.sequence+1),true)
+        page.pdf?.let(::pdfNote)
         p.paragraph?.let { span->
             note("Paragraph range in UTF-8 bytes\nOriginal "+span.origin.bytes+"–"+(span.sourceEnd.bytes-1)+
                 " · Draft "+span.draft.bytes+"–"+(span.draftEnd.bytes-1))
@@ -226,27 +281,7 @@ internal class NexusProseReviewDialog(private val activity: Activity, private va
         button("Next passage") { move(Move.NEXT) }
         if (page.reviewed<e.total) button("First outstanding passage") { move(Move.UNREVIEWED) }
         fun open(original:Boolean) = unchanged {
-            runWorker({store.target(page,original)}){target->
-                val item=target.item
-                val handled=runCatching {
-                    val uri=NexusLibraryProvider.uriForItem(activity,item)
-                    if(target.textStart<0&&target.pdfPage<0&&target.chapter==null)
-                        NexusFileOpen.openNative(activity,uri,item.mime,item.displayName,-1L)
-                    else {
-                        val intent=android.content.Intent(activity,NexusReaderActivity::class.java)
-                            .setDataAndType(uri,item.mime)
-                            .putExtra("title",item.displayName)
-                            .putExtra("reader_selected_identity",item.sha256)
-                            .putExtra("review_text_start",target.textStart)
-                            .putExtra("review_pdf_page",target.pdfPage)
-                            .putExtra("review_member",target.chapter)
-                            .addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                        activity.startActivity(intent)
-                        true
-                    }
-                }.getOrDefault(false)
-                if(!handled)toast("No native reader is available for this edition.")
-            }
+            runWorker({store.target(page,original)},::openTarget)
         }
         button("Read original") { open(true) }
         button("Read English draft") { open(false) }

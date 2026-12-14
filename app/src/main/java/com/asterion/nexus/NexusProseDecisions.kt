@@ -32,10 +32,13 @@ internal class NexusProseDecisions(context: Context, private val selected: Uri,
         val original: String, val english: String, val pending: String?, val decision: String,
         val paragraph: NexusTextBlocks.Span? = null
     )
+    data class PdfSource(val part:Int,val method:String,val lines:Int,val confidence:Double?,
+                         val noText:Boolean,val width:Int,val height:Int,val passages:Int)
+    data class PdfBridge(val edition:Edition,val books:Pairing,val source:PdfSource)
     data class Page(
         val edition: Edition, val books: Pairing, val passage: Passage, val current: Boolean,
         val policyMatches: Boolean, val latestEvent: Long, val epoch: Long,
-        val accepted: Boolean, val reviewed: Long
+        val accepted: Boolean, val reviewed: Long, val pdf:PdfSource?=null
     ) {
         val hasChanges get() = !edition.revision.endsWith(":passages-v1:"+edition.language+":"+epoch)
         val canReview get() = current && !accepted && policyMatches
@@ -173,12 +176,8 @@ internal class NexusProseDecisions(context: Context, private val selected: Uri,
                     args.add(bounds[0].toString())
                     "AND t."+side+"_char<? AND t."+side+"_end>?"
                 }
-                e.mime=="application/pdf" && sha==e.source && pdfPage>=0 -> {
-                    args.add(pdfPage.toString()); "AND s.part=?"
-                }
-                e.mime=="application/pdf" && sha==e.draft && chapter!=null -> {
-                    val page = Regex("EPUB/page-([0-9]+)[.]xhtml").matchEntire(chapter)
-                        ?.groupValues?.get(1)?.toIntOrNull() ?: return null
+                e.mime=="application/pdf" -> {
+                    val page=readerPdfPart(e) ?: return null
                     args.add(page.toString()); "AND s.part=?"
                 }
                 e.mime=="application/epub+zip" && chapter!=null -> {
@@ -214,13 +213,82 @@ internal class NexusProseDecisions(context: Context, private val selected: Uri,
         }
     }
 
+    private fun readerPdfPart(e:Edition):Int? {
+        if(e.mime!="application/pdf")return null
+        val part=when(sha){
+            e.source -> pdfPage
+            e.draft -> {
+                val member=chapter ?: return null
+                val number=Regex("EPUB/page-(0|[1-9][0-9]*)[.]xhtml").matchEntire(member)
+                    ?.groupValues?.get(1)?.toIntOrNull() ?: return null
+                number
+            }
+            else -> return null
+        }
+        return part.takeIf { it in 0 until e.parts }
+    }
+
+    /** Even an image-only source page has an exact matching reflow chapter.
+     * An absent passage on that page must not move the reader to another
+     * page's translation. Earlier editions without evidence cannot opt in. */
+    private fun extraction(db:SQLiteDatabase,e:Edition,part:Int):PdfSource? {
+        if(e.mime!="application/pdf"||!e.revision.contains(":pdf-reflow-v5:"))return null
+        check(part in 0 until e.parts)
+        return db.rawQuery("""SELECT t.evidence,p.count FROM prose_editions d
+            JOIN prose_pdf_pages t ON t.run=d.run AND t.source_sha=d.source_sha
+            JOIN prose_parts p ON p.run=t.run AND p.part=t.part
+            WHERE d.rowid=? AND d.run=? AND d.draft=? AND d.source_sha=? AND d.revision=?
+              AND d.language=? AND d.mime=? AND d.parts=? AND t.part=?""",
+            arrayOf(e.row.toString(),e.run,e.draft,e.source,e.revision,e.language,e.mime,
+                e.parts.toString(),part.toString())).use { row->
+            check(row.moveToFirst()){"No matching page evidence. Reopen the linked edition."}
+            val proof=org.json.JSONObject(row.getString(0))
+            val source=PdfSource(part,proof.getString("method"),proof.getInt("ocr_lines"),
+                if(proof.isNull("ocr_min"))null else proof.getDouble("ocr_min"),
+                proof.getBoolean("empty"),proof.getInt("width"),proof.getInt("height"),row.getInt(1))
+            check(proof.getString("format")=="pdf-reading-page/2" &&
+                proof.getString("source")==e.source && proof.getString("revision")==e.revision &&
+                proof.getInt("page")==part && source.width>0 && source.height>0 &&
+                source.passages>=0 && (!source.noText || source.passages==0) &&
+                when(source.method){
+                    "ocr" -> source.lines>=0 && if(source.lines==0)source.noText && source.confidence==null
+                        else source.confidence!=null && source.confidence in 0.85..1.0
+                    "pdf_text" -> source.lines==0 && source.confidence==null
+                    else -> false
+                }){"Extraction evidence changed. Reopen the linked edition."}
+            source
+        }
+    }
+
+    fun pdfBridge(e:Edition):PdfBridge? {
+        val part=readerPdfPart(e) ?: return null
+        val books=resolve(e)
+        val source=useDb{extraction(it,e,part)} ?: return null
+        check(source.passages==0){"Page passages changed. Reopen this edition."}
+        return PdfBridge(e,books,source)
+    }
+
+    fun target(bridge:PdfBridge,original:Boolean):ReaderTarget {
+        val e=bridge.edition
+        val books=resolve(e,bridge.books)
+        val part=bridge.source.part
+        check(readerPdfPart(e)==part && useDb{extraction(it,e,part)}==bridge.source) {
+            "Page evidence changed. Reopen this edition."
+        }
+        return if(original)ReaderTarget(books.original,pdfPage=part)
+            else ReaderTarget(books.draft,chapter="EPUB/page-"+part+".xhtml")
+    }
+
     /** An alignment is a navigation hint for a currently linked copy,
      * not a grant. Rejoin the edition and occurrence at the point of use. */
     fun target(page:Page,original:Boolean):ReaderTarget {
         val e=page.edition
         val pairing=resolve(e,page.books)
         val item=if(original)pairing.original else pairing.draft
-        val p=useDb{db->checkNotNull(passage(db,e,page.passage,Move.HERE))}
+        val p=useDb{db->
+            check(extraction(db,e,page.passage.part)==page.pdf)
+            checkNotNull(passage(db,e,page.passage,Move.HERE))
+        }
         check(p.key==page.passage.key&&p.original==page.passage.original&&p.english==page.passage.english)
         return when(e.mime){
             "text/plain" -> {
@@ -240,7 +308,7 @@ internal class NexusProseDecisions(context: Context, private val selected: Uri,
         val last = latest(db,e)
         val count = old?.takeIf { it.edition==e && it.latestEvent==last }?.reviewed ?: reviewed(db,e)
         return Page(e,books,p,current(db,e),policy==e.policy,last,
-            NexusProseReview.epoch(db,e.source,e.language),accepted(db,e),count)
+            NexusProseReview.epoch(db,e.source,e.language),accepted(db,e),count,extraction(db,e,p.part))
     }
 
     fun page(e: Edition, move: Move = Move.FIRST, old: Page? = null): Page? {
@@ -286,7 +354,7 @@ internal class NexusProseDecisions(context: Context, private val selected: Uri,
             val books = resolve(e,page.books)
             val exact = requireNotNull(load(db,e,books,memory.policy,Move.HERE,page))
             check(exact.current && exact.latestEvent==page.latestEvent && exact.epoch==page.epoch &&
-                exact.passage==page.passage) { "Review changed. Reopen this edition before continuing." }
+                exact.passage==page.passage && exact.pdf==page.pdf) { "Review changed. Reopen this edition before continuing." }
             val p = exact.passage
             check(if (action==Action.REOPEN) exact.accepted else exact.canReview) {
                 "The review authority or terminology changed. Reopen the original."

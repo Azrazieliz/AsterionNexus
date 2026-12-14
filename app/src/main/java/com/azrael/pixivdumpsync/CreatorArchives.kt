@@ -1,6 +1,5 @@
 package com.azrael.pixivdumpsync
 
-import android.app.DownloadManager
 import android.content.Context
 import android.net.Uri
 import android.util.JsonReader
@@ -12,7 +11,6 @@ import java.net.HttpURLConnection
 import java.net.URI
 import java.text.Normalizer
 import java.net.URL
-import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.Callable
 import java.util.concurrent.ExecutorCompletionService
@@ -76,12 +74,13 @@ object CreatorArchives {
     }
     fun parseCreatorUrl(raw:String):ArchiveCreator? = runCatching {
         val uri=URI(raw.trim())
-        if(uri.scheme!="https")return@runCatching null
+        if(uri.scheme!="https"||uri.rawUserInfo!=null||uri.port !in setOf(-1,443)||
+            uri.rawQuery!=null||uri.rawFragment!=null)return@runCatching null
         val host=CreatorArchiveHost.values().firstOrNull {
             URI(it.origin).host.equals(uri.host,true)
         }?:return@runCatching null
-        val parts=uri.path.trim('/').split('/')
-        if(parts.size<3 || parts[1]!="user" ||
+        val parts=uri.rawPath.trim('/').split('/')
+        if((parts.size!=3&&!(parts.size==4&&parts[3]=="posts"))||parts[1]!="user" ||
             !validSegment(parts[0]) || !validSegment(parts[2]))return@runCatching null
         ArchiveCreator(host,parts[0].lowercase(Locale.ROOT),parts[2],parts[2])
     }.getOrNull()
@@ -192,58 +191,99 @@ object CreatorArchives {
                 }.thenBy{it.name.lowercase(Locale.ROOT)}).take(60),errors,successful)
         }finally{pool.shutdownNow()}
     }
-    // No third-party arbitrary URL or path traversal is accepted from archive metadata.
+    /** File hosts are service-specific. A path on another archive is not
+     * evidence that this creator published it. No transient link is saved. */
     fun fileUrl(host:CreatorArchiveHost,path:String):String? {
-        val p=path.trim()
-        if(p.isBlank()||p.contains("..")||p.contains('\\')||p.contains('#'))return null
-        if(p.startsWith("https://"))return runCatching{
-            val uri=URI(p)
-            val allowed=setOf(URI(host.origin).host,URI(host.fileOrigin).host,
-                "n1.kemono.cr","n2.kemono.cr","n3.kemono.cr","n4.kemono.cr",
-                "file.pawchive.st","file.pawchive.pw")
-            if(uri.host in allowed && uri.path.startsWith("/data/"))p else null
-        }.getOrNull()
-        if(!p.startsWith("/")||p.startsWith("//")||p.contains('?'))return null
-        return host.fileOrigin+(if(p.startsWith("/data/"))p else "/data$p")
+        val raw=path.trim()
+        if(raw.isEmpty()||raw.startsWith("//")||raw.any{it=='\\'||it=='?'||it=='#'})return null
+        val address=when{
+            raw.startsWith("https://")->raw
+            raw.startsWith("/data/")->host.fileOrigin+raw
+            raw.startsWith('/')->host.fileOrigin+"/data"+raw
+            else->return null
+        }
+        val uri=runCatching{URI(address)}.getOrNull()?:return null
+        if(uri.rawUserInfo!=null||uri.port !in setOf(-1,443)||!uri.rawPath.startsWith("/data/"))return null
+        val domain=uri.host?.lowercase(Locale.ROOT)?:return null
+        if(domain!=URI(host.origin).host&&domain!=URI(host.fileOrigin).host&&
+            !(host==CreatorArchiveHost.KEMONO&&domain in setOf("n1.kemono.cr","n2.kemono.cr","n3.kemono.cr"))&&
+            !(host==CreatorArchiveHost.PAWCHIVE&&domain=="file.pawchive.st"))return null
+        if(uri.path.split('/').drop(2).any{it.isBlank()||it=="."||it==".."||
+            it.contains('\\')||it.any(Char::isISOControl)})return null
+        return address
     }
-    internal fun parsePosts(json:String,creator:ArchiveCreator):List<ArchivePost> {
-        val a=if(json.trimStart().startsWith("[")) JSONArray(json)
-            else JSONObject(json).optJSONArray("posts")?:return emptyList()
+
+    /** A rejected foreign or malformed row can never turn a full page into
+     * a short final page. Only the original API envelope defines coverage. */
+    internal data class Page(val posts:List<ArchivePost>,val rows:Int,val incomplete:Boolean,
+                             val more:Boolean){
+        fun advance(offset:Long):Long?{
+            check(!incomplete){"Incomplete creator listing. The original page is retained."}
+            return if(more)Math.addExact(offset,50L) else null
+        }
+    }
+
+    internal fun parsePage(json:String,creator:ArchiveCreator):Page {
+        val root=if(json.trimStart().startsWith("["))null else JSONObject(json)
+        val records=if(root==null)JSONArray(json) else root.optJSONArray("posts")
+            ?:throw IllegalArgumentException("The publisher did not return a post listing")
         val posts=ArrayList<ArchivePost>()
-        for(i in 0 until minOf(a.length(),50)){
-            val obj=a.optJSONObject(i)?:continue
+        val ids=hashSetOf<String>()
+        var partial=records.length()>50
+        for(i in 0 until records.length()){
+            val obj=records.optJSONObject(i)
+            if(obj==null){partial=true;continue}
             val id=obj.optString("id")
-            if(!validSegment(id))continue
-            if(obj.optString("service").ifBlank{creator.service}!=creator.service ||
-                obj.optString("user").ifBlank{creator.id}!=creator.id)continue
+            if(!validSegment(id)||!ids.add(id)||
+                obj.optString("service").ifBlank{creator.service}!=creator.service||
+                obj.optString("user").ifBlank{creator.id}!=creator.id){
+                partial=true
+                continue
+            }
             val files=ArrayList<ArchiveFile>();val seen=HashSet<String>()
             fun add(file:JSONObject?){
-                if(file==null)return
-                val url=fileUrl(creator.host,file.optString("path"))?:return
+                if(file==null){partial=true;return}
+                val url=fileUrl(creator.host,file.optString("path"))
+                if(url==null){partial=true;return}
                 if(!seen.add(url))return
                 val name=file.optString("name").ifBlank{
                     URI(url).path.substringAfterLast('/').ifBlank{"attachment"}
                 }.take(180)
                 files+=ArchiveFile(name,url)
             }
-            add(obj.optJSONObject("file"))
+            val main=obj.optJSONObject("file")
+            if(main!=null){if(main.length()>0)add(main)}
+            else if(obj.has("file")&&!obj.isNull("file"))partial=true
             val attachments=obj.optJSONArray("attachments")
-            if(attachments!=null)for(j in 0 until minOf(attachments.length(),150))
-                add(attachments.optJSONObject(j))
+            if(attachments!=null){
+                // The response itself is bounded. Never silently drop
+                // attachments past an arbitrary per-post prefix.
+                for(j in 0 until attachments.length())add(attachments.optJSONObject(j))
+            }else if(obj.has("attachments")&&!obj.isNull("attachments"))partial=true
             posts+=ArchivePost(creator,id,
                 obj.optString("title").ifBlank{"Post $id"}.take(180),
                 obj.optString("published").take(40),files)
         }
-        return posts
+        val declared=root?.opt("has_more") as? Boolean
+        if(root!=null&&(root.has("error")&&!root.isNull("error") ||
+                root.has("has_more")&&declared==null))partial=true
+        if(declared==true&&records.length()!=50)partial=true
+        if(root!=null&&root.has("next")&&!root.isNull("next")&&records.length()!=50)partial=true
+        return Page(posts,records.length(),partial,declared?: (records.length()==50))
     }
-    fun posts(creator:ArchiveCreator,offset:Int):List<ArchivePost> {
+    internal fun parsePosts(json:String,creator:ArchiveCreator)=parsePage(json,creator).posts
+
+    internal fun page(creator:ArchiveCreator,offset:Long):Page {
         require(validSegment(creator.id)&&validSegment(creator.service))
-        require(offset in 0..50000 && offset%50==0){"Invalid page offset"}
+        require(offset>=0L&&offset%50L==0L){"Invalid page offset"}
         val url="${creator.host.origin}/api/v1/${creator.service}/user/${creator.id}/posts?o=$offset"
-        return parsePosts(response(connect(url)),creator)
+        return parsePage(response(connect(url)),creator)
+    }
+    fun posts(creator:ArchiveCreator,offset:Int):List<ArchivePost> =page(creator,offset.toLong()).let{
+        check(!it.incomplete){"The creator page could not be verified"}
+        it.posts
     }
 }
-
 // Isolated storage; no migrations or modifications to Pixiv, Kyora or X databases.
 object CreatorArchiveStore {
     private fun prefs(c:Context)=c.getSharedPreferences("asterion_creator_archives",Context.MODE_PRIVATE)
@@ -271,61 +311,58 @@ object CreatorArchiveStore {
 
 object CreatorArchiveDownloads {
     data class Result(val queued:Int,val skipped:Int,val failed:Int,val deferred:Int=0)
-    private fun key(s:String):String=MessageDigest.getInstance("SHA-256")
-        .digest(s.toByteArray()).joinToString(""){"%02x".format(it)}
     private fun filename(s:String):String=s.substringAfterLast('/').replace(
         Regex("[^\\p{L}\\p{N}._ -]"),"_").trim().take(85).ifBlank{"file"}
-    fun enqueue(context:Context,posts:List<ArchivePost>,maxFiles:Int=40):Result {
-        if(!AppPower.enabled(context))return Result(0,0,posts.sumOf{it.files.size})
-        val pref=context.getSharedPreferences("asterion_creator_downloads",Context.MODE_PRIVATE)
-        val manager=context.getSystemService(DownloadManager::class.java)
-        var queued=0;var skipped=0;var failed=0;var deferred=0
-        for(post in posts)for((index,file) in post.files.withIndex()){
-            if(CreatorArchives.fileUrl(post.creator.host,file.url)!=file.url){failed++;continue}
-            val kind=ArchiveContent.category(file,post)
-            // VideoFlow owns and deduplicates its own persistent queue. A cached
-            // video (including full-only holds) must not consume the per-page 40
-            // new-download budget, or dense creator pages never finish backfill.
-            if(kind==ArchiveSection.VIDEOS){
-                val already=com.asterion.videoflow.VideoDb(context).use{
-                    it.hasVideo(file.url)
-                }
-                if(already){skipped++;continue}
-                if(queued>=maxFiles){deferred++;continue}
-                val accepted=runCatching{
-                    com.asterion.videoflow.VideoDb(context).use{
-                        it.addVideo(file.url,post.title+" · "+file.title,0L)
-                    }
-                }.getOrDefault(false)
-                if(accepted){
-                    queued++
-                    com.asterion.videoflow.VideoEngine.launch(context,false)
-                }else failed++
-                continue
-            }
-            if(queued>=maxFiles){deferred++;continue}
-            val token=key(file.url)
-            val saved=pref.getLong(token,-1L)
-            if(saved>0) {
-                val cursor=runCatching{manager.query(DownloadManager.Query().setFilterById(saved))}.getOrNull()
-                val active=cursor?.use {
-                    if(it.moveToFirst()){
-                        val col=it.getColumnIndex(DownloadManager.COLUMN_STATUS)
-                        val status=if(col>=0)it.getInt(col) else -1
-                        status==DownloadManager.STATUS_PENDING || status==DownloadManager.STATUS_RUNNING ||
-                            status==DownloadManager.STATUS_PAUSED ||
-                            status==DownloadManager.STATUS_SUCCESSFUL
-                    }else false
-                }?:false
-                if(active){skipped++;continue}
-            }
-            val name="${post.id}_${index+1}_${filename(file.title)}"
-            try{
-                val id=NexusDownloadStaging.enqueue(context,file.url,kind.folder,name,null)
-                if(id!=null){pref.edit().putLong(token,id).apply();queued++}
-                else skipped++
-            }catch(_:Exception){failed++}
+    fun enqueue(context:Context,posts:List<ArchivePost>,maxFiles:Int=40,
+                authorized:()->Boolean={true}):Result {
+        fun current(){
+            if(Thread.currentThread().isInterrupted||!AppPower.enabled(context)||!authorized())
+                throw InterruptedException("Creator queue authorization changed")
         }
+        if(!AppPower.enabled(context))return Result(0,0,posts.sumOf{it.files.size})
+        var queued=0;var skipped=0;var failed=0;var deferred=0
+        var videoQueued=false
+        CrossSourceDedup(context).use{claims->
+            com.asterion.videoflow.VideoDb(context).use{videos->
+                for(post in posts)for((index,file) in post.files.withIndex()){
+                    current()
+                    if(CreatorArchives.fileUrl(post.creator.host,file.url)!=file.url){failed++;continue}
+                    val kind=ArchiveContent.category(file,post)
+                    // VideoFlow owns and deduplicates its own persistent queue. A cached
+                    // video (including full-only holds) must not consume the per-page 40
+                    // new-download budget, or dense creator pages never finish backfill.
+                    if(kind==ArchiveSection.VIDEOS){
+                        val already=videos.hasVideo(file.url)
+                        if(already){skipped++;continue}
+                        if(queued>=maxFiles){deferred++;continue}
+                        current()
+                        val accepted=runCatching{
+                            videos.addVideo(file.url,post.title+" · "+file.title,0L)
+                        }.getOrDefault(false)
+                        if(accepted){
+                            queued++
+                            videoQueued=true
+                        }else failed++
+                        continue
+                    }
+                    // A process-local or recycled manager row alone is not proof
+                    // of ownership. The shared claim must have a transfer ID or a
+                    // completed receipt bound to this attachment.
+                    if(claims.alreadyHandled(file.url)){skipped++;continue}
+                    if(queued>=maxFiles){deferred++;continue}
+                    val name="${post.id}_${index+1}_${filename(file.title)}"
+                    current()
+                    try{
+                        val id=NexusDownloadStaging.enqueue(context,file.url,kind.folder,name,null)
+                        if(id!=null)queued++
+                        else if(claims.alreadyHandled(file.url))skipped++
+                        else deferred++ // provisional reservation; no accepted transfer yet
+                    }catch(stopped:InterruptedException){throw stopped}
+                    catch(_:Exception){failed++}
+                }
+            }
+        }
+        if(videoQueued)com.asterion.videoflow.VideoEngine.launch(context,false)
         return Result(queued,skipped,failed,deferred)
     }
 }

@@ -68,7 +68,7 @@ object CreatorArchiveUi {
         val results=LinearLayout(a).apply{orientation=LinearLayout.VERTICAL}
         val saved=LinearLayout(a).apply{orientation=LinearLayout.VERTICAL}
         val posts=LinearLayout(a).apply{orientation=LinearLayout.VERTICAL}
-        lateinit var openCreator:(ArchiveCreator,Int)->Unit
+        lateinit var openCreator:(ArchiveCreator,Long)->Unit
         var searchWork=LatestSuggestionWork()
         var postsWork=LatestSuggestionWork()
         var lastCreators=savedResults(a)
@@ -197,7 +197,7 @@ object CreatorArchiveUi {
             posts.addView(ui.action(a,"Back to creators",false){back.handleOnBackPressed()},ui.lp(a,5))
             status.text="Loading ${creator.name} · page ${offset/50+1}…"
             val requestWork=postsWork
-            requestWork.submit({CreatorArchives.posts(creator,offset)}){token,outcome->
+            requestWork.submit({CreatorArchives.page(creator,offset)}){token,outcome->
                 a.runOnUiThread{
                     if(postsWork!==requestWork||!requestWork.isCurrent(token)||selectedCreator!=creator.url||a.isFinishing||a.isDestroyed||!body.isAttachedToWindow)
                         return@runOnUiThread
@@ -207,13 +207,19 @@ object CreatorArchiveUi {
                         if(!directory)posts.addView(ui.action(a,"OPEN ORIGINAL ARCHIVE PAGE",false){
                             openUrl(a,creator.url)
                         },ui.lp(a,7))
-                    }.onSuccess{page->
-                        status.text="${page.size} posts checked · ${creator.host.title} · offset $offset"
+                    }.onSuccess{result->
+                        val page=result.posts
+                        status.text=if(result.incomplete)
+                            "${page.size} posts available. Some rows or files were not verified. Retry this page."
+                            else "${page.size} posts checked · ${creator.host.title} · offset $offset"
                         val header=ui.card(a)
                         header.addView(ui.text(a,creator.name,19f,ui.white,true),ui.lp(a,5))
                         header.addView(ui.text(a,creator.host.title+" · "+creator.service+" · "+creator.id,
                             12f,ui.secondary),ui.lp(a,6))
                         if(!directory)header.addView(ui.action(a,"OPEN IN BROWSER",false){openUrl(a,creator.url)},ui.lp(a,5))
+                        if(result.incomplete)header.addView(ui.action(a,"Retry incomplete page",false){
+                            openCreator(creator,offset)
+                        },ui.lp(a,5))
                         if(offset>0)header.addView(ui.action(a,"Previous page",false){openCreator(creator,(offset-50).coerceAtLeast(0))},ui.lp(a,5))
                         header.addView(ui.action(a,"Follow creator",false){
                             CreatorArchiveStore.set(a,creator,true);renderSaved()
@@ -247,10 +253,11 @@ object CreatorArchiveUi {
                                 if(!directory)card.addView(ui.action(a,"OPEN POST",false){openUrl(a,post.url)},ui.lp(a,5))
                                 posts.addView(card,ui.lp(a,8))
                             }
-                            if(page.size>=50 && offset<50000)posts.addView(
-                                ui.action(a,"Next page",true){
-                                    openCreator(creator,offset+50)
+                            if(!result.incomplete)result.advance(offset)?.let{next->
+                                posts.addView(ui.action(a,"Next page",true){
+                                    openCreator(creator,next)
                                 },ui.lp(a,12))
+                            }
                         }
                     }
                 }

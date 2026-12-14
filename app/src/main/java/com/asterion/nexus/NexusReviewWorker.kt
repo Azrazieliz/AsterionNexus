@@ -34,7 +34,11 @@ internal class NexusReviewWorker(c:Context,params:WorkerParameters):Worker(c,par
                 Result.success()
             }else{
                 signal.throwIfCanceled()
-                val message=NexusImprovementCampaign.delivered(c,pin,signal)
+                // Permission to finish the evaluator's sealed session on a
+                // charger does not grant unattended campaign comparison or
+                // activation. The signed campaign opt-in is independent.
+                val campaign=NexusImprovementCampaign.backgroundId(c,profile)
+                val message=campaign?.let{NexusImprovementCampaign.delivered(c,pin,signal,it)}
                 NexusPhoneBudget.changed(profile)
                 Result.success(workDataOf("message" to (message?:status).take(500)))
             }

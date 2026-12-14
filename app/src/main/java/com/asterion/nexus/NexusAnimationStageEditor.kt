@@ -95,10 +95,17 @@ import kotlinx.coroutines.*
             }
         }},confirmButton={TextButton(onClick={keyPicker=false}){Text("Close")}})
     Row(verticalAlignment=Alignment.CenterVertically){
-        Checkbox(mesh.planted,{put(mesh.copy(planted=it))},enabled=enabled)
+        Checkbox(mesh.planted,{put(mesh.copy(planted=it,supportPlane=it&&mesh.supportPlane))},enabled=enabled)
         Text("Pin the lowest observed mesh point")
     }
-    if(mesh.planted)Text("The opening pose sets the anchor. Later poses turn or scale around that same point. This does not detect collisions or balance.")
+    if(mesh.planted){
+        Text("The opening pose sets the anchor. Later poses turn or scale around that same point.")
+        Row(verticalAlignment=Alignment.CenterVertically){
+            Checkbox(mesh.supportPlane,{put(mesh.copy(supportPlane=it))},enabled=enabled)
+            Text("Reject intersections with the anchor’s ground plane")
+        }
+        if(mesh.supportPlane)Text("Checks all observed triangles at each rendered frame, even when hidden from the camera. It does not infer missing surfaces or check stability.")
+    }
     val labels=listOf("Center X","Center Y · down","Depth · nearer is negative","Diagonal span","Pitch (°)","Yaw (°)","Roll (°)")
     for(i in labels.indices){
         val range=when(i){

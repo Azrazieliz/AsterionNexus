@@ -41,15 +41,16 @@ internal data class E04SurfaceKey(val frame:Int,val pose:List<Double>) {
  * Poses: center XYZ, world-space bounding diagonal, pitch, yaw, roll. */
 internal data class E04Surface(
     val result:String,val file:String,val size:Long,val sha:String,val namespace:String,val producer:String,val revision:String,
-    val id:String=UUID.randomUUID().toString(),val from:List<Double> = neutral,val to:List<Double> = from,val ease:Boolean=true,val keys:List<E04SurfaceKey> = emptyList(),val planted:Boolean=false
+    val id:String=UUID.randomUUID().toString(),val from:List<Double> = neutral,val to:List<Double> = from,val ease:Boolean=true,val keys:List<E04SurfaceKey> = emptyList(),val planted:Boolean=false,val supportPlane:Boolean=false
 ){
     init{
         val p=NexusCorpusProtocol
         require(p.uuid.matches(result)&&p.uuid.matches(namespace)&&p.uuid.matches(id)&&file.matches(Regex("output-[0-9]+\\.glb")))
         require(size in 64..0xffff_ffffL&&listOf(sha,producer,revision).all{p.sha.matches(it)})
+        require(!supportPlane||planted)
         require(keys.zipWithNext().all{(a,b)->a.frame<b.frame}){"Object keyframes must be unique and ordered"}
     }
-    fun sameSource(other:E04Surface)=copy(from=other.from,to=other.to,ease=other.ease,keys=other.keys,planted=other.planted)==other
+    fun sameSource(other:E04Surface)=copy(from=other.from,to=other.to,ease=other.ease,keys=other.keys,planted=other.planted,supportPlane=other.supportPlane)==other
     fun check(frames:Int,distance:Double){
         require(frames>0&&keys.all{it.frame in 1 until frames-1}){"Move or remove object keys outside this shot"}
         for(key in listOf(from,to)+keys.map{it.pose}){
@@ -82,6 +83,7 @@ internal data class E04Surface(
         .apply{
             if(keys.isNotEmpty())put("keys",JSONArray(keys.map{it.json()}))
             if(planted)put("plantLowPoint",true)
+            if(supportPlane)put("checkSupport",true)
             if(!publicView){put("result",result);put("file",file)}
         }
     companion object{
@@ -96,7 +98,12 @@ internal data class E04Surface(
                 row.getString("namespace"),row.getString("producer"),row.getString("revision"),row.getString("id"),
                 pose("from"),pose("to"),row.getBoolean("ease"),
                 row.optJSONArray("keys")?.let{keys->List(keys.length()){E04SurfaceKey.read(keys.getJSONObject(it))}}?:emptyList(),
-                row.opt("plantLowPoint")?.let{value->require(value is Boolean);value}?:false)
+                exactFlag(row,"plantLowPoint"),exactFlag(row,"checkSupport"))
+        }
+        private fun exactFlag(row:JSONObject,field:String):Boolean{
+            val value=row.opt(field)?:return false
+            require(value is Boolean)
+            return value
         }
         fun select(saved:NexusIntegratedResults.Saved,distance:Double):E04Surface{
             require(saved.profile=="E03"&&saved.mime=="model/gltf-binary")
@@ -254,6 +261,7 @@ internal class NexusAnimationSurface private constructor(
         require(actual.get("sha256")==surface.get("sha256"))
         if(mesh.planted){
             require(actual.getBoolean("anchorObserved"))
+            if(mesh.supportPlane)require(actual.getBoolean("supportPlaneChecked"))
             val world=actual.getJSONArray("anchorWorld")
             require(world.length()==3&&p.canonical(world)==p.canonical(surface.getJSONArray("anchorWorld")))
             val values=List(3){world.getDouble(it)}
@@ -273,7 +281,10 @@ internal class NexusAnimationSurface private constructor(
         return JSONObject().put("id",mesh.id).put("sha256",mesh.sha)
             .put("geometry",facts).put("placement",placement).put("sampled",covered).put("unblocked",visible)
             .put("texturePlate",texture.getString("sha256")).put("depthWindowsDigest",p.hex(digest.digest()))
-            .apply{if(mesh.planted)put("pinnedWorldPoint",JSONArray(checkNotNull(worldAnchor)))}
+            .apply{
+                if(mesh.planted)put("pinnedWorldPoint",JSONArray(checkNotNull(worldAnchor)))
+                if(mesh.supportPlane)put("sampledSupportPlaneChecked",true)
+            }
     }
 
     companion object{
@@ -378,6 +389,7 @@ internal class NexusAnimationSurface private constructor(
                 .put("from",JSONArray(mesh.from)).put("to",JSONArray(mesh.to)).put("ease",mesh.ease)
                 .apply{if(mesh.keys.isNotEmpty())put("keys",JSONArray(mesh.keys.map{it.json()}))}
             if(mesh.planted)placement.put("anchor",lowestVertex(file,view.detail){signal.throwIfCanceled()})
+            if(mesh.supportPlane)placement.put("checkSupport",true)
             val grant=NexusIntegratedExecutables.retained(c,pin).admission.resources
             val free=Runtime.getRuntime().let{it.maxMemory()-(it.totalMemory()-it.freeMemory())}
             val reserved=Math.addExact(window*48L,Math.multiplyExact(maxOf(w,h).toLong()*maxOf(w,h),24L))
