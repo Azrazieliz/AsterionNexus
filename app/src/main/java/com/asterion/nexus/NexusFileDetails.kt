@@ -610,7 +610,20 @@ object NexusFileDetails {
             if(type.startsWith("video/")&&NexusArchiveOperation.available(activity,uri)){
                 body.addView(android.widget.Button(activity).apply{
                     text="Edit video / transcode"
-                    setOnClickListener{NexusVideoEditActivity.open(activity,listOfNotNull(uri.lastPathSegment),title.orEmpty())}
+                    setOnClickListener{
+                        isEnabled=false
+                        Thread{
+                            val row=runCatching{NexusLibraryProvider.selectedOriginal(activity,uri)}.getOrNull()
+                            activity.runOnUiThread{
+                                if(activity.isDestroyed || activity.isFinishing)return@runOnUiThread
+                                isEnabled=true
+                                if(row==null || row.locationId<=0 || !row.mime.startsWith("video/"))
+                                    android.widget.Toast.makeText(activity,"Reopen this video location.",android.widget.Toast.LENGTH_LONG).show()
+                                else NexusVideoEditActivity.openSelection(activity,listOf(row.sha256),
+                                    title.orEmpty(),listOf(row.locationId))
+                            }
+                        }.start()
+                    }
                 })
             }
             if(type.startsWith("video/")||type.startsWith("audio/")){

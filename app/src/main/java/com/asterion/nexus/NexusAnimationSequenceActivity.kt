@@ -236,6 +236,20 @@ class NexusAnimationSequenceActivity:ComponentActivity(){
                     Text("Use Animation ${pin.revision.take(10)} for this unqualified draft only. Writing sections, camera keys, tracking, staged layers, 3D surfaces, references, Knowledge, protected edits and audio aren't covered by basic camera review.")
                 }
                 val complete=take.name.isNotBlank()&&take.shots.all{it.instruction.isNotBlank()&&it.frames>0}
+                val plan=remember(edit){NexusCorpusProtocol.digest(edit.json())}
+                val mayDraft=permit==null&&edit.reviseOnly==null&&target==null&&(!ready||plan!=original)
+                var retainedPrefix by remember(plan,selected,version){mutableStateOf<NexusAnimationDraft.Saved?>(null)}
+                var previewLength by remember(shot.id,shot.frames,take.fps){
+                    mutableStateOf(minOf(shot.frames,take.fps).coerceAtLeast(1).toString())
+                }
+                LaunchedEffect(plan,selected,original,version,mayDraft){
+                    if(mayDraft&&original==plan)try{
+                        retainedPrefix=withContext(Dispatchers.IO){
+                            NexusAnimationDraft.latest(store.base(account,pin),plan,shot,edit.fps){ensureActive()}
+                        }
+                    }catch(e:CancellationException){throw e}
+                    catch(_:Exception){status="This cut has a damaged picture draft. The source was preserved. Save an edited revision before rendering."}
+                }
                 TextButton(enabled=idle&&complete,onClick={
                     busy=true
                     scope.launch{
@@ -252,9 +266,8 @@ class NexusAnimationSequenceActivity:ComponentActivity(){
                         finally{busy=false;after=null;version++}
                     }
                 }){Text("Save draft without generating")}
-                if(status.isNotBlank())Text(status,color=MaterialTheme.colorScheme.primary)
-                if(job!=null)TextButton(onClick={job?.cancel()}){Text("Stop and keep progress")}
-                else Button(enabled=idle&&gate==consent&&complete,onClick={
+                fun render(preview:NexusAnimationDraft.Selection?){
+                    if(job!=null||!idle)return
                     val signal=CancellationSignal()
                     val decision=consent
                     job=signal;status="Opening the acquired Animation edition"
@@ -262,20 +275,46 @@ class NexusAnimationSequenceActivity:ComponentActivity(){
                         try{
                             var gaps=""
                             val key=withContext(Dispatchers.IO){
-                                NexusAnimationSequence.run(account,pin,edit,signal,decision,permit){step->
-                                    if(step.contains("transparent"))gaps=" $step"
+                                NexusAnimationSequence.run(account,pin,edit,signal,decision,permit,preview){step->
+                                    if(step.contains("outside the scene"))gaps=" $step"
                                     scope.launch{if(job===signal)status=step}
                                 }
                             }
-                            take=edit;target=null;ready=true;original=key
-                            status=if(edit.cues.isEmpty())"Sequence retained. Frame bytes and timing checked.$gaps"
+                            take=edit;target=null;ready=preview==null;original=key
+                            status=if(preview!=null)"Picture draft retained privately. No audio, final result or delivery was made."
+                                else if(edit.cues.isEmpty())"Sequence retained. Frame bytes and timing checked.$gaps"
                                 else "Timed movie retained. Picture and PCM bytes checked. Review the intended synchronization.$gaps"
                         }catch(e:CancellationException){throw e}
                         catch(e:Exception){status=if(signal.isCanceled)"Stopped. Reopen the plan to reuse completed windows." else e.message?:"Incomplete Animation take"}
                         catch(_:LinkageError){status="This Animation workspace requires the matching native runtime."}
                         finally{job=null;after=null;version++}
                     }
-                }){Text("Generate or resume")}
+                }
+                if(mayDraft){
+                    val previous=retainedPrefix
+                    HorizontalDivider()
+                    Text("Picture draft · shot "+(selected+1),style=MaterialTheme.typography.titleMedium)
+                    Text("Render just the start of this shot at the learned grid, without sound. A later shot can also need the opening appearance. Finishing this exact plan must match all retained draft frames.")
+                    if(previous!=null)key(previous.receipt){
+                        Text("Retained "+previous.codec.count+" of "+shot.frames+" frames")
+                        AnimationPlayback(pin,plan,selected,idle,previous)
+                    }
+                    if((previous?.codec?.count?:0)<shot.frames){
+                        val length=previewLength.toIntOrNull()
+                        OutlinedTextField(previewLength,{previewLength=it},Modifier.fillMaxWidth(),enabled=idle,singleLine=true,
+                            label={Text("Frames from opening · up to "+shot.frames)})
+                        val minimum=(previous?.codec?.count?:0)+1
+                        OutlinedButton(enabled=idle&&complete&&gate==consent&&length!=null&&length in minimum..shot.frames,
+                            onClick={render(NexusAnimationDraft.Selection(selected,checkNotNull(length)))}){
+                            Text(if(previous==null)"Render picture draft" else "Extend draft · at least "+minimum+" frames")
+                        }
+                    }
+                }
+                if(status.isNotBlank())Text(status,color=MaterialTheme.colorScheme.primary)
+                if(job!=null)TextButton(onClick={job?.cancel()}){Text("Stop and keep progress")}
+                else Button(enabled=idle&&gate==consent&&complete,onClick={render(null)}){
+                    Text(if(retainedPrefix!=null)"Finish full sequence against draft" else "Generate or resume")
+                }
                 TextButton(enabled=idle,onClick={startActivity(NexusExecutableResultsActivity.intent(this@NexusAnimationSequenceActivity,"E04",project))}){Text("Results and export")}
             }
         }

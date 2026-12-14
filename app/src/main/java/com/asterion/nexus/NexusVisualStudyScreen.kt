@@ -69,7 +69,7 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
             Text(when(type){
                 "K01"->"Select an existing Character and add 2–512 opaque alternate views. Original pixels stay on this device. Identification compares regional variation across distinct views. File Creator anchors the comparison to its signed canonical illustration. Use the full workspace to construct a new Character."
                 "K05"->"Use complete WAV recordings you have permission to keep in this study. Pair each control with an attributed performance of comparable material. Start with two teaching pairs and one comparison pair. New pairs teach the next revision without changing the comparison."
-                "K06"->"Add 4–16 consecutive frames in time order. Learn screen movement, pauses and direction changes from reversible 32 × 32 block matches. Timing adapts to matching activity in a new clip."
+                "K06"->"Add 4–16 consecutive frames in time order. If the capture returns to its starting image, include that same original again at the end. Open captures play once. Timing adapts to a new clip using reversible matches on 32 × 32 views."
                 "K02"->"Learn colour and local detail corrections. Add three or more aligned before and after pairs, in alternating order."
                 "K03"->"Learn spatial hierarchy, light and colour relationships from at least three compositions."
                 else->"Learn edge, shading and tonal behaviour from at least three examples of the same rendering style."
@@ -129,8 +129,23 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
                 val earlier=prior?.optInt("artistPairs",0)?:0
                 if(prior!=null)Text(if(earlier>0)"$earlier earlier pairs · comparison stays separate" else "Your saved comparison pair stays separate.")
                 if(uris.isNotEmpty())MeshOrder(uris,earlier,enabled,artist=true,continuing=prior!=null){uris=it}
+            }else if(type=="K06"){
+                if(prior!=null)Text("These frames follow the saved sequence. Its frame order and rate stay fixed.")
+                for((i,uri) in uris.withIndex()){
+                    Text("Frame ${i+1} · "+uri.lastPathSegment.orEmpty().takeLast(60))
+                    fun move(step:Int){
+                        val next=uris.toMutableList()
+                        next.add(i+step,next.removeAt(i))
+                        uris=next
+                    }
+                    Row{
+                        TextButton(enabled=enabled&&i>0,onClick={move(-1)}){Text("Earlier")}
+                        TextButton(enabled=enabled&&i<uris.lastIndex,onClick={move(1)}){Text("Later")}
+                        TextButton(enabled=enabled,onClick={uris=uris.toMutableList().apply{removeAt(i)}}){Text("Remove")}
+                    }
+                }
             }else uris.forEachIndexed{i,uri->
-                val role=if(type=="K06")"Frame" else if(type!="K02")"Example" else if(i%2==0)"Before" else "After"
+                val role=if(type!="K02")"Example" else if(i%2==0)"Before" else "After"
                 Text((i+1).toString()+" · $role · "+uri.lastPathSegment.orEmpty().takeLast(60))
             }
             Row{
@@ -425,7 +440,14 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
                     }
                 }
                 report.optJSONObject("motion")?.let{motion->
-                    Text("Observed action phase · ${motion.getInt("clockHz")} fps",style=MaterialTheme.typography.titleMedium)
+                    Text("Dynamics · ${motion.getInt("clockHz")} fps",style=MaterialTheme.typography.titleMedium)
+                    motion.optJSONObject("cycle")?.let{cycle->
+                        val count=cycle.getInt("playedFrames")
+                        if(cycle.getBoolean("sameSourceEndpoint")){
+                            Text("Closed playback · $count frames. The repeated endpoint confirms the return and does not add a pause.")
+                            Text("${cycle.getInt("periodicDrivers")} paths close with matching position and speed. Any drifting path stays finite.")
+                        }else Text("Open playback · $count frames. Motion ends at the last observed position.")
+                    }
                     motion.optJSONObject("drivers")?.let{drivers->
                         Text("${drivers.length()} of 16 starting regions tracked across every frame")
                         if(drivers.length()>0){
@@ -458,6 +480,7 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
                             Text("Paths show measured screen positions. Small dots mark final positions.")
                         }
                     }
+                    Text("Interactions",style=MaterialTheme.typography.titleMedium)
                     val phase=motion.getJSONArray("phase")
                     for(i in 1 until phase.length()){
                         motion.optJSONArray("coordination")?.optJSONObject(i-1)?.let{record->
@@ -475,6 +498,8 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
                         LinearProgressIndicator(progress={phase.getDouble(i).toFloat()},modifier=Modifier.fillMaxWidth())
                     }
                     Text("Animation uses regional and overall timing. Joint identities and physical contact remain unresolved.")
+                    Text("Variation",style=MaterialTheme.typography.titleMedium)
+                    Text("Only full paths can move matching screen regions. A stationary or unmatched region does not establish contact.")
                 }
                 report.optJSONObject("structure")?.let{structure->
                     Text(structure.getString("method")+" · "+report.getInt("detailExtent")+" px",style=MaterialTheme.typography.titleMedium)

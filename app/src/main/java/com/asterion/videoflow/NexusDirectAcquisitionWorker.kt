@@ -35,6 +35,9 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
         val sealed=inputData.getString("sealedAddress") ?: return Result.failure(workDataOf("problem" to "Direct request is missing."))
         val root=try{inputData.getString("originalJob")?.let(UUID::fromString)?:id}
         catch(e:IllegalArgumentException){return Result.failure(workDataOf("problem" to "Direct request identity is invalid."))}
+        if(DirectTransferControl.hidden(app,root)||DirectTransferControl.stopped(app,id))
+            return Result.failure(workDataOf("problem" to "Request stopped by owner."))
+        fun cancelled()=isStopped||DirectTransferControl.stopped(app,id)||DirectTransferControl.hidden(app,root)
         val submitted=try{DirectSubmission.decode(root,DirectRetryVault.reveal(sealed))}catch(e:Exception){
             return Result.failure(workDataOf("problem" to "Direct request credentials are unavailable. Submit the selected original again."))
         }
@@ -59,7 +62,7 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
             if(selected!=null){
                 var last=0L
                 var previous=-1L
-                val saved=SelectedPageTransfer.acquire(app,selected,root,{isStopped}){received,expected->
+                val saved=SelectedPageTransfer.acquire(app,selected,root,::cancelled){received,expected->
                     val now=android.os.SystemClock.elapsedRealtime()
                     if(received<0L||previous<0L||received<previous||received==expected||now-last>=1000L){
                         setProgressAsync(transferProgress(received,expected,received>0))
@@ -93,7 +96,7 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
                         "problem" to "Download needs an active authorized VPN or valid configured proxy. Open Network route, then retry.",
                         "retrySealedAddress" to sealed))
                 }
-                NexusDirectAcquisition.acquireRegistered(app,address,null,origin,{isStopped},{},false,route,
+                NexusDirectAcquisition.acquireRegistered(app,address,null,origin,::cancelled,{},false,route,
                     onBytesComplete={
                         setProgressAsync(transferProgress(previous,total,false))
                         DownloadStateSignals.changed(app)
@@ -211,45 +214,104 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
             val value=SelectedPageTransfer.request(context,address,area).encoded()
             return enqueue(context,value,DirectRetryVault.protect(DirectSubmission(job,value,null).encode()),job,job)
         }
-        /** Retry the exact failed logical request, not a new original. Keep
-         * every attempt's WorkManager receipt, but reuse the registry origin.
-         * Revalidate the failure and its sealed locator before admission. */
-        @Synchronized internal fun retry(context:Context,previous:UUID,sealed:String):UUID{
+        internal fun phase(context:Context,info:WorkInfo)=
+            if(DirectTransferControl.held(context,info))"PAUSED"
+            else state(info.state,info.outputData.getBoolean("routeBlocked",false))
+
+        private fun current(context:Context,job:UUID):WorkInfo{
             val work=WorkManager.getInstance(context)
-            val prior=work.getWorkInfoById(previous).get(5,TimeUnit.SECONDS)
-                ?:throw IllegalStateException("Selected failed request no longer exists")
-            check(retryable(prior.state,prior.outputData.getString("retrySealedAddress"),sealed)){
+            val info=work.getWorkInfoById(job).get(5,TimeUnit.SECONDS)
+                ?:throw IllegalStateException("Selected request no longer exists")
+            check(TAG in info.tags&&!DirectTransferControl.hidden(context,logicalId(info)))
+            return info
+        }
+        /** An older notification cannot stop, hide or change a newer attempt. */
+        private fun latest(context:Context,info:WorkInfo):Boolean=
+            history(context).firstOrNull{logicalId(it)==logicalId(info)}?.id==info.id
+
+        @Synchronized internal fun retry(context:Context,previous:UUID,sealed:String):UUID{
+            val prior=current(context,previous)
+            check(!DirectTransferControl.held(context,prior)&&
+                retryable(prior.state,prior.outputData.getString("retrySealedAddress"),sealed)){
                 "The selected failed request changed"
             }
+            return repeat(context,prior,sealed)
+        }
+
+        @Synchronized internal fun resume(context:Context,previous:UUID):UUID{
+            val prior=current(context,previous)
+            check(DirectTransferControl.held(context,prior)){"Selected request is not paused"}
+            return repeat(context,prior,DirectTransferControl.read(context,previous,logicalId(prior)))
+        }
+
+        private fun repeat(context:Context,prior:WorkInfo,sealed:String):UUID{
             val root=logicalId(prior)
-            val newer=history(context).firstOrNull{logicalId(it)==root&&it.id!=previous&&order(it)>=order(prior)}
-            if(newer!=null){
-                check(!newer.state.isFinished||newer.state==WorkInfo.State.SUCCEEDED){
-                    "Select the latest failed attempt"
+            val visible=history(context).firstOrNull{logicalId(it)==root}
+            checkNotNull(visible){"Selected request no longer visible"}
+            if(visible.id!=prior.id){
+                check(!visible.state.isFinished||visible.state==WorkInfo.State.SUCCEEDED){
+                    "Select the latest attempt"
                 }
-                return newer.id
+                return visible.id
             }
             val address=DirectSubmission.decode(root,DirectRetryVault.reveal(sealed)).address
             if(SelectedPageTransfer.parse(address)==null)
                 NexusDirectAcquisition.admissionProblem(address)?.let{throw IllegalArgumentException(it)}
-            return enqueue(context,address,sealed,UUID.randomUUID(),root)
+            val accepted=enqueue(context,address,sealed,UUID.randomUUID(),root,order(prior))
+            if(accepted!=prior.id)DirectTransferControl.release(context,prior.id)
+            return accepted
         }
-        internal fun cancel(context:Context,job:UUID){
-            val work=WorkManager.getInstance(context)
-            val info=work.getWorkInfoById(job).get(5,TimeUnit.SECONDS)
-                ?:throw IllegalStateException("Selected request no longer exists")
-            check(TAG in info.tags&&!info.state.isFinished){"Selected request is no longer active"}
-            try{work.cancelWorkById(job).result.get(8,TimeUnit.SECONDS)}
+
+        @Synchronized internal fun pause(context:Context,job:UUID){
+            val info=current(context,job)
+            check(!info.state.isFinished&&latest(context,info))
+            DirectTransferControl.read(context,job,logicalId(info))
+            // Commit the hold first: after process death a queued attempt will
+            // observe it even if the cancellation call never reached Android.
+            DirectTransferControl.pause(context,job)
+            cancel(context,job)
+        }
+
+        @Synchronized internal fun cancel(context:Context,job:UUID){
+            val info=current(context,job)
+            check(!info.state.isFinished&&latest(context,info)){"Selected request is no longer active"}
+            try{WorkManager.getInstance(context).cancelWorkById(job).result.get(8,TimeUnit.SECONDS)}
             finally{DownloadStateSignals.changed(context)}
         }
-        private fun enqueue(context:Context,address:String,sealed:String,job:UUID,root:UUID):UUID{
+
+        @Synchronized internal fun dismiss(context:Context,job:UUID,expected:String){
+            val info=current(context,job)
+            val root=logicalId(info)
+            check(phase(context,info)==expected&&latest(context,info)){"Download changed"}
+            if(!info.state.isFinished){
+                cancel(context,job)
+                check(current(context,job).state==WorkInfo.State.CANCELLED){"Cancellation unconfirmed"}
+            }
+            val attempts=attempts(context).filter{logicalId(it)==root}
+            check(attempts.all{it.state.isFinished}&&attempts.firstOrNull()?.id==job)
+            val locator=runCatching{DirectTransferControl.read(context,job,root)}
+                .getOrNull()?:info.outputData.getString("retrySealedAddress")
+            DirectTransferControl.dismiss(context,root,attempts.map{it.id})
+            DownloadStateSignals.changed(context)
+            // Dismissing a job must not remove an indexed file, a verified
+            // candidate, an independent cloud job or the user's Library copy.
+            if(locator!=null&&info.state!=WorkInfo.State.SUCCEEDED)runCatching{
+                val value=DirectSubmission.decode(root,DirectRetryVault.reveal(locator)).address
+                if(SelectedPageTransfer.parse(value)==null)
+                    NexusDirectAcquisition.releasePartial(context,origin(root,value),value)
+            }
+        }
+        @Synchronized private fun enqueue(context:Context,address:String,sealed:String,job:UUID,root:UUID,
+                                          previousOrder:Long=0L):UUID{
+            val stamp=maxOf(System.currentTimeMillis(),Math.addExact(previousOrder,1L))
             val request=OneTimeWorkRequestBuilder<NexusDirectAcquisitionWorker>().setId(job)
                 .setInputData(workDataOf("sealedAddress" to sealed,"originalJob" to root.toString()))
                 .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
-                .addTag(TAG).addTag(NAME+title(address)).addTag(TIME+System.currentTimeMillis())
+                .addTag(TAG).addTag(NAME+title(address)).addTag(TIME+stamp)
                 .addTag(ROOT+root)
                 .keepResultsForAtLeast(30,TimeUnit.DAYS).build()
             val work=WorkManager.getInstance(context)
+            DirectTransferControl.retain(context,job,root,sealed)
             try{
                 work.enqueueUniqueWork(uniqueName(root),ExistingWorkPolicy.KEEP,request).result.get(8,TimeUnit.SECONDS)
                 // KEEP may have retained an existing active attempt. Never
@@ -257,7 +319,9 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
                 if(work.getWorkInfoById(request.id).get(5,TimeUnit.SECONDS)==null){
                     val retained=work.getWorkInfosForUniqueWork(uniqueName(root)).get(5,TimeUnit.SECONDS)
                         .firstOrNull{logicalId(it)==root&&!it.state.isFinished}
-                    return retained?.id?:throw Unconfirmed(request.id)
+                    if(retained==null)throw Unconfirmed(request.id)
+                    DirectTransferControl.release(context,job)
+                    return retained.id
                 }
             }catch(e:Exception){
                 if(e is InterruptedException)Thread.currentThread().interrupt()
@@ -268,8 +332,21 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
             }
             return request.id
         }
-        internal fun history(context:Context):List<WorkInfo> =
+        private fun attempts(context:Context)=
             WorkManager.getInstance(context).getWorkInfosByTag(TAG).get(5,TimeUnit.SECONDS)
                 .sortedByDescending(::order)
+        // One board entry per logical selection. WorkManager keeps the real
+        // attempt receipts; failed predecessors no longer inflate totals.
+        internal fun history(context:Context):List<WorkInfo> =
+            attempts(context).distinctBy(::logicalId)
+                .filterNot{DirectTransferControl.hidden(context,logicalId(it))}.also{rows->
+                    // Terminal WorkInfo now has its own durable result and no
+                    // pause/resume need. Do not retain a second locator copy.
+                    rows.forEach{info->
+                        if(info.state.isFinished&&!DirectTransferControl.held(context,info)&&
+                            DirectTransferControl.supportsPause(context,info))
+                            DirectTransferControl.release(context,info.id)
+                    }
+                }
     }
 }

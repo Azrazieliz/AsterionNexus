@@ -77,15 +77,19 @@ internal object NexusAnimationSequence {
     }
 
     fun run(c:Context,pin:NexusPrivateReviewSource.Binding,take:E04Take,signal:CancellationSignal,
-            consent:String?=null,permit:String?=null,report:(String)->Unit):String=NexusPhoneBudget.exclusive(c,signal){
+            consent:String?=null,permit:String?=null,draft:NexusAnimationDraft.Selection?=null,
+            report:(String)->Unit):String=NexusPhoneBudget.exclusive(c,signal){
         val total=take.check()
+        draft?.check(take)
         require(consent==NexusDirectorReview.gate(pin,take)){"Confirm this edition and the exact unqualified draft before production"}
         val route=NexusMeasuredProduction.current(c,pin,permit)
+        if(draft!=null)require(route==null){"Open the general Director for picture drafts"}
         if(route!=null)require(consent==null&&take.seed=="0"&&take.shots.all{it.from!=it.to&&'/' !in it.instruction}){
             "Use a moving camera for each shot. For keys, audio, stages, custom inputs or protected revisions use the general Director."
         }
         val base=store.base(c,pin)
         val key=store.save(base,take)
+        if(draft!=null)require(!store.published(base,key)){"This exact sequence is complete. Play its saved shot instead."}
         val available=NexusVisualKnowledge.list(c,"E04")
         val selected=take.knowledge.map{sha->available.singleOrNull{it.getString("sha256")==sha}
             ?:error("A selected Knowledge revision is no longer available")}
@@ -98,7 +102,7 @@ internal object NexusAnimationSequence {
             })
         }
         NexusControlAnimation.validateClosure(c,take,pin,closure,signal)
-        NexusVisualKnowledge.read(c,pin,signal){native->
+        NexusVisualKnowledge.read<Unit>(c,pin,signal){native->
             fun invoke(q:JSONObject):JSONObject {
                 NexusPhoneBudget.ready(c,signal)
                 val response=JSONObject(native.request(q.put("method","nativeAnimationSequence")
@@ -113,7 +117,9 @@ internal object NexusAnimationSequence {
             val width=layout.getInt("width");val height=layout.getInt("height")
             val window=layout.getInt("frames");require(window>=4)
             if(route!=null)require(take.shots.all{it.frames>window}){"Each reviewed camera shot must exceed $window frames."}
-            val codec=NexusAnimationFrames(width,height,total,take.fps)
+            val pictureCount=draft?.frames?:total
+            val binding=NexusAnimationDraft.scope(pin.sha,key,layout,closure)
+            val codec=NexusAnimationFrames(width,height,pictureCount,take.fps)
             val stride=codec.stride
             val windowBytes=Math.multiplyExact(stride,window)
             require(windowBytes.toLong()*40<Runtime.getRuntime().maxMemory()){"Animation window exceeds managed memory allowance"}
@@ -125,10 +131,11 @@ internal object NexusAnimationSequence {
                 .put("knowledge",closure).put("scope","learned-scene-plates").put("qualityAccepted",false)
             route?.mark(record)
             val work=store.directory(base,"work")
-            val animation=File(work,"$key.apng")
+            val animation=File(work,if(draft==null)"$key.apng" else "prefix-$key.apng")
             require(animation.canonicalFile==animation)
-            val worstCase=Math.multiplyExact(maximum,2L)
-            require(NexusPhoneBudget.spendable(work)+animation.length()>=worstCase){"Not enough room for both APNG copies and the storage reserve"}
+            val publicationReserve=if(draft==null)maximum else 0L
+            val worstCase=Math.addExact(maximum,publicationReserve)
+            require(NexusPhoneBudget.spendable(work)+animation.length()>=worstCase){"Not enough room to render while keeping the storage reserve"}
             record.put("appearanceSource",take.reference?.json())
             val parent=take.reviseOnly?.let{
                 val saved=NexusIntegratedResults.sequence(c,pin,checkNotNull(take.parent))
@@ -158,6 +165,19 @@ internal object NexusAnimationSequence {
                 codec.write(animation){sink->
                 var done=0
                 for((i,shot) in take.shots.withIndex()){
+                    // A later shot depends on the same opening appearance
+                    // as a full run, never its own invented first frame.
+                    val openingOnly=draft?.needsOpening(i,identity!=null)==true
+                    if(draft!=null&&i!=draft.index&&!openingOnly)continue
+                    val limit=if(openingOnly)1 else draft?.frames?:shot.frames
+                    val promotion=if(openingOnly||prior!=null)null else
+                        NexusAnimationDraft.latest(base,key,shot,take.fps){signal.throwIfCanceled()}?.let{saved->
+                            require(route==null){"This draft belongs to the general Director. Start a new reviewed take."}
+                            report("Rechecking the retained draft for shot "+(i+1))
+                            val match=NexusAnimationDraft.Guard(saved,binding,codec,limit)
+                            saved.verify{signal.throwIfCanceled()}
+                            match
+                        }
                     val before=parent?.record?.getJSONArray("shotEvidence")?.getJSONObject(i)
                     if(before!=null)require(before.getString("id")==shot.id&&before.getInt("frames")==shot.frames)
                     val content=MessageDigest.getInstance("SHA-256")
@@ -165,7 +185,8 @@ internal object NexusAnimationSequence {
                     var gaps=0L
                     fun emit(bytes:ByteArray){
                         signal.throwIfCanceled()
-                        require(NexusPhoneBudget.spendable(work)>stride+maximum){"Storage reserve reached. The completed Animation windows are safe."}
+                        require(NexusPhoneBudget.spendable(work)>stride+publicationReserve){"Storage reserve reached. The completed Animation windows are safe."}
+                        promotion?.accept(bytes)
                         content.update(bytes)
                         sink.frame(bytes)
                         require(animation.length()<=maximum){"The animation exceeds this edition's output allowance"}
@@ -186,17 +207,17 @@ internal object NexusAnimationSequence {
                     val guard=take.repair?.let{NexusAnimationRepair(it,shot.frames)}
                     val writing=shot.writing?.let{NexusAnimationWriting.Evidence(it)}
                     val script=shot.writing?.let{scripts.resolve(it).put("duration",shot.frames)}
-                    val stage=E04Stage.prepare(c,shot,take.project,width,height,windowBytes,signal)
-                    val mesh=NexusAnimationSurface.prepare(c,shot.surface,take.project,width,height,windowBytes,pin,signal)
+                    val stage=if(openingOnly)null else E04Stage.prepare(c,shot,take.project,width,height,windowBytes,signal)
+                    val mesh=if(openingOnly)null else NexusAnimationSurface.prepare(c,shot.surface,take.project,width,height,windowBytes,pin,signal)
                     val keys=NexusAnimationKeys(shot,stride){art->
                         NexusPhoneBudget.ready(c,signal)
                         art.sample(c,width,height,signal,project=take.project.takeIf{it.isNotBlank()&&shot.drawings.isNotEmpty()})
                     }
                     var previous:ByteArray?=null
                     var offset=0
-                    while(offset<shot.frames){
+                    while(offset<limit){
                         NexusPhoneBudget.ready(c,signal)
-                        report("Shot ${i+1} of ${take.shots.size}  ·  $done of $total frames")
+                        report(if(openingOnly)"Establishing the opening appearance" else "Shot ${i+1} of ${take.shots.size}  ·  $done of $pictureCount frames")
                         val shotAddress=if(route==null)shot.id else NexusAnimationReview.identifier(i)
                         val seed=p.digest("${take.seed}/$shotAddress/$offset")
                         val source=JSONObject().put("schema","nexus.e04-plate/1").put("producer",pin.sha)
@@ -208,9 +229,11 @@ internal object NexusAnimationSequence {
                         script?.let{source.put("writing",it.put("offset",offset))}
                         val clip=plate(base,source,stride,window,previous!=null,writing,::invoke)
                         if(identity==null)identity=clip.bytes.copyOfRange(0,stride)
-                        val used=keys.emitted(clip.bytes)
-                        val count=used.size/stride
-                        previous=keys.prior(previous,used)
+                        val emitted=keys.emitted(clip.bytes)
+                        if(openingOnly)break
+                        val count=minOf(limit-offset,emitted.size/stride)
+                        val used=if(count*stride==emitted.size)emitted else emitted.copyOf(count*stride)
+                        if(offset+count<limit)previous=keys.prior(previous,used)
                         plates.update(used)
                         val camera=shot.camera(offset,count,stage?.target)
                         val surface=mesh?.project(base,camera,signal,::invoke,report)
@@ -242,8 +265,17 @@ internal object NexusAnimationSequence {
                         }
                         done+=count;offset+=count
                     }
+                    if(openingOnly)continue
+                    val promoted=promotion?.finish(sha(checkNotNull(identity)))
                     unseen=Math.addExact(unseen,gaps)
+                    if(draft!=null){
+                        require(offset==draft.frames&&done==draft.frames)
+                        stage?.evidence(limit)
+                        mesh?.evidence(limit,signal)
+                        continue
+                    }
                     shotEvidence.put(keys.finish(JSONObject().put("id",shot.id).put("frames",shot.frames)
+                        .put("matchedDraft",promoted)
                         .put("repair",guard?.evidence(checkNotNull(parent).saved.sha))
                         .put("writing",writing?.result())
                         .put("stage",stage?.evidence(shot.frames)).put("surface",mesh?.evidence(shot.frames,signal))
@@ -253,9 +285,15 @@ internal object NexusAnimationSequence {
                 prior?.finish()
                 }
             }
-            report("Checking the published clock and every frame")
+            report("Checking the picture clock and every frame")
             require(animation.length()<=maximum)
             codec.readback(animation,proof){signal.throwIfCanceled()}
+            if(draft!=null){
+                NexusPhoneBudget.ready(c,signal)
+                NexusAnimationDraft.save(base,key,take.shots[draft.index],codec,animation,proof,binding,
+                    sha(checkNotNull(identity)),unseen){signal.throwIfCanceled()}
+                return@read
+            }
             if(take.cues.isNotEmpty()){
                 val remaining=minOf(grant,NexusCreatorSpans.STORAGE_LIMIT)-animation.length()
                 record.put("movie",NexusAnimationMovie.render(c,base,take,animation,codec,proof,

@@ -19,7 +19,7 @@ internal object PublicCreatorEvidence {
     fun isPublisherPage(address:String):Boolean {
         val uri=runCatching{URI(address)}.getOrNull()?:return false
         if(uri.scheme!="https" || uri.userInfo!=null || uri.port!=-1 ||
-            uri.rawFragment!=null || uri.host.orEmpty().lowercase(Locale.ROOT)
+            uri.rawFragment!=null || uri.rawQuery!=null || uri.normalize().rawPath!=uri.rawPath || uri.host.orEmpty().lowercase(Locale.ROOT)
                 !in trustedHosts)return false
         val path=uri.path.orEmpty()
         return when(uri.host!!.lowercase(Locale.ROOT)){
@@ -35,6 +35,10 @@ internal object PublicCreatorEvidence {
 
     fun publishedPerson(name:String,address:String,doc:Document):Boolean {
         if(!isPublisherPage(address))return false
+        fun samePage(value:String)=isPublisherPage(value)&&URI(value).host.equals(URI(address).host,true)&&
+            URI(value).rawPath.trimEnd('/')==URI(address).rawPath.trimEnd('/')
+        if(doc.location().isNotBlank()&&!samePage(doc.location())||
+            doc.select("link[rel=canonical]").any{!samePage(it.absUrl("href"))})return false
         val wanted=normalized(name)
         if(wanted.length<5 || wanted.split(' ').size<2)return false
         val lead=buildString{

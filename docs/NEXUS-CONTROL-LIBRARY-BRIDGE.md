@@ -414,6 +414,21 @@ authorized assets. Revision feedback binds that exact media digest and
 delivery; preserve the asset list, source closure, soundtrack, other cuts
 and global clock, changing only the targeted shot. The original remains.
 
+#### Private picture drafts
+
+General Director can render and extend the first N pictures of one cut,
+at that edition's actual grid. This is not a resized final clip. The same
+learned windows, prior emitted frames, exact authored drawings, full-cut
+camera timebase, cut seed and opening-appearance dependency are used.
+The owner can review a later shot without rendering unrelated cuts. If
+there is no explicit appearance source, the first learned window of the
+opening is required. Every extension and full run must recheck the longest
+recorded prefix of each affected shot and reproduce its RGBA, frame clock,
+appearance, edition, plan and Knowledge closure. A mismatch stops publication.
+Changing direction creates a separate revision. Picture drafts have no
+audio, result ID, Control grant, independent qualification or learning role.
+Protected edits always use the complete parent check instead.
+
 #### Writing continuity in Director
 
 The shared E07 document remains an original literary artifact. Its references

@@ -27,6 +27,7 @@ class NexusWritingSequenceActivity:ComponentActivity(){
         var sections by remember{mutableStateOf("")}
         var revise by remember{mutableStateOf("")}
         var correction by remember{mutableStateOf("")}
+        var through by remember{mutableStateOf("")}
         var status by remember{mutableStateOf("")}
         var job by remember{mutableStateOf<CancellationSignal?>(null)}
         var ready by remember{mutableStateOf(false)}
@@ -38,6 +39,7 @@ class NexusWritingSequenceActivity:ComponentActivity(){
                 if(last!=null){
                     brief=last.brief;sections=last.directions.joinToString("\n")
                     revise=last.section?.toString().orEmpty();correction=last.correction
+                    through=if(permit==null)last.through?.toString().orEmpty() else ""
                     status="Last plan restored. Matching completed sections will be reused."
                 }
             }catch(cancel:CancellationException){throw cancel}
@@ -56,16 +58,23 @@ class NexusWritingSequenceActivity:ComponentActivity(){
                 OutlinedTextField(brief,{brief=it},enabled=idle,label={Text("Opening brief")},minLines=2,modifier=Modifier.fillMaxWidth())
                 OutlinedTextField(sections,{sections=it},enabled=idle,label={Text("Continue the document")},minLines=4,modifier=Modifier.fillMaxWidth())
                 HorizontalDivider()
-                Text("Revise one section",style=MaterialTheme.typography.titleMedium)
-                Text("Optional. The whole chosen section must fit its revision request. Other sections keep their exact text. Clear both fields to save the original draft.")
-                OutlinedTextField(revise,{if(it.all(Char::isDigit))revise=it},enabled=idle,label={Text("Section number")},singleLine=true)
+                Text("Revise a section",style=MaterialTheme.typography.titleMedium)
+                Text("The whole chosen section must fit. Leave the carry field blank to keep all other sections byte-for-byte. Clear the revision fields to save the first draft.")
+                OutlinedTextField(revise,{if(it.all(Char::isDigit)){revise=it;if(it.isBlank())through=""}},
+                    enabled=idle,label={Text("Section number")},singleLine=true)
                 OutlinedTextField(correction,{correction=it},enabled=idle,label={Text("What should change?")},modifier=Modifier.fillMaxWidth())
+                if(permit==null){
+                    OutlinedTextField(through,{if(it.all(Char::isDigit))through=it},enabled=idle&&revise.isNotBlank(),
+                        label={Text("Carry into later sections through (optional)")},singleLine=true)
+                    if(through.isNotBlank())Text("Writing will revisit the intervening sections using the actual revised passage. This is a new draft, not verified continuity.")
+                }
                 if(status.isNotBlank())Text(status,color=MaterialTheme.colorScheme.primary)
                 if(job!=null)TextButton(onClick={job?.cancel()}){Text("Stop and keep sections")}
                 else Button(enabled=idle&&brief.isNotBlank()&&sections.isNotBlank(),onClick={
                     val signal=CancellationSignal()
                     val plan=NexusWritingSequence.Plan(brief.trim(),sections.lines().map(String::trim).filter(String::isNotEmpty),
-                        if(revise.isBlank())null else revise.toIntOrNull()?:0,correction.trim())
+                        if(revise.isBlank())null else revise.toIntOrNull()?:0,correction.trim(),
+                        if(permit!=null||through.isBlank())null else through.toIntOrNull()?:0)
                     job=signal
                     scope.launch{
                         try{

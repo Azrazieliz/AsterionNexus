@@ -17,7 +17,8 @@ import kotlinx.coroutines.*
 
 /** Only displays retained, owner-selected E04 output. Do not rely on the
  * platform PNG decoder to play an APNG, or re-run synthesis for comparison. */
-@Composable internal fun AnimationPlayback(pin:NexusPrivateReviewSource.Binding,plan:String,shot:Int,enabled:Boolean){
+@Composable internal fun AnimationPlayback(pin:NexusPrivateReviewSource.Binding,plan:String,shot:Int,enabled:Boolean,
+        draft:NexusAnimationDraft.Saved?=null){
     val app=LocalContext.current.applicationContext
     var playback by remember(plan){mutableIntStateOf(0)}
     var running by remember(plan){mutableStateOf(false)}
@@ -39,30 +40,38 @@ import kotlinx.coroutines.*
         try{
             message="Verifying the retained animation…"
             val saved=withContext(Dispatchers.IO){
-                val result=NexusIntegratedResults.sequence(app,pin,plan)
-                NexusIntegratedResults.verify(result.file,result.saved,signal)
-                result
+                if(draft==null){
+                    val result=NexusIntegratedResults.sequence(app,pin,plan)
+                    NexusIntegratedResults.verify(result.file,result.saved,signal)
+                    result
+                }else{
+                    require(draft.plan==plan)
+                    draft.verify{ensureActive()}
+                    null
+                }
             }
-            val target=onlyShot
-            val clock=saved.codec
-            val start=if(target==null)0 else saved.take.shots.take(target).sumOf{it.frames}
-            val end=if(target==null)clock.count else start+saved.take.shots[target].frames
-            val movie=if(saved.take.cues.isEmpty())null else withContext(Dispatchers.IO){
+            val target=if(saved==null)null else onlyShot
+            val clock=saved?.codec?:checkNotNull(draft).codec
+            val file=saved?.file?:checkNotNull(draft).file
+            val proof=saved?.digest?:checkNotNull(draft).digest()
+            val start=if(target==null)0 else checkNotNull(saved).take.shots.take(target).sumOf{it.frames}
+            val end=if(target==null)clock.count else start+checkNotNull(saved).take.shots[target].frames
+            val movie=if(saved==null||saved.take.cues.isEmpty())null else withContext(Dispatchers.IO){
                 NexusAnimationMovie.verified(NexusAnimationTakes.base(app,pin),saved,signal)
             }
-            val rate=saved.take.mixRate
-            val begin=E04Cue.tick(start,clock.fps,rate)
-            val stop=E04Cue.tick(end,clock.fps,rate)
+            val rate=saved?.take?.mixRate?:48000
+            val begin=if(movie==null)0L else E04Cue.tick(start,clock.fps,rate)
+            val stop=if(movie==null)0L else E04Cue.tick(end,clock.fps,rate)
             var shown=0
             withContext(Dispatchers.Default){
                 val audio=movie?.let{
                     require(stop>begin){"Choose a longer section for sound playback"}
-                    val offset=saved.record.getJSONObject("movie").getLong("audioOffset")
+                    val offset=checkNotNull(saved).record.getJSONObject("movie").getLong("audioOffset")
                     NexusAnimationMixClock(it,offset+begin*4,rate,stop-begin)
                 }
                 audio.use{mix->
                   coroutineScope{
-                    clock.open(saved.file,saved.digest).use{reader->
+                    clock.open(file,proof).use{reader->
                     var origin=0L
                     repeat(clock.count){n->
                         ensureActive()
@@ -102,8 +111,12 @@ import kotlinx.coroutines.*
             message=buildString{
                 append("Checked all ${clock.count} frames · displayed $shown of ${end-start} · ")
                 append(if(movie==null)"no audio" else "timed stereo")
-                if(target!=null){
+                if(draft!=null)append(" · private shot draft · "+draft.gaps+" uncovered samples")
+                if(target!=null&&saved!=null){
                     val shotEvidence=saved.record.getJSONArray("shotEvidence").getJSONObject(target)
+                    shotEvidence.optJSONObject("matchedDraft")?.let{
+                        append("\nFirst "+it.getInt("frames")+" frames match the retained draft exactly.")
+                    }
                     shotEvidence.optJSONObject("repair")?.let{scope->
                         append("\n"+scope.getLong("changed")+" changed pixels · "+scope.getLong("protected")+" protected")
                         append("\nVisibility figures below describe the candidate before the region lock.")
@@ -120,6 +133,9 @@ import kotlinx.coroutines.*
                         if(row.getLong("unblocked")==0L)append("no unblocked samples")
                         else append("first/last unblocked "+row.getInt("first")+" / "+row.getInt("last")+
                             " · "+row.getLong("unblocked")+" of "+row.getLong("sampled")+" samples")
+                        row.optJSONObject("joint")?.let{joint->
+                            append(" · hinged to "+joint.getString("parent").take(6)+" throughout "+joint.getInt("frames")+" frames")
+                        }
                     }
                 }
             }
@@ -129,6 +145,7 @@ import kotlinx.coroutines.*
     }
     Row{
         if(running)TextButton(onClick={running=false;playback++;message="Preview stopped"}){Text("Stop preview")}
+        else if(draft!=null)TextButton(enabled=enabled,onClick={running=true;playback++}){Text("Play picture draft")}
         else {
             TextButton(enabled=enabled,onClick={onlyShot=null;running=true;playback++}){Text("Play saved take")}
             TextButton(enabled=enabled,onClick={onlyShot=shot;running=true;playback++}){Text("Play saved shot")}

@@ -1128,14 +1128,16 @@ private fun NexusHome(
                     }
                     if(selected.isNotEmpty()&&chromeVisible&&!showSearch)Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically){
                         Text("${selected.size} selected",Modifier.weight(1f),fontSize=12.sp)
-                        val chosen=visible.filter{registeredVersion(it) in selected}
+                        val keys=selected.toHashSet()
+                        val chosen=visible.filter{registeredVersion(it) in keys}
                         NexusFloatingAction("Close","Clear selection"){selected=emptyList()}
                         NexusFloatingAction("Review","Select all loaded files"){selected=visible.map(::registeredVersion)}
                         if(chosen.size==1&&chosen.size==selected.size)NexusFloatingAction("More","File actions"){details(chosen.single())}
                         if(chosen.size>1&&chosen.size==selected.size&&chosen.all{it.mime.startsWith("video/")}){
                             TextButton(onClick={
-                                val ordered=selected.mapNotNull{id->chosen.firstOrNull{registeredVersion(it)==id}}
-                                NexusVideoEditActivity.open(activity,ordered.map{it.sha256},"Compilation",true,true)
+                                val byVersion=chosen.associateBy(::registeredVersion)
+                                val ordered=selected.mapNotNull{byVersion[it]}
+                                if(ordered.size==selected.size)NexusVideoCloudEdit.openRegisteredAssembly(activity,ordered)
                             }){Text("Assemble")}
                         }
                     }

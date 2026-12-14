@@ -6,6 +6,25 @@ import org.junit.Test
 
 /** A name or a video-title hit alone is never existence evidence. */
 class PerformerIdentityTest {
+    @Test fun competingProfilesAreNotResolvedByNetworkArrivalOrder(){
+        val first=PerformerIdentity.Proof("Tina","https://en.xchina.co/model/id-5ff0cb8a616f1.html","xchina.co")
+        val alias=first.copy(profileUrl=first.profileUrl.replace("en.",""))
+        val other=first.copy(profileUrl=first.profileUrl.replace("f1.html","f2.html"))
+        val candidates=listOf(first,other,alias)
+        val a=PerformerIdentity.choices(candidates)
+        assertEquals(2,a.size)
+        assertEquals(a,PerformerIdentity.choices(candidates.reversed()))
+        assertFalse(PerformerIdentity.isProfileUrl("Tina",first.profileUrl+"?selection=other"))
+        assertFalse(PerformerIdentity.isProfileUrl("Tina",first.profileUrl+"#post"))
+    }
+
+    @Test fun scriptSpecificNamesAreComparedAsNamesNotEmptyAsciiSlugs(){
+        val page="https://en.xchina.co/model/id-5ff0cb8a616f1.html"
+        val doc=Jsoup.parse("<h1>青山 葉</h1>",page)
+        assertTrue(PerformerIdentity.matchesEvidence("青山 葉",page,doc))
+        assertFalse(PerformerIdentity.matchesEvidence("青山 朱",page,doc))
+    }
+
     @Test fun aCanonicalFromAnotherPersonOrProviderCannotAttestOwnership(){
         val address="https://en.xchina.co/model/id-5ff0cb8a616f1.html"
         val other="https://en.xchina.co/model/id-5ff0cb8a616f2.html"

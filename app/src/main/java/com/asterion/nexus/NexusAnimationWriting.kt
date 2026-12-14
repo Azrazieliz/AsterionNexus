@@ -74,14 +74,10 @@ internal object NexusAnimationWriting{
             native.get("literalSha256")==saved.sha&&native.getString("project")==saved.project.orEmpty()&&
             native.get("qualityAccepted")==false&&native.get("canonicalWrite")==false)
         val plan=native.getString("plan").also{require(p.sha.matches(it))}
-        val rows=native.getJSONArray("sections")
-        val correction=if(native.has("revisedSection"))native.getInt("revisedSection")else null
-        require(rows.length()>0&&(correction==null||correction in 1..rows.length()))
-        require((correction!=null)==native.has("revisionResult"))
+        val rows=NexusWritingSequence.effectiveSections(native)
         val index=JSONArray()
         var offset=0L
-        for(i in 0 until rows.length()){
-            val row=if(i+1==correction)native.getJSONObject("revisionResult")else rows.getJSONObject(i)
+        for((i,row) in rows.withIndex()){
             require(row.get("schema")=="asterion.writing-section/1"&&row.get("revision")==saved.revision&&
                 row.get("namespace")==saved.namespace&&row.get("owner")==saved.producer&&
                 row.get("qualityAccepted")==false&&row.get("canonicalWrite")==false)

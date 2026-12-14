@@ -511,7 +511,9 @@ class MainActivity : Activity() {
             }
         }
         entry.addView(layoutChoices, ui.lp(this@MainActivity, 5, 2))
-        entry.addView(ui.action(this@MainActivity, "Add website to Kyora", true) {
+        entry.addView(ui.text(this@MainActivity,"New sites and restored archived sites start paused. Existing choices stay unchanged.",
+            13f,ui.secondary),ui.lp(this@MainActivity,10))
+        entry.addView(ui.action(this@MainActivity, "Check and save website", true) {
             addSite()
         }, ui.lp(this@MainActivity, 12))
         panel.addView(entry)
@@ -541,7 +543,12 @@ class MainActivity : Activity() {
                     val configured = if (adapter.source == SourceId.GENERIC)
                         discovered.copy(kind = if (layout == "auto") discovered.kind else layout)
                     else discovered
-                    GalleryDb(this).use { db -> db.addEntity(configured) }
+                    val requested=if("://" in raw)raw else "https://"+raw
+                    check(SiteControls.sameRegistration(requested,configured.canonicalUrl)){
+                        "This address would save a different page. Open the exact website or gallery instead."
+                    }
+                    check(revision==version&&!isFinishing&&!isDestroyed){"Website selection changed"}
+                    GalleryDb(this).use { db -> db.ensureManualEntity(configured,restoreSaved=true) }
                     configured
                 }
             }
@@ -692,19 +699,11 @@ class MainActivity : Activity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode != 708 || resultCode != Activity.RESULT_OK) return
-        val uri = data?.data ?: return
-        Thread {
-            val result = runCatching { LegacySourceImporter(this).importSites(uri) }
-            runOnUiThread {
-                result.onSuccess { count ->
-                    siteFilter=null;siteSource=null;shownRegistration=null;seek=null
-                    renderEntities()
-                    Toast.makeText(this, "Imported $count site entries. Old image records remain in the former app.", Toast.LENGTH_LONG).show()
-                }.onFailure { error ->
-                    Toast.makeText(this, error.message ?: "Import failed", Toast.LENGTH_LONG).show()
-                }
-            }
-        }.start()
+        LegacySourceReview.start(this,data){
+            siteFilter=null;siteSource=null;shownRegistration=null;seek=null
+            sourcePage=0;libraryOffset=0;directoryOffset=0
+            go(Page.LIBRARY)
+        }
     }
 
     private fun renderEntities() {

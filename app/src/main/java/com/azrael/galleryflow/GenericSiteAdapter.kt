@@ -30,8 +30,14 @@ class GenericSiteAdapter(private val http: HttpClient) : PagedGallerySource {
             ?: doc.title().substringBefore("|").trim().takeIf(String::isNotBlank)
             ?: uri.host
         val galleryOnly = looksGalleryPage(uri.path) || uri.path.endsWith(".html", ignoreCase = true)
-        return SourceEntity(source, "url:" + digest(url).take(32),
-            title.take(90), url, if (galleryOnly) "gallery_only" else "site")
+        return savedIdentity(url, title.take(90), if (galleryOnly) "gallery_only" else "site")
+    }
+
+    /** Reconstruct only the stable registration, without contacting its host. */
+    internal fun savedIdentity(address: String, name: String, kind: String): SourceEntity {
+        require(kind in setOf("site", "gallery_only", "selected_album"))
+        val url = canonical(validUri(address))
+        return SourceEntity(source, "url:" + digest(url).take(32), name, url, kind)
     }
 
     override fun listingRoots(entity:SourceEntity):List<String> {

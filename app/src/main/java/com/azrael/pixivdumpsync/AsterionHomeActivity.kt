@@ -104,20 +104,8 @@ class AsterionHomeActivity:Activity(){
     override fun onActivityResult(requestCode:Int,resultCode:Int,data:Intent?){
         super.onActivityResult(requestCode,resultCode,data)
         if(requestCode==708){
-            val source=data?.data
-            if(resultCode==RESULT_OK && source!=null){
-                kotlin.concurrent.thread(name="asterion-unified-kyora-import"){
-                    val result=runCatching{
-                        com.azrael.galleryflow.LegacySourceImporter(
-                            applicationContext).importSites(source)
-                    }
-                    runOnUiThread{
-                        if(isFinishing||isDestroyed)return@runOnUiThread
-                        result.onSuccess{toast("Imported $it Kyora source settings; saved files unchanged")}
-                            .onFailure{toast("Kyora import failed: "+it.message)}
-                        render()
-                    }
-                }
+            if(resultCode==RESULT_OK)com.azrael.galleryflow.LegacySourceReview.start(this,data){
+                if(::body.isInitialized)render()
             }
             return
         }

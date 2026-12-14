@@ -37,6 +37,9 @@ internal object PerformerIdentity {
         .lowercase(Locale.ROOT).replace(Regex("[^a-z0-9]+"),"-")
         .trim('-').take(90)
 
+    private fun nameKey(name:String)=Normalizer.normalize(name,Normalizer.Form.NFKC)
+        .lowercase(Locale.ROOT).replace(Regex("""[^\p{L}\p{N}]+""")," ").trim()
+
     private fun host(url:String):String=runCatching{
         URI(url).host.orEmpty().lowercase(Locale.ROOT)
             .removePrefix("www.").removePrefix("en.")
@@ -45,9 +48,10 @@ internal object PerformerIdentity {
     fun isProfileUrl(name:String,address:String):Boolean {
         val uri=runCatching{URI(address)}.getOrNull()?:return false
         if(uri.scheme!="https" || uri.userInfo!=null || uri.port !in setOf(-1,443) ||
+            uri.rawQuery!=null || uri.rawFragment!=null || uri.rawPath!=uri.path ||
             host(address) !in acceptedHosts)return false
         val wanted=slug(name)
-        if(wanted.isBlank())return false
+        if(nameKey(name).isBlank()||wanted.isBlank()&&host(address)!="xchina.co")return false
         if(host(address)=="pimpbunny.com"){
             // First-party profile pages are photo/creator evidence, not
             // proof that a third-party video with this name depicts them.
@@ -93,10 +97,10 @@ internal object PerformerIdentity {
         val unrelated="aside,nav,footer,.related,.recommended,.suggested,.sidebar,"+
             ".recommendations,.trending,.advertisement,[hidden],[aria-hidden=true]"
         val headings=document.select("h1,.model-name,.pornstar-name,.performer-name")
-            .asSequence().filter{it.closest(unrelated)==null}.map{slug(it.text())}
+            .asSequence().filter{it.closest(unrelated)==null}.map{nameKey(it.text())}
             .filter{it.isNotBlank()}.toList()
-        fun matches(value:String)=value==slug(name) ||
-            (host(address)=="cums.net" && value==slug(name+" Porn and Nude Videos"))
+        fun matches(value:String)=value==nameKey(name) ||
+            (host(address)=="cums.net" && value==nameKey(name+" Porn and Nude Videos"))
         if(headings.isNotEmpty())return headings.all(::matches)
         // A Person and a matching name on unrelated JSON-LD nodes (or a
         // recommended card's itemprop) cannot substitute for the page owner.
@@ -104,7 +108,7 @@ internal object PerformerIdentity {
             runCatching{
                 val person=org.json.JSONObject(node.data().ifBlank{node.html()})
                 person.optString("@type").equals("Person",true) &&
-                    matches(slug(person.optString("name"))) &&
+                    matches(nameKey(person.optString("name"))) &&
                     samePersonPage(name,address,person.optString("url"))
             }.getOrDefault(false)
         }
@@ -136,7 +140,7 @@ internal object PerformerIdentity {
     }
 
     /**
-     * Search multiple independent general web indexes for already-approved
+     * Search the configured discovery path for already-approved
      * first-party performer profiles. The old implementation guessed only four
      * URL slugs, so valid real models with provider-assigned profile paths
      * were categorically rejected. Search snippets NEVER establish identity:
@@ -191,20 +195,31 @@ internal object PerformerIdentity {
     /** Only official profile patterns grounded in provider documentation are
      * candidates; each must pass HTTP, canonical-path and visible-name checks.
      */
-    fun lookup(name:String,context:Context?=null):Proof? {
+    data class Lookup(val matches:List<Proof>,val attempted:Int,val completed:Int)
+    internal fun choices(proofs:List<Proof>):List<Proof> =
+        proofs.sortedWith(compareByDescending<Proof>{it.videoProfile}
+            .thenBy{it.provider}.thenBy{it.profileUrl})
+            .distinctBy{it.videoProfile to (host(it.profileUrl)+URI(it.profileUrl).rawPath.trimEnd('/'))}
+
+    fun lookupAll(name:String,context:Context?=null,selected:String?=null):Lookup {
         val needle=name.trim()
         val handle=slug(needle)
-        if(handle.length<2 || needle.length<2)return null
+        if(!PerformerFollowPolicy.permittedName(needle))return Lookup(emptyList(),0,0)
         // A known publisher page is one candidate, not a shortcut that
         // prevents discovery of an actual first-party video profile.
-        val urls=(listOf(
+        val known=if(handle.length<2)emptyList() else listOf(
             "https://www.pornhub.com/model/$handle",
             "https://www.pornhub.com/pornstar/$handle",
             "https://watchporn.to/models/$handle/",
             "https://fullporner.com/pornstar/$handle"
-        ) + listOfNotNull(PublicCreatorEvidence.verifiedReference(needle)) +
-            discoverCumsProfileUrls(needle,context) + searchProfileCandidates(needle))
-            .distinct().filterNot(ProviderRetirement::isRetired)
+        )
+        val candidates=if(selected!=null)listOf(selected) else
+            known + listOfNotNull(PublicCreatorEvidence.verifiedReference(needle)) +
+                (if(known.isEmpty())emptyList() else discoverCumsProfileUrls(needle,context)) +
+                searchProfileCandidates(needle)
+        val urls=candidates.distinct().filterNot(ProviderRetirement::isRetired)
+            .filter{isProfileUrl(needle,it)||PublicCreatorEvidence.isPublisherPage(it)}
+        if(urls.isEmpty())return Lookup(emptyList(),0,0)
         val pool=Executors.newFixedThreadPool(4)
         val completion=ExecutorCompletionService<Proof?>(pool)
         try{
@@ -231,19 +246,23 @@ internal object PerformerIdentity {
                 }
             }
             val deadline=System.nanoTime()+12_000_000_000L
-            var publisher:Proof?=null
-            repeat(urls.size){
+            val matches=mutableListOf<Proof>()
+            var completed=0
+            while(completed<urls.size){
                 val remaining=deadline-System.nanoTime()
-                if(remaining<=0L)return publisher
-                val result=completion.poll(remaining,TimeUnit.NANOSECONDS)
-                    ?:return publisher
-                val proof=result.get()?:return@repeat
-                if(proof.videoProfile)return proof
-                if(publisher==null)publisher=proof
+                if(remaining<=0L)break
+                val result=completion.poll(remaining,TimeUnit.NANOSECONDS)?:break
+                result.get()?.let{matches.add(it)}
+                completed++
             }
-            return publisher
+            return Lookup(choices(matches),urls.size,completed)
         }finally{
             pool.shutdownNow()
         }
     }
+
+    /** Legacy callers may only accept a unique result. Network completion
+     * order is never authority to choose between different people. */
+    fun lookup(name:String,context:Context?=null):Proof?=
+        lookupAll(name,context).let{if(it.completed==it.attempted)it.matches.singleOrNull() else null}
 }

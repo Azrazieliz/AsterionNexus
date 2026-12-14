@@ -34,6 +34,15 @@ class NexusDirectAcquisitionWorkerContractTest {
         assertTrue(runCatching{value.copy(destination="owner")}.isFailure)
     }
 
+    @Test fun pauseNeedsAnExactOwnerHoldAndARetainedLocator(){
+        for(state in WorkInfo.State.values()){
+            assertFalse(DirectTransferControl.resumable(state,true,false))
+            assertFalse(DirectTransferControl.resumable(state,false,true))
+            assertEquals(state in setOf(WorkInfo.State.CANCELLED,WorkInfo.State.FAILED),
+                DirectTransferControl.resumable(state,true,true))
+        }
+    }
+
     @Test fun retryRequiresExactFailedAttemptAndSealedLocator(){
         assertTrue(NexusDirectAcquisitionWorker.retryable(WorkInfo.State.FAILED,"opaque","opaque"))
         assertFalse(NexusDirectAcquisitionWorker.retryable(WorkInfo.State.FAILED,"old","new"))

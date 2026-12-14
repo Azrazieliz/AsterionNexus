@@ -16,34 +16,33 @@ class KiutakuAdapter(private val http: HttpClient) : PagedGallerySource {
         host == "kiutaku.com" || host.endsWith(".kiutaku.com")
     }.getOrDefault(false)
 
-    override fun resolveEntity(inputUrl: String): SourceEntity {
+    /** Local identity and page-title refresh are deliberately separate.
+     * A catalogue import must never fetch an unreviewed URL. */
+    internal fun savedIdentity(inputUrl: String): SourceEntity {
         val uri = URI(normalizeInput(inputUrl))
         requireHost(uri)
         if(uri.path.trim('/').isBlank())return SourceEntity(source,
             "site:kiutaku.com","Kiutaku","https://kiutaku.com/","site")
-
         TAG_PATH.matchEntire(uri.path.trimEnd('/'))?.let { match ->
             val id = match.groupValues[1]
-            val canonical = "https://kiutaku.com/tag/" + id
-            val doc = http.document(canonical)
-            val name = doc.selectFirst("h1")?.text()
-                ?.replace(Regex("^Tag:\\s*", RegexOption.IGNORE_CASE), "")
-                ?.trim()
-                ?.takeIf { it.isNotBlank() }
-                ?: "Kiutaku tag " + id
-            return SourceEntity(source, "tag:" + id, name, canonical, "tag")
+            return SourceEntity(source, "tag:" + id, "Kiutaku tag " + id, "https://kiutaku.com/tag/" + id, "tag")
         }
-
         GALLERY_PATH.matchEntire(uri.path.trimEnd('/'))?.let { match ->
-            val galleryId = match.groupValues[1]
-            val canonical = "https://kiutaku.com/" + galleryId
-            val doc = http.document(canonical)
-            val cosplayer = extractCosplayer(doc)
-            val title = extractTitle(doc).ifBlank { "Kiutaku gallery " + galleryId }
-            return SourceEntity(source, "gallery:" + galleryId, cosplayer ?: title, canonical, "gallery_only")
+            val id = match.groupValues[1]
+            return SourceEntity(source, "gallery:" + id, "Kiutaku gallery " + id, "https://kiutaku.com/" + id, "gallery_only")
         }
-
         throw AdapterException("Kiutaku entity must be a /tag/<id> page or a numeric gallery URL.")
+    }
+
+    override fun resolveEntity(inputUrl: String): SourceEntity {
+        val identity = savedIdentity(inputUrl)
+        if (identity.kind == "site") return identity
+        val doc = http.document(identity.canonicalUrl)
+        val title = if (identity.kind == "tag") {
+            doc.selectFirst("h1")?.text()?.replace(Regex("^Tag:\\s*", RegexOption.IGNORE_CASE), "")
+                ?.trim()?.takeIf { it.isNotBlank() } ?: identity.displayName
+        } else extractCosplayer(doc) ?: extractTitle(doc).ifBlank { identity.displayName }
+        return identity.copy(displayName = title)
     }
 
     override fun readListing(entity:SourceEntity,address:String):GalleryListingPage {

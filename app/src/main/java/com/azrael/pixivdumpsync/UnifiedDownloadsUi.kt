@@ -1082,9 +1082,9 @@ object UnifiedDownloadsUi {
         }
         source("Direct original"){
             val direct=com.asterion.videoflow.NexusDirectAcquisitionWorker.history(a)
-                .groupingBy{com.asterion.videoflow.NexusDirectAcquisitionWorker.state(it.state,it.outputData.getBoolean("routeBlocked",false))}.eachCount()
+                .groupingBy{com.asterion.videoflow.NexusDirectAcquisitionWorker.phase(a,it)}.eachCount()
             counts["Direct original"]=Totals(direct["DONE"]?:0,direct["FAILED"]?:0,
-                direct["QUEUED"]?:0,direct["ACTIVE"]?:0,0,direct["HELD"]?:0)
+                direct["QUEUED"]?:0,direct["ACTIVE"]?:0,direct["PAUSED"]?:0,direct["HELD"]?:0)
         }
         fun aggregate(count:Map<String,Int>, saved:Set<String>,
                       failed:Set<String>,queued:Set<String>,
@@ -1452,53 +1452,59 @@ object UnifiedDownloadsUi {
             com.asterion.videoflow.NexusDirectAcquisitionWorker.history(activity),pinned
         ){it.id.toString()}.map{job->
             val out=job.outputData
-            val phase=com.asterion.videoflow.NexusDirectAcquisitionWorker.state(job.state,out.getBoolean("routeBlocked",false))
+            val worker=com.asterion.videoflow.NexusDirectAcquisitionWorker
+            val app=activity.applicationContext
+            val phase=worker.phase(app,job)
             val detail=when(phase){
                 "DONE"->out.getString("publication")?:"Original verified"
                 "FAILED"->out.getString("problem")?:"Direct download failed"
                 "HELD"->out.getString("problem")?:"Cancelled"
+                "PAUSED"->"Paused. Resume checks saved bytes against the selected original."
                 "ACTIVE"->if(job.progress.getBoolean("receiving",false))"Receiving the selected original" else "Preparing or verifying the selected original"
                 else->"Waiting to download the selected original"
             }
-            val retry=if(phase=="FAILED"||out.getBoolean("routeBlocked",false))out.getString("retrySealedAddress") else null
-            NexusQueueEntry("nexus-direct:"+job.id,"Direct original",
-                com.asterion.videoflow.NexusDirectAcquisitionWorker.title(job),
+            val retry=if(phase=="FAILED"||phase=="HELD"&&out.getBoolean("routeBlocked",false))
+                out.getString("retrySealedAddress") else null
+            val label=when{
+                phase=="PAUSED"->"Resume"
+                retry!=null->"Retry selected original"
+                phase in setOf("ACTIVE","QUEUED")&&com.asterion.videoflow.DirectTransferControl.supportsPause(app,job)->"Pause"
+                else->null
+            }
+            fun submitAction(remove:Boolean){
+                kotlin.concurrent.thread(name="nexus-direct-command"){
+                    val (target,note)=try{
+                        when{
+                            remove->{
+                                worker.dismiss(app,job.id,phase)
+                                null to if(phase=="DONE")"Hidden from Downloads. The original is unchanged."
+                                    else "Request removed. Saved originals were kept."
+                            }
+                            phase=="PAUSED"->worker.resume(app,job.id).toString() to "Resume requested."
+                            retry!=null->worker.retry(app,job.id,retry).toString() to "Retry requested."
+                            else->{
+                                worker.pause(app,job.id)
+                                null to "Pause requested. Check Downloads for the saved state."
+                            }
+                        }
+                    }catch(e:com.asterion.videoflow.NexusDirectAcquisitionWorker.Unconfirmed){
+                        e.job.toString() to "Submission not confirmed. Refresh before retrying."
+                    }catch(_:Exception){null to "The download changed or could not be updated. Refresh and try again."}
+                    activity.runOnUiThread{
+                        if(!activity.isFinishing&&!activity.isDestroyed){
+                            if(target!=null)(activity as? com.asterion.nexus.NexusPremiumHomeActivity)?.followDirectRetry(target)
+                            android.widget.Toast.makeText(activity,note,android.widget.Toast.LENGTH_LONG).show()
+                        }
+                    }
+                }
+            }
+            NexusQueueEntry("nexus-direct:"+job.id,"Direct original",worker.title(job),
                 detail,phase,
                 if(phase=="DONE")100 else job.progress.getInt("percent",-1).takeIf{it>=0},
                 if(phase=="ACTIVE")job.progress.getLong("receivedBytes",-1L) else out.getLong("bytes",-1L),
                 if(phase=="ACTIVE")job.progress.getLong("expectedBytes",-1L) else out.getLong("bytes",-1L),
-                if(retry!=null)"Retry selected original" else if(phase in setOf("ACTIVE","QUEUED"))"Cancel" else null,
-                retry?.let{sealed->
-                    {
-                        kotlin.concurrent.thread(name="nexus-direct-retry"){
-                            val (jobId,note)=try{
-                                val id=com.asterion.videoflow.NexusDirectAcquisitionWorker.retry(activity.applicationContext,job.id,sealed)
-                                id.toString() to ("Accepted retry job "+id)
-                            }catch(e:com.asterion.videoflow.NexusDirectAcquisitionWorker.Unconfirmed){
-                                e.job.toString() to ("Admission unconfirmed for job "+e.job)
-                            }catch(e:Exception){null to "Could not submit the retry."}
-                            activity.runOnUiThread{
-                                if(!activity.isFinishing&&!activity.isDestroyed){
-                                    if(jobId!=null)(activity as? com.asterion.nexus.NexusPremiumHomeActivity)?.followDirectRetry(jobId)
-                                    android.widget.Toast.makeText(activity,note,android.widget.Toast.LENGTH_LONG).show()
-                                }
-                            }
-                        }
-                        Unit
-                    }
-                }?:if(phase in setOf("ACTIVE","QUEUED"))({
-                    kotlin.concurrent.thread(name="nexus-direct-cancel"){
-                        val note=runCatching{
-                            com.asterion.videoflow.NexusDirectAcquisitionWorker.cancel(activity.applicationContext,job.id)
-                            "Cancellation submitted; check the retained job state."
-                        }.getOrElse{"Cancellation could not be confirmed."}
-                        activity.runOnUiThread{
-                            if(!activity.isFinishing&&!activity.isDestroyed)
-                                android.widget.Toast.makeText(activity,note,android.widget.Toast.LENGTH_LONG).show()
-                        }
-                    }
-                    Unit
-                })else null,null,out.getString("uri"),out.getString("mime")?:"video/*",phase=="ACTIVE"&&job.progress.getBoolean("receiving",false),
+                label,if(label!=null)({submitAction(false)}) else null,{submitAction(true)},
+                out.getString("uri"),out.getString("mime")?:"video/*",phase=="ACTIVE"&&job.progress.getBoolean("receiving",false),
                 // Do not unseal a private request to render the board.
                 routeBlocked=phase=="HELD"&&out.getBoolean("routeBlocked",false),
                 destination=if(phase=="DONE"&&out.getString("uri")!=null)"Library" else null)

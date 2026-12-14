@@ -104,6 +104,14 @@ class NexusAssemblyRequestTest {
         assertNull(NexusAssemblyAdmission.output(true,pin,pin,"partial"))
     }
 
+    @Test fun earlierManualOrAutomaticReviewIsExposedBeforeAnotherEditorStarts(){
+        assertEquals(listOf(true),NexusTimelineDrafts.choices(true,emptyList()))
+        assertEquals(listOf(false,true),NexusTimelineDrafts.choices(true,listOf(false)))
+        assertEquals(listOf(true,false),NexusTimelineDrafts.choices(false,listOf(true)))
+        assertEquals(listOf(false,true),NexusTimelineDrafts.choices(false,listOf(true,false)))
+        assertEquals(listOf(true),NexusTimelineDrafts.choices(true,listOf(true)))
+    }
+
     @Test fun automaticJobsHonorEitherSavedTimelineEvenAfterLegacyDecode(){
         assertTrue(NexusAssemblyRequest("Series",listOf(a,b)).respectDraft)
         val old=order.copy(respectDraft=false).bytes()

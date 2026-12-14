@@ -79,6 +79,11 @@ internal object NexusTimelineDrafts {
     fun key(ids:List<String>,automatic:Boolean)=NexusOriginalStore.sourceKey(ids.joinToString(":")+":"+automatic)
     fun modes(ids:List<String>,exists:(String)->Boolean)=
         listOf(true,false).filter{automatic->exists(key(ids,automatic))}
+    // When the requested editor has no draft, expose the existing one
+    // before creating a separate project. Never silently overwrite either.
+    fun choices(requested:Boolean,saved:List<Boolean>):List<Boolean> =
+        if(!requested in saved)listOf(requested,!requested).sortedByDescending{it in saved}
+        else listOf(requested)
     fun saved(context:Context,ids:List<String>):List<Boolean>{
         val preferences=context.getSharedPreferences("nexus-video-drafts",Context.MODE_PRIVATE)
         return modes(ids,preferences::contains)

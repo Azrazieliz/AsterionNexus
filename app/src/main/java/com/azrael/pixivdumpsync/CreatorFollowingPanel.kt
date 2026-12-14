@@ -170,24 +170,48 @@ internal class CreatorFollowingPanel(private val a:Activity,private val retry:()
         entry.addView(box,ui.lp(a,10))
     }
 
-    private fun verify(name:String,original:NameWatch?,field:TextView?=null){
+    private fun verify(name:String,original:NameWatch?,field:TextView?=null,exact:String?=null){
         read(operation,"Checking profiles…",{
-            PerformerIdentity.lookup(name,app)
-        }){proof->
-            if(field!=null && (!alive(field)||field.text.toString().trim()!=name))return@read
-            val dialog=AlertDialog.Builder(a).setTitle(name).setNegativeButton("Cancel",null)
-            if(proof!=null){
-                dialog.setMessage(if(proof.videoProfile)
-                    "Profile verified at "+proof.provider+". Only its own listed videos can sync automatically."
-                    else "Publisher identity verified at "+proof.provider+". Title matches need your review.")
+            PerformerIdentity.lookupAll(name,app,exact)
+        }){result->
+            fun current()=field==null||alive(field)&&searchQueryKey(field.text.toString())==searchQueryKey(name)
+            if(!current())return@read
+            val partial=if(result.completed<result.attempted)" Some checks timed out." else ""
+            fun confirm(proof:PerformerIdentity.Proof){
+                show(root,AlertDialog.Builder(a).setTitle(proof.displayName)
+                    .setMessage(proof.profileUrl+"\n\n"+(if(proof.videoProfile)
+                        "Only videos attributed to this profile can sync automatically. Other names and websites stay separate."
+                    else "This publisher confirms a name, not video ownership. Title matches need review.")+partial)
+                    .setNeutralButton("View source"){_,_->visit(proof.profileUrl)}
+                    .setNegativeButton("Cancel",null)
                     .setPositiveButton(if(proof.videoProfile)"Follow profile" else "Track for review"){_,_->
-                        save(name,proof,original)
-                    }
-            }else{
-                dialog.setMessage("No supported profile confirmed. Title matches do not verify identity.")
-                if(original==null && PerformerFollowPolicy.canTrackUnverified(name))
-                    dialog.setPositiveButton("Track name"){_,_->save(name,null,null)}
+                        if(current())save(name,proof,original)
+                    })
             }
+            fun specify(){
+                val input=android.widget.EditText(a).apply{
+                    hint="https://…";setSingleLine(true)
+                    inputType=android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_URI
+                }
+                show(root,AlertDialog.Builder(a).setTitle("Check a profile for "+name)
+                    .setMessage("Use the exact public profile or publisher reference, not a post, search or signed link.")
+                    .setView(input).setNegativeButton("Cancel",null).setPositiveButton("Verify"){_,_->
+                        if(current())verify(name,original,field,input.text.toString().trim())
+                    })
+            }
+            val dialog=AlertDialog.Builder(a).setTitle(name).setNegativeButton("Cancel",null)
+            if(result.matches.isNotEmpty()){
+                val labels=result.matches.map{
+                    (if(it.videoProfile)"Profile" else "Reference")+" · "+it.provider+"\n"+java.net.URI(it.profileUrl).rawPath
+                }.toTypedArray()
+                dialog.setTitle(if(partial.isEmpty())"Choose a source for "+name else "Available matches · more checks timed out")
+                    .setItems(labels){_,which->if(current())confirm(result.matches[which])}
+            }else{
+                dialog.setMessage("No supported profile confirmed. Title matches do not verify identity."+partial)
+                if(original==null&&PerformerFollowPolicy.canTrackUnverified(name))
+                    dialog.setPositiveButton("Track name"){_,_->if(current())save(name,null,null)}
+            }
+            dialog.setNeutralButton("Check exact link"){_,_->specify()}
             show(root,dialog)
         }
     }

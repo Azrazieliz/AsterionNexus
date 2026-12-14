@@ -294,24 +294,37 @@ class GalleryDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
             arrayOf(source.wireName, entityId, Long.MAX_VALUE.toString())
         ).use { c -> if (c.moveToFirst()) c.getInt(0) else 0 }
 
-    /** A one-shot command can create its missing parent but never restore
-     * an archived subscription, replace a different path, or enable Live. */
-    internal fun ensureManualEntity(entity:SourceEntity){
+    /** Register only missing parents. Existing, conflicting, and archived
+     * records retain all of their choices, history and exact original URL. */
+    internal fun insertPaused(db:SQLiteDatabase,entity:SourceEntity):Boolean{
         require(entity.source!=SourceId.FOUR_K_GIRL &&
             !com.azrael.pixivdumpsync.ProviderRetirement.isRetired(entity.canonicalUrl))
+        return db.insertWithOnConflict("entities",null,ContentValues().apply{
+            put("source",entity.source.wireName);put("entity_id",entity.stableId)
+            put("display_name",entity.displayName);put("canonical_url",entity.canonicalUrl)
+            put("kind",entity.kind);put("selected",0);put("live_enabled",0);put("archived",0)
+        },SQLiteDatabase.CONFLICT_IGNORE)!=-1L
+    }
+
+    /** A one-shot command may never revive an archived subscription.
+     * Explicitly saving that same address again can restore it, paused. */
+    internal fun ensureManualEntity(entity:SourceEntity,restoreSaved:Boolean=false){
         val db=writableDatabase
         db.beginTransactionNonExclusive()
         try{
-            db.insertWithOnConflict("entities",null,ContentValues().apply{
-                put("source",entity.source.wireName);put("entity_id",entity.stableId)
-                put("display_name",entity.displayName);put("canonical_url",entity.canonicalUrl)
-                put("kind",entity.kind);put("selected",0);put("live_enabled",0);put("archived",0)
-            },SQLiteDatabase.CONFLICT_IGNORE)
-            check(db.rawQuery("SELECT canonical_url FROM entities WHERE source=? AND entity_id=? "+
-                "AND kind=? AND archived=0",arrayOf(entity.source.wireName,entity.stableId,entity.kind)).use{c->
-                c.moveToFirst()&&com.azrael.pixivdumpsync.SiteControls.sameRegistration(
-                    c.getString(0),entity.canonicalUrl)
-            }){"Choose the saved registration again. Its original settings were preserved."}
+            insertPaused(db,entity)
+            val archived=db.rawQuery("SELECT canonical_url,archived FROM entities WHERE source=? AND entity_id=? "+
+                "AND kind=?",arrayOf(entity.source.wireName,entity.stableId,entity.kind)).use{c->
+                check(c.moveToFirst()&&com.azrael.pixivdumpsync.SiteControls.sameRegistration(
+                    c.getString(0),entity.canonicalUrl)){"Choose the saved registration again. Its original settings were preserved."}
+                c.getInt(1)!=0
+            }
+            if(archived){
+                check(restoreSaved){"Re-add the archived website first."}
+                check(db.update("entities",ContentValues().apply{
+                    put("selected",0);put("live_enabled",0);put("archived",0)
+                },"source=? AND entity_id=? AND archived=1",arrayOf(entity.source.wireName,entity.stableId))==1)
+            }
             db.setTransactionSuccessful()
         }finally{db.endTransaction()}
     }

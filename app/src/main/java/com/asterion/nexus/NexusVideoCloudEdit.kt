@@ -38,12 +38,35 @@ object NexusVideoCloudEdit{
                 }.show()
             return
         }
-        if(selection.size !in 2..100){
+        chooseOrder(a,selection.map{it.name()}){indices,title,export->
+            NexusVideoEditActivity.openCloud(a,indices.map{selection[it]},title,true,export)
+        }
+    }
+
+    /** Library and TeraBox use the same order/track confirmation. A folder
+     * may contain many more than 100 videos, but an export is one subset. */
+    internal fun openRegisteredAssembly(a:Activity,files:List<NexusRegistry.Item>){
+        val selection=files.toList()
+        if(selection.any{it.locationId<=0 || !it.mime.startsWith("video/")} ||
+            selection.distinctBy{it.sha256}.size!=selection.size){
+            AlertDialog.Builder(a).setMessage("Choose one current copy of each different episode.")
+                .setPositiveButton("Close",null).show()
+            return
+        }
+        chooseOrder(a,selection.map{it.displayName}){indices,title,export->
+            NexusVideoEditActivity.openSelection(a,indices.map{selection[it].sha256},title,
+                indices.map{selection[it].locationId},automatic=true,autoExport=export)
+        }
+    }
+
+    private fun chooseOrder(a:Activity,names:List<String>,commit:(List<Int>,String,Boolean)->Unit){
+        if(names.size !in 2..100){
             AlertDialog.Builder(a).setMessage("Choose 2–100 originals for one assembly.")
                 .setPositiveButton("Close",null).show()
             return
         }
-        val plan=NexusEpisodeOrder.plan(selection.map{it.name()})
+        val selection=names.indices.toList()
+        val plan=NexusEpisodeOrder.plan(names)
         val title=plan.title?.takeIf{it.length in 1..150&&it.none{c->c=='/'||c=='\\'||c.isISOControl()}}
             ?:"Assembled episodes"
         var ordered=selection
@@ -63,11 +86,11 @@ object NexusVideoCloudEdit{
         if(plan.changesOrder)content.addView(toggle)
         val lines=label("")
         fun refresh(){
-            lines.text=ordered.mapIndexed{index,item->(index+1).toString()+". "+item.name()}.joinToString("\n\n")
+            lines.text=ordered.mapIndexed{index,item->(index+1).toString()+". "+names[item]}.joinToString("\n\n")
         }
         toggle.setOnClickListener{
             val numeric=ordered===selection
-            ordered=if(numeric)plan.indices.map{selection[it]} else selection
+            ordered=if(numeric)plan.indices else selection
             toggle.text=if(numeric)"Restore selected order" else "Use episode numbers"
             heading.text=(if(numeric)"Episode number order" else "Selected order")+" · "+selection.size+" episodes"
             refresh()
@@ -75,8 +98,8 @@ object NexusVideoCloudEdit{
         refresh()
         AlertDialog.Builder(a).setTitle(title).setView(scroll)
             .setNegativeButton("Cancel",null)
-            .setPositiveButton("Edit timeline"){_,_->NexusVideoEditActivity.openCloud(a,ordered,title,true,false)}
-            .setNeutralButton("Assemble now"){_,_->NexusVideoEditActivity.openCloud(a,ordered,title,true,true)}
+            .setPositiveButton("Edit timeline"){_,_->commit(ordered,title,false)}
+            .setNeutralButton("Assemble now"){_,_->commit(ordered,title,true)}
             .show()
     }
 }

@@ -74,6 +74,19 @@ object NexusDirectAcquisition {
         }
     }
 
+    /** Release unfinished range data only on explicit Remove, never on
+     * ordinary network failure, worker replacement or Pause. */
+    internal fun releasePartial(context:Context,origin:String,url:String){
+        if(admissionProblem(url)!=null)return
+        withStage(context,origin,url,null,{false}){stage->
+            val ext=URI(url).path.trimEnd('/').substringAfterLast('.').lowercase(java.util.Locale.ROOT)
+            val part=File(stage,"native_original.$ext.part")
+            val proof=File(stage,"selected-original.$ext.receipt")
+            if(part.isFile&&!NativeMediaReceipt.matches(part,proof))
+                DirectRangeJournal(part,DirectRangeJournal.digest(url)).discard()
+        }
+    }
+
     private fun requireVideo(media:File){
         val metadata=MediaMetadataRetriever()
         try{
