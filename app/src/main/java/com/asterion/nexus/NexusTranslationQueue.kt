@@ -21,13 +21,14 @@ class NexusTranslationQueue(context:Context){
     private val app=context.applicationContext
     private val registry=NexusRegistry(app)
     private val lore=NexusLoreStore(app)
-    internal class DB(c:Context):SQLiteOpenHelper(c,"nexus_translation_v1.db",null,7){
+    internal class DB(c:Context):SQLiteOpenHelper(c,"nexus_translation_v1.db",null,8){
         override fun onCreate(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE jobs(sha TEXT PRIMARY KEY,mime TEXT NOT NULL,language TEXT NOT NULL,state TEXT NOT NULL,error TEXT,next INTEGER NOT NULL DEFAULT 0,total INTEGER NOT NULL DEFAULT 0,model TEXT,output TEXT,updated INTEGER NOT NULL,run_token TEXT,language_authority TEXT NOT NULL DEFAULT 'detected',declared_languages TEXT NOT NULL DEFAULT '[]')")
             db.execSQL("CREATE INDEX translation_pending ON jobs(state,updated)")
             addReview(db)
             NexusProseReview.install(db)
             NexusEpubSourceSlices.install(db)
+            NexusTextBlocks.install(db)
         }
         private fun addReview(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE comic_review_events(id INTEGER PRIMARY KEY AUTOINCREMENT,source_sha TEXT NOT NULL,draft_sha TEXT NOT NULL,revision TEXT NOT NULL,page INTEGER NOT NULL,region_key TEXT NOT NULL,source_text TEXT NOT NULL,decision TEXT NOT NULL,english TEXT NOT NULL,reviewed INTEGER NOT NULL)")
@@ -35,7 +36,7 @@ class NexusTranslationQueue(context:Context){
             db.execSQL("CREATE TABLE comic_wording(source_sha TEXT NOT NULL,page INTEGER NOT NULL,region_key TEXT NOT NULL,source_text TEXT NOT NULL,english TEXT NOT NULL,event_id INTEGER NOT NULL REFERENCES comic_review_events(id),PRIMARY KEY(source_sha,page,region_key))")
         }
         override fun onUpgrade(db:SQLiteDatabase,old:Int,new:Int){
-            require(old in 1..6&&new==7){"Unsupported translation schema migration"}
+            require(old in 1..7&&new==8){"Unsupported translation schema migration"}
             if(old<2)db.execSQL("ALTER TABLE jobs ADD COLUMN run_token TEXT")
             if(old<3){
                 db.execSQL("ALTER TABLE jobs ADD COLUMN language_authority TEXT NOT NULL DEFAULT 'detected'")
@@ -44,7 +45,8 @@ class NexusTranslationQueue(context:Context){
             if(old<4)db.execSQL("ALTER TABLE jobs ADD COLUMN declared_languages TEXT NOT NULL DEFAULT '[]'")
             if(old<5)addReview(db)
             if(old<6)NexusProseReview.install(db)
-            NexusEpubSourceSlices.install(db)
+            if(old<7)NexusEpubSourceSlices.install(db)
+            NexusTextBlocks.install(db)
         }
     }
     private data class Work(val sha:String,val mime:String,val language:String,val next:Int,val model:String?,val token:String)
@@ -338,6 +340,7 @@ class NexusTranslationQueue(context:Context){
             val ok=db.update("jobs",row,"sha=? AND state='running' AND run_token=?",arrayOf(job.sha,job.token))==1
             if(ok){
                 db.delete("epub_source_parts","source_sha=?",arrayOf(job.sha))
+                if(job.mime=="text/plain")NexusTextBlocks.clear(db,NexusProseReview.run(job.sha,requireNotNull(model)))
                 db.setTransactionSuccessful()
             }
             return ok
@@ -363,41 +366,84 @@ class NexusTranslationQueue(context:Context){
         if(!update(p,"running",next=index,total=total,model=p.model))throw InterruptedException()
     }
     private fun checkStop(stop:()->Boolean){if(stop()||Thread.currentThread().isInterrupted)throw InterruptedException()}
-    private fun txt(source:File,work:File,p:Work,engine:NexusMarianEngine,memory:NexusLoreStore.Snapshot,stop:()->Boolean,review:NexusProseReview.Recorder):File?{
-        require(source.length() in 1..(32L*1024*1024)){"Text exceeds offline adapter budget"}
-        val text=utf8(source.readBytes())
-        // Every delimiter is retained as a distinct span.
-        val paragraphs=Regex("(?<=\\n)").split(text)
-        require(paragraphs.size<=200000){"Text section budget exceeded"}
-        val start=p.next.coerceIn(0,paragraphs.size)
-        val limit=(start+16).coerceAtMost(paragraphs.size)
-        for(i in start until limit){
-            checkStop(stop)
-            val part=partIdentity(p,i,"text-paragraph")
-            if(!NexusTranslationCheckpoint.retained(work,part,stop)){
-                review.begin(i,"Text paragraph")
-                val changed=translated(paragraphs[i],engine,memory,stop,review)
-                review.seal()
-                NexusTranslationCheckpoint.write(work,part,changed)
-            }
-            if(!update(p,"running",next=i+1,total=paragraphs.size,model=p.model))throw InterruptedException()
-        }
-        if(limit<paragraphs.size)return null
-        val out=File(work,"edition.txt")
-        try{
-            FileOutputStream(out).use{stream->
-                for(i in paragraphs.indices){
-                    checkStop(stop)
-                    NexusTranslationCheckpoint.copy(work,partIdentity(p,i,"text-paragraph"),stream,stop)
+    private fun txt(item:NexusRegistry.Item,work:File,p:Work,engine:NexusMarianEngine,
+            memory:NexusLoreStore.Snapshot,stop:()->Boolean,review:NexusProseReview.Recorder):File? {
+        val selected=NexusLibraryProvider.uriForItem(app,item)
+        fun open()=app.contentResolver.openInputStream(selected)?:throw IOException("Text original unavailable")
+        val run=NexusProseReview.run(p.sha,checkNotNull(p.model))
+        DB(app).use { helper->
+            val index=NexusTextBlocks.Index(helper.writableDatabase,run)
+            val total=index.prepare(item,::open,stop)
+            check(p.next in 0..total)
+            if(p.next<total){
+                val block=index.block(p.next)
+                check(block.after<=total)
+                val part=partIdentity(p,block.first,block.key)
+                val before=checkNotNull(index.outputAt(block.first)){"A previous text checkpoint is missing."}
+                checkStop(stop)
+                if(index.outputAt(block.after)==null || !NexusTranslationCheckpoint.retained(work,part,stop)){
+                    val text=open().use{ NexusTextBlocks.read(it,block,stop) }
+                    var source=NexusTextBlocks.Position(block.start,block.startChar)
+                    var draft=before
+                    val length=NexusTranslationCheckpoint.writeBlock(work,part){out->
+                        var line=block.first
+                        for(paragraph in NexusTextBlocks.lines(text)){
+                            checkStop(stop)
+                            val name=if(block.split)"Text paragraph at byte "+source.bytes else "Text paragraph"
+                            review.begin(line,name)
+                            val changed=translated(paragraph,engine,memory,stop,review)
+                            check(Charsets.UTF_8.newEncoder().canEncode(changed) &&
+                                changed.filter{it=='\n'||it=='\r'}==paragraph.filter{it=='\n'||it=='\r'}) {
+                                "Translation changed a text delimiter or returned malformed text."
+                            }
+                            val sourceEnd=source.after(paragraph)
+                            val draftEnd=draft.after(changed)
+                            review.sealText(NexusTextBlocks.Span(source,sourceEnd,draft,draftEnd))
+                            out.write(changed.toByteArray(Charsets.UTF_8))
+                            source=sourceEnd;draft=draftEnd;line++
+                        }
+                        check(line==block.after&&source.bytes==block.end&&source.chars==block.endChar)
+                        checkStop(stop)
+                    }
+                    check(length==draft.bytes-before.bytes)
+                    index.seal(block,draft)
                 }
-                stream.fd.sync()
+                if(!update(p,"running",next=block.after,total=total,model=p.model))throw InterruptedException()
+                if(block.after<total)return null
             }
-        }catch(e:NexusTranslationCheckpoint.Invalid){
-            rewindPart(p,e.index,paragraphs.size)
-            return null
+            val out=File(work,"edition.txt")
+            val digest=java.security.MessageDigest.getInstance("SHA-256")
+            try {
+                FileOutputStream(out).use{stream->
+                    val writing=java.security.DigestOutputStream(stream,digest)
+                    var first=0
+                    var offset=0L
+                    var chars=0L
+                    while(first<total){
+                        checkStop(stop)
+                        val block=index.block(first)
+                        check(block.after<=total && offset==block.start && chars==block.startChar)
+                        val id=partIdentity(p,first,block.key)
+                        NexusTranslationCheckpoint.copy(work,id,writing,stop)
+                        check(stream.channel.position()==checkNotNull(index.outputAt(block.after)).bytes)
+                        offset=block.end;chars=block.endChar;first=block.after
+                    }
+                    check(offset==item.length)
+                    stream.fd.sync()
+                }
+            }catch(e:NexusTranslationCheckpoint.Invalid){
+                rewindPart(p,e.index,total)
+                return null
+            }
+            val expected=digest.digest().joinToString(""){"%02x".format(it.toInt() and 255)}
+            check(out.inputStream().use{ NexusTranslationCheckpoint.sha(it,stop) }==expected){"Reopened text draft changed."}
+            if(item.sourceKind=="cloud-verified"||!registry.localPresent(item)){
+                check(open().use{ NexusTranslationCheckpoint.sha(it,stop) }==p.sha){"The text original changed."}
+            }
+            return out
         }
-        return out
     }
+
     private fun translatedMarkup(path:String,sourceMarkup:String,i:Int,p:Work,engine:NexusMarianEngine,
                                  memory:NexusLoreStore.Snapshot,stop:()->Boolean,review:NexusProseReview.Recorder):String{
         require(!sourceMarkup.contains("<!ENTITY",true)){"External/entity declarations unsupported"}
@@ -625,7 +671,7 @@ class NexusTranslationQueue(context:Context){
             NexusCloudRetention.requireProcessingSource(app,item)
             val memory=lore.snapshot(job.sha)
             val comic=if(NexusComicEdition.supports(job.mime))comicCorrections(job.sha) else null
-            val baseRevision=engine.identity+":lore-v1:"+memory.policy+(if(comic!=null)":comic-paragraph-v5:review:"+comic.fingerprint else if(job.mime=="application/epub+zip")":epub-reading-order-v6" else ":prose-paragraph-v4")
+            val baseRevision=engine.identity+":lore-v1:"+memory.policy+(if(comic!=null)":comic-paragraph-v5:review:"+comic.fingerprint else if(job.mime=="application/epub+zip")":epub-reading-order-v6" else if(job.mime=="text/plain")":utf8-ranges-v5" else ":prose-paragraph-v4")
             val revision=if(comic!=null)baseRevision else DB(app).use{h->
                 NexusProseReview.revision(baseRevision,job.language,NexusProseReview.epoch(h.readableDatabase,job.sha,job.language))
             }
@@ -646,14 +692,11 @@ class NexusTranslationQueue(context:Context){
                 fun passage(text:String)=translated(text,engine,memory,shouldStop,review)
                 when(job.mime){
                     "application/epub+zip"->epub(item,work,current,engine,memory,shouldStop,review)
-                    "text/plain",NexusDocxEdition.MIME->
-                        NexusCloudRetention.processingFile(app,item,shouldStop).use{input->
-                            when(job.mime){
-                                "text/plain"->txt(input.file,work,current,engine,memory,shouldStop,review)
-                                else->NexusDocxEdition.step(input.file,work,current.next,job.sha,revision,shouldStop,
-                                    ::passage,::checkpoint,review::begin,review::seal)
-                            }
-                        }
+                    "text/plain"->txt(item,work,current,engine,memory,shouldStop,review)
+                    NexusDocxEdition.MIME->NexusCloudRetention.processingFile(app,item,shouldStop).use{input->
+                        NexusDocxEdition.step(input.file,work,current.next,job.sha,revision,shouldStop,
+                            ::passage,::checkpoint,review::begin,review::seal)
+                    }
                     "application/pdf"->NexusPdfTextEdition.step(app,item,work,current.next,job.language,revision,
                         shouldStop,::passage,::checkpoint,review::begin,review::seal)
                     else->error("Unsupported layout adapter")

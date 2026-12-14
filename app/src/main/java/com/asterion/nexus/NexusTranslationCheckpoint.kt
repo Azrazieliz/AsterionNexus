@@ -34,6 +34,26 @@ internal object NexusTranslationCheckpoint {
         atomic(data(work,id),bytes)
         atomic(receipt(work,id),proof.toString().toByteArray(Charsets.UTF_8))
     }
+    /** One file per bounded source block, not one file per physical line. */
+    fun writeBlock(work:File,id:Identity,produce:(OutputStream)->Unit):Long {
+        val target=data(work,id)
+        val out=target.startWrite()
+        val digest=MessageDigest.getInstance("SHA-256")
+        val length:Long
+        try {
+            val stream=BufferedOutputStream(java.security.DigestOutputStream(out,digest))
+            produce(stream)
+            stream.flush()
+            length=out.channel.position()
+            target.finishWrite(out)
+        }catch(error:Throwable){target.failWrite(out);throw error}
+        val proof=JSONObject().put("schema","nexus.translation-part/1")
+            .put("source",id.sourceSha).put("revision",id.revision)
+            .put("index",id.index).put("member",id.member)
+            .put("bytes",length).put("sha256",hex(digest.digest()))
+        atomic(receipt(work,id),proof.toString().toByteArray(Charsets.UTF_8))
+        return length
+    }
     private fun proof(work:File,id:Identity):JSONObject{
         try{
             val bytes=receipt(work,id).openRead().use{input->

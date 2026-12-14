@@ -139,13 +139,29 @@ internal object NexusProseReview {
             return english
         }
 
-        fun seal()=write {
+        fun seal()=sealPart(null)
+        fun sealText(span:NexusTextBlocks.Span)=sealPart(span)
+        private fun sealPart(span:NexusTextBlocks.Span?)=write {
             check(part>=0)
             db.execSQL("INSERT OR IGNORE INTO prose_parts(run,part,count) VALUES(?,?,?)",arrayOf(run,part,sequence))
             check(db.rawQuery("""SELECT 1 FROM prose_parts p WHERE run=? AND part=? AND count=? AND
                 count=(SELECT COUNT(*) FROM prose_segments s WHERE s.run=p.run AND s.part=p.part)""",
                 arrayOf(run,part.toString(),sequence.toString())).use { it.moveToFirst() }) {
                 "Passage inventory changed. No partial edition was accepted."
+            }
+            if(span!=null&&sequence>0){
+                val offsets=listOf(span.origin.bytes,span.sourceEnd.bytes,span.origin.chars,span.sourceEnd.chars,
+                    span.draft.bytes,span.draftEnd.bytes,span.draft.chars,span.draftEnd.chars)
+                db.execSQL("""INSERT OR IGNORE INTO prose_text_offsets(run,part,source_first,source_after,
+                    source_char,source_end,draft_first,draft_after,draft_char,draft_end) VALUES(?,?,?,?,?,?,?,?,?,?)""",
+                    (listOf<Any>(run,part)+offsets).toTypedArray())
+                db.rawQuery("""SELECT source_first,source_after,source_char,source_end,
+                    draft_first,draft_after,draft_char,draft_end FROM prose_text_offsets WHERE run=? AND part=?""",
+                    arrayOf(run,part.toString())).use{row->
+                    check(row.moveToFirst() && offsets.indices.all { row.getLong(it)==offsets[it] }) {
+                        "A retained text range moved. No mixed draft was created."
+                    }
+                }
             }
         }
 
@@ -187,6 +203,13 @@ internal object NexusProseReview {
             db.rawQuery("SELECT COUNT(*) FROM prose_segments WHERE run=?",arrayOf(key)).use{
                 it.moveToFirst() && it.getLong(0)==count
             }) { "Part inventory no longer matches the translated passages." }
+        if(job.second=="text/plain" && revision.contains(":utf8-ranges-v5:")){
+            check(db.rawQuery("""SELECT 1 FROM prose_segments s LEFT JOIN prose_text_offsets t
+                ON t.run=s.run AND t.part=s.part WHERE s.run=? AND (t.part IS NULL OR
+                t.source_after<=t.source_first OR t.source_end<=t.source_char OR
+                t.draft_after<=t.draft_first OR t.draft_end<=t.draft_char) LIMIT 1""",
+                arrayOf(key)).use{!it.moveToFirst()}){"Text offsets are incomplete."}
+        }
         check(revision.endsWith(":passages-v1:$language:"+epoch(db,source,language)))
         check(db.rawQuery("""SELECT 1 FROM prose_edits e WHERE source_sha=? AND language=? AND e.english<>'' AND
             e.id=(SELECT MAX(id) FROM prose_edits v WHERE v.source_sha=e.source_sha AND v.language=e.language AND v.address=e.address)
