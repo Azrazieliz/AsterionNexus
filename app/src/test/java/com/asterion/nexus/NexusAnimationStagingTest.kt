@@ -13,6 +13,52 @@ class NexusAnimationStagingTest{
     private val b=E04Shot(instruction="Continue",layers=listOf(layer.copy(path=listOf(layer.path.last().copy(at=0)))))
     private val take=E04Take("local",name="Stage",shots=listOf(a,b))
 
+    @Test fun adjacentDrawingsCarryOnlyTheEmittedFramesAndDoNotLoadTheWholeStoryboard(){
+        fun pin(i:Int)=art.copy(sha=p.digest("drawing/"+i))
+        val source=(0..4).map{pin(it)}
+        val interior=listOf(E04Drawing(1,source[1]),E04Drawing(2,source[2]),E04Drawing(5,source[3]))
+        val cut=a.copy(frames=8,layers=emptyList(),keyIn=source.first(),keyOut=source.last(),drawings=interior)
+        cut.check()
+        val reopened=E04Shot.read(JSONObject(p.canonical(cut.json())))
+        assertEquals(cut,reopened)
+        val samples=mutableListOf<Int>()
+        val keys=NexusAnimationKeys(cut,1){key->
+            val id=source.indexOf(key)
+            samples.add(id)
+            byteArrayOf(id.toByte())
+        }
+        fun attach(offset:Int,position:Int,duration:Int){
+            val request=JSONObject()
+            keys.attach(request,offset)
+            val bracket=request.getJSONObject("keys")
+            assertEquals(position,bracket.getInt("offset"))
+            assertEquals(duration,bracket.getInt("duration"))
+        }
+        attach(0,0,2)
+        assertEquals(listOf(0,1),samples)
+        val first=keys.emitted(byteArrayOf(0,1,50,51))
+        assertArrayEquals(byteArrayOf(0,1),first)
+        val prior=keys.prior(null,first)
+        attach(2,1,2)
+        val one=keys.emitted(byteArrayOf(2,52))
+        assertArrayEquals(byteArrayOf(1,2),keys.prior(prior,one))
+        attach(3,1,4)
+        keys.emitted(byteArrayOf(7,8))
+        attach(5,3,4)
+        keys.emitted(byteArrayOf(3,53))
+        attach(6,1,3)
+        keys.emitted(byteArrayOf(9,4,54))
+        assertEquals(listOf(0,1,2,3,4),samples)
+        val evidence=keys.finish(JSONObject())
+        assertEquals(3,NexusAnimationKeys.verified(cut,evidence).length())
+        evidence.getJSONArray("drawings").getJSONObject(2).put("source",art.sha)
+        assertTrue(runCatching{NexusAnimationKeys.verified(cut,evidence)}.isFailure)
+        assertTrue(runCatching{cut.copy(drawings=interior.reversed()).check()}.isFailure)
+        assertTrue(runCatching{cut.copy(drawings=interior+interior.last()).check()}.isFailure)
+        assertTrue(runCatching{cut.copy(keyIn=null,keyOut=null).check()}.isFailure)
+        assertFalse(interior.first().json(true).getJSONObject("art").has("file"))
+    }
+
     @Test fun cutRetainsAStableActorButNeverInheritsTimingImplicitly(){
         assertEquals(48,take.check())
         val recovered=E04Take.read(JSONObject(p.canonical(take.json())))

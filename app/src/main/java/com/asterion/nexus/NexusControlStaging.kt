@@ -68,6 +68,10 @@ internal class NexusControlStaging private constructor(
                 }
                 "opening"->{require(shot.keyIn==null);shot.copy(keyIn=art())}
                 "closing"->{require(shot.keyOut==null);shot.copy(keyOut=art())}
+                "drawing"->{
+                    val keyframe=E04Drawing(checkNotNull(params).getInt("frame"),art())
+                    shot.copy(drawings=shot.drawings+keyframe)
+                }
                 "layer"->{
                     val row=p.copy(checkNotNull(params)).put("art",art().json())
                     val layer=E04Layer.read(row)
@@ -92,7 +96,7 @@ internal class NexusControlStaging private constructor(
     companion object{
         private val p=NexusCorpusProtocol
         private val profiles=mapOf("opening" to setOf("E01","E02"),"closing" to setOf("E01","E02"),
-            "reference" to setOf("E01","E02"),"layer" to setOf("E01","E02"),
+            "reference" to setOf("E01","E02"),"layer" to setOf("E01","E02"),"drawing" to setOf("E01","E02"),
             "surface" to setOf("E03"),"cue" to setOf("E05","E06"),"writing" to setOf("E07"))
         fun parse(body:JSONObject,shots:List<E04Shot>):NexusControlStaging=with(NexusControlCreativeBrief){
             val rows=body.getJSONArray("assets")
@@ -125,6 +129,12 @@ internal class NexusControlStaging private constructor(
                     val params=row.getJSONObject("parameters")
                     params.fields("section")
                     require(params.get("section") is Int&&params.getInt("section")>0)
+                }
+                if(kind=="drawing"){
+                    names.add("parameters")
+                    val params=row.getJSONObject("parameters")
+                    params.fields("frame")
+                    require(params.get("frame") is Int&&params.getInt("frame")>0)
                 }
                 if(kind=="layer"||kind=="surface"||kind=="cue"){
                     names.add("parameters")

@@ -203,6 +203,11 @@ internal object NexusCreativeMedia {
                         .apply{if(shot.cameraKeys.isNotEmpty())put("cameraKeys",JSONArray(shot.cameraKeys.map{it.json()}))}
                         .put("focus",shot.focus)
                         .put("keyIn",redact(shot.keyIn)).put("keyOut",redact(shot.keyOut))
+                    if(shot.drawings.isNotEmpty()){
+                        val source=result.record.getJSONArray("shotEvidence").getJSONObject(index)
+                        cut.put("drawings",JSONArray(shot.drawings.map{it.json(publicView=true)}))
+                            .put("drawingPlates",NexusAnimationKeys.verified(shot,source))
+                    }
                     if(shot.layers.isNotEmpty()){
                         val evidence=result.record.getJSONArray("shotEvidence").getJSONObject(index).getJSONArray("stage")
                         require(evidence.length()==shot.layers.size)

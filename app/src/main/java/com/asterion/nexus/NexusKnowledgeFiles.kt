@@ -218,7 +218,7 @@ internal object NexusKnowledgeFiles {
     fun materialize(c:Context,producer:NexusPrivateReviewSource.Binding,literal:JsonObject,receipt:String,
                     signal:CancellationSignal=CancellationSignal(),parents:JSONArray?=null,
                     delivery:NexusIntegratedResults.Delivery=NexusIntegratedResults.Delivery(producer),
-                    proposal:ProposalSpan?=null):JSONObject{
+                    proposal:ProposalSpan?=null,artist:NexusArtistOriginals?=null):JSONObject{
         if(proposal!=null)require(parents==null&&proposal.ordinal in 0 until 256&&p.sha.matches(proposal.digest))
         require(producer.kind=="integrated"&&producer.profile=="E09")
         val candidate=JSONObject(literal.toString())
@@ -281,20 +281,31 @@ internal object NexusKnowledgeFiles {
                 }
                 if(old!=null)request.put("baseFile",file(c,binding(old)).path).put("expectedRevision",expected)
                 // Generated Knowledge can supply bytes, never host files or keys.
-                val chunks=candidate.getJSONArray("chunks");require(chunks.length()<=100000)
-                var extent=0L
-                for(i in 0 until chunks.length()){
-                    val chunk=chunks.getJSONObject(i)
-                    require(!chunk.has("path")&&!chunk.has("offset")&&!chunk.has("sourcePack"))
-                    val bytes=chunk.getJSONArray("bytes");extent+=bytes.length();require(extent<=maximum)
-                    require(chunk.getInt("kind") in 1..7&&p.sha.matches(chunk.getString("expectedDigest"))&&
-                        p.sha.matches(chunk.getString("expectedSha256")))
+                // The separate host-only Artist capability admits contiguous
+                // exact ranges from the approved WAVs. No path from an E09
+                // response or a prior edition is ever passed to the writer.
+                val supplied=if(artist!=null){
+                    require(profile=="K05"&&parents!=null&&parents.length()==0&&proposal==null)
+                    val study=actual.getJSONObject("payload").getJSONObject("data").getJSONObject("visualStudy")
+                    artist.bind(producer,candidate,study,maximum,signal)
+                }else{
+                    val chunks=candidate.getJSONArray("chunks");require(chunks.length()<=100000)
+                    var extent=0L
+                    for(i in 0 until chunks.length()){
+                        val chunk=chunks.getJSONObject(i)
+                        require(!chunk.has("path")&&!chunk.has("offset")&&!chunk.has("sourcePack")&&!chunk.has("artistOriginal"))
+                        val bytes=chunk.getJSONArray("bytes");extent+=bytes.length();require(extent<=maximum)
+                        require(chunk.getInt("kind") in 1..7&&p.sha.matches(chunk.getString("expectedDigest"))&&
+                            p.sha.matches(chunk.getString("expectedSha256")))
+                    }
+                    null
                 }
                 val deps=candidate.getJSONArray("dependencies")
                 if(parents==null)require(deps.length()==0){"Unresolved native dependencies"}
                 else NexusVisualKnowledge.checkPins(deps,parents)
                 val base=Json.parseToJsonElement(request.toString()).jsonObject.toMutableMap()
                 for(field in permitted)base[field]=literal.getValue(field)
+                if(supplied!=null)base["chunks"]=Json.parseToJsonElement(supplied.toString())
                 NexusResidentBudget.requireOpening(c,request)
                 return NexusExecutableKeys.withSigner(c){signer->
                     val frame=Json.parseToJsonElement(JSONObject().put("signingKeyFile",signer.path).toString()).jsonObject
@@ -357,6 +368,7 @@ internal object NexusKnowledgeFiles {
                     if(parents!=null&&!extension){
                         val study=actual.getJSONObject("payload").getJSONObject("data").getJSONObject("visualStudy")
                         if(profile=="K05")row.put("artist",study.getJSONArray("originals").getJSONObject(1).getString("attribution"))
+                            .put("artistPairs",study.getJSONArray("originals").length()/2)
                         row.put("visual",true).put("title",study.getString("instruction")).put("comparison",study.getJSONObject("evaluation"))
                     }
                     // Listings, history, dependency pins and selection all

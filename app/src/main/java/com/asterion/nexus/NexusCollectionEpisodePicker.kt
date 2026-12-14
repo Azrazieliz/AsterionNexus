@@ -53,6 +53,16 @@ internal fun NexusCollectionEpisodePicker(title:String,rule:Pair<String,String>,
     var picked by remember{mutableStateOf(NexusEpisodeSubset())}
     var count by remember{mutableIntStateOf(0)}
     var reload by remember{mutableIntStateOf(0)}
+    var names by remember{mutableStateOf<Map<String,String>>(emptyMap())}
+    val plan=remember(count,picked,names){
+        if(count<2)null else NexusEpisodeOrder.plan(picked.ordered().map{names.getValue(it.first)})
+    }
+    var numbered by remember(picked,names){mutableStateOf(false)}
+    var showOrder by remember{mutableStateOf(false)}
+    fun selectedOrder():List<Pair<String,Long>>{
+        val chosen=picked.ordered()
+        return if(numbered&&plan?.changesOrder==true)plan.indices.map{chosen[it]} else chosen
+    }
     fun revision()=if(rule.first=="continue_watching")registry.historyViewStamp() else registry.collectionViewStamp()
     val anchor=anchors.last()
     val scroll=key(anchor,reload){rememberLazyListState()}
@@ -74,7 +84,7 @@ internal fun NexusCollectionEpisodePicker(title:String,rule:Pair<String,String>,
     fun launchEditor(export:Boolean){
         if(loading||admitting||count !in 2..100||error.isNotBlank())return
         admitting=true
-        val order=picked.ordered()
+        val order=selectedOrder()
         scope.launch{
             try{
                 val ids=order.map{it.first}
@@ -101,23 +111,32 @@ internal fun NexusCollectionEpisodePicker(title:String,rule:Pair<String,String>,
     val ready=!loading&&!admitting&&error.isBlank()
     AlertDialog(onDismissRequest={if(!admitting)onDismiss()},title={Text("Assemble videos")},text={
         Column(verticalArrangement=Arrangement.spacedBy(6.dp)){
-            Text("$count of 100 selected · "+view.order,style=MaterialTheme.typography.titleSmall)
+            Text("$count of 100 selected · "+if(numbered)"Episode number order" else view.order,style=MaterialTheme.typography.titleSmall)
             Text("Select registered videos across pages. Your current filters and sort order apply.",
                 style=MaterialTheme.typography.bodySmall)
             if(loading||admitting)LinearProgressIndicator(Modifier.fillMaxWidth())
             if(error.isNotBlank()){
                 Text(error,color=MaterialTheme.colorScheme.error)
                 TextButton(onClick={
-                    anchors.clear();anchors.add(0L);stamp=null;picked=NexusEpisodeSubset();count=0;reload++
+                    anchors.clear();anchors.add(0L);stamp=null;picked=NexusEpisodeSubset();names=emptyMap();count=0;reload++
                 }){Text("Refresh and clear selection")}
             }else if(!loading&&page.isEmpty())Text("No matching registered videos")
             else if(!loading){
                 LazyColumn(Modifier.heightIn(max=300.dp),state=scroll){
+                    if(plan!=null)item(key="order-controls"){
+                        Column {
+                            Text(NexusEpisodeOrder.mp4Policy,style=MaterialTheme.typography.bodySmall)
+                            plan.notes.forEach{Text(it,style=MaterialTheme.typography.bodyMedium)}
+                            TextButton(enabled=ready,onClick={showOrder=true}){Text("Check playback order")}
+                        }
+                    }
                     itemsIndexed(page.take(pageSize),key={_,item->item.sha256}){i,item->
                         val checked=remember(count,picked,item.sha256){picked.contains(item.sha256)}
                         val enabled=ready&&(checked||count<100)
                         fun toggle(){
                             picked.toggle(item.sha256,item.locationId,anchors.lastIndex.toLong()*pageSize+i)
+                            names=if(picked.contains(item.sha256))names+(item.sha256 to item.displayName)
+                                else names-item.sha256
                             count=picked.size
                         }
                         Row(Modifier.fillMaxWidth().heightIn(min=48.dp).clickable(enabled=enabled){toggle()},
@@ -141,4 +160,15 @@ internal fun NexusCollectionEpisodePicker(title:String,rule:Pair<String,String>,
             Button(enabled=ready&&count>=2,onClick={launchEditor(true)}){Text("Assemble MP4")}
         }
     },dismissButton={TextButton(enabled=!admitting,onClick=onDismiss){Text("Cancel")}})
+    if(showOrder && plan!=null)AlertDialog(onDismissRequest={showOrder=false},
+        title={Text(if(numbered)"Episode number order" else "Selected collection order")},
+        text={LazyColumn(Modifier.heightIn(max=360.dp)){
+            itemsIndexed(selectedOrder(),key={_,row->row.first}){i,row->
+                Text((i+1).toString()+". "+names.getValue(row.first),Modifier.padding(vertical=6.dp))
+            }
+        }},
+        confirmButton={TextButton(onClick={showOrder=false}){Text("Done")}},
+        dismissButton={if(plan.changesOrder)TextButton(onClick={numbered=!numbered}){
+            Text(if(numbered)"Restore collection order" else "Use episode numbers")
+        }})
 }

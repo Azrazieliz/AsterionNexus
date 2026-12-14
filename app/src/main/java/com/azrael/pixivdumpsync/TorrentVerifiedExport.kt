@@ -86,18 +86,18 @@ internal object TorrentVerifiedExport {
         kotlin.concurrent.thread(name="torrent-export-receipts"){
             val exported=receipts(app,id)
             a.runOnUiThread{
-                if(!a.isFinishing && !a.isDestroyed)choose(a,exported)
+                if(!a.isFinishing && !a.isDestroyed)choose(a,id,exported)
             }
         }
     }
 
-    private fun choose(a:android.app.Activity,exported:List<Receipt>){
+    private fun choose(a:android.app.Activity,id:String,exported:List<Receipt>){
         if(exported.isEmpty()){
             android.widget.Toast.makeText(a,"No exported originals found",
                 android.widget.Toast.LENGTH_LONG).show()
             return
         }
-        val names=exported.map { it.path.substringAfterLast('/')+
+        val names=exported.map { it.path+
             " · "+it.size+" bytes" }.toTypedArray()
         android.app.AlertDialog.Builder(a)
             .setTitle("Verified torrent files")
@@ -111,6 +111,10 @@ internal object TorrentVerifiedExport {
                 // can contain thousands of very large files.
                 kotlin.concurrent.thread(name="torrent-export-readback"){
                     val verified=stillPublished(a.applicationContext,item)
+                    if(verified&&TorrentLibraryCopy.mime(item.path)!=null){
+                        TorrentLibraryCopy.review(a,id,item){openVerified(a,item,mime)}
+                        return@thread
+                    }
                     a.runOnUiThread{
                         if(a.isFinishing || a.isDestroyed)return@runOnUiThread
                         if(!verified){
@@ -188,6 +192,14 @@ internal object TorrentVerifiedExport {
             }
         }.getOrDefault(emptyList())
 
+    internal fun published(c:Context,id:String,uri:String):Receipt?{
+        require(jobPattern.matches(id))
+        return TorrentMediaJournal(c,id).use{
+            if(it.imported())it.published(uri)
+            else readLedger(c,id,false).singleOrNull{row->!row.prepared&&row.uri==uri}
+        }
+    }
+
     private fun pending(c:Context,uri:Uri):Boolean =
         c.contentResolver.query(uri,arrayOf(MediaStore.Downloads.IS_PENDING),null,null,null)
             ?.use{cursor->
@@ -202,8 +214,8 @@ internal object TorrentVerifiedExport {
             TorrentExportIntegrity.matches(it,row.size,row.sha256,active)
         }?:false
 
-    private fun stillPublished(c:Context,receipt:Receipt):Boolean=runCatching {
-        !receipt.prepared && !pending(c,Uri.parse(receipt.uri)) && readBack(c,receipt)
+    internal fun stillPublished(c:Context,receipt:Receipt,active:()->Unit={}):Boolean=runCatching {
+        !receipt.prepared && !pending(c,Uri.parse(receipt.uri)) && readBack(c,receipt,active)
     }.getOrDefault(false)
 
     /** PREPARED is durable *before* IS_PENDING is cleared. A failed update

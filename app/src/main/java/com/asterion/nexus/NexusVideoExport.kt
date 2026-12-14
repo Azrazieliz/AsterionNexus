@@ -28,7 +28,7 @@ object NexusVideoExport {
     data class Clip(val sha:String,val startMs:Long,val endMs:Long,val audioTrack:Int=-2)
     data class Profile @JvmOverloads constructor(val width:Int,val height:Int,val bitrate:Int,val hevc:Boolean,
         val mute:Boolean,val omitOtherTracks:Boolean=false,val requiredAudioChannels:Int=0,val requiredAudioRate:Int=0)
-    data class AudioTrack(val index:Int,val language:String,val mime:String)
+    data class AudioTrack @JvmOverloads constructor(val index:Int,val language:String,val mime:String,val main:Boolean=false)
     data class Source(val item:NexusRegistry.Item,val file:File,val duration:Long,val videoTrack:Int,val audioTracks:List<AudioTrack>,val otherTracks:Int){val audio:Boolean get()=audioTracks.isNotEmpty()}
     @JvmOverloads fun source(context:Context,sha:String,progress:NexusVideoInputs.InputProgress?=null):Source {
         val registry=NexusRegistry(context)
@@ -44,7 +44,11 @@ object NexusVideoExport {
                 val mime=format.getString("mime").orEmpty()
                 when{
                     mime.startsWith("video/")->{require(video<0){"Multiple video tracks require dedicated mapping"};video=i;duration=if(format.containsKey("durationUs"))format.getLong("durationUs")/1000 else 0}
-                    mime.startsWith("audio/")->{val track=AudioTrack(i,format.getString("language").orEmpty().ifBlank{"und"},mime);if(format.containsKey("is-default")&&format.getInteger("is-default")==1)audio.add(0,track)else audio.add(track)}
+                    mime.startsWith("audio/")->{
+                        val main=format.containsKey("is-default")&&format.getInteger("is-default")==1
+                        val track=AudioTrack(i,format.getString("language").orEmpty().ifBlank{"und"},mime,main)
+                        if(main)audio.add(0,track)else audio.add(track)
+                    }
                     else->other++
                 }
             }

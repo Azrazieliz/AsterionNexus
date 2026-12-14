@@ -13,7 +13,7 @@ import java.util.zip.ZipFile
  * quarantine review never automatically publishes or installs any file.
  */
 internal object TorrentQuarantineGate {
-    private val archive=setOf("zip","jar","apk","epub","xpi","docx","xlsx","pptx")
+    private val archive=setOf("zip","cbz","jar","apk","epub","xpi","docx","xlsx","pptx")
     private val risky=setOf("exe","msi","scr","com","bat","cmd","js","ps1","vbs",
         "sh","apk","jar","dll","so","dylib","class","dex","lnk","url","reg",
         "docm","xlsm","pptm","xlam","xll")

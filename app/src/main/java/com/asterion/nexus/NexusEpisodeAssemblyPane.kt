@@ -156,16 +156,18 @@ fun NexusEpisodeAssemblyPane(onRefresh: () -> Unit) {
                     singleLine = true, modifier = Modifier.fillMaxWidth(), enabled = !busy)
             }
             if (chosen.isNotEmpty()) item {
+                val plan=if(selectionReady&&chosen.size>=2)
+                    remember(chosen,selected){NexusEpisodeOrder.plan(chosen.map{selected.getValue(it).displayName})}
+                    else null
                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
                     Text("Playback order · ${chosen.size} episodes",Modifier.weight(1f),style=MaterialTheme.typography.titleMedium)
-                    if(selectionReady&&chosen.size>=2){
-                        val plan=NexusEpisodeOrder.plan(chosen.map{selected.getValue(it).displayName})
-                        if(plan.recognized)TextButton(enabled=!busy,onClick={
-                            chosen=ArrayList(plan.indices.map{chosen[it]})
-                            if(title.isBlank())title=plan.title.orEmpty()
-                        }){Text("Episode order")}
-                    }
+                    if(plan?.changesOrder==true)TextButton(enabled=!busy,onClick={
+                        chosen=ArrayList(plan.indices.map{chosen[it]})
+                        if(title.isBlank())title=plan.title.orEmpty()
+                    }){Text("Use episode numbers")}
                 }
+                plan?.notes?.forEach{Text(it,style=MaterialTheme.typography.bodyMedium)}
+                if(plan!=null)Text(NexusEpisodeOrder.mp4Policy,style=MaterialTheme.typography.bodySmall)
             }
             if (chosen.size >= 2 && selectionReady) item {
                 NexusEpisodeStrip(NexusAssemblyRequest("Selection", chosen.toList()), 0)

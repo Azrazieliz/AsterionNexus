@@ -193,6 +193,7 @@ internal object NexusControlAnimation {
                 }
                 if(shot.keyIn!=null)facts.put("keyInPlate",digest(row,"keyInPlate"))
                 if(shot.keyOut!=null)facts.put("keyOutPlate",digest(row,"keyOutPlate"))
+                if(shot.drawings.isNotEmpty())facts.put("drawings",NexusAnimationKeys.verified(shot,row))
                 if(shot.layers.isNotEmpty()){
                     val samples=row.getJSONArray("stage")
                     require(samples.length()==shot.layers.size)

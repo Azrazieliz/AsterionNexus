@@ -78,13 +78,17 @@ internal object NexusWritingSequence {
             val free=vm.maxMemory()-(vm.totalMemory()-vm.freeMemory())
             require(bytes in 1..minOf(max,free/12)){"A section exceeds current working memory or the signed output grant"}
         }
-        fun literal(row:JSONObject):String{
+        fun sectionFile(row:JSONObject):File {
             val sha=row.getString("literalSha256")
             require(p.sha.matches(sha))
-            val file=File(base,"$sha.txt")
-            require(file.isFile&&file.canonicalFile==file&&file.length()==row.getLong("bytes"))
+            return File(base,"$sha.txt").also{file->
+                require(file.isFile&&file.canonicalFile==file&&file.length()==row.getLong("bytes")&&file.length()>0)
+            }
+        }
+        fun literal(row:JSONObject):String{
+            val file=sectionFile(row)
             admit(file.length())
-            return file.readText(Charsets.UTF_8).also{require(p.digest(it)==sha){"A protected section changed"}}
+            return file.readText(Charsets.UTF_8).also{require(p.digest(it)==row.getString("literalSha256")){"A protected section changed"}}
         }
         var revised:JSONObject?=null
         NexusVisualKnowledge.read(c,pin,signal){native->
@@ -144,30 +148,66 @@ internal object NexusWritingSequence {
         }
         current()
         receipt.put("sections",original)
+        fun row(i:Int)=if(plan.section==i+1)checkNotNull(revised) else original.getJSONObject(i)
+        val complete=(0 until original.length()).all{row(it).getBoolean("complete")}
+        receipt.put("complete",complete)
+        val message="Saved "+original.length()+" sections in Writing results."+
+            if(complete)" The wording still needs your review." else " This draft came from an incomplete search."
+        val assemblyKey=p.digest(receipt)
+        val assembly=AtomicFile(File(base,"$assemblyKey.assembly"))
+        val prior=NexusPhoneReview.load(assembly)
+        if(prior!=null){
+            require(prior.getString("schema")=="nexus.writing-assembly/1"&&prior.getString("basis")==assemblyKey&&
+                p.sha.matches(prior.getString("sha256")))
+            current()
+            val verified=p.copy(receipt).put("literalSha256",prior.getString("sha256"))
+            if(NexusIntegratedResults.recoverWritingCapture(c,pin,verified,prior.getLong("bytes"),signal))
+                return@exclusive message
+        }
         val output=File.createTempFile("document-",null,base)
         try{
             val digest=MessageDigest.getInstance("SHA-256")
-            var extent=0L;var complete=true
+            var extent=0L
             FileOutputStream(output).use{out->
-                fun emit(bytes:ByteArray){
+                fun emit(bytes:ByteArray,count:Int){
                     signal.throwIfCanceled()
-                    extent=Math.addExact(extent,bytes.size.toLong())
-                    require(extent<=max&&NexusPhoneBudget.spendable(base)>=extent+bytes.size){"Preserve space for the ordered document and its retained copy"}
-                    digest.update(bytes);out.write(bytes)
+                    extent=Math.addExact(extent,count.toLong())
+                    require(extent<=max&&NexusPhoneBudget.spendable(base)>=count){"Preserve space for the ordered document"}
+                    digest.update(bytes,0,count);out.write(bytes,0,count)
                 }
+                val buffer=ByteArray(65536)
+                val boundary=p.utf8("\n\n")
                 for(i in 0 until original.length()){
-                    val section=if(plan.section==i+1)checkNotNull(revised) else original.getJSONObject(i)
-                    complete=complete&&section.getBoolean("complete")
-                    if(i!=0)emit(p.utf8("\n\n"))
-                    emit(p.utf8(literal(section)))
+                    val section=row(i)
+                    if(i!=0)emit(boundary,boundary.size)
+                    val expected=section.getLong("bytes")
+                    val sectionHash=MessageDigest.getInstance("SHA-256")
+                    var copied=0L
+                    sectionFile(section).inputStream().use{input->
+                        while(copied<expected){
+                            signal.throwIfCanceled()
+                            val n=input.read(buffer,0,minOf(expected-copied,buffer.size.toLong()).toInt())
+                            require(n>0){"A protected section is incomplete"}
+                            copied+=n
+                            sectionHash.update(buffer,0,n);emit(buffer,n)
+                        }
+                        require(input.read()==-1&&p.hex(sectionHash.digest())==section.getString("literalSha256")){
+                            "A protected section changed while assembling this document"
+                        }
+                    }
                 }
                 out.fd.sync()
             }
-            receipt.put("complete",complete).put("literalSha256",p.hex(digest.digest()))
+            val outputSha=p.hex(digest.digest())
+            if(prior!=null)require(prior.getString("sha256")==outputSha&&prior.getLong("bytes")==extent){
+                "The exact ordered document differs from its signed capture"
+            }
+            receipt.put("literalSha256",outputSha)
             current()
+            if(prior==null)NexusPhoneReview.save(assembly,JSONObject().put("schema","nexus.writing-assembly/1")
+                .put("basis",assemblyKey).put("sha256",outputSha).put("bytes",extent))
             NexusIntegratedResults.retainWriting(c,pin,output,receipt,signal)
-            "Saved "+original.length()+" sections in Writing results."+
-                if(complete)" The wording still needs your review." else " This draft came from an incomplete search."
+            message
         }finally{output.delete()}
     }
 }

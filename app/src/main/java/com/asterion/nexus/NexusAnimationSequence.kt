@@ -188,10 +188,10 @@ internal object NexusAnimationSequence {
                     val script=shot.writing?.let{scripts.resolve(it).put("duration",shot.frames)}
                     val stage=E04Stage.prepare(c,shot,take.project,width,height,windowBytes,signal)
                     val mesh=NexusAnimationSurface.prepare(c,shot.surface,take.project,width,height,windowBytes,pin,signal)
-                    val opening=shot.keyIn?.sample(c,width,height,signal)
-                    val closing=shot.keyOut?.sample(c,width,height,signal)
-                    val keys=opening?.let{first->JSONObject().put("from",hex(first)).put("to",closing?.let(::hex))
-                        .put("duration",shot.frames)}
+                    val keys=NexusAnimationKeys(shot,stride){art->
+                        NexusPhoneBudget.ready(c,signal)
+                        art.sample(c,width,height,signal,project=take.project.takeIf{it.isNotBlank()&&shot.drawings.isNotEmpty()})
+                    }
                     var previous:ByteArray?=null
                     var offset=0
                     while(offset<shot.frames){
@@ -203,16 +203,14 @@ internal object NexusAnimationSequence {
                             .put("layout",layout).put("mode","generate").put("instruction",shot.instruction)
                             .put("seed",seed).put("knowledge",knowledge)
                         identity?.let{source.put("anchor",hex(it))}
-                        keys?.let{source.put("keys",it.put("offset",offset))}
+                        keys.attach(source,offset)
                         previous?.let{source.put("previous",hex(it)).put("recall",take.recall)}
                         script?.let{source.put("writing",it.put("offset",offset))}
                         val clip=plate(base,source,stride,window,previous!=null,writing,::invoke)
                         if(identity==null)identity=clip.bytes.copyOfRange(0,stride)
-                        previous=clip.bytes.copyOfRange(clip.bytes.size-2*stride,clip.bytes.size)
-                        val count=minOf(shot.frames-offset,clip.frames)
-                        val used=clip.bytes.copyOf(count*stride)
-                        if(offset==0&&opening!=null)require(used.copyOfRange(0,stride).contentEquals(opening))
-                        if(offset+count==shot.frames&&closing!=null)require(used.copyOfRange(used.size-stride,used.size).contentEquals(closing))
+                        val used=keys.emitted(clip.bytes)
+                        val count=used.size/stride
+                        previous=keys.prior(previous,used)
                         plates.update(used)
                         val camera=shot.camera(offset,count)
                         val surface=mesh?.project(base,camera,signal,::invoke,report)
@@ -245,13 +243,12 @@ internal object NexusAnimationSequence {
                         done+=count;offset+=count
                     }
                     unseen=Math.addExact(unseen,gaps)
-                    shotEvidence.put(JSONObject().put("id",shot.id).put("frames",shot.frames)
+                    shotEvidence.put(keys.finish(JSONObject().put("id",shot.id).put("frames",shot.frames)
                         .put("repair",guard?.evidence(checkNotNull(parent).saved.sha))
                         .put("writing",writing?.result())
                         .put("stage",stage?.evidence(shot.frames)).put("surface",mesh?.evidence(shot.frames,signal))
                         .put("coverageGaps",gaps).put("rgbaSha256",p.hex(content.digest()))
-                        .put("plateSha256",p.hex(plates.digest())).put("keyIn",shot.keyIn?.json()).put("keyOut",shot.keyOut?.json())
-                        .put("keyInPlate",opening?.let(::sha)).put("keyOutPlate",closing?.let(::sha)))
+                        .put("plateSha256",p.hex(plates.digest())).put("keyIn",shot.keyIn?.json()).put("keyOut",shot.keyOut?.json())))
                 }
                 prior?.finish()
                 }

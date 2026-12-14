@@ -174,19 +174,20 @@ class NexusAnimationSequenceActivity:ComponentActivity(){
                         Text(if(keyframes)"Hide artwork" else if(shot.keyIn==null)"Set keyframes" else "Edit keyframes")
                     }
                     if(keyframes){
-                        Text("Fit the opening and closing drawings to the learned grid, keeping their proportions. E04 uses its acquired motion model between them, without training. The camera moves after these frames are pinned.")
+                        Text("Fit drawings from this project to the learned grid, keeping their proportions. E04 uses its acquired motion model between them, without training. The camera moves after these frames are pinned.")
                         for(end in listOf(false,true))key(end){
                             if(!end||shot.keyIn!=null){
                                 val image=if(end)shot.keyOut else shot.keyIn
                                 Text((if(end)"Closing · " else "Opening · ")+(image?.label()?:"Unpinned"))
-                                AnimationArtPicker(canChange&&(!end||shot.frames>1)){art->
+                                AnimationArtPicker(canChange&&(!end||shot.frames>1),project.takeIf{it.isNotBlank()}){art->
                                     update(if(end)shot.copy(keyOut=art) else shot.copy(keyIn=art))
                                 }
                                 if(image!=null) TextButton(enabled=canChange,onClick={
-                                    update(if(end)shot.copy(keyOut=null) else shot.copy(keyIn=null,keyOut=null))
-                                }){Text(if(end)"Remove closing drawing" else "Remove both drawings")}
+                                    update(if(end)shot.copy(keyOut=null) else shot.copy(keyIn=null,keyOut=null,drawings=emptyList()))
+                                }){Text(if(end)"Remove closing drawing" else "Remove all shot drawings")}
                             }
                         }
+                        AnimationDrawingEditor(shot,project,canChange,::update)
                     }
                 }
                 if(permit==null)key(shot.id,original){

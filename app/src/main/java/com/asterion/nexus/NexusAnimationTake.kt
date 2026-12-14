@@ -21,7 +21,8 @@ internal data class E04Shot(
     val surface:E04Surface?=null,
     val writing:E04Writing?=null,
     val cameraKeys:List<E04CameraKey> = emptyList(),
-    val focus:String?=null
+    val focus:String?=null,
+    val drawings:List<E04Drawing> = emptyList()
 ) {
     companion object {
         val neutral=listOf(0.0,0.0,1.0,0.0,0.0,0.0,90.0)
@@ -32,6 +33,7 @@ internal data class E04Shot(
                 return List(7){values.getDouble(it)}
             }
             val motion=if(row.has("cameraKeys"))row.getJSONArray("cameraKeys")else JSONArray()
+            val drawings=if(row.has("drawings"))row.getJSONArray("drawings")else JSONArray()
             val staged=if(row.has("layers"))row.getJSONArray("layers")else JSONArray()
             return E04Shot(row.getString("id"),row.getString("instruction"),row.getInt("frames"),
                 pose("from"),pose("to"),row.getBoolean("ease"),
@@ -40,7 +42,8 @@ internal data class E04Shot(
                 row.optJSONObject("surface")?.let{E04Surface.read(it)},
                 row.optJSONObject("writing")?.let{E04Writing.read(it)},
                 List(motion.length()){E04CameraKey.read(motion.getJSONObject(it))},
-                if(row.has("focus"))row.getString("focus")else null)
+                if(row.has("focus"))row.getString("focus")else null,
+                List(drawings.length()){E04Drawing.read(drawings.getJSONObject(it))})
         }
     }
     fun json():JSONObject=JSONObject().put("id",id).put("instruction",instruction).put("frames",frames)
@@ -50,6 +53,7 @@ internal data class E04Shot(
         .put("surface",surface?.json()).put("writing",writing?.json())
         .apply{if(cameraKeys.isNotEmpty())put("cameraKeys",JSONArray(cameraKeys.map{it.json()}))}
         .put("focus",focus)
+        .apply{if(drawings.isNotEmpty())put("drawings",JSONArray(drawings.map{it.json()}))}
     val nearest:Double get()=cameraKeys.fold(minOf(from[2],to[2])){d,k->minOf(d,k.pose[2])}
     fun check(){
         require(NexusCorpusProtocol.uuid.matches(id)&&frames>0&&instruction.isNotBlank()){"Every shot needs a direction and a positive frame count"}
@@ -63,6 +67,10 @@ internal data class E04Shot(
         require(layers.distinctBy{it.id}.size==layers.size)
         layers.forEach{it.check(frames,distance)}
         require(keyOut==null||keyIn!=null&&frames>1){"Closing artwork requires opening artwork and at least two frames"}
+        require(drawings.isEmpty()||keyIn!=null&&drawings.all{it.frame in 1 until frames-1}&&
+            drawings.zipWithNext().all{it.first.frame<it.second.frame}){
+            "Interior drawings need an opening and unique ordered frames strictly inside the shot"
+        }
         require(frames!=1||from==to){"A one-frame shot needs one camera position"}
     }
 }

@@ -100,7 +100,11 @@ internal object NexusVisualKnowledge {
         }finally{tmp.delete()}
     }
 
-    fun <T> read(c:Context,pin:NexusPrivateReviewSource.Binding,signal:CancellationSignal,block:(NativePackage)->T):T{
+    fun <T> read(c:Context,pin:NexusPrivateReviewSource.Binding,signal:CancellationSignal,block:(NativePackage)->T):T=
+        readGranted(c,pin,signal,null,block)
+
+    private fun <T> readGranted(c:Context,pin:NexusPrivateReviewSource.Binding,signal:CancellationSignal,
+                                artist:NexusArtistOriginals?,block:(NativePackage)->T):T{
         signal.throwIfCanceled()
         NexusNativeHost.initialize(c)
         val knowledge=pin.kind=="knowledge"
@@ -110,6 +114,7 @@ internal object NexusVisualKnowledge {
         val options=p.copy(admission.trust).put("compute",true).put("edit",false)
             .put("revision",pin.revision).put("preservedBaselineSha256",pin.sha)
         NexusNativeTaskOptions.applyOpeningGrant(options,admission)
+        if(artist!=null)options.put("artistOriginals",artist.opening(pin))
         NexusResidentBudget.requireOpening(c,options)
         return NativePackage.openEmbedded(target,options.toString(),NexusNativeHost.workspaceLibrary(c)).use{native->
             signal.setOnCancelListener(native::cancel)
@@ -550,27 +555,6 @@ internal object NexusVisualKnowledge {
         }
     }
 
-    private fun recording(c:Context,uri:Uri,signal:CancellationSignal):JSONObject{
-        val out=java.io.ByteArrayOutputStream()
-        checkNotNull(c.contentResolver.openInputStream(uri)).use{stream->
-            val block=ByteArray(8192)
-            while(true){
-                signal.throwIfCanceled()
-                val count=stream.read(block)
-                if(count<0)break
-                require(out.size()+count<=65536){"Use complete WAV selections of at most 64 KiB"}
-                out.write(block,0,count)
-            }
-        }
-        val bytes=out.toByteArray()
-        val digits="0123456789abcdef"
-        val hex=buildString(bytes.size*2){for(byte in bytes){
-            val n=byte.toInt() and 255
-            append(digits[n ushr 4]);append(digits[n and 15])
-        }}
-        return JSONObject().put("wave",hex).put("sha256",p.hex(MessageDigest.getInstance("SHA-256").digest(bytes)))
-    }
-
     /** Identical full-resolution raster survey, diversity order, pinned
      * projection and K03 study source lowering in production and review.
      * No independent target passes through this function. */
@@ -659,11 +643,30 @@ internal object NexusVisualKnowledge {
         if(scalable){
             require(bank.length()+uris.size<=512){"A regional evidence bank holds up to 512 originals"}
             if(type=="K02")require(uris.size%2==0){"Complete each aligned pair"}
-        }else require(originals.length()+uris.size<=16){"This derivative accepts up to 16 originals"}
+        }else if(type=="K06")require(originals.length()+uris.size<=16){"This derivative accepts up to 16 originals"}
         if(type=="K06"&&previous!=null)require(previous.getJSONObject("evaluation").getJSONObject("motion").getInt("clockHz")==fps){"Match the existing frame rate"}
         if(type=="K05"){
-            require(artist.isNotBlank()&&artist.length<=256&&originals.length()+uris.size in setOf(6,8)){"Supply 3 or 4 matched pairs with attribution"}
+            require(artist.isNotBlank()&&artist.length<=256&&uris.isNotEmpty()&&uris.size%2==0&&
+                originals.length()+uris.size>=6){"Supply at least three complete matched pairs with attribution"}
+            require(documents.isEmpty()&&shapes.isEmpty()&&reuse.isEmpty())
             if(previous!=null)require(originals.getJSONObject(1).getString("attribution")==artist.trim()){"Cannot change the attributed artist"}
+            val target=prior?.getString("namespace")?:UUID.randomUUID().toString()
+            return NexusArtistOriginals.withSources(c,creator.binding,target,artist.trim(),prior,previous,uris,signal,progress){sources->
+                val query=JSONObject().put("method","nativeVisualStudy").put("expected",creator.binding.revision)
+                    .put("derivative","K05").put("target",target).put("instruction",brief.trim())
+                    .put("fps",0).put("originals",sources.originals()).put("parents",JSONArray())
+                if(predecessor!=null)query.put("predecessor",predecessor.rule)
+                NexusPhoneBudget.ready(c,signal)
+                progress("Comparing complete recordings and rendering the separate control")
+                val raw=readGranted(c,creator.binding,signal,sources){it.request(query.toString())}
+                val candidate=Json.parseToJsonElement(raw).jsonObject.toMutableMap()
+                require(candidate.getValue("namespace").jsonPrimitive.content==target&&
+                    candidate.getValue("derivative").jsonPrimitive.content=="K05")
+                if(prior!=null)candidate["expectedRevision"]=JsonPrimitive(prior.getString("revision"))
+                progress("Signing and reopening the complete Artist study")
+                files.materialize(c,creator.binding,JsonObject(candidate),raw,signal,JSONArray(),
+                    NexusIntegratedResults.Delivery(creator.binding,project),artist=sources)
+            }
         }
         val inherited=previous?.getJSONArray("parents")?:JSONArray()
         val exact=(0 until inherited.length()).map{inherited.getJSONObject(it)}
@@ -680,11 +683,9 @@ internal object NexusVisualKnowledge {
             surveyInputs(c,creator.binding,type,originals,bank,uris,signal,false,progress)
         }else for((i,uri) in uris.withIndex()){
             progress("Reading original ${i+1} of ${uris.size}")
-            if(type=="K05")originals.put(recording(c,uri,signal).apply{
-                if(i%2==1)put("attribution",artist.trim())
-            })else originals.put(projection(c,uri,signal,type!="K06"))
+            originals.put(projection(c,uri,signal,type!="K06"))
         }
-        progress(if(type=="K05")"Comparing spectral differences against matched controls" else if(type=="K06")"Tracking displacement and estimating action phases" else "Fitting and comparing visual mechanisms")
+        progress(if(type=="K06")"Tracking displacement and estimating action phases" else "Fitting and comparing visual mechanisms")
         val written=previous?.optJSONArray("written")?:JSONArray()
         val meshes=previous?.optJSONArray("meshes")?:JSONArray()
         val previousPairs=meshes.length()/2

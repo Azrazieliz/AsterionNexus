@@ -67,6 +67,10 @@ internal class TorrentMediaJournal(context:Context,private val job:String):
         "SELECT $columns FROM exports WHERE job=? AND prepared=0 ORDER BY path",arrayOf(job)
     ).use{c->buildList{while(c.moveToNext())add(c.receipt())}}
 
+    fun published(uri:String):Receipt? = readableDatabase.rawQuery(
+        "SELECT $columns FROM exports WHERE job=? AND uri=? AND prepared=0",arrayOf(job,uri)
+    ).use{if(it.moveToFirst())it.receipt() else null}
+
     fun current(path:String):Receipt? = readableDatabase.rawQuery(
         "SELECT $columns FROM exports WHERE job=? AND path=?",arrayOf(job,path)
     ).use{if(it.moveToFirst())it.receipt() else null}

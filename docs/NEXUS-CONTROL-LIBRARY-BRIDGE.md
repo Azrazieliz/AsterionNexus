@@ -335,6 +335,14 @@ Each placement has `delivery` and `kind`. Only these extra fields are allowed:
 
 * `reference` (E01/E02): none. One global appearance reference.
 * `opening` or `closing` (E01/E02): `shot` UUID. Closing requires opening.
+* `drawing` (E01/E02): `shot`, `parameters={frame}`. Requires opening.
+  Interior drawings appear in chronological order in placements; use each
+  local zero-based frame strictly between the endpoints at most once.
+  E04 uses the adjacent drawings to guide the same temporal model and
+  verifies each emitted drawing **before** camera and staging. A drawing
+  appears only once on the clock; the discarded tail of a shortened
+  prediction never seeds a later segment. The editable receipt reports
+  the source and sampled plate digests without a private filename.
 * `layer` (E01/E02): `shot`, `parameters={id,role,origin,blend,ease,path,matte}`.
   UUID identity persists across cuts; roles subject/prop/environment/effect,
   origins invented/inferred/observed, blend over/screen, ease boolean. Ordered

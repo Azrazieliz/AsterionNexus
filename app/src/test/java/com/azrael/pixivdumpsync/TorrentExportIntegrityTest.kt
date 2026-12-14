@@ -47,6 +47,15 @@ class TorrentExportIntegrityTest {
         }.isFailure)
     }
 
+    @Test fun libraryCopyIsNotAnInstallerOrGenericArchiveRoute(){
+        assertEquals("video/mp4",TorrentLibraryCopy.mime("Film/Original.MP4"))
+        assertEquals("application/epub+zip",TorrentLibraryCopy.mime("Books/Volume.epub"))
+        for(path in listOf("Film/Original.mp4.exe","App.apk","Program.jar","Code.js",
+            "Unknown.zip","../outside.jpg","Original\u202e.jpg")){
+            assertNull(TorrentLibraryCopy.mime(path))
+        }
+    }
+
     @Test fun equalLengthIsNotIdentity(){
         assertTrue(matches(source))
         assertFalse(matches(source.copyOf().apply{this[131072]=1}))

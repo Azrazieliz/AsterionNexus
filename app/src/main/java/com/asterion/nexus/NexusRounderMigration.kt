@@ -16,6 +16,7 @@ class NexusRounderMigration(context:Context){
     data class Staged(val sha:String,val file:File,val records:Int,val bookmarks:Int,val recent:Int)
     data class Bookmark(val exportSha:String,val key:String,val name:String,val chapter:Int,val fraction:Double,val boundSha:String?)
     companion object{
+        private val decisions=Any()
         const val SCHEMA="asterion.rounder.reader-export.v1"
         const val PREFIX="fg.book.preferences.v2."
         private const val MAX=4*1024*1024
@@ -117,21 +118,30 @@ class NexusRounderMigration(context:Context){
         }
         return rows
     }
-    @Synchronized fun bind(bookmark:Bookmark,original:String){
+    internal fun bind(bookmark:Bookmark,book:NexusBookChoice):NexusRegistry.Item {
         require(File(root,bookmark.exportSha+".accepted").isFile){"Apply the export first"}
         val records=read(bookmark.exportSha).getJSONObject("records")
         require(bookmark.key.startsWith(PREFIX)&&bookmark.key.endsWith(".position"))
         val actual=JSONObject(records.getString(bookmark.key))
         val registry=NexusRegistry(app)
-        val item=registry.find(original)?:error("Original is not registered")
-        require(item.mime=="application/epub+zip"&&registry.verifyOriginal(item)){"A verified offline EPUB is required"}
-        com.openlocal.office.core.BookArchive(app,NexusLibraryProvider.uriFor(app,item.sha256),true).use{archive->
-            require(actual.getInt("chapter") in 0 until archive.chapterCount()){ "Bookmark chapter is outside the selected EPUB" }
+        val chapter=actual.getInt("chapter")
+        val fraction=actual.getDouble("percent")
+        require(bookmark.name==bookmark.key.removePrefix(PREFIX).removeSuffix(".position")&&
+            bookmark.chapter==chapter&&bookmark.fraction==fraction&&bookmark.boundSha==null){"Select the original bookmark again"}
+        val uri=book.requireCurrent(app,"EPUB")
+        com.openlocal.office.core.BookArchive(app,uri,true).use{archive->
+            require(chapter in 0 until archive.chapterCount()){ "Bookmark chapter is outside the selected EPUB" }
         }
-        registry.bindRounderBookmark(bookmark.exportSha,bookmark.key,item.sha256,actual.getInt("chapter"),actual.getDouble("percent"))
+        check(book.requireCurrent(app,"EPUB")==uri){"Selected book changed"}
+        val item=registry.findLocation(book.location,book.sha)?.takeIf(book::matches)?:error("Selected EPUB changed")
+        synchronized(decisions){
+            require(File(root,bookmark.exportSha+".accepted").isFile){"Import no longer applied"}
+            registry.bindRounderBookmark(bookmark.exportSha,bookmark.key,book.sha,chapter,fraction,book.location)
+        }
+        return item
     }
-    @Synchronized fun rollback(sha:String){
-        require(File(root,sha+".accepted").isFile){"Import not applied"}
+    fun rollback(sha:String)=synchronized(decisions){
+        require(sha.matches(Regex("[0-9a-f]{64}"))&&File(root,sha+".accepted").isFile){"Import not applied"}
         // Bound bookmarks may already have been used; never erase them silently.
         require(!NexusRegistry(app).hasRounderBindings(sha)){"Remove explicit bookmark bindings before rollback"}
         check(File(root,sha+".accepted").delete()){"Migration receipt could not be revoked"}

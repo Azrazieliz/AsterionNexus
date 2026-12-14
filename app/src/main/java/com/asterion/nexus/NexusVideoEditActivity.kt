@@ -356,6 +356,14 @@ class NexusVideoEditActivity:ComponentActivity(){
             val i=focused
             val entry=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL}
             entry.addView(TextView(this).apply{text="${i+1}. ${row.source.item.displayName} · ${row.source.duration} ms";setTextColor(-1)})
+            if(intent.getBooleanExtra("automatic",false)){
+                val names=rows.distinctBy{it.source.item.sha256}.map{it.source.item.displayName}
+                val plan=NexusEpisodeOrder.plan(names)
+                if(plan.notes.isNotEmpty()||plan.changesOrder)entry.addView(TextView(this).apply{
+                    text=(plan.notes+if(plan.changesOrder)listOf("Playback differs from filename numbering.") else emptyList())
+                        .joinToString(" ");setTextColor(NexusViewRoles.TEXT)
+                })
+            }
             val times=LinearLayout(this)
             fun time(h:String,v:String):EditText{
                 val holder=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL}

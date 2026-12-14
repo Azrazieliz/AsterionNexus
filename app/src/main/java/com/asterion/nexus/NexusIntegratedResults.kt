@@ -371,6 +371,58 @@ internal object NexusIntegratedResults {
         val count=record.getJSONArray("sections").length()
         return retainOrderedStream(c,pin,source,"Document · $count sections",record,signal,"txt","text/plain")
     }
+    /** A signed assembly handoff can finish an interrupted publish without
+     * rebuilding or duplicating the document. The caller has already opened
+     * the exact section plan and established the current producer authority. */
+    fun recoverWritingCapture(c:Context,pin:NexusPrivateReviewSource.Binding,record:JSONObject,
+                              extent:Long,signal:CancellationSignal):Boolean{
+        require(pin.kind=="integrated"&&pin.profile=="E07"&&record.getString("schema")==NexusWritingSequence.SCHEMA&&
+            record.getString("revision")==pin.revision&&record.getString("executable")==pin.sha&&
+            p.sha.matches(record.getString("plan"))&&p.sha.matches(record.getString("literalSha256"))&&
+            record.getLong("maximumTextBytes")<=grant(c,pin)&&extent in 1..streamLimit("E07","text/plain",record))
+        val id=UUID.nameUUIDFromBytes(p.utf8(pin.profile+"/"+pin.sha+"/"+record.getString("plan"))).toString()
+        val stage=File(root(c),"pending-$id")
+        if(File(stage,"receipt.json").exists())recover(c,id,signal)
+        signal.throwIfCanceled()
+        val directory=File(root(c),id)
+        val title="Document · "+record.getJSONArray("sections").length()+" sections"
+        val sha=record.getString("literalSha256")
+        if(directory.exists()){
+            val meta=File(directory,"receipt.json")
+            require(meta.canonicalFile==meta&&meta.isFile&&meta.length() in 1..METADATA)
+            val receipt=JSONObject(meta.readText())
+            require(p.same(receipt.getJSONObject("nativeResult"),record))
+            val artifact=readFiles(receipt,id).single()
+            require(artifact.namespace==pin.namespace&&artifact.producer==pin.sha&&artifact.revision==pin.revision&&
+                artifact.sha==sha&&artifact.bytes==extent&&artifact.file=="output-0.txt")
+            verify(resolve(c,uri(c,artifact)).second,artifact,signal)
+            return true
+        }
+        if(!stage.exists())return false
+        require(stage.canonicalFile==stage&&stage.isDirectory&&
+            stage.list()?.all{it in setOf("output-0.txt","receipt.pending")}==true)
+        val staged=File(stage,"output-0.txt")
+        if(!staged.exists())return false
+        require(staged.canonicalFile==staged&&staged.isFile&&staged.length()==extent)
+        val artifact=Saved(id,"E07",title,"text/plain",staged.name,extent,sha,0)
+        verify(staged,artifact,signal)
+        signal.throwIfCanceled()
+        publishStreamReceipt(c,pin,stage,id,staged,record,title,"text/plain",sha,record.getString("project"))
+        return true
+    }
+    private fun publishStreamReceipt(c:Context,pin:NexusPrivateReviewSource.Binding,dir:File,id:String,target:File,
+                                     record:JSONObject,title:String,mime:String,sha:String,project:String?){
+        val asset=JSONObject().put("name",title).put("mime",mime).put("file",target.name)
+            .put("bytes",target.length()).put("sha256",sha)
+        val receipt=JSONObject().put("schema","nexus.generated-content/1").put("id",id).put("profile",pin.profile)
+            .put("namespace",pin.namespace).put("revision",pin.revision).put("executableSha256",pin.sha)
+            .put("project",project.orEmpty()).put("created",System.currentTimeMillis()).put("files",JSONArray().put(asset))
+            .put("nativeResult",record).put("qualityAccepted",false).put("knowledgeFile",false)
+        val bytes=p.utf8(receipt.toString())
+        require(bytes.size<=8*1024*1024)
+        publish(c,dir,id,bytes)
+    }
+
     private fun retainOrderedStream(c:Context,pin:NexusPrivateReviewSource.Binding,source:File,title:String,record:JSONObject,
                                     signal:CancellationSignal,suffix:String,mime:String):String{
         val id=UUID.nameUUIDFromBytes(p.utf8(pin.profile+"/"+pin.sha+"/"+record.getString("plan"))).toString()
@@ -410,37 +462,66 @@ internal object NexusIntegratedResults {
             val maximum=streamLimit(pin.profile,mime,record)
             val extent=source.length()
             require(extent in 1..maximum)
-            room(dir,extent)
-            target.outputStream().use{out->
-                source.inputStream().use{input->
-                    val buf=ByteArray(131072)
-                    var copied=0L
-                    while(true){
-                        signal?.throwIfCanceled()
-                        val n=input.read(buf)
-                        if(n<0)break
-                        if(copied%(4L shl 20)<n)room(dir,extent-copied)
-                        copied+=n
-                        require(copied<=extent)
-                        digest.update(buf,0,n);out.write(buf,0,n)
-                    }
+            val isWriting=pin.profile=="E07"&&record.optString("schema")==NexusWritingSequence.SCHEMA
+            val adopted=if(isWriting){
+                val base=File(c.noBackupFilesDir.canonicalFile,"writing-"+p.digest(pin.sha+"/"+record.getString("project")))
+                require(base.canonicalFile==base&&source.parentFile==base&&source.canonicalFile==source&&source.isFile&&
+                    source.name.startsWith("document-")&&source.name.endsWith(".tmp")&&!target.exists()){
+                    "Only the exact private ordered Writing draft can be moved into Library"
                 }
-                out.fd.sync()
+                signal?.throwIfCanceled()
+                room(dir,65536L)
+                val old=Os.stat(source.path)
+                try{
+                    java.nio.file.Files.move(source.toPath(),target.toPath(),java.nio.file.StandardCopyOption.ATOMIC_MOVE)
+                    val actual=Os.stat(target.path)
+                    require(actual.st_dev==old.st_dev&&actual.st_ino==old.st_ino&&actual.st_size==extent)
+                    sync(base)
+                    true
+                }catch(_:java.nio.file.AtomicMoveNotSupportedException){
+                    require(source.isFile&&!target.exists())
+                    false
+                }
+            }else false
+            if(adopted){
+                // Verify the same inode after adoption. On any failure the
+                // signed individual sections remain available for recovery.
+                target.inputStream().use{input->
+                    val buf=ByteArray(131072)
+                    var checked=0L
+                    while(checked<extent){
+                        signal?.throwIfCanceled()
+                        val n=input.read(buf,0,minOf(buf.size.toLong(),extent-checked).toInt())
+                        require(n>0)
+                        digest.update(buf,0,n)
+                        checked+=n
+                    }
+                    require(input.read()==-1)
+                }
+            }else{
+                room(dir,extent)
+                target.outputStream().use{out->
+                    source.inputStream().use{input->
+                        val buf=ByteArray(131072)
+                        var copied=0L
+                        while(true){
+                            signal?.throwIfCanceled()
+                            val n=input.read(buf)
+                            if(n<0)break
+                            if(copied%(4L shl 20)<n)room(dir,extent-copied)
+                            copied+=n
+                            require(copied<=extent)
+                            digest.update(buf,0,n);out.write(buf,0,n)
+                        }
+                    }
+                    out.fd.sync()
+                }
             }
             val sha=p.hex(digest.digest())
-            require(target.length()==extent&&source.length()==extent)
-            if(pin.profile=="E07"&&record.optString("schema")==NexusWritingSequence.SCHEMA)
-                require(sha==record.getString("literalSha256")){"A Writing section changed during retention"}
-            val asset=JSONObject().put("name",title)
-                .put("mime",mime).put("file",target.name).put("bytes",target.length()).put("sha256",sha)
-            val receipt=JSONObject().put("schema","nexus.generated-content/1").put("id",id).put("profile",pin.profile)
-                .put("namespace",pin.namespace).put("revision",pin.revision).put("executableSha256",pin.sha)
-                .put("project",project.orEmpty()).put("created",System.currentTimeMillis()).put("files",JSONArray().put(asset)).put("nativeResult",record)
-                .put("qualityAccepted",false).put("knowledgeFile",false)
-            val bytes=p.utf8(receipt.toString())
-            require(bytes.size<=8*1024*1024)
+            require(target.length()==extent&&(adopted||source.length()==extent))
+            if(isWriting)require(sha==record.getString("literalSha256")){"A Writing section changed during retention"}
             signal?.throwIfCanceled()
-            publish(c,dir,id,bytes)
+            publishStreamReceipt(c,pin,dir,id,target,record,title,mime,sha,project)
         }finally{if(dir.exists()&&!File(dir,"receipt.json").exists())dir.deleteRecursively()}
     }
     /** Receipt bytes are the sole authority for project membership and
@@ -494,11 +575,12 @@ internal object NexusIntegratedResults {
         }
     }
     fun recover(c:Context)=recover(c,null)
-    private fun recover(c:Context,only:String?){
+    private fun recover(c:Context,only:String?,signal:CancellationSignal?=null){
         val base=root(c)
         for(directory in base.listFiles().orEmpty().asSequence().filter{it.name.startsWith("pending-")}){
             val id=directory.name.removePrefix("pending-")
             if(only!=null&&id!=only)continue
+            signal?.throwIfCanceled()
             if(!p.uuid.matches(id)||directory.canonicalFile!=directory||!directory.isDirectory)continue
             runCatching{
                 val receipt=File(directory,"receipt.json")
@@ -526,8 +608,9 @@ internal object NexusIntegratedResults {
                         f.getLong("bytes"),f.getString("sha256"),row.getLong("created"))
                     require(item.bytes in 1..left);left-=item.bytes
                     val original=File(directory,name);require(original.canonicalFile==original)
-                    verify(original,item)
+                    verify(original,item,signal)
                 }
+                signal?.throwIfCanceled()
                 if(retained!=null)require(p.integer(retained,"written",1,maximum)==maximum-left)
                 sync(directory)
                 val target=File(base,id)

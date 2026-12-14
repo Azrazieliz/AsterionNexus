@@ -27,9 +27,9 @@ internal fun NexusRounderMigrationDialog(onClose:()->Unit){
     var recent by remember{mutableStateOf<List<String>>(emptyList())}
     var revoke by remember{mutableStateOf(false)}
     var selected by remember{mutableStateOf<NexusRounderMigration.Bookmark?>(null)}
-    var query by remember{mutableStateOf("")}
-    var candidates by remember{mutableStateOf<List<NexusRegistry.Item>>(emptyList())}
-    var bind by remember{mutableStateOf<NexusRegistry.Item?>(null)}
+    var picking by remember{mutableStateOf(false)}
+    var bind by remember{mutableStateOf<NexusBookChoice?>(null)}
+    var linked by remember{mutableStateOf<NexusRegistry.Item?>(null)}
     var busy by remember{mutableStateOf(false)}
     var status by remember{mutableStateOf("Select a Rounder reader export. Filename-based records are retained but must be linked to the correct original.")}
 
@@ -42,27 +42,30 @@ internal fun NexusRounderMigrationDialog(onClose:()->Unit){
                 try{
                     staged=withContext(Dispatchers.IO){migration.stage(uri)}
                     val p=staged!!
-                    status="Verified export: "+p.records+" records, "+p.bookmarks+" bookmarks, "+p.recent+" recent items. Nothing applied."
+                    status="Export checked: "+p.records+" records, "+p.bookmarks+" bookmarks, "+p.recent+" recent items. Nothing applied."
                 }catch(e:Exception){status="Export rejected: "+(e.message?:e.javaClass.simpleName).take(160)}
                 finally{busy=false}
             }
         }
     }
-    fun search(){
-        if(busy)return
-        busy=true
-        scope.launch{
-            try{candidates=withContext(Dispatchers.IO){NexusRegistry(ctx).search(query,100).filter{it.mime=="application/epub+zip"}.distinctBy{it.sha256}}}
-            catch(e:Exception){status="Book search unavailable"}
-            finally{busy=false}
-        }
+    if(picking){
+        val row=selected?:return
+        NexusBookPicker("EPUB",row.name.substringAfterLast('/').substringBeforeLast('.'),
+            onClose={picking=false;selected=null}, choose={bind=it;picking=false})
+        return
     }
     AlertDialog(onDismissRequest={if(!busy)onClose()},title={Text("Rounder reader migration")},text={
         Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(8.dp)){
             Text(status)
             if(busy)LinearProgressIndicator(Modifier.fillMaxWidth())
-            if(selected==null){
-                Row{
+            linked?.let{item->
+                val activity=generateSequence(ctx){(it as? android.content.ContextWrapper)?.baseContext}
+                    .take(16).filterIsInstance<android.app.Activity>().firstOrNull()
+                if(activity!=null)TextButton(enabled=!busy,onClick={
+                    NexusFileOpen.open(activity,NexusLibraryProvider.uriForItem(ctx,item),item.mime,item.displayName)
+                }){Text("Read linked book")}
+            }
+            Row{
                     TextButton(enabled=!busy,onClick={picker.launch(arrayOf("application/json","text/plain","application/octet-stream"))}){Text("Select export")}
                     TextButton(enabled=!busy&&staged!=null,onClick={
                         val p=staged?:return@TextButton
@@ -73,10 +76,10 @@ internal fun NexusRounderMigrationDialog(onClose:()->Unit){
                         }
                     }){Text("Apply")}
                 }
-                LazyColumn(Modifier.heightIn(max=280.dp)){
+                LazyColumn(Modifier.weight(1f,fill=false)){
                     items(rows,key={it.exportSha+":"+it.key}){row->
                         TextButton(enabled=!busy&&row.boundSha==null,onClick={
-                            selected=row;query=row.name.substringBeforeLast('.');candidates=emptyList()
+                            selected=row;picking=true;linked=null
                         }){Text(row.name+" · chapter "+(row.chapter+1)+if(row.boundSha==null)" · unbound" else " · bound")}
                     }
                 }
@@ -85,19 +88,6 @@ internal fun NexusRounderMigrationDialog(onClose:()->Unit){
                     items(receipts,key={it.sha}){r->TextButton(enabled=!busy,onClick={scope.launch{try{recent=withContext(Dispatchers.IO){migration.recentNames(r.sha)};receipt=r}catch(e:Exception){status="Snapshot unavailable"}}}){Text(r.sha.take(12)+" · "+r.records+" records")}}
                 }
                 Text("Appearance settings are retained in the private export; account permissions are not transferred.")
-            }else{
-                Text(selected!!.name+" · chapter "+(selected!!.chapter+1))
-                OutlinedTextField(query,{query=it},label={Text("Find the original EPUB")},singleLine=true,enabled=!busy)
-                Row{
-                    TextButton(enabled=!busy,onClick={selected=null;candidates=emptyList()}){Text("Back")}
-                    TextButton(enabled=!busy&&query.isNotBlank(),onClick={search()}){Text("Search")}
-                }
-                LazyColumn(Modifier.heightIn(max=260.dp)){
-                    items(candidates,key={it.sha256}){item->
-                        TextButton(enabled=!busy,onClick={bind=item}){Text(item.displayName+" · "+item.sha256.take(12))}
-                    }
-                }
-            }
         }
     },confirmButton={TextButton(enabled=!busy,onClick=onClose){Text("Close")}})
     receipt?.let{r->
@@ -115,18 +105,25 @@ internal fun NexusRounderMigrationDialog(onClose:()->Unit){
             }){Text(if(revoke)"Revoke" else "Revoke import")}},
             dismissButton={TextButton(enabled=!busy,onClick={receipt=null;revoke=false}){Text("Close")}})
     }
-    val item=bind
-    if(item!=null&&selected!=null){
+    val book=bind
+    if(book!=null&&selected!=null){
         val row=selected!!
-        AlertDialog(onDismissRequest={bind=null},title={Text("Bind legacy bookmark?")},
-            text={Text(row.name+" → "+item.displayName+"\nSHA-256 "+item.sha256+"\nExisting Nexus bookmarks cannot be overwritten by this import.")},
+        AlertDialog(onDismissRequest={bind=null;picking=true},title={Text("Link this bookmark?")},
+            text={LazyColumn(Modifier.heightIn(max=320.dp)){
+                item{Text(row.name+" · chapter "+(row.chapter+1)+" → "+book.title)}
+                item{Text((book.remote?.let{"TeraBox · "+it.path}?:"On device")+"\nSHA-256 "+book.sha)}
+                item{Text("Existing Nexus bookmarks stay unchanged. No account access is imported.")}
+            }},
             confirmButton={TextButton(onClick={
                 bind=null;busy=true
                 scope.launch{
-                    try{withContext(Dispatchers.IO){migration.bind(row,item.sha256)};refresh();selected=null;status="Bookmark linked to the verified original."}
-                    catch(e:Exception){status="Binding refused: "+(e.message?:e.javaClass.simpleName).take(150)}
-                    finally{busy=false}
+                    try{
+                        linked=withContext(Dispatchers.IO){migration.bind(row,book)}
+                        status="Bookmark linked to the verified original."
+                        runCatching{refresh()}.onFailure{status="Bookmark linked. Reopen this list to refresh it."}
+                    }catch(e:Exception){status="Binding refused: "+(e.message?:e.javaClass.simpleName).take(150)}
+                    finally{busy=false;selected=null}
                 }
-            }){Text("Bind")}},dismissButton={TextButton(onClick={bind=null}){Text("Cancel")}})
+            }){Text("Bind")}},dismissButton={TextButton(onClick={bind=null;picking=true}){Text("Back")}})
     }
 }

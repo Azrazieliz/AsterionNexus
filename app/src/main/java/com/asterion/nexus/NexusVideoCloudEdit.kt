@@ -3,6 +3,11 @@ package com.asterion.nexus
 import android.app.Activity
 import android.app.AlertDialog
 import android.net.Uri
+import android.graphics.Typeface
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
 import com.openlocal.office.core.FgTeraboxDocumentsProvider
 
 object NexusVideoCloudEdit{
@@ -24,21 +29,54 @@ object NexusVideoCloudEdit{
                 .setPositiveButton("Close",null).show()
             return
         }
-        val inferred=if(assemble)NexusEpisodeOrder.plan(files.map{it.name()}) else null
-        val ordered=if(inferred?.recognized==true)inferred.indices.map{files[it]} else files
-        val title=if(assemble)inferred?.title?:"Assembled episodes" else files.first().name()
-        fun prepare(autoExport:Boolean){
-            NexusVideoEditActivity.openCloud(a,ordered,title,assemble,autoExport)
+        val selection=files.toList()
+        if(!assemble){
+            AlertDialog.Builder(a).setTitle("Edit cloud original")
+                .setMessage("Verify the original and open the editing timeline.")
+                .setNegativeButton("Cancel",null).setPositiveButton("Continue"){_,_->
+                    NexusVideoEditActivity.openCloud(a,selection,selection.first().name(),false,false)
+                }.show()
+            return
         }
-        val orderText=if(assemble)ordered.take(12).mapIndexed{index,item->"${index+1}. ${item.name()}"}.joinToString("\n")+
-            if(ordered.size>12)"\n… ${ordered.size-12} more; review complete order in the timeline." else "" else ""
-        val choices=AlertDialog.Builder(a).setTitle(if(assemble)title else "Edit cloud original")
-            .setMessage(if(assemble)(if(inferred?.recognized==true)"Suggested episode order" else "Selected playback order")+
-                "\n\n"+orderText+"\n\nVerify each source. Only confirmed repeated edges may be removed; originals remain unchanged."
-                else "Verify the original and open the editing timeline.")
+        if(selection.size !in 2..100){
+            AlertDialog.Builder(a).setMessage("Choose 2–100 originals for one assembly.")
+                .setPositiveButton("Close",null).show()
+            return
+        }
+        val plan=NexusEpisodeOrder.plan(selection.map{it.name()})
+        val title=plan.title?.takeIf{it.length in 1..150&&it.none{c->c=='/'||c=='\\'||c.isISOControl()}}
+            ?:"Assembled episodes"
+        var ordered=selection
+        val inset=(16*a.resources.displayMetrics.density).toInt()
+        val content=LinearLayout(a).apply{orientation=LinearLayout.VERTICAL;setPadding(inset,inset/2,inset,inset)}
+        val scroll=ScrollView(a).apply{addView(content)}
+        fun label(value:String,bold:Boolean=false)=TextView(a).apply{
+            text=value;textSize=if(bold)16f else 14f
+            if(bold)setTypeface(typeface,Typeface.BOLD)
+            setPadding(0,inset/3,0,inset/3)
+            content.addView(this)
+        }
+        val heading=label("Selected order · "+selection.size+" episodes",true)
+        for(note in plan.notes)label(note)
+        label(NexusEpisodeOrder.mp4Policy)
+        val toggle=Button(a).apply{text="Use episode numbers";isAllCaps=false}
+        if(plan.changesOrder)content.addView(toggle)
+        val lines=label("")
+        fun refresh(){
+            lines.text=ordered.mapIndexed{index,item->(index+1).toString()+". "+item.name()}.joinToString("\n\n")
+        }
+        toggle.setOnClickListener{
+            val numeric=ordered===selection
+            ordered=if(numeric)plan.indices.map{selection[it]} else selection
+            toggle.text=if(numeric)"Restore selected order" else "Use episode numbers"
+            heading.text=(if(numeric)"Episode number order" else "Selected order")+" · "+selection.size+" episodes"
+            refresh()
+        }
+        refresh()
+        AlertDialog.Builder(a).setTitle(title).setView(scroll)
             .setNegativeButton("Cancel",null)
-            .setPositiveButton(if(assemble)"Edit timeline" else "Continue"){_,_->prepare(false)}
-        if(assemble)choices.setNeutralButton("Assemble now"){_,_->prepare(true)}
-        choices.show()
+            .setPositiveButton("Edit timeline"){_,_->NexusVideoEditActivity.openCloud(a,ordered,title,true,false)}
+            .setNeutralButton("Assemble now"){_,_->NexusVideoEditActivity.openCloud(a,ordered,title,true,true)}
+            .show()
     }
 }

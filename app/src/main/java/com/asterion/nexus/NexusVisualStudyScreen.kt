@@ -56,7 +56,10 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
     }
     val picker=rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()){more->
         val limit=if(type in setOf("K01","K02","K03","K04"))512 else 16
-        if(uris.size+more.size<=limit)uris=uris+more else message="Choose up to $limit originals."
+        if(type=="K05"){
+            val next=uris+more
+            if(next.toSet().size==next.size)uris=next else message="Repeated recordings were not added. The pair order is unchanged."
+        }else if(uris.size+more.size<=limit)uris=uris+more else message="Choose up to $limit originals."
     }
     Surface(Modifier.fillMaxSize()){
         Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(18.dp),
@@ -65,7 +68,7 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
             Text(NexusAstraExecutables.knowledge.getValue(type),style=MaterialTheme.typography.headlineSmall)
             Text(when(type){
                 "K01"->"Select an existing Character and add 2–512 opaque alternate views. Original pixels stay on this device. Identification compares regional variation across distinct views. File Creator anchors the comparison to its signed canonical illustration. Use the full workspace to construct a new Character."
-                "K05"->"Add three or four pairs of comparable WAV recordings, up to 64 KiB each. Choose a control followed by an attributed work with matched material and medium. The final pair is for comparison."
+                "K05"->"Use complete WAV recordings you have permission to keep in this study. Pair each control with an attributed performance of comparable material. Start with two teaching pairs and one comparison pair. New pairs teach the next revision without changing the comparison."
                 "K06"->"Add 4–16 consecutive frames in time order. Learn screen movement, pauses and direction changes from reversible 32 × 32 block matches. Timing adapts to matching activity in a new clip."
                 "K02"->"Learn colour and local detail corrections. Add three or more aligned before and after pairs, in alternating order."
                 "K03"->"Learn spatial hierarchy, light and colour relationships from at least three compositions."
@@ -122,8 +125,12 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
                 if(reuse.isNotEmpty())Text("Shared dependencies must agree. Update an affected Art Style before selecting it with a revised Theme.")
             }
             OutlinedTextField(value=brief,onValueChange={brief=it},label={Text("Purpose and intended result")},enabled=enabled)
-            uris.forEachIndexed{i,uri->
-                val role=if(type=="K05"){if(i%2==0)"Control" else "Attributed"}else if(type=="K06")"Frame" else if(type!="K02")"Example" else if(i%2==0)"Before" else "After"
+            if(type=="K05"){
+                val earlier=prior?.optInt("artistPairs",0)?:0
+                if(prior!=null)Text(if(earlier>0)"$earlier earlier pairs · comparison stays separate" else "Your saved comparison pair stays separate.")
+                if(uris.isNotEmpty())MeshOrder(uris,earlier,enabled,artist=true,continuing=prior!=null){uris=it}
+            }else uris.forEachIndexed{i,uri->
+                val role=if(type=="K06")"Frame" else if(type!="K02")"Example" else if(i%2==0)"Before" else "After"
                 Text((i+1).toString()+" · $role · "+uri.lastPathSegment.orEmpty().takeLast(60))
             }
             Row{
@@ -154,7 +161,7 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
                 }
             }
             if(enabled){
-                Button(enabled=(!restricted||type=="K03"&&uris.size>=3)&&(type!="K01"||prior!=null)&&brief.isNotBlank()&&(uris.isNotEmpty()||(prior?.optBoolean("visual")==true&&(documents.isNotEmpty()||shapes.isNotEmpty()||reuse.isNotEmpty())))&&(type!="K05"||artist.isNotBlank())&&(type!="K06"||(fps.toIntOrNull()?:0) in 1..240),onClick={
+                Button(enabled=(!restricted||type=="K03"&&uris.size>=3)&&(type!="K01"||prior!=null)&&brief.isNotBlank()&&(uris.isNotEmpty()||(prior?.optBoolean("visual")==true&&(documents.isNotEmpty()||shapes.isNotEmpty()||reuse.isNotEmpty())))&&(type!="K05"||(artist.isNotBlank()&&uris.size%2==0&&(prior!=null||uris.size>=6)))&&(type!="K06"||(fps.toIntOrNull()?:0) in 1..240),onClick={
                     val signal=CancellationSignal()
                     active=signal
                     message=""
@@ -311,6 +318,24 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
                 }
                 report.optJSONObject("artist")?.let{assessment->
                     Text("Repeatable differences from the controls",style=MaterialTheme.typography.titleMedium)
+                    assessment.optJSONArray("recordings")?.let{items->
+                        Text("${items.length()/2-1} teaching pairs · one comparison pair · complete recordings retained")
+                        var first by remember(assessment){mutableIntStateOf(0)}
+                        val last=minOf(first+6,items.length())
+                        for(i in first until last){
+                            val track=items.getJSONObject(i)
+                            val role=if(track.getBoolean("control"))"Control" else "Attributed"
+                            val duration=track.getLong("frames").toDouble()/track.getLong("sampleRate")
+                            val pair=if(track.getBoolean("selection"))"Comparison" else "Pair ${i/2+1}"
+                            Text("$pair · $role · "+String.format("%.2f s",duration)+" · "+track.getString("sha256").take(10))
+                        }
+                        if(items.length()>6)Row{
+                            TextButton(enabled=first>0,onClick={first-=6}){Text("Earlier")}
+                            TextButton(enabled=last<items.length(),onClick={first=last}){Text("Next recordings")}
+                        }
+                        Text("Every frame contributes to the acoustic comparison in mono. The learned brief match uses a shorter projection.")
+                        if(assessment.optJSONObject("audition")?.optBoolean("excerpt")==true)Text("The applied audition is an excerpt. The comparison uses the entire control.")
+                    }
                     val shift=assessment.getJSONArray("offset")
                     listOf("Below 200 Hz","200–900 Hz","900–3000 Hz","Above 3000 Hz").forEachIndexed{i,band->
                         val d=shift.getDouble(i)
@@ -556,15 +581,17 @@ private fun KnowledgePreview(activity:ComponentActivity,row:JSONObject,enabled:B
 }
 
 @Composable
-private fun MeshOrder(items:List<Uri>,retained:Int,enabled:Boolean,change:(List<Uri>)->Unit){
+private fun MeshOrder(items:List<Uri>,retained:Int,enabled:Boolean,artist:Boolean=false,
+                      continuing:Boolean=retained>0,change:(List<Uri>)->Unit){
     var offset by remember{mutableIntStateOf(0)}
     val start=minOf(offset,(items.lastIndex/8)*8)
     val end=minOf(start+8,items.size)
-    Text("${items.size} new files"+if(items.size%2==1)" · missing an after file" else "")
+    Text("${items.size} new files"+if(items.size%2==0)"" else if(artist)" · missing an attributed recording" else " · missing an after file")
     for(i in start until end){
-        val role=if(i%2==0)"Before" else "After"
-        val compare=if(retained==0&&items.size%2==0&&i>=items.size-2)" · comparison" else ""
-        Text("Pair ${retained+1+i/2} · $role$compare · "+items[i].lastPathSegment.orEmpty().takeLast(48))
+        val role=if(artist){if(i%2==0)"Control" else "Attributed"}else if(i%2==0)"Before" else "After"
+        val compare=if(!continuing&&items.size%2==0&&i>=items.size-2)" · comparison" else ""
+        val label=if(artist&&continuing)"New pair ${1+i/2}" else "Pair ${retained+1+i/2}"
+        Text("$label · $role$compare · "+items[i].lastPathSegment.orEmpty().takeLast(48))
         Row{
             fun move(to:Int){
                 val revised=items.toMutableList()

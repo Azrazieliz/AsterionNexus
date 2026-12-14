@@ -645,6 +645,33 @@ public final class NexusRegistry {
         }finally{helper.close();}
         return found;
     }
+    /** An explicit reader/series selection is a location, not just a title or a
+     * digest. Filter by the requested format before paging; keep distinct
+     * copies and walk their durable row ids in either direction. */
+    List<Item> bookSelectionPage(String query,String format,long boundary,boolean newer,int limit,String cloudAccount){
+        if(query==null||query.length()>180||query.indexOf(0)>=0||limit<1||limit>100||boundary<0||
+           cloudAccount==null||(!"EPUB".equals(format)&&!"ZIP".equals(format)))
+            throw new IllegalArgumentException("Invalid book selection");
+        String kinds="EPUB".equals(format)?"o.mime='application/epub+zip'":
+            "o.mime IN ('application/vnd.comicbook+zip','application/x-cbz','application/zip')";
+        String match=" AND instr(lower(l.display_name),lower(?))>0";
+        ArrayList<String> args=new ArrayList<>();
+        String filter="";
+        if(!query.isBlank()){filter+=match;args.add(query.trim());}
+        if(boundary!=0){filter+=newer?" AND l.id>?":" AND l.id<?";args.add(Long.toString(boundary));}
+        args.add(cloudAccount);args.add(Integer.toString(limit));
+        ArrayList<Item> found=new ArrayList<>();
+        Database helper=new Database(app);
+        try(Cursor c=helper.getReadableDatabase().rawQuery(
+            "SELECT l.id,l.sha256,l.display_name,o.mime,l.source_kind,l.account_key,o.byte_length "+
+            "FROM locations l JOIN originals o ON l.sha256=o.sha256 WHERE "+kinds+filter+
+            " AND o.byte_length>0 AND (l.source_kind<>'cloud-verified' OR l.account_key=?) "+
+            "ORDER BY l.id "+(newer?"ASC":"DESC")+" LIMIT ?",args.toArray(new String[0]))){
+            while(c.moveToNext())found.add(item(c));
+        }finally{helper.close();}
+        return found;
+    }
+
     public List<Item> acquiredPage(int offset,int limit){
         if(offset<0||limit<1||limit>200)throw new IllegalArgumentException("Invalid staged page");
         ArrayList<Item> rows=new ArrayList<>();Database helper=new Database(app);
@@ -1546,7 +1573,7 @@ public final class NexusRegistry {
             }finally{db.endTransaction();}
         }finally{helper.close();}
     }
-    public void bindRounderBookmark(String exportSha,String key,String sha,int chapter,double fraction){
+    public void bindRounderBookmark(String exportSha,String key,String sha,int chapter,double fraction,long location){
         requireRatingIdentity(exportSha);requireRatingIdentity(sha);validateBookmark(chapter,fraction);
         if(key==null||key.length()>1024||!key.startsWith("fg.book.preferences.v2.")||!key.endsWith(".position"))
             throw new IllegalArgumentException("Invalid legacy bookmark key");
@@ -1555,8 +1582,18 @@ public final class NexusRegistry {
             ContentValues row=new ContentValues();
             row.put("sha256",sha);row.put("chapter",chapter);row.put("fraction",fraction);
             row.put("legacy_export",exportSha);row.put("legacy_key",key);row.put("updated_at",System.currentTimeMillis());
-            // No overwrite of an existing bookmark or previously bound legacy key.
-            helper.getWritableDatabase().insertOrThrow("reader_bookmarks",null,row);
+            SQLiteDatabase db=helper.getWritableDatabase();
+            db.beginTransaction();
+            try{
+                try(Cursor c=db.rawQuery("SELECT 1 FROM locations l JOIN originals o ON o.sha256=l.sha256 "+
+                        "WHERE l.id=? AND l.sha256=? AND o.mime='application/epub+zip'",
+                        new String[]{Long.toString(location),sha})){
+                    if(!c.moveToFirst())throw new IllegalStateException("Selected EPUB changed");
+                }
+                // No overwrite of an existing bookmark or previously bound legacy key.
+                db.insertOrThrow("reader_bookmarks",null,row);
+                db.setTransactionSuccessful();
+            }finally{db.endTransaction();}
         }finally{helper.close();}
     }
     public String rounderBookmarkBinding(String exportSha,String key){
