@@ -93,6 +93,39 @@ internal object VideoSiteProfiles {
         val second=domain(b)
         return first.isNotBlank() && first==second
     }
+    // For these publishers a watch page and a directly playable listing
+    // clip are different things. Match only aliases with an existing native
+    // resolver. Neither a hostname suffix nor a broad /video/ route qualifies.
+    internal fun selectedPublisher(address:String):String?{
+        val uri=runCatching{URI(address)}.getOrNull()?:return null
+        if(uri.scheme!="https"||uri.userInfo!=null||uri.port!=-1)return null
+        return when(uri.host.orEmpty().lowercase(Locale.ROOT).removePrefix("www.")){
+            "dsysav.com","dsav.app"->"dsysav.com"
+            "xchina.co","en.xchina.co"->"xchina.co"
+            "jav.guru"->"jav.guru"
+            "javideo.net","javideo.si"->"javideo.net"
+            else->null
+        }
+    }
+    internal fun selectedIdentity(address:String):String?{
+        val publisher=selectedPublisher(address)?:return null
+        if(!isVideoPage(address))return null
+        val uri=URI(address)
+        if(uri.rawFragment!=null)return null
+        val path=uri.rawPath.orEmpty().trim('/')
+        val identifier=when(publisher){
+            "dsysav.com"->uri.rawQuery?.removePrefix("v=")?:return null
+            "xchina.co"->path.substringAfter('/').lowercase(Locale.ROOT)
+                .removePrefix("id-").removeSuffix(".html")
+            "jav.guru"->path.substringBefore('/')
+            "javideo.net"->path.removePrefix("en/")
+            else->return null
+        }
+        return publisher+":"+identifier
+    }
+    internal fun sameSelectedItem(requested:String,actual:String):Boolean =
+        selectedIdentity(requested)?.let{it==selectedIdentity(actual)}==true
+
     fun isVideoPage(url:String):Boolean{
         val uri=runCatching{URI(url)}.getOrNull()?:return false
         if(uri.scheme !in setOf("https","http") || uri.userInfo!=null)return false

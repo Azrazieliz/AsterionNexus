@@ -1,195 +1,239 @@
 package com.azrael.galleryflow
 
-import android.app.Activity
 import android.content.Intent
-import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
-import android.util.Size
-import android.view.Gravity
-import android.view.View
-import android.widget.GridLayout
-import android.widget.ImageView
-import android.widget.LinearLayout
-import android.widget.ScrollView
-import android.widget.TextView
-import com.azrael.pixivdumpsync.NocturneDesign as D
-import java.util.concurrent.Executors
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.core.view.WindowCompat
+import com.asterion.nexus.*
+import com.azrael.pixivdumpsync.NocturneDesign
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runInterruptible
 
-/** A visual gallery archive with bounded batches of thumbnail decoding. */
-class GalleryDetailActivity : Activity() {
+/** GalleryFlow keeps receipt ownership. Reuse the same aspect-aware, pinchable
+ * rows, preview admission, GIF turn and immersive original viewer as Library. */
+class GalleryDetailActivity : ComponentActivity() {
     companion object {
         const val EXTRA_GALLERY_ID = "gallery_id"
         const val EXTRA_SOURCE = "gallery_source"
         const val EXTRA_TITLE = "gallery_title"
     }
-    private val pool = Executors.newFixedThreadPool(2)
-    private lateinit var grid: GridLayout
-    private lateinit var loadMore: TextView
-    private var shown = 0
-    private var images: List<MediaRecord> = emptyList()
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.statusBarColor = D.background
-        window.navigationBarColor = D.background
-        val id = intent.getStringExtra(EXTRA_GALLERY_ID).orEmpty()
-        val source = runCatching {
-            SourceId.fromWire(intent.getStringExtra(EXTRA_SOURCE).orEmpty())
-        }.getOrNull()
-        if (source == null || id.isEmpty()) { finish(); return }
-        val (saved,albumUrl)=GalleryDb(this).use { db ->
-            db.galleryMedia(source,id) to db.galleryCanonicalUrl(source,id)
+        val id=intent.getStringExtra(EXTRA_GALLERY_ID).orEmpty()
+        val source=runCatching{SourceId.fromWire(intent.getStringExtra(EXTRA_SOURCE).orEmpty())}.getOrNull()
+        if(source==null||id.isBlank()){finish();return}
+        val title=intent.getStringExtra(EXTRA_TITLE)?.takeIf{it.isNotBlank()}?:"Gallery"
+        WindowCompat.setDecorFitsSystemWindows(window,false)
+        setContent { NexusSkin { Archive(source,id,title) } }
+    }
+
+    @Composable private fun Archive(source:SourceId,id:String,title:String) {
+        val scope=remember(source,id){GalleryArchive.key(source,id,"","","")}
+        var refresh by remember{mutableIntStateOf(0)}
+        val records=remember(refresh){mutableStateListOf<NexusGalleryItem>()}
+        val identities=remember(refresh){hashSetOf<String>()}
+        val images=records.toList()
+        var after by remember(refresh){mutableStateOf<GalleryArchive.After?>(null)}
+        var unreadable by remember(refresh){mutableIntStateOf(0)}
+        var busy by remember(refresh){mutableStateOf(true)}
+        var next by remember(refresh){mutableStateOf(true)}
+        var error by remember(refresh){mutableStateOf(false)}
+        var request by remember(refresh){mutableIntStateOf(0)}
+        var last by remember(refresh){mutableIntStateOf(-1)}
+        var selected by rememberSaveable(scope){mutableStateOf<String?>(null)}
+        var detail by rememberSaveable(scope){mutableStateOf<String?>(null)}
+        var summary by rememberSaveable(scope){mutableStateOf(false)}
+        var changed by remember{mutableStateOf(false)}
+        var showPictures by rememberSaveable(scope){mutableStateOf(NocturneDesign.showPreviews(this))}
+        var density by rememberSaveable(scope){mutableIntStateOf(if(NocturneDesign.largeCovers(this))2 else 3)}
+        fun more(retry:Boolean=false){
+            if(!busy&&next&&(!error||retry)){busy=true;request++}
         }
-        images=saved.filter{
-            it.contentUri != null && it.state == TransferState.COMPLETE &&
-                it.filename.orEmpty().matches(
-                    Regex("""(?i)^.*\.(?:jpg|jpeg|png|gif|webp|avif)$"""))
+        LaunchedEffect(scope,refresh,request){
+            try{
+                val page=runInterruptible(Dispatchers.IO){GalleryArchive.page(applicationContext,source,id,after)}
+                records.addAll(page.images.filter{identities.add(it.key)})
+                unreadable+=page.unavailable
+                after=page.next;next=page.next!=null
+                error=false
+            }catch(cancelled:CancellationException){throw cancelled}
+            catch(_:Exception){error=true}
+            finally{busy=false}
         }
-        val shell = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(D.background)
-        }
-        val top = D.row(this).apply { setPadding(dp(15), dp(15), dp(18), dp(15)) }
-        top.addView(D.text(this, "‹", 36f, D.secondary).apply {
-            gravity = Gravity.CENTER
-            contentDescription = "Back to source"
-            setOnClickListener { finish() }
-        }, LinearLayout.LayoutParams(dp(38), dp(46)))
-        top.addView(D.brandMark(this, 40))
-        top.addView(D.text(this, "GALLERY ARCHIVE", 14f, D.white, true).apply {
-            setPadding(dp(12), 0, 0, 0)
-            letterSpacing = .12f
-        })
-        shell.addView(top)
-        shell.addView(View(this).apply { setBackgroundColor(D.border) },
-            LinearLayout.LayoutParams(-1, dp(1)))
-        val scroll = ScrollView(this)
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(18), dp(22), dp(18), dp(35))
-        }
-        scroll.addView(root)
-        shell.addView(scroll)
-        root.addView(D.eyebrow(this, "NOCTURNE / IMAGES"))
-        root.addView(D.text(this, intent.getStringExtra(EXTRA_TITLE) ?: "Gallery",
-            26f, D.white, true), D.lp(this, 8))
-        root.addView(D.text(this, images.size.toString() + " downloaded images",
-            13f, D.secondary), D.lp(this, 6, 21))
-        if (images.isEmpty()) {
-            root.addView(D.card(this).apply {
-                addView(D.text(this@GalleryDetailActivity, "Gallery not downloaded",
-                    17f, D.white, true))
-                addView(D.text(this@GalleryDetailActivity,
-                    "Run a sync or backfill to save the images locally.",
-                    13f, D.secondary), D.lp(this@GalleryDetailActivity, 7))
-            })
-        }
-        grid = GridLayout(this).apply { columnCount = 2 }
-        root.addView(grid)
-        loadMore = D.action(this, "Show more images") { addPage() }
-        root.addView(loadMore, D.lp(this, 16))
-        // CosplayTele can have an independently completed video fallback
-        // in VideoFlow. Keep that exact same local file accessible from its
-        // gallery as well, without copying it or calling a queued item saved.
-        if(source==SourceId.COSPLAYTELE){
-            val videos=LinearLayout(this).apply{
-                orientation=LinearLayout.VERTICAL
-                visibility=View.GONE
+        val opened=selected
+        val inspected=detail
+        val missing=(opened!=null&&images.none{it.key==opened})||(inspected!=null&&images.none{it.key==inspected})
+        LaunchedEffect(last,images.size,next,busy,error,missing){
+            if(!busy&&!error){
+                if(next&&(missing||last>=images.size-8))more()
+                if(!next&&missing){selected=null;detail=null;changed=true;summary=true}
             }
-            root.addView(videos,D.lp(this,16))
-            pool.execute{
-                val originals=LinkedHashMap<String,String>()
-                for(record in saved){
-                    if(record.state!=TransferState.COMPLETE ||
-                        !record.filename.orEmpty().matches(
-                            Regex("""(?i)^.*\.(?:mp4|m4v|webm|mov|mkv|avi|ts)$""")))continue
-                    val value=record.contentUri?:continue
-                    val uri=Uri.parse(value)
-                    if(uri.scheme!="content")continue
-                    val readable=runCatching{
-                        contentResolver.openFileDescriptor(uri,"r")
-                            ?.use{it.statSize>0L}?:false
-                    }.getOrDefault(false)
-                    if(readable)originals[value]=record.filename.orEmpty()
+        }
+        val count=if(next)"${images.size} loaded" else "${images.size} saved image"+if(images.size==1)"" else "s"
+        val footer:@Composable ()->Unit={
+            Column(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=12.dp)){
+                Text(title,style=MaterialTheme.typography.titleMedium,modifier=Modifier.semantics{heading()})
+                if(busy)LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical=10.dp))
+                if(error){
+                    Text("Could not read this part of the gallery. Earlier images are still available.",color=NexusVisual.error)
+                    TextButton(onClick={more(true)}){Text("Retry page")}
+                }else if(!busy&&next)TextButton(onClick={more()}){Text("Load more · $count")}
+                else if(!busy&&images.isEmpty()&&unreadable==0)
+                    Text("No images saved yet. Return to the source to sync or backfill.",color=NexusVisual.muted)
+                else Text(count,color=NexusVisual.muted)
+                if(unreadable>0)Text("$unreadable saved locations unavailable",color=NexusVisual.muted)
+                TextButton(onClick={summary=true}){Text(if(source==SourceId.COSPLAYTELE)"Gallery options and saved videos" else "Gallery options")}
+            }
+        }
+        Box(Modifier.fillMaxSize().semantics {
+            customActions=listOf(CustomAccessibilityAction("Gallery options"){summary=true;true})
+        }){
+            val bars=WindowInsets.safeDrawing.only(WindowInsetsSides.Vertical).asPaddingValues()
+            val viewport=Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+            if(showPictures){
+                NexusAdaptiveGallery(images,density,{density=it},viewport,
+                    keyOf={it.key},anchorScope=scope,contentPadding=bars,onVisible={last=it},
+                    entriesComplete=!busy&&!next&&!error,restoreCanPage=!busy&&next&&!error,
+                    onMissingAnchor={more()},footer=footer,animationCandidate={NexusAnimatedTile.isGif(it.mime,it.title)},
+                    allowAnimation=selected==null&&detail==null&&!summary){image,size,ratio->
+                    Preview(image,size,ratio,{selected=image.key},{detail=image.key})
                 }
-                if(!albumUrl.isNullOrBlank()){
-                    val fallback=runCatching{
-                        com.asterion.videoflow.VideoDb(this).use{
-                            it.verifiedLocalVideoUriForUrl(albumUrl)
+            }else LazyColumn(viewport,contentPadding=bars){
+                items(images.size,key={images[it].key}){i->
+                    val image=images[i]
+                    LaunchedEffect(image.key){last=i}
+                    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                        TextButton(modifier=Modifier.weight(1f),onClick={selected=image.key}){
+                            Text(image.title,Modifier.fillMaxWidth(),maxLines=2,overflow=TextOverflow.Ellipsis)
                         }
-                    }.getOrNull()
-                    if(fallback!=null)originals.putIfAbsent(fallback,"Saved article video")
+                        NexusFloatingAction("More","Options for "+image.title){detail=image.key}
+                    }
                 }
-                runOnUiThread{
-                    if(isFinishing || isDestroyed || originals.isEmpty())return@runOnUiThread
-                    videos.visibility=View.VISIBLE
-                    videos.addView(D.text(this,"Saved videos · "+originals.size,
-                        15f,D.white,true))
-                    for((uri,label) in originals){
-                        videos.addView(D.action(this,label){
-                            runCatching{
-                                startActivity(Intent(Intent.ACTION_VIEW).apply{
-                                    setDataAndType(Uri.parse(uri),"video/*")
-                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                })
-                            }.onFailure{
-                                android.widget.Toast.makeText(this,
-                                    "No compatible video player",android.widget.Toast.LENGTH_SHORT).show()
+                item{footer()}
+            }
+            // No app header or bottom bar. The same actions remain available in the footer.
+            var introductory by remember{mutableStateOf(true)}
+            LaunchedEffect(Unit){kotlinx.coroutines.delay(4000);introductory=false}
+            if(images.isNotEmpty()&&(introductory||error))NexusFloatingPill(
+                Modifier.align(Alignment.TopEnd).safeDrawingPadding().padding(8.dp)){
+                NexusFloatingAction("More","Gallery options"){summary=true}
+            }
+        }
+        if(summary){
+            val videos=if(source==SourceId.COSPLAYTELE)rememberSavedVideos(source,id) else null
+            AlertDialog(onDismissRequest={summary=false},title={Text(title,maxLines=2,overflow=TextOverflow.Ellipsis)},
+                text={
+                    LazyColumn {
+                        item{
+                            if(changed)Text("Saved image changed or unavailable. No substitute was opened.",color=NexusVisual.error)
+                            Text(count)
+                            TextButton(onClick={showPictures=!showPictures;summary=false}){
+                                Text(if(showPictures)"Show filenames" else "Show image previews")
                             }
-                        },D.lp(this,8))
+                            TextButton(onClick={refresh++;changed=false;summary=false}){Text("Refresh saved images")}
+                        }
+                        if(videos!=null){
+                            item{
+                                HorizontalDivider()
+                                if(videos.loading)Text("Checking saved videos…")
+                                else if(videos.found!=null)Text("Saved videos · "+videos.found.local.size,style=MaterialTheme.typography.titleSmall)
+                            }
+                            items(videos.found?.local?.entries?.toList().orEmpty(),key={it.key}){entry->
+                                Row(verticalAlignment=Alignment.CenterVertically){
+                                    TextButton(modifier=Modifier.weight(1f),onClick={
+                                        NexusFileOpen.openSaved(this@GalleryDetailActivity,Uri.parse(entry.key),"video/*",entry.value)
+                                    }){Text(entry.value,maxLines=2,overflow=TextOverflow.Ellipsis)}
+                                    TextButton(onClick={external(Uri.parse(entry.key),"video/*")}){Text("Open with…")}
+                                }
+                            }
+                            if(videos.failed)item{
+                                Text("Some saved videos could not be checked.",color=NexusVisual.error)
+                                TextButton(onClick=videos.retry){Text("Retry videos")}
+                            }
+                        }
+                    }
+                },confirmButton={TextButton(onClick={summary=false}){Text("Done")}},
+                dismissButton={TextButton(onClick={finish()}){Text("Back to source")}})
+        }
+        if(inspected!=null)images.firstOrNull{it.key==inspected}?.let { item ->
+            AlertDialog(onDismissRequest={detail=null},title={Text(item.title,maxLines=3,overflow=TextOverflow.Ellipsis)},
+                confirmButton={TextButton(onClick={detail=null;selected=item.key}){Text("View original")}},
+                dismissButton={TextButton(onClick={detail=null;external(item.uri,item.mime)}){Text("Open with…")}})
+        }
+        if(opened!=null&&images.any{it.key==opened}){
+            NexusGalleryDialog(images,opened,next,busy,error,{more()},{more(true)},{selected=null})
+        }
+    }
+
+    private data class VideoState(val found:GalleryArchive.Videos?,val loading:Boolean,val failed:Boolean,val retry:()->Unit)
+
+    @Composable private fun rememberSavedVideos(source:SourceId,id:String):VideoState {
+        var retry by remember{mutableIntStateOf(0)}
+        var videos by remember(retry){mutableStateOf<GalleryArchive.Videos?>(null)}
+        var failed by remember(retry){mutableStateOf(false)}
+        LaunchedEffect(source,id,retry){
+            try{videos=runInterruptible(Dispatchers.IO){GalleryArchive.relatedVideos(applicationContext,source,id)}}
+            catch(cancelled:CancellationException){throw cancelled}
+            catch(_:Exception){failed=true}
+        }
+        return VideoState(videos,videos==null&&!failed,failed||(videos?.unavailable?:0)>0){retry++}
+    }
+
+    private fun external(uri:Uri,mime:String){
+        val open=Intent(Intent.ACTION_VIEW).setDataAndType(uri,mime).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        runCatching { startActivity(Intent.createChooser(open,"Open saved original")) }.onFailure{
+            Toast.makeText(this,"No compatible viewer available",Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    @OptIn(ExperimentalFoundationApi::class)
+    @Composable private fun Preview(image:NexusGalleryItem,size:Modifier,ratio:(Float)->Unit,
+                                    open:()->Unit,actions:()->Unit){
+        Box(size.background(NexusVisual.imageBackdrop)
+            .combinedClickable(onClick=open,onLongClick=actions,onLongClickLabel="Open with another app")
+            .semantics{contentDescription=image.title},contentAlignment=Alignment.Center){
+            if(LocalNexusAnimatedTile.current&&NexusAnimatedTile.isGif(image.mime,image.title)){
+                NexusAnimatedTile.Render(image.uri,image.title,Modifier.fillMaxSize(),ratio)
+            }else{
+                val preview=homePreview(image.key,null){loaded,failed->
+                    NexusMediaPreviews.observePreview(applicationContext,image.uri,image.key,-1L,0L,
+                        null,-1,"",null,true,failed,loaded)
+                }
+                val frame=preview.image
+                when{
+                    frame!=null->{
+                        SideEffect{ratio(frame.width.toFloat()/frame.height.coerceAtLeast(1))}
+                        Image(frame.asImageBitmap(),null,Modifier.fillMaxSize(),contentScale=ContentScale.Fit)
+                    }
+                    preview.loading->CircularProgressIndicator(Modifier.size(22.dp),strokeWidth=2.dp)
+                    else->Column(horizontalAlignment=Alignment.CenterHorizontally){
+                        Text(image.title,Modifier.padding(6.dp),maxLines=2,overflow=TextOverflow.Ellipsis,
+                            color=NexusVisual.muted,style=MaterialTheme.typography.labelSmall)
+                        TextButton(onClick=preview.retry){Text("Retry image")}
                     }
                 }
             }
         }
-        setContentView(shell)
-        addPage()
     }
-
-    private fun addPage() {
-        val upto = minOf(shown + 24, images.size)
-        val width = (resources.displayMetrics.widthPixels - dp(48)) / 2
-        for (i in shown until upto) {
-            val record = images[i]
-            val view = ImageView(this).apply {
-                setImageResource(android.R.drawable.ic_menu_gallery)
-                scaleType = ImageView.ScaleType.CENTER_CROP
-                background = D.shape(this@GalleryDetailActivity, D.raised, 13)
-                isClickable = true
-                isFocusable = true
-                contentDescription = "Open image " + (i + 1)
-                setOnClickListener {
-                    val uri = Uri.parse(record.contentUri)
-                    val open = Intent(Intent.ACTION_VIEW).apply {
-                        setDataAndType(uri, "image/*")
-                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    }
-                    runCatching { startActivity(open) }
-                }
-            }
-            grid.addView(view, GridLayout.LayoutParams().apply {
-                this.width = width
-                height = width
-                setMargins(dp(2), dp(2), dp(2), dp(2))
-            })
-            val uri = Uri.parse(record.contentUri)
-            pool.execute {
-                val bitmap = runCatching {
-                    contentResolver.loadThumbnail(uri, Size(420, 420), null)
-                }.getOrNull()
-                if (bitmap != null) runOnUiThread {
-                    if (!isFinishing && view.parent != null) view.setImageBitmap(bitmap)
-                }
-            }
-        }
-        shown = upto
-        loadMore.visibility = if (shown < images.size) View.VISIBLE else View.GONE
-    }
-
-    override fun onDestroy() {
-        pool.shutdownNow()
-        super.onDestroy()
-    }
-
-    private fun dp(value: Int) = D.px(this, value)
 }

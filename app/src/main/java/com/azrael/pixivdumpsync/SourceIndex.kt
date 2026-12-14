@@ -1400,33 +1400,9 @@ internal object SourceIndexParser {
      * links/navigation as video originals. */
     internal fun dsysavEntries(doc:Document,base:String,area:String,
                                clock:Long):List<IndexedItem>? {
-        val uri=runCatching{URI(base)}.getOrNull()?:return null
-        if(SiteControls.key(base)!="dsysav.com" ||
+        if(com.asterion.videoflow.VideoSiteProfiles.selectedPublisher(base)!="dsysav.com" ||
             area !in setOf("ADULT","HENTAI","VIDEOS"))return null
-        val out=LinkedHashMap<String,IndexedItem>()
-        for(link in doc.select("a[href]").take(2000)){
-            val url=link.absUrl("href").substringBefore('#')
-            if(!safe(url)||!sameSite(base,url)||
-                !com.asterion.videoflow.VideoSiteProfiles.isVideoPage(url))
-                continue
-            val target=runCatching{URI(url)}.getOrNull()?:continue
-            if(SiteControls.key(url)!="dsysav.com" ||
-                !Regex("""^/en/watch$""").matches(target.path.orEmpty()) ||
-                !Regex("""^v=[A-Za-z0-9_-]{8,45}$""").matches(target.rawQuery.orEmpty()))
-                continue
-            val title=listOf(link.attr("title"),link.text(),
-                link.selectFirst("img[alt]")?.attr("alt").orEmpty(),
-                link.closest("article,.video-card,.card")
-                    ?.selectFirst("h2,h3,.title")?.text().orEmpty())
-                .map{it.trim().take(180)}
-                .firstOrNull{it.length>=3 && !IndexedMediaQuality.navigationTitle(it)}
-                ?: "DSYSAV watch "+target.rawQuery.substringAfter('=')
-            val poster=link.selectFirst("img")?.let{SitePreviewImage.best(it)}
-                ?.takeIf{SearchRanking.validUrl(it)}
-            out.putIfAbsent(url,IndexedItem(url,title,poster,base,area,
-                "video",clock,false))
-        }
-        return out.values.toList()
+        return AdultProviderListings.entries(doc,base,area,clock)
     }
 
     /** Validate BOTH browser routes, including the exception fallback.

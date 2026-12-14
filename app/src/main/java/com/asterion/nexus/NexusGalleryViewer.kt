@@ -108,9 +108,28 @@ internal fun NexusGalleryDialog(
     var selectedKey by rememberSaveable(initialKey){mutableStateOf(initialKey)}
     val at=items.indexOfFirst{it.key==selectedKey}
     if(at<0){
-        // Never replace an unavailable selected original by an unrelated
-        // file at the same numerical position after a catalogue refresh.
-        LaunchedEffect(selectedKey,loading){if(!loading)onClose()}
+        // Rotation can restore a swiped-to image many pages beyond the
+        // opening tile. Reload metadata until its exact key is found. Don't
+        // silently close at the first page or substitute a nearby image.
+        LaunchedEffect(selectedKey,loading,failed,hasMore,items.size){
+            if(!loading&&!failed&&hasMore)onMore()
+        }
+        androidx.compose.material3.AlertDialog(onDismissRequest=onClose,
+            title={Text(if(failed)"Gallery interrupted" else if(loading||hasMore)"Finding saved image" else "Image unavailable")},
+            text={
+                Text(when{
+                    failed->"The gallery could not be read. Retry to return to your original."
+                    loading||hasMore->"Checking saved locations without opening a different image."
+                    else->"The selected original was removed, changed, or is no longer available."
+                })
+            },confirmButton={
+                when{
+                    loading->CircularProgressIndicator(Modifier.size(22.dp),strokeWidth=2.dp)
+                    failed->TextButton(onClick=onRetry){Text("Retry")}
+                    hasMore->TextButton(onClick=onMore){Text("Continue")}
+                    else->TextButton(onClick=onClose){Text("Back to gallery")}
+                }
+            },dismissButton={if(loading||failed||hasMore)TextButton(onClick=onClose){Text("Cancel")}})
         return
     }
     var chrome by rememberSaveable { mutableStateOf(false) }

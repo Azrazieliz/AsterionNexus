@@ -12,9 +12,9 @@ import java.util.Locale
  * retain failures when an upstream site exposes only an age/JS shell.
  */
 internal object AdultProviderListings {
-    private val hosts=setOf("jav.guru","cums.net","archivebate.com")
+    private val hosts=setOf("jav.guru","cums.net","archivebate.com","javideo.net","xchina.co","dsysav.com")
 
-    private fun host(url:String)=runCatching {
+    private fun host(url:String)=VideoSiteProfiles.selectedPublisher(url)?:runCatching {
         URI(url).host.orEmpty().lowercase(Locale.ROOT).removePrefix("www.")
     }.getOrDefault("")
 
@@ -25,7 +25,10 @@ internal object AdultProviderListings {
         if(!SourceIndexParser.safe(candidate) ||
             !SourceIndexParser.sameSite(source,candidate))return false
         return when(host(source)) {
-            "jav.guru","cums.net" -> VideoSiteProfiles.isVideoPage(candidate)
+            "jav.guru","javideo.net","xchina.co","dsysav.com" ->
+                VideoSiteProfiles.selectedPublisher(source)==VideoSiteProfiles.selectedPublisher(candidate) &&
+                    VideoSiteProfiles.selectedIdentity(candidate)!=null
+            "cums.net" -> VideoSiteProfiles.isVideoPage(candidate)
             "archivebate.com" -> runCatching {
                 val path=URI(candidate).path.orEmpty()
                 Regex("""^/(?:u/)?watch/[0-9]{1,16}/?$""").matches(path)
@@ -49,8 +52,60 @@ internal object AdultProviderListings {
             .orEmpty()
     }
 
+    /**
+     * A title and poster can be different anchors or different approved
+     * regional aliases. Reunite them only on the exact post/watch identity,
+     * retaining the first observed address rather than inventing a canonical
+     * endpoint. Never credit a neighbouring video as the selected preview.
+     */
+    private fun selectedEntries(doc:Document,source:String,area:String,time:Long):List<IndexedItem>{
+        val results=LinkedHashMap<String,IndexedItem>()
+        val named=HashSet<String>()
+        val cardSelector="article,.post,.video-item,.video-card,.video-block,.video-thumb,"+
+            ".video-box,.thumb,.item,.card,.entry,.grid-item"
+        val excluded="aside,nav,footer,.ads,.advertisement,.sidebar,.related,.recommended,[data-ad]"
+        val parentKeys=java.util.IdentityHashMap<Element,String?>()
+        val anchors=doc.select("a[href]")
+        require(anchors.size<=10_000){"Publisher listing exceeds one review page; cursor retained"}
+        for(anchor in anchors){
+            if(anchor.closest(excluded)!=null)continue
+            val url=anchor.absUrl("href").substringBefore('#')
+            if(!isListingPage(source,url))continue
+            val key=VideoSiteProfiles.selectedIdentity(url)?:continue
+            val group=anchor.closest(cardSelector)?.takeIf{parent->
+                if(!parentKeys.containsKey(parent)){
+                    parentKeys[parent]=parent.select("a[href]").asSequence()
+                        .mapNotNull{VideoSiteProfiles.selectedIdentity(it.absUrl("href").substringBefore('#'))}
+                        .distinct().take(2).toList().singleOrNull()
+                }
+                parentKeys[parent]==key
+            }
+            val label=sequenceOf(anchor.attr("title"),anchor.text(),
+                anchor.selectFirst("img[alt]")?.attr("alt").orEmpty(),
+                group?.selectFirst("h1,h2,h3,h4,.entry-title,.video-title,.title")?.text().orEmpty())
+                .map{it.trim().take(180)}.firstOrNull{it.length>=3&&!IndexedMediaQuality.navigationTitle(it)}
+            val images=sequenceOf(anchor,group).filterNotNull().distinct().flatMap{it.select("img,video[poster]").asSequence()}
+                .filter{image->
+                    val owner=image.closest("a[href]")
+                    image.closest(excluded)==null && (owner==null ||
+                        VideoSiteProfiles.selectedIdentity(owner.absUrl("href").substringBefore('#'))==key)
+                }
+            val cover=images.mapNotNull{
+                if(it.tagName()=="img")SitePreviewImage.best(it) else it.absUrl("poster")
+            }.firstOrNull{SourceIndexParser.safe(it)}
+            val current=results[key]
+            val fallback=if(key.startsWith("dsysav.com:"))"DSYSAV watch "+key.substringAfter(':')
+                else key.substringBefore(':')+" · "+key.substringAfter(':')
+            val name=if(label!=null&&named.add(key))label else current?.title?:fallback
+            results[key]=IndexedItem(current?.url?:url,name,current?.preview?:cover,source,area,"video",time,false)
+            require(results.size<=5000){"Publisher listing needs a smaller review page; cursor retained"}
+        }
+        return results.values.toList()
+    }
+
     fun entries(doc:Document,source:String,area:String,time:Long):List<IndexedItem> {
         if(!owns(source,area))return emptyList()
+        if(VideoSiteProfiles.selectedPublisher(source)!=null)return selectedEntries(doc,source,area,time)
         val host=host(source)
         val selector=when(host){
             "jav.guru" ->

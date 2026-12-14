@@ -117,8 +117,14 @@ object BrowserPageFetch {
             }
         val selected4khd=com.azrael.galleryflow.SelectedAlbumScope.is4khdAlbum(url) ||
             com.azrael.galleryflow.SelectedAlbumScope.is4khdBridge(url)
-        fun stillSelected(address:String?)=!selected4khd || address!=null &&
-            com.azrael.galleryflow.SelectedAlbumScope.same4khdSelection(url,address)
+        val selectedWatch=com.asterion.videoflow.VideoSiteProfiles.selectedIdentity(url)
+        fun stillSelected(address:String?)=when{
+            selected4khd -> address!=null &&
+                com.azrael.galleryflow.SelectedAlbumScope.same4khdSelection(url,address)
+            selectedWatch!=null -> address!=null &&
+                com.asterion.videoflow.VideoSiteProfiles.sameSelectedItem(url,address)
+            else -> true
+        }
         val result=AtomicReference<String?>()
         val error=AtomicReference<String?>()
         val latch=CountDownLatch(1)
@@ -313,7 +319,7 @@ object BrowserPageFetch {
                 }
                 override fun onPageFinished(v:WebView,finished:String){
                     if(!stillSelected(finished)||!stillSelected(v.url)){
-                        error.set("4KHD opened a different article or bridge; select the original again")
+                        error.set("The publisher opened a different item. Select the original again.")
                         latch.countDown()
                         return
                     }
@@ -1366,7 +1372,7 @@ object BrowserPageFetch {
                                 JSONTokener(raw).nextValue() as? String
                             }.getOrNull()
                             if(!stillSelected(v.url)){
-                                error.set("4KHD changed the selected album while reading its original link")
+                                error.set("The publisher changed the selected item. Reopen its original page.")
                                 latch.countDown()
                                 return@evaluateJavascript
                             }
@@ -1537,7 +1543,7 @@ object BrowserPageFetch {
             }}
         }
         if(!completed)throw IllegalStateException(
-            "Browser page retrieval timed out: "+url+
+            "Browser page retrieval timed out: "+host+
             " [stage="+browserStage.get()+
             ",main_http="+mainFrameHttp.get()+
             ",elapsed_ms="+(android.os.SystemClock.elapsedRealtime()-startedAt)+"]")

@@ -110,21 +110,32 @@ object WebDiscovery {
     ):Boolean {
         val root=runCatching{URI(address)}.getOrNull()?:return false
         if(root.scheme!="https" ||
-            !VideoSiteProfiles.sameProvider(address,"https://dsysav.com/en") ||
+            VideoSiteProfiles.selectedPublisher(address)!="dsysav.com" ||
             root.userInfo!=null || root.port!=-1 ||
             root.rawQuery!=null || root.rawFragment!=null ||
             root.path.orEmpty().trimEnd('/')!="/en")return false
-        return document.select("a[href]").none{a->
-            val link=runCatching{
-                URI(document.location().ifBlank{address}).resolve(a.attr("href"))
-            }.getOrNull()
-            link?.scheme=="https" &&
-                VideoSiteProfiles.sameProvider(address,link.toString()) &&
-                link.userInfo==null && link.port==-1 &&
-                link.path=="/en/watch" && link.rawFragment==null &&
-                Regex("""v=[A-Za-z0-9_-]{8,45}""")
-                    .matches(link.rawQuery.orEmpty())
+        return com.azrael.pixivdumpsync.AdultProviderListings
+            .entries(document,address,"VIDEOS",0L).isEmpty()
+    }
+
+    private fun requirePublisherDestination(address:String,destination:String){
+        val publisher=VideoSiteProfiles.selectedPublisher(address)?:return
+        require(publisher==VideoSiteProfiles.selectedPublisher(destination) &&
+            (VideoSiteProfiles.selectedIdentity(address)==null ||
+                VideoSiteProfiles.sameSelectedItem(address,destination))){
+            "The site opened a different item. Choose the intended video from the listing."
         }
+    }
+
+    /** Use exactly the same card and alias rules as the persistent index.
+     * A selected watch is a single item, never a feed of its recommendations. */
+    internal fun selectedCatalog(address:String,document:Document):List<VideoHit>?{
+        if(VideoSiteProfiles.selectedPublisher(address)==null)return null
+        requirePublisherDestination(address,document.location())
+        if(VideoSiteProfiles.selectedIdentity(address)!=null)
+            return listOf(VideoHit(document.title().trim().take(180).ifBlank{"Selected video"},address))
+        return com.azrael.pixivdumpsync.AdultProviderListings.entries(document,address,"VIDEOS",0L)
+            .map{VideoHit(it.title,it.url,it.preview)}
     }
 
     private fun open(url:String,context:Context?=null):Document{
@@ -134,6 +145,7 @@ object WebDiscovery {
             require(isUrl(current) && VideoSiteProfiles.sameProvider(url,current)){
                 "Provider redirected outside its approved website"
             }
+            requirePublisherDestination(url,current)
             val response=Jsoup.connect(current)
                 .userAgent("Mozilla/5.0 (Linux; Android 17; Mobile) AppleWebKit/537.36 Chrome/131.0 Mobile Safari/537.36")
                 .timeout(14_000).followRedirects(false).maxBodySize(2_500_000)
@@ -275,6 +287,7 @@ object WebDiscovery {
     fun findOnPage(address:String,limit:Int=15):List<VideoHit> {
         require(isUrl(address)){"Invalid public HTTP(S) page"}
         val root=open(address)
+        selectedCatalog(address,root)?.let{return it.take(limit.coerceIn(1,350))}
         val origin=address
         val found=linkedMapOf<String,VideoHit>()
         fun add(raw:String,title:String){
@@ -304,7 +317,7 @@ object WebDiscovery {
     /** These sites embed unrelated media in page cards; only their verified
      * selected-item adapter may expose an original download. */
     internal fun requiresSelectedPlayerForListing(source:String):Boolean =
-        runCatching {
+        VideoSiteProfiles.selectedPublisher(source)!=null || runCatching {
             URI(source).host.orEmpty().lowercase().removePrefix("www.") in
                 setOf("archivebate.com","helloporn.com","hentaihaven.xxx",
                     "javideo.net")
@@ -316,9 +329,12 @@ object WebDiscovery {
         require(VideoSiteProfiles.sameProvider(root,address)){
             "Source pagination crossed providers"
         }
+        requirePublisherDestination(root,address)
         val doc=try{
             open(address,context)
         }catch(error:Exception){
+            if(error is java.util.concurrent.CancellationException ||
+                error is InterruptedException || Thread.currentThread().isInterrupted)throw error
             // Retry as an authenticated WebView only after the user connected
             // this exact site. Do not bypass access controls on public sources.
             if(context==null || (
@@ -328,12 +344,17 @@ object WebDiscovery {
             val html=com.azrael.pixivdumpsync.BrowserPageFetch.html(context,address)
             Jsoup.parse(html,address)
         }
-        val actual=URI(doc.location())
         require(VideoSiteProfiles.sameProvider(root,doc.location())){
             "Unexpected source redirect across provider domains"
         }
+        requirePublisherDestination(root,doc.location())
         val found=linkedMapOf<String,VideoHit>()
-        for(a in doc.select("a[href]").take(1500)){
+        val strict=selectedCatalog(address,doc)
+        if(strict!=null){
+            if(VideoSiteProfiles.selectedIdentity(address)!=null)return VideoPage(strict,null)
+            for(item in strict)found[item.url]=item
+        }
+        for(a in if(strict==null)doc.select("a[href]").take(1500) else emptyList()){
             if(!listingAnchorEligible(root,a))continue
             val url=normalize(a.absUrl("href"))?:continue
             val uri=URI(url)

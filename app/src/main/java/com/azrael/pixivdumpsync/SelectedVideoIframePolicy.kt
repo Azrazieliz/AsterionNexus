@@ -26,6 +26,10 @@ internal object SelectedVideoIframePolicy {
             source.userInfo!=null || target.userInfo!=null ||
             source.port!=-1 || target.port!=-1 ||
             target.fragment!=null || target.host.isNullOrBlank())return false
+        // Same host alone does not prove a redirect kept the selected work.
+        // Only existing first-party aliases for that very ID are eligible.
+        if(mainFrame && VideoSiteProfiles.selectedIdentity(parent)!=null)
+            return VideoSiteProfiles.sameSelectedItem(parent,child)
         if(host(source)==host(target))return true
         if(mainFrame)return false
         if(ArchivebateSelectedMedia.isSelectedEmbed(parent,child))return true

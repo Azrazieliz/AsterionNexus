@@ -59,7 +59,8 @@ internal object VideoHlsDispatch {
             // DSYSAV's first-party signed DASH chunks are short-lived;
             // initialize the retained Python transfer runtime BEFORE the
             // exact watch ID's API response signs original segments.
-            (host=="dsysav.com" && VideoSiteProfiles.isVideoPage(url))
+            (VideoSiteProfiles.selectedPublisher(url)=="dsysav.com" &&
+                VideoSiteProfiles.selectedIdentity(url)!=null)
     }
 
     /** Exact xChina article => same-ID first-party HLS only.
