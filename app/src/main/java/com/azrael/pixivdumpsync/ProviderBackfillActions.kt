@@ -45,6 +45,12 @@ object ProviderBackfillActions {
             Mp4SeriesSync.scanNow(a)
             return "Subscribed MP4Directs series scan requested"
         }
+        val creator=CreatorArchives.parseCreatorUrl(site.url)
+        if(creator!=null){
+            val queued=CreatorArchiveScheduler.backfill(a.applicationContext,creator)
+            return if(queued)"Older originals requested for this creator"
+                else "Follow the selected creator before requesting their archive"
+        }
         if(site.adapter=="generic"){
             val queued=SiteRunControl.start(a.applicationContext,site.url,site.area)
             return if(queued)"Historical originals queued for "+site.name
@@ -106,10 +112,6 @@ object ProviderBackfillActions {
         if(site.area=="BOOKS" && NovelEpubParser.supportedSeries(site.url)){
             NovelEpubService.enqueue(a,site.url,site.name)
             return "EPUB series historical extraction requested"
-        }
-        if(site.area=="CREATORS"){
-            CreatorArchiveScheduler.scanNow(a)
-            return "Creator archive check requested"
         }
         if(site.area=="ASSETS"){
             KoikatsuFollowing.ensure(a)

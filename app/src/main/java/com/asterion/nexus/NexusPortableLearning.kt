@@ -33,8 +33,9 @@ internal object NexusPortableLearning {
                          val approval:ByteArray?) {
         // Only parse an imported span roster *after* verifying both exact
         // hashes against the edition and both historical P-256 signatures.
-        private var authenticated: List<Span>? = null
-        val spans: List<Span> get() = checkNotNull(authenticated)
+        private var authenticated: Inventory? = null
+        val spans: List<Span> get() = checkNotNull(authenticated).spans
+        val references: Long get() = checkNotNull(authenticated).references
         fun bind(progressRow: JSONObject) {
             check(authenticated == null)
             authenticated = NexusPortableLearning.spans(progressRow)
@@ -78,13 +79,15 @@ internal object NexusPortableLearning {
     private fun digest(raw:ByteArray)=NexusGenesisInput.sha(raw)
     private fun hash(text:String)=NexusGenesisInput.hash(text)
     private fun rawHash(text:String):ByteArray=hash(text).chunked(2).map{it.toInt(16).toByte()}.toByteArray()
-    private fun spans(progress:JSONObject):List<Span> {
+    private data class Inventory(val spans:List<Span>,val references:Long)
+    private fun spans(progress:JSONObject):Inventory {
         val rows=progress.getJSONObject("checkpoint").getJSONObject("parameters")
         require(rows.length()>0)
-        val result=sortedMapOf<String,Span>();var total=0L
+        val result=sortedMapOf<String,Span>();var total=0L;var references=0L
         for(name in rows.keys())for(slot in listOf("tensor","first","second")){
             val parts=rows.getJSONObject(name).getJSONObject(slot).getJSONArray("nativeSpans")
             require(parts.length()>0)
+            references=Math.addExact(references,parts.length().toLong())
             for(i in 0 until parts.length()){
                 val row=parts.getJSONObject(i);fields(row,"sha256","nativeDigest","bytes")
                 val span=Span(hash(row.getString("sha256")),hash(row.getString("nativeDigest")),row.getLong("bytes"))
@@ -94,7 +97,7 @@ internal object NexusPortableLearning {
                 else require(old==span){"Conflicting native span descriptors"}
             }
         }
-        return result.values.toList()
+        return Inventory(result.values.toList(),references)
     }
     /** Refresh against the actual volume while writing. Charge only literal
      * runs slated for disk, block-rounded; sparse holes and hard links do
@@ -262,16 +265,15 @@ internal object NexusPortableLearning {
             }
         }
     }
-    // A hard link is only an immutable staging alias. The final job always
-    // receives independent, fully verified numerical files from native restore.
+    // Only immutable private payloads may be adopted. No existing source
+    // is opened for writing or chmod'd while decrypting an incoming stream.
+    // Mode is sealed after complete verification, before native adoption.
     private fun link(source:File,dest:File):Boolean{
         if(!Files.isRegularFile(source.toPath(),LinkOption.NOFOLLOW_LINKS))return false
         return try{
-            android.system.Os.chmod(source.path,256) // owner read only
             Files.createLink(dest.toPath(),source.toPath())
             true
-        }catch(_:android.system.ErrnoException){false}
-        catch(_:java.io.IOException){false}
+        }catch(_:java.io.IOException){false}
         catch(_:UnsupportedOperationException){false}
     }
     private fun inspectSlot(directory:File,packet:Packet,capsule:Boolean,budget:RestoreBudget){
@@ -402,6 +404,38 @@ internal object NexusPortableLearning {
     private fun retainedId(packet:Packet):String =
         digest(p.utf8("nexus.portable-learning-retained/1\n"+p.canonical(packet.metadata)))
 
+    /** A matching signed manifest can survive a killed import with a
+     * missing or damaged numerical entry. Repair only a private alias under
+     * this job; preserve an intact alias even if the vault is now damaged. */
+    private fun restoreAlias(base:File,vault:File,target:File,span:Span,budget:RestoreBudget){
+        val dst=spanFile(target,span)
+        if(intact(dst,span,budget))return
+        val source=spanFile(vault,span)
+        require(Files.isRegularFile(source.toPath(),LinkOption.NOFOLLOW_LINKS)){
+            "Restore the matching encrypted checkpoint to supply a missing optimizer span."
+        }
+        budget.write(4096)
+        val stage=Files.createTempDirectory(base.toPath(),"portable-repair-").toFile().canonicalFile
+        try{
+            val ready=spanFile(stage,span)
+            if(!link(source,ready)){
+                FileOutputStream(ready).use{out->
+                    source.inputStream().use{transfer(it,out,span,budget.signal,true,freshSpan=true,budget=budget)}
+                    out.fd.sync()
+                }
+            }
+            NexusCheckpointAdoption.repair(ready,dst){intact(it,span,budget)}
+            sync(target)
+        }finally{if(stage.exists())stage.deleteRecursively()}
+    }
+
+    internal fun branchGrant(unique:Long,references:Long):Long{
+        require(unique>0&&references>=unique)
+        // Native verifies each reference, even aliases of the same zero
+        // span. Only the storage census uses distinct content addresses.
+        return Math.addExact(100000L,Math.addExact(Math.multiplyExact(unique,8L),Math.multiplyExact(references,8L)))
+    }
+
     internal data class Prepared(val grant:JSONObject,val branches:Long)
     /** Caller already owns the learning lease. Only fixed names enter a fresh
      * job's sibling import directory; archive metadata never chooses a path. */
@@ -443,15 +477,23 @@ internal object NexusPortableLearning {
         require(bounded(file(target,"request.json"),NexusJournalWire.request).contentEquals(packet.request)&&
             bounded(file(target,"progress.json"),NexusJournalWire.progress).contentEquals(packet.progress))
         packet.approval?.let{require(bounded(file(target,"approval.json"),1 shl 20).contentEquals(it))}
-        val expected=packet.spans.map{"acquisition-span-${it.sha}"}.toSet()+setOf("request.json","progress.json")+
-            if(packet.approval!=null)setOf("approval.json")else emptySet()
-        require(target.list()?.toSet()==expected){"Portable recovery directory has unexpected contents"}
         val readBudget=RestoreBudget(c,base,signal)
-        for(span in packet.spans)spanFile(target,span).inputStream().use{transfer(it,null,span,signal,true,budget=readBudget)}
+        inspectSlot(target,packet,false,readBudget)
+        var privateSharing=true
+        for(span in packet.spans){
+            readBudget.tick()
+            restoreAlias(base,vault,target,span,readBudget)
+            val payload=spanFile(target,span)
+            try{android.system.Os.chmod(payload.path,256)} // 0400
+            catch(_:android.system.ErrnoException){privateSharing=false}
+        }
+        sync(target)
+        readBudget.tick()
         val grant=JSONObject().put("directory",target.absolutePath)
             .put("historicalSignerSha256",packet.metadata.getString("historicalSignerSha256"))
             .put("enrolledSignerSha256",digest(enrolledKey.encoded)).put("signaturesVerified",true)
             .put("signatureAlgorithm","SHA256withECDSA-P256")
-        return Prepared(grant,Math.addExact(100000L,packet.spans.size.toLong()*16L))
+        if(privateSharing)grant.put("spanPolicy","private-readonly-copy-on-write/1")
+        return Prepared(grant,branchGrant(packet.spans.size.toLong(),packet.references))
     }
 }

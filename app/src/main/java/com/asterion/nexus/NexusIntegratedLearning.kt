@@ -115,7 +115,7 @@ internal object NexusIntegratedLearning {
             reconcile(c,profile,signal)
             if(profile=="E07") for(role in NexusIntegratedExecutables.profiles.filter{it!="E07"}) {
                 signal.throwIfCanceled()
-                runCatching { reconcile(c,role,signal) }.onFailure { signal.throwIfCanceled() }
+                runCatching { reconcile(c,role,signal,allowCampaignBudget=false) }.onFailure { signal.throwIfCanceled() }
             }
         } catch(cancel:android.os.OperationCanceledException){throw cancel}
         catch(failure:Exception){
@@ -152,7 +152,7 @@ internal object NexusIntegratedLearning {
     fun reconcile(c: Context, profile: String, signal: CancellationSignal,
                   allowance:NexusPhoneBudget.Edition?=null,
                   expectedCheckpoint:String?=null,
-                  measured:NexusEditionEstimate.Basis?=null) {
+                  measured:NexusEditionEstimate.Basis?=null,allowCampaignBudget:Boolean=true) {
         val learned=checkpoint(c,profile)?:return
         require(learned.getBoolean("complete")&&learned.getString("profile")==profile)
         val digest=learned.getString("checkpointSha256")
@@ -177,7 +177,8 @@ internal object NexusIntegratedLearning {
                     }
                     return
                 }
-                val proposed=if(allowance==null)NexusImprovementCampaign.preparation(c,profile,learned,signal)else null
+                val proposed=if(allowance==null)
+                    NexusImprovementCampaign.preparation(c,profile,learned,signal,allowCampaignBudget)else null
                 val limits=allowance?:proposed?.limits?:NexusPhoneBudget.Edition(MAX_SOURCE,MAX_CANDIDATE)
                 val basis=measured?:proposed?.basis
                 val resolver=if(profile=="E07")null else NexusIntegratedExecutables.operationalJournal(c,"E07")

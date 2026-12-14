@@ -46,4 +46,11 @@ class NexusCheckpointAdoptionTest {
         assertTrue(runCatching{NexusCheckpointAdoption.inspect(source.parentFile!!){false}}.isFailure)
         assertTrue(correct(source))
     }
+
+    @Test fun repeatedOptimizerSpansBudgetEveryReferenceNotOnlyUniqueFiles(){
+        assertEquals(100032L,NexusPortableLearning.branchGrant(2,2))
+        assertTrue(NexusPortableLearning.branchGrant(2,500_000)>500_000)
+        assertTrue(runCatching{NexusPortableLearning.branchGrant(3,2)}.isFailure)
+        assertTrue(runCatching{NexusPortableLearning.branchGrant(3,Long.MAX_VALUE)}.isFailure)
+    }
 }

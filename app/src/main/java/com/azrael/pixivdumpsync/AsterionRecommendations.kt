@@ -211,7 +211,7 @@ object AsterionRecommendations {
                 c.addView(ui.action(a,if(isSaved)"FOLLOWING" else "FOLLOW & BACKFILL",!isSaved){
                     if(!CreatorArchiveStore.isSaved(a,creator)){
                         CreatorArchiveStore.set(a,creator,true)
-                        CreatorArchiveScheduler.scanNow(a)
+                        CreatorArchiveScheduler.backfill(a.applicationContext,creator)
                     }
                     refresh()
                 },ui.lp(a,8))

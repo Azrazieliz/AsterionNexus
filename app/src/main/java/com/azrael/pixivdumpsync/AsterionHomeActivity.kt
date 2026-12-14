@@ -289,6 +289,10 @@ class AsterionHomeActivity:Activity(){
     private fun toast(s:String)=Toast.makeText(this,s,Toast.LENGTH_LONG).show()
     override fun onCreate(savedInstanceState:Bundle?){
         super.onCreate(savedInstanceState)
+        if(intent?.action==Intent.ACTION_SEND){
+            startActivity(com.asterion.nexus.NexusSharedLink.forward(this,intent))
+            finish();return
+        }
         CrashDiagnostics.install(this)
         window.statusBarColor=theme.background
         window.navigationBarColor=theme.background
@@ -409,21 +413,14 @@ class AsterionHomeActivity:Activity(){
         setContentView(root)
         if(AppPower.enabled(this))BackfillStatusNotification.show(this)
         window.decorView.systemUiVisibility=0
-        when(intent?.action){
-            Intent.ACTION_SEND->intent.getStringExtra(Intent.EXTRA_TEXT)?.let{submitInput(it)}
-        }
         render()
         root.postDelayed({ AcquisitionBootstrap.start(applicationContext) }, 1100L)
     }
     override fun onNewIntent(next:Intent){
         super.onNewIntent(next)
         setIntent(next)
-        // When Downloader is already open, Android delivers shared video URLs
-        // to this existing task through onNewIntent, not onCreate. Without
-        // this branch the Share action silently does nothing and genuine
-        // owner-selected retries never reach VideoDb/VideoEngine.
-        if(next.action==Intent.ACTION_SEND) {
-            next.getStringExtra(Intent.EXTRA_TEXT)?.let{submitInput(it)}
+        if(next.action==Intent.ACTION_SEND){
+            startActivity(com.asterion.nexus.NexusSharedLink.forward(this,next))
             return
         }
         val requested=next.getStringExtra("asterion_page")

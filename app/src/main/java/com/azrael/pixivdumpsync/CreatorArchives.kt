@@ -297,8 +297,12 @@ object CreatorArchiveStore {
                 ?.copy(name=o.optString("name").take(180))
         }.distinctBy{it.url}
     }.getOrDefault(emptyList())
-    fun set(c:Context,creator:ArchiveCreator,enabled:Boolean){
-        val all=list(c).filterNot{it.url==creator.url}.toMutableList()
+    @Synchronized fun set(c:Context,creator:ArchiveCreator,enabled:Boolean){
+        require(CreatorArchives.parseCreatorUrl(creator.url)?.url==creator.url)
+        val previous=list(c)
+        if(previous.any{it.url==creator.url}!=enabled)
+            CreatorArchiveScheduler.membershipChanged(c,creator)
+        val all=previous.filterNot{it.url==creator.url}.toMutableList()
         if(enabled)all.add(creator)
         val a=JSONArray()
         all.forEach{a.put(JSONObject().put("host",it.host.name).put("service",it.service)

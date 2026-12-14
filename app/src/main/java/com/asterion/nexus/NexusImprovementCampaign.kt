@@ -286,7 +286,8 @@ internal object NexusImprovementCampaign {
 
     /** Automatic preparation must honor the same signed limit from every
      * entry point, including completed acquisition and opening the workspace. */
-    fun preparation(c:Context,profile:String,learned:JSONObject,signal:CancellationSignal):NexusEditionEstimate.Suggestion?{
+    fun preparation(c:Context,profile:String,learned:JSONObject,signal:CancellationSignal,
+                    allowCampaignBudget:Boolean):NexusEditionEstimate.Suggestion?{
         val grant=transaction(c,profile){_,row->
             val s=current(row)?:return@transaction null
             if(!matches(s,learned)||!s.has("preparationPeakBytes"))return@transaction null
@@ -294,6 +295,7 @@ internal object NexusImprovementCampaign {
             NexusCreatorSpans.range(s.getLong("preparationPeakBytes")) to
                 s.getJSONObject("origin").optString("interpreter").takeIf{it.isNotEmpty()}
         }?:return null
+        require(allowCampaignBudget){"Campaign preparation is waiting for its authorized foreground or charging worker."}
         val measured=NexusEditionEstimate.inspect(c,profile,learned.getString("checkpointSha256"),signal)
         require(measured.limits.peak<=grant.first){
             "The signed checkpoint needs more space than this campaign approved. Review edition preparation limits."

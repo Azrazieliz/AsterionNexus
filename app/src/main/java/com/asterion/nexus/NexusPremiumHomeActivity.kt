@@ -125,6 +125,14 @@ class NexusPremiumHomeActivity : ComponentActivity() {
         return super.onKeyDown(keyCode,event)
     }
     private var directDialog by mutableStateOf(false)
+    private val linkDraft by lazy{androidx.lifecycle.ViewModelProvider(this)[NexusLinkDraft::class.java]}
+    private fun closeLinkDraft(){linkDraft.address="";directDialog=false}
+    private fun reviewSharedLink(source:Intent){
+        linkDraft.address=NexusSharedLink.take(source)
+        directDialog=true
+        if(linkDraft.address.isBlank())android.widget.Toast.makeText(this,
+            "Choose one complete link to review. Nothing was added.",android.widget.Toast.LENGTH_LONG).show()
+    }
     private var category by mutableStateOf("All")
     private var activeSection by mutableStateOf("Home")
     private var cloudMedia by mutableStateOf(true)
@@ -205,7 +213,7 @@ class NexusPremiumHomeActivity : ComponentActivity() {
     internal var downloadHistoryRequested by mutableStateOf(false)
         private set
     private fun selectDownload(id:String?,history:Boolean=false){
-        directDialog=false
+        closeLinkDraft()
         focusedDirectDownload=id
         downloadHistoryRequested=id==null&&history
         downloadOpenVersion++
@@ -228,7 +236,7 @@ class NexusPremiumHomeActivity : ComponentActivity() {
     internal fun openRegisteredWebsite(site:IndexedSource){
         val module=AcquisitionModule.forAdaptiveArea(site.moduleArea)?:return
         if(!AdaptiveProviderActions.isRegistration(site.adapter))return
-        directDialog=false
+        closeLinkDraft()
         navigate(module.route)
         websiteFocus=NexusWebsiteOpen.key(site.url)
         websiteOpenVersion++
@@ -308,6 +316,7 @@ class NexusPremiumHomeActivity : ComponentActivity() {
             selectDownload(NexusDownloadNotice.selectedJob(intent),NexusDownloadNotice.opensHistory(intent))
             activeSection="Transfers";query="";showSearch=false
         }
+        if(savedInstanceState==null&&intent?.action==Intent.ACTION_SEND)reviewSharedLink(intent)
         if(savedInstanceState==null&&intent?.action==com.ailm.android.MainActivity.ACTION_OPEN_AUTOMATION)navigate("Activity")
         if(savedInstanceState==null&&intent?.action==NexusResearchReviewNotice.ACTION_OPEN_REVIEW){
             navigate("Review")
@@ -397,8 +406,10 @@ class NexusPremiumHomeActivity : ComponentActivity() {
                 }
                 if(coldLaunch&&activeSection=="Home"&&!directDialog)NexusColdOpen{coldLaunch=false}
                 if(directDialog)NexusAcquireDialog(
-                    onCancel={directDialog=false},
-                    onDownloads={id->directDialog=false;openDirectDownload(id)},
+                    initialAddress=linkDraft.address,
+                    onAddressChange={linkDraft.address=it},
+                    onCancel=::closeLinkDraft,
+                    onDownloads=::openDirectDownload,
                     onWebsite=::openAcceptedWebsite,
                     onRetained=::openRegisteredWebsite
                 )
@@ -437,6 +448,12 @@ class NexusPremiumHomeActivity : ComponentActivity() {
     override fun onNewIntent(intent:Intent){
         super.onNewIntent(intent)
         coldLaunch=false
+        if(intent.action==Intent.ACTION_SEND){
+            // Do not overwrite an in-flight submission or reuse its saved receipt.
+            if(directDialog)startActivity(NexusSharedLink.forward(this,intent))
+            else reviewSharedLink(intent)
+            return
+        }
         setIntent(intent)
         if(intent.action==NexusDownloadNotice.ACTION_OPEN){
             selectDownload(NexusDownloadNotice.selectedJob(intent),NexusDownloadNotice.opensHistory(intent))
@@ -1509,7 +1526,7 @@ internal object NexusWebsiteOpen {
 @Composable
 internal fun NexusAcquireDialog(onCancel:()->Unit,onDownloads:(String)->Unit,
                                onWebsite:(IndexedSource)->Unit,onRetained:(IndexedSource)->Unit,
-                               initialAddress:String=""){
+                               initialAddress:String="",onAddressChange:(String)->Unit={}){
     val activity=LocalContext.current as android.app.Activity
     val app=activity.applicationContext
     val jobScope=androidx.compose.runtime.rememberCoroutineScope()
@@ -1526,6 +1543,13 @@ internal fun NexusAcquireDialog(onCancel:()->Unit,onDownloads:(String)->Unit,
     var choosing by remember(selected){mutableStateOf(false)}
     val registerable=remember(selected){NexusWebsiteOpen.website(selected)}
     val route=remember(selected){NexusSelectedLink.plan(selected)}
+    val profile=remember(selected){NexusSharedLink.profile(selected)}
+    var owner by remember(profile){mutableStateOf<String?>(null)}
+    LaunchedEffect(profile){
+        if(profile?.pixiv==true)owner=withContext(Dispatchers.IO){
+            runCatching{NexusSharedLink.owner(app)}.getOrNull()
+        }
+    }
     var index by remember(selected){mutableStateOf(registerable!=null&&route.route==NexusSelectedLink.Route.UNSUPPORTED)}
     val website=registerable?.takeIf{index}
     var nativeResult by rememberSaveable{mutableStateOf<String?>(null)}
@@ -1577,11 +1601,29 @@ internal fun NexusAcquireDialog(onCancel:()->Unit,onDownloads:(String)->Unit,
                     modifier=Modifier.padding(top=10.dp)
                 ) else if(nativeResult!=null)Text(nativeResult.orEmpty()) else if(checkingKey==null){
                     OutlinedTextField(
-                        value=url,onValueChange={url=it;submitProblem=null;attempted=false},enabled=!submitting,
+                        value=url,onValueChange={url=it;onAddressChange(it);submitProblem=null;attempted=false},enabled=!submitting,
                         singleLine=true,label={Text("Item or website link")},isError=problem!=null,
                         modifier=Modifier.fillMaxWidth().padding(top=14.dp),
                         shape=RoundedCornerShape(12.dp)
                     )
+                    if(profile!=null){
+                        val pin=owner
+                        Text(if(profile.pixiv&&pin==null)"Connect Pixiv to save this artist."
+                            else profile.title+" · saving adds no new automatic checks or downloads.",
+                            style=MaterialTheme.typography.bodySmall)
+                        TextButton(enabled=!submitting&&(!profile.pixiv||pin!=null),onClick={
+                            submitting=true;submitProblem=null
+                            jobScope.launch{
+                                try{
+                                    nativeResult=withContext(Dispatchers.IO){
+                                        NexusSharedLink.save(app,selected,profile,pin)
+                                    }
+                                }catch(stop:kotlinx.coroutines.CancellationException){throw stop}
+                                catch(_:Exception){submitProblem="Could not confirm this profile. Check its source before retrying."}
+                                finally{submitting=false}
+                            }
+                        }){Text("Save profile without syncing")}
+                    }
                     if(registerable!=null&&route.route!=NexusSelectedLink.Route.UNSUPPORTED){
                         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
                             FilterChip(selected=!index,enabled=!submitting,onClick={index=false;module=null;submitProblem=null},

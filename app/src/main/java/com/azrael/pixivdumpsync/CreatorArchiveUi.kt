@@ -138,7 +138,7 @@ object CreatorArchiveUi {
                 c.addView(ui.text(a,CreatorArchiveScheduler.status(a,creator).take(170),
                     11f,ui.secondary),ui.lp(a,5))
                 val toggle=Switch(a).apply {
-                    text="Automatic updates"
+                    text="Queue new originals automatically"
                     setTextColor(ui.white)
                     isChecked=CreatorArchiveScheduler.enabled(a,creator)
                     setOnCheckedChangeListener{_,checked->
@@ -146,8 +146,16 @@ object CreatorArchiveUi {
                     }
                 }
                 c.addView(toggle,ui.lp(a,5))
+                c.addView(Switch(a).apply{
+                    text="Queue older originals automatically"
+                    setTextColor(ui.white)
+                    isChecked=CreatorArchiveScheduler.older(a,creator)
+                    setOnCheckedChangeListener{_,checked->
+                        CreatorArchiveScheduler.enableOlder(a,creator,checked)
+                    }
+                },ui.lp(a,5))
                 val progress=ui.text(a,"",11f,ui.secondary)
-                val sync=ui.action(a,"Sync this creator",true){}
+                val sync=ui.action(a,"Queue latest originals",true){}
                 sync.setOnClickListener{
                     sync.isEnabled=false;progress.text="Checking saved source preferences…"
                     CreatorArchiveScheduler.scanNow(a.applicationContext,creator){message->
@@ -158,7 +166,21 @@ object CreatorArchiveUi {
                         }
                     }
                 }
-                c.addView(sync,ui.lp(a,7));c.addView(progress,ui.lp(a,4))
+                c.addView(sync,ui.lp(a,7))
+                c.addView(ui.action(a,"Backfill this creator",false){
+                    progress.text="Requesting older originals for this creator…"
+                    CreatorArchiveScheduler.backfill(a.applicationContext,creator){message->
+                        a.runOnUiThread{
+                            if(!a.isFinishing&&!a.isDestroyed&&c.isAttachedToWindow)
+                                progress.text=message
+                        }
+                    }
+                },ui.lp(a,6))
+                c.addView(ui.action(a,"Stop manual requests",false){
+                    CreatorArchiveScheduler.stopRequests(a,creator)
+                    progress.text="Manual requests stopped. Already queued files remain in Downloads."
+                },ui.lp(a,6))
+                c.addView(progress,ui.lp(a,4))
                 c.addView(ui.action(a,"View posts",true){openCreator(creator,0)},ui.lp(a,7))
                 c.addView(ui.action(a,"Unfollow",false){
                     CreatorArchiveStore.set(a,creator,false)
@@ -184,7 +206,7 @@ object CreatorArchiveUi {
                 c.addView(ui.action(a,"Follow",false){
                     CreatorArchiveStore.set(a,creator,true)
                     renderSaved()
-                    status.text="Saved "+creator.name+"; periodic updates scheduled."
+                    status.text="Saved "+creator.name+". Choose new or older originals in Saved creators."
                 },ui.lp(a,5))
                 ui.appendTwoColumn(results,c)
             }

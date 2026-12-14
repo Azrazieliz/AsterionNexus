@@ -1438,8 +1438,8 @@ internal object NexusIntegratedExecutables {
 
     /** Reconcile existing trusted editions without requiring a user to import
      * them a second time. No ordinary Library file is adopted automatically. */
-    fun reconcile(c: Context, profile: String, signal: CancellationSignal): Revision? {
-        try{NexusIntegratedLearning.reconcile(c,profile,signal)}
+    fun reconcile(c: Context, profile: String, signal: CancellationSignal, allowCampaignBudget:Boolean=true): Revision? {
+        try{NexusIntegratedLearning.reconcile(c,profile,signal,allowCampaignBudget=allowCampaignBudget)}
         catch(cancel:android.os.OperationCanceledException){throw cancel}
         catch(failure:Exception){acquisition(c,profile)?.let{learning(c,profile,it.getString("job"),"learned",
             "New learned state preparation is pending. The previous usable state is retained.",it)}}

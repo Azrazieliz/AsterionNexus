@@ -26,4 +26,26 @@ class CreatorArchiveSchedulerTest {
         org.junit.Assert.assertEquals(all,CreatorArchiveScheduler.selectedCreators(all,null))
         org.junit.Assert.assertTrue(CreatorArchiveScheduler.selectedCreators(all,"https://kemono.cr/patreon/user/missing").isEmpty())
     }
+    @Test fun collidingLegacyCreatorKeysDoNotShareReceipts(){
+        val first=ArchiveCreator(CreatorArchiveHost.KEMONO,"gumroad","Aa","Artist")
+        val other=first.copy(id="BB")
+        org.junit.Assert.assertEquals(first.url.hashCode(),other.url.hashCode())
+        org.junit.Assert.assertNotEquals(CreatorArchiveScheduler.key(first),CreatorArchiveScheduler.key(other))
+        org.junit.Assert.assertNotEquals(CreatorArchiveScheduler.key(first),
+            CreatorArchiveScheduler.key(first.copy(host=CreatorArchiveHost.PAWCHIVE)))
+    }
+
+    @Test fun historyRequiresTheExactPredecessorIncludingAttachments(){
+        val creator=ArchiveCreator(CreatorArchiveHost.KEMONO,"gumroad","one","Artist")
+        val before=CreatorArchives.parsePage(
+            """[{"id":"same","file":{"path":"/aa/first.png"}}]""",creator)
+        val revised=CreatorArchives.parsePage(
+            """[{"id":"same","file":{"path":"/aa/replacement.png"}}]""",creator)
+        val original=CreatorArchiveScheduler.pageIdentity(before)
+        val changed=CreatorArchiveScheduler.pageIdentity(revised)
+        assertTrue(CreatorArchiveScheduler.resumable(50050L,original,original))
+        assertFalse(CreatorArchiveScheduler.resumable(50050L,original,changed))
+        assertFalse(CreatorArchiveScheduler.resumable(50L,null,original))
+        assertFalse(CreatorArchiveScheduler.resumable(49L,original,original))
+    }
 }
