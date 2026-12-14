@@ -314,7 +314,8 @@ Same consent actions, signature domains, canonical envelope and bounded IPC
 size as the original E04 exchange. Version 1 remains available as specified.
 Use `schema=asterion.control.library.e04-brief/2` for a staged take. The only
 additional body fields are `assets` and `placements` arrays, both non-empty
-except when a keyed camera uses no assets (both empty). The
+except when a keyed camera or an explicit Motion clock uses no assets
+(both empty). The
 owner must previously have shared each asset through `request_asset` under
 the same Control principal, project, project key, scope, engine/version,
 target and usage. No project transfer, raw Content URI, local filename,
@@ -394,6 +395,17 @@ line with the backdrop. Zero lead centers the subject. Target motion stays
 authored even through occlusion. The same trajectory and target keys are
 bound to every depth page and final projection. This is authored direction,
 not recognition, learned tracking, physics or a qualification claim.
+
+Version 2 may also add `motionClock="e04.shot/1"` to the body with at least
+one explicit K06 revision. With it, multiple Motion studies are permitted
+only under distinct namespaces and exact independently authorized pins.
+Source FPS, interval count, loop policy and transfer strength must agree.
+Overlapping observed cells must agree exactly. No extra inferred motion,
+implicit parent, conflicting revision or learned quality is admitted.
+Finite timing is sampled against the entire shot; exactly closed observations
+use their period. E04 aligns the actually emitted frames after the seam and
+before drawing constraints. One- and two-frame spans have no interior to
+retime. Older takes without this binding retain their prior window timing.
 
 Start with v1 constraints. Change editable to `nexus.e04-shot-list/2` and
 projection to `perspective-rigid-surface/1` if any surface is present, else

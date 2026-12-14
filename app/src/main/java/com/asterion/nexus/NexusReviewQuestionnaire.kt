@@ -86,8 +86,17 @@ internal class NexusReviewQuestionnaire(val profile:String,val edition:Boolean){
                     text("pitch","Note frequencies in Hz · in order")
                     text("samples","Note durations in samples · in order")
                 }
-                if(edition)text("expected","Independently transcribed phone IDs")
-                media("after","Reference WAV · 8 kHz stereo PCM16")
+                if(edition){
+                    text("expected","Independently transcribed phone IDs")
+                    text("foil","Contrasting words · same context, different meaning")
+                    text("alternate","Contrasting phone IDs · one changed sound")
+                    text("start","Wanted sound · start frame")
+                    text("end","Wanted sound · end frame, excluded")
+                    text("foilStart","Contrasting sound · start frame")
+                    text("foilEnd","Contrasting sound · end frame, excluded")
+                    media("rival","Contrasting WAV · stereo PCM16")
+                }
+                media("after",if(edition)"Wanted WAV · stereo PCM16" else "Reference WAV · 8 kHz stereo PCM16")
             }
             "E07"->{
                 if(edition){
@@ -199,7 +208,14 @@ internal class NexusReviewQuestionnaire(val profile:String,val edition:Boolean){
                     require(hz.size==duration.size&&duration.size==words("supply").size){"Each phone requires one pitch and duration"}
                     hz.indices.joinToString(" "){hz[it]+"/"+duration[it]}
                 }
-                if(edition)row+=v("expected")
+                if(edition){
+                    NexusVoiceReview.distinct(words("expected").map(String::toInt),words("alternate").map(String::toInt))
+                    val positive=join("start","end")
+                    val negative=join("foilStart","foilEnd")
+                    NexusVoiceReview.interval(positive);NexusVoiceReview.interval(negative)
+                    require(v("rival")!=v("after")&&!v("brief").equals(v("foil"),true)){"Use two different words and recordings"}
+                    row+=listOf(v("expected"),v("foil"),v("alternate"),positive,negative,v("rival"))
+                }
                 row+=v("after")
             }
             "E07"->{

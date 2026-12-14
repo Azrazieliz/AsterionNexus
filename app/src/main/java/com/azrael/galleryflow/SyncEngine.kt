@@ -666,7 +666,7 @@ class SyncEngine(private val context: Context) {
             }
             db.updateGalleryMeta(meta, mediaItems.size)
             // Metadata is read before downloading any gallery image.
-            val excluded = TagExclusions.firstBlocked(meta.tags, Prefs.effectiveExcludedTags(context, entity.entityId))
+            val excluded = TagExclusions.firstBlocked(meta.tags, Prefs.effectiveExcludedTags(context, entity))
             if (excluded != null) {
                 db.setGalleryState(meta.source, meta.stableId, TransferState.SKIPPED, "Excluded tag: $excluded")
                 stats.galleriesSkippedTags++
@@ -708,8 +708,9 @@ class SyncEngine(private val context: Context) {
                     for ((position, media) in batch) {
                         if (!SyncControl.checkpoint()) return false
                         db.upsertMedia(entity.entityId, media)
-                        val blockedPost = TagExclusions.firstBlocked(
-                            media.tags, Prefs.effectiveExcludedTags(context, entity.entityId))
+                        val exclusions = Prefs.effectiveExcludedTags(context,entity)
+                        val blockedPost = TagExclusions.firstBlocked(media.tags,exclusions)
+                            ?:TagExclusions.firstBlocked(meta.tags,exclusions)
                         if (blockedPost != null) {
                             val saved = db.media(media.source, media.stableId)
                             if (saved?.state != TransferState.COMPLETE ||

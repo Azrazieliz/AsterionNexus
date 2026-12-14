@@ -41,7 +41,7 @@ internal object NexusVoicePhrases {
         return JSONObject().put("language",locale).put("text",text).put("phones",JSONArray(phones)).put("notes",JSONArray(notes))
     }
     fun produce(c:Context,pin:NexusPrivateReviewSource.Binding,script:String,seed:String,gapMs:Int,character:JSONObject?,listening:Boolean,
-                signal:CancellationSignal,maximumWave:Long=256L shl 20,project:String?=null,progress:(String)->Unit)=store.learningLease(c,pin.profile){
+                signal:CancellationSignal,maximumWave:Long=256L shl 20,project:String?=null,permit:String?=null,progress:(String)->Unit)=store.learningLease(c,pin.profile){
         require(maximumWave in (1L shl 20)..(1L shl 32)){"Select a WAV limit between 1 and 4,096 MiB"}
         require(pin.kind=="integrated"&&pin.profile=="E06"&&gapMs in 0..5000&&seed.isNotBlank())
         require(p.utf8(script).size<=131072)
@@ -50,10 +50,21 @@ internal object NexusVoicePhrases {
         val reference=if(listening)lines.joinToString(" "){it.getString("text")}.also{
             NexusListeningReview.requireReference(it)
         }else null
-        val knowledge=NexusVisualKnowledge.production(c,"E06",listOfNotNull(character),signal)
+        val route=NexusMeasuredProduction.current(c,pin,permit)
+        if(route!=null){
+            require(lines.size==1&&character==null&&gapMs==0&&seed=="0"){
+                "Only a single fixed-seed phrase with its reviewed Knowledge is available here."
+            }
+            val first=lines.single()
+            require(first.getJSONArray("phones").length()>0||first.getString("language").isBlank()){
+                "For automatic speech supply the words only. A specific language requires its signed phone IDs."
+            }
+        }
+        val knowledge=route?.operators(c,signal)?:NexusVisualKnowledge.production(c,"E06",listOfNotNull(character),signal)
         val identity=JSONObject().put("revision",pin.revision).put("executable",pin.sha)
             .put("schema","nexus.vocal-phrases/1").put("scriptDigest",p.digest(script))
             .put("pauseMs",gapMs).put("seed",p.digest(seed)).put("knowledge",knowledge)
+        route?.mark(identity)
         if(!project.isNullOrBlank())identity.put("productionProject",project)
         val key=p.digest(identity)
         val dir=File(c.noBackupFilesDir,"nexus-voice-phrases/$key")
@@ -102,7 +113,7 @@ internal object NexusVoicePhrases {
                     progress("Phrase ${index+1} of ${lines.size} · $frames frames retained")
                     val checkpoint=AtomicFile(File(dir,"$index.json"))
                     val request=p.copy(line).put("mode","produce").put("knowledge",knowledge)
-                        .put("seed",JSONArray(p.digest("$key/$index").chunked(2).map{it.toInt(16)}))
+                        .put("seed",if(route==null)JSONArray(p.digest("$key/$index").chunked(2).map{it.toInt(16)})else JSONArray(List(32){0}))
                     val requestId=p.digest(request)
                     val prior=try{
                         checkpoint.openRead().use{
@@ -118,6 +129,7 @@ internal object NexusVoicePhrases {
                     val n=record.getJSONObject("timeline").getInt("end")
                     val count=record.getInt("channels")
                     require(n in 1..maximum&&count in 1..8&&record.getInt("sampleRate")==rate&&record.getString("revision")==pin.revision)
+                    if(route!=null)require(count==2&&rate in 8000..48000&&n>=128){"This vocal output falls outside the signed review conditions."}
                     if(index==0)channels=count
                     require(count==channels){"Vocal channel layout changed"}
                     val pause=if(index==0)0 else gap.toInt()
@@ -193,6 +205,7 @@ internal object NexusVoicePhrases {
             identity.put("chain",chain).put("phrases",records).put("frames",frames).put("sampleRate",rate)
                 .put("channels",channels).put("intelligibility","unverified").put("canonicalIdentity",JSONObject.NULL)
             if(reference!=null)identity.put("listeningReference",reference)
+            route?.check(c)
             NexusIntegratedResults.retainPhrases(c,pin,wave,identity,signal,project)
             // Cleanup follows durable retention. Only this run's private
             // windows are disposable. A stopped run reopens the same prefix.
@@ -207,9 +220,11 @@ internal fun NexusVoicePhraseEditor(activity:NexusArrangementActivity,pin:NexusP
     val c=activity.applicationContext
     val scope=rememberCoroutineScope()
     var script by remember{mutableStateOf("")}
-    var seed by remember{mutableStateOf("1")}
+    val permit=activity.intent.getStringExtra(NexusMeasuredProduction.EXTRA)
+    val measured=permit!=null
+    var seed by remember{mutableStateOf(if(measured)"0" else "1")}
     var listening by remember{mutableStateOf(false)}
-    var gap by remember{mutableStateOf("120")}
+    var gap by remember{mutableStateOf(if(measured)"0" else "120")}
     var maximum by remember{mutableStateOf("256")}
     var status by remember{mutableStateOf("")}
     var inventory by remember{mutableStateOf("")}
@@ -220,7 +235,7 @@ internal fun NexusVoicePhraseEditor(activity:NexusArrangementActivity,pin:NexusP
     DisposableEffect(pin.sha){onDispose{active?.cancel();inspect.cancel()}}
     LaunchedEffect(pin.sha){
         try{
-            characters=withContext(Dispatchers.IO){NexusVisualKnowledge.list(c,"E06")}
+            if(!measured)characters=withContext(Dispatchers.IO){NexusVisualKnowledge.list(c,"E06")}
             inventory=withContext(Dispatchers.IO){NexusVisualKnowledge.read(c,pin,inspect){native->
                 val info=JSONObject(native.request(JSONObject().put("method","nativeVoicePhrase").put("mode","inspect").put("expected",pin.revision).toString()))
                 val list=info.getJSONArray("inventory")
@@ -237,10 +252,13 @@ internal fun NexusVoicePhraseEditor(activity:NexusArrangementActivity,pin:NexusP
         Text("Voice phrases",style=MaterialTheme.typography.headlineSmall)
         Text("Enter one short phrase per line. For a pronunciation correction use language | words | phone IDs. Add a fourth field for singing with one Hz/samples pair per phone. Separate numbers and notes with spaces.")
         Text(inventory)
-        Text("Only listed languages and phones can be selected. A language label gives no assurance of intelligibility. Each line is synthesized separately with the chosen pause.")
-        OutlinedTextField(script,{script=it},enabled=idle,minLines=4,label={Text("Phrases")})
-        OutlinedTextField(gap,{gap=it.take(4)},enabled=idle,label={Text("Pause in milliseconds · 0–5000")})
-        OutlinedTextField(seed,{seed=it.take(128)},enabled=idle,label={Text("Seed")})
+        Text(if(measured)"Reviewed production: one stereo phrase, fixed seed 0 and only the reviewed Knowledge. Listen to check meaning, identity and performance. For a sequence or other controls, use the general edition." else
+            "Only listed languages and phones can be selected. A language label gives no assurance of intelligibility. Each line is synthesized separately with the chosen pause.")
+        OutlinedTextField(script,{script=it},enabled=idle,singleLine=measured,minLines=if(measured)1 else 4,label={Text(if(measured)"One phrase" else "Phrases")})
+        if(!measured){
+            OutlinedTextField(gap,{gap=it.take(4)},enabled=idle,label={Text("Pause in milliseconds · 0–5000")})
+            OutlinedTextField(seed,{seed=it.take(128)},enabled=idle,label={Text("Seed")})
+        }
         for(row in characters)Row{
             Checkbox(chosen===row,{chosen=if(it)row else null},enabled=idle)
             Text(NexusVisualKnowledge.label(row))
@@ -258,7 +276,7 @@ internal fun NexusVoicePhraseEditor(activity:NexusArrangementActivity,pin:NexusP
             scope.launch{
                 try{
                     withContext(Dispatchers.IO){
-                        NexusVoicePhrases.produce(c,pin,script,seed,gap.toInt(),chosen,listening,signal,checkNotNull(limit) shl 20,project=activity.intent.getStringExtra("project")){step->
+                        NexusVoicePhrases.produce(c,pin,script,seed,gap.toInt(),chosen,listening,signal,checkNotNull(limit) shl 20,project=activity.intent.getStringExtra("project"),permit=permit){step->
                             scope.launch(Dispatchers.Main){if(active===signal)status=step}
                         }
                     }

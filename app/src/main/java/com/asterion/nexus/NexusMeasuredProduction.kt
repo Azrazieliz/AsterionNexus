@@ -21,6 +21,10 @@ internal object NexusMeasuredProduction {
             "protect-light-and-unchanged-regions",NexusVisualReview.conditions)
         "E04"->Domain("Animation · silent camera and cuts","displayed-motion-and-continuity",
             "protect-timing-camera-coverage-and-regional-paths",NexusAnimationReview.conditions)
+        // Preserve the historical check name: old contracts are narrow
+        // too, but do not claim independent word discrimination.
+        "E06"->Domain("Voice · a single stereo phrase","delivered-vocal-path",
+            "aligned-phones-pitch-and-export",NexusVoiceReview.conditions)
         "E05"->Domain("Sound · priority development and reprise","delivered-arrangement-path",
             "protect-stereo-window-continuation-and-return",NexusSoundReview.conditions)
         "E09"->Domain("File Creator · new Illustration composition","issued-composition-usefulness",

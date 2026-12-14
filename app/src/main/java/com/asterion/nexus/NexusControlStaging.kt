@@ -110,7 +110,7 @@ internal class NexusControlStaging private constructor(
                 row.clean("license");row.clean("provenance");row.clean("profile")
                 require(assets.put(row.getString("delivery"),row)==null)
             }
-            require(assets.isNotEmpty()||shots.any{it.cameraKeys.isNotEmpty()})
+            require(assets.isNotEmpty()||shots.any{it.cameraKeys.isNotEmpty()}||body.opt("motionClock")==E04Take.MOTION_CLOCK)
             val places=body.getJSONArray("placements")
             val valid=shots.mapTo(hashSetOf()){it.id}
             val used=hashSetOf<String>()

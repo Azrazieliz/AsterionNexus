@@ -35,7 +35,8 @@ class MainActivity : Activity() {
     private val catalogPool=Executors.newSingleThreadExecutor()
     private var siteSource:String?=null
     private var shownRegistration:SourceEntity?=null
-    private var sourcePage=0
+    private var sourceKey:GalleryDb.DirectoryKey?=null
+    private var sourceFilter=""
     private var seek:GalleryDb.GallerySeek?=null
     @Volatile private var revision=0L
     private var validating=false
@@ -74,7 +75,11 @@ class MainActivity : Activity() {
             siteFilter=savedInstanceState.getString("site")
             siteSource=savedInstanceState.getString("provider")
             requestedSiteLayout=savedInstanceState.getString("layout")?:"auto"
-            sourcePage=savedInstanceState.getInt("sourcePage")
+            sourceFilter=savedInstanceState.getString("websites").orEmpty().take(180)
+            savedInstanceState.getString("web_key_id")?.let{id->
+                sourceKey=GalleryDb.DirectoryKey(savedInstanceState.getString("web_key_name").orEmpty(),
+                    savedInstanceState.getString("web_key_source").orEmpty(),id,savedInstanceState.getBoolean("web_key_previous"))
+            }
             pageOffset=savedInstanceState.getInt("scroll")
             directoryOffset=savedInstanceState.getInt("directory")
             libraryOffset=savedInstanceState.getInt("library")
@@ -131,7 +136,12 @@ class MainActivity : Activity() {
         state.putInt("scroll",scroller.scrollY)
         state.putInt("directory",directoryOffset)
         state.putInt("library",libraryOffset)
-        state.putInt("sourcePage",sourcePage)
+        if(sourceFilter.none{it in "?#@"})state.putString("websites",sourceFilter)
+        sourceKey?.takeIf{sourceFilter.none{it in "?#@"}&&it.name.length<=512&&it.id.length<=512&&
+            it.name.none{ch->ch in "?#@"}&&it.id.none{ch->ch in "?#@"}}?.let{key->
+            state.putString("web_key_id",key.id);state.putString("web_key_source",key.source)
+            state.putString("web_key_name",key.name);state.putBoolean("web_key_previous",key.previous)
+        }
         seek?.let{state.putString("album",it.id);state.putLong("stamp",it.stamp);state.putBoolean("newer",it.newer)}
         val pending=if(page==Page.DISCOVER)addressInput.text.toString() else draft
         // Signed URLs and account fragments are not retained in Android view state.
@@ -268,22 +278,23 @@ class MainActivity : Activity() {
             })
         }
 
-    private data class Snapshot(val rows:List<EntityRecord>,val selected:EntityRecord?,
+    private data class Snapshot(val directory:GalleryDb.DirectoryPage?,val selected:EntityRecord?,
         val cards:List<GalleryDb.GalleryCard>,val retries:Int)
 
     private fun renderLibrary(){
         val version=revision
         shownRegistration=null
         val chosen=siteFilter;val provider=siteSource;val boundary=seek
+        val filter=sourceFilter;val key=sourceKey
         panel.addView(ui.text(this,"Reading saved websites…",14f,ui.secondary),ui.lp(this,12))
         catalogPool.execute{
             if(version!=revision)return@execute
             val result=runCatching{GalleryDb(applicationContext).use{db->
                 db.seedCatalogOnce(applicationContext)
-                val all=db.listEntities()
-                val exact=chosen?.let{id->all.singleOrNull{it.entityId==id&&(provider==null||provider==it.source.wireName)}}
-                if(exact==null)Snapshot(all,null,emptyList(),0)
-                else Snapshot(emptyList(),exact,db.galleryCards(exact.entityId,PAGE+1,exact.source,boundary),
+                val exact=chosen?.let{id->db.registrations(id,provider).singleOrNull()}
+                if(chosen==null)Snapshot(db.directoryPage(filter,key,PAGE,ui.showPreviews(applicationContext)),null,emptyList(),0)
+                else if(exact==null)Snapshot(null,null,emptyList(),0)
+                else Snapshot(null,exact,db.galleryCards(exact.entityId,PAGE+1,exact.source,boundary),
                     db.retryCount(exact.source,exact.entityId))
             }}
             runOnUiThread{
@@ -297,7 +308,7 @@ class MainActivity : Activity() {
                             panel.addView(message("Website unavailable","The original source was removed or cannot be uniquely identified."))
                             panel.addView(ui.action(this,"All websites"){directory()})
                         }
-                        else->renderDirectory(data.rows)
+                        else->renderDirectory(checkNotNull(data.directory))
                     }
                 }.onFailure{
                     panel.addView(message("Saved websites unavailable","Could not read the local archive. No sources were changed."))
@@ -308,16 +319,39 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun renderDirectory(all:List<EntityRecord>){
-        heading("Saved websites",if(all.isEmpty())"" else "${all.size} registered · ${all.count{it.selected}} selected for bulk sync")
+    private fun renderDirectory(directory:GalleryDb.DirectoryPage){
+        val entities=directory.rows
+        heading("Saved websites",if(entities.isEmpty())"" else
+            "${entities.size} here · ${entities.count{it.selected}} selected for bulk sync on this page")
         panel.addView(buttonPair("Add a website","Transfers",{go(Page.DISCOVER)},{go(Page.TRANSFERS)}),ui.lp(this,0,10))
-        if(all.isEmpty()){
-            panel.addView(message("No websites yet","Add a creator page, image site or individual gallery."))
+        fun page(cursor:EntityRecord?,previous:Boolean=false){
+            sourceKey=cursor?.let{GalleryDb.DirectoryKey(it.displayName,it.source.wireName,it.entityId,previous)}
+            pageOffset=0;directoryOffset=0;renderCurrent()
+        }
+        val find=EditText(this).apply{
+            setSingleLine(true);setTextColor(ui.white);setHintTextColor(ui.secondary)
+            hint="Search saved names and websites";isSaveEnabled=false;minHeight=dp(48)
+            filters=arrayOf(android.text.InputFilter.LengthFilter(180))
+            setText(sourceFilter)
+            imeOptions=android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH
+            setOnEditorActionListener{_,action,_->
+                if(action==android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH){
+                    sourceFilter=text.toString().trim();page(null);true
+                }else false
+            }
+        }
+        panel.addView(find,ui.lp(this,0,8))
+        panel.addView(buttonPair("Find","All websites",{sourceFilter=find.text.toString().trim();page(null)},
+            {sourceFilter="";page(null)}),ui.lp(this,0,8))
+        if(entities.isEmpty()){
+            panel.addView(when{
+                sourceKey!=null->message("List changed","Use All websites to return to the beginning.")
+                sourceFilter.isNotBlank()->message("No matching websites","Try a shorter name or another domain.")
+                else->message("No websites yet","Add a creator page, image site or individual gallery.")
+            })
             return
         }
-        sourcePage=sourcePage.coerceIn(0,all.lastIndex/PAGE)
-        val entities=all.subList(sourcePage*PAGE,minOf(all.size,(sourcePage+1)*PAGE))
-        if(sourcePage>0)panel.addView(ui.action(this,"Previous websites"){sourcePage--;pageOffset=0;renderCurrent()})
+        if(directory.previous)panel.addView(ui.action(this,"Previous websites"){page(entities.first(),true)})
         entities.forEach { entity ->
             val domain = runCatching {
                 java.net.URI(entity.canonicalUrl).host.orEmpty().removePrefix("www.")
@@ -333,10 +367,28 @@ class MainActivity : Activity() {
                     seek=null;pageOffset=0;renderCurrent()
                 }
             }
-            tile.addView(ui.text(this@MainActivity, domain.take(1).uppercase(), 20f, ui.primary, true).apply {
-                gravity = Gravity.CENTER
-                background = ui.shape(this@MainActivity, ui.soft, 14, ui.soft)
-            }, LinearLayout.LayoutParams(dp(49), dp(49)))
+            directory.covers[entity.source to entity.entityId]?.let{cover->
+                val thumb=ImageView(this).apply{
+                    scaleType=ImageView.ScaleType.CENTER_CROP
+                    importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                    clipToOutline=true;visibility=View.GONE
+                    background=ui.shape(this@MainActivity,ui.soft,9)
+                }
+                tile.addView(thumb,LinearLayout.LayoutParams(dp(62),dp(74)))
+                val version=revision
+                thumbnailPool.execute{
+                    val image=runCatching{
+                        val uri=Uri.parse(cover)
+                        check(uri.scheme=="content"&&uri.authority==android.provider.MediaStore.AUTHORITY)
+                        if(ui.showPreviews(applicationContext))contentResolver.loadThumbnail(uri,Size(168,202),null)else null
+                    }.getOrNull()
+                    if(image!=null)runOnUiThread{
+                        if(!isFinishing&&!isDestroyed&&version==revision&&thumb.isAttachedToWindow&&ui.showPreviews(this)){
+                            thumb.setImageBitmap(image);thumb.visibility=View.VISIBLE
+                        }
+                    }
+                }
+            }
             val content = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 setPadding(dp(12), 0, dp(6), 0)
@@ -355,7 +407,23 @@ class MainActivity : Activity() {
             tile.addView(ui.text(this@MainActivity, "›", 27f, ui.primary))
             panel.addView(tile, ui.lp(this@MainActivity, 0, 10))
         }
-        if((sourcePage+1)*PAGE<all.size)panel.addView(ui.action(this,"Next websites"){sourcePage++;pageOffset=0;renderCurrent()})
+        if(directory.next)panel.addView(ui.action(this,"Next websites"){page(entities.last())})
+        val totals=ui.action(this,"Count all registered websites"){}
+        totals.setOnClickListener{
+            val version=revision
+            totals.isEnabled=false;totals.text="Counting registered websites…"
+            catalogPool.execute{
+                val count=runCatching{GalleryDb(applicationContext).use{it.directoryTotals()}}.getOrNull()
+                runOnUiThread{
+                    if(!isFinishing&&!isDestroyed&&version==revision&&totals.isAttachedToWindow){
+                        totals.isEnabled=true
+                        totals.text=if(count==null)"Count unavailable · Retry"
+                            else "${count.first} registered · ${count.second} selected overall"
+                    }
+                }
+            }
+        }
+        panel.addView(totals,ui.lp(this,6))
     }
 
     private fun renderDetail(entity:EntityRecord,data:Snapshot){
@@ -367,7 +435,7 @@ class MainActivity : Activity() {
         card.addView(buttonPair("Sync now", "Backfill",
             { startSync(SyncMode.LIVE) }, { startSync(SyncMode.BACKFILL) }))
         card.addView(ui.action(this@MainActivity, "Block tags for this website") {
-            showSiteExcludedTagsDialog(entity.entityId)
+            showSiteExcludedTagsDialog(GalleryRequestScope.saved(entity))
         }, ui.lp(this@MainActivity, 10))
         card.addView(switched("Include in bulk sync", entity.selected) {
             GalleryDb(this).use { db -> db.setSelected(entity.source, entity.entityId, it) }
@@ -544,7 +612,7 @@ class MainActivity : Activity() {
                         discovered.copy(kind = if (layout == "auto") discovered.kind else layout)
                     else discovered
                     val requested=if("://" in raw)raw else "https://"+raw
-                    check(SiteControls.sameRegistration(requested,configured.canonicalUrl)){
+                    check(GalleryRequestScope.sameSelection(requested,configured)){
                         "This address would save a different page. Open the exact website or gallery instead."
                     }
                     check(revision==version&&!isFinishing&&!isDestroyed){"Website selection changed"}
@@ -619,10 +687,10 @@ class MainActivity : Activity() {
             showExcludedTagsDialog()
         })
         filters.addView(ui.action(this@MainActivity, "Edit current website tags") {
-            val id = siteFilter
-            if (id == null) Toast.makeText(this,
-                "Open a website from the Library first.", Toast.LENGTH_LONG).show()
-            else showSiteExcludedTagsDialog(id)
+            val site=shownRegistration
+            if(site==null||site.stableId!=siteFilter||site.source.wireName!=siteSource)Toast.makeText(this,
+                "Reopen the website from the Library first.",Toast.LENGTH_LONG).show()
+            else showSiteExcludedTagsDialog(site)
         }, ui.lp(this@MainActivity, 10))
         panel.addView(filters)
         section("Cloud backup")
@@ -644,7 +712,7 @@ class MainActivity : Activity() {
         section("Data portability")
         val files = ui.card(this@MainActivity)
         files.addView(ui.text(this@MainActivity, "Catalog and backup", 18f, ui.white, true))
-        files.addView(ui.text(this@MainActivity, "Restore website settings from Kyora or export your catalog.",
+        files.addView(ui.text(this@MainActivity, "Review previous Kyora sources or export your catalog. Imported sites start paused.",
             13f, ui.secondary), ui.lp(this@MainActivity, 7, 13))
         files.addView(ui.action(this@MainActivity, "Import previous Kyora sources") {
             startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT)
@@ -656,21 +724,28 @@ class MainActivity : Activity() {
         panel.addView(files)
     }
 
-    private fun showSiteExcludedTagsDialog(entityId: String) {
+    private fun showSiteExcludedTagsDialog(site:SourceEntity) {
         val editor = EditText(this).apply {
-            setText(Prefs.siteExcludedTags(this@MainActivity, entityId))
+            setText(Prefs.siteExcludedTags(this@MainActivity,site))
             hint = "One exact post/gallery tag per line"
             minLines = 6
             gravity = Gravity.TOP
         }
         AlertDialog.Builder(this)
-            .setTitle("Exclude tags for this site only")
+            .setTitle("Block tags · "+site.displayName)
             .setMessage("Matching source and gallery tags are excluded. Global exclusions also apply. Previously downloaded images are not deleted.")
             .setView(editor)
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Save") { _, _ ->
-                Prefs.setSiteExcludedTags(this, entityId, editor.text.toString())
-                Toast.makeText(this, "Site-specific tags saved", Toast.LENGTH_SHORT).show()
+                val text=editor.text.toString()
+                val version=revision
+                catalogPool.execute{
+                    val saved=runCatching{Prefs.setSiteExcludedTags(applicationContext,site,text)}.getOrDefault(false)
+                    runOnUiThread{
+                        if(!isFinishing&&!isDestroyed&&version==revision)
+                            Toast.makeText(this,if(saved)"Website filters saved" else "Check the saved website and try again.",Toast.LENGTH_LONG).show()
+                    }
+                }
             }.show()
     }
 
@@ -701,7 +776,7 @@ class MainActivity : Activity() {
         if (requestCode != 708 || resultCode != Activity.RESULT_OK) return
         LegacySourceReview.start(this,data){
             siteFilter=null;siteSource=null;shownRegistration=null;seek=null
-            sourcePage=0;libraryOffset=0;directoryOffset=0
+            sourceKey=null;sourceFilter="";libraryOffset=0;directoryOffset=0
             go(Page.LIBRARY)
         }
     }
@@ -726,12 +801,11 @@ class MainActivity : Activity() {
         catalogPool.execute{
             val eligible=runCatching{
                 GalleryDb(applicationContext).use{db->
-                    val all=db.listEntities()
                     if(target!=null){
                         val shown=checkNotNull(displayed)
-                        GalleryRequestScope.exact(all,target,SiteControls.key(shown.canonicalUrl),provider)
+                        GalleryRequestScope.exact(db.registrations(target,provider),target,SiteControls.key(shown.canonicalUrl),provider)
                             ?.takeIf{it.canonicalUrl==shown.canonicalUrl&&it.kind==shown.kind}
-                    }else all.firstOrNull { entity->
+                    }else db.firstSelected { entity->
                         entity.selected&&when(mode){
                             SyncMode.LIVE->entity.liveEnabled&&SiteControls.sync(applicationContext,entity.canonicalUrl)
                             SyncMode.BACKFILL->SiteControls.backfill(applicationContext,entity.canonicalUrl)

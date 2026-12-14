@@ -172,6 +172,13 @@ internal object NexusPhoneReview {
                 val sha=row.getString(name)
                 require(p.sha.matches(sha)&&sha !in excluded){"A selected reference overlaps learning or earlier comparisons"}
             }
+            if(profile=="E06"&&row.has("contrast")){
+                val pair=row.getJSONObject("contrast")
+                val foil=pair.getString("text")
+                val keys=listOf(pair.getString("source"),pair.getJSONObject("wave").getString("pcm"),p.digest(foil),
+                    p.digest(foil.trim().lowercase().replace(Regex("\\s+")," ")))
+                require(keys.all{p.sha.matches(it)&&it !in excluded}){"Contrasting recording overlaps exposed material."}
+            }
             if(profile=="E01"||profile=="E02"){
                 fun seal(sha:String,field:String){
                     require(p.sha.matches(sha)&&sha !in excluded){"A selected image overlaps learning or earlier comparisons"}
@@ -304,13 +311,21 @@ internal object NexusPhoneReview {
         val inputMaximum=if(whole&&pin.profile=="E08")minOf(NexusIdentificationEvidence.maximum(c,pin,signal),
             NexusIdentificationEvidence.maximum(c,base,signal))else null
         val composition=if(whole&&pin.profile=="E09")q.getJSONObject("edition").getJSONObject("composition")else null
+        val voice=if(whole&&pin.profile=="E06"){
+            val before=NexusVoiceReview.inspect(c,base,signal)
+            val after=NexusVoiceReview.inspect(c,pin,signal)
+            require(before.getInt("sampleRate")==after.getInt("sampleRate")){"Both vocal editions must share a signed reference clock"}
+            before to after
+        }else null
         val rows=if(composition!=null)NexusSealedCases.compositions(c,pin,text,files,signal,chosen)
             else if(writing)NexusWritingReview.originals(text,textLimit)
-            else if(pin.profile=="E07")originals(text) else NexusSealedCases.originals(c,pin.profile,text,files,signal,whole,chosen,inputMaximum)
+            else if(pin.profile=="E07")originals(text) else NexusSealedCases.originals(c,pin.profile,text,files,signal,whole,chosen,inputMaximum,voice?.first?.getInt("sampleRate"))
+        if(voice!=null)NexusVoiceReview.verify(rows,voice.first,voice.second)
         if(inputMaximum!=null)NexusIdentificationReview.verify(rows,q.getJSONObject("edition"))
         protectCases(pin.profile,rows,history,true)
         val pages=rows.rows().count{it.has("media")}
-        val pcmBytes=rows.rows().fold(0L){total,row->Math.addExact(total,row.optLong("pcmBytes",0L))}
+        val pcmBytes=rows.rows().fold(0L){total,row->Math.addExact(total,
+            Math.addExact(row.optLong("pcmBytes",0L),row.optJSONObject("contrast")?.getLong("pcmBytes")?:0L))}
         val apngBytes=rows.rows().fold(0L){total,row->Math.addExact(total,row.optLong("apngBytes",0L))}
         val animation=if(whole&&pin.profile=="E04")NexusAnimationReview.allowance(c,base,pin,rows,signal) else null
         // One new signed composition is retained per arm. Do not allocate
@@ -342,7 +357,7 @@ internal object NexusPhoneReview {
         val fileReads=Math.multiplyExact(Math.addExact(pin.bytes,base.bytes),Math.multiplyExact(6L,units))
         val originals=if(inputMaximum==null)0L else rows.rows().fold(0L){sum,row->Math.addExact(sum,row.getJSONObject("original").getLong("size"))}
         val mediaReads=Math.addExact(Math.multiplyExact(4L,originals),
-            Math.addExact(Math.multiplyExact(2L,pcmBytes),Math.multiplyExact(8L,apngBytes)))
+            Math.addExact(Math.multiplyExact(if(voice==null)2L else 3L,pcmBytes),Math.multiplyExact(8L,apngBytes)))
         val reads=Math.addExact(Math.addExact(128*MIB+pages*2*MIB,mediaReads),Math.addExact(fileReads,Math.addExact(compositionReads,canvas?.reads?:textLimit)))
         val work=Math.addExact(Math.addExact(Math.multiplyExact(16_000_000_000L,units),Math.multiplyExact(reads,32L)),Math.multiplyExact(8192L,pcmBytes))
         val limits=JSONObject().put("work",Math.addExact(work,animation?.observationWork?:0L)).put("read_bytes",reads).put("memory_bytes",memory)
@@ -873,7 +888,7 @@ internal fun NexusPhoneReviewUi(pin:NexusPrivateReviewSource.Binding,refresh:sus
         else if(whole&&profile=="E08")NexusIdentificationReview.guide
         else if(whole&&profile=="E04")NexusAnimationReview.guide
         else if(whole&&profile=="E05")NexusSoundReview.guide
-        else if(whole&&profile=="E06")"Family ⇥ original request ⇥ expected words ⇥ supplied phone IDs ⇥ notes in Hz/samples ⇥ expected phone IDs ⇥ WAV name. Include automatic speech (blank supplied IDs), corrected speech and singing. Use 8 kHz stereo PCM16."
+        else if(whole&&profile=="E06")NexusVoiceReview.guide
         else NexusSealedCases.guide(profile))
     Text(when(profile){
         "E01","E02"->if(whole)"Use 12 independent families each for creation and protected edits, opaque frames of at least one megapixel. Both BEFORE and AFTER must come from the untouched holdout roster. The signed PNG and the entire progressive raster are measured. No scene markup, repair or artistic acceptance."
@@ -882,7 +897,7 @@ internal fun NexusPhoneReviewUi(pin:NexusPrivateReviewSource.Binding,refresh:sus
         "E04"->if(whole)"Select complete independent APNGs matching the signed frame size, one play at the requested fps. Reviews every frame’s appearance and trajectory, including camera changes. Not identity, contacts or inferred depth."
             else "Use total travel or start with ‘path ’ and supply a cumulative x y offset after each transition, separated by /. Use fractions of the frame from the first position. Each format needs 12 independent families. This measures screen motion."
         "E05"->"Compares the exported WAV, pitch-class movement, accents and recurrence. This review includes the priority arrangement policy at seed 0, not global search or subjective musical intent."
-        "E06"->"Include both speech and singing. Acoustic checks do not certify words or speaker identity."
+        "E06"->if(whole)NexusVoiceReview.directions else "Include both speech and singing. Acoustic checks do not certify words or speaker identity."
         "E07"->if(whole)"Use long reports (at least 1,024 non-repeated prose characters) and protected revisions. Request standalone A < B lines between successive events, with first < last in the conclusion. A revision inserts an event between the chosen pair and keeps an exact clause. Separate controls still need entailed, contradicted and unknown. This checks controlled chronology, not unrestricted literary or semantic quality."
             else "Requires no loss of a correct answer and compares half Brier loss."
         "E08"->if(whole)"Use original images, not crops from the Character roster. Cover each approved Character, unfamiliar out-of-roster subjects, and scenes containing several subjects. Label all visible cells left to right from the top of the original image. Use a different symbol per subject. Whole-image appearance comparisons are not proof of identity or calibration."
@@ -891,6 +906,30 @@ internal fun NexusPhoneReviewUi(pin:NexusPrivateReviewSource.Binding,refresh:sus
             else "Include a relational assertion for each chosen Knowledge kind. Checks proposals, not downstream Knowledge behavior."
         else->error("Unavailable qualification")
     })
+    if(whole&&profile=="E06"){
+        var voiceClock by remember(pin.sha){mutableStateOf("")}
+        TextButton(enabled=active==null,onClick={
+            val signal=CancellationSignal()
+            active=signal
+            scope.launch{
+                try{
+                    voiceClock=withContext(Dispatchers.IO){
+                        val info=NexusVoiceReview.inspect(c,pin,signal)
+                        val inventory=info.getJSONArray("inventory")
+                        "Stereo PCM16 at "+info.getInt("sampleRate")+" Hz · candidate phone inventory · "+
+                            (0 until inventory.length()).joinToString(" · "){i->
+                                val entry=inventory.getJSONObject(i)
+                                entry.getString("language")+" "+entry.getInt("id")+" "+entry.getString("symbol")
+                            }
+                    }
+                }catch(e:CancellationException){throw e}
+                catch(e:Exception){message=e.message?:"Could not read the signed vocal clock"}
+                finally{active=null}
+            }
+        }){Text("Show signed sample clock and phone IDs")}
+        if(voiceClock.isNotBlank())Text(voiceClock)
+        Text("This reads the inventory only. The earlier edition must agree on every reviewed sound and sample rate.")
+    }
     if(!draft.bulk)NexusReviewCaseBuilder(profile,draft,active==null)
     else{
     OutlinedButton(enabled=active==null,onClick={sheet.launch(arrayOf("text/*","application/octet-stream"))}){
@@ -944,7 +983,7 @@ internal fun NexusPhoneReviewUi(pin:NexusPrivateReviewSource.Binding,refresh:sus
     if(projection!=null)Text(projection)
     OutlinedTextField(memory,{if(it.length<=7&&it.all(Char::isDigit))memory=it},enabled=active==null,
         label={Text("Memory limit per step · MiB")})
-    Text("By approving I confirm these references are permitted for independent review and separate from learning and development. Freeze now, before either arm runs. Cases retire before observation. Two runs per row (four for a changed interpreter or Knowledge set) plus eight ledger or recovery steps. Per step: 16 MiB output, reads up to six times both files plus 128 MiB and 2 MiB per media row plus twice the sealed PCM bytes, 16 billion work units plus 32 per authorized read byte and 8192 per PCM byte.")
+    Text("By approving I confirm these references are permitted for independent review and separate from learning and development. Freeze now, before either arm runs. Cases retire before observation. Two runs per row (four for a changed interpreter or Knowledge set) plus eight ledger or recovery steps. Per step: 16 MiB output, reads up to six times both files plus 128 MiB and 2 MiB per media row plus twice the sealed PCM bytes (three times for paired vocal references), 16 billion work units plus 32 per authorized read byte and 8192 per PCM byte.")
     if(whole){
         Text("Also check production history after activation")
         Switch(checked=monitorProduction,onCheckedChange={monitorProduction=it},enabled=active==null)

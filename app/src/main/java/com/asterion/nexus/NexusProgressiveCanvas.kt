@@ -6,6 +6,7 @@ import android.graphics.BitmapRegionDecoder
 import android.graphics.Rect
 import android.net.Uri
 import android.os.CancellationSignal
+import android.util.AtomicFile
 import org.asterion.runtime.NativePackage
 import org.json.JSONArray
 import org.json.JSONObject
@@ -447,6 +448,43 @@ internal object NexusProgressiveCanvas {
         require(dir.isDirectory||dir.mkdirs()||dir.isDirectory)
         RandomAccessFile(File(dir,"lock"),"rw").use{lock->
             (lock.channel.tryLock()?:error("This canvas is already running")).use{
+                val publish=AtomicFile(File(dir,"canvas-publication.signed"))
+                val output=File(dir,"output.png")
+                val windows=File(dir,"windows")
+                fun releaseCompletedDraft(){
+                    if(windows.exists()&&windows.canonicalFile==windows&&windows.isFile)
+                        RandomAccessFile(windows,"rw").use{it.setLength(0)}
+                    for(name in listOf("level-0.rgba","level-1.rgba","base.rgba","output.png")){
+                        val file=File(dir,name)
+                        if(file.exists()&&file.canonicalFile==file&&file.isFile)file.delete()
+                    }
+                }
+                if(measurement==null)NexusPhoneReview.load(publish)?.let{sealed->
+                    require(sealed.getString("schema")=="nexus.canvas-publication/1"&&sealed.getString("work")==workId)
+                    val retained=sealed.getJSONObject("record")
+                    require(retained.getString("canvasWork")==workId)
+                    val extent=sealed.getLong("bytes")
+                    val finished=output.isFile&&output.canonicalFile==output&&output.length()==extent
+                    val resumable=windows.isFile&&windows.canonicalFile==windows&&windows.length()>0
+                    route?.check(c)
+                    if(NexusIntegratedResults.recoverCanvasCapture(c,pin,retained,extent,finished||resumable,signal,project)){
+                        releaseCompletedDraft()
+                        retained.optJSONObject("review")?.let{review?.invoke(it)}
+                        progress("Recovered the exact retained PNG")
+                        return
+                    }
+                    if(finished){
+                        NexusIntegratedResults.retainCanvas(c,pin,output,retained,signal,project)
+                        releaseCompletedDraft()
+                        retained.optJSONObject("review")?.let{review?.invoke(it)}
+                        progress("Recovered the exact retained PNG")
+                        return
+                    }
+                    if(output.exists())require(resumable&&output.canonicalFile==output&&output.isFile&&
+                        output.length()<extent&&output.delete()){"The private Canvas draft changed"}
+                    // If a crash lost disposable encoded bytes, the exact
+                    // recorded window journal remains the source of a new PNG.
+                }
                 if(approved!=null)approved.admit(dir,0L,oneCopy) else require(dir.usableSpace>width.toLong()*height*32+(64L shl 20)){"Insufficient working space for the canvas and its journal"}
                 NexusVisualKnowledge.read(c,pin,signal){native->
                     fun request(mode:String)=JSONObject().put("method","nativeCanvas").put("mode",mode).put("expected",pin.revision)
@@ -519,7 +557,7 @@ internal object NexusProgressiveCanvas {
                         require(r.getString("revision")==pin.revision&&r.getInt("width")==tw&&r.getInt("height")==th)
                         return rgba(r.getString("rgba"))
                     }
-                    RandomAccessFile(File(dir,"windows"),"rw").use{f->
+                    RandomAccessFile(windows,"rw").use{f->
                         val journal=Journal(f,tw*th*4,signal){index->
                             if(approved!=null){
                                 require(index<approved.windows){"Canvas window allowance exhausted"}
@@ -607,15 +645,17 @@ internal object NexusProgressiveCanvas {
                             if(source!=null)require(observation.getJSONObject("regime").getLong("changedProtectedPixels")==0L){
                                 "The observed output changed protected source pixels"
                             }
-                            val target=File(dir,"output.png")
+                            val target=output
                             val sha=png(layer,target,signal,approved?.output?:(256L shl 20))
                             val bounds=BitmapFactory.Options().apply{inJustDecodeBounds=true}
                             BitmapFactory.decodeFile(target.path,bounds)
                             require(bounds.outWidth==width&&bounds.outHeight==height)
                             signal.throwIfCanceled()
                             route?.check(c)
-                            NexusIntegratedResults.retainCanvas(c,pin,target,record.put("levels",levels).put("window",spec)
-                                .put("canvasWork",workId).put("encodedSha256",sha),signal,project)
+                            record.put("levels",levels).put("window",spec).put("canvasWork",workId).put("encodedSha256",sha)
+                            NexusPhoneReview.save(publish,JSONObject().put("schema","nexus.canvas-publication/1")
+                                .put("work",workId).put("bytes",target.length()).put("record",record))
+                            NexusIntegratedResults.retainCanvas(c,pin,target,record,signal,project)
                         }
                         // Keep incomplete journals for recovery. A retained PNG is independent.
                         f.setLength(0)

@@ -1,7 +1,6 @@
 package com.azrael.galleryflow
 
 import com.azrael.pixivdumpsync.ProviderRetirement
-import com.azrael.pixivdumpsync.SiteControls
 import com.azrael.pixivdumpsync.SourceIndexParser
 import java.net.URI
 
@@ -38,6 +37,6 @@ internal object LegacyRegistration {
             }
         } catch (_: Exception) { return null }
         return expected.takeIf { it.stableId == id && it.kind == kind &&
-            SiteControls.sameRegistration(it.canonicalUrl, address) }?.copy(displayName = name)
+            GalleryRequestScope.sameSelection(address,it) }?.copy(displayName = name)
     }
 }

@@ -127,6 +127,28 @@ class NexusControlCreativeBriefTest {
         request.getJSONArray("shots").getJSONObject(0).put("focus",b.id)
         assertTrue(runCatching{api.parse(who,sign(request))}.isFailure)
     }
+    @Test fun aSharedMotionClockIsExplicitAndKeepsDistinctExactStudyPins(){
+        fun study(id:String)=JSONObject().put("profile","K06").put("namespace",id)
+            .put("revision",p.digest("revision/"+id)).put("sha256",p.digest("bytes/"+id))
+            .put("manifestChunk",p.digest("manifest/"+id)).put("license","local")
+            .put("provenance","owner").put("scope","condition-this-sequence-only")
+        val motion=JSONArray().put(study(a.id)).put(study(b.id))
+        val request=body().put("knowledge",motion)
+        assertTrue(runCatching{api.parse(who,sign(request))}.isFailure)
+        request.put("schema",api.STAGED).put("motionClock",E04Take.MOTION_CLOCK)
+            .put("assets",JSONArray()).put("placements",JSONArray())
+        request.put("constraints",NexusControlStaging.parse(request,listOf(a,b)).constraints())
+        val accepted=api.parse(who,sign(request))
+        val plan=accepted.plan("local",null)
+        assertTrue(plan.shotMotion)
+        assertEquals(plan,E04Take.read(plan.json()))
+        accepted.verifyPins(listOf(study(a.id),study(b.id)))
+        assertTrue(runCatching{accepted.verifyPins(listOf(study(a.id),study(a.id)))}.isFailure)
+        motion.getJSONObject(1).put("namespace",a.id)
+        assertTrue(runCatching{api.parse(who,sign(request))}.isFailure)
+        request.put("knowledge",JSONArray())
+        assertTrue(runCatching{api.parse(who,sign(request))}.isFailure)
+    }
     @Test fun stagedBriefUsesExactApprovedSourcesNotOwnerSelectors(){
         val delivery=p.digest("manifest")
         val voice=p.digest("signed phrase")

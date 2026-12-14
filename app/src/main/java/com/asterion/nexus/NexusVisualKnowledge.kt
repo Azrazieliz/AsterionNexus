@@ -302,7 +302,9 @@ internal object NexusVisualKnowledge {
 
     // Walk exact revisions, never the latest head. Reopen sequentially to
     // avoid retaining nested readers or sharing cancellation listeners.
-    fun resolve(c:Context,selected:List<JSONObject>,signal:CancellationSignal,wires:MutableMap<String,String>?=null):JSONArray{
+    fun resolve(c:Context,selected:List<JSONObject>,signal:CancellationSignal,wires:MutableMap<String,String>?=null,
+                motionStack:Boolean=false):JSONArray{
+        val motions=sortedMapOf<String,JSONObject>()
         val path=mutableSetOf<String>()
         val seen=mutableMapOf<String,JSONObject>()
         val byRole=mutableMapOf<String,JSONObject>()
@@ -333,12 +335,19 @@ internal object NexusVisualKnowledge {
                 }
             }
             path.remove(pin.namespace)
-            require(byRole.put(pin.profile,current.rule)==null){"Choose one revision per visual role, including embedded dependencies"}
+            if(motionStack&&pin.profile=="K06"){
+                // Only direct, separately reopened Motion roots may share a
+                // role. They retain independent hashes in the output closure.
+                require(path.isEmpty()&&parents.length()==0){"Motion must be an independent screen study"}
+                motions[pin.namespace]=current.rule
+            }else require(byRole.put(pin.profile,current.rule)==null){"Choose one revision per visual role, including embedded dependencies"}
             seen[pin.namespace]=current.rule
             return current.rule
         }
         selected.forEach{visit(it)}
-        return JSONArray(roles.keys.mapNotNull{byRole[it]})
+        return JSONArray(roles.keys.flatMap{role->
+            if(motionStack&&role=="K06")motions.values.toList() else listOfNotNull(byRole[role])
+        })
     }
 
     // The first observation always comes from the signed canonical slot.
@@ -542,7 +551,7 @@ internal object NexusVisualKnowledge {
             require(rules.length()>0){"No retained writing relations are available in these Knowledge editions"}
             return rules
         }
-        if(consumer!="E06")return resolve(c,selected,signal)
+        if(consumer!="E06")return resolve(c,selected,signal,motionStack=consumer=="E04")
         val row=selected.singleOrNull()?:error("Choose one Character voice")
         val pin=files.binding(row)
         require(pin.profile=="K01")
@@ -615,7 +624,9 @@ internal object NexusVisualKnowledge {
         }
     }
 
-    fun create(c:Context,type:String,brief:String,uris:List<Uri>,prior:JSONObject?,reuse:List<JSONObject>,signal:CancellationSignal,fps:Int,artist:String,documents:List<Uri>,shapes:List<Uri>,project:String?=null,reviewed:NexusMeasuredProduction.Route?=null,progress:(String)->Unit):JSONObject{
+    fun create(c:Context,type:String,brief:String,uris:List<Uri>,prior:JSONObject?,reuse:List<JSONObject>,signal:CancellationSignal,fps:Int,artist:String,documents:List<Uri>,shapes:List<Uri>,project:String?=null,reviewed:NexusMeasuredProduction.Route?=null,
+               motion:NexusMotionAreas?=null,progress:(String)->Unit):JSONObject{
+        require(motion==null||type=="K06"&&prior==null&&reviewed==null){"Choose regions only when starting an independent Motion study"}
         require(type in roles&&brief.isNotBlank()&&brief.length<=4096&&(uris.isNotEmpty()||(prior!=null&&(documents.isNotEmpty()||shapes.isNotEmpty()||reuse.isNotEmpty()))))
         val creator=if(reviewed!=null){
             require(type=="K03"&&prior==null&&reuse.isEmpty()&&documents.isEmpty()&&shapes.isEmpty()&&
@@ -719,6 +730,18 @@ internal object NexusVisualKnowledge {
         val request=JSONObject().put("method","nativeVisualStudy").put("expected",creator.binding.revision)
             .put("derivative",type).put("target",namespace).put("instruction",brief.trim())
             .put("fps",fps).put("originals",originals).put("parents",parents)
+        if(type=="K06"){
+            val regions=previous?.getJSONObject("evaluation")?.getJSONObject("motion")?.optInt("regionMask",65535)
+                ?:motion?.mask?:65535
+            require(regions in 1..65535){"Choose at least one Motion region"}
+            if(motion!=null){
+                val first=originals.getJSONObject(0)
+                require(first.getString("sha256")==motion.sha&&first.getString("rgba")==motion.rgba){
+                    "The opening frame changed. Select Motion regions again."
+                }
+            }
+            request.put("motionRegions",regions)
+        }
         if(bank.length()>0)request.put("surveys",bank)
         if(meshes.length()>0)request.put("meshes",meshes)
         if(selector!=null)request.put("meshSelectorOrdinal",selector)

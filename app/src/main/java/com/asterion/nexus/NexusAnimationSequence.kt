@@ -58,6 +58,9 @@ internal object NexusAnimationSequence {
             return checked(source.readBytes(),id)
         }
         val out=invoke(request)
+        if(request.has("motionClock"))require(p.same(request.getJSONObject("motionClock"),out.getJSONObject("motionClock"))){
+            "The Animation runtime did not confirm the requested cut clock"
+        }
         require(out.getInt("frames")==maximum&&out.getBoolean("sourceConditioned")==(request.has("anchor")||request.has("keys")))
         if(request.has("keys"))require(out.optString("keyframeSpace")=="unprojected-scene-plate/1"){
             "This Animation runtime does not support authored keyframes"
@@ -102,6 +105,11 @@ internal object NexusAnimationSequence {
             })
         }
         NexusControlAnimation.validateClosure(c,take,pin,closure,signal)
+        if(take.shotMotion){
+            require(route==null&&(0 until knowledge.length()).any{knowledge.getJSONObject(it).get("profile")=="K06"}){
+                "The continuous shot clock requires an explicitly chosen Motion revision in the general Director."
+            }
+        }
         NexusVisualKnowledge.read<Unit>(c,pin,signal){native->
             fun invoke(q:JSONObject):JSONObject {
                 NexusPhoneBudget.ready(c,signal)
@@ -130,6 +138,7 @@ internal object NexusAnimationSequence {
                 .put("layout",layout).put("frames",total).put("fps",take.fps).put("maximumApngBytes",maximum)
                 .put("knowledge",closure).put("scope","learned-scene-plates").put("qualityAccepted",false)
             route?.mark(record)
+            if(take.shotMotion)record.put("motionClock",E04Take.MOTION_CLOCK)
             val work=store.directory(base,"work")
             val animation=File(work,if(draft==null)"$key.apng" else "prefix-$key.apng")
             require(animation.canonicalFile==animation)
@@ -223,6 +232,8 @@ internal object NexusAnimationSequence {
                         val source=JSONObject().put("schema","nexus.e04-plate/1").put("producer",pin.sha)
                             .put("layout",layout).put("mode","generate").put("instruction",shot.instruction)
                             .put("seed",seed).put("knowledge",knowledge)
+                        if(take.shotMotion)source.put("motionClock",JSONObject().put("offset",offset)
+                            .put("frames",shot.frames).put("fps",take.fps))
                         identity?.let{source.put("anchor",hex(it))}
                         keys.attach(source,offset)
                         previous?.let{source.put("previous",hex(it)).put("recall",take.recall)}

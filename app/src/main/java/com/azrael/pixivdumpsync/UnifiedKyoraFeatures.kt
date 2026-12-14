@@ -64,18 +64,23 @@ internal object UnifiedKyoraFeatures {
             .onSuccess{show(a,"Kyora "+mode.name.lowercase()+" request sent")}
             .onFailure{show(a,"Kyora could not start: "+it.message)}
     }
-    private fun exclusion(a:Activity,id:String?=null) {
+    private fun exclusion(a:Activity,site:com.azrael.galleryflow.SourceEntity?=null) {
         val input=editor(a,"One exact excluded gallery tag per line",
-            if(id!=null)Prefs.siteExcludedTags(a,id)else Prefs.excludedTags(a))
+            if(site!=null)Prefs.siteExcludedTags(a,site)else Prefs.excludedTags(a))
             .apply{minLines=5;setSingleLine(false)}
-        AlertDialog.Builder(a).setTitle(if(id==null)
-            "Kyora · blocked tags" else "Blocked tags · selected gallery site")
+        AlertDialog.Builder(a).setTitle(if(site==null)
+            "Kyora · blocked tags" else "Blocked tags · "+site.displayName)
             .setMessage("No existing downloaded files will be deleted.")
             .setView(input).setNegativeButton("Cancel",null)
             .setPositiveButton("Save"){_,_->
-                if(id==null)Prefs.setExcludedTags(a,input.text.toString())
-                else Prefs.setSiteExcludedTags(a,id,input.text.toString())
-                show(a,"Kyora filters saved")
+                val text=input.text.toString()
+                if(site==null){
+                    Prefs.setExcludedTags(a,text)
+                    show(a,"Kyora filters saved")
+                }else thread(name="nexus-website-tags"){
+                    val saved=runCatching{Prefs.setSiteExcludedTags(a.applicationContext,site,text)}.getOrDefault(false)
+                    a.runOnUiThread{show(a,if(saved)"Website filters saved" else "Check the saved website and retry.")}
+                }
             }.show()
     }
     private fun addSource(a:Activity,refresh:()->Unit) {
@@ -224,7 +229,7 @@ internal object UnifiedKyoraFeatures {
                 {runSync(a,GalleryMode.LIVE,entity)},
                 {runSync(a,GalleryMode.BACKFILL,entity)})
             row(a,card,"SITE TAG FILTER","REMOVE WEBSITE",
-                {exclusion(a,entity.entityId)},
+                {exclusion(a,com.azrael.galleryflow.GalleryRequestScope.saved(entity))},
                 {
                     AlertDialog.Builder(a).setTitle("Remove Kyora website?")
                         .setMessage("Only the subscription is archived. Existing gallery files are retained.")

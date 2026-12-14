@@ -28,8 +28,14 @@ class NexusReviewQuestionnaireTest {
     }
     @Test fun voiceControlsAndIndependentAnswersRemainSeparate(){
         val editor=NexusReviewQuestionnaire("E06",true)
-        val voice=request+mapOf("expected" to "1 4","after" to "voice.wav")
-        assertEquals(listOf("","","1 4","voice.wav"),editor.encode("Automatic speech",voice).drop(3))
+        val voice=request+mapOf("expected" to "1 4","after" to "voice.wav","foil" to "different",
+            "alternate" to "1 7","start" to "2","end" to "802","foilStart" to "10","foilEnd" to "782","rival" to "foil.wav")
+        assertEquals(listOf("","","1 4","different","1 7","2 802","10 782","foil.wav","voice.wav"),editor.encode("Automatic speech",voice).drop(3))
+        assertTrue(runCatching{editor.encode("Automatic speech",voice-"rival")}.isFailure)
+        assertTrue(runCatching{editor.encode("Automatic speech",voice+("rival" to "voice.wav"))}.isFailure)
+        assertTrue(runCatching{editor.encode("Automatic speech",voice+("alternate" to "1 4"))}.isFailure)
+        assertTrue(runCatching{editor.encode("Automatic speech",voice+("alternate" to "5 7"))}.isFailure)
+        assertTrue(runCatching{editor.encode("Automatic speech",voice+("foilStart" to "782"))}.isFailure)
         assertTrue(runCatching{editor.encode("Speech",voice)}.isFailure)
         val song=voice+mapOf("supply" to "1 4","pitch" to "100 200","samples" to "16 32")
         assertEquals("100/16 200/32",editor.encode("Singing",song)[4])

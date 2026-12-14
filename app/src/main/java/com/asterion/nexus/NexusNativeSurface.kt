@@ -472,7 +472,7 @@ internal class NexusNativeSurface(
             val target=when(route.pin.profile){
                 "E01","E02"->NexusCanvasActivity::class.java
                 "E04"->NexusAnimationSequenceActivity::class.java
-                "E05"->NexusArrangementActivity::class.java
+                "E05","E06"->NexusArrangementActivity::class.java
                 "E07"->NexusWritingSequenceActivity::class.java
                 "E08"->NexusIdentificationEvidenceActivity::class.java
                 "E09"->NexusKnowledgeCreationActivity::class.java

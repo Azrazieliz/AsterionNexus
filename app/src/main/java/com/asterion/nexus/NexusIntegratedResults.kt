@@ -287,9 +287,64 @@ internal object NexusIntegratedResults {
             retainStream(c,pin,tmp,p.copy(provenance).put("executable",pin.sha),"json","application/json","Foreground mask · no identification",signal,project=project)
         }finally{tmp.delete()}
     }
+    private fun canvasId(pin:NexusPrivateReviewSource.Binding,record:JSONObject):String {
+        val work=record.getString("canvasWork")
+        val bytes=record.getString("encodedSha256")
+        require(pin.kind=="integrated"&&pin.profile in setOf("E01","E02")&&
+            record.get("schema")=="nexus.progressive-canvas/6"&&record.getString("revision")==pin.revision&&
+            record.getString("executable")==pin.sha&&p.sha.matches(work)&&p.sha.matches(bytes))
+        return UUID.nameUUIDFromBytes(p.utf8("${pin.profile}/canvas/${pin.sha}/$work/$bytes")).toString()
+    }
+    private fun canvasTitle(record:JSONObject)="Canvas ${record.getInt("width")} × ${record.getInt("height")}"
     fun retainCanvas(c:Context,pin:NexusPrivateReviewSource.Binding,source:File,record:JSONObject,signal:CancellationSignal?=null,project:String?=null){
         require(pin.kind=="integrated"&&pin.profile in setOf("E01","E02"))
-        retainStream(c,pin,source,record,"png","image/png","Canvas ${record.getInt("width")} × ${record.getInt("height")}",signal,project=project)
+        val id=if(record.has("canvasWork"))canvasId(pin,record)else UUID.randomUUID().toString()
+        retainStream(c,pin,source,record,"png","image/png",canvasTitle(record),signal,id,project)
+    }
+    /** Recover only the exact private PNG and receipt. No new visual
+     * operation, scene observation or automatic publishing is inferred. */
+    fun recoverCanvasCapture(c:Context,pin:NexusPrivateReviewSource.Binding,record:JSONObject,extent:Long,
+                             canReassemble:Boolean,signal:CancellationSignal,project:String?):Boolean{
+        val id=canvasId(pin,record)
+        require(extent in 1..streamLimit(pin.profile,"image/png",record)&&
+            record.optString("productionProject")==project.orEmpty())
+        NexusIntegratedExecutables.retained(c,pin)
+        val stage=File(root(c),"pending-$id")
+        if(File(stage,"receipt.json").isFile)recover(c,id,signal)
+        signal.throwIfCanceled()
+        val directory=File(root(c),id)
+        val sha=record.getString("encodedSha256")
+        if(directory.exists()){
+            val meta=File(directory,"receipt.json")
+            require(meta.canonicalFile==meta&&meta.isFile&&meta.length() in 1..METADATA)
+            val receipt=JSONObject(meta.readText())
+            require(p.same(receipt.getJSONObject("nativeResult"),record))
+            val saved=readFiles(receipt,id).single()
+            require(saved.sha==sha&&saved.bytes==extent&&saved.file=="output-0.png"&&saved.namespace==pin.namespace&&
+                saved.producer==pin.sha&&saved.revision==pin.revision&&saved.project==project.orEmpty())
+            verify(resolve(c,uri(c,saved)).second,saved,signal)
+            return true
+        }
+        if(!stage.exists())return false
+        require(stage.canonicalFile==stage&&stage.isDirectory&&
+            stage.list()?.all{it=="output-0.png"||it=="receipt.pending"}==true)
+        val target=File(stage,"output-0.png")
+        if(target.isFile&&target.length()==extent){
+            require(target.canonicalFile==target)
+            val saved=Saved(id,pin.profile,canvasTitle(record),"image/png",target.name,extent,sha,0)
+            verify(target,saved,signal)
+            signal.throwIfCanceled()
+            publishStreamReceipt(c,pin,stage,id,target,record,saved.name,saved.mime,sha,project)
+            return true
+        }
+        require(canReassemble){"The staged Canvas PNG is incomplete. Its window journal was kept."}
+        // Only a never-published, incomplete fallback copy can be retired.
+        // A mismatching full-sized file above is retained for inspection.
+        require(!target.exists()||target.canonicalFile==target&&target.isFile&&target.length()<extent&&target.delete())
+        val pending=File(stage,"receipt.pending")
+        require(!pending.exists()||pending.canonicalFile==pending&&pending.isFile&&pending.delete())
+        require(stage.delete())
+        return false
     }
     private fun streamLimit(profile:String,mime:String,record:JSONObject):Long{
         if(profile in setOf("E01","E02")&&mime=="image/png"&&record.optString("schema")=="nexus.progressive-canvas/6"&&record.has("maximumPngBytes")){

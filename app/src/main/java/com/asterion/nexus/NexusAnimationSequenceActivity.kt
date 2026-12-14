@@ -205,16 +205,34 @@ class NexusAnimationSequenceActivity:ComponentActivity(){
                 Text("Appearance recall  ${(take.recall*100).toInt()}%",style=MaterialTheme.typography.labelLarge)
                 Slider(take.recall.toFloat(),{take=take.copy(recall=it.toDouble())},enabled=global)
                 if(knowledge.isNotEmpty())Text("Optional Knowledge · custom combination, not independently qualified")
+                val studies=remember(knowledge){knowledge.filter{it.getString("profile")=="K06"}.mapTo(hashSetOf()){it.getString("sha256")}}
+                val activeStudies=take.knowledge.count{it in studies}
+                if(studies.size>1)Text("Several Motion studies can share a clock. Choose matching frame rates, lengths and loop policies. Movement on overlapping regions must agree.")
+                if(activeStudies>0){
+                    Row(verticalAlignment=Alignment.CenterVertically){
+                        Checkbox(take.shotMotion,{take=take.copy(shotMotion=it)},enabled=global&&activeStudies==1)
+                        Text("Use Motion across the full shot")
+                    }
+                    Text(if(take.shotMotion)"Finite action follows the shot. Exact observed cycles keep their source clock. Drawing keys remain pinned."
+                        else "Original timing mode: apply the study to each learned window separately.")
+                }
                 for(item in knowledge){
                     val sha=item.getString("sha256")
                     Row(verticalAlignment=Alignment.CenterVertically){
-                        Checkbox(sha in take.knowledge,{on->take=take.copy(knowledge=if(on)take.knowledge+sha else take.knowledge-sha)},enabled=global)
+                        Checkbox(sha in take.knowledge,{on->
+                            val next=if(on)take.knowledge+sha else take.knowledge-sha
+                            take=take.copy(knowledge=next,shotMotion=when{
+                                sha !in studies->take.shotMotion
+                                on->true
+                                else->take.shotMotion&&next.any{it in studies}
+                            })
+                        },enabled=global)
                         Text(NexusVisualKnowledge.label(item))
                     }
                 }
                 if(take.knowledge.any{sha->knowledge.none{it.getString("sha256")==sha}}){
                     Text("A pinned Knowledge revision is unavailable. Restore it or explicitly clear the selection.")
-                    TextButton(enabled=global,onClick={take=take.copy(knowledge=emptyList())}){Text("Clear Knowledge")}
+                    TextButton(enabled=global,onClick={take=take.copy(knowledge=emptyList(),shotMotion=false)}){Text("Clear Knowledge")}
                 }
                 key(original){AnimationSoundEditor(take,selected,global){take=it}}
                 }

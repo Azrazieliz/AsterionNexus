@@ -87,7 +87,7 @@ internal object NexusControlAssets {
     fun bindAnimation(c:Context,q:NexusControlCreativeBrief.Request,local:String,signal:CancellationSignal,
                       delivery:Boolean):Map<String,NexusControlStaging.Input>{
         val staged=q.staging?:return emptyMap()
-        // A camera-only v2 request can be the first project mapping. No
+        // An asset-free v2 request can be the first project mapping. No
         // retained asset may resolve until that mapping was approved.
         if(!delivery&&staged.assets.isEmpty()){
             require(staged.uses.isEmpty())

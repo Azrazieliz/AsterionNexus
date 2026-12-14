@@ -48,7 +48,7 @@ internal object NexusControlCreativeBrief {
             val base=E04Take(project=local,sequence=sequence,name=body.getString("name"),parent=prior?.let{p.digest(it.json())},
                 seed=body.getString("seed"),fps=body.getInt("fps"),shots=shots,knowledge=sources.map{it.getString("sha256")},
                 recall=body.getDouble("recall"),reviseOnly=target,brief=digest,
-                repair=feedback?.optJSONObject("repair")?.let{E04Repair.read(it)})
+                repair=feedback?.optJSONObject("repair")?.let{E04Repair.read(it)},shotMotion=body.has("motionClock"))
             val take=if(staging==null){require(bindings.isEmpty());base}else staging.applyTo(base,bindings)
             if(prior!=null){
                 take.checkTarget(prior)
@@ -124,7 +124,9 @@ internal object NexusControlCreativeBrief {
         val names=listOf("schema","project","owner","signer","scope","engine","engineVersion","target","usage","action",
             "authorization","sequence","name","request","seed","revision","fps","recall","shots","knowledge","constraints","acceptance")
         val extended=body.get("schema")==STAGED
-        val expected=if(extended)names+listOf("assets","placements")else names
+        val clock=extended&&body.has("motionClock")
+        if(clock)require(body.get("motionClock")==E04Take.MOTION_CLOCK)
+        val expected=if(extended)names+listOf("assets","placements")+listOfNotNull("motionClock".takeIf{clock})else names
         body.fields(*(if(feedback==null)expected else expected+"feedback").toTypedArray())
         require((extended||body.get("schema")==SCHEMA)&&body.get("owner")==who.packageName&&body.get("signer")==who.signerSha256)
         val project=body.clean("project").also{require(id.matches(it))}
@@ -181,7 +183,10 @@ internal object NexusControlCreativeBrief {
             row.clean("license");row.clean("provenance")
             row
         }
-        require(sources.distinctBy{it.getString("profile")}.size==sources.size)
+        val unique=if(clock)sources.filterNot{it.get("profile")=="K06"}else sources
+        if(clock)require(unique.size<sources.size){"A shot clock requires a Motion study"}
+        require(unique.distinctBy{it.getString("profile")}.size==unique.size)
+        require(sources.distinctBy{it.getString("namespace")}.size==sources.size)
         val staging=if(extended)NexusControlStaging.parse(body,shots) else null
         require(p.same(body.getJSONObject("constraints"),staging?.constraints()?:constraints())){
             "The requested codec, projection or timing is not supported for these inputs"

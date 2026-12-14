@@ -33,6 +33,8 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
     var documents by remember{mutableStateOf(emptyList<Uri>())}
     var shapes by remember{mutableStateOf(emptyList<Uri>())}
     var prior by remember{mutableStateOf<JSONObject?>(null)}
+    var motionAreas by remember(uris.firstOrNull(),prior){mutableStateOf<NexusMotionAreas?>(null)}
+    var openingAreas by remember(uris.firstOrNull(),prior){mutableStateOf(false)}
     var reuse by remember{mutableStateOf(emptyList<JSONObject>())}
     var available by remember{mutableStateOf(emptyList<JSONObject>())}
     var result by remember{mutableStateOf<JSONObject?>(null)}
@@ -130,7 +132,10 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
                 if(prior!=null)Text(if(earlier>0)"$earlier earlier pairs · comparison stays separate" else "Your saved comparison pair stays separate.")
                 if(uris.isNotEmpty())MeshOrder(uris,earlier,enabled,artist=true,continuing=prior!=null){uris=it}
             }else if(type=="K06"){
-                if(prior!=null)Text("These frames follow the saved sequence. Its frame order and rate stay fixed.")
+                if(prior!=null)Text("These frames follow the saved sequence. Its frame order, rate and selected regions stay fixed.")
+                else uris.firstOrNull()?.let{uri->
+                    key(uri){MotionRegionPicker(c,uri,motionAreas,enabled,{openingAreas=it}){motionAreas=it}}
+                }
                 for((i,uri) in uris.withIndex()){
                     Text("Frame ${i+1} · "+uri.lastPathSegment.orEmpty().takeLast(60))
                     fun move(step:Int){
@@ -176,7 +181,7 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
                 }
             }
             if(enabled){
-                Button(enabled=(!restricted||type=="K03"&&uris.size>=3)&&(type!="K01"||prior!=null)&&brief.isNotBlank()&&(uris.isNotEmpty()||(prior?.optBoolean("visual")==true&&(documents.isNotEmpty()||shapes.isNotEmpty()||reuse.isNotEmpty())))&&(type!="K05"||(artist.isNotBlank()&&uris.size%2==0&&(prior!=null||uris.size>=6)))&&(type!="K06"||(fps.toIntOrNull()?:0) in 1..240),onClick={
+                Button(enabled=!openingAreas&&(!restricted||type=="K03"&&uris.size>=3)&&(type!="K01"||prior!=null)&&brief.isNotBlank()&&(uris.isNotEmpty()||(prior?.optBoolean("visual")==true&&(documents.isNotEmpty()||shapes.isNotEmpty()||reuse.isNotEmpty())))&&(type!="K05"||(artist.isNotBlank()&&uris.size%2==0&&(prior!=null||uris.size>=6)))&&(type!="K06"||(fps.toIntOrNull()?:0) in 1..240),onClick={
                     val signal=CancellationSignal()
                     active=signal
                     message=""
@@ -189,7 +194,7 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
                                     checkNotNull(NexusMeasuredProduction.current(c,pin,permit))
                                 }
                                 studies.create(c,type,brief,uris,prior,reuse,signal,fps.toIntOrNull()?:0,artist,documents,shapes,
-                                    project=activity.intent.getStringExtra("project"),reviewed=route){step->
+                                    project=activity.intent.getStringExtra("project"),reviewed=route,motion=motionAreas){step->
                                 scope.launch(Dispatchers.Main){if(active===signal)message=step}
                             }}
                             result=row
@@ -448,13 +453,19 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
                             Text("${cycle.getInt("periodicDrivers")} paths close with matching position and speed. Any drifting path stays finite.")
                         }else Text("Open playback · $count frames. Motion ends at the last observed position.")
                     }
+                    val regions=motion.optInt("regionMask",65535)
+                    val selectedRegions=Integer.bitCount(regions)
                     motion.optJSONObject("drivers")?.let{drivers->
-                        Text("${drivers.length()} of 16 starting regions tracked across every frame")
+                        Text("${drivers.length()} of $selectedRegions selected regions tracked across every frame")
                         if(drivers.length()>0){
                             val pathColor=MaterialTheme.colorScheme.primary
                             val endColor=MaterialTheme.colorScheme.tertiary
                             val grid=MaterialTheme.colorScheme.outlineVariant
                             Canvas(Modifier.widthIn(max=360.dp).fillMaxWidth().aspectRatio(1f)){
+                                for(k in 0..15)if((regions and (1 shl k))==0){
+                                    drawRect(grid.copy(alpha=0.35f),Offset((k%4)*size.width/4f,(k/4)*size.height/4f),
+                                        androidx.compose.ui.geometry.Size(size.width/4f,size.height/4f))
+                                }
                                 for(k in 0..4){
                                     val x=k*size.width/4f
                                     val y=k*size.height/4f
@@ -494,7 +505,7 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
                             else Text("No travel on supported regions")
                             if(event.optInt("sharedMotion")>=2)Text("${event.optInt("opposingDirections")} of ${event.optInt("sharedMotion")} moving regions reverse direction")
                         }
-                        Text("Interval $i · ${motion.getJSONArray("unresolvedTiles").getInt(i-1)} of 16 regions uncertain")
+                        Text("Interval $i · ${motion.getJSONArray("unresolvedTiles").getInt(i-1)} of $selectedRegions selected regions uncertain")
                         LinearProgressIndicator(progress={phase.getDouble(i).toFloat()},modifier=Modifier.fillMaxWidth())
                     }
                     Text("Animation uses regional and overall timing. Joint identities and physical contact remain unresolved.")

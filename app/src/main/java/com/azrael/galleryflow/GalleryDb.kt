@@ -29,6 +29,12 @@ class GalleryDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
         // additive due-time index prevents repeated full-table sorting.
         if(!db.isReadOnly)db.execSQL("CREATE INDEX IF NOT EXISTS "+
             "idx_gallery_retries_due ON backfill_retries(source,entity_id,retry_after)")
+        if(!db.isReadOnly){
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_gallery_directory ON entities(archived,display_name COLLATE NOCASE,source,entity_id)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_gallery_source_id ON entities(entity_id,archived,source)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_gallery_source_history ON galleries(source,entity_id,COALESCE(retrieved_at,0),gallery_id)")
+            Prefs.scopeLegacyTags(signalContext,db)
+        }
     }
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("""CREATE TABLE entities(
@@ -472,33 +478,100 @@ class GalleryDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
         }finally{db.endTransaction()}
     }
 
-    fun listEntities(): List<EntityRecord> {
-        val out = mutableListOf<EntityRecord>()
-        readableDatabase.query(
-            "entities",
-            arrayOf("source","entity_id","display_name","canonical_url","kind","selected","live_enabled","live_cursor","last_sync_at","last_error"),
-            ACTIVE_ENTITIES,
-            null,null,null,"display_name COLLATE NOCASE ASC"
-        ).use { c ->
-            while (c.moveToNext()) {
-                out += EntityRecord(
-                    source = SourceId.fromWire(c.getString(0)),
-                    entityId = c.getString(1),
-                    displayName = c.getString(2),
-                    canonicalUrl = c.getString(3),
-                    kind = c.getString(4),
-                    selected = c.getInt(5) == 1,
-                    liveEnabled = c.getInt(6) == 1,
-                    liveCursor = c.getString(7),
-                    lastSyncAt = if (c.isNull(8)) null else c.getLong(8),
-                    lastError = c.getString(9)
-                )
+    private val registrationColumns=arrayOf("source","entity_id","display_name","canonical_url","kind",
+        "selected","live_enabled","live_cursor","last_sync_at","last_error")
+    private fun registration(c:android.database.Cursor)=EntityRecord(
+        SourceId.fromWire(c.getString(0)),c.getString(1),c.getString(2),c.getString(3),c.getString(4),
+        c.getInt(5)==1,c.getInt(6)==1,c.getString(7),if(c.isNull(8))null else c.getLong(8),c.getString(9))
+    private fun active(c:android.database.Cursor)=!com.azrael.pixivdumpsync.ProviderRetirement.isRetired(c.getString(3))
+
+    data class DirectoryKey(val name:String,val source:String,val id:String,val previous:Boolean)
+    data class DirectoryPage(val rows:List<EntityRecord>,val previous:Boolean,val next:Boolean,
+        val covers:Map<Pair<SourceId,String>,String> = emptyMap())
+
+    /** Optional all-registration total, streamed only when requested. No
+     * full metadata result is needed to open a page or a single website. */
+    fun directoryTotals():Pair<Long,Long>{
+        var total=0L;var selected=0L
+        readableDatabase.rawQuery("SELECT canonical_url,selected FROM entities WHERE "+ACTIVE_ENTITIES,null).use{c->
+            while(c.moveToNext()){
+                if(Thread.currentThread().isInterrupted)throw java.io.InterruptedIOException()
+                if(!com.azrael.pixivdumpsync.ProviderRetirement.isRetired(c.getString(0))){
+                    total++;if(c.getInt(1)==1)selected++
+                }
             }
         }
-        return out.filterNot{
-            com.azrael.pixivdumpsync.ProviderRetirement.isRetired(it.canonicalUrl)
-        }
+        return total to selected
     }
+
+    fun registrations(id:String,source:String?):List<EntityRecord>{
+        val args=if(source==null)arrayOf(id) else arrayOf(id,source)
+        return readableDatabase.query("entities",registrationColumns,
+            ACTIVE_ENTITIES+" AND entity_id=?"+(if(source==null)"" else " AND source=?"),
+            args,null,null,"source").use{c->buildList{while(c.moveToNext())if(active(c))add(registration(c))}}
+    }
+
+    /** Keyset ordered by the actual label and both identity fields, in both
+     * directions. Filter retired URLs before charging a visible slot. */
+    fun directoryPage(filter:String,key:DirectoryKey?,limit:Int,previews:Boolean):DirectoryPage{
+        require(limit in 1..100&&filter.length<=180)
+        val reverse=key?.previous==true
+        val order=if(reverse)" DESC" else " ASC"
+        val predicate=StringBuilder(ACTIVE_ENTITIES)
+        val args=mutableListOf<String>()
+        if(filter.isNotBlank()){
+            predicate.append(" AND (instr(lower(display_name),lower(?))>0 OR instr(lower(canonical_url),lower(?))>0)")
+            args+=filter;args+=filter
+        }
+        val rows=ArrayList<EntityRecord>(limit+1)
+        var after=key
+        while(rows.size<=limit){
+            val marker=after
+            val where=predicate.toString()+if(marker==null)"" else
+                " AND (display_name COLLATE NOCASE,source,entity_id)"+(if(reverse)"<" else ">")+"(?,?,?)"
+            val bound=if(marker==null)args else args+listOf(marker.name,marker.source,marker.id)
+            var visited=0
+            readableDatabase.query("entities",registrationColumns,where,bound.toTypedArray(),null,null,
+                "display_name COLLATE NOCASE"+order+",source"+order+",entity_id"+order,(limit+1).toString()).use{c->
+                while(c.moveToNext()){
+                    visited++
+                    after=DirectoryKey(c.getString(2),c.getString(0),c.getString(1),reverse)
+                    if(active(c))rows+=registration(c)
+                    if(rows.size>limit)break
+                }
+            }
+            if(visited<limit+1||Thread.currentThread().isInterrupted)break
+        }
+        val shown=rows.take(limit)
+        val covers=mutableMapOf<Pair<SourceId,String>,String>()
+        if(previews)for(row in shown){
+            if(Thread.currentThread().isInterrupted)break
+            readableDatabase.rawQuery("""SELECT m.content_uri FROM galleries g JOIN media m ON
+                m.source=g.source AND m.entity_id=g.entity_id AND m.gallery_id=g.gallery_id
+                WHERE g.source=? AND g.entity_id=? AND m.state='complete'
+                AND m.mime_type LIKE 'image/%' AND m.content_uri LIKE 'content://media/%'
+                ORDER BY COALESCE(g.retrieved_at,0) DESC,g.gallery_id DESC,m.media_index,m.media_id LIMIT 1""",
+                arrayOf(row.source.wireName,row.entityId)).use{c->
+                if(c.moveToFirst())covers[row.source to row.entityId]=c.getString(0)
+            }
+        }
+        return DirectoryPage(if(reverse)shown.asReversed() else shown,
+            if(reverse)rows.size>limit else key!=null,if(reverse)key!=null else rows.size>limit,covers)
+    }
+
+    fun firstSelected(matches:(EntityRecord)->Boolean):EntityRecord?{
+        readableDatabase.query("entities",registrationColumns,ACTIVE_ENTITIES+" AND selected=1",
+            null,null,null,null).use{c->
+            while(c.moveToNext())if(active(c)){
+                val row=registration(c)
+                if(matches(row))return row
+            }
+        }
+        return null
+    }
+    fun listEntities():List<EntityRecord> = readableDatabase.query(
+        "entities",registrationColumns,ACTIVE_ENTITIES,null,null,null,"display_name COLLATE NOCASE ASC,source,entity_id"
+    ).use{c->buildList{while(c.moveToNext())if(active(c))add(registration(c))}}
 
     fun archiveEntity(source: SourceId, entityId: String) {
         writableDatabase.update("entities", ContentValues().apply {

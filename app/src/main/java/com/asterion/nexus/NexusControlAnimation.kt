@@ -248,6 +248,7 @@ internal object NexusControlAnimation {
         val output=checkNotNull(review.result)
         val pin=review.edition
         val record=output.record
+        if(output.take.shotMotion)require(record.get("motionClock")==E04Take.MOTION_CLOCK)
         val asset=joined(output)
         val schema=if(q.staging==null)contract.RECEIPT else contract.STAGED_RECEIPT
         return JSONObject().put("schema",schema).put("projectKey",q.projectKey).put("issuer",q.key)

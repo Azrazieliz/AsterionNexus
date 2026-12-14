@@ -267,11 +267,11 @@ internal object NexusSealedCases {
                 "E03" -> 4..4
                 "E08" -> if(whole)6..6 else 4..4
                 "E04", "E05" -> if (whole) 5..5 else 4..4
-                "E06" -> if (whole) 6..6 else 5..5
+                "E06" -> if (whole) 11..11 else 5..5
                 "E09" -> 4..Int.MAX_VALUE
                 else -> error("No sealed input adapter for $profile")
             }
-            require(f.size in extent) { if(canvas)NexusVisualReview.guide else if(whole&&profile=="E08")NexusIdentificationReview.guide else if(whole&&profile=="E05")NexusSoundReview.guide else if(whole&&profile=="E04")NexusAnimationReview.guide else guide(profile) }
+            require(f.size in extent) { if(canvas)NexusVisualReview.guide else if(whole&&profile=="E06")NexusVoiceReview.guide else if(whole&&profile=="E08")NexusIdentificationReview.guide else if(whole&&profile=="E05")NexusSoundReview.guide else if(whole&&profile=="E04")NexusAnimationReview.guide else guide(profile) }
             val family = requiredText(f[0], 254)
             require(p.utf8(identity(family)).size <= 256) { "Family label is too long after normalization" }
             families.add(identity(family))
@@ -322,7 +322,14 @@ internal object NexusSealedCases {
                         require(transcript.isNotEmpty() && transcript.all { it > 0 } && (phones.isEmpty() || phones == transcript)) {
                             "Supply the independently expected phone IDs before the WAV name"
                         }
+                        val other=requiredText(f[5],MIB.toInt())
+                        require(instructions.add(identity(other))){"Use a different contrasting word and a fresh recording for each case"}
+                        val alternate=words(f[6]).map(String::toInt)
+                        NexusVoiceReview.distinct(transcript,alternate)
                         row.put("target", JSONArray(transcript))
+                        row.put("contrast",JSONObject().put("text",other).put("phones",JSONArray(alternate))
+                            .put("positive",JSONArray(NexusVoiceReview.interval(f[7])))
+                            .put("negative",JSONArray(NexusVoiceReview.interval(f[8]))))
                     }
                     val notes = JSONArray()
                     for (token in words(f[3])) {
@@ -371,7 +378,7 @@ internal object NexusSealedCases {
                 }
             }
             parsed.add(Case(row, if (needsMedia) requiredText(f.last(), 254) else null,
-                if(canvas&&f.size==7)requiredText(f[3],254) else null))
+                if(canvas&&f.size==7)requiredText(f[3],254) else if(profile=="E06"&&whole)requiredText(f[9],254) else null))
         }
         return Sheet(parsed,families,speech,singing,relational)
     }
@@ -438,7 +445,7 @@ internal object NexusSealedCases {
     }
 
     fun originals(c: Context, profile: String, text: String, files: List<Uri>, signal: CancellationSignal, whole: Boolean = false,
-                  chosen:Map<String,String>?=null,observationMaximum:Long?=null): JSONArray {
+                  chosen:Map<String,String>?=null,observationMaximum:Long?=null,vocalRate:Int?=null): JSONArray {
         require(p.utf8(text).size <= MIB)
         val filesByName = mutableMapOf<String, Uri>()
         val canvas = whole && profile in setOf("E01","E02")
@@ -520,7 +527,18 @@ internal object NexusSealedCases {
                     row.put("apngBytes",size)
                     key to JSONObject().put("target",JSONObject().put("apng",key).put("bytes",size))
                 } else {
-                    val (digest, samples) = wave(c, uri, if (profile == "E05") 16000 else 8000, signal)
+                    val rate=if(profile=="E05")16000 else if(whole)checkNotNull(vocalRate).also{require(it in 8000..48000)}else 8000
+                    val (digest, samples) = wave(c,uri,rate,signal)
+                    if(profile=="E06"&&whole){
+                        val pair=row.getJSONObject("contrast")
+                        val rival=checkNotNull(before)
+                        val (key,other)=wave(c,filesByName.getValue(rival),rate,signal)
+                        same(rival,key)
+                        require(originalHashes.add(key)&&other.getString("pcm")!=samples.getString("pcm")){"Use distinct vocal recordings"}
+                        NexusVoiceReview.checkSpan(pair,"positive",samples)
+                        NexusVoiceReview.checkSpan(pair,"negative",other)
+                        pair.put("source",key).put("wave",other).put("pcmBytes",other.getJSONArray("shape").getLong(2)*4L)
+                    }
                     row.put("pcmBytes", samples.getJSONArray("shape").getLong(2)*4L)
                     digest to JSONObject().put("target", samples)
                 }

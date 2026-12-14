@@ -190,6 +190,10 @@ internal object NexusCreativeMedia {
                 format.put("width",result.codec.w).put("height",result.codec.h).put("fps",result.codec.fps)
                     .put("codec","png+sowt").put("channels",2).put("sampleRate",movie.getInt("rate"))
                 val tracks=JSONArray()
+                if(result.take.shotMotion){
+                    require(result.record.get("motionClock")==E04Take.MOTION_CLOCK)
+                    detail.put("motionClock",E04Take.MOTION_CLOCK)
+                }
                 for(cue in result.take.cues){
                     val item=cue.place(result.codec.count,result.codec.fps,result.take.mixRate).json()
                     item.getJSONObject("sound").apply{remove("result");remove("file")}

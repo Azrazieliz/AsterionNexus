@@ -318,6 +318,7 @@ class NexusControlLibraryConsentActivity : ComponentActivity() {
                         "\nViolated: " + f.getString("violated") + "\nCorrection: " + f.getString("correction"))
                 }
                 Text("Shot list · appearance recall " + q.getDouble("recall"))
+                if (q.has("motionClock")) Text("Motion uses the complete shot clock. Repeated studies must agree wherever they overlap.")
                 request.shots.forEachIndexed { index, shot ->
                     Text("${index + 1} · ${shot.frames} frames · ${shot.instruction}\n" +
                         shot.from.joinToString() + " → " + shot.to.joinToString() + if (shot.ease) " · eased" else " · linear")
