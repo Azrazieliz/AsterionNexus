@@ -92,7 +92,9 @@ object NexusArtworkOrganization{
         fun blocked(reason:String)=mapOf("ok" to false,"status" to "cloud_review_required","message" to reason)
         val selected=runCatching{FgTeraboxDocumentsProvider.scopedFile(Uri.parse(r.sourceUri))}.getOrElse{return blocked("Explicitly scoped artwork source required")}
         val config=settings(c,selected.scope)
-        if(!config.enabled||!inside(selected.path,config.source))return blocked("Cloud artwork organization not enabled for this ingress folder")
+        if(!config.enabled)return blocked("Cloud artwork organization is not enabled")
+        val inSource=inside(selected.path,config.source)
+        if(!inSource&&!inside(selected.path,config.destination))return blocked("Artwork outside the configured source and destination")
         fun stop()=Thread.currentThread().isInterrupted||
             (r.automationGeneration?.let{!StandaloneRuntime.automationRunIsCurrent(it)} ?: false)||
             settings(c,selected.scope)!=config
@@ -104,9 +106,11 @@ object NexusArtworkOrganization{
             val cloud=FgTeraboxClient.forScope(c,selected.scope)
             val remote=NexusCloudOperations.inspect(c,selected.scope,selected.path)
             check(remote.bytes==r.bytes&&remote.md5.isNotEmpty()){"Remote identity or checksum unavailable"}
-            check(remote.fsId !in NexusCloudOperations.priorMoves(c,selected.scope)){"Prior move requires review"}
-            val (sha,md5)=shaAndMd5(cloud,remote,::stop)
-            check(sha==r.sha&&md5==remote.md5){"Cloud bytes no longer match Core analysis"}
+            if(inSource)check(remote.fsId !in NexusCloudOperations.priorMoves(c,selected.scope)){"Prior move requires review"}
+            if(inSource){
+                val (sha,md5)=shaAndMd5(cloud,remote,::stop)
+                check(sha==r.sha&&md5==remote.md5){"Cloud bytes no longer match Core analysis"}
+            }
             var target=config.destination
             for((index,segment) in r.folders.withIndex()){
                 val existing=existingFolder(cloud,target,segment,::stop)
@@ -116,6 +120,24 @@ object NexusArtworkOrganization{
                         "message" to "Proposed folder "+proposed+". The original stays in its current folder.")
                 }
                 target=existing
+            }
+            if(!inSource){
+                val name=selected.path.substringAfterLast('/')
+                val counter=name.removePrefix(r.prefix+" ").removeSuffix("."+r.extension).toIntOrNull()
+                check(counter!=null&&counter>0&&selected.path==NexusCloudOperations.target(target,r.prefix+" "+counter+"."+r.extension)){
+                    "Existing organized artwork does not match the requested route"
+                }
+                check(!stop()){"Artwork organization paused"}
+                val id=NexusCloudOperations.artworkReceipt(c,remote,r.imageId,r.sha,config.source)
+                    ?:return blocked("No matching verified artwork move. Reconcile move history first.")
+                val (actualSha,actualMd5)=shaAndMd5(cloud,remote,::stop)
+                check(actualSha==r.sha&&actualMd5==remote.md5&&
+                    NexusCloudOperations.artworkReceipt(c,remote,r.imageId,r.sha,config.source)==id){
+                    "Prior artwork move is no longer current"
+                }
+                check(!stop()){"Artwork organization paused"}
+                return mapOf("ok" to true,"status" to "already_organized","move_id" to id,"uri" to r.sourceUri,
+                    "filename" to name,"sequence" to counter,"folder" to r.folders.joinToString("/"),"source_cleanup_pending" to false)
             }
             val names=children(cloud,target,::stop).map{it.first}
             val counter=sequence(names,r.prefix,r.extension)
@@ -128,7 +150,7 @@ object NexusArtworkOrganization{
                 targetPath.removePrefix(config.destination+"/"))
             val receipt=NexusCloudOperations.move(c,remote,target,filename,true,binding,canProceed={ !stop() })
             if(receipt.state!="MOVED")blocked("Remote move requires reconciliation: "+receipt.state)
-            else mapOf("ok" to true,"status" to "organized","uri" to FgTeraboxDocumentsProvider.uriForAccount(selected.scope,targetPath,r.bytes).toString(),
+            else mapOf("ok" to true,"status" to "organized","move_id" to receipt.id,"uri" to FgTeraboxDocumentsProvider.uriForAccount(selected.scope,targetPath,r.bytes).toString(),
                 "folder" to r.folders.joinToString("/"),"filename" to filename,"sequence" to counter,"source_cleanup_pending" to false)
         }catch(e:Exception){blocked(e.message?.take(160)?:e.javaClass.simpleName)}
     }

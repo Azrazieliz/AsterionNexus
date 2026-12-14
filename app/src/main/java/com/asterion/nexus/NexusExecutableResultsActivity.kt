@@ -29,7 +29,7 @@ class NexusExecutableResultsActivity:ComponentActivity(){
     override fun onCreate(savedInstanceState:Bundle?){
         super.onCreate(savedInstanceState)
         val profile=intent.getStringExtra(PROFILE)?.takeIf{it in NexusIntegratedExecutables.profiles}?:run{finish();return}
-        setContent{MaterialTheme{
+        setContent{NexusSkin{
             val scope=rememberCoroutineScope()
             var files by remember{mutableStateOf<List<NexusIntegratedResults.Saved>?>(null)}
             var candidates by remember{mutableStateOf<List<NexusIntegratedExecutables.Revision>>(emptyList())}

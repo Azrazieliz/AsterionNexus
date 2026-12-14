@@ -38,7 +38,7 @@
         android:roundIcon="@drawable/ic_asterion_nexus"
         android:label="@string/app_name"
         android:supportsRtl="true"
-        android:theme="@android:style/Theme.Material.NoActionBar">
+        android:theme="@style/NexusTheme">
         <activity android:name="com.asterion.nexus.NexusExecutableLearningActivity"
             android:exported="false"/>
         <activity android:name="com.asterion.nexus.NexusCanvasActivity" android:exported="false"/>

@@ -24,7 +24,7 @@ class NexusCanvasActivity:ComponentActivity(){
         super.onCreate(savedInstanceState)
         val pin=NexusPrivateReviewSource.parse(this,requireNotNull(intent.data))
         require(pin.kind=="integrated"&&pin.profile in setOf("E01","E02"))
-        setContent{MaterialTheme{CanvasForm(pin)}}
+        setContent{NexusSkin{CanvasForm(pin)}}
     }
     @Composable private fun CanvasForm(pin:NexusPrivateReviewSource.Binding){
         val scope=rememberCoroutineScope()

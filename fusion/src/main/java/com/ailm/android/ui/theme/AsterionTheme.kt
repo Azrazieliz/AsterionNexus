@@ -12,101 +12,76 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
+/** A single Compose contract for the application and its embedded Organising views.
+ * The legacy names are aliases only. XML and Files' neutral renderer mirror the roles. */
 object AsterionColors {
-    val MatteBlack = Color(0xFF080808)
-    val DeepOnyx = Color(0xFF100F0E)
-    val Charcoal = Color(0xFF181714)
-    val SurfaceMuted = Color(0xFF211F1B)
-    val SurfaceElevated = Color(0xFF171512)
-    val Gold = Color(0xFFD0B56A)
-    val GoldLight = Color(0xFFE8CE83)
-    val GoldDark = Color(0xFFA98332)
-    val GoldMuted = Color(0xFF665632)
-    val Amber = Color(0xFFE1A348)
-    val Text = Color(0xFFF5F1E8)
-    val TextMuted = Color(0xFFBEB8AC)
-    val Divider = Color(0xFF3A352B)
+    val Canvas = Color(0xFF0D0E13)
+    val Panel = Color(0xFF161820)
+    val Raised = Color(0xFF20232D)
+    val Divider = Color(0xFF2C2E3A)
+    val Text = Color(0xFFF1EEF5)
+    val TextMuted = Color(0xFFA9A7B7)
+    val Silver = Color(0xFFD4D9E1)
+    val Accent = Color(0xFFC3B0F6)
+    val Selected = Color(0xFF423958)
+    val Outline = Color(0xFF858397)
+    val Error = Color(0xFFFFB4AB)
+    val Amber = Color(0xFFEAC083)
+
+    val MatteBlack = Canvas
+    val DeepOnyx = Canvas
+    val Charcoal = Panel
+    val SurfaceMuted = Raised
+    val SurfaceElevated = Panel
+    val Gold = Accent
+    val GoldLight = Silver
+    val GoldDark = Selected
+    val GoldMuted = Outline
 }
 
-val AsterionColorScheme = darkColorScheme(
-    primary = AsterionColors.Gold,
-    onPrimary = AsterionColors.MatteBlack,
-    primaryContainer = AsterionColors.SurfaceMuted,
-    onPrimaryContainer = AsterionColors.GoldLight,
-    inversePrimary = AsterionColors.GoldDark,
-    secondary = AsterionColors.Amber,
-    onSecondary = AsterionColors.MatteBlack,
-    secondaryContainer = AsterionColors.SurfaceMuted,
-    onSecondaryContainer = AsterionColors.Text,
-    tertiary = AsterionColors.TextMuted,
-    onTertiary = AsterionColors.MatteBlack,
-    tertiaryContainer = AsterionColors.SurfaceElevated,
-    onTertiaryContainer = AsterionColors.Text,
-    background = AsterionColors.MatteBlack,
-    onBackground = AsterionColors.Text,
-    surface = AsterionColors.DeepOnyx,
-    onSurface = AsterionColors.Text,
-    surfaceVariant = AsterionColors.Charcoal,
-    onSurfaceVariant = AsterionColors.TextMuted,
-    surfaceTint = AsterionColors.Gold,
-    inverseSurface = AsterionColors.Text,
-    inverseOnSurface = AsterionColors.MatteBlack,
-    error = AsterionColors.Amber,
-    onError = AsterionColors.MatteBlack,
-    errorContainer = Color(0xFF241A10),
-    onErrorContainer = Color(0xFFFFC978),
-    outline = AsterionColors.Divider,
-    outlineVariant = AsterionColors.SurfaceMuted,
-    scrim = Color(0xD9000000),
-)
+val AsterionColorScheme = with(AsterionColors) {
+    darkColorScheme(
+        primary = Accent, onPrimary = Canvas,
+        primaryContainer = Selected, onPrimaryContainer = Text,
+        secondary = Silver, onSecondary = Canvas,
+        secondaryContainer = Raised, onSecondaryContainer = Text,
+        tertiary = Silver, onTertiary = Canvas,
+        tertiaryContainer = Panel, onTertiaryContainer = Text,
+        background = Canvas, onBackground = Text,
+        surface = Canvas, onSurface = Text,
+        surfaceVariant = Panel, onSurfaceVariant = TextMuted,
+        surfaceContainerLowest = Canvas, surfaceContainerLow = Panel,
+        surfaceContainer = Panel, surfaceContainerHigh = Raised, surfaceContainerHighest = Divider,
+        surfaceBright = Raised, surfaceDim = Canvas, surfaceTint = Accent,
+        inverseSurface = Text, inverseOnSurface = Canvas, inversePrimary = Selected,
+        outline = Outline, outlineVariant = Divider,
+        error = Error, onError = Canvas,
+        errorContainer = Color(0xFF522E33), onErrorContainer = Color(0xFFFFDAD6),
+        scrim = Color.Black
+    )
+}
 
 val AsterionTypography = Typography(
-    headlineMedium = TextStyle(
-        fontSize = 26.sp,
-        lineHeight = 31.sp,
-        fontWeight = FontWeight.SemiBold,
-        letterSpacing = 0.15.sp,
-    ),
-    titleLarge = TextStyle(
-        fontSize = 20.sp,
-        lineHeight = 25.sp,
-        fontWeight = FontWeight.SemiBold,
-        letterSpacing = 0.10.sp,
-    ),
-    titleMedium = TextStyle(
-        fontSize = 16.sp,
-        lineHeight = 21.sp,
-        fontWeight = FontWeight.SemiBold,
-        letterSpacing = 0.05.sp,
-    ),
-    titleSmall = TextStyle(
-        fontSize = 14.sp,
-        lineHeight = 19.sp,
-        fontWeight = FontWeight.SemiBold,
-    ),
-    bodyLarge = TextStyle(fontSize = 16.sp, lineHeight = 23.sp, fontWeight = FontWeight.Normal),
-    bodyMedium = TextStyle(fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.Normal),
-    bodySmall = TextStyle(fontSize = 12.sp, lineHeight = 17.sp, fontWeight = FontWeight.Normal),
-    labelLarge = TextStyle(
-        fontSize = 14.sp,
-        lineHeight = 19.sp,
-        fontWeight = FontWeight.SemiBold,
-        letterSpacing = 0.15.sp,
-    ),
-    labelMedium = TextStyle(
-        fontSize = 12.sp,
-        lineHeight = 16.sp,
-        fontWeight = FontWeight.Medium,
-        letterSpacing = 0.10.sp,
-    ),
+    headlineLarge = TextStyle(fontSize = 32.sp, lineHeight = 38.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-1.1).sp),
+    headlineMedium = TextStyle(fontSize = 26.sp, lineHeight = 32.sp, fontWeight = FontWeight.SemiBold),
+    headlineSmall = TextStyle(fontSize = 22.sp, lineHeight = 28.sp, fontWeight = FontWeight.SemiBold),
+    titleLarge = TextStyle(fontSize = 23.sp, lineHeight = 29.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.5).sp),
+    titleMedium = TextStyle(fontSize = 16.sp, lineHeight = 22.sp, fontWeight = FontWeight.Medium),
+    titleSmall = TextStyle(fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium),
+    bodyLarge = TextStyle(fontSize = 16.sp, lineHeight = 24.sp),
+    bodyMedium = TextStyle(fontSize = 14.sp, lineHeight = 21.sp),
+    bodySmall = TextStyle(fontSize = 12.sp, lineHeight = 18.sp),
+    labelLarge = TextStyle(fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium),
+    labelMedium = TextStyle(fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.Medium),
+    labelSmall = TextStyle(fontSize = 11.sp, lineHeight = 16.sp, fontWeight = FontWeight.Medium)
 )
 
 val AsterionShapes = Shapes(
-    extraSmall = RoundedCornerShape(7.dp),
-    small = RoundedCornerShape(10.dp),
-    medium = RoundedCornerShape(14.dp),
-    large = RoundedCornerShape(18.dp),
-    extraLarge = RoundedCornerShape(24.dp),
+    extraSmall = RoundedCornerShape(4.dp),
+    small = RoundedCornerShape(8.dp),
+    medium = RoundedCornerShape(12.dp),
+    large = RoundedCornerShape(16.dp),
+    extraLarge = RoundedCornerShape(24.dp)
 )
 
 @Composable
@@ -115,6 +90,6 @@ fun AsterionTheme(content: @Composable () -> Unit) {
         colorScheme = AsterionColorScheme,
         typography = AsterionTypography,
         shapes = AsterionShapes,
-        content = content,
+        content = content
     )
 }

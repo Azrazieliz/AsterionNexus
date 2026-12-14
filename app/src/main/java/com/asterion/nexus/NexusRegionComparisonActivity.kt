@@ -30,7 +30,7 @@ class NexusRegionComparisonActivity:ComponentActivity(){
         super.onCreate(savedInstanceState)
         val pin=NexusPrivateReviewSource.parse(this,requireNotNull(intent.data))
         require(pin.kind=="integrated"&&pin.profile=="E08")
-        setContent{MaterialTheme{Compare(pin)}}
+        setContent{NexusSkin{Compare(pin)}}
     }
     private fun study(pin:NexusPrivateReviewSource.Binding,rows:List<JSONObject>,uri:Uri,
                       signal:CancellationSignal,progress:(String)->Unit):Study{

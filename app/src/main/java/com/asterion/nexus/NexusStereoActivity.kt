@@ -22,7 +22,7 @@ class NexusStereoActivity:ComponentActivity(){
         val pin=NexusPrivateReviewSource.parse(this,requireNotNull(intent.data))
         require(pin.kind=="integrated"&&pin.profile in setOf("E02","E03"))
         val projection=pin.profile=="E02"
-        setContent{MaterialTheme{Surface(Modifier.fillMaxSize()){
+        setContent{NexusSkin{Surface(Modifier.fillMaxSize()){
             val scope=rememberCoroutineScope()
             var left by remember{mutableStateOf<Uri?>(null)}
             var right by remember{mutableStateOf<Uri?>(null)}

@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="nexus_canvas">#0D0E13</color>
+    <color name="nexus_panel">#161820</color>
+    <color name="nexus_raised">#20232D</color>
+    <color name="nexus_divider">#2C2E3A</color>
+    <color name="nexus_text">#F1EEF5</color>
+    <color name="nexus_textmuted">#A9A7B7</color>
+    <color name="nexus_accent">#C3B0F6</color>
+    <color name="nexus_selected">#423958</color>
+    <color name="nexus_error">#FFB4AB</color>
+    <color name="nexus_silver">#D4D9E1</color>
+</resources>

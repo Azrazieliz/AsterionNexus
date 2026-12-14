@@ -123,6 +123,22 @@ object NexusCloudOperations {
                 to.substringAfterLast('/'),if(undo)a.sourceRelative else a.destinationRelative,a.sha,remote.bytes)){"Core catalog reconciliation required"}
         }
     }
+    /** A prior MOVED journal, not a matching filename alone, can finish
+     * a Review interrupted after reconciliation but before feedback. */
+    @Synchronized internal fun artworkReceipt(context:Context,remote:Remote,imageId:Int,sha:String,sourceRoot:String):String? {
+        if(remote.md5.isEmpty())return null
+        val files=root(context).listFiles()?:throw IOException("Move history unavailable")
+        val verified=files.asSequence().map{it.name.removeSuffix(".bak")}.distinct()
+            .filter{it.matches(Regex("[0-9a-f-]{36}\\.json"))}.map{load(context,it.removeSuffix(".json"))}
+            .firstOrNull{entry->
+                entry.kind=="MOVE"&&entry.state=="MOVED"&&entry.target==remote.path&&
+                    entry.original.same(remote)&&entry.original.md5==remote.md5&&
+                    entry.artwork?.imageId==imageId&&entry.artwork.sha==sha&&
+                    NexusArtworkOrganization.inside(entry.original.path,sourceRoot)
+            }?:return null
+        if(pendingConflicts(context,remote.account,listOf(remote.path)))return null
+        return verified.id.takeIf{inspect(context,remote.account,remote.path)==remote}
+    }
     /** An automatic cycle never repeats a prior operation, including an
      * unresolved request or owner rollback. Read every journal, not just the UI page. */
     @Synchronized fun priorMoves(context:Context,account:String):Set<Long>{

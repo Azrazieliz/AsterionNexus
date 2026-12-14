@@ -167,8 +167,18 @@ def check():
     assert "FgTeraboxDocumentsProvider.PAGE_OFFSET" in workspace
     visual=(APP/"java/com/asterion/nexus/NexusVisual.kt").read_text(encoding="utf-8")
     icon=(APP/"res/drawable-nodpi/ic_asterion_nexus.png").read_bytes()
-    assert "0xFFD4D9E1" in visual, "Owner silver color is not installed"
-    assert "0xFF0E1013" in visual, "Charcoal canvas is not installed"
+    palette = (ROOT/"fusion/src/main/java/com/ailm/android/ui/theme/AsterionTheme.kt").read_text(encoding="utf-8")
+    xml_colors = {node.attrib["name"]: node.text for node in ET.parse(APP/"res/values/nexus_palette.xml").getroot()}
+    for role, rgb in (("Canvas","0D0E13"), ("Panel","161820"), ("Raised","20232D"), ("Divider","2C2E3A"),
+                      ("Text","F1EEF5"), ("TextMuted","A9A7B7"), ("Silver","D4D9E1"), ("Accent","C3B0F6"),
+                      ("Selected","423958"), ("Error","FFB4AB")):
+        assert f"val {role} = Color(0xFF{rgb})" in palette and f"AsterionColors.{role}" in visual, role
+        assert xml_colors["nexus_"+role.lower()] == "#"+rgb, role
+    assert attr(application,"theme") == "@style/NexusTheme" and "AsterionTheme {" in visual
+    for route in (APP/"java/com/asterion/nexus").glob("*.kt"):
+        composition = route.read_text(encoding="utf-8")
+        if re.search(r"\bsetContent\s*\{", composition):
+            assert not re.search(r"\bsetContent\s*\{(?!\s*NexusSkin\s*\{)", composition), route
     assert icon.startswith(b"\x89PNG\r\n\x1a\n") and len(icon) > 50_000, "Approved raster launcher artwork missing"
     assert (APP/"res/drawable/ic_nexus_splash.xml").is_file()
     assert 'aspectRatio(ratio)' in shell and 'contentScale=ContentScale.Fit' in shell, "Library must use native-ratio preview images"

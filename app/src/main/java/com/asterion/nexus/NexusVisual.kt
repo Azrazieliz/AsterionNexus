@@ -1,17 +1,31 @@
 package com.asterion.nexus
 
-import androidx.compose.ui.graphics.Color
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.Surface
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import com.ailm.android.ui.theme.AsterionColors
+import com.ailm.android.ui.theme.AsterionTheme
 
-/** Owner-approved unified charcoal / silver appearance.
- * Keep UI token values in one place; no donor-era gold/blue surface variants.
- */
 internal object NexusVisual {
-    val canvas=Color(0xFF0E1013)
-    val panel=Color(0xFF1B1E23)
-    val raisedPanel=Color(0xFF262A31)
-    val border=Color(0xFF454A53)
-    val silver=Color(0xFFD4D9E1)
-    val text=Color(0xFFF4F5F7)
-    val muted=Color(0xFFA8B0BB)
-    val imageBackdrop=Color(0xFF15181D)
+    val canvas = AsterionColors.Canvas
+    val panel = AsterionColors.Panel
+    val raisedPanel = AsterionColors.Raised
+    val border = AsterionColors.Divider
+    val silver = AsterionColors.Silver
+    val text = AsterionColors.Text
+    val muted = AsterionColors.TextMuted
+    val imageBackdrop = AsterionColors.Panel
+    val accent = AsterionColors.Accent
+    val selected = AsterionColors.Selected
+    val error = AsterionColors.Error
+}
+
+@Composable
+internal fun NexusSkin(content: @Composable () -> Unit) {
+    AsterionTheme {
+        Surface(Modifier.fillMaxSize(), color = NexusVisual.canvas, contentColor = NexusVisual.text) {
+            content()
+        }
+    }
 }

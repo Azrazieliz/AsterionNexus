@@ -1102,8 +1102,7 @@ object StandaloneRuntime {
                     if (folders.firstOrNull() != "Junk" || prefix.isBlank()) return false
                     val relocated = organizeContentCategory(
                         imageId, folders, prefix, kind + "_owner_confirmed")
-                    if (relocated["ok"] != true ||
-                        relocated["status"] !in setOf("routed_content", "already_routed")) {
+                    if (!FusionOrganizationReceipt.committed(relocated)) {
                         repository.saveReviewNote(normalizedItem,
                             note.orEmpty() + " [Junk move deferred: " +
                                 relocated["message"]?.toString().orEmpty().take(160) + "]")
@@ -1190,11 +1189,7 @@ object StandaloneRuntime {
                 // A review correction does not mean the file has been moved.
                 // In particular "unchanged" and "waiting_for_knowledge" are
                 // non-error states but must NOT be marked organized.
-                val organized = organization["ok"] == true &&
-                    organization["source_cleanup_pending"] != true &&
-                    organization["status"]?.toString() in setOf(
-                        "organized", "already_organized", "routed_content", "already_routed",
-                    )
+                val organized = FusionOrganizationReceipt.committed(organization)
                 if (!organized) {
                     resolutionStore.queueReview(
                         imageId = imageId,
@@ -2257,9 +2252,7 @@ object StandaloneRuntime {
                 "status" to "deferred_review_required",
                 "message" to "Potential paid preview retained for owner-confirmation in Junk review.",
             )
-            val moved = fastOrganize["ok"] == true &&
-                fastOrganize["status"] in setOf("routed_content", "already_routed")
-            val organized = moved && fastOrganize["source_cleanup_pending"] != true
+            val organized = FusionOrganizationReceipt.committed(fastOrganize)
             if (!organized && stagedRemote != null) {
                 retainStagedReviewPreview(source?.uri.orEmpty(), stagedRemote)
             }
@@ -2449,9 +2442,7 @@ object StandaloneRuntime {
             )
         }
         val organizationStatus = organization["status"]?.toString().orEmpty()
-        val organized = organizationStatus in setOf(
-            "organized", "already_organized", "routed_content", "already_routed",
-        )
+        val organized = FusionOrganizationReceipt.committed(organization)
         // A successfully analyzed but unchanged picture is NOT organized.
         // Keep it visibly actionable rather than declaring success because
         // some Character Knowledge records happen to be installed.

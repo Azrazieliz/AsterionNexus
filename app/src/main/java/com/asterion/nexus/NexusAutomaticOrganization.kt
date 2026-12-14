@@ -66,6 +66,17 @@ object NexusAutomaticOrganization {
     internal fun standalone(name:String):Boolean{
         return FgRounderSources.classify(name) in sourceKinds
     }
+    private val companionExtensions=setOf("srt","ass","ssa","vtt","sub","idx","nfo","cue","m3u","m3u8","lrc","xmp","json","sup","smi","sami","ttml","dfxp","sbv","usf","chapters")
+    /** Dot-delimited language, hearing-impaired and forced-track qualifiers
+     * need not come from a fixed locale list. Keep the entire ambiguous
+     * group in place for review, never guess which video owns a sidecar. */
+    internal fun companionStems(names:Collection<String>):Set<String> = buildSet {
+        for(name in names){
+            if(name.substringAfterLast('.',"").lowercase(Locale.ROOT) !in companionExtensions)continue
+            val lower=name.lowercase(Locale.ROOT)
+            for(i in lower.indices)if(i>0&&lower[i]=='.')add(lower.substring(0,i))
+        }
+    }
     // Persist a depth-first traversal, one folder page per scheduled cycle.
     // The parent is retained until its children finish; no giant in-memory
     // tree or cloud-to-device mirror is required.
@@ -130,19 +141,22 @@ object NexusAutomaticOrganization {
                     // cue or manifest does not exist on another page. Inspect
                     // all direct siblings within a bounded snapshot before
                     // routing sidecar-sensitive media; otherwise leave them.
-                    val names=mutableListOf<String>()
+                    val names=mutableSetOf<String>()
+                    var listingValid=true
                     var completeSiblings=false
                     if(!frame.filesDone)for(p in 1..10){
                         if(stop()){completed=false;break}
                         val list=if(p==page)rows else client.listPage(folder,p)
                         for(k in 0 until list.length()){
-                            val candidate=list.optJSONObject(k)?.optString("path")?:continue
-                            if(candidate.substringBeforeLast('/')==folder)names.add(candidate.substringAfterLast('/'))
+                            val candidate=list.optJSONObject(k)?.optString("path").orEmpty()
+                            val filename=candidate.substringAfterLast('/')
+                            if(candidate.substringBeforeLast('/').ifEmpty{"/"}!=folder||
+                                filename.isBlank()||!names.add(filename))listingValid=false
                         }
-                        if(list.length()<FgTeraboxClient.pageSize()){completeSiblings=true;break}
+                        if(list.length()<FgTeraboxClient.pageSize()){completeSiblings=listingValid;break}
                     }
-                    val sidecarStems=names.filter{it.substringAfterLast('.',"").lowercase(Locale.ROOT) in setOf("srt","ass","ssa","vtt","sub","idx","nfo","cue","m3u","m3u8","lrc","xmp","json")}
-                        .map{it.substringBeforeLast('.').lowercase(Locale.ROOT)}.toSet()
+                    val sidecarStems=companionStems(names)
+                    fun canProceed()=!stop()&&!Thread.currentThread().isInterrupted&&settings.getBoolean(base+":enabled",false)
                     if(!frame.filesDone)for(i in 0 until rows.length()){
                         if(stop()||!settings.getBoolean(base+":enabled",false)||moved>=12){completed=false;break}
                         val item=rows.optJSONObject(i)?:continue
@@ -177,11 +191,16 @@ object NexusAutomaticOrganization {
                         if(kind !in sourceKinds&&!identityAsset){
                             needsReview("File type or dependency classification unresolved",route.destination);continue
                         }
-                        if(!completeSiblings&&ext !in independentContainers){
+                        if((!completeSiblings||name !in names)&&ext !in independentContainers){
                             needsReview("Complete related-file listing unavailable",route.destination);continue
                         }
                         try{
                             val current=NexusCloudOperations.inspect(c,account,path)
+                            val listedDigest=item.optString("md5").lowercase(Locale.ROOT)
+                            if(current.fsId!=fsId||current.bytes!=bytes||
+                                (listedDigest.matches(Regex("[0-9a-f]{32}"))&&listedDigest!=current.md5)){
+                                needsReview("Listed source changed before organization",route.destination);continue
+                            }
                             if(current.fsId in blocked){needsReview("Previous move needs reconciliation",route.destination);continue}
                             if(current.md5.isEmpty()){needsReview("Original checksum unavailable",route.destination);continue}
                             // Only use the existing accepted destination. Missing
@@ -212,7 +231,8 @@ object NexusAutomaticOrganization {
                                 outputName=NexusCanonicalNaming.candidate(identity,name,siblings,false)
                             }
                             if(stop()||!settings.getBoolean(base+":enabled",false)){completed=false;break}
-                            val receipt=NexusCloudOperations.move(c,current,route.destination,outputName,true)
+                            val receipt=NexusCloudOperations.move(c,current,route.destination,outputName,true,canProceed=::canProceed)
+                            if(receipt.state=="CANCELLED"){completed=false;break}
                             blocked.add(current.fsId)
                             if(receipt.state=="MOVED"){
                                 registry.resolveOrganizationReview(account,path,fsId);moved++;changed=true
@@ -220,7 +240,7 @@ object NexusAutomaticOrganization {
                                 needsReview("Move outcome requires reconciliation",route.destination);failures.add(receipt.state)
                             }
                         }catch(e:Exception){
-                            if(stop()){completed=false;break}
+                            if(!canProceed()){completed=false;break}
                             needsReview("Organization incomplete: "+e.javaClass.simpleName,route.destination)
                             failures.add(e.javaClass.simpleName)
                         }

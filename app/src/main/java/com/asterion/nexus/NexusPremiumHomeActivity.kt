@@ -591,30 +591,6 @@ private val SilverColor=NexusVisual.silver
 private val IvoryColor=NexusVisual.text
 private val MutedColor=NexusVisual.muted
 
-@Composable
-internal fun NexusSkin(content:@Composable ()->Unit){
-    val palette=darkColorScheme(
-        primary=SilverColor,onPrimary=CanvasColor,
-        primaryContainer=PaneColor,onPrimaryContainer=IvoryColor,
-        secondary=SilverColor,onSecondary=CanvasColor,secondaryContainer=PaneColor,onSecondaryContainer=IvoryColor,
-        tertiary=SilverColor,onTertiary=CanvasColor,tertiaryContainer=PaneColor,onTertiaryContainer=IvoryColor,
-        surface=CanvasColor,onSurface=IvoryColor,surfaceVariant=PaneColor,onSurfaceVariant=MutedColor,
-        surfaceContainer=PaneColor,surfaceContainerHigh=PaneColor,surfaceContainerHighest=PaneColor,
-        outline=BorderColor,background=CanvasColor,onBackground=IvoryColor
-    )
-    MaterialTheme(colorScheme=palette,typography=Typography(
-        headlineLarge=TextStyle(fontSize=32.sp,lineHeight=38.sp,fontWeight=FontWeight.SemiBold,letterSpacing=(-1.1).sp),
-        titleLarge=TextStyle(fontSize=23.sp,lineHeight=29.sp,fontWeight=FontWeight.SemiBold,letterSpacing=(-0.5).sp),
-        titleMedium=TextStyle(fontSize=16.sp,lineHeight=22.sp,fontWeight=FontWeight.Medium),
-        titleSmall=TextStyle(fontSize=14.sp,lineHeight=20.sp,fontWeight=FontWeight.Medium),
-        bodyLarge=TextStyle(fontSize=16.sp,lineHeight=24.sp),bodyMedium=TextStyle(fontSize=14.sp,lineHeight=21.sp),
-        bodySmall=TextStyle(fontSize=12.sp,lineHeight=18.sp),labelLarge=TextStyle(fontSize=13.sp,lineHeight=19.sp,fontWeight=FontWeight.Medium),
-        labelSmall=TextStyle(fontSize=11.sp,lineHeight=16.sp,fontWeight=FontWeight.Medium)
-    )){
-        Surface(Modifier.fillMaxSize(),color=CanvasColor,contentColor=IvoryColor){content()}
-    }
-}
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun NexusHome(

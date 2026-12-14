@@ -135,7 +135,7 @@ internal class NexusContinuousReader(
     fun readingAnchor():Anchor?=if(navigationSettled)visibleAnchor()?:retainedAnchor else null
     val view = ComposeView(context).apply {
         setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
-        setContent {
+        setContent { NexusSkin {
             val request=target
             LaunchedEffect(request) {
                 if (request.second != 0) {
@@ -223,7 +223,7 @@ internal class NexusContinuousReader(
                     }
                 }
             }
-        }
+        } }
     }
 
     fun jump(index: Int) {

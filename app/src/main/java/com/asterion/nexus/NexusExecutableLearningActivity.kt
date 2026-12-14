@@ -32,7 +32,7 @@ class NexusExecutableLearningActivity : ComponentActivity() {
         val profile = intent.getStringExtra(PROFILE)?.takeIf { it in NexusIntegratedExecutables.profiles }
             ?: run { finish(); return }
         setContent {
-            MaterialTheme {
+            NexusSkin {
                 val protected = remember { mutableSetOf<Uri>() }
                 val protect: (Uri) -> Unit = { protected.add(it) }
                 var writing by remember { mutableStateOf(profile == "E07") }
