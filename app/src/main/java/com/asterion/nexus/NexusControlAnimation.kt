@@ -18,22 +18,22 @@ internal object NexusControlAnimation {
     private val contract=NexusControlCreativeBrief
     private val profiles=NexusIntegratedExecutables
     private fun root(c:Context)=store.directory(c.noBackupFilesDir.canonicalFile,"nexus-control-projects")
-    private fun at(c:Context,kind:String,digest:String):File{
+    fun at(c:Context,kind:String,digest:String):File{
         require(p.sha.matches(digest))
         return File(store.directory(root(c),kind),digest).also{require(it.canonicalFile==it)}
     }
-    private fun load(file:File):JSONObject{
+    fun load(file:File):JSONObject{
         require(file.isFile&&file.canonicalFile==file&&file.length() in 1..minOf(8L shl 20,Runtime.getRuntime().maxMemory()/48))
         val raw=file.readText()
         return JSONObject(raw).also{require(p.canonical(it)==raw)}
     }
-    private fun write(file:File,row:JSONObject){
+    fun write(file:File,row:JSONObject){
         val bytes=p.utf8(p.canonical(row))
         require(bytes.size.toLong()<=minOf(8L shl 20,Runtime.getRuntime().maxMemory()/48))
         store.write(file,bytes)
     }
     private fun exists(file:File)=file.exists().also{if(it)require(file.canonicalFile==file&&file.isFile)}
-    private fun projects(c:Context)=DurableWorkspace(File(c.filesDir,"art-reconstruction-v1")).projects().map{it.id to it.name}
+    fun projects(c:Context)=DurableWorkspace(File(c.filesDir,"art-reconstruction-v1")).projects().map{it.id to it.name}
     private fun binding(c:Context,sha:String)=profiles.retainedBinding(c,"E04",sha)
     private fun scopeFile(c:Context,q:NexusControlCreativeBrief.Request)=at(c,"projects",q.projectKey)
     private fun claim(c:Context,q:NexusControlCreativeBrief.Request)=at(c,"claims",p.digest(q.projectKey+":"+q.request))

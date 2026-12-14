@@ -197,8 +197,12 @@ internal class NexusControlGrants(directory: File, private val now: () -> Long =
         if (items.all { it.type == "original" || it.type == "K01" && it.size >= 200 }) return true
         // Creative deliveries are indivisible and never mixed with Library
         // source reads, a write grant, private models or unrelated projects.
-        if (items.size != 2 || items.map { it.type }.toSet() != setOf(
-                NexusControlCreativeBrief.EDIT, NexusControlCreativeBrief.MOVIE)) return false
+        if (items.size != 2) return false
+        val pair = items.map { it.type }.toSet()
+        val animation = pair == setOf(NexusControlCreativeBrief.EDIT, NexusControlCreativeBrief.MOVIE)
+        val specialist = NexusControlAssets.MANIFEST in pair && pair.size == 2 &&
+            pair.all { it.startsWith("asset.") }
+        if (!animation && !specialist) return false
         return try {
             val (edit, movie) = items.map { NexusControlLibraryProvider.matched(it) }
             edit.anchor == movie.anchor && edit.locator == movie.locator && edit.revision == movie.revision

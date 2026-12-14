@@ -233,6 +233,10 @@ public final class BookArchive implements Closeable {
             .put("base",assetUrl(c.name)).put("fixed_layout",c.fixed)
             .put("html",new String(data,StandardCharsets.UTF_8));
     }
+    /** Exact member identity, not a TOC label or a positional guess. */
+    public String chapterMember(int index){
+        return index>=0&&index<chapters.size()?chapters.get(index).name:null;
+    }
     public String chapterTitle(int index){
         return index>=0&&index<chapters.size()?chapters.get(index).title:"";
     }

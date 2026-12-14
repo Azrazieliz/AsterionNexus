@@ -1,0 +1,305 @@
+package com.asterion.nexus
+
+import android.content.ContentValues
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import android.net.Uri
+import java.security.MessageDigest
+
+/** Reads one linked edition and one aligned passage at a time. A decision
+ * never changes the original bytes, the previous draft, or the engine's
+ * technical result. Acceptance covers the exact captured wording only. */
+internal class NexusProseDecisions(context: Context, private val selected: Uri,
+                                  private val pdfPage: Int = -1, private val chapter: String? = null) {
+    private val app = context.applicationContext
+    private val registry = NexusRegistry(app)
+    private val lore = NexusLoreStore(app)
+    private val sha = requireNotNull(selected.lastPathSegment)
+
+    data class Edition(
+        val row: Long, val run: String, val draft: String, val source: String, val revision: String,
+        val language: String, val mime: String, val policy: String, val parts: Int,
+        val total: Long, val created: Long
+    )
+
+    data class Pairing(val original: NexusRegistry.Item, val draft: NexusRegistry.Item)
+    data class Passage(
+        val part: Int, val sequence: Int, val member: String, val key: String,
+        val original: String, val english: String, val pending: String?, val decision: String
+    )
+    data class Page(
+        val edition: Edition, val books: Pairing, val passage: Passage, val current: Boolean,
+        val policyMatches: Boolean, val latestEvent: Long, val epoch: Long,
+        val accepted: Boolean, val reviewed: Long
+    ) {
+        val hasChanges get() = !edition.revision.endsWith(":passages-v1:"+edition.language+":"+epoch)
+        val canReview get() = current && !accepted && policyMatches
+        val canAccept get() = canReview && !hasChanges && reviewed == edition.total && reviewed > 0
+    }
+    enum class Move { FIRST, PREVIOUS, NEXT, HERE, UNREVIEWED, READER }
+    enum class Action { REVIEW, FLAG, CORRECT, REBUILD, ACCEPT, REOPEN }
+
+    private fun <T> useDb(block: (SQLiteDatabase) -> T): T =
+        NexusTranslationQueue.DB(app).use { helper -> block(helper.writableDatabase) }
+
+    private fun <T> write(block: (SQLiteDatabase) -> T): T = useDb { db ->
+        db.beginTransactionNonExclusive()
+        try {
+            block(db).also { db.setTransactionSuccessful() }
+        } finally { db.endTransaction() }
+    }
+
+    fun history(before: Long = Long.MAX_VALUE): List<Edition> = useDb { db ->
+        NexusLibraryProvider.selectedOriginal(app, selected)
+        db.rawQuery("""SELECT rowid,run,draft,source_sha,revision,language,mime,policy,parts,passages,created
+            FROM prose_editions WHERE (draft=? OR source_sha=?) AND rowid<? ORDER BY rowid DESC LIMIT 13""",
+            arrayOf(sha, sha, before.toString())).use { c ->
+            buildList { while (c.moveToNext()) add(Edition(c.getLong(0),c.getString(1),c.getString(2),
+                c.getString(3),c.getString(4),c.getString(5),c.getString(6),c.getString(7),
+                c.getInt(8),c.getLong(9),c.getLong(10))) }
+        }
+    }
+
+    data class SourceActions(val language: String, val state: String, val updated: Long,
+                             val epoch: Long, val hasWording: Boolean)
+
+    private fun source(db: SQLiteDatabase): SourceActions? {
+        val item = NexusLibraryProvider.selectedOriginal(app,selected)
+        if (NexusComicEdition.supports(item.mime) || registry.hasTranslationSource(sha)) return null
+        return db.rawQuery("""SELECT language,state,updated FROM jobs WHERE sha=? AND
+            language IN ('ja','ko') AND state NOT IN ('queued','running')""",arrayOf(sha)).use { c ->
+            if (!c.moveToFirst()) null else {
+                val language = c.getString(0)
+                val epoch = NexusProseReview.epoch(db,sha,language)
+                val wording = epoch>0 && db.rawQuery("""SELECT 1 FROM prose_edits t WHERE
+                    t.source_sha=? AND t.language=? AND t.english<>'' AND t.id=(SELECT MAX(x.id)
+                    FROM prose_edits x WHERE x.source_sha=t.source_sha AND x.language=t.language AND
+                    x.address=t.address) LIMIT 1""",arrayOf(sha,language)).use { it.moveToFirst() }
+                SourceActions(language,c.getString(1),c.getLong(2),epoch,wording)
+            }
+        }
+    }
+
+    fun source(): SourceActions? = useDb { source(it) }
+
+    /** Explicit recovery for legacy unaligned drafts or a glossary/engine
+     * change that no longer admits a correction at its original address.
+     * Withdrawal records a tombstone per live address, never deletes history. */
+    fun regenerate(expected: SourceActions, withdraw: Boolean) {
+        write { db ->
+            check(source(db)==expected) { "Translation changed. Reopen the original." }
+            val now = System.currentTimeMillis()
+            if (withdraw) {
+                check(expected.hasWording)
+                db.execSQL("""INSERT INTO prose_edits(source_sha,language,parent,revision,address,original,english,created)
+                    SELECT t.source_sha,t.language,t.parent,t.revision,t.address,t.original,'',?
+                    FROM prose_edits t WHERE t.source_sha=? AND t.language=? AND t.english<>''
+                    AND t.id=(SELECT MAX(x.id) FROM prose_edits x WHERE x.source_sha=t.source_sha
+                    AND x.language=t.language AND x.address=t.address)""",arrayOf(now,sha,expected.language))
+            }
+            check(db.update("jobs",ContentValues().apply {
+                put("state","queued");put("next",0);put("total",0);put("updated",now)
+                putNull("error");putNull("output");putNull("model");putNull("run_token")
+            },"sha=? AND state=? AND updated=?",arrayOf(sha,expected.state,expected.updated.toString()))==1)
+        }
+        NexusTranslationQueue(app).schedule()
+    }
+
+    /** Never use an equivalent location in place of the user's selected row. */
+    private fun resolve(e: Edition, expected: Pairing? = null): Pairing {
+        check(sha == e.source || sha == e.draft)
+        check(e.run == NexusProseReview.run(e.source, e.revision) && e.source != e.draft &&
+            registry.translationSourceMatches(e.draft,e.source,e.revision)) {
+            "The source link no longer matches this edition."
+        }
+        fun item(id: String, old: NexusRegistry.Item?): NexusRegistry.Item {
+            val row = when {
+                sha == id -> NexusLibraryProvider.selectedOriginal(app,selected)
+                old != null -> registry.findLocation(old.locationId,id)
+                else -> registry.find(id)
+            }
+            check(row != null && row.sha256 == id && (old == null || old.locationId == row.locationId)) {
+                "Restore access to the selected Library copy before reviewing."
+            }
+            return row
+        }
+        return Pairing(item(e.source,expected?.original),item(e.draft,expected?.draft))
+    }
+
+    private fun latest(db: SQLiteDatabase, e: Edition): Long =
+        db.rawQuery("SELECT COALESCE(MAX(id),0) FROM prose_decisions WHERE run=? AND draft=?",
+            arrayOf(e.run,e.draft)).use { it.moveToFirst(); it.getLong(0) }
+
+    private fun current(db: SQLiteDatabase, e: Edition): Boolean =
+        db.rawQuery("""SELECT 1 FROM jobs WHERE sha=? AND output=? AND model=? AND language=?
+            AND state='draft_verified' AND next=total AND total=?""",
+            arrayOf(e.source,e.draft,e.revision,e.language,e.parts.toString())).use { it.moveToFirst() }
+
+    private fun accepted(db: SQLiteDatabase, e: Edition): Boolean =
+        db.rawQuery("SELECT decision FROM prose_decisions WHERE run=? AND draft=? AND address='' ORDER BY id DESC LIMIT 1",
+            arrayOf(e.run,e.draft)).use { it.moveToFirst() && it.getString(0)=="accepted" }
+
+    private fun reviewed(db: SQLiteDatabase, e: Edition): Long =
+        db.rawQuery("""SELECT COUNT(*),COALESCE(SUM(CASE WHEN d.decision='reviewed' THEN 1 ELSE 0 END),0)
+            FROM prose_segments s LEFT JOIN prose_decisions d ON d.id=(SELECT MAX(p.id) FROM prose_decisions p
+            WHERE p.run=s.run AND p.draft=? AND p.address=s.address) WHERE s.run=?""",
+            arrayOf(e.draft,e.run)).use { c ->
+            check(c.moveToFirst() && c.getLong(0)==e.total && e.total>0) { "Passage evidence is incomplete." }
+            c.getLong(1)
+        }
+
+    private fun passage(db: SQLiteDatabase, e: Edition, old: Passage?, step: Move): Passage? {
+        val args = mutableListOf(e.draft,e.source,e.language,e.run)
+        val condition = when (step) {
+            Move.HERE -> { args.add(requireNotNull(old).key); "AND s.address=?" }
+            Move.UNREVIEWED -> "AND COALESCE(d.decision,'')<>'reviewed'"
+            Move.PREVIOUS, Move.NEXT -> {
+                val relation = if (step==Move.NEXT) ">" else "<"
+                requireNotNull(old)
+                args.add(old.part.toString()); args.add(old.sequence.toString())
+                "AND (s.part,s.sequence) $relation (?,?)"
+            }
+            Move.READER -> when {
+                e.mime=="application/pdf" && sha==e.source && pdfPage>=0 -> {
+                    args.add(pdfPage.toString()); "AND s.part=?"
+                }
+                e.mime=="application/pdf" && sha==e.draft && chapter!=null -> {
+                    val page = Regex("EPUB/page-([0-9]+)[.]xhtml").matchEntire(chapter)
+                        ?.groupValues?.get(1)?.toIntOrNull() ?: return null
+                    args.add(page.toString()); "AND s.part=?"
+                }
+                e.mime=="application/epub+zip" && chapter!=null -> {
+                    args.add(chapter); "AND s.member=?"
+                }
+                else -> return null
+            }
+            Move.FIRST -> ""
+        }
+        val order = if (step==Move.PREVIOUS) "DESC" else "ASC"
+        return db.rawQuery("""SELECT s.part,s.sequence,s.member,s.address,s.original,s.english,
+            x.english,d.decision FROM prose_segments s
+            LEFT JOIN prose_decisions d ON d.id=(SELECT MAX(p.id) FROM prose_decisions p
+              WHERE p.run=s.run AND p.draft=? AND p.address=s.address)
+            LEFT JOIN prose_edits x ON x.id=(SELECT MAX(t.id) FROM prose_edits t
+              WHERE t.source_sha=? AND t.language=? AND t.address=s.address)
+            WHERE s.run=? $condition ORDER BY s.part $order,s.sequence $order LIMIT 1""",
+            args.toTypedArray()).use { c ->
+            if (!c.moveToFirst()) null else {
+                val p = Passage(c.getInt(0),c.getInt(1),c.getString(2),c.getString(3),c.getString(4),
+                    c.getString(5),c.getString(6)?.takeIf { it.isNotBlank() && it != c.getString(5) },
+                    c.getString(7).orEmpty())
+                check(p.part in 0 until e.parts && p.sequence>=0 &&
+                    p.key==NexusProseReview.address(e.source,e.language,p.part,p.member,p.sequence,p.original))
+                p
+            }
+        }
+    }
+
+    private fun load(db: SQLiteDatabase, e: Edition, books: Pairing, policy: String, move: Move,
+                     old: Page?): Page? {
+        val p = passage(db,e,old?.passage,move) ?: return null
+        val last = latest(db,e)
+        val count = old?.takeIf { it.edition==e && it.latestEvent==last }?.reviewed ?: reviewed(db,e)
+        return Page(e,books,p,current(db,e),policy==e.policy,last,
+            NexusProseReview.epoch(db,e.source,e.language),accepted(db,e),count)
+    }
+
+    fun page(e: Edition, move: Move = Move.FIRST, old: Page? = null): Page? {
+        val books = resolve(e,old?.books)
+        val policy = lore.snapshot(e.source).policy
+        // Read the event watermark and passage under the same snapshot.
+        return write { db -> load(db,e,books,policy,move,old) }
+    }
+
+    /** No materialized duplicate of a cloud book is needed for acceptance. */
+    private fun verify(item: NexusRegistry.Item, stop: () -> Boolean) {
+        val digest = MessageDigest.getInstance("SHA-256")
+        var bytes = 0L
+        val uri = NexusLibraryProvider.uriForItem(app,item)
+        val input = app.contentResolver.openInputStream(uri) ?: error("Restore access to the selected edition.")
+        input.use {
+            val buffer = ByteArray(128*1024)
+            while (true) {
+                if (stop()) throw InterruptedException()
+                val n = it.read(buffer)
+                if (n<0) break
+                check(n>0 && n<=item.length-bytes) { "Edition size changed." }
+                digest.update(buffer,0,n)
+                bytes+=n
+            }
+        }
+        check(bytes>0 && bytes==item.length &&
+            digest.digest().joinToString("") { "%02x".format(it.toInt() and 255) }==item.sha256) {
+            "Edition verification failed. No approval recorded."
+        }
+    }
+
+    fun decide(page: Page, action: Action, text: String, stop: () -> Boolean): Page {
+        val e = page.edition
+        if (action==Action.ACCEPT) {
+            check(page.canAccept)
+            val books = resolve(e,page.books)
+            verify(books.original,stop)
+            verify(books.draft,stop)
+        }
+        val result = write { db ->
+            val memory = lore.snapshot(e.source)
+            val books = resolve(e,page.books)
+            val exact = requireNotNull(load(db,e,books,memory.policy,Move.HERE,page))
+            check(exact.current && exact.latestEvent==page.latestEvent && exact.epoch==page.epoch &&
+                exact.passage==page.passage) { "Review changed. Reopen this edition before continuing." }
+            val p = exact.passage
+            check(if (action==Action.REOPEN) exact.accepted else exact.canReview) {
+                "The review authority or terminology changed. Reopen the original."
+            }
+            if (stop()) throw InterruptedException()
+            val now = System.currentTimeMillis()
+            val decision = when (action) {
+                Action.ACCEPT -> {
+                    check(exact.canAccept && reviewed(db,e)==e.total)
+                    "accepted"
+                }
+                Action.REOPEN -> "reopened"
+                Action.REVIEW -> {
+                    check(p.pending==null && text==p.english) { "Save edited wording before review." }
+                    "reviewed"
+                }
+                Action.FLAG -> "needs_revision"
+                Action.CORRECT -> {
+                    val checked = NexusProseReview.validCorrection(p.original,text,memory.terms)
+                    require(checked!=(p.pending ?: p.english)) { "Enter different wording first." }
+                    db.execSQL("""INSERT INTO prose_edits(source_sha,language,parent,revision,address,original,english,created)
+                        VALUES(?,?,?,?,?,?,?,?)""",arrayOf(e.source,e.language,e.draft,e.revision,p.key,p.original,checked,now))
+                    "corrected"
+                }
+                Action.REBUILD -> {
+                    check(exact.hasChanges)
+                    check(db.update("jobs",ContentValues().apply {
+                        put("state","queued");put("next",0);put("total",0);put("updated",now)
+                        putNull("error");putNull("output");putNull("model");putNull("run_token")
+                    },"sha=? AND output=? AND model=? AND state='draft_verified'",
+                        arrayOf(e.source,e.draft,e.revision))==1)
+                    return@write exact.copy(current=false)
+                }
+            }
+            val overall = action==Action.ACCEPT || action==Action.REOPEN
+            val id = db.insertOrThrow("prose_decisions",null,ContentValues().apply {
+                put("run",e.run);put("draft",e.draft);put("address",if (overall) "" else p.key)
+                put("decision",decision);put("created",now)
+            })
+            val reviewed = when {
+                overall -> exact.reviewed
+                decision=="reviewed" && p.decision!="reviewed" -> exact.reviewed+1
+                decision!="reviewed" && p.decision=="reviewed" -> exact.reviewed-1
+                else -> exact.reviewed
+            }
+            if (stop()) throw InterruptedException()
+            val next = exact.copy(latestEvent=id,reviewed=reviewed)
+            val move = if (action==Action.REVIEW) Move.NEXT else Move.HERE
+            requireNotNull(load(db,e,books,memory.policy,move,next)
+                ?: load(db,e,books,memory.policy,Move.HERE,next))
+        }
+        if (action==Action.REBUILD) NexusTranslationQueue(app).schedule()
+        return result
+    }
+}

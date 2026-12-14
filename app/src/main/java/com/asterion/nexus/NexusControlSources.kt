@@ -47,6 +47,11 @@ internal object NexusControlSources {
             require(bytes in 1..MAX_BYTES && mime.length <= 128 && mimePattern.matches(mime))
             require(label.length <= 96 && label.none { it.isISOControl() })
             when (type) {
+                NexusControlAssets.MANIFEST -> require(parent == null && P.sha.matches(locator) &&
+                    sha256 == anchor && mime == "application/json")
+                "asset.E01", "asset.E02", "asset.E04", "asset.E05", "asset.E06", "asset.E07" ->
+                    require(parent == null && P.sha.matches(locator) &&
+                        mime == NexusCreativeMedia.mime(type.removePrefix("asset.")))
                 NexusControlCreativeBrief.EDIT -> require(parent == null && P.sha.matches(locator) &&
                     sha256 == anchor && mime == "application/json")
                 NexusControlCreativeBrief.MOVIE -> require(parent == null && P.sha.matches(locator) &&
@@ -224,6 +229,7 @@ internal object NexusControlSources {
 
     fun open(c: Context, pin: Pin, check: () -> Unit): Session {
         check()
+        if (pin.type.startsWith("asset.")) return source { NexusControlAssets.open(c, pin, check) }
         if (pin.type == NexusControlCreativeBrief.EDIT || pin.type == NexusControlCreativeBrief.MOVIE)
             return source { NexusControlAnimation.open(c, pin, check) }
         val parent = pin.parent

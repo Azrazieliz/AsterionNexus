@@ -120,15 +120,18 @@ final class NexusPlaybackQueueStore {
         if(parts.length!=3)return -1L;
         try{return Long.parseLong(parts[2]);}catch(NumberFormatException e){return -1L;}
     }
-    static Snapshot resume(Context context,NexusFileOpen.PlaybackItem selected,NexusPlaybackHistory.Binding binding){
-        if(binding==null||!valid(selected))return null;
+    record HistoryOpen(Snapshot snapshot,boolean previousQueueUnavailable){}
+    static HistoryOpen resume(Context context,NexusFileOpen.PlaybackItem selected,NexusPlaybackHistory.Binding binding){
+        if(binding==null||!valid(selected))return new HistoryOpen(null,false);
         Object raw=history(context).getAll().get(historyKey(selected,binding));
-        if(recordedAt(raw)<System.currentTimeMillis()-RETENTION_MS)return null;
+        if(raw==null)return new HistoryOpen(null,false);
+        if(recordedAt(raw)<System.currentTimeMillis()-RETENTION_MS)return new HistoryOpen(null,true);
         String[] parts=((String)raw).split(":",-1);
         try{
             int index=Integer.parseInt(parts[1]);
-            return read(context,parts[0],selected,binding,index);
-        }catch(NumberFormatException invalid){return null;}
+            Snapshot snapshot=read(context,parts[0],selected,binding,index);
+            return new HistoryOpen(snapshot,snapshot==null);
+        }catch(NumberFormatException invalid){return new HistoryOpen(null,true);}
     }
     static Snapshot read(Context context,String token,NexusFileOpen.PlaybackItem selected){
         return read(context,token,selected,null,-1);

@@ -171,3 +171,62 @@ APNG profile: full unprofiled straight RGBA8 pictures, SOURCE, no disposal,
 This is a Nexus editing list, not a new .asterion serialization, an engine
 scene file or a geometry/voice contract. Claims about actual visual quality,
 physical imports, unsupported formats and performance remain unverified.
+
+## Explicit specialist export (Nexus-side project results)
+
+Use `asterion.control.library.v1.request_asset` on the same explicit
+consent activity. This route is for **already retained results**; it
+never starts production, silently chooses a source, issues a write scope,
+or grants discovery of an entire workspace. The owner maps a project and
+chooses the precise result in its Library. The receipt and source bytes
+are rechecked at consent and sealed again on scoped open. Legacy unassigned
+results are not projected into a project at export. Each item must fit the
+existing read grant limit (512 MiB); no file is truncated to fit it.
+
+Pass `brief_json` as above, using the same canonical envelope but domains
+`asterion.control.library.v1.asset.brief` and
+`asterion.control.library.v1.asset.receipt`, each followed by one LF.
+Required body keys:
+`schema=asterion.control.library.asset-brief/1`;
+`owner`, `signer`, `project`, `scope`, `engine`, `engineVersion`, `target`,
+`request`, `usage`, `acceptance` as in the animation route; `slot` a stable
+lowercase UUID, `profile` a code below, `direction`, `license`, `provenance`
+single-line strings, `name` a logical token matching
+`[A-Za-z0-9][A-Za-z0-9_-]{0,95}` (not a path), `action=deliver`,
+`revision=1`, `authorization=request-owner-selected-export-only` and
+`constraints` with the exact fields below. Numbers are JSON integers.
+
+- E01/E02 progressive canvas: format `image/png`, width, height,
+  color `unprofiled-rgba8`, scale `native-pixels`. Only the inventoried
+  canvas profile without ancillary metadata passes the CRC, stream and
+  full decompressed raster checks. No claimed ICC space or automatic UI size.
+- E04 timed Director output: format `video/quicktime`, width, height, fps,
+  codec `png+sowt`, channels 2 and sampleRate. Choose the retained picture
+  belonging to the timed movie. The output is the actual multiplexed movie
+  plus signed cut poses, cue positions, dependency digests, sample hashes
+  and timing. Original drawings, WAVs and generation prompts remain private.
+- E05 arrangement / E06 phrases: format `audio/wav`, sampleRate, channels
+  (1 or 2), encoding `pcm24le`, loop false. The receipt includes the actual
+  section or phrase sample intervals. No private transcript, script, model,
+  style weights or reference voice is separately offered.
+- E07 retained plain writing: format `text/plain`, encoding `UTF-8`,
+  locale `unverified`, markup `plain`. The owner shares the text itself,
+  not the prompt or a new assertion of translation accuracy.
+
+For a correction use `action=replace`, increment the prior revision and
+include `feedback` with the same parent brief, delivery receipt, asset,
+integration hashes, diagnostics, observed, violated and correction fields
+as the shot route, **without** a shot selector. The affected scope is this
+asset slot only. Deliver a separately produced corrected asset. A change to
+the project key, slot, profile, usage, license or name is not a patch.
+The original receipt and all other slots remain available. A retry must
+use the same signed request and result and needs fresh owner approval.
+
+Use the same list/open/close sequence; the two item types are
+`asset.receipt` and `asset.<profile>`. Verify the signed
+`asterion.control.library.asset-delivery/1` response against the pinned
+Nexus operator, original brief, slot, output digest and technical constraints.
+Revisions are the digest of the response **body**. The feedback delivery
+digest is the SHA-256 of the complete signed receipt bytes. These are
+portable content formats, not an engine-native scene, reusable training
+corpus or a claim that a particular consumer has imported them successfully.

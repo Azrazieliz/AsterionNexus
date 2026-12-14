@@ -14,15 +14,18 @@ internal object NexusProseReview {
         db.execSQL("""CREATE TABLE prose_segments(run TEXT NOT NULL,part INTEGER NOT NULL,
             sequence INTEGER NOT NULL,member TEXT NOT NULL,address TEXT NOT NULL,original TEXT NOT NULL,
             english TEXT NOT NULL,PRIMARY KEY(run,part,sequence),UNIQUE(run,address))""")
+        db.execSQL("CREATE INDEX prose_member ON prose_segments(run,member,part,sequence)")
         db.execSQL("""CREATE TABLE prose_parts(run TEXT NOT NULL,part INTEGER NOT NULL,
             count INTEGER NOT NULL,PRIMARY KEY(run,part))""")
         db.execSQL("""CREATE TABLE prose_edits(id INTEGER PRIMARY KEY AUTOINCREMENT,source_sha TEXT NOT NULL,
             language TEXT NOT NULL,parent TEXT NOT NULL,revision TEXT NOT NULL,address TEXT NOT NULL,
             original TEXT NOT NULL,english TEXT NOT NULL,created INTEGER NOT NULL)""")
         db.execSQL("CREATE INDEX prose_wording ON prose_edits(source_sha,language,address,id)")
+        db.execSQL("CREATE INDEX prose_epoch ON prose_edits(source_sha,language,id)")
         db.execSQL("""CREATE TABLE prose_decisions(id INTEGER PRIMARY KEY AUTOINCREMENT,run TEXT NOT NULL,
             draft TEXT NOT NULL,address TEXT NOT NULL,decision TEXT NOT NULL,created INTEGER NOT NULL)""")
         db.execSQL("CREATE INDEX prose_reviewed ON prose_decisions(run,draft,address,id)")
+        db.execSQL("CREATE INDEX prose_event ON prose_decisions(run,draft,id)")
         db.execSQL("""CREATE TABLE prose_editions(run TEXT NOT NULL,draft TEXT NOT NULL,source_sha TEXT NOT NULL,
             revision TEXT NOT NULL,language TEXT NOT NULL,mime TEXT NOT NULL,policy TEXT NOT NULL,
             parts INTEGER NOT NULL,passages INTEGER NOT NULL,created INTEGER NOT NULL,PRIMARY KEY(run,draft))""")
@@ -83,7 +86,7 @@ internal object NexusProseReview {
             val edit=db.rawQuery("""SELECT original,english FROM prose_edits
                 WHERE source_sha=? AND language=? AND address=? ORDER BY id DESC LIMIT 1""",
                 arrayOf(source,language,key)).use { row ->
-                if(!row.moveToFirst())null else {
+                if(!row.moveToFirst() || row.getString(1).isEmpty())null else {
                     check(row.getString(0)==original)
                     validCorrection(original,row.getString(1),memory.terms)
                 }
@@ -134,7 +137,7 @@ internal object NexusProseReview {
         }
         check(count>0 && source!=draft) { "No translated passages were recorded. Original retained." }
         check(revision.endsWith(":passages-v1:$language:"+epoch(db,source,language)))
-        check(db.rawQuery("""SELECT 1 FROM prose_edits e WHERE source_sha=? AND language=? AND
+        check(db.rawQuery("""SELECT 1 FROM prose_edits e WHERE source_sha=? AND language=? AND e.english<>'' AND
             e.id=(SELECT MAX(id) FROM prose_edits v WHERE v.source_sha=e.source_sha AND v.language=e.language AND v.address=e.address)
             AND NOT EXISTS(SELECT 1 FROM prose_segments s WHERE s.run=? AND s.address=e.address
                 AND s.original=e.original AND s.english=e.english) LIMIT 1""",arrayOf(source,language,key)).use{!it.moveToFirst()}) {

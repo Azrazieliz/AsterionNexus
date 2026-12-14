@@ -60,6 +60,42 @@ class NexusControlCreativeBriefTest {
         assertTrue(runCatching{revise(a,b)}.isFailure)
         assertTrue(runCatching{revise(a,fixed.copy(frames=12))}.isFailure)
     }
+    @Test fun projectExportIsDomainSeparatedFromGeneration(){
+        val service=NexusControlAssets
+        val asset=body().apply{
+            for(key in listOf("sequence","seed","fps","recall","shots","knowledge"))remove(key)
+            put("schema",service.REQUEST);put("authorization","request-owner-selected-export-only")
+            put("action","deliver");put("profile","E07");put("slot","15b8def4-3711-41f4-aa98-a41893f33706")
+            put("name","opening");put("direction","Opening note");put("license","owner approved");put("provenance","owner")
+            put("constraints",JSONObject().put("format","text/plain").put("encoding","UTF-8")
+                .put("locale","unverified").put("markup","plain"))
+        }
+        val parsed=service.parse(who,sign(asset,service.SIGN))
+        assertEquals("E07",parsed.profile)
+        assertTrue(runCatching{service.parse(who,sign(asset,api.SIGN))}.isFailure)
+        assertTrue(runCatching{service.parse(who,sign(asset.put("path","file"),service.SIGN))}.isFailure)
+        asset.remove("path")
+        assertTrue(runCatching{service.parse(who,sign(asset.put("profile","E09"),service.SIGN))}.isFailure)
+    }
+    @Test fun exactCanvasProfileRejectsTruncationBadCrcAndWrongDimensions(){
+        val codec=NexusAnimationFrames(6,8,1,24)
+        val file=folder.newFile()
+        val digest=codec.write(file){it.frame(ByteArray(codec.stride){i->i.toByte()})}
+        var image=byteArrayOf()
+        codec.open(file,digest).use{r->r.next{image=it};r.finish()}
+        fun inspect(bytes:ByteArray,width:Int=6){
+            java.io.DataInputStream(bytes.inputStream()).use{input->
+                NexusCreativeMedia.png(input,width,8){}
+                assertEquals(-1,input.read())
+            }
+        }
+        inspect(image)
+        assertTrue(runCatching{inspect(image,7)}.isFailure)
+        assertTrue(runCatching{inspect(image.copyOf(image.size-1))}.isFailure)
+        val corrupt=image.copyOf();corrupt[corrupt.lastIndex-15]=(corrupt[corrupt.lastIndex-15].toInt() xor 1).toByte()
+        assertTrue(runCatching{inspect(corrupt)}.isFailure)
+    }
+
     @Test fun theSignedEditAndMovieAreOneReadonlyScope(){
         val store=NexusControlGrants(folder.root){1000L}
         val key=p.digest("receipt")

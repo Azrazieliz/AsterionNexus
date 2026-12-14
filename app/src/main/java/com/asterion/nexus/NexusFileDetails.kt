@@ -462,7 +462,10 @@ object NexusFileDetails {
                     worker.execute{
                         val sha=uri.lastPathSegment.orEmpty()
                         val queue=NexusTranslationQueue(activity)
-                        val state=runCatching{queue.status(sha)}.getOrDefault("Translation status unavailable")
+                        val derivative=runCatching{NexusRegistry(activity).hasTranslationSource(sha)}.getOrDefault(false)
+                        val prose=NexusTranslationQueue.supportsEdition(type)&&!NexusComicEdition.supports(type)
+                        val state=if(derivative)"Separate English draft. Reopen the original to change its language or glossary."
+                            else runCatching{queue.status(sha)}.getOrDefault("Translation status unavailable")
                         activity.runOnUiThread{
                             if(!activity.isFinishing&&!activity.isDestroyed){
                                 val panel=android.widget.LinearLayout(activity).apply{
@@ -487,26 +490,33 @@ object NexusFileDetails {
                                         }
                                     })
                                 }
-                                action("Retry / resume"){queue.retry(sha)}
-                                action("Pause"){queue.pause(sha)}
-                                panel.addView(android.widget.Button(activity).apply{
-                                    text="Confirm source language"
-                                    setOnClickListener{
-                                        AlertDialog.Builder(activity).setTitle("Source language")
-                                            .setItems(arrayOf("Japanese","Korean","Chinese — defer translation")){_,which->
-                                                val language=listOf("ja","ko","zh")[which]
-                                                worker.execute{
-                                                    val result=runCatching{queue.confirmLanguage(sha,language);queue.status(sha)}
-                                                    activity.runOnUiThread{
-                                                        if(!activity.isDestroyed&&!activity.isFinishing)
-                                                            status.text=result.getOrElse{it.message?:"Language could not be retained"}
-                                                    }
-                                                }
-                                            }.setNegativeButton("Cancel",null).show()
-                                    }
+                                if(prose)panel.addView(android.widget.Button(activity).apply{
+                                    text="Review translated passages"
+                                    setOnClickListener { NexusProseReviewDialog(activity,uri).show() }
                                 })
+                                if(!derivative){
+                                    action("Retry / resume"){queue.retry(sha)}
+                                    action("Pause"){queue.pause(sha)}
+                                    panel.addView(android.widget.Button(activity).apply{
+                                        text="Confirm source language"
+                                        setOnClickListener{
+                                            AlertDialog.Builder(activity).setTitle("Source language")
+                                                .setItems(arrayOf("Japanese","Korean","Chinese — defer translation")){_,which->
+                                                    val language=listOf("ja","ko","zh")[which]
+                                                    worker.execute{
+                                                        val result=runCatching{queue.confirmLanguage(sha,language);queue.status(sha)}
+                                                        activity.runOnUiThread{
+                                                            if(!activity.isDestroyed&&!activity.isFinishing)
+                                                                status.text=result.getOrElse{it.message?:"Language could not be retained"}
+                                                        }
+                                                    }
+                                                }.setNegativeButton("Cancel",null).show()
+                                        }
+                                    })
+                                }
                                 AlertDialog.Builder(activity).setTitle("Private offline translation")
-                                    .setView(panel).setPositiveButton("Close",null).show()
+                                    .setView(android.widget.ScrollView(activity).apply{addView(panel)})
+                                    .setPositiveButton("Close",null).show()
                             }
                         }
                     }

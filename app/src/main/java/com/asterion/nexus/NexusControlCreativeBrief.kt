@@ -57,14 +57,14 @@ internal object NexusControlCreativeBrief {
     }
 
     private fun JSONObject.matchesPin(other:JSONObject)=exactPins.all{get(it)==other.get(it)}
-    private fun JSONObject.clean(key:String):String{
+    fun JSONObject.clean(key:String):String{
         val value=p.text(this,key,IPC_BYTES)
         require(value.none{it.isISOControl()||it.category==CharCategory.FORMAT||
             it.category==CharCategory.LINE_SEPARATOR||it.category==CharCategory.PARAGRAPH_SEPARATOR})
         return value
     }
-    private fun JSONObject.fields(vararg names:String){require(keys().asSequence().toSet()==names.toSet()){"Unsupported or missing brief field"}}
-    private fun parseWire(raw:String):JSONObject{
+    fun JSONObject.fields(vararg names:String){require(keys().asSequence().toSet()==names.toSet()){"Unsupported or missing brief field"}}
+    fun parseWire(raw:String):JSONObject{
         require(raw.length in 1..IPC_BYTES)
         val bytes=p.utf8(raw)
         require(bytes.size<=IPC_BYTES&&String(bytes,Charsets.UTF_8)==raw)

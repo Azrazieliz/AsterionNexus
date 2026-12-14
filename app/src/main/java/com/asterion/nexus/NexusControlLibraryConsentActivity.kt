@@ -79,7 +79,7 @@ class NexusControlLibraryConsentActivity : ComponentActivity() {
         setResult(Activity.RESULT_CANCELED)
         val mode = intent?.action
         if (mode !in setOf(NexusControlLibraryProvider.APPROVE_READ, NexusControlLibraryProvider.APPROVE_WRITE,
-                NexusControlCreativeBrief.SUBMIT, NexusControlCreativeBrief.RESULT) ||
+                NexusControlCreativeBrief.SUBMIT, NexusControlCreativeBrief.RESULT, NexusControlAssets.ACTION) ||
             callingPackage != NexusControlCaller.PACKAGE) {
             finish()
             return
@@ -97,6 +97,7 @@ class NexusControlLibraryConsentActivity : ComponentActivity() {
             when (mode) {
                 NexusControlLibraryProvider.APPROVE_READ -> ReadConsent()
                 NexusControlLibraryProvider.APPROVE_WRITE -> WriteConsent()
+                NexusControlAssets.ACTION -> AssetConsent()
                 NexusControlCreativeBrief.SUBMIT -> AnimationConsent(false)
                 NexusControlCreativeBrief.RESULT -> AnimationConsent(true)
                 else -> Unit
@@ -134,6 +135,107 @@ class NexusControlLibraryConsentActivity : ComponentActivity() {
             pending.getAndSet(null)?.let { abandoned ->
                 withContext(Dispatchers.IO + NonCancellable) { grants.revoke(abandoned) }
             }
+        }
+    }
+
+    @Composable private fun AssetConsent() {
+        val scope = rememberCoroutineScope()
+        val service = NexusControlAssets
+        val signal = remember { CancellationSignal() }
+        var active by remember { mutableStateOf<NexusControlAssets.Offer?>(null) }
+        var selected by remember { mutableStateOf<NexusControlAssets.Selected?>(null) }
+        var local by remember { mutableStateOf("") }
+        var busy by remember { mutableStateOf(true) }
+        var error by remember { mutableStateOf("") }
+        var confirm by remember { mutableStateOf(false) }
+        DisposableEffect(Unit) { onDispose { signal.cancel() } }
+        LaunchedEffect(Unit) {
+            try {
+                val wire = requireNotNull(intent.getStringExtra("brief_json"))
+                active = withContext(Dispatchers.IO) { service.inspect(applicationContext, principal, wire) }
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { error = "Project, signature, format or prior delivery unavailable. No access granted." }
+            finally { busy = false }
+        }
+        ControlLibraryPane("Share a retained result", "Control · this file and its signed receipt only · 15 minutes") {
+            if (busy) Text("Checking the project and actual output…")
+            if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
+            active?.let { offer ->
+                val q = offer.request
+                val body = q.body
+                Text(q.project+" · "+body.getString("name")+" · "+q.profile+" · revision "+body.getInt("revision"),
+                    style = MaterialTheme.typography.titleMedium)
+                Text(body.getString("engine")+" "+body.getString("engineVersion")+" · "+body.getString("target"))
+                Text("Scope: "+body.getString("scope")+"\nUse: "+body.getString("usage"))
+                Text("Direction: "+body.getString("direction")+"\nAcceptance: "+body.getString("acceptance"))
+                Text("Source declaration: "+body.getString("provenance")+"\nLicense: "+body.getString("license"))
+                Text("Signing key "+q.key+"\nTechnical requirements:\n"+body.getJSONObject("constraints").toString(2))
+                q.feedback?.let { feedback ->
+                    Text("Replace only this slot · "+body.getString("slot")+"\nParent "+feedback.getString("asset")+
+                        "\nIntegration "+feedback.getString("integration"))
+                    Text(feedback.getString("diagnostics")+"\nObserved: "+feedback.getString("observed")+
+                        "\nViolated: "+feedback.getString("violated")+"\nRequested change: "+feedback.getString("correction"))
+                }
+                Text("Check the local project and your rights to deliver the content. Only results saved under that project are eligible. Nothing runs, trains or writes into your project.")
+                for ((id, label) in offer.local) OutlinedButton(enabled = !busy, onClick = {
+                    local = id; selected = null; error = ""
+                }) { Text((if (local == id) "Selected · " else "") + label + " · " + id.take(10)) }
+                fun select(item: NexusIntegratedResults.Saved) {
+                    busy = true; error = ""; selected = null
+                    val chosen = local
+                    scope.launch {
+                        try {
+                            selected = withContext(Dispatchers.IO) {
+                                service.select(applicationContext, offer, chosen, item, signal)
+                            }
+                        } catch (e: CancellationException) { throw e }
+                        catch (_: Exception) { error = "This item does not match the project, requested format, dimensions or exact revision." }
+                        finally { busy = false }
+                    }
+                }
+                if (local.isNotBlank()) {
+                    if (offer.fixed == null) CreativeResultPicker(listOf(q.profile), NexusCreativeMedia.picker(q.profile), !busy, local) { select(it) }
+                    else OutlinedButton(enabled = !busy, onClick = { select(offer.fixed) }) {
+                        Text("Reopen approved revision · "+offer.fixed.sha.take(12))
+                    }
+                }
+                selected?.let { picked ->
+                    val output = picked.output
+                    Text(ControlApprovalDetails.label(picked.saved.name) + "\n" + output.mime + " · " +
+                        output.file.length() + " bytes\n" + output.sha)
+                    Text("Control receives these generation and dependency facts, in addition to the signed brief and the file. No source recordings, executable bytes, project paths or credentials.")
+                    val facts = remember(picked) { output.detail.toString(2) }
+                    var page by remember(picked) { mutableIntStateOf(0) }
+                    Text(facts.substring(page, minOf(page + 2048, facts.length)), style = MaterialTheme.typography.bodySmall)
+                    if (facts.length > 2048) Row {
+                        TextButton(enabled = page > 0, onClick = { page -= 2048 }) { Text("Previous") }
+                        TextButton(enabled = page + 2048 < facts.length, onClick = { page += 2048 }) { Text("More facts") }
+                    }
+                    Button(enabled = !busy, onClick = { confirm = true }) { Text("Review delivery") }
+                    if (confirm) AlertDialog(
+                        onDismissRequest = { confirm = false },
+                        title = { Text("Allow this delivery?") },
+                        text = { Text(q.project+" · "+body.getString("name")+"\n"+output.sha+
+                            "\nRead-only for 15 minutes. This is not quality approval or training permission.") },
+                        confirmButton = { TextButton(onClick = {
+                            busy = true; confirm = false
+                            scope.launch {
+                                try {
+                                    deliver { expires ->
+                                        val items = service.share(applicationContext, offer, picked, signal)
+                                        signal.throwIfCanceled()
+                                        grants.issueRead(principal, items, expires)
+                                    }
+                                } catch (e: CancellationException) { throw e }
+                                catch (_: Exception) { error = "No access returned. Retry with the same signed request." }
+                                finally { busy = false }
+                            }
+                        }) { Text("Allow read access") } },
+                        dismissButton = { TextButton(onClick = { confirm = false }) { Text("Back") } }
+                    )
+                }
+            }
+            TextButton(onClick = { signal.cancel(); finish() }) { Text("Cancel") }
         }
     }
 

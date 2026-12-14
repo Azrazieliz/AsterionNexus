@@ -592,13 +592,18 @@ internal fun NexusLibraryHome(
                                     tasks.launch{
                                         try{
                                             val original=NexusFileOpen.PlaybackItem(entry.uri(),entry.mime(),entry.name(),entry.identity())
-                                            val queue=withContext(Dispatchers.IO){
+                                            val savedQueue=withContext(Dispatchers.IO){
                                                 val verified=homePlaybackBinding(activity,entry)
                                                 if(video)NexusPlaybackQueueStore.resume(activity,original,verified) else null
                                             }
                                             if(video){
                                                 // Keep the freshly verified Home anchor even if a
                                                 // historical registered URI used another location alias.
+                                                val queue=savedQueue?.snapshot()
+                                                if(savedQueue?.previousQueueUnavailable()==true)
+                                                    android.widget.Toast.makeText(activity,
+                                                        "Playing this original. Its earlier queue is unavailable.",
+                                                        android.widget.Toast.LENGTH_SHORT).show()
                                                 val entries=queue?.items()?.toMutableList()
                                                 val index=queue?.index()?:0
                                                 entries?.set(index,original)
