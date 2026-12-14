@@ -126,10 +126,10 @@ internal object NexusPdfTextEdition {
                 total=Math.addExact(total,pageFile(i).length()+512L)
             }
             require(readable>0){"No readable PDF prose detected"}
-            require(total<=NexusPhoneBudget.spendable(work)/2){"Not enough room for the PDF reading edition and its independent Library intake."}
+            require(total<=NexusPhoneBudget.spendable(work)){"Not enough room for the PDF reading edition."}
             val out=File(work,"edition.epub")
-            ZipOutputStream(BufferedOutputStream(FileOutputStream(out))).use{zip->
-                fun entry(name:String)=ZipEntry(name).apply{time=0L}
+            NexusDraftHandoff.archive(out,stop).use{zip->
+                fun entry(name:String)=NexusDraftHandoff.entry(name)
                 fun add(name:String,bytes:ByteArray){zip.putNextEntry(entry(name));zip.write(bytes);zip.closeEntry()}
                 val mime="application/epub+zip".toByteArray(Charsets.US_ASCII)
                 zip.putNextEntry(entry("mimetype").apply{method=ZipEntry.STORED;size=mime.size.toLong();crc=CRC32().apply{update(mime)}.value})
@@ -144,7 +144,6 @@ internal object NexusPdfTextEdition {
                 add("EPUB/nav.xhtml",meta.nav)
                 add("EPUB/package.opf",meta.opf)
             }
-            require(out.length()<=NexusPhoneBudget.spendable(work)){"PDF reading edition no longer fits the Library reserve."}
             require(NexusZipExtraction.open(out){stop()}.use{it.plan.files.size}==4+count){"PDF reading edition archive incomplete"}
             // Check the actual page spine and decoded text after reopening
             // through the production reader, not merely CRC/container success.

@@ -47,4 +47,46 @@ public class NexusOriginalStoreTest {
             Thread.interrupted();
         }
     }
+    @Test public void privateDraftRetryAfterMoveRejoinsTheExistingDigest() throws Exception {
+        File root=Files.createTempDirectory("nexus-transfer").toFile().getCanonicalFile();
+        File staged=new File(root,"edition.txt");
+        byte[] bytes="review draft".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        Files.write(staged.toPath(),bytes);
+        String sha=NexusOriginalStore.sourceKey("review draft");
+        NexusOriginalStore.VerifiedFile first=NexusOriginalStore.adoptDraft(root,staged,bytes.length,sha,()->false);
+        assertTrue(first.created);
+        assertFalse(staged.exists());
+        // Simulate a restart before the Registry location was recorded.
+        NexusOriginalStore.VerifiedFile second=NexusOriginalStore.adoptDraft(root,staged,bytes.length,sha,()->false);
+        assertFalse(second.created);
+        assertEquals(first.file,second.file);
+        assertArrayEquals(bytes,Files.readAllBytes(second.file.toPath()));
+        assertEquals(1,new File(root,"originals").list().length);
+        // Never overwrite a present but changed digest, even if an intact
+        // staged file becomes available again.
+        Files.write(staged.toPath(),bytes);
+        Files.write(second.file.toPath(),new byte[bytes.length]);
+        try{
+            NexusOriginalStore.adoptDraft(root,staged,bytes.length,sha,()->false);
+            fail("Modified managed copy was replaced");
+        }catch(IOException expected){}
+        assertArrayEquals(new byte[bytes.length],Files.readAllBytes(second.file.toPath()));
+        assertArrayEquals(bytes,Files.readAllBytes(staged.toPath()));
+    }
+    @Test public void pausedOrChangedDraftIsNotAdopted() throws Exception {
+        File root=Files.createTempDirectory("nexus-pause-transfer").toFile().getCanonicalFile();
+        File staged=new File(root,"edition.cbz");
+        Files.write(staged.toPath(),new byte[]{1,2,3});
+        String sha=NexusOriginalStore.sourceKey("abc");
+        try{
+            NexusOriginalStore.adoptDraft(root,staged,3,sha,()->true);
+            fail("Paused handoff was accepted");
+        }catch(InterruptedIOException expected){}
+        try{
+            NexusOriginalStore.adoptDraft(root,staged,3,sha,()->false);
+            fail("Same-size mutation was accepted");
+        }catch(IOException expected){}
+        assertTrue(staged.isFile());
+        assertFalse(new File(new File(root,"originals"),sha).exists());
+    }
 }

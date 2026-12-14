@@ -432,6 +432,38 @@ public final class NexusRegistry {
         }else if(kind.equals("asterion-package")){
             bytes=NexusOriginalStore.ingest(input,privateRoot,expectedLength,expectedSha,NexusAsterionPackage::validateImport);
         }else bytes=NexusOriginalStore.ingest(input,privateRoot,expectedLength,expectedSha);
+        return registerVerified(bytes,displayName,type,kind,account,origin,staging,intake,null,null);
+    }
+
+    /** The caller supplies no file or URI. Only the translation worker's
+     * private scratch name for this exact source, revision and format is
+     * eligible for a zero-copy transfer. Other intake paths still copy. */
+    Item adoptTranslation(Item source,String revision,String title,String mime,long length,String digest,
+                          java.util.function.BooleanSupplier stopped) throws IOException {
+        if(source==null||!source.sha256.matches("[a-f0-9]{64}")||source.sha256.equals(digest)||
+                revision==null||revision.isBlank()||source.sourceKind.equals("nexus-translation"))
+            throw new IOException("Invalid translation source");
+        String ext=switch(mime){
+            case "text/plain" -> "txt";
+            case "application/vnd.openxmlformats-officedocument.wordprocessingml.document" -> "docx";
+            case "application/epub+zip" -> "epub";
+            case "application/vnd.comicbook+zip" -> "cbz";
+            default -> throw new IOException("Unsupported derivative type");
+        };
+        File area=new File(app.getNoBackupFilesDir().getCanonicalFile(),"nexus-translations");
+        File work=new File(new File(area,source.sha256),NexusOriginalStore.sourceKey(revision));
+        File staged=new File(work,"edition."+ext);
+        return NexusPublicationLock.withLock(app.getFilesDir(),()->{
+            NexusOriginalStore.VerifiedFile bytes=NexusOriginalStore.adoptDraft(privateRoot,staged,length,digest,stopped);
+            if(stopped.getAsBoolean())throw new InterruptedIOException("Translation paused before registration");
+            return registerVerified(bytes,title,mime,"nexus-translation","device",
+                NexusOriginalStore.sourceKey(source.sha256+":"+revision+":draft-v2"),true,null,source,revision);
+        });
+    }
+
+    private Item registerVerified(NexusOriginalStore.VerifiedFile bytes,String displayName,String type,
+                         String kind,String account,String origin,boolean staging,String intake,
+                         Item translationSource,String revision) throws IOException {
         long now=System.currentTimeMillis();
         Database helper=new Database(app);
         try {
@@ -455,6 +487,21 @@ public final class NexusRegistry {
                 location.put("display_name",label(displayName,bytes.sha256));
                 location.put("created_at",now);
                 db.insertWithOnConflict("locations",null,location,SQLiteDatabase.CONFLICT_IGNORE);
+                if(translationSource!=null){
+                    // Cloud recovery must never observe a newly registered
+                    // derivative without its exact, immutable source edge.
+                    try(Cursor c=db.rawQuery("SELECT 1 FROM locations s JOIN originals a ON s.sha256=a.sha256 "+
+                            "JOIN originals b ON b.sha256=? WHERE s.id=? AND s.sha256=? AND s.source_kind=? "+
+                            "AND s.account_key=? AND a.byte_length=? AND b.byte_length=? AND b.mime=?",
+                            new String[]{bytes.sha256,Long.toString(translationSource.locationId),translationSource.sha256,
+                                translationSource.sourceKind,translationSource.accountKey,Long.toString(translationSource.length),
+                                Long.toString(bytes.length),type})){
+                        if(!c.moveToFirst())throw new IOException("Translation source location or draft format changed");
+                    }
+                    db.execSQL("INSERT OR IGNORE INTO content_relations(output_sha,source_sha,kind,operation,created_at) "+
+                        "VALUES(?,?,'translated_from',?,?)",new Object[]{bytes.sha256,translationSource.sha256,
+                            NexusOriginalStore.sourceKey(revision),now});
+                }
                 // Admission to the outbox recovery ledger is part of the
                 // same transaction as the verified location. This also
                 // covers deduplicated bytes with a new publication identity.

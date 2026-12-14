@@ -76,6 +76,44 @@ public final class NexusOriginalStore {
             });
         } finally {Files.deleteIfExists(part.toPath());}
     }
+    /**
+     * Only for a completed on-device draft in the private translation work
+     * area, never for a selected original or a provider path. Both the path
+     * and SHA have already been bound by the queue's durable receipt. Hold
+     * the publication lock through the subsequent registry transaction.
+     */
+    static VerifiedFile adoptDraft(File privateRoot,File staged,long length,String sha,
+                                   java.util.function.BooleanSupplier stop) throws IOException {
+        if(length<=0||!sha.matches("[0-9a-f]{64}")||staged==null||
+                !staged.getName().matches("edition[.](cbz|docx|txt|epub)")||
+                !staged.getCanonicalFile().equals(staged.getAbsoluteFile()))
+            throw new IOException("Invalid private draft binding");
+        File originals=new File(privateRoot,"originals");
+        directory(originals);
+        java.util.function.LongConsumer progress=value->{
+            if(stop.getAsBoolean())throw new java.util.concurrent.CancellationException("Draft publication paused");
+        };
+        return locked(privateRoot,sha,()->{
+            if(stop.getAsBoolean())throw new InterruptedIOException("Draft publication paused");
+            File published=new File(originals,sha);
+            if(Files.exists(published.toPath(),LinkOption.NOFOLLOW_LINKS)){
+                // Includes recovery after the atomic move but before the
+                // matching registry transaction. Never overwrite existing bytes.
+                if(!matches(published,length,sha,progress))throw new IOException("Existing draft failed readback");
+                return new VerifiedFile(sha,length,published,false);
+            }
+            if(!matches(staged,length,sha,progress))throw new IOException("Retained draft is missing or changed");
+            try(FileChannel out=FileChannel.open(staged.toPath(),StandardOpenOption.WRITE,LinkOption.NOFOLLOW_LINKS)){
+                out.force(true);
+            }
+            if(stop.getAsBoolean())throw new InterruptedIOException("Draft publication paused");
+            try{Files.move(staged.toPath(),published.toPath(),StandardCopyOption.ATOMIC_MOVE);}
+            catch(AtomicMoveNotSupportedException e){throw new IOException("Atomic private draft transfer unavailable",e);}
+            if(!matches(published,length,sha,progress))throw new IOException("Transferred draft failed readback");
+            return new VerifiedFile(sha,length,published,true);
+        });
+    }
+
     public static boolean matches(File file,long length,String sha) throws IOException {
         return matches(file,length,sha,null);
     }

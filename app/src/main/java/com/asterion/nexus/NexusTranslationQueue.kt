@@ -433,7 +433,7 @@ class NexusTranslationQueue(context:Context){
             val digest=java.security.MessageDigest.getInstance("SHA-256")
             try {
                 FileOutputStream(out).use{stream->
-                    val writing=java.security.DigestOutputStream(stream,digest)
+                    val writing=java.security.DigestOutputStream(NexusDraftHandoff.limited(stream,work,stop),digest)
                     var first=0
                     var offset=0L
                     var chars=0L
@@ -606,13 +606,13 @@ class NexusTranslationQueue(context:Context){
             val translated=content.mapIndexed{index,e->e.path to partIdentity(p,index,e.path)}.toMap()
             val marker=plan.files.singleOrNull{it.originalPath=="mimetype"}?:throw IOException("EPUB mimetype missing")
             val signatures=HashMap<String,String>()
-            try{ZipOutputStream(BufferedOutputStream(FileOutputStream(out))).use{dest->
+            try{NexusDraftHandoff.archive(out,stop).use{dest->
                 val mime="application/epub+zip".toByteArray(Charsets.US_ASCII)
                 val member=zip.getEntry("mimetype")?:throw IOException("EPUB mimetype missing")
                 require(marker.length==mime.size.toLong() && zip.getInputStream(member).use{
                     NexusEpubSourceSlices.markup(member,marker.originalPath,marker.length,marker.crc,null,it,stop)
                 }.contentEquals(mime)){"Invalid EPUB mimetype"}
-                val first=ZipEntry("mimetype").apply{
+                val first=NexusDraftHandoff.entry("mimetype").apply{
                     method=ZipEntry.STORED;size=mime.size.toLong();crc=CRC32().apply{update(mime)}.value
                 }
                 dest.putNextEntry(first);dest.write(mime);dest.closeEntry()
@@ -621,7 +621,7 @@ class NexusTranslationQueue(context:Context){
                     if(entry.path=="mimetype")continue
                     // Preserve exact spelling. Normalizing an NFD file name
                     // without rewriting all references would break the book.
-                    dest.putNextEntry(ZipEntry(entry.originalPath))
+                    dest.putNextEntry(NexusDraftHandoff.entry(entry.originalPath))
                     val changed=translated[entry.path]
                     if(changed!=null)NexusTranslationCheckpoint.copy(work,changed,dest,stop)
                     else {
@@ -670,6 +670,13 @@ class NexusTranslationQueue(context:Context){
         if(!runLock.tryLock())return true
         try{return processNext(stop)}finally{runLock.unlock()}
     }
+    private fun completedParts(job:Work,revision:String):Int=DB(app).use { helper->
+        helper.readableDatabase.rawQuery("""SELECT total FROM jobs WHERE sha=? AND run_token=?
+            AND state='running' AND model=? AND language=? AND mime=? AND next=total AND total>0""",
+            arrayOf(job.sha,job.token,revision,job.language,job.mime)).use { row->
+            if(row.moveToFirst())row.getInt(0) else 0
+        }
+    }
     private fun processNext(stop:AtomicBoolean):Boolean{
         if(stop.get()||Thread.currentThread().isInterrupted)return false
         val job=claim()?:return false
@@ -695,12 +702,17 @@ class NexusTranslationQueue(context:Context){
             }
             // Revision-specific checkpoints prevent mixing old terminology or old layouts.
             val current=if(job.model==revision)job else job.copy(next=0,model=revision)
-            val work=File(app.noBackupFilesDir,"nexus-translations/"+job.sha+"/"+NexusLorePolicy.digest(revision)).apply{check(isDirectory||mkdirs()||isDirectory)}
+            val work=File(app.noBackupFilesDir.canonicalFile,"nexus-translations/"+job.sha+"/"+NexusLorePolicy.digest(revision)).apply{
+                check(canonicalFile==absoluteFile && (isDirectory||mkdirs()||isDirectory))
+            }
             checkStop(shouldStop)
             if(!update(job,"running",next=current.next,model=revision))return hasPending()
-            val output=if(comic!=null){
+            val retained=NexusDraftHandoff.retained(work,job.sha,revision,job.mime,job.language,completedParts(job,revision))
+            val output=if(retained!=null)null else if(comic!=null){
                 NexusComicEdition.step(app,item,work,current.next,job.language,revision,shouldStop,
-                    {translated(it,engine,memory,shouldStop)},{next,total->update(job,"running",next=next,total=total,model=revision)}){page,key,source->
+                    {translated(it,engine,memory,shouldStop)},{next,total->
+                        if(!update(job,"running",next=next,total=total,model=revision))throw InterruptedException()
+                    }){page,key,source->
                     comic.wording(page,key,source)?.let{NexusLorePolicy.checked(source,it,memory.terms)}
                 }
             }else NexusProseReview.Recorder(app,job.sha,job.language,revision,job.token,memory).use{review->
@@ -720,30 +732,37 @@ class NexusTranslationQueue(context:Context){
                     else->error("Unsupported layout adapter")
                 }
             }
-            if(output!=null){
+            if(output!=null || retained!=null){
                 checkStop(shouldStop)
+                val source=if(retained==null)item else checkNotNull(registry.findLocation(retained.location,job.sha)){
+                    "Restore access to the original used for this draft."
+                }
+                check(source.mime==job.mime && source.sha256==job.sha)
+                val parts=completedParts(job,revision)
+                check(parts>0){"Not every part of this edition is complete."}
+                if(comic==null)DB(app).use{h-> NexusProseReview.publish(h.readableDatabase,job.sha,null,revision,job.token) }
+                val seal=retained ?: NexusDraftHandoff.seal(work,checkNotNull(output),source,revision,job.language,parts,shouldStop)
+                // Rejoining a previous handoff skips generation, not the
+                // original authority, terminology, corrections or byte checks.
+                NexusCloudRetention.requireProcessingSource(app,source)
+                if(retained!=null && (source.sourceKind=="cloud-verified" || !registry.localPresent(source))){
+                    val uri=NexusLibraryProvider.uriForItem(app,source)
+                    check(app.contentResolver.openInputStream(uri)?.use{NexusTranslationCheckpoint.sha(it,shouldStop)}==job.sha){
+                        "The original no longer matches this draft."
+                    }
+                }
                 require(lore.snapshot(job.sha).policy==memory.policy){"Lore changed during translation; retry using the updated glossary"}
                 require(comic==null||comicCorrections(job.sha).fingerprint==comic.fingerprint){"Owner wording changed during translation; retry with the approved correction"}
-                NexusCloudRetention.requireProcessingSource(app,item)
-                require(output.length()>0){"Edition integrity failure"}
-                if(comic==null)DB(app).use{h-> NexusProseReview.publish(h.readableDatabase,item.sha256,null,revision,job.token) }
-                val ext=when(job.mime){"text/plain"->".txt";NexusDocxEdition.MIME->".docx";else->if(NexusComicEdition.supports(job.mime))".cbz" else ".epub"}
-                val title=item.displayName.substringBeforeLast('.')+(if(NexusComicEdition.supports(job.mime))" — English lettering review draft" else if(job.mime=="application/pdf")" — English reading draft" else " — English draft")+ext
-                val outputMime=when(job.mime){"text/plain"->"text/plain";NexusDocxEdition.MIME->NexusDocxEdition.MIME;else->if(NexusComicEdition.supports(job.mime))"application/vnd.comicbook+zip" else "application/epub+zip"}
-                val edition=output.inputStream().use{registry.ingestForPublication(it,title,outputMime,"nexus-translation","device",
-                    item.sha256+":"+revision+":draft-v2",output.length(),null)}
-                require(registry.verifyOriginal(edition))
-                registry.linkDerivative(edition.sha256,item.sha256,"translated_from",revision)
-                check(registry.translationSourceMatches(edition.sha256,item.sha256,revision)){"Exact translation source link was not retained"}
-                val review=if(NexusComicEdition.supports(job.mime))ZipFile(output).use{zip->
-                    val report=checkNotNull(NexusComicArchiveReport.read(zip,shouldStop))
-                    check(report.source==job.sha&&report.revision==revision)
-                    "Lettering draft: "+report.replaced+" bubbles replaced; "+report.unresolved+" unresolved records; visual review required"
-                }else "English draft; native fidelity and layout QA pending"
+                val ext=when(job.mime){"text/plain"->".txt";NexusDocxEdition.MIME->".docx";else->if(comic!=null)".cbz" else ".epub"}
+                val title=source.displayName.substringBeforeLast('.')+(if(comic!=null)" — English lettering review draft" else if(job.mime=="application/pdf")" — English reading draft" else " — English draft")+ext
+                val outputMime=when(job.mime){"text/plain"->"text/plain";NexusDocxEdition.MIME->NexusDocxEdition.MIME;else->if(comic!=null)"application/vnd.comicbook+zip" else "application/epub+zip"}
                 checkStop(shouldStop)
-                // A stale invocation must not publish or remove checkpoints
-                // belonging to a newer resume of the same original.
-                if(!update(job,"draft_verified",review,model=revision,output=edition.sha256))return hasPending()
+                val edition=registry.adoptTranslation(source,revision,title,outputMime,seal.length,seal.digest){shouldStop()}
+                check(edition.length==seal.length && edition.sha256==seal.digest && edition.mime==outputMime &&
+                    registry.translationSourceMatches(edition.sha256,job.sha,revision)){"The verified translation link was not retained."}
+                // After the Registry commits, finish the queue transaction
+                // even if Android stops delivery. A newer owner token wins.
+                if(!update(job,"draft_verified",seal.review(comic!=null),model=revision,output=edition.sha256))return hasPending()
                 // Publish the independent, visibly labelled draft through the
                 // established verified cloud ledger. This is not a quality
                 // acceptance claim and never overwrites the original edition.

@@ -184,12 +184,11 @@ internal object NexusDocxEdition{
                 if(j==null){checkpoint(i,selected.size);return null}
                 changes[p.path]=File(work,"docx-"+i+".xml");hashes[p.path]=j.getString("sha256")
             }
-            require(work.usableSpace>plan.bytes+64L*1024*1024){"Insufficient edition storage"}
             val out=File(work,"edition.docx")
-            ZipOutputStream(BufferedOutputStream(FileOutputStream(out))).use{dest->
+            NexusDraftHandoff.archive(out,stop).use{dest->
                 for(part in plan.files){
                     if(stop())throw InterruptedException()
-                    dest.putNextEntry(ZipEntry(part.path))
+                    dest.putNextEntry(NexusDraftHandoff.entry(part.path))
                     val changed=changes[part.path]
                     if(changed!=null)changed.inputStream().use{it.copyTo(dest)}
                     else zip.getInputStream(zip.getEntry(part.path)).use{it.copyTo(dest)}

@@ -11,7 +11,6 @@ import org.json.JSONObject
 import java.io.*
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
-import java.util.zip.ZipOutputStream
 import kotlin.math.*
 
 /** Native-resolution lettering for confidently enclosed speech regions.
@@ -414,12 +413,12 @@ internal object NexusComicEdition {
             val summary=File(work,"comic-summary.json")
             val total=try{NexusComicArchiveReport.write(summary,item.sha256,revision,count,stop,::retained)}
             catch(e:NexusTranslationCheckpoint.Invalid){checkpoint(e.index,count);return null}
-            // Retained checkpoints already occupy disk. Account separately
-            // for the final archive and the independent Library intake.
+            // The private archive becomes the independently registered
+            // original by atomic transfer, not by allocating a second copy.
             val estimate=Math.addExact(total,summary.length()+(count*2L+1)*512L+4096L)
-            require(estimate<=NexusPhoneBudget.spendable(work)/2){"Insufficient storage for the archive and Library copy"}
+            require(estimate<=NexusPhoneBudget.spendable(work)){"Insufficient storage for the lettering archive"}
             val output=File(work,"edition.cbz")
-            ZipOutputStream(BufferedOutputStream(FileOutputStream(output))).use{zip->
+            NexusDraftHandoff.archive(output,stop).use{zip->
                 fun copy(file:File,name:String){
                     // PNG is already compressed. Stored entries permit an
                     // exact peak bound without another compressed buffer.
@@ -439,7 +438,7 @@ internal object NexusComicEdition {
                         check(copied==length)
                     }
                     pass(false)
-                    val member=ZipEntry(name).apply{method=ZipEntry.STORED;size=length;compressedSize=length}
+                    val member=NexusDraftHandoff.entry(name).apply{method=ZipEntry.STORED;size=length;compressedSize=length}
                     member.crc=crc.value
                     zip.putNextEntry(member);pass(true);zip.closeEntry()
                 }
@@ -450,7 +449,6 @@ internal object NexusComicEdition {
                 }
                 copy(summary,"nexus-review.json")
             }
-            require(output.length()<=NexusPhoneBudget.spendable(work)){"The storage reserve changed before Library intake"}
             val plan=NexusZipExtraction.open(output){stop()}.use{it.plan}
             require(plan.files.size==count*2+1){"Comic archive incomplete"}
             ZipFile(output).use{zip->
