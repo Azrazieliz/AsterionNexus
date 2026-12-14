@@ -71,7 +71,7 @@ data class AppUiState(
     val lowRatingNextCursor: Int = 0,
     val lowRatingAppliedThreshold: Int = 25,
     val lowRatingStatus: String = "",
-    val lowRatingSamples: Int = 0,
+    val lowRatingExamples: Pair<Int, Int>? = null,
     val reviewCanonicalFamily: String = "",
     val reviewCanonicalOptions: List<Map<String, String>> = emptyList(),
     val canonicalTagPickerFamilies: List<Map<String, Any>> = emptyList(),
@@ -248,6 +248,7 @@ class AppViewModel : ViewModel() {
             lowRatingAppliedThreshold = threshold,
             lowRatingSuggestions = if (reset) emptyList() else _uiState.value.lowRatingSuggestions,
             lowRatingStatus = if (reset) "Checking saved ratings…" else "Checking next batch…",
+            lowRatingExamples = null,
         )
         runIoAction {
             val response = runCatching {
@@ -267,8 +268,12 @@ class AppViewModel : ViewModel() {
                     lowRatingHasMore = response["has_more"] == true,
                     lowRatingNextCursor = (response["next_cursor"] as? Number)
                         ?.toInt() ?: cursor,
-                    lowRatingSamples = (response["training_examples"] as? Number)
-                        ?.toInt() ?: 0,
+                    lowRatingExamples = if (response["ready"] == true) {
+                        val observed = (response["training_examples"] as? Number)?.toInt()
+                        val required = (response["minimum_examples"] as? Number)?.toInt()
+                        if (observed != null && observed >= 0 && required != null && required > 0) observed to required
+                        else null
+                    } else null,
                     lowRatingStatus = response["message"]?.toString().orEmpty() +
                         if (response["ready"] == true)
                             " Checked $scanned saved profiles in this batch." else "",

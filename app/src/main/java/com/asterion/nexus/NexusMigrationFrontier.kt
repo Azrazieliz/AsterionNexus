@@ -46,7 +46,7 @@ internal object NexusMigrationFrontier {
         val revision=receipt.optString("revision")
         if(!digest.matches(revision)||nativeCount<0)return null
         val after=receipt.optString("after")
-        val prefix=order.indexOf(after)+1
+        val prefix=order.binarySearch(after)+1
         if(prefix<=0||prefix.toLong()>nativeCount||receipt.optBoolean("complete")!=(prefix==order.size))return null
         if(revision!=head&&!history(revision))return null
         return receipt
@@ -87,7 +87,7 @@ internal object NexusMigrationFrontier {
              after:String?,maximum:Int):JSONObject {
         require(digest.matches(result.getString("revision"))&&!result.getBoolean("authorityActivated"))
         val receipts=result.getJSONArray("receipts")
-        val start=if(after==null)0 else order.indexOf(after)+1
+        val start=if(after==null)0 else order.binarySearch(after)+1
         require(after==null||start>0)
         require(receipts.length() in 1..maximum&&start+receipts.length()<=order.size)
         val end=start+receipts.length()

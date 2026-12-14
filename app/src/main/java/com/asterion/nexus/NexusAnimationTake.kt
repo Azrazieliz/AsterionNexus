@@ -46,18 +46,34 @@ internal data class E04Take(
     val shots:List<E04Shot> = listOf(E04Shot()),
     val knowledge:List<String> = emptyList(),
     val reference:String?=null,
-    val recall:Double=0.25
+    val recall:Double=0.25,
+    val reviseOnly:String?=null,
+    val brief:String?=null
 ) {
     fun json():JSONObject=JSONObject().put("project",project).put("sequence",sequence).put("name",name)
         .put("parent",parent).put("fps",fps).put("seed",seed).put("shots",JSONArray(shots.map{it.json()}))
-        .put("knowledge",JSONArray(knowledge)).put("reference",reference).put("recall",recall)
+        .put("knowledge",JSONArray(knowledge)).put("reference",reference).put("recall",recall).put("reviseOnly",reviseOnly).put("brief",brief)
     fun check():Int {
         require(NexusCorpusProtocol.uuid.matches(sequence)&&name.isNotBlank()&&seed.isNotBlank()){"Name the sequence"}
         require(fps in 1..65535&&recall in 0.0..1.0)
         require(shots.isNotEmpty()&&shots.distinctBy{it.id}.size==shots.size)
         require(knowledge.all{NexusCorpusProtocol.sha.matches(it)}&&knowledge.distinct().size==knowledge.size)
-        require(listOfNotNull(reference,parent).all{NexusCorpusProtocol.sha.matches(it)})
+        require(listOfNotNull(reference,parent,brief).all{NexusCorpusProtocol.sha.matches(it)})
+        if(reviseOnly!=null)require(parent!=null&&shots.any{it.id==reviseOnly})
         return shots.fold(0){n,shot->shot.check();Math.addExact(n,shot.frames)}
+    }
+    fun checkTarget(before:E04Take){
+        require(parent==NexusCorpusProtocol.digest(before.json()))
+        val target=requireNotNull(reviseOnly)
+        require(shots.size==before.shots.size&&check()==before.check()&&seed==before.seed&&
+            sequence==before.sequence&&fps==before.fps&&knowledge==before.knowledge&&project==before.project&&
+            reference==before.reference&&recall==before.recall){"Targeted edits must preserve the project clock and dependencies"}
+        for((i,shot) in shots.withIndex()){
+            val prior=before.shots[i]
+            require(if(shot.id==target)prior.id==target&&shot.frames==prior.frames else shot==prior){
+                "Only the selected shot can change. Start an unrestricted revision to change timing or another shot."
+            }
+        }
     }
     companion object {
         fun read(doc:JSONObject):E04Take {
@@ -65,7 +81,7 @@ internal data class E04Take(
             fun value(key:String)=if(doc.has(key))doc.getString(key) else null
             return E04Take(doc.getString("project"),doc.getString("sequence"),doc.getString("name"),
                 value("parent"),doc.getInt("fps"),doc.getString("seed"),List(rows.length()){E04Shot.read(rows.getJSONObject(it))},
-                List(selected.length()){selected.getString(it)},value("reference"),doc.getDouble("recall")).also{it.check()}
+                List(selected.length()){selected.getString(it)},value("reference"),doc.getDouble("recall"),value("reviseOnly"),value("brief")).also{it.check()}
         }
     }
 }
@@ -103,6 +119,7 @@ internal object NexusAnimationTakes {
         val key=p.digest(take.json())
         if(take.parent!=null){
             val before=read(base,take.parent)
+            if(take.reviseOnly!=null)take.checkTarget(before)
             require(before.project==take.project&&before.sequence==take.sequence){"The earlier revision belongs to another project"}
         }
         val payload=p.utf8(p.canonical(take.json()))
@@ -128,4 +145,11 @@ internal object NexusAnimationTakes {
                     if(source.project!=project)null else Saved(f.name,source.name,File(base,"published/"+f.name).isFile)
                 }.getOrNull()
             }
+}
+
+internal class NexusAnimationResult(val take:E04Take,val saved:NexusIntegratedResults.Saved,val file:File,val record:JSONObject){
+    private val grid=record.getJSONObject("layout")
+    val codec=NexusAnimationFrames(grid.getInt("width"),grid.getInt("height"),take.check(),take.fps)
+    val digest=NexusAnimationSequence.unpack(record.getString("orderedRgbaSha256"),32)
+    init{require(codec.stride.toLong()*16<Runtime.getRuntime().maxMemory()){"Reopen needs more frame memory"}}
 }

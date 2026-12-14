@@ -71,6 +71,69 @@ class AdaptiveProviderEngineTest {
         assertEquals("${root}file/4.pdf",selection.originals.single().candidate.url)
     }
 
+    @Test fun queryOnlyContinuationKeepsSelectedPathAndOpaqueCursor(){
+        evidence.layout("grid","shots","/originals")
+        val feed="${root}feeds/one?category=15"
+        evidence.pages[feed]=evidence.pages.getValue(root).replace(
+            """rel="next" href="?page=2" """.trim(),"""rel="nofollow NEXT" href="?category=15&amp;after=A%2Fb%3D" """.trim())
+        val result=engine.catalog(feed,emptyList())
+        assertEquals("$feed&after=A%2Fb%3D",result.next)
+        assertFalse(result.continuationBlocked)
+        assertFalse(evidence.requests.any{it.contains("after=")})
+    }
+
+    @Test fun unsupportedContinuationDoesNotMeanExhaustion(){
+        evidence.layout("grid","shots","/originals")
+        val listing=evidence.pages.getValue(root)
+        for(link in listOf("?opaque=abc","?after=abc&category=other","?after=","?page=2&page=4",
+                "https://other.invalid/?after=abc","#/page2","javascript:nextPage()")){
+            evidence.pages[root]=listing.replace("?page=2",link)
+            val page=engine.catalog(root,emptyList())
+            assertEquals(2,page.entries.size)
+            assertTrue(page.continuationBlocked)
+            assertNull(page.next)
+        }
+        evidence.pages[root]=listing.replace("""<a rel="next" href="?page=2">More</a>""","")
+        val last=engine.catalog(root,emptyList())
+        assertFalse(last.continuationBlocked)
+        assertNull(last.next)
+    }
+
+    @Test fun numberedPagesRequireExactSuccessorAndDoNotSkipGaps(){
+        evidence.layout("grid","shots","/originals")
+        val listing=evidence.pages.getValue(root).replace("""<a rel="next" href="?page=2">More</a>""",
+            """<nav class=pagination><a href="?page=2">2</a><a href="?page=3">3</a></nav>""")
+        evidence.pages[root]=listing
+        assertEquals(next,engine.catalog(root,emptyList()).next)
+        evidence.pages[root]=listing.replace("""<a href="?page=2">2</a>""","")
+        assertTrue(engine.catalog(root,emptyList()).continuationBlocked)
+    }
+
+    @Test fun unsupportedAlbumCursorCannotPublishPartialSelection(){
+        evidence.layout("grid","shots","/originals")
+        val recipe=engine.catalog(root,emptyList()).recipe
+        evidence.pages[first]=evidence.pages.getValue(first)+"<a rel=next href='?unhandled=42'>More</a>"
+        assertThrows(AdapterException::class.java){engine.album(root,first,listOf(recipe))}
+    }
+
+    @Test fun expensiveEightEntryCatalogueRetainsAllCardsWithoutCertifyingUnprobedAlbums(){
+        val urls=(0 until 8).map{"${root}album/$it"}
+        evidence.pages[root]="<main><ul id=records>"+urls.mapIndexed{i,url->
+            "<li><a href='$url'>Record $i</a></li>"
+        }.joinToString("")+"</ul></main>"
+        for((i,url) in urls.withIndex()){
+            evidence.pages[url]="<main><section id=shots>"+(1..30).joinToString(""){
+                "<img data-full='/originals/$i/$it.jpg'>"
+            }+"</section></main>"
+        }
+        val catalog=engine.catalog(root,emptyList())
+        assertEquals(urls,catalog.entries.map{it.url})
+        assertEquals(setOf(urls[0],urls[4],urls[7]),catalog.verifiedRoutes)
+        assertTrue(evidence.probed.size+evidence.requests.size<=AdaptiveProviderTransport.MAX_REQUESTS)
+        assertTrue(evidence.probed.contains("${root}originals/7/30.jpg"))
+        assertEquals(30,engine.album(root,urls[3],listOf(catalog.recipe)).originals.size)
+    }
+
     @Test fun competingContinuationCursorsCannotBeCommittedAsOne(){
         evidence.layout("grid","shots","/originals")
         evidence.pages[root]=evidence.pages.getValue(root).replace("</main>",

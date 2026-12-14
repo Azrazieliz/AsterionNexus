@@ -56,6 +56,7 @@ internal object AdaptiveProviderRouting {
 internal object AdaptiveProviderActions {
     const val ADAPTER = "adaptive"
     const val PENDING = "adaptive_pending"
+    const val CONTINUATION_BLOCKED="Unsupported website continuation · history incomplete"
     fun isRegistration(adapter:String)=adapter==ADAPTER||adapter==PENDING
     private const val ALBUM = "provider_album"
     private const val VIDEO = "provider_video"
@@ -69,7 +70,8 @@ internal object AdaptiveProviderActions {
         val area:String,
         // Registration identity is independent of the visible/admitted rows.
         val source:String,
-        val areas:Set<String> = entries.map{it.area}.toSet()
+        val areas:Set<String> = entries.map{it.area}.toSet(),
+        val continuationBlocked:Boolean=false
     )
 
     const val CLEAN_WEBSITE="Use an HTTPS website address without a query or fragment"
@@ -127,6 +129,10 @@ internal object AdaptiveProviderActions {
     fun statusLabel(message:String?):String {
         val reason=message.orEmpty().trim()
         return when {
+            reason==CONTINUATION_BLOCKED || reason.contains("continuation unsupported",true)->CONTINUATION_BLOCKED
+            reason.contains("pagination",true)||reason.contains("continuation",true)->
+                "Website page could not be verified · retry indexing"
+            reason.contains("inspection request limit",true)->"Website inspection budget reached · coverage incomplete"
             reason==PendingAdaptation.STOPPED->"Adaptation stopped · Retry to resume"
             reason in setOf("Adaptation pending","Discovering publisher structure",
                 "Checking saved provider procedure","Testing publisher media",
@@ -222,7 +228,8 @@ internal object AdaptiveProviderActions {
             // Preserve the owner's existing site Sync choice, but no longer
             // schedule the superseded site-level native acquisition route.
             SiteControls.applyToEngines(context,current.url)
-            return Enrollment(entries,catalog.version,catalog.samples,catalog.next,current.area,current.url)
+            return Enrollment(entries,catalog.version,catalog.samples,catalog.next,current.area,current.url,
+                continuationBlocked=catalog.continuationBlocked)
         }finally{release(context,site.url,attempt)}
     }
 
@@ -324,7 +331,8 @@ internal object AdaptiveProviderActions {
                 // provider row. No automatic original download is started.
                 ensureTransferEntity(context,catalog.entity)
                 SiteControls.applyToEngines(context,current.url)
-                return Enrollment(entries,catalog.version,catalog.samples,catalog.next,current.area,current.url)
+                return Enrollment(entries,catalog.version,catalog.samples,catalog.next,current.area,current.url,
+                continuationBlocked=catalog.continuationBlocked)
             }catch(failure:Exception){
                 SourceIndexDb(context).use{it.recordPendingAdaptation(current,
                     if(!active())"Adaptation interrupted; registration retained"
@@ -360,7 +368,8 @@ internal object AdaptiveProviderActions {
         val entries = index(context,page,site.area,
             history=step,allowDisabledHistory=true)
             ?: error("The provider changed during pagination; reopen the catalogue")
-        return Enrollment(entries,page.version,page.samples,page.next,site.area,site.url)
+        return Enrollment(entries,page.version,page.samples,page.next,site.area,site.url,
+            continuationBlocked=page.continuationBlocked)
     }
 
     fun scan(context: Context, source: IndexedSource, stop: () -> Boolean,
@@ -385,7 +394,10 @@ internal object AdaptiveProviderActions {
             }
             val step = if(history) SourceIndexDb.AdaptiveHistoryStep(source.historyEpoch,current,next) else null
             if(index(context,page,source.area,history=step,
-                    allowDisabledHistory=manual)==null)return
+                    allowDisabledHistory=manual,refreshHead=source.takeIf{
+                        !previewOnly&&it.historyComplete&&current==it.url
+                    })==null)return
+            if(page.continuationBlocked)throw com.azrael.galleryflow.AdapterException(CONTINUATION_BLOCKED)
             if (next == null || !history) return
             address = next
         }
@@ -395,7 +407,7 @@ internal object AdaptiveProviderActions {
                       area: String, register:Boolean=false,
                       history:SourceIndexDb.AdaptiveHistoryStep?=null,
                       allowDisabledHistory:Boolean=false,
-                      repairExpected:IndexedSource?=null): List<IndexedItem>? {
+                      repairExpected:IndexedSource?=null,refreshHead:IndexedSource?=null): List<IndexedItem>? {
         val provider = page.entity.canonicalUrl
         val stamp = System.currentTimeMillis()
         val items=page.entries.map{item->
@@ -408,7 +420,8 @@ internal object AdaptiveProviderActions {
         }
         return SourceIndexDb(context).use { db ->
             if(!db.commitAdaptivePage(provider,page.entity.displayName,area,items,register,history,
-                    rootObserved=register,firstNext=page.next.takeIf{register},
+                    rootObserved=register,firstNext=page.next.takeIf{register||refreshHead!=null},
+                    continuationBlocked=page.continuationBlocked,refreshHead=refreshHead,
                     allowDisabledHistory=allowDisabledHistory,repairExpected=repairExpected,
                     verifiedRoutes=page.verifiedRoutes.associateWith{page.routes.getValue(it)}))null
             else db.admittedAdaptiveItems(provider,items.map{it.url})

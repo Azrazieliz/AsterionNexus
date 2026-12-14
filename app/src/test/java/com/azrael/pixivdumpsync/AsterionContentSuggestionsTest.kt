@@ -4,6 +4,18 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class AsterionContentSuggestionsTest {
+    @Test fun onlyExplicitPositivePreferenceEntersRanking() {
+        val old = org.json.JSONObject()
+            .put("identity", "original").put("title", "Snow study")
+            .put("updated", 12L).put("accepted", true)
+        assertEquals(null, AsterionContentSuggestions.retainedChoice(old.toString()))
+        assertEquals(true, AsterionContentSuggestions.retainedChoice(
+            old.put("evidence", "owner_preference").toString())?.accepted)
+        old.remove("evidence")
+        assertEquals(false, AsterionContentSuggestions.retainedChoice(
+            old.put("accepted", false).toString())?.accepted)
+    }
+
     @Test fun shortCjkNamesRemainEligibleThroughDiscoveryAndCatalogueRanking(){
         for(name in listOf("雪花","ゆき","윤아")){
             assertTrue(AsterionContentSuggestions.relevance(listOf(name),"$name illustration").first>0)

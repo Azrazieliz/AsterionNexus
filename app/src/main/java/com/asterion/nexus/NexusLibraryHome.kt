@@ -169,6 +169,7 @@ internal fun NexusLibraryHome(
         "Astra:Writer" to "Writer","Astra:Foundry" to "Foundry","Astra:Executables" to "Executables")
     var shortcuts by remember{mutableStateOf(prefs.getStringSet("shortcuts",emptySet()).orEmpty().toSet())}
     var suggestionEpoch by remember{mutableIntStateOf(0)}
+    var preferenceUndo by remember{mutableStateOf<AsterionContentSuggestions.PreferenceUndo?>(null)}
     var acquiring by remember{mutableStateOf(false)}
     var status by remember { mutableStateOf("") }
     var opening by remember { mutableStateOf(false) }
@@ -718,6 +719,15 @@ internal fun NexusLibraryHome(
         if(showRecent&&(homeLoading||(recentMedia==null&&!localMediaFailed)))item(key="loading-library"){
             LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
         }
+        if(showRecommendations)preferenceUndo?.let{change->
+            item(key="suggestion-preference-undo"){
+                TextButton(onClick={
+                    val undone=AsterionContentSuggestions.undoRecommendation(activity,change)
+                    preferenceUndo=null
+                    if(undone)suggestionEpoch++
+                }){Text("Undo suggestion preference")}
+            }
+        }
         if(showRecommendations&&recommendations.isNotEmpty())item(key="recommendations"){
             Column{
                 HomeShelfHeader("Suggestions","More"){onRoute("Suggestions")}
@@ -727,7 +737,10 @@ internal fun NexusLibraryHome(
                             area=pick.area,kind=pick.kind,origin=pick.origin,filename=pick.filename,creators=pick.creators)
                         Box(Modifier.width(154.dp)){
                             NexusSearchTile(entry,onDismissRecommendation={
-                                AsterionContentSuggestions.noteRecommendation(activity,pick.url,pick.title,false)
+                                preferenceUndo=AsterionContentSuggestions.noteRecommendation(activity,pick.url,pick.title,false)
+                                suggestionEpoch++
+                            },onPreferRecommendation={
+                                preferenceUndo=AsterionContentSuggestions.noteRecommendation(activity,pick.url,pick.title,true)
                                 suggestionEpoch++
                             }){
                                 if(!acquiring){
@@ -735,8 +748,7 @@ internal fun NexusLibraryHome(
                                     tasks.launch{
                                         try{
                                             status=withContext(Dispatchers.IO){acquireNexusEntry(activity,entry)}
-                                            AsterionContentSuggestions.noteRecommendation(activity,pick.url,pick.title,true)
-                                            suggestionEpoch++;onLibraryRefresh()
+                                            onLibraryRefresh()
                                         }catch(cancelled:CancellationException){throw cancelled}
                                         catch(failure:Exception){status=failure.message?:"Original unavailable"}
                                         finally{acquiring=false}

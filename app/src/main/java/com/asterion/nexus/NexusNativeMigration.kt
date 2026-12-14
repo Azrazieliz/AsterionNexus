@@ -189,13 +189,38 @@ internal object NexusNativeMigration {
         FusionArchiveMigration.begin(runtime,g.baseline,g.source,g.header)
     }
     private fun cursorKey(file:File,g:Grant)="archive:"+file.name+":"+g.baseline+":"+g.source.getString("headerDigest")
-    fun retainArchive(c:Context,file:File,g:Grant,key:Uri,archive:Uri,s:CancellationSignal)=session(c,file,g,key,s){runtime,status->
+    internal fun archiveIndexBytes(grantedMemory:Long,heapRoom:Long):Long{
+        // Independent of the chosen ZIP length. Leave room for the grant,
+        // native page, UI, currently decoded stream and recovery metadata.
+        val bytes=minOf(grantedMemory/4,heapRoom/4)
+        require(bytes>=128L*1024){"Insufficient working memory for the original ZIP directory"}
+        return bytes
+    }
+    private fun <T> verifiedArchive(c:Context,g:Grant,archive:Uri,s:CancellationSignal,
+                                    block:(FusionArchiveMigration.VerifiedArchive,List<String>)->T):T{
+        NexusPhoneBudget.ready(c,s)
+        val members=g.header.getJSONObject("legacyMembers")
+        val order=NexusMigrationFrontier.order(members)
+        val vm=Runtime.getRuntime()
+        val maximum=archiveIndexBytes(g.trust.resources.getLong("memory_bytes"),
+            vm.maxMemory()-(vm.totalMemory()-vm.freeMemory()))
+        return pinned(c,archive,s,g.maximumArchiveBytes){path->
+            FusionArchiveMigration.openVerifiedArchive(path,g.source,members,g.maximumArchiveBytes,maximum,s).use{verified->
+                block(verified,order)
+            }
+        }
+    }
+    fun retainArchive(c:Context,file:File,g:Grant,key:Uri,archive:Uri,s:CancellationSignal)=
+        verifiedArchive(c,g,archive,s){verified,order->retainSlice(c,file,g,key,verified,order,null,s)}
+
+    private fun retainSlice(c:Context,file:File,g:Grant,key:Uri,archive:FusionArchiveMigration.VerifiedArchive,
+                            order:List<String>,expectedHead:String?,s:CancellationSignal)=session(c,file,g,key,s){runtime,status->
+        require(expectedHead==null||status.getString("revision")==expectedHead){"The signed native stage changed between archive pages"}
         val pending=status.getJSONObject("pending")
         require(pending.getString("phase")=="receiving"&&pending.getLong("nextOrdinal")==0L)
         val prefs=c.getSharedPreferences("native_k07_migration_frontiers",Context.MODE_PRIVATE)
         val k=cursorKey(file,g)
         val members=g.header.getJSONObject("legacyMembers")
-        val order=NexusMigrationFrontier.order(members)
         require(order.isNotEmpty())
         val sourceDigest=NexusCorpusProtocol.digest(g.source)
         val head=status.getString("revision")
@@ -216,9 +241,7 @@ internal object NexusNativeMigration {
         val after=frontier?.getString("after")
         // If a crash loses the receipt, the native retain-member operation
         // independently rechecks original bytes and is idempotent.
-        val receipt=pinned(c,archive,s,g.maximumArchiveBytes){path->
-            FusionArchiveMigration.retainMembers(runtime,path,g.source,members,head,after,16,g.maximumArchiveBytes,s)
-        }
+        val receipt=archive.retainMembers(runtime,head,after,16)
         val bound=NexusMigrationFrontier.bind(receipt,g.namespace,g.baseline,sourceDigest,order,after,16)
         check(prefs.edit().putString(k,bound.toString()).commit()){"Native commit retained; reopen and resume the exact member inventory"}
         receipt
@@ -228,22 +251,25 @@ internal object NexusNativeMigration {
      * An interrupted request never advances a host-only counter. */
     @Synchronized fun retainArchiveAll(c:Context,file:File,g:Grant,key:Uri,archive:Uri,s:CancellationSignal,
                                        progress:(JSONObject)->Unit):JSONObject{
-        val order=NexusMigrationFrontier.order(g.header.getJSONObject("legacyMembers"))
-        var last=-1
         var live=status(c,file,g,key,s)
         progress(live)
-        while(true){
-            s.throwIfCanceled()
-            val pending=live.getJSONObject("pending")
-            require(pending.getString("phase")=="receiving"&&pending.getLong("nextOrdinal")==0L)
-            val receipt=retainArchive(c,file,g,key,archive,s)
-            val next=status(c,file,g,key,s)
-            NexusMigrationFrontier.retentionStep(live,next,g.source,receipt.getString("revision"))
-            progress(next)
-            if(receipt.getBoolean("complete"))return next
-            val index=order.indexOf(receipt.getString("after"))
-            require(index>last){"Native archive member frontier did not advance; inspect signed status"}
-            last=index;live=next
+        return verifiedArchive(c,g,archive,s){verified,order->
+            var last=-1
+            while(true){
+                NexusPhoneBudget.ready(c,s)
+                val pending=live.getJSONObject("pending")
+                require(pending.getString("phase")=="receiving"&&pending.getLong("nextOrdinal")==0L)
+                val receipt=retainSlice(c,file,g,key,verified,order,live.getString("revision"),s)
+                val next=status(c,file,g,key,s)
+                NexusMigrationFrontier.retentionStep(live,next,g.source,receipt.getString("revision"))
+                progress(next)
+                live=next
+                if(receipt.getBoolean("complete"))break
+                val index=order.binarySearch(receipt.getString("after"))
+                require(index>last){"Native archive member frontier did not advance; inspect signed status"}
+                last=index
+            }
+            live
         }
     }
 

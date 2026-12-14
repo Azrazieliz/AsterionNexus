@@ -15,6 +15,11 @@ class NexusAnimationSequenceTest {
             val hash=movie.write(file){writer->frames.forEach{expected.update(it);writer.frame(it)}}
             assertArrayEquals(expected.digest(),hash)
             movie.readback(file,hash){}
+            movie.open(file,hash).use{reader->
+                frames.forEach{assertArrayEquals(it,reader.next())}
+                reader.finish()
+            }
+            assertTrue(runCatching{movie.open(file,hash).use{it.next();it.finish()}}.isFailure)
             assertTrue(runCatching{NexusAnimationFrames(11,7,5,25).readback(file,hash){}}.isFailure)
             assertTrue(runCatching{movie.readback(file,ByteArray(32)){}}.isFailure)
             file.appendBytes(byteArrayOf(1))
@@ -30,6 +35,12 @@ class NexusAnimationSequenceTest {
         val parent=NexusCorpusProtocol.digest(original.json())
         val edit=original.copy(parent=parent,shots=listOf(a,b.copy(to=b.to.dropLast(1)+60.0)))
         val reopened=E04Take.read(edit.json())
+        val targeted=edit.copy(reviseOnly=b.id)
+        targeted.checkTarget(original)
+        assertTrue(runCatching{targeted.copy(reviseOnly=a.id).checkTarget(original)}.isFailure)
+        assertTrue(runCatching{targeted.copy(fps=60).checkTarget(original)}.isFailure)
+        assertTrue(runCatching{targeted.copy(shots=listOf(a,b.copy(frames=8))).checkTarget(original)}.isFailure)
+        assertTrue(runCatching{targeted.copy(shots=listOf(b,a)).checkTarget(original)}.isFailure)
         assertEquals(31,reopened.check())
         assertEquals(a,reopened.shots[0]);assertEquals(b.id,reopened.shots[1].id)
         assertEquals(parent,reopened.parent);assertNotEquals(parent,NexusCorpusProtocol.digest(reopened.json()))

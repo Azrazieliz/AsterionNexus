@@ -181,7 +181,11 @@ object SourceIndexPanel {
                 val card=ui.card(a)
                 card.addView(ui.text(a,labels.getValue(site.url),15f,ui.white,true))
                 card.addView(ui.text(a,AdaptiveProviderRouting.registrationLabel(site)+" · "+site.discovered+" indexed · "+
-                    (site.error?.let(AdaptiveProviderActions::statusLabel)?:if(site.historyComplete)"History indexed" else "History pending"),
+                    (site.error?.let(AdaptiveProviderActions::statusLabel)?:when{
+                        site.historyComplete->"Indexed through the last published page"
+                        site.cursor!=null->"Partial history · more pages available"
+                        else->"History check pending"
+                    }),
                     12f,ui.secondary),ui.lp(a,4))
                 val commands=ui.row(a)
                 val page=snapshot.page
@@ -276,14 +280,19 @@ object SourceIndexPanel {
                 if(!site.historyComplete){
                     card.addView(ui.text(a,"Catalogue coverage is incomplete. Search covers only indexed titles.",
                         12f,ui.secondary),ui.lp(a,4))
-                    val more=ui.action(a,if(site.url in continuing)"Indexing next page…" else "Index next website page",false){
+                    val more=ui.action(a,when{
+                        site.url in continuing->"Checking website page…"
+                        site.error!=null||site.url in continuationErrors->"Retry website page"
+                        site.cursor==null->"Check website history"
+                        else->"Index next website page"
+                    },false){
                         if(continuing.add(site.url)){
                             continuationErrors.remove(site.url);refresh()
                             thread(name="nexus-catalogue-continuation"){
                                 val result=runCatching{AdaptiveProviderActions.continueCatalogue(a.applicationContext,site.url)}
                                 a.runOnUiThread{
                                     continuing.remove(site.url)
-                                    result.exceptionOrNull()?.let{continuationErrors[site.url]=it.message?:"Catalogue continuation failed"}
+                                    result.exceptionOrNull()?.let{continuationErrors[site.url]=AdaptiveProviderActions.statusLabel(it.message)}
                                     if(!a.isFinishing&&!a.isDestroyed)refresh()
                                 }
                             }

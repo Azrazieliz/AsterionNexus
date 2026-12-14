@@ -70,53 +70,76 @@ internal class NexusAnimationFrames(val w:Int,val h:Int,val count:Int,val fps:In
     /** Parse actual persisted chunks, CRCs, decoded bytes and all clock words.
      * This is deterministic format readback, not independent artistic review. */
     fun readback(file:File,expected:ByteArray,check:()->Unit){
-        require(file.length() in 1..limit)
-        val digest=MessageDigest.getInstance("SHA-256")
-        DataInputStream(BufferedInputStream(file.inputStream())).use{input->
-            fun chunk(tag:String,minimum:Int,maximum:Int=minimum):ByteArray {
-                val n=input.readInt();require(n in minimum..maximum)
-                val type=ByteArray(4).also{input.readFully(it)}
-                require(type.contentEquals(tag.toByteArray(Charsets.US_ASCII)))
-                val bytes=ByteArray(n).also{input.readFully(it)}
-                require(input.readInt()==checksum(type,bytes))
-                return bytes
-            }
-            fun fields(name:String,n:Int)=DataInputStream(ByteArrayInputStream(chunk(name,n)))
+        open(file,expected).use{reader->
+            repeat(count){check();reader.next()}
+            reader.finish()
+        }
+    }
+
+    /** The same strict streaming decoder is used for preview and replay of
+     * protected cuts. A publication may not commit before finish() succeeds. */
+    fun open(file:File,expected:ByteArray):Reader{
+        require(file.length() in 1..limit&&expected.size==32)
+        val input=DataInputStream(BufferedInputStream(file.inputStream()))
+        try{return Reader(input,expected.copyOf())}
+        catch(e:Throwable){input.close();throw e}
+    }
+    inner class Reader internal constructor(private val input:DataInputStream,private val expected:ByteArray):Closeable{
+        private val digest=MessageDigest.getInstance("SHA-256")
+        private val pixels=ByteArray(raw+1)
+        private var sequence=0L
+        private var frame=0
+        private fun chunk(tag:String,minimum:Int,maximum:Int=minimum):ByteArray {
+            val n=input.readInt();require(n in minimum..maximum)
+            val type=ByteArray(4).also{input.readFully(it)}
+            require(type.contentEquals(tag.toByteArray(Charsets.US_ASCII)))
+            val bytes=ByteArray(n).also{input.readFully(it)}
+            require(input.readInt()==checksum(type,bytes))
+            return bytes
+        }
+        private fun fields(name:String,n:Int)=DataInputStream(ByteArrayInputStream(chunk(name,n)))
+        init{
             require(ByteArray(8).also{input.readFully(it)}.contentEquals(signature))
             fields("IHDR",13).run {
                 require(readInt()==w&&readInt()==h&&readUnsignedByte()==8&&readUnsignedByte()==6)
                 repeat(3){require(readByte().toInt()==0)}
             }
             fields("acTL",8).run{require(readInt()==count&&readInt()==1)}
-            var next=0L
-            val pixels=ByteArray(raw+1)
-            repeat(count){frame->
-                check()
-                fields("fcTL",26).run{
-                    require(readInt()==(next++).toInt()&&readInt()==w&&readInt()==h&&readLong()==0L)
-                    require(readUnsignedShort()==1&&readUnsignedShort()==fps&&readUnsignedShort()==0)
-                }
-                val start=if(frame==0)0 else 4
-                val data=chunk(if(frame==0)"IDAT" else "fdAT",start+1,bound+start)
-                if(start!=0)require(DataInputStream(ByteArrayInputStream(data)).readInt()==(next++).toInt())
-                val inflater=Inflater()
-                try{
-                    inflater.setInput(data,start,data.size-start)
-                    var n=0
-                    while(!inflater.finished()){
-                        val decoded=inflater.inflate(pixels,n,pixels.size-n)
-                        require(decoded>0||inflater.finished());n+=decoded;require(n<=raw)
-                    }
-                    require(n==raw&&inflater.remaining==0)
-                }finally{inflater.end()}
-                repeat(h){y->
-                    val offset=y*(4*w+1)
-                    require(pixels[offset].toInt()==0)
-                    digest.update(pixels,offset+1,4*w)
-                }
-            }
-            chunk("IEND",0);require(input.read()==-1)
         }
-        require(MessageDigest.isEqual(expected,digest.digest())){"Published animation differs from the directed frame sequence"}
+        fun next():ByteArray {
+            require(frame<count)
+            fields("fcTL",26).run{
+                require(readInt()==(sequence++).toInt()&&readInt()==w&&readInt()==h&&readLong()==0L)
+                require(readUnsignedShort()==1&&readUnsignedShort()==fps&&readUnsignedShort()==0)
+            }
+            val start=if(frame==0)0 else 4
+            val data=chunk(if(frame==0)"IDAT" else "fdAT",start+1,bound+start)
+            if(start!=0)require(DataInputStream(ByteArrayInputStream(data)).readInt()==(sequence++).toInt())
+            val inflater=Inflater()
+            try{
+                inflater.setInput(data,start,data.size-start)
+                var n=0
+                while(!inflater.finished()){
+                    val decoded=inflater.inflate(pixels,n,pixels.size-n)
+                    require(decoded>0||inflater.finished());n+=decoded;require(n<=raw)
+                }
+                require(n==raw&&inflater.remaining==0)
+            }finally{inflater.end()}
+            val result=ByteArray(stride)
+            repeat(h){y->
+                val offset=y*(4*w+1)
+                require(pixels[offset].toInt()==0)
+                pixels.copyInto(result,4*w*y,offset+1,offset+1+4*w)
+            }
+            digest.update(result)
+            frame++
+            return result
+        }
+        fun finish(){
+            require(frame==count)
+            chunk("IEND",0);require(input.read()==-1)
+            require(MessageDigest.isEqual(expected,digest.digest())){"Published animation differs from the directed frame sequence"}
+        }
+        override fun close()=input.close()
     }
 }

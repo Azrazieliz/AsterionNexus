@@ -15,6 +15,7 @@ import kotlin.math.*
  * binds actual committed samples to form, revision, layout and seed. */
 internal object NexusArrangement {
     private val p=NexusCorpusProtocol
+    private const val POLICY="asterion.sound-arranged-pcm/1"
     internal fun header(frames:Int,rate:Int,channels:Int)=ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN).apply{
         val stride=Math.multiplyExact(3,channels)
         val bytes=Math.multiplyExact(stride.toLong(),frames.toLong())
@@ -68,12 +69,21 @@ internal object NexusArrangement {
             require(sections.flatten().all{p.utf8(it).size<=scoreCapacity-2&&p.utf8(it).size<formCapacity}){
                 "A section exceeds this producer's admitted musical context; select a larger acquired architecture or shorten the section"
             }
-            fun end(i:Int)=(i.toLong()*bars*beats*60*rate+bpm/2)/bpm
+            val grid=invoke(JSONObject().put("mode","grid").put("bpm",bpm).put("beats",beats)
+                .put("bars",bars).put("sections",sections.size))
+            require(grid.getString("policy")==POLICY)
+            val ends=grid.getJSONArray("ends")
+            require(ends.length()==sections.size)
+            fun end(i:Int)=if(i==0)0L else ends.getLong(i-1)
             val frames=end(sections.size);val stride=Math.multiplyExact(3,channels)
             require(maximumWave in (1L shl 20)..(1L shl 32))
             require(frames in 1..minOf(Int.MAX_VALUE.toLong(),(0xffff_ffffL-36)/stride)){
                 "The arrangement exceeds this RIFF data field. Shorten it or reduce the channel count."
             }
+            val codes=grid.getJSONArray("header")
+            require(codes.length()==44)
+            val waveHeader=ByteArray(44){i->codes.getInt(i).also{require(it in 0..255)}.toByte()}
+            require(waveHeader.contentEquals(header(frames.toInt(),rate,channels))){"Studio and native Sound clocks disagree"}
             val waveBytes=44L+frames*stride
             require(waveBytes<=maximumWave){"Allow at least ${(waveBytes+1048575) shr 20} MiB per WAV"}
             val minWindow=(window-prefixFrames-minOf(prefixFrames/4,(window-prefixFrames-2)/2)).coerceAtLeast(1)
@@ -89,28 +99,23 @@ internal object NexusArrangement {
                 planned.addAll(NexusArrangementSearch.plan(sections,formCapacity,record,signal,progress,::invoke))
             }else for((i,options) in sections.withIndex()){
                 progress("Considering section ${i+1} of ${sections.size}")
-                var retained=options.first()
-                var formLoss=Double.POSITIVE_INFINITY
-                var scoreLoss=Double.POSITIVE_INFINITY
-                val evidence=JSONArray()
-                if(options.size>1)for(option in options){
-                    val context=planned.toMutableList()
-                    while(p.utf8((context+option).joinToString("\n")).size>=formCapacity)context.removeAt(0)
-                    val form=(context+option).joinToString("\n")
-                    val r=invoke(JSONObject().put("mode","arrange").put("form",form).put("score",option))
-                    val a=r.getDouble("formNll");val b=r.getDouble("scoreNll")
-                    require(a.isFinite()&&b.isFinite())
-                    evidence.put(r.put("proposal",option))
-                    // Respect supplied priority on conflict or equal evidence.
-                    if(a<=formLoss&&b<=scoreLoss&&(a<formLoss||b<scoreLoss)){formLoss=a;scoreLoss=b;retained=option}
-                }
-                planned.add(retained);comparisons.put(evidence)
+                val decision=invoke(JSONObject().put("mode","section").put("previous",JSONArray(planned))
+                    .put("options",JSONArray(options)))
+                val retained=decision.getString("selected")
+                require(decision.getString("policy")==POLICY&&retained in options)
+                planned.add(retained);comparisons.put(decision.getJSONArray("comparisons"))
             }
             // Earlier occurrences always address a finished, journal-verified interval.
             val recurrence=planned.mapIndexed{i,phrase->planned.indexOf(phrase).takeIf{it<i}?:-1}
             record.put("sectionSource",JSONArray(recurrence))
             record.put("plan",JSONArray(planned)).put("alternatives",comparisons)
-            val key=p.digest(record)
+            // An in-flight older journal must continue with its original
+            // take-dependent seed. New takes decouple noise from producer
+            // identity, form decisions and Knowledge just like sealed review.
+            val oldKey=p.digest(record)
+            val legacy=File(c.noBackupFilesDir,"nexus-arrangement/$oldKey/windows").length()>0L
+            if(!legacy)record.put("streamPolicy",POLICY)
+            val key=if(legacy)oldKey else p.digest(record)
             val dir=File(c.noBackupFilesDir,"nexus-arrangement/$key")
             require(dir.isDirectory||dir.mkdirs()||dir.isDirectory)
             val wave=File(dir,"stream.wav")
@@ -121,7 +126,7 @@ internal object NexusArrangement {
                         require(NexusPhoneBudget.spendable(dir)+minOf(pcm.length(),waveBytes)+minOf(log.length(),36L*records)>=peak){
                             "Insufficient working space for the WAV, journal, retained copy and recovery reserve"
                         }
-                        pcm.seek(0);pcm.write(header(frames.toInt(),rate,channels))
+                        pcm.seek(0);pcm.write(waveHeader)
                         var position=0;var section=0;var ordinal=0
                         var chain=MessageDigest.getInstance("SHA-256").digest(p.utf8(key))
                         fun hash(bytes:ByteArray):ByteArray{
@@ -146,7 +151,10 @@ internal object NexusArrangement {
                             }else{
                                 if(ordinal%16==0)NexusPhoneBudget.ready(c,signal)
                                 val q=JSONObject().put("mode","continue").put("score",planned[section])
-                                    .put("seed",p.digest("$key/$position")).put("knowledge",knowledge)
+                                    .put("knowledge",knowledge)
+                                if(legacy)q.put("seed",p.digest("$key/$position"))
+                                else q.put("stream",JSONObject().put("policy",POLICY).put("root",record.getString("seed"))
+                                    .put("position",position).put("remaining",remaining))
                                 if(position>0)q.put("prefix",prefix(pcm,position,prefixFrames,channels))
                                 val first=recurrence[section]
                                 val recall=first>=0&&end(first+1)-end(first)>=prefixFrames&&position>=prefixFrames
@@ -168,6 +176,13 @@ internal object NexusArrangement {
                                     val code=codes.getInt(i)
                                     require(code in -8388608..8388607)
                                     for(k in 0..2)data[3*i+k]=(code shr (8*k)).toByte()
+                                }
+                                if(!legacy){
+                                    val receipt=r.getJSONObject("delivery")
+                                    require(receipt.getString("policy")==POLICY&&receipt.getInt("frames")==n&&
+                                        receipt.getString("sha256")==p.hex(MessageDigest.getInstance("SHA-256").digest(data))){
+                                        "The collected samples differ from the native Sound window"
+                                    }
                                 }
                                 pcm.seek(start);pcm.write(data)
                                 chain=hash(data)

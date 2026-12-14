@@ -98,12 +98,57 @@ internal object NexusAnimationSequence {
             val worstCase=Math.multiplyExact(maximum,2L)
             require(NexusPhoneBudget.spendable(work)+animation.length()>=worstCase){"Not enough room for both APNG copies and the storage reserve"}
             require(take.reference==null){"The pinned reference must be available to direct this sequence"}
-            var identity:ByteArray?=null
-            val plates=MessageDigest.getInstance("SHA-256")
+            val parent=take.reviseOnly?.let{
+                val saved=NexusIntegratedResults.sequence(c,pin,checkNotNull(take.parent))
+                take.checkTarget(saved.take)
+                require(saved.codec.w==width&&saved.codec.h==height&&p.same(saved.record.getJSONObject("layout"),layout))
+                require(p.canonical(saved.record.getJSONArray("knowledge"))==p.canonical(closure)){"The original Knowledge closure changed"}
+                NexusIntegratedResults.verify(saved.file,saved.saved,signal)
+                record.put("protectedSource",saved.saved.sha).put("revisedShot",it)
+                saved
+            }
+            record.put("brief",take.brief)
+            val identities=store.directory(base,"anchors")
+            var identity:ByteArray?=parent?.let{
+                val digest=it.record.getString("identityReference")
+                require(p.sha.matches(digest))
+                val original=File(identities,digest)
+                require(original.canonicalFile==original&&original.isFile&&original.length()==stride.toLong()){
+                    "The opening identity is unavailable. Reopen or regenerate the parent before targeting a cut."
+                }
+                original.readBytes().also{data->require(sha(data)==digest)}
+            }
+            val shotEvidence=JSONArray()
             var unseen=0L
-            val proof=codec.write(animation){sink->
+            val proof=parent?.let{it.codec.open(it.file,it.digest)}.use{prior->
+                codec.write(animation){sink->
                 var done=0
                 for((i,shot) in take.shots.withIndex()){
+                    val before=parent?.record?.getJSONArray("shotEvidence")?.getJSONObject(i)
+                    if(before!=null)require(before.getString("id")==shot.id&&before.getInt("frames")==shot.frames)
+                    val content=MessageDigest.getInstance("SHA-256")
+                    val plates=MessageDigest.getInstance("SHA-256")
+                    var gaps=0L
+                    fun emit(bytes:ByteArray){
+                        signal.throwIfCanceled()
+                        require(NexusPhoneBudget.spendable(work)>stride+maximum){"Storage reserve reached. The completed Animation windows are safe."}
+                        content.update(bytes)
+                        sink.frame(bytes)
+                        require(animation.length()<=maximum){"The animation exceeds this edition's output allowance"}
+                    }
+                    if(prior!=null&&shot.id!=take.reviseOnly){
+                        report("Preserving shot ${i+1} of ${take.shots.size}")
+                        repeat(shot.frames){j->
+                            if(j%window==0)NexusPhoneBudget.ready(c,signal)
+                            emit(prior.next())
+                        }
+                        val old=checkNotNull(before)
+                        require(p.hex(content.digest())==old.getString("rgbaSha256")){"An unchanged shot differs from the original"}
+                        shotEvidence.put(old)
+                        unseen=Math.addExact(unseen,old.getLong("coverageGaps"))
+                        done+=shot.frames
+                        continue
+                    }
                     var previous:ByteArray?=null
                     var offset=0
                     while(offset<shot.frames){
@@ -130,20 +175,27 @@ internal object NexusAnimationSequence {
                             sha(pixels)==projection.getString("sha256"))
                         val missing=projection.getJSONArray("unobservedPixels");require(missing.length()==count)
                         repeat(count){j->
-                            signal.throwIfCanceled()
-                            require(NexusPhoneBudget.spendable(work)>stride+maximum){"Storage reserve reached. The completed Animation windows are safe."}
-                            unseen=Math.addExact(unseen,missing.getLong(j).also{require(it in 0 until stride.toLong()/4)})
-                            sink.frame(pixels.copyOfRange(stride*j,stride*(j+1)))
-                            require(animation.length()<=maximum){"The animation exceeds this edition's output allowance"}
+                            val missingPixels=missing.getLong(j)
+                            require(missingPixels in 0 until stride.toLong()/4)
+                            gaps=Math.addExact(gaps,missingPixels)
+                            prior?.next()
+                            emit(pixels.copyOfRange(stride*j,stride*(j+1)))
                         }
                         done+=count;offset+=count
                     }
+                    unseen=Math.addExact(unseen,gaps)
+                    shotEvidence.put(JSONObject().put("id",shot.id).put("frames",shot.frames)
+                        .put("coverageGaps",gaps).put("rgbaSha256",p.hex(content.digest()))
+                        .put("plateSha256",p.hex(plates.digest())))
+                }
+                prior?.finish()
                 }
             }
             report("Checking the published clock and every frame")
             require(animation.length()<=maximum)
             codec.readback(animation,proof){signal.throwIfCanceled()}
-            record.put("orderedRgbaSha256",p.hex(proof)).put("orderedPlateSha256",p.hex(plates.digest()))
+            store.write(File(identities,sha(checkNotNull(identity))),checkNotNull(identity))
+            record.put("orderedRgbaSha256",p.hex(proof)).put("shotEvidence",shotEvidence)
                 .put("coverageGaps",unseen).put("exactTiming",true).put("projection","perspective-z0-plane/1")
                 .put("identityReference",sha(checkNotNull(identity)))
             signal.throwIfCanceled()

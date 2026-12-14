@@ -38,7 +38,9 @@ internal data class AdaptiveCatalog(
     val routes:Map<String,AdaptiveRecipe> = entries.associate{it.url to recipe},
     // A representative route for an unsampled card is only a provisional
     // dispatch hint. It is not evidence about that card's original.
-    val verifiedRoutes:Set<String> = if(entries.size==1&&samples==1)setOf(entries.single().url) else emptySet()
+    val verifiedRoutes:Set<String> = if(entries.size==1&&samples==1)setOf(entries.single().url) else emptySet(),
+    // null next with a blocked continuation means retry *this* page.
+    val continuationBlocked:Boolean=false
 )
 internal data class AdaptiveAlbum(
     val title: String,
@@ -51,6 +53,7 @@ internal data class AdaptiveAlbum(
 )
 
 internal interface AdaptiveEvidence {
+    fun remainingRequests():Int=AdaptiveProviderTransport.MAX_REQUESTS
     fun page(address: String): Document
     fun rendered(address: String): Document? = null
     fun verify(candidate: AdaptiveCandidate): AdaptiveOriginal?
@@ -73,9 +76,12 @@ internal class AdaptiveProviderEngine(
     fun catalog(
         address: String,
         saved: List<AdaptiveRecipe>,
-        progress: (String) -> Unit = {}
+        progress: (String) -> Unit = {},
+        continuation:Boolean=false
     ): AdaptiveCatalog {
         val page = evidence.page(address)
+        if(continuation && !sameCursor(address,page.location()))
+            throw AdapterException("Provider redirected away from the requested continuation")
         val eligible=saved.filter(::allowed)
         val attempted = findCatalog(page,eligible,progress)
             ?: evidence.rendered(page.location())?.let { findCatalog(it,eligible,progress) }
@@ -109,6 +115,12 @@ internal class AdaptiveProviderEngine(
         saved: List<AdaptiveRecipe>,
         progress: (String) -> Unit
     ): AdaptiveCatalog? {
+        fun listing(recipe:AdaptiveRecipe,cards:List<AdaptiveCard>,samples:Set<String>,
+                    routes:Map<String,AdaptiveRecipe> = cards.associate{it.url to recipe}):AdaptiveCatalog {
+            val continuation=next(page,catalog=true)
+            return AdaptiveCatalog(title(page),recipe,cards,continuation.address,samples.size,
+                routes,samples,continuation.blocked)
+        }
         val detailPages = mutableMapOf<String, Document?>()
         val renderedDetails = mutableMapOf<String, Document?>()
         fun detail(card: AdaptiveCard): Sequence<Document> = sequence {
@@ -120,6 +132,23 @@ internal class AdaptiveProviderEngine(
             yield(initial)
             if (card.url !in renderedDetails) renderedDetails[card.url] = evidence.rendered(initial.location())
             renderedDetails[card.url]?.let { yield(it) }
+        }
+        fun sample(cards:List<AdaptiveCard>):List<AdaptiveCard>{
+            if(cards.size<=3)return cards
+            val representatives=listOf(cards.first(),cards[cards.size/2],cards.last())
+            if(cards.size>MAX_CATALOG_SAMPLES)return representatives
+            // Account for actual payload fan-out, not just listing length.
+            // Eight 30-photo entries used to require MORE probes than nine.
+            // Keep each sampled selection complete and every other card
+            // provisional, to be verified independently on selection.
+            val estimated=representatives.maxOf{card->
+                val doc=detail(card).firstOrNull()
+                if(doc==null)MAX_ALBUM_ORIGINALS else if(doc.selectFirst(STRUCTURED)!=null)
+                    MAX_ALBUM_ORIGINALS
+                else doc.select("img,video,source,a[download],a[rel~=original],[data-download-url],[data-file-url]").size
+            }
+            return if((estimated.toLong()+1L)*cards.size <= evidence.remainingRequests()/2)cards
+                else representatives
         }
         val title = title(page)
         progress("Testing publisher media")
@@ -135,8 +164,7 @@ internal class AdaptiveProviderEngine(
                 if (samples.isNotEmpty() && samples.all { card ->
                         detail(card).any { findVerified(it, recipe, completeSelection=true) != null }
                     })
-                    return AdaptiveCatalog(title, recipe, cards, next(page), samples.size,
-                        verifiedRoutes=samples.map{it.url}.toSet())
+                    return listing(recipe,cards,samples.map{it.url}.toSet())
             }
         }
         val discoveredSelectors=listingSelectors(page)
@@ -148,20 +176,19 @@ internal class AdaptiveProviderEngine(
                 samples.drop(1).all { card -> detail(card).any { findVerified(it, candidate, completeSelection = true) != null } }
             } ?: continue
             if (requestedArea==null && saved.isNotEmpty() && saved.none { it.kind == recipe.kind && it.fileArea == recipe.fileArea }) continue
-            return AdaptiveCatalog(title, recipe.copy(listingSelector = selector),
-                cards, next(page), samples.size,verifiedRoutes=samples.map{it.url}.toSet())
+            return listing(recipe.copy(listingSelector=selector),cards,samples.map{it.url}.toSet())
         }
         // Some real catalogues have several detail layouts (for example
         // older image albums and newer image albums). A single selector
-        // need not succeed on every representative detail. For a small
-        // mixed page inspect every entry; for a larger page persist only
+        // need not succeed on every representative detail. When the request
+        // budget fits, inspect every small-page entry; otherwise persist only
         // exact sampled routes. Other cards have provisional dispatch hints
         // and must independently resolve inside the selected module.
         if(requestedArea!=null){
             for(selector in discoveredSelectors){
                 val entries=cards(page,selector)
                 if(entries.size<2)continue
-                val selected=if(entries.size<=MAX_CATALOG_SAMPLES)entries else sample(entries)
+                val selected=sample(entries)
                 val verified=linkedMapOf<String,AdaptiveRecipe>()
                 for(card in selected){
                     val candidate=detail(card).flatMap(::learnOriginal).firstOrNull()
@@ -171,7 +198,7 @@ internal class AdaptiveProviderEngine(
                 if(verified.size!=selected.size)continue
                  val primary=verified.values.first()
                 val routes=entries.associate{it.url to (verified[it.url]?:primary)}
-                return AdaptiveCatalog(title,primary,entries,next(page),verified.size,routes,verified.keys.toSet())
+                return listing(primary,entries,verified.keys.toSet(),routes)
             }
         }
         // A catalog that has changed must still be a catalog. An unrelated
@@ -285,10 +312,13 @@ internal class AdaptiveProviderEngine(
             }else return null
             originals.putAll(verified.first)
             fileArea=verified.second
-            val next = if (recipe.kind in setOf(MediaKind.IMAGE, MediaKind.FILE)) next(page) else null
-            if (next == null) break
-            val continuation=availablePage(next)?:return null
+            if (recipe.kind !in setOf(MediaKind.IMAGE, MediaKind.FILE)) break
+            val cursor=next(page,catalog=false)
+            if(cursor.blocked)throw AdapterException("Album continuation unsupported; selection incomplete")
+            val address=cursor.address?:break
+            val continuation=availablePage(address)?:return null
             if(!sameProvider(continuation.location())||
+                !sameCursor(address,continuation.location()) ||
                 !paginationSibling(first.location(),continuation.location()))return null
             page=continuation
         }
@@ -338,8 +368,6 @@ internal class AdaptiveProviderEngine(
         null
     }
 
-    private fun sample(cards: List<AdaptiveCard>): List<AdaptiveCard> =
-        if(cards.size<=MAX_CATALOG_SAMPLES)cards else listOf(cards.first(),cards[cards.size/2],cards.last())
 
     private fun findVerified(page: Document, rule: AdaptiveRecipe,
                              completeSelection: Boolean = false): AdaptiveOriginal? {
@@ -688,27 +716,78 @@ internal class AdaptiveProviderEngine(
         return AdaptiveCandidate(url, page, kind)
     }
 
-    private fun next(page: Document): String? {
-        val resolved=page.select("a[rel~=next][href],link[rel~=next][href],a[aria-label=Next][href],a.next[href]")
-            .mapNotNull{AdaptiveProviderUrl.resolve(page.location(),it.attr("href"))}
-            .filter{sameProvider(it)}
-        if(page.location() in resolved)throw AdapterException("Publisher pagination repeats the current page")
-        val siblings=resolved.filter{paginationSibling(page.location(),it)}.distinct()
-        if(siblings.size>1)throw AdapterException("Publisher exposes conflicting continuation cursors")
-        return siblings.singleOrNull()
+    private data class Continuation(val address:String?=null,val blocked:Boolean=false)
+
+    private fun next(page:Document,catalog:Boolean):Continuation{
+        val current=page.location()
+        val accepted=linkedSetOf<String>()
+        var unsupported=false
+        val controls=page.select("a[rel],link[rel],a.next,a[aria-label],button[aria-label],button.next,"+
+            ".pagination a,.pager a,[data-next-url],[data-next-page]")
+        for(control in controls){
+            if(control.hasAttr("disabled")||control.attr("aria-disabled").equals("true",true)||
+                control.hasClass("disabled"))continue
+            val rel=control.attr("rel").split(SPACE).any{it.equals("next",true)}
+            val label=control.attr("aria-label").trim().lowercase()
+            val explicit=rel || control.hasClass("next") || label in NEXT_LABELS ||
+                control.hasAttr("data-next-url") || control.hasAttr("data-next-page") ||
+                (control.closest(".pagination,.pager")!=null && control.text().trim().lowercase() in NEXT_LABELS)
+            if(!explicit)continue
+            val raw=control.attr("href").ifBlank{control.attr("data-next-url")}.trim()
+            val url=if('#' in raw)null else AdaptiveProviderUrl.resolve(current,raw)
+            if(url==null||!sameProvider(url)){
+                unsupported=true
+                continue
+            }
+            if(sameCursor(current,url))throw AdapterException("Publisher pagination repeats the current page")
+            if(paginationSibling(current,url))accepted+=url
+            // A next-album link is navigation, never an instruction to merge
+            // unrelated albums. Same-path unknown cursors are not exhaustion.
+            else if(catalog || selectionPath(URI(current))==selectionPath(URI(url)))unsupported=true
+        }
+        if(accepted.isEmpty()&&!unsupported){
+            // Numbered controls alone are meaningful only when the exact
+            // successor exists. Never skip a gap or re-enter a prior slice.
+            val selectedOrdinal=page.selectFirst(".pagination [aria-current=page],.pager [aria-current=page],.pagination .active,.pager .active")
+                ?.text()?.trim()?.toIntOrNull()
+            val ordinal=pageOrdinal(current)?:selectedOrdinal?:1
+            var later=false
+            for(control in page.select(".pagination a[href],.pager a[href],a.page-numbers[href]")){
+                val number=control.text().trim().toIntOrNull()?:continue
+                if(number<=ordinal)continue
+                later=true
+                if(number.toLong()!=ordinal+1L)continue
+                val raw=control.attr("href")
+                val url=if('#' in raw)null else AdaptiveProviderUrl.resolve(current,raw)
+                if(url!=null&&sameProvider(url)&&paginationSibling(current,url)&&pageOrdinal(url)==number)
+                    accepted+=url
+            }
+            if(later&&accepted.isEmpty())unsupported=true
+        }
+        if(accepted.size>1)throw AdapterException("Publisher exposes conflicting continuation cursors")
+        return if(unsupported)Continuation(blocked=true) else Continuation(accepted.singleOrNull())
     }
 
-    private fun paginationSibling(current: String, candidate: String): Boolean {
-        if (current == candidate) return false
-        val a = URI(current)
-        val b = URI(candidate)
-        fun path(uri: URI) = uri.path.orEmpty().trimEnd('/').replace(PAGE_PATH, "")
-        fun identity(uri: URI) = uri.rawQuery.orEmpty().split('&').filter {
-            it.isNotBlank() && it.substringBefore('=').lowercase() !in PAGE_PARAMETERS
-        }.sorted()
-        return path(a) == path(b) && identity(a) == identity(b) &&
-            (PAGE_PATH.containsMatchIn(b.path.orEmpty().trimEnd('/')) ||
-                b.rawQuery.orEmpty().split('&').any { it.substringBefore('=').lowercase() in PAGE_PARAMETERS })
+    private fun pageOrdinal(address:String):Int?{
+        val uri=URI(address)
+        PAGE_PATH.find(uri.rawPath.orEmpty().trimEnd('/'))?.let{return it.value.substringAfterLast('/').toIntOrNull()}
+        return uri.rawQuery.orEmpty().split('&').singleOrNull{
+            it.substringBefore('=').lowercase() in setOf("page","paged","p")
+        }?.substringAfter('=',"")?.toIntOrNull()
+    }
+
+    private fun paginationSibling(current:String,candidate:String):Boolean{
+        val a=URI(current)
+        val b=URI(candidate)
+        if(sameCursor(current,candidate) || selectionPath(a)!=selectionPath(b))return false
+        fun parameters(uri:URI)=uri.rawQuery.orEmpty().split('&').filter{it.isNotBlank()}
+        fun key(pair:String)=pair.substringBefore('=').lowercase()
+        fun identity(uri:URI)=parameters(uri).filterNot{key(it) in PAGE_PARAMETERS}.sorted()
+        if(identity(a)!=identity(b))return false
+        val cursors=parameters(b).filter{key(it) in PAGE_PARAMETERS}
+        if(cursors.any{it.substringAfter('=',"").isBlank()} ||
+            cursors.distinctBy{key(it)}.size!=cursors.size)return false
+        return PAGE_PATH.containsMatchIn(b.rawPath.orEmpty().trimEnd('/')) || cursors.isNotEmpty()
     }
 
     private fun ignored(element: Element): Boolean = element.closest(EXCLUDED) != null
@@ -737,7 +816,19 @@ internal class AdaptiveProviderEngine(
         private val VIDEO = Regex("""(?i)\.(?:mp4|webm|mov|m4v)$""")
         private val LOW_QUALITY = Regex("""(?i)(?:^|[/_.-])(?:thumb(?:nails?)?|preview|poster|teaser|trailer|preroll|avatar|logo|banner|placeholder|ads?)(?=[/_.-]|$)""")
         private val PAGE_PATH = Regex("""/(?:(?:page|p)/)\d+$""", RegexOption.IGNORE_CASE)
-        private val PAGE_PARAMETERS = setOf("page", "paged", "p", "offset", "cursor", "start")
+        private val PAGE_PARAMETERS = setOf("page","paged","p","offset","cursor","start",
+            "after","before","next","next_cursor","page_cursor","page_token","pagetoken",
+            "continuation","continuationtoken","continuation_token","startafter","start_after")
+        private val SPACE=Regex("""\s+""")
+        private val NEXT_LABELS=setOf("next","next page","more results","load more","suivant","suivante","page suivante","次へ","次のページ")
+        private fun selectionPath(uri:URI)=uri.rawPath.orEmpty().trimEnd('/').replace(PAGE_PATH,"")
+        internal fun sameCursor(left:String,right:String):Boolean{
+            val a=URI(left)
+            val b=URI(right)
+            return a.host?.removePrefix("www.")?.equals(b.host?.removePrefix("www."),true)==true &&
+                a.rawPath.orEmpty().trimEnd('/')==b.rawPath.orEmpty().trimEnd('/') &&
+                a.rawQuery.orEmpty().split('&').sorted()==b.rawQuery.orEmpty().split('&').sorted()
+        }
         private fun mediaFile(url: String): Boolean = URI(url).path.orEmpty().let {
             IMAGE.containsMatchIn(it) || VIDEO.containsMatchIn(it) || ARCHIVE.containsMatchIn(it) ||
                 AdaptiveFileFormat.fromName(it)!=null

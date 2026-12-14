@@ -74,6 +74,7 @@ internal class AdaptiveProviderTransport(
     private val checkpoint: () -> Boolean
 ) : AdaptiveEvidence {
     private var requests = 0
+    override fun remainingRequests():Int=(MAX_REQUESTS-requests).coerceAtLeast(0)
     private var routedNetwork:android.net.Network?=null
     private var routedInspection:OkHttpClient?=null
     private var routedTransfer:OkHttpClient?=null
@@ -318,7 +319,7 @@ internal class AdaptiveProviderTransport(
     companion object {
         private const val PROBE_BYTES = 192 * 1024
         private const val MAX_HTML = 2 * 1024 * 1024
-        private const val MAX_REQUESTS = 220
+        internal const val MAX_REQUESTS = 220
         private val REDIRECTS = setOf(301, 302, 303, 307, 308)
         private val RANGE = Regex("""bytes 0-(\d+)/(\d+)""", RegexOption.IGNORE_CASE)
         private val publicDns = object : Dns {

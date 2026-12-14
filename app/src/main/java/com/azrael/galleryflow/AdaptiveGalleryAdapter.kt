@@ -23,7 +23,8 @@ internal class AdaptiveGalleryAdapter(private val context: Context) : SourceAdap
         val routes:Map<String,AdaptiveRecipe>,
         val verifiedRoutes:Set<String> = emptySet(),
         val repairPrevious:AdaptiveRecipeHistory.Snapshot?=null,
-        val repairChanged:Boolean=false
+        val repairChanged:Boolean=false,
+        val continuationBlocked:Boolean=false
     )
 
     fun catalog(
@@ -62,7 +63,8 @@ internal class AdaptiveGalleryAdapter(private val context: Context) : SourceAdap
         val engine=engine(canonical,checkpoint,area)
         progress(if (snapshot == null) "Discovering publisher structure" else "Checking saved provider procedure")
         val address = page ?: canonical
-        val result = engine.catalog(address, if(forceRepair)emptyList() else snapshot.candidates(), progress)
+        val result = engine.catalog(address, if(forceRepair)emptyList() else snapshot.candidates(), progress,
+            continuation=address!=canonical)
         if(address!=canonical)checkNotNull(snapshot){"Verify the provider's first page before pagination"}
         // Forced repair learns with no saved procedures. The engine now
         // verifies every representative complete selection before returning
@@ -77,7 +79,7 @@ internal class AdaptiveGalleryAdapter(private val context: Context) : SourceAdap
         val entity = SourceEntity(source, id, result.title, canonical, "site")
         return IndexedCatalog(entity,result.entries,result.next,result.recipe.kind,stored.revision,
             result.samples,result.recipe.fileArea,result.routes,result.verifiedRoutes,
-            snapshot.takeIf{forceRepair},forceRepair&&stored.revision!=snapshot?.revision)
+            snapshot.takeIf{forceRepair},forceRepair&&stored.revision!=snapshot?.revision,result.continuationBlocked)
     }
 
     override fun enumerateGalleries(entity: SourceEntity): Sequence<GalleryRef> = sequence {
@@ -94,6 +96,7 @@ internal class AdaptiveGalleryAdapter(private val context: Context) : SourceAdap
                     yield(GalleryRef(source, KyoraSelectedGalleryIdentity.galleryId(source, entry.url),
                         entity.stableId, entry.url, entry.title))
             }
+            if(catalog.continuationBlocked)throw AdapterException("Provider continuation unsupported; coverage incomplete")
             page = catalog.next
         }
     }

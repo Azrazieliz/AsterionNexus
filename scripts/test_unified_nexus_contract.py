@@ -243,8 +243,12 @@ def check():
     assert '"Transfers"->NexusUnifiedTransfers()' in workspace, "Downloads must own its launch feedback"
     checked_open='performDownloadAction("Could not open this downloaded file.")'
     assert checked_open in downloads
+    assert "check(currentRecord(item)!=null)" in downloads
+    assert "it.sameSubject(row)" in downloads
+    assert 'NexusDownloadMeter.observe(readings,ledger.rows("Board")' in downloads
+    assert "repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED)" in downloads
     open_block=downloads.split(checked_open,1)[1].split('if(item.perform!=null',1)[0]
-    assert 'NexusFileOpen.open(ctx,Uri.parse(item.savedUri),item.mime,item.title)' in open_block, (
+    assert 'NexusFileOpen.openSaved(ctx,Uri.parse(item.savedUri),item.mime,item.title)' in open_block, (
         "The Downloads banner, not the generic workspace, must catch synchronous viewer launch errors"
     )
 

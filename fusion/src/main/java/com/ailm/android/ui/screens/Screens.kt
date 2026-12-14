@@ -251,7 +251,7 @@ fun ScreenScaffold(
             lowRatingLoading = state.lowRatingLoading,
             lowRatingHasMore = state.lowRatingHasMore,
             lowRatingStatus = state.lowRatingStatus,
-            lowRatingSamples = state.lowRatingSamples,
+            lowRatingExamples = state.lowRatingExamples,
             lowRatingAppliedThreshold = state.lowRatingAppliedThreshold,
             onKeepLowRated = appViewModel::keepLowRatedArtwork,
             onFindLowRated = appViewModel::findLowRatedArtwork,
@@ -3315,7 +3315,7 @@ private fun ArtworkPreferenceSuggestions(
     lowRatingLoading: Boolean,
     lowRatingHasMore: Boolean,
     lowRatingStatus: String,
-    lowRatingSamples: Int,
+    lowRatingExamples: Pair<Int, Int>?,
     lowRatingAppliedThreshold: Int,
     onKeepLowRated: (Int, String, Int) -> Unit,
     onFindLowRated: (Int, Boolean) -> Unit,
@@ -3361,9 +3361,11 @@ private fun ArtworkPreferenceSuggestions(
                 }
                 if (lowRatingStatus.isNotBlank()) {
                     Text(lowRatingStatus, style = MaterialTheme.typography.bodySmall)
-                    if (lowRatingSamples < 30) {
-                        Text("$lowRatingSamples / 30 manual ratings available",
-                            style = MaterialTheme.typography.bodySmall)
+                    lowRatingExamples?.let { (available, minimum) ->
+                        if (available < minimum) Text(
+                            "$available of $minimum eligible examples for predictions. Your own ratings can still appear.",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
                     }
                 }
                 lowRatingSuggestions.forEach { suggestion ->

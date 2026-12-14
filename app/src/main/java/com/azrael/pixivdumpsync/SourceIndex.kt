@@ -39,7 +39,7 @@ data class IndexedItem(val url:String,val title:String,val preview:String?,val s
     val discoveryQuery:String?=null,val creators:List<String> = emptyList())
 
 class SourceIndexDb(context:Context):
-    SQLiteOpenHelper(context.applicationContext,"asterion_source_index.sqlite",null,11) {
+    SQLiteOpenHelper(context.applicationContext,"asterion_source_index.sqlite",null,12) {
     private val signalContext=context.applicationContext
     override fun onCreate(db:SQLiteDatabase){
         db.execSQL("""CREATE TABLE sources(
@@ -125,6 +125,15 @@ class SourceIndexDb(context:Context):
             // retrospectively certified as individually verified originals.
             db.execSQL("ALTER TABLE entries ADD COLUMN adaptive_recipe TEXT")
             db.execSQL("ALTER TABLE entries ADD COLUMN adaptive_recipe_epoch INTEGER")
+        }
+        if(a<12){
+            // Prior null next could mean unsupported continuation. Recheck
+            // previously exhausted adaptive pages only, on the next authorized
+            // pass. Keep every item, exact recipe, queue position and receipt.
+            db.execSQL("""DELETE FROM adaptive_history_pages WHERE source IN
+                (SELECT url FROM sources WHERE adapter='adaptive' AND history_complete=1)""")
+            db.execSQL("""UPDATE sources SET history_complete=0,cursor=NULL
+                WHERE adapter='adaptive' AND history_complete=1""")
         }
     }
 
@@ -432,7 +441,8 @@ class SourceIndexDb(context:Context):
         rootObserved:Boolean=false,firstNext:String?=null,
         allowAdditionalAreas:Boolean=false,allowDisabledHistory:Boolean=false,
         repairExpected:IndexedSource?=null,
-        verifiedRoutes:Map<String,com.azrael.galleryflow.AdaptiveRecipe> = emptyMap()
+        verifiedRoutes:Map<String,com.azrael.galleryflow.AdaptiveRecipe> = emptyMap(),
+        continuationBlocked:Boolean=false,refreshHead:IndexedSource?=null
     ):Boolean{
         require(area in AdaptiveProviderRouting.areas)
         val byUrl=items.associateBy{it.url}
@@ -443,7 +453,10 @@ class SourceIndexDb(context:Context):
         require(repairExpected==null||register&&rootObserved&&history==null&&
             repairExpected.url==url&&repairExpected.area==area&&items.isNotEmpty())
         require(!rootObserved||register&&history==null)
-        require(firstNext==null||rootObserved&&firstNext!=url&&
+        require(refreshHead==null||!register&&history==null&&refreshHead.historyComplete&&
+            refreshHead.url==url&&refreshHead.area==area)
+        require(!continuationBlocked||firstNext==null&&history?.next==null)
+        require(firstNext==null||(rootObserved||refreshHead!=null)&&firstNext!=url&&
             com.azrael.galleryflow.AdaptiveProviderUrl.sameProvider(url,firstNext))
         require(items.all{it.source==url&&it.area in AdaptiveProviderRouting.areas&&
             (allowAdditionalAreas||it.area==area)&&
@@ -467,6 +480,9 @@ class SourceIndexDb(context:Context):
                 if(c.moveToFirst())State(c.getString(0),c.getString(1),c.getString(2),
                     c.getInt(3)==1,c.getLong(4),c.getInt(5)==1)else null
             }?:return false
+            if(refreshHead!=null && (!state.complete || state.epoch!=refreshHead.historyEpoch ||
+                state.adapter!=AdaptiveProviderActions.ADAPTER || state.area!=refreshHead.area ||
+                (!state.enabled&&!allowDisabledHistory)))return false
             if(repairExpected!=null && (state.adapter!=repairExpected.adapter||
                 state.area!=repairExpected.area||state.epoch!=repairExpected.historyEpoch))return false
             if(state.adapter!=AdaptiveProviderActions.ADAPTER){
@@ -565,26 +581,29 @@ class SourceIndexDb(context:Context):
             // exactly once instead of refetching it on the next history pass.
             val initial=rootObserved&&(promotedProvider||state.cursor==null&&!state.complete&&
                 !db.rawQuery("SELECT 1 FROM adaptive_history_pages WHERE source=? AND page=?",arrayOf(url,url)).use{it.moveToFirst()})
-            if(initial){
-                db.insertOrThrow("adaptive_history_pages",null,ContentValues().apply{
-                    put("source",url);put("page",url)
+            // A refresh may expose a previously absent history tail. Never
+            // disturb an unrelated cursor or promote preview-only coverage.
+            val reopened=refreshHead!=null && (continuationBlocked || firstNext!=null &&
+                !db.rawQuery("SELECT 1 FROM adaptive_history_pages WHERE source=? AND page=?",
+                    arrayOf(url,firstNext)).use{it.moveToFirst()})
+            if(reopened)db.delete("adaptive_history_pages","source=?",arrayOf(url))
+            if(initial||reopened||history!=null){
+                val page=history?.current?:url
+                val next=if(history!=null)history.next else firstNext
+                if(!continuationBlocked)db.insertOrThrow("adaptive_history_pages",null,ContentValues().apply{
+                    put("source",url);put("page",page)
                 })
                 db.update("sources",ContentValues().apply{
-                    if(firstNext==null)putNull("cursor")else put("cursor",firstNext)
-                    put("history_complete",if(firstNext==null)1 else 0)
-                    putNull("error")
+                    when{
+                        continuationBlocked->put("cursor",page)
+                        next!=null->put("cursor",next)
+                        else->putNull("cursor")
+                    }
+                    put("history_complete",if(!continuationBlocked&&next==null)1 else 0)
+                    if(continuationBlocked)put("error",AdaptiveProviderActions.CONTINUATION_BLOCKED)
+                    else putNull("error")
                 },"url=?",arrayOf(url))
-            }
-            if(history!=null){
-                db.insertOrThrow("adaptive_history_pages",null,ContentValues().apply{
-                    put("source",url);put("page",history.current)
-                })
-                db.update("sources",ContentValues().apply{
-                    if(history.next==null)putNull("cursor")else put("cursor",history.next)
-                    put("history_complete",if(history.next==null)1 else 0)
-                    putNull("error")
-                },"url=?",arrayOf(url))
-            }
+            }else if(refreshHead!=null)db.execSQL("UPDATE sources SET error=NULL WHERE url=?",arrayOf(url))
             db.setTransactionSuccessful()
         }finally{db.endTransaction()}
         DownloadStateSignals.changed(signalContext)

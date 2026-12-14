@@ -67,20 +67,47 @@ object AsterionContentSuggestions {
 
     private fun feedback(context:Context)=context.getSharedPreferences("nexus_discovery_feedback",Context.MODE_PRIVATE)
 
-    fun noteRecommendation(context:Context,url:String,title:String,accepted:Boolean){
+    internal data class PreferenceUndo(val key:String,val installed:String,val previous:String?)
+
+    /** Only explicit preference actions may train this ranking. Acquisition
+     * submission, retry, failure and receipt collection are separate events. */
+    @Synchronized
+    internal fun noteRecommendation(context:Context,url:String,title:String,accepted:Boolean):PreferenceUndo?{
         val identity=SearchRanking.canonicalKey(url)
-        if(identity.isBlank()||title.isBlank())return
+        if(identity.isBlank()||title.isBlank())return null
         val row=JSONObject().put("identity",identity).put("title",title.take(240))
-            .put("accepted",accepted).put("updated",System.currentTimeMillis())
-        feedback(context).edit().putString(NexusOriginalStore.sourceKey(identity),row.toString()).apply()
+            .put("accepted",accepted).put("evidence","owner_preference")
+            .put("revision",java.util.UUID.randomUUID().toString()).put("updated",System.currentTimeMillis()).toString()
+        val key=NexusOriginalStore.sourceKey(identity)
+        val prefs=feedback(context)
+        val previous=prefs.all[key] as? String
+        prefs.edit().putString(key,row).apply()
+        return PreferenceUndo(key,row,previous)
     }
+
+    /** Undo never overwrites a newer choice from another suggestion surface. */
+    @Synchronized
+    internal fun undoRecommendation(context:Context,change:PreferenceUndo):Boolean{
+        val prefs=feedback(context)
+        if(prefs.all[change.key]!=change.installed)return false
+        val edit=prefs.edit()
+        if(change.previous==null)edit.remove(change.key) else edit.putString(change.key,change.previous)
+        edit.apply()
+        return true
+    }
+
+    internal fun retainedChoice(raw:String):Choice?=runCatching{
+        val row=JSONObject(raw)
+        val accepted=row.getBoolean("accepted")
+        // Older positive rows could be created merely by opening acquisition;
+        // keep them on disk, but do not use them as a preference.
+        if(accepted&&row.optString("evidence")!="owner_preference")return@runCatching null
+        Choice(row.getString("identity"),row.getString("title"),accepted,row.getLong("updated"))
+    }.getOrNull()
 
     private fun choices(context:Context):List<Choice> = feedback(context).all.values.mapNotNull { raw ->
         if(raw !is String)return@mapNotNull null
-        runCatching{
-            val row=JSONObject(raw)
-            Choice(row.getString("identity"),row.getString("title"),row.getBoolean("accepted"),row.getLong("updated"))
-        }.getOrNull()
+        retainedChoice(raw)
     }
 
     internal fun rankDiscovery(items:List<IndexedItem>,interests:List<String>,coreTerms:List<String>,

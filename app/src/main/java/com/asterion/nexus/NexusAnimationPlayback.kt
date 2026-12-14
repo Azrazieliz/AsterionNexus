@@ -1,0 +1,83 @@
+package com.asterion.nexus
+
+import android.graphics.Bitmap
+import android.os.CancellationSignal
+import android.os.SystemClock
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.*
+
+/** Only displays retained, owner-selected E04 output. Do not rely on the
+ * platform PNG decoder to play an APNG, or re-run synthesis for comparison. */
+@Composable internal fun AnimationPlayback(pin:NexusPrivateReviewSource.Binding,plan:String,shot:Int,enabled:Boolean){
+    val app=LocalContext.current.applicationContext
+    var playback by remember(plan){mutableIntStateOf(0)}
+    var running by remember(plan){mutableStateOf(false)}
+    var onlyShot by remember(plan){mutableStateOf<Int?>(null)}
+    var picture by remember(plan){mutableStateOf<Bitmap?>(null)}
+    var message by remember(plan){mutableStateOf("")}
+    LaunchedEffect(plan,playback,enabled){
+        if(!enabled){running=false;return@LaunchedEffect}
+        if(!running)return@LaunchedEffect
+        val signal=CancellationSignal()
+        try{
+            message="Verifying the retained animation…"
+            val saved=withContext(Dispatchers.IO){
+                val result=NexusIntegratedResults.sequence(app,pin,plan)
+                NexusIntegratedResults.verify(result.file,result.saved,signal)
+                result
+            }
+            val target=onlyShot
+            val clock=saved.codec
+            val start=if(target==null)0 else saved.take.shots.take(target).sumOf{it.frames}
+            val end=if(target==null)clock.count else start+saved.take.shots[target].frames
+            var shown=0
+            withContext(Dispatchers.Default){
+                clock.open(saved.file,saved.digest).use{reader->
+                    var origin=0L
+                    repeat(clock.count){n->
+                        ensureActive()
+                        val rgba=reader.next()
+                        if(n<start||n>=end)return@repeat
+                        if(n==start)origin=SystemClock.elapsedRealtime()
+                        val due=origin+(n-start)*1000L/clock.fps
+                        val now=SystemClock.elapsedRealtime()
+                        // Drop presentation frames only. Every stored frame
+                        // is still decoded and verified, including the tail.
+                        if(n>start&&n+1<end&&now>due+1000L/clock.fps)return@repeat
+                        val pixels=IntArray(rgba.size/4){i->
+                            val j=i*4
+                            ((rgba[j+3].toInt() and 255) shl 24) or ((rgba[j].toInt() and 255) shl 16) or
+                                ((rgba[j+1].toInt() and 255) shl 8) or (rgba[j+2].toInt() and 255)
+                        }
+                        val frame=Bitmap.createBitmap(pixels,clock.w,clock.h,Bitmap.Config.ARGB_8888)
+                        delay((due-SystemClock.elapsedRealtime()).coerceAtLeast(0))
+                        withContext(Dispatchers.Main){
+                            picture=frame
+                            message="Frame ${n+1} / ${clock.count} · ${clock.w} × ${clock.h} · ${clock.fps} fps"
+                            shown++
+                        }
+                    }
+                    reader.finish()
+                }
+            }
+            message="Checked all ${clock.count} frames · displayed $shown of ${end-start} · no audio"
+        }catch(e:CancellationException){throw e}
+        catch(e:Exception){message=e.message?:"Saved animation unavailable";picture=null}
+        finally{signal.cancel();if(playback>0&&currentCoroutineContext().isActive)running=false}
+    }
+    Row{
+        if(running)TextButton(onClick={running=false;playback++;message="Preview stopped"}){Text("Stop preview")}
+        else {
+            TextButton(enabled=enabled,onClick={onlyShot=null;running=true;playback++}){Text("Play saved take")}
+            TextButton(enabled=enabled,onClick={onlyShot=shot;running=true;playback++}){Text("Play saved shot")}
+        }
+    }
+    picture?.let{Image(it.asImageBitmap(),"Saved Animation frame",Modifier.fillMaxWidth().aspectRatio(it.width.toFloat()/it.height))}
+    if(message.isNotBlank())Text(message,style=MaterialTheme.typography.bodySmall)
+}

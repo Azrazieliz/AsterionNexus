@@ -22,6 +22,12 @@ class NexusMigrationContinuationTest{
             assertTrue(runCatching{NexusNativeMigration.requireBaseline(wrong,"K07","owner:k07",revision)}.isFailure)
         }
     }
+    @Test fun indexScratchRespectsBothOwnerAndLiveHeapRoom(){
+        val mib=1024L*1024L
+        assertEquals(2*mib,NexusNativeMigration.archiveIndexBytes(8*mib,128*mib))
+        assertEquals(3*mib,NexusNativeMigration.archiveIndexBytes(128*mib,12*mib))
+        assertTrue(runCatching{NexusNativeMigration.archiveIndexBytes(128*mib,4096)}.isFailure)
+    }
     @Test fun noVerificationBeforeCompleteExactPopulation(){
         assertFalse(NexusMigrationFrontier.canVerify(stage("receiving",0,"a",projected=7),source,2))
         assertFalse(NexusMigrationFrontier.canVerify(stage("receiving",0,"a",consumed=12),source,2))

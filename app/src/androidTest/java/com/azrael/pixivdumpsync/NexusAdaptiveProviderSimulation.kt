@@ -295,6 +295,28 @@ internal object NexusAdaptiveProviderSimulation {
                     history=step(reset.historyEpoch,seed,null)))
             }
             check(state().historyComplete && state().discovered==2)
+            val finished=state()
+            SourceIndexDb(context).use{db->
+                check(db.commitAdaptivePage(seed,"History fixture","ARTWORK",listOf(row(1)),
+                    refreshHead=finished,continuationBlocked=true))
+            }
+            val blocked=state()
+            check(!blocked.historyComplete && blocked.cursor==seed && blocked.discovered==2 &&
+                blocked.error==AdaptiveProviderActions.CONTINUATION_BLOCKED)
+            SourceIndexDb(context).use{db->
+                check(!db.commitAdaptivePage(seed,"History fixture","ARTWORK",listOf(row(3)),
+                    refreshHead=finished,firstNext=third))
+                check(db.commitAdaptivePage(seed,"History fixture","ARTWORK",listOf(row(1)),
+                    history=step(blocked.historyEpoch,seed,second)))
+                check(db.commitAdaptivePage(seed,"History fixture","ARTWORK",listOf(row(3)),
+                    history=step(blocked.historyEpoch,second,null),continuationBlocked=true))
+            }
+            check(!state().historyComplete && state().cursor==second && state().discovered==3)
+            SourceIndexDb(context).use{db->
+                check(db.commitAdaptivePage(seed,"History fixture","ARTWORK",listOf(row(3)),
+                    history=step(blocked.historyEpoch,second,null)))
+            }
+            check(state().historyComplete && state().error==null && state().discovered==3)
         }finally{
             SourceIndexDb(context).use{db->
                 db.writableDatabase.delete("adaptive_acquisition","source=?",arrayOf(seed))

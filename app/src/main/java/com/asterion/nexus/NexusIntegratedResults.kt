@@ -312,6 +312,35 @@ internal object NexusIntegratedResults {
         require(pin.kind=="integrated"&&pin.profile=="E03")
         retainStream(c,pin,source,record,"glb","model/gltf-binary","Stereo surface · "+record.getInt("triangles")+" triangles",signal)
     }
+    /** Direct immutable lookup. Do not enumerate unrelated results (or expose
+     * their private native records) when resolving a project revision. */
+    fun sequence(c:Context,pin:NexusPrivateReviewSource.Binding,plan:String):NexusAnimationResult {
+        val base=NexusAnimationTakes.base(c,pin)
+        val take=NexusAnimationTakes.read(base,plan)
+        val id=UUID.nameUUIDFromBytes(p.utf8("E04/"+pin.sha+"/"+plan)).toString()
+        val marker=File(base,"published/"+plan)
+        require(marker.canonicalFile==marker&&marker.length()==36L&&marker.readText()==id){"Generate or resume the exact revision first"}
+        val directory=File(root(c),id)
+        val meta=File(directory,"receipt.json")
+        require(meta.isFile&&meta.canonicalFile==meta&&meta.length() in 1..METADATA)
+        val row=JSONObject(meta.readText())
+        require(row.getString("schema")=="nexus.generated-content/1"&&row.getString("id")==id&&
+            row.getString("profile")=="E04"&&row.getString("namespace")==pin.namespace&&
+            row.getString("revision")==pin.revision&&row.getString("executableSha256")==pin.sha)
+        val record=row.getJSONObject("nativeResult")
+        require(record.getString("schema")==NexusAnimationTakes.SCHEMA&&record.getString("plan")==plan&&
+            record.getString("executable")==pin.sha&&record.getString("revision")==pin.revision&&
+            record.getString("project")==take.project&&record.getString("sequence")==take.sequence&&
+            record.getInt("frames")==take.check()&&record.getInt("fps")==take.fps&&record.get("exactTiming")==true)
+        val asset=row.getJSONArray("files").also{require(it.length()==1)}.getJSONObject(0)
+        val saved=Saved(id,"E04",asset.getString("name"),asset.getString("mime"),asset.getString("file"),
+            asset.getLong("bytes"),asset.getString("sha256"),row.getLong("created"))
+        require(saved.mime=="image/apng"&&saved.file=="output-0.apng"&&p.sha.matches(saved.sha)&&
+            saved.bytes in 1..streamLimit("E04",saved.mime,record))
+        val file=File(directory,saved.file)
+        require(file.canonicalFile==file&&file.isFile&&file.length()==saved.bytes)
+        return NexusAnimationResult(take,saved,file,record)
+    }
     fun retainSequence(c:Context,pin:NexusPrivateReviewSource.Binding,source:File,title:String,
                        record:JSONObject,signal:CancellationSignal):String{
         require(pin.kind=="integrated"&&pin.profile=="E04"&&record.getString("schema")==NexusAnimationTakes.SCHEMA)
@@ -325,7 +354,7 @@ internal object NexusIntegratedResults {
         val stage=File(root(c),"pending-"+id)
         if(stage.exists()){
             require(stage.canonicalFile==stage&&stage.isDirectory)
-            if(File(stage,"receipt.json").exists())recover(c)
+            if(File(stage,"receipt.json").exists())recover(c,id)
             else require(stage.renameTo(File(root(c),"unfinished-"+UUID.randomUUID())))
         }
         val directory=File(root(c),id)
@@ -400,10 +429,12 @@ internal object NexusIntegratedResults {
                 }
             }.getOrDefault(emptyList())}.sortedByDescending{it.created}
     }
-    fun recover(c:Context){
+    fun recover(c:Context)=recover(c,null)
+    private fun recover(c:Context,only:String?){
         val base=root(c)
         for(directory in base.listFiles().orEmpty().asSequence().filter{it.name.startsWith("pending-")}){
             val id=directory.name.removePrefix("pending-")
+            if(only!=null&&id!=only)continue
             if(!p.uuid.matches(id)||directory.canonicalFile!=directory||!directory.isDirectory)continue
             runCatching{
                 val receipt=File(directory,"receipt.json")

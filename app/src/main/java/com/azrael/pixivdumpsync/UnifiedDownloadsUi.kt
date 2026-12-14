@@ -1260,8 +1260,16 @@ object UnifiedDownloadsUi {
         val state:String,val progress:Int?,val transferred:Long,val expected:Long,
         val actionLabel:String?,val perform:(()->Unit)?,val remove:(()->Unit)?,
         val savedUri:String?,val mime:String,val receivingOriginal:Boolean=false,
-        val routeSite:String?=null,val routeBlocked:Boolean=false
+        val routeSite:String?=null,val routeBlocked:Boolean=false,
+        val destination:String?=null
     ) {
+        /** Row keys and byte progress alone do not authorize a click from a
+         * previous render. Rebind actions to the latest identical subject. */
+        fun sameSubject(other:NexusQueueEntry):Boolean =
+            key==other.key && state==other.state && savedUri==other.savedUri &&
+                source==other.source && title==other.title && mime==other.mime &&
+                destination==other.destination && routeBlocked==other.routeBlocked &&
+                routeSite==other.routeSite && actionLabel==other.actionLabel
         val isPublication:Boolean get()=NexusQueueRowLimiter.isPublication(key)
         // Direct TeraBox imports are downloads themselves. Other storage
         // records represent a stage of an already selected download.
@@ -1313,7 +1321,8 @@ object UnifiedDownloadsUi {
                 }),if(complete||row.state=="CANCELLED")null else ({
                     NduCloudQueue(activity).use{it.cancelPublication(row.uri,row.scope,row.obligationKey)};Unit
                 }),if(complete&&account!=null)com.openlocal.office.core.FgTeraboxDocumentsProvider.uriForAccount(account.browserScope,row.path,row.size).toString() else null,
-                com.openlocal.office.core.FgTeraboxClient.mime(row.name))
+                com.openlocal.office.core.FgTeraboxClient.mime(row.name),
+                destination=if(account==null)null else if(complete)row.path else row.destination)
         }
         val waiting=unassigned.map{item->
             NexusQueueEntry("nexus-staging:"+item.sha256,"TeraBox",item.displayName,
@@ -1342,7 +1351,8 @@ object UnifiedDownloadsUi {
                             .setAction(SyncForegroundService.ACTION_START).putExtra(SyncForegroundService.EXTRA_MODE,SyncMode.CLOUD.name))
                         Unit
                     }),if(complete||cancelled)null else ({CloudUploadQueue(activity).use{it.cancel(row)};Unit}),null,
-                    com.openlocal.office.core.FgTeraboxClient.mime(row.filename))
+                    com.openlocal.office.core.FgTeraboxClient.mime(row.filename),
+                    destination=if(authorized)row.destination else null)
             }
         }
         // Keep the explicitly opened UUID inside the existing per-state,
@@ -1364,9 +1374,10 @@ object UnifiedDownloadsUi {
             val retry=if(phase=="FAILED"||out.getBoolean("routeBlocked",false))out.getString("retrySealedAddress") else null
             NexusQueueEntry("nexus-direct:"+job.id,"Direct original",
                 com.asterion.videoflow.NexusDirectAcquisitionWorker.title(job),
-                detail+" · Job "+job.id,phase,
+                detail,phase,
                 if(phase=="DONE")100 else job.progress.getInt("percent",-1).takeIf{it>=0},
-                out.getLong("bytes",0),out.getLong("bytes",0),
+                if(phase=="ACTIVE")job.progress.getLong("receivedBytes",-1L) else out.getLong("bytes",-1L),
+                if(phase=="ACTIVE")job.progress.getLong("expectedBytes",-1L) else out.getLong("bytes",-1L),
                 if(retry!=null)"Retry selected original" else if(phase in setOf("ACTIVE","QUEUED"))"Cancel" else null,
                 retry?.let{sealed->
                     {
@@ -1400,7 +1411,8 @@ object UnifiedDownloadsUi {
                     Unit
                 })else null,null,out.getString("uri"),out.getString("mime")?:"video/*",phase=="ACTIVE"&&job.progress.getBoolean("receiving",false),
                 // Do not unseal a private request to render the board.
-                routeBlocked=phase=="HELD"&&out.getBoolean("routeBlocked",false))
+                routeBlocked=phase=="HELD"&&out.getBoolean("routeBlocked",false),
+                destination=if(phase=="DONE"&&out.getString("uri")!=null)"Library" else null)
         }
         return (direct+staged+waiting+openPlatform+collect(activity).map{row->
             NexusQueueEntry(
