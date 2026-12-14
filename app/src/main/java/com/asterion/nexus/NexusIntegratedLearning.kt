@@ -151,7 +151,8 @@ internal object NexusIntegratedLearning {
 
     fun reconcile(c: Context, profile: String, signal: CancellationSignal,
                   allowance:NexusPhoneBudget.Edition=NexusPhoneBudget.Edition(MAX_SOURCE,MAX_CANDIDATE),
-                  expectedCheckpoint:String?=null) {
+                  expectedCheckpoint:String?=null,
+                  measured:NexusEditionEstimate.Basis?=null) {
         val learned=checkpoint(c,profile)?:return
         require(learned.getBoolean("complete")&&learned.getString("profile")==profile)
         val digest=learned.getString("checkpointSha256")
@@ -177,6 +178,8 @@ internal object NexusIntegratedLearning {
                     return
                 }
                 val resolver=if(profile=="E07")null else NexusIntegratedExecutables.operationalJournal(c,"E07")
+                measured?.checkSource(profile,digest,resolver?.getString("checkpointSha256"))
+                if(measured!=null)measured.checkParent(NexusIntegratedExecutables.preparationHead(c,profile)?.sha)
                 if(profile!="E07"&&resolver==null){
                     NexusIntegratedExecutables.learning(c,profile,learned.getString("job"),"learned",
                         "Checkpoint retained. Waiting for the integrated Writing interpreter’s learned state.",learned)
@@ -234,6 +237,7 @@ internal object NexusIntegratedLearning {
                         }
                         val public=NexusExecutableKeys.publicKey(c)
                         val baseline=NexusIntegratedExecutables.current(c,profile,signal)
+                        measured?.checkParent(baseline?.binding?.sha)
                         val old=baseline?.takeIf{it.binding.namespace==namespace}
                         val inheritedTrust=old?.admission?.trust?.let(p::copy)?:JSONObject()
                         val trusted=inheritedTrust.optJSONObject("trustedKeys")?:JSONObject()
@@ -292,6 +296,8 @@ internal object NexusIntegratedLearning {
                             history.put("acquiredRoots",JSONArray(known.toList()))
                         }
                         if(writing!=null)history.put("resolverCheckpoint",writing.checkpointSha)
+                        if(measured!=null&&writing!=null)measured.checkSource(profile,digest,
+                            NexusIntegratedExecutables.operationalJournal(c,"E07")?.getString("checkpointSha256"))
                         val retained=NexusIntegratedExecutables.install(c,profile,candidate,admission,signal,baseline?.binding?.sha,image,history,prepared)
                         // The durable identity now owns the exact verified inode.
                         candidate.delete()

@@ -145,6 +145,16 @@ internal object NexusIntegratedExecutables {
         val list=state(dir,profile).getJSONArray("revisions")
         list.length()>0&&read(File(dir,list.getString(list.length()-1)+".json")).optJSONObject("journal")?.optString("checkpointSha256")==sha
     }
+    // Size only the exact latest declared parent. Unlike current(), a
+    // sizing request cannot trigger fallback, activation or repair.
+    internal fun preparationHead(c:Context,profile:String):NexusPrivateReviewSource.Binding?=locked(c,profile){dir->
+        val list=state(dir,profile).getJSONArray("revisions")
+        if(list.length()==0)return@locked null
+        val selected=revision(dir,list.getString(list.length()-1),profile).binding
+        val file=File(dir,selected.sha+".asterion")
+        require(file.canonicalFile==file&&file.isFile&&file.length()==selected.bytes){"Retained parent needs integrity review"}
+        selected
+    }
     fun operationalJournal(c:Context,profile:String):JSONObject?=locked(c,profile){dir->
         val identity=state(dir,profile)
         val list=identity.getJSONArray("revisions")

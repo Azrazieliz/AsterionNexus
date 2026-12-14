@@ -87,7 +87,7 @@ internal object NexusPhoneReview {
         fun protect(text:String){
             excluded.add(p.digest(text))
             excluded.add(p.digest(text.trim().lowercase().replace(Regex("\\s+")," ")))
-            if(pin.profile=="E07")return // retain the exact v1 exclusion fingerprint
+            if(pin.profile=="E07"&&!edition)return // retain the exact v1 exclusion fingerprint
             val nfc=java.text.Normalizer.normalize(text,java.text.Normalizer.Form.NFC)
             excluded.add(p.digest(nfc.trim().replace(Regex("\\s+")," ").lowercase()))
         }
@@ -277,18 +277,28 @@ internal object NexusPhoneReview {
             q.put("edition",pair)
             if(p.same(pair.getJSONObject("baseline").getJSONObject("dependencies"),pair.getJSONObject("candidate").getJSONObject("dependencies")))2 else 4
         }else 2
-        val rows=if(pin.profile=="E07")originals(text) else NexusSealedCases.originals(c,pin.profile,text,files,signal,whole)
+        val writing=whole&&pin.profile=="E07"
+        // At most one private draft exists at a time. Bound by the actual
+        // number of sections, native per-section workspace and disk headroom;
+        // never demand the full nominal edition or signed output ceiling.
+        val textLimit=if(writing)minOf(NexusCreatorSpans.STORAGE_LIMIT,
+            ((NexusPhoneBudget.spendable(root(c))-48*MIB)/2).coerceAtLeast(0),
+            Math.multiplyExact(memory/24,text.lineSequence().maxOf{it.split('\t',limit=5).getOrNull(3).orEmpty().count{c->c=='/'}.toLong()+2}),
+            NexusNativeTaskOptions.positiveInteger(old.admission.resources,"output_bytes"),
+            NexusNativeTaskOptions.positiveInteger(source.admission.resources,"output_bytes"))else 0L
+        val rows=if(writing)NexusWritingReview.originals(text,textLimit)
+            else if(pin.profile=="E07")originals(text) else NexusSealedCases.originals(c,pin.profile,text,files,signal,whole)
         protectCases(pin.profile,rows,history,true)
         val pages=rows.rows().count{it.has("media")}
         val pcmBytes=rows.rows().fold(0L){total,row->Math.addExact(total,row.optLong("pcmBytes",0L))}
         val apngBytes=rows.rows().fold(0L){total,row->Math.addExact(total,row.optLong("apngBytes",0L))}
         val animation=if(whole&&pin.profile=="E04")NexusAnimationReview.allowance(c,base,pin,rows,signal) else null
         val canvas=if(whole&&pin.profile in setOf("E01","E02"))NexusVisualReview.allowance(c,base,pin,rows,signal,memory) else null
-        val units=canvas?.passes?:animation?.passes?:if(whole&&pin.profile=="E05")maxOf(NexusSoundReview.allowance(c,pin,rows,signal),
+        val units=if(writing)NexusWritingReview.passes(rows)else canvas?.passes?:animation?.passes?:if(whole&&pin.profile=="E05")maxOf(NexusSoundReview.allowance(c,pin,rows,signal),
             NexusSoundReview.allowance(c,base,rows,signal)) else 1L
         val fileReads=Math.multiplyExact(Math.addExact(pin.bytes,base.bytes),Math.multiplyExact(6L,units))
         val mediaReads=Math.addExact(Math.multiplyExact(2L,pcmBytes),Math.multiplyExact(8L,apngBytes))
-        val reads=Math.addExact(Math.addExact(128*MIB+pages*2*MIB,mediaReads),Math.addExact(fileReads,canvas?.reads?:0L))
+        val reads=Math.addExact(Math.addExact(128*MIB+pages*2*MIB,mediaReads),Math.addExact(fileReads,canvas?.reads?:textLimit))
         val work=Math.addExact(Math.addExact(Math.multiplyExact(16_000_000_000L,units),Math.multiplyExact(reads,32L)),Math.multiplyExact(8192L,pcmBytes))
         val limits=JSONObject().put("work",Math.addExact(work,animation?.observationWork?:0L)).put("read_bytes",reads).put("memory_bytes",memory)
             .put("output_bytes",Math.multiplyExact(16*MIB,units)).put("depth",128).put("branches",Math.multiplyExact(100000L,units))
@@ -622,7 +632,8 @@ internal object NexusPhoneReview {
                 require(enrolled(c,pin.profile)==key&&p.same(q.getJSONObject("producerTrust"),store.retained(c,pin).admission.trust)&&
                     p.same(q.getJSONObject("producerTrust"),store.retained(c,base).admission.trust))
                 available(c,q.getJSONObject("budget").getLong("memory_bytes"))
-                val scratch=NexusVisualReview.scratch(q.getJSONArray("cases"))
+                val scratch=if(pin.profile=="E07"&&q.has("edition"))q.getJSONArray("cases").getJSONObject(0).getLong("textBytes")
+                    else NexusVisualReview.scratch(q.getJSONArray("cases"))
                 check(NexusPhoneBudget.spendable(root(c))>=48*MIB+scratch){"Preserve space for private review scratch and the next ledger transaction"}
                 state.put("remaining",state.getInt("remaining")-1)
                 save(file,state)
@@ -731,10 +742,11 @@ internal fun NexusPhoneReviewUi(pin:NexusPrivateReviewSource.Binding,refresh:sus
     OutlinedButton(enabled=active==null,onClick={launch(true)}){Text("Enroll on this phone")}
     if(NexusJointActivation.changesAllowed(profile)){
         Switch(checked=whole,onCheckedChange={if(profile=="E04")references=emptyList();whole=it},enabled=active==null)
-        Text("Review the complete production edition and its frozen Knowledge. Requires a production workload approved before learning. A changed interpreter or Knowledge set runs four combinations. Each resolver must produce the expected fields from the request alone. Only the original workload authorization can permit activation.")
+        Text("Review the listed production conditions and their frozen Knowledge. This is not a judgment on unrelated uses or artistic quality. Requires a production workload approved before learning. A changed interpreter or Knowledge set runs four combinations. Each resolver must produce the expected fields from the request alone. Only the original workload authorization can permit activation.")
     }
     Text("Paste or choose one tab-separated row per case. "+
-        if(profile=="E07")"Family ⇥ premise ⇥ plan ⇥ statement ⇥ entailed / contradicted / unknown. Include all labels."
+        if(whole&&profile=="E07")NexusWritingReview.guide
+        else if(profile=="E07")"Family ⇥ premise ⇥ plan ⇥ statement ⇥ entailed / contradicted / unknown. Include all labels."
         else if(whole&&profile in setOf("E01","E02"))NexusVisualReview.guide
         else if(whole&&profile=="E03")"Family ⇥ original request ⇥ expected instruction ⇥ construction ⇥ width height depth cx cy cz area. Subtract the bounding minimum from the vertex centroid and divide by the longest side. Divide surface area by that side squared."
         else if(whole&&profile=="E04")NexusAnimationReview.guide
@@ -749,7 +761,8 @@ internal fun NexusPhoneReviewUi(pin:NexusPrivateReviewSource.Binding,refresh:sus
             else "Use total travel or start with ‘path ’ and supply a cumulative x y offset after each transition, separated by /. Use fractions of the frame from the first position. Each format needs 12 independent families. This measures screen motion."
         "E05"->"Compares the exported WAV, pitch-class movement, accents and recurrence. Complete review includes the priority arrangement policy at seed 0, not global search or subjective musical intent."
         "E06"->"Include both speech and singing. Acoustic checks do not certify words or speaker identity."
-        "E07"->"Requires no loss of a correct answer and compares half Brier loss."
+        "E07"->if(whole)"Use long reports (at least 1,024 non-repeated prose characters) and protected revisions. Request standalone A < B lines between successive events, with first < last in the conclusion. A revision inserts an event between the chosen pair and keeps an exact clause. Separate controls still need entailed, contradicted and unknown. This checks controlled chronology, not unrestricted literary or semantic quality."
+            else "Requires no loss of a correct answer and compares half Brier loss."
         "E08"->"Enter a normalized box, ‘absent’ for a negative image, or a grid such as ‘mask 000/011/0?1’. Label background 0, foreground 1 and uncertain areas ?. Each format needs 12 independent families. These checks cover localization only."
         else->"Include a relational assertion for each chosen Knowledge kind. Checks proposals, not downstream Knowledge behavior."
     })
@@ -764,6 +777,8 @@ internal fun NexusPhoneReviewUi(pin:NexusPrivateReviewSource.Binding,refresh:sus
         if(text.isBlank())null else{
             val rows=text.lineSequence().filter{it.isNotBlank()}.map{it.split('\t')}.toList()
             val counts=rows.groupBy{parts->when(profile){
+                "E01","E02"->if(whole)when(parts.size){5->NexusVisualReview.create;8->NexusVisualReview.edit;else->"check row"}else "independent-family"
+                "E07"->if(!whole)"independent-family" else if(parts.getOrNull(5)?.trim()=="keep")NexusWritingReview.report else NexusWritingReview.revision
                 "E04"->if(whole)runCatching{NexusAnimationReview.condition(NexusAnimationReview.shots(parts[2].trim(),parts[4].trim()).size)}
                     .getOrDefault("invalid shot controls") else if(parts.getOrNull(3)?.trim()?.startsWith("path ")==true)"tracked-sequence" else "total-travel"
                 "E08"->when{
@@ -777,6 +792,8 @@ internal fun NexusPhoneReviewUi(pin:NexusPrivateReviewSource.Binding,refresh:sus
                 "E09"->parts.getOrNull(2)?.trim().orEmpty()
                 else->"families"
             }}.mapValues{(_,cases)->cases.map{it.first().trim().lowercase().replace(Regex("\\s+")," ")}.distinct().size}.toMutableMap()
+            if(profile in setOf("E01","E02")&&whole)NexusVisualReview.conditions.forEach{counts.putIfAbsent(it,0)}
+            if(profile=="E07"&&whole)listOf(NexusWritingReview.report,NexusWritingReview.revision).forEach{counts.putIfAbsent(it,0)}
             if(profile=="E04"&&whole)NexusAnimationReview.conditions.forEach{counts.putIfAbsent(it,0)}
             if(profile=="E05"&&whole)NexusSoundReview.conditions.forEach{counts.putIfAbsent(it,0)}
             if(profile=="E06"){

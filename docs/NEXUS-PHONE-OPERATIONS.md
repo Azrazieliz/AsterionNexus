@@ -277,3 +277,29 @@ Exercise substituted BEFORE, changed AFTER or hash, cross-family leakage,
 early cancellation, resume and power loss, mismatched resolver and Knowledge,
 aggregate resource pressure, regression restoration, and owner acceptance.
 No image production, qualification, promotion or runtime success is claimed.
+
+### Writing: controlled long report and protected revision
+
+For a prospectively frozen production workload, an independently enrolled
+evaluator can supply the listed tab-separated cases. Each contains an
+original request, expected resolved brief, ordered continuation directions,
+a private event chain and three-way relation check. Use at least twelve
+independent families **per condition** (retained report, selected revision),
+all three labels, and at least three sections. Request standalone order
+assertions such as A < B then B < C, closing with A < C. For a revision,
+name a non-closing section, the public correction, and privately identify an
+inserted event and exact protected passage. The correction must assert both
+new edges. Never use training or previously exposed material.
+
+The producer sees the approved instruction and continuity excerpts, not the
+observer's expected assertions, protected phrase, or judgement. The observer
+reads complete literal bytes, keeps one unlinked working draft, checks each
+unchanged passage and hashes the joined UTF-8 documents with the Studio
+separator. Unfinished frontiers, bad order, unprotected edits, repetition
+regression, or insufficient unique prose (1,024 characters overall, 32 per
+section) cannot qualify. Each possible interpreter/Knowledge arm must resolve
+the approved brief. A prior entailment-only result remains entailment-only.
+This is a controlled order task, not open-world factual checking, language
+quality, unrestricted writing competence, or proof of file-system delivery.
+Source-only: agreement with Studio output, interruption and rollback, ledger
+compatibility and physical resource behaviour still require execution.

@@ -588,6 +588,28 @@ internal object NexusCreatorTraining {
             signed.approval==journal.getString("approvalBinding"))
     }
 
+    /** Read just the enrolled signed endpoints to estimate a volume.
+     * Not a shortcut to fullTerminal's chain and stored payload verification. */
+    internal fun editionFootprint(c:Context,profile:String,origin:JSONObject,signal:CancellationSignal):NexusEditionEstimate.Tensors {
+        signal.throwIfCanceled()
+        val id=origin.getString("job")
+        val journal=Journal(c,id)
+        val request=journal.read(0)
+        require(sha(request.raw)==origin.getString("requestSha256"))
+        val step=checkNotNull(NexusGenesisInput.terminal(request.json(),id,profile))
+        signal.throwIfCanceled()
+        val last=journal.enrolledTerminal(step)
+        require(sha(last.raw)==origin.getString("checkpointSha256"))
+        val progress=last.json()
+        require(progress.getString("schema")=="asterion.initial-native-progress/2"&&
+            progress.getString("storage")=="native-spans"&&progress.getString("job")==id&&
+            progress.getString("profile")==profile&&progress.get("complete")==true&&
+            progress.get("acquisitionPerformed")==true&&progress.getString("requestSha256")==sha(request.raw)&&
+            progress.getString("signerSha256")==sha(journal.publicKey().encoded)&&
+            progress.getJSONObject("checkpoint").getLong("step")==step.toLong())
+        return NexusEditionEstimate.measure(progress,request.raw.size,last.raw.size,signal::throwIfCanceled)
+    }
+
     internal fun fullTerminal(c: Context, id: String, profile: String, signal: CancellationSignal): NexusGenesisInput? {
         val journal = Journal(c,id)
         val signed = journal.read(0)

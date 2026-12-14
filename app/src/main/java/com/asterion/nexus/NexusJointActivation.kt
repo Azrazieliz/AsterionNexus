@@ -23,7 +23,7 @@ internal object NexusJointActivation {
     private const val FIELD="jointKnowledge"
     private const val SCHEMA="nexus.production-knowledge-pair/1"
     private const val CHANGED="nexus.production-knowledge-pair/2"
-    internal fun changesAllowed(profile:String)=profile=="E01"||profile=="E02"||profile=="E03"||profile=="E04"||profile=="E05"||profile=="E06"
+    internal fun changesAllowed(profile:String)=profile=="E01"||profile=="E02"||profile=="E03"||profile=="E04"||profile=="E05"||profile=="E06"||profile=="E07"
     private fun matched(profile:String,selection:JSONObject?,old:JSONObject,next:JSONObject){
         if(selection?.optString("schema")!=CHANGED)return
         require(changesAllowed(profile))
@@ -114,7 +114,11 @@ internal object NexusJointActivation {
 
     private fun expected(c:Context,profile:String,owner:JSONObject,pins:JSONObject?,signal:CancellationSignal):JSONObject{
         val vector=if(pins==null)JSONObject() else open(c,profile,pins,signal)
-        if(profile!="E07"){
+        if(profile=="E07"){
+            // This interpreter is part of Writing itself; the preserved
+            // signed package hash, not an external dependency, pins it.
+            vector.put("E07",owner.getString("sha256").also{require(p.sha.matches(it))})
+        }else{
             val checkpoint=store.learningEvidence(owner)?.optString("resolverCheckpoint").orEmpty()
             // Earlier image rows recorded only the signed resolver model
             // revision. It is an exact pin, not a license to use today's E07.
@@ -136,6 +140,14 @@ internal object NexusJointActivation {
         val selection=pair(report.getJSONObject("frozenCases"))
         val left=expected(c,profile,old,selection?.getJSONObject("before"),signal)
         val right=expected(c,profile,next,selection?.getJSONObject("after"),signal)
+        // The original E07 external contract bound the self-contained
+        // resolver through the producer pins only. Admit that exact layout
+        // only for unchanged roots, never an asymmetric or changed pair.
+        if(profile=="E07"&&selection?.optString("schema")!=CHANGED&&
+            !verified.getJSONObject("dependenciesBefore").has("E07")&&
+            !verified.getJSONObject("dependenciesAfter").has("E07")){
+            left.remove("E07");right.remove("E07")
+        }
         matched(profile,selection,left,right)
         for((side,actual) in listOf("Before" to left,"After" to right)){
             require(p.same(actual,verified.getJSONObject("dependencies$side"))){
@@ -176,7 +188,8 @@ internal object NexusJointActivation {
         fun arm(owner:JSONObject,side:String):JSONObject{
             val pins=selection?.getJSONObject(side)
             val vector=expected(c,profile,owner,pins,signal)
-            val rules=NexusVisualKnowledge.production(c,profile,development(c,profile,spec,side),signal)
+            val picked=if(profile=="E07")roots(c,profile,pins?:JSONObject())else development(c,profile,spec,side)
+            val rules=NexusVisualKnowledge.production(c,profile,picked,signal)
             return JSONObject().put("dependencies",vector).put("operators",rules)
         }
         val old=arm(store.evidence(c,base),"before")

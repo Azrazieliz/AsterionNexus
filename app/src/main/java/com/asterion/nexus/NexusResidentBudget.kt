@@ -43,16 +43,21 @@ internal object NexusResidentBudget {
         return (process - process / 8L - 4096L).coerceAtLeast(0L)
     }
 
+    fun unclaimed(c:Context):Long {
+        val available=capacity(c)
+        if(available<=0)return 0
+        // The aggregate may not exist before the first native session.
+        // Authorization still requires the actual atomic Files reservation.
+        val counters=try{NativePackage.processMemoryUsage()}catch(_:IOException){return available}
+        if(counters.size!=3||counters[0]<=0L||counters[1] !in 0L..counters[0])return 0
+        return minOf(available,(counters[0]-counters[1]-4096L).coerceAtLeast(0L))
+    }
+
     /** Recheck immediately before a trusted opening. A competing operation
      * may consume a reservation after this snapshot; native admission still
      * arbitrates the final claim atomically, including the process registry. */
     fun requireOpening(c: Context, options: JSONObject) {
         val requested = NexusNativeTaskOptions.positiveInteger(options.getJSONObject("budget"), "memory_bytes")
-        if (requested > capacity(c)) throw MemoryPressure()
-        // Before the first native session the aggregate may not yet exist.
-        // Its first lease still has to pass Files' own admission below.
-        val counters = try { NativePackage.processMemoryUsage() } catch (_: IOException) { return }
-        if (counters.size != 3 || counters[0] <= 0L || counters[1] !in 0L..counters[0] ||
-            requested > counters[0] - counters[1] - 4096L) throw MemoryPressure()
+        if(requested>unclaimed(c))throw MemoryPressure()
     }
 }

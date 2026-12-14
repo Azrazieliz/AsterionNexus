@@ -136,23 +136,32 @@ internal fun NexusEditionBudgetUi(profile:String){
     val c=LocalContext.current.applicationContext
     val scope=rememberCoroutineScope()
     var checkpoint by remember(profile){mutableStateOf<String?>(null)}
-    var pack by remember(profile){mutableStateOf("128")}
-    var size by remember(profile){mutableStateOf("256")}
-    var work by remember(profile){mutableStateOf("1000000000")}
-    var memory by remember(profile){mutableStateOf("256")}
-    var output by remember(profile){mutableStateOf("256")}
-    var scratch by remember(profile){mutableStateOf("256")}
-    var advanced by remember(profile){mutableStateOf(false)}
-    var status by remember(profile){mutableStateOf("")}
+    var pack by remember(profile,checkpoint){mutableStateOf("128")}
+    var size by remember(profile,checkpoint){mutableStateOf("256")}
+    var work by remember(profile,checkpoint){mutableStateOf("1000000000")}
+    var memory by remember(profile,checkpoint){mutableStateOf("256")}
+    var output by remember(profile,checkpoint){mutableStateOf("256")}
+    var scratch by remember(profile,checkpoint){mutableStateOf("256")}
+    var advanced by remember(profile,checkpoint){mutableStateOf(false)}
+    var status by remember(profile,checkpoint){mutableStateOf("")}
+    var measured by remember(profile,checkpoint){mutableStateOf<NexusEditionEstimate.Suggestion?>(null)}
+    var unavailable by remember(profile){mutableStateOf<String?>(null)}
     var task by remember(profile){mutableStateOf<CancellationSignal?>(null)}
     DisposableEffect(profile){onDispose{task?.cancel()}}
     LaunchedEffect(profile,NexusPhoneBudget.version(profile)){
-        checkpoint=withContext(Dispatchers.IO){
-            NexusIntegratedExecutables.acquisition(c,profile)?.takeIf{it.optBoolean("complete")}?.getString("checkpointSha256")
-                ?.takeUnless{NexusIntegratedExecutables.isCurrentCheckpoint(c,profile,it)||
-                    NexusIntegratedExecutables.candidates(c,profile).isNotEmpty()}
+        try{
+            checkpoint=withContext(Dispatchers.IO){
+                NexusIntegratedExecutables.acquisition(c,profile)?.takeIf{it.optBoolean("complete")}?.getString("checkpointSha256")
+                    ?.takeUnless{NexusIntegratedExecutables.isCurrentCheckpoint(c,profile,it)||
+                        NexusIntegratedExecutables.candidates(c,profile).isNotEmpty()}
+            }
+            unavailable=null
+        }catch(cancel:CancellationException){throw cancel}
+        catch(failure:Exception){
+            checkpoint=null;unavailable=failure.message?:"Checkpoint metadata unavailable"
         }
     }
+    unavailable?.let{Text(it)}
     val digest=checkpoint?:return
     val fixed=runCatching{NexusPhoneBudget.Edition(requireNotNull(NexusCreatorSpans.fromMiB(pack)),
         requireNotNull(NexusCreatorSpans.fromMiB(size)))}.getOrNull()
@@ -162,6 +171,37 @@ internal fun NexusEditionBudgetUi(profile:String){
     }.getOrNull()
     val capacity=NexusResidentBudget.capacity(c)
     Text("Prepare retained checkpoint "+digest.take(12))
+    TextButton(enabled=task==null,onClick={
+        val signal=CancellationSignal()
+        task=signal
+        scope.launch{
+            try{
+                val estimate=withContext(Dispatchers.IO){
+                    NexusIntegratedExecutables.learningLease(c,profile){
+                        NexusEditionEstimate.inspect(c,profile,digest,signal)
+                    }
+                }
+                signal.throwIfCanceled()
+                if(checkpoint==digest){
+                    measured=estimate
+                    pack=(estimate.limits.source shr 20).toString()
+                    size=(estimate.limits.candidate shr 20).toString()
+                    work=estimate.limits.work.toString()
+                    memory=(estimate.limits.memory shr 20).toString()
+                    status="Review the proposed limits below. Output and scratch settings are unchanged. Nothing has been authorized."
+                }
+            }catch(cancel:CancellationException){throw cancel}
+            catch(_:android.os.OperationCanceledException){status="Estimate stopped. Your limits are unchanged."}
+            catch(_:LinkageError){status="The native memory meter is unavailable."}
+            catch(failure:Exception){status=failure.message?:"Sizing unavailable"}
+            finally{task=null}
+        }
+    }){Text("Suggest limits from this checkpoint")}
+    measured?.let{estimate->
+        val pair=if(estimate.basis.resolver!=null)" including Writing" else ""
+        Text("Signed weights$pair: ${estimate.measured.weights} bytes in ${estimate.measured.pages} spans. Parent: ${estimate.parentBytes} bytes. Optimizer history stays in the learning journal.")
+        Text("Estimated limits, not measured output. ${estimate.available shr 20} MiB was available after the reserve. A changed parent or interpreter requires a new estimate.")
+    }
     TextButton(enabled=task==null,onClick={
         val check=CancellationSignal()
         task=check
@@ -199,19 +239,26 @@ internal fun NexusEditionBudgetUi(profile:String){
         Text("This edition only: ${budget.memory shr 20} MiB working memory, ${budget.output shr 20} MiB production output and ${budget.scratch shr 20} MiB scratch per session. Limits are not preallocated.")
         if(budget.memory>capacity)Text("Reduce the working memory limit or free memory, then retry.")
         Text("Up to ${budget.peak shr 20} MiB extra for one independently checked candidate and its source. Repeated and zero pages can reduce temporary storage. Keep ${NexusPhoneBudget.reserve(c.noBackupFilesDir) shr 20} MiB free. Read limit ${budget.reads shr 20} MiB per session. Existing editions stay retained.")
-        Button(enabled=task==null,onClick={
+        Button(enabled=task==null&&budget.memory<=capacity,onClick={
             val signal=CancellationSignal()
+            val basis=measured?.basis
             task=signal
             scope.launch {
                 try{
-                    withContext(Dispatchers.IO){
+                    status=withContext(Dispatchers.IO){
                         NexusIntegratedExecutables.learningLease(c,profile){
-                            NexusIntegratedLearning.reconcile(c,profile,signal,budget,digest)
+                            NexusIntegratedLearning.reconcile(c,profile,signal,budget,digest,basis)
+                            when{
+                                NexusIntegratedExecutables.isCurrentCheckpoint(c,profile,digest)->"The retained checkpoint is current."
+                                NexusIntegratedExecutables.candidates(c,profile).isNotEmpty()->"Review the retained candidate and its independent comparison."
+                                else->"Checkpoint retained. Check learning status for the next preparation step."
+                            }
                         }
                     }
-                    status="Preparation checked. Review the retained edition and qualification status."
                     NexusPhoneBudget.changed(profile)
-                }catch(e:Exception){status=e.message?:"Preparation stopped"}
+                }catch(cancel:CancellationException){throw cancel}
+                catch(_:LinkageError){status="Native preparation unavailable. The checkpoint is retained."}
+                catch(e:Exception){status=e.message?:"Preparation stopped"}
                 finally{task=null}
             }
         }){Text("Authorize preparation and edition limits")}
