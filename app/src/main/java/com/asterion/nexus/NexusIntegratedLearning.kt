@@ -163,7 +163,9 @@ internal object NexusIntegratedLearning {
                 val candidate=File(dir,"candidate.pending.asterion")
                 NexusIntegratedExecutables.releaseStage(c,profile,candidate,signal)
                 val source=File(dir,"chunks.pending")
-                require(source.canonicalFile==source&&(!source.exists()||source.delete())){"Could not release the previous source pack"}
+                val sourceIndex=File(dir,"chunks.pending.runs")
+                for(temp in listOf(source,sourceIndex))require(temp.canonicalFile==temp&&(!temp.exists()||
+                    Files.isRegularFile(temp.toPath(),NOFOLLOW_LINKS)&&temp.delete())){"Could not release the previous source pack"}
                 if(committed(marker,digest)||NexusIntegratedExecutables.isCurrentCheckpoint(c,profile,digest))return
                 NexusIntegratedExecutables.preparedTrial(c,profile,learned,signal)?.let{retained->
                     NexusCreatorDrafts(c,learned.getString("job")).exclusive{
@@ -195,7 +197,7 @@ internal object NexusIntegratedLearning {
                     try {
                         NexusPhoneBudget.ready(c,signal)
                         if(allowance.memory>NexusResidentBudget.capacity(c))throw NexusResidentBudget.MemoryPressure()
-                        allowance.check(dir)
+                        val sourceRoom=allowance.sourceRoom(dir)
                         val scope=if(writing==null)null else JSONObject()
                             .put("schema",if(profile=="E09")"asterion.integrated-creator-initialization/1" else "asterion.initial-native-genesis-pair-lowering/1")
                             .put("target",member(target)).put("resolver",member(writing))
@@ -205,22 +207,28 @@ internal object NexusIntegratedLearning {
                             .put("notBeforeUtcMs",epoch).put("expiresAtUtcMs",epoch+600000L)
                         val rawScope=scope?.let{p.utf8(p.canonical(it).replace("\\/","/"))}
                         val signature=rawScope?.let(NexusExecutableKeys::sign)
-                        val plan=source.outputStream().use{out->
-                            val bounded=NexusGenesisJournal.Bounded(out,allowance.source,signal::throwIfCanceled)
-                            val bytes=if(writing==null)target.lower(namespace,epoch,allowance.source,null,bounded)
+                        var nextResourceCheck=0L
+                        val packed=NexusEditionPack.write(source,allowance.source,sourceRoom,allowance.memory,{
+                            signal.throwIfCanceled()
+                            val now=android.os.SystemClock.elapsedRealtime()
+                            if(now>=nextResourceCheck){
+                                NexusPhoneBudget.ready(c,signal)
+                                require(NexusPhoneBudget.spendable(dir)>=allowance.candidate){"Candidate reserve changed"}
+                                nextResourceCheck=now+2000
+                            }
+                        }){bounded->
+                            if(writing==null)target.lower(namespace,epoch,allowance.source,null,bounded)
                                 else if(profile=="E09")target.lowerOperationalCreator(writing,checkNotNull(rawScope),checkNotNull(signature),operator,bounded)
                                 else target.lowerPair(writing,checkNotNull(rawScope),checkNotNull(signature),operator,bounded)
-                            out.fd.sync()
-                            bytes
                         }
                         signal.throwIfCanceled()
-                        val literal=Json.parseToJsonElement(NexusJournalWire.planText(plan)).jsonObject
+                        val literal=Json.parseToJsonElement(NexusJournalWire.planText(packed.plan)).jsonObject
                         require(literal["schema"]==JsonPrimitive("nexus.first-file-plan/1")&&
                             literal["profile"]==JsonPrimitive(profile)&&literal["namespace"]==JsonPrimitive(namespace)&&
                             literal["authorityEpoch"]==JsonPrimitive(epoch)&&literal.getValue("dependencies").jsonArray.isEmpty())
                         val chunks=literal.getValue("chunks").jsonArray
-                        source.inputStream().use { stream ->
-                            NexusGenesisJobs.verifyStream(stream,source.length(),chunks.size,true,signal::throwIfCanceled){i->
+                        NexusEditionPack.Reader(source,packed).use { stream ->
+                            NexusGenesisJobs.verifyStream(stream,packed.logical,chunks.size,true,signal::throwIfCanceled){i->
                                 JSONObject(chunks[i].jsonObject.toString())
                             }
                         }
@@ -244,7 +252,7 @@ internal object NexusIntegratedLearning {
                                 .put("namespace",namespace).put("profile",profile).put("authorityEpoch",epoch)
                                 .put("maximumCandidateBytes",allowance.candidate).put("budget",allowance.stagingBudget(admission))
                                 .put("path",unusedTarget.path).put("stagingPath",candidate.path).put("signingKeyFile",signer.path)
-                                .put("sourcePack",JSONObject().put("path",source.path).put("bytes",source.length()))
+                                .put("sourcePack",packed.locator)
                             if(old!=null)envelope.put("baseFile",NexusIntegratedExecutables.file(c,old.binding).path)
                                 .put("expectedRevision",old.binding.revision)
                             val fields=Json.parseToJsonElement(envelope.toString()).jsonObject.toMutableMap()

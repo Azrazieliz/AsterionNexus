@@ -8,6 +8,7 @@ import org.json.JSONObject
  * and protect each other's surviving copies. */
 internal object NexusEpisodeProofReceipt {
     const val METHOD="exact-av-repeat-v2"
+    private const val EDITOR_METHOD="editor-retained-exact-av/1"
     const val MAX_REVIEW_CHARS=512*1024
     const val MAX_PLAN_BYTES=1024*1024
     fun exact(rows:JSONArray,durations:Map<String,Long>):NexusCombinedEpisodeTimeline.Exact{
@@ -23,22 +24,47 @@ internal object NexusEpisodeProofReceipt {
         }
         return NexusCombinedEpisodeTimeline.exact(durations,proofs)
     }
-    fun requireValid(clips:List<NexusVideoExport.Clip>,durations:Map<String,Long>,rows:JSONArray,muted:Boolean){
+    /** The timeline editor admits manual trims, not an unreviewed automatic
+     * export. Keep packet witnesses for cuts made by Nexus independently of
+     * later explicit user edits. Never treat a legacy decision name as proof. */
+    fun forEditor(proofs:JSONArray):JSONArray = JSONArray().apply {
+        for(i in 0 until proofs.length()) {
+            val row=proofs.getJSONObject(i)
+            require(row.getString("method")==METHOD)
+            put(JSONObject(row.toString()).put("method",EDITOR_METHOD))
+        }
+    }
+
+    fun requireValid(clips:List<NexusVideoExport.Clip>,durations:Map<String,Long>,rows:JSONArray,muted:Boolean,
+                     ownerEdit:Boolean=false){
         require(rows.length()<=600&&rows.toString().length<=MAX_REVIEW_CHARS)
-        val exactRows=JSONArray();val decoded=JSONArray()
+        val exactRows=JSONArray();val decoded=JSONArray();val reviewed=JSONArray()
         for(i in 0 until rows.length()){
             val row=rows.getJSONObject(i)
             when(row.optString("method")){
-                METHOD->{
+                METHOD,EDITOR_METHOD->{
                     if(!muted){
                         val source=row.getString("source_sha");val witness=row.getString("retained_source_sha")
                         require(clips.any{it.sha==source}&&clips.filter{it.sha==source}.all{it.audioTrack==row.getInt("source_audio_track")}&&
                             clips.any{it.sha==witness}&&clips.filter{it.sha==witness}.all{it.audioTrack==row.getInt("retained_audio_track")})
                     }
-                    exactRows.put(row)
+                    if(row.getString("method")==EDITOR_METHOD){
+                        require(ownerEdit) { "An editable timeline requires explicit export." }
+                        reviewed.put(JSONObject(row.toString()).put("method",METHOD))
+                    } else exactRows.put(row)
                 }
                 NexusSceneCutReceipt.DECODED_METHOD->decoded.put(row)
             }
+        }
+        if(reviewed.length()>0){
+            require(exactRows.length()==0&&decoded.length()==0)
+            val ranges=clips.map{NexusSceneCutPolicy.Range(it.sha,it.startMs,it.endMs)}
+            val bindings=exact(reviewed,durations).bindings
+            require(bindings.all{cut->
+                ranges.any{it.sha==cut.removed.sha} &&
+                    ranges.none{NexusSceneCutPolicy.overlaps(it,cut.removed)} &&
+                    NexusSceneCutPolicy.contains(ranges,cut.witness)
+            }){"A verified repeat lost its retained copy or a cut was changed. Restore that interval or reset to the full originals."}
         }
         if(exactRows.length()==0&&decoded.length()==0)return
         val baseline=exact(exactRows,durations)

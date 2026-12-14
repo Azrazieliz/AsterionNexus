@@ -32,6 +32,8 @@ class NexusEpisodeFallbackPolicyTest {
             .put("profile",JSONObject().put("width",1920).put("height",1080).put("bitrate",4000000)
                 .put("mute",false).put("channels",2).put("rate",48000)).put("clips",rows)
         val plan=NexusEpisodeFallback.decode(raw,"Series",ids)
+        assertTrue(runCatching { NexusEpisodeFallback.requireAutomaticProof(plan) }.exceptionOrNull()
+            is NexusEpisodeFallback.ProfileReviewRequired)
         assertEquals(ids,plan.clips.map{it.sha});assertEquals(90000L,plan.clips[0].endMs)
         assertEquals(2,plan.clips[1].audioTrack)
         assertTrue(runCatching{NexusEpisodeFallback.decode(raw,"Series",ids.reversed())}.isFailure)
@@ -84,4 +86,25 @@ class NexusEpisodeFallbackPolicyTest {
         assertTrue(runCatching{NexusEpisodeFallback.decode(raw,"Series",ids)}.isFailure)
     }
 
+
+    @Test fun editingCannotInvalidateAPacketWitnessOrAuthorizeAutomaticChanges() {
+        val a="1".repeat(64); val b="2".repeat(64)
+        val durations=linkedMapOf(a to 100000L,b to 100000L)
+        val proof=JSONObject().put("method",NexusEpisodeProofReceipt.METHOD).put("decision","VERIFIED_REPEAT")
+            .put("source_sha",b).put("source_start_us",10000000L).put("source_end_us",30000000L)
+            .put("retained_source_sha",a).put("retained_start_us",10000010L).put("retained_end_us",30000010L)
+            .put("source_audio_track",2).put("retained_audio_track",1)
+        val log=NexusEpisodeProofReceipt.forEditor(JSONArray().put(proof))
+        val clips=listOf(NexusVideoExport.Clip(a,3000L,90000L,1),NexusVideoExport.Clip(b,0L,10000L,2),
+            NexusVideoExport.Clip(b,30000L,100000L,2))
+        NexusEpisodeProofReceipt.requireValid(clips,durations,log,false,true)
+        assertTrue(runCatching { NexusEpisodeProofReceipt.requireValid(clips,durations,log,false) }.isFailure)
+        for(broken in listOf(
+            clips.first().copy(endMs=30000L),clips.first().copy(startMs=15000L),
+            clips.first().copy(audioTrack=3))) {
+            assertTrue(runCatching { NexusEpisodeProofReceipt.requireValid(listOf(broken)+clips.drop(1),durations,log,false,true) }.isFailure)
+        }
+        val reintroduced=clips.dropLast(1)+clips.last().copy(startMs=29000)
+        assertTrue(runCatching { NexusEpisodeProofReceipt.requireValid(reintroduced,durations,log,false,true) }.isFailure)
+    }
 }

@@ -88,6 +88,13 @@ internal object NexusPhoneBudget {
                 admission.resources.getLong("read_bytes")==reads)
             return NexusNativeTaskOptions.sessionBudget(admission).put("output_bytes",Math.addExact(candidate,2*MIB))
         }
+        internal fun physicalRoom(spendable:Long):Long{
+            require(spendable>candidate){"Insufficient space for the candidate and the phone reserve"}
+            // Only the actual literal bytes and checked back-reference table
+            // consume disk. Neither logical source nor candidate grant grows.
+            return minOf(source,spendable-candidate)
+        }
+        fun sourceRoom(dir:File)=physicalRoom(spendable(dir))
         fun check(dir:File){
             require(peak<=spendable(dir)){"Need up to ${peak/MIB} MiB in addition to retained editions and the recovery reserve"}
         }
@@ -191,7 +198,7 @@ internal fun NexusEditionBudgetUi(profile:String){
     if(budget!=null){
         Text("This edition only: ${budget.memory shr 20} MiB working memory, ${budget.output shr 20} MiB production output and ${budget.scratch shr 20} MiB scratch per session. Limits are not preallocated.")
         if(budget.memory>capacity)Text("Reduce the working memory limit or free memory, then retry.")
-        Text("Peak extra ${budget.peak shr 20} MiB for source and one independently checked candidate. Keep ${NexusPhoneBudget.reserve(c.noBackupFilesDir) shr 20} MiB free. Read limit ${budget.reads shr 20} MiB per session. Existing editions stay retained.")
+        Text("Up to ${budget.peak shr 20} MiB extra for one independently checked candidate and its source. Repeated and zero pages can reduce temporary storage. Keep ${NexusPhoneBudget.reserve(c.noBackupFilesDir) shr 20} MiB free. Read limit ${budget.reads shr 20} MiB per session. Existing editions stay retained.")
         Button(enabled=task==null,onClick={
             val signal=CancellationSignal()
             task=signal

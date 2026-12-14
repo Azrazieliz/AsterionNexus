@@ -26,6 +26,7 @@ public final class NexusBookIndex {
     static final int JOB_ID=28172;
     private static final int MAX_CHAPTERS=30000;
     private static final int MAX_TEXT_CHARS=2_000_000;
+    static final int PLAIN_PAGE=32768;
     private final Context app;
     public static final class Hit {
         public final String sha256,title,excerpt;
@@ -226,8 +227,9 @@ public final class NexusBookIndex {
                 java.nio.charset.StandardCharsets.UTF_8.newDecoder()
                     .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
                     .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT))){
-            char[] chars=new char[32768];
+            char[] chars=new char[PLAIN_PAGE];
             int i=0,n;
+            char carry=0;
             while(true){
                 n=0;
                 while(n<chars.length){
@@ -239,12 +241,31 @@ public final class NexusBookIndex {
                 if(n==0)break;
                 if(interrupted(stop)){mark(p.sha,"queued","",-1,-1);return;}
                 if(i>=MAX_CHAPTERS)throw new IOException("Text exceeds chapter budget");
-                if(i>=p.next)record(p.sha,i,"Text section "+(i+1),new String(chars,0,n),0);
+                PlainSplit split=plainSplit(chars,n,carry);
+                carry=split.carry();
+                if(i>=p.next)record(p.sha,i,"Text section "+(i+1),split.text(),0);
                 i++;
             }
+            if(carry!=0)throw new IOException("Truncated Unicode source");
             if(i==0)throw new IOException("Empty text");
             finishCoverage(p.sha,i,stop);
         }
+    }
+    record PlainSplit(String text,char carry){}
+    static PlainSplit plainSplit(char[] next,int count,char prior)throws IOException{
+        if(count<1||count>PLAIN_PAGE||count>next.length)throw new IOException("Invalid plain-text section");
+        if(prior!=0&&(!Character.isHighSurrogate(prior)||!Character.isLowSurrogate(next[0])))
+            throw new IOException("Truncated Unicode boundary");
+        char carry=Character.isHighSurrogate(next[count-1])?next[count-1]:0;
+        int chars=carry==0?count:count-1;
+        String text=new String(next,0,chars);
+        if(prior!=0)text=prior+text;
+        return new PlainSplit(text,carry);
+    }
+    static int safePlainBoundary(String original,int boundary){
+        if(boundary>0&&boundary<original.length()&&Character.isHighSurrogate(original.charAt(boundary-1))&&
+            Character.isLowSurrogate(original.charAt(boundary)))return boundary-1;
+        return boundary;
     }
     private void indexPdf(Pending p,AtomicBoolean stop)throws Exception {
         Uri uri=NexusLibraryProvider.uriFor(app,p.sha);
@@ -550,7 +571,7 @@ public final class NexusBookIndex {
             "AND b.state IN ('complete','partial') AND b.chapter_count>0 AND b.next_chapter=b.chapter_count "+
             "AND b.chapter_count=(SELECT count(*) FROM chapters c JOIN book_text ON book_text.docid=c.rowid "+
             "WHERE c.sha=b.sha AND c.chapter>=0 AND c.chapter<b.chapter_count AND c.source_method='native_text' "+
-            "AND c.coverage IN ('native_text','empty') AND c.characters BETWEEN 0 AND 32768)";
+            "AND c.coverage IN ('native_text','empty') AND c.characters BETWEEN 0 AND 32769)";
         try(Cursor row=helper.getReadableDatabase().rawQuery(query,new String[]{sha})){
             return row.moveToFirst()?row.getInt(0):0;
         }finally{helper.close();}
@@ -563,11 +584,11 @@ public final class NexusBookIndex {
                 "JOIN book_text ON book_text.docid=c.rowid WHERE b.sha=? AND b.mime='text/plain' "+
                 "AND b.state IN ('complete','partial') AND b.chapter_count=? AND b.next_chapter=b.chapter_count "+
                 "AND c.chapter=? AND c.source_method='native_text' AND c.coverage IN ('native_text','empty') "+
-                "AND c.characters BETWEEN 0 AND 32768",
+                "AND c.characters BETWEEN 0 AND 32769",
             new String[]{sha,Integer.toString(count),Integer.toString(page)})){
             if(!row.moveToFirst()||row.isNull(0))throw new IOException("Text index changed; reopen the original");
             String body=row.getString(0);
-            if(body.length()!=row.getInt(1)||body.length()>32768)throw new IOException("Inconsistent indexed reading page");
+            if(body.length()!=row.getInt(1)||body.length()>PLAIN_PAGE+1)throw new IOException("Inconsistent indexed reading page");
             return body;
         }finally{helper.close();}
     }

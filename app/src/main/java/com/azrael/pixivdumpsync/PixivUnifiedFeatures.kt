@@ -367,8 +367,8 @@ internal object PixivUnifiedFeatures {
         var attempted=false
         var generation=0
         fun requestIfVisible(){
-            if(attempted||!p.isAttachedToWindow||a.isDestroyed||a.isFinishing||
-                !ui.showPreviews(a))return
+            if(attempted||!p.isAttachedToWindow||!p.isShown||p.windowVisibility!=View.VISIBLE||
+                a.isDestroyed||a.isFinishing||!ui.showPreviews(a))return
             if(!p.getGlobalVisibleRect(android.graphics.Rect()))return
             attempted=true
             val token=++generation
@@ -391,8 +391,10 @@ internal object PixivUnifiedFeatures {
                     actual to found.ids.isEmpty()
                 }
                 p.post{
-                    if(token!=generation||!p.isAttachedToWindow||a.isDestroyed||
+                    if(token!=generation||!p.isAttachedToWindow||!p.isShown||p.windowVisibility!=View.VISIBLE||
+                        a.isDestroyed||!p.getGlobalVisibleRect(android.graphics.Rect())||
                         SessionStore.verifiedAccount(app)!=artist.pixivAccount||!ui.showPreviews(app))return@post
+                    task=null
                     result.onSuccess{(items,empty)->
                         if(items.isNotEmpty())display(items)
                         status(when{
@@ -407,22 +409,37 @@ internal object PixivUnifiedFeatures {
                 null
             }
         }
-        val listener=android.view.ViewTreeObserver.OnScrollChangedListener{
-            if(p.isShown&&p.getGlobalVisibleRect(android.graphics.Rect()))requestIfVisible()
-            else if(task?.isDone==false){
+        fun reconcile(){
+            if(p.isShown&&p.windowVisibility==View.VISIBLE&&p.getGlobalVisibleRect(android.graphics.Rect()))requestIfVisible()
+            else if(task!=null){
                 generation++
                 task?.cancel(true);task=null;artistPreviews.purge();attempted=false
+                status("")
             }
         }
+        val listener=android.view.ViewTreeObserver.OnScrollChangedListener{reconcile()}
+        val layout=android.view.ViewTreeObserver.OnGlobalLayoutListener{reconcile()}
+        val visible=android.view.ViewTreeObserver.OnWindowVisibilityChangeListener{reconcile()}
+        var observer:android.view.ViewTreeObserver?=null
         fun attach(){
-            if(p.viewTreeObserver.isAlive)p.viewTreeObserver.addOnScrollChangedListener(listener)
-            p.post{requestIfVisible()}
+            if(observer==null)p.viewTreeObserver.takeIf{it.isAlive}?.let{
+                observer=it
+                it.addOnScrollChangedListener(listener)
+                it.addOnGlobalLayoutListener(layout)
+                it.addOnWindowVisibilityChangeListener(visible)
+            }
+            p.post{reconcile()}
         }
         p.addOnAttachStateChangeListener(object:View.OnAttachStateChangeListener{
             override fun onViewAttachedToWindow(view:View){attach()}
             override fun onViewDetachedFromWindow(view:View){
                 generation++
-                if(p.viewTreeObserver.isAlive)p.viewTreeObserver.removeOnScrollChangedListener(listener)
+                observer?.takeIf{it.isAlive}?.let{
+                    it.removeOnScrollChangedListener(listener)
+                    it.removeOnGlobalLayoutListener(layout)
+                    it.removeOnWindowVisibilityChangeListener(visible)
+                }
+                observer=null
                 task?.cancel(true);task=null;artistPreviews.purge();attempted=false
             }
         })

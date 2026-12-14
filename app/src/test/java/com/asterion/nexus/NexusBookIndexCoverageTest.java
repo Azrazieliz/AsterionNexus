@@ -1,5 +1,6 @@
 package com.asterion.nexus;
 
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 import org.junit.Test;
@@ -23,5 +24,17 @@ public final class NexusBookIndexCoverageTest {
         String summary = NexusBookIndex.coverageStatus("running", 9, 0, 7, null);
         assertTrue(summary.contains("7 sections searchable; final count unknown"));
         assertTrue(summary.contains("9 sections processed"));
+    }
+    @Test public void plainTextPagesKeepUnicodePairsTogetherAtTheSameBoundary() throws Exception {
+        String prefix = "x".repeat(NexusBookIndex.PLAIN_PAGE - 1);
+        String whole = prefix + "😀" + "next";
+        int split = NexusBookIndex.PLAIN_PAGE;
+        var left = NexusBookIndex.plainSplit(whole.substring(0, split).toCharArray(), split, (char)0);
+        char[] rightChars = whole.substring(split).toCharArray();
+        var right = NexusBookIndex.plainSplit(rightChars, rightChars.length, left.carry());
+        assertEquals(prefix, left.text());
+        assertEquals("😀next", right.text());
+        assertEquals(whole, left.text() + right.text());
+        assertEquals(split - 1, NexusBookIndex.safePlainBoundary(whole, split));
     }
 }

@@ -200,9 +200,22 @@ internal object NexusEpisodeFallback {
         catch(e:Exception){file.failWrite(stream);throw e}
         return plan
     }
-    fun export(context:Context,title:String,plan:Plan,onProgress:(Int)->Unit):NexusRegistry.Item=
-        NexusVideoExport.export(context,title,plan.clips,plan.profile,AtomicBoolean(false),
+    /** Earlier plans remain readable but stored only the words "exact
+     * repeat", not the surviving packet interval. Do not replay omissions
+     * from those legacy rows as if they had today's proof. */
+    internal fun requireAutomaticProof(plan:Plan) {
+        val log=JSONArray(plan.evidence)
+        for(i in 0 until log.length()) {
+            val row=log.getJSONObject(i)
+            if(row.optString("decision") in setOf("exact_repeated_edge","exact_repeated_segments"))
+                throw ProfileReviewRequired("This earlier cut plan has no surviving-scene bounds. Review the original episodes before exporting.")
+        }
+    }
+    fun export(context:Context,title:String,plan:Plan,onProgress:(Int)->Unit):NexusRegistry.Item {
+        requireAutomaticProof(plan)
+        return NexusVideoExport.export(context,title,plan.clips,plan.profile,AtomicBoolean(false),
             reviewEvidence=plan.evidence,onProgress=onProgress)
+    }
 
     class ProfileReviewRequired(message:String):Exception(message)
 

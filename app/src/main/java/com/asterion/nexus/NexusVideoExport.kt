@@ -115,7 +115,7 @@ object NexusVideoExport {
         catch(e:Exception){atomic.failWrite(stream);throw e}
     }
     private fun stopped(cancel:AtomicBoolean){if(cancel.get()||Thread.currentThread().isInterrupted)throw IOException("Export cancelled")}
-    @Synchronized fun export(context:Context,title:String,clips:List<Clip>,profile:Profile,cancel:AtomicBoolean,reviewEvidence:String="[]",onProgress:(Int)->Unit):NexusRegistry.Item {
+    @Synchronized fun export(context:Context,title:String,clips:List<Clip>,profile:Profile,cancel:AtomicBoolean,reviewEvidence:String="[]",ownerEdit:Boolean=false,onProgress:(Int)->Unit):NexusRegistry.Item {
         require(title.isNotBlank()&&title.length<=150&&title.none{it=='/'||it=='\\'||it.isISOControl()}){"Invalid output name"}
         // One automatically retained episode may contain up to three
         // intervals. The number of distinct admitted originals stays bounded.
@@ -141,7 +141,7 @@ object NexusVideoExport {
         require(reviewEvidence.length<=NexusEpisodeProofReceipt.MAX_REVIEW_CHARS){"Review log too large"}
         val review=JSONArray(reviewEvidence)
         NexusSceneCutReceipt.requireValid(clips,review,profile.mute)
-        NexusEpisodeProofReceipt.requireValid(clips,inputs.mapValues{it.value.duration},review,profile.mute)
+        NexusEpisodeProofReceipt.requireValid(clips,inputs.mapValues{it.value.duration},review,profile.mute,ownerEdit)
         if(review.length()>0)spec.put("review_evidence",review)
         val identity="video-edl-v2:"+NexusOriginalStore.sourceKey(spec.toString())
         check(identity !in draining){"Previous codec cancellation is still finishing; retry shortly"}

@@ -272,41 +272,29 @@ class NexusControlLibraryConsentActivity : ComponentActivity() {
                 Text(request.project + " · " + q.getString("name") + " · revision " + request.version,
                     style = MaterialTheme.typography.titleMedium)
                 Text(q.getString("engine") + " " + q.getString("engineVersion") + " · " + q.getString("target"))
-                Text("Scope: " + q.getString("scope") + "
-Usage: " + q.getString("usage"))
-                Text("Project signing key · " + request.key + "
-Brief · " + request.digest +
-                    "
-Animation edition · " + review.edition.revision)
+                Text("Scope: " + q.getString("scope") + "\nUsage: " + q.getString("usage"))
+                Text("Project signing key · " + request.key + "\nBrief · " + request.digest +
+                    "\nAnimation edition · " + review.edition.revision)
                 Text("Acceptance: " + q.getString("acceptance"))
                 Text("Silent APNG · " + q.getInt("fps") + " fps · learned grid · one depth plane · no engine or quality approval")
                 request.feedback?.let { f ->
                     Text("Correct only shot " + (request.shots.indexOfFirst { it.id == f.getString("shot") } + 1) +
-                        " · prior asset " + f.getString("asset") + "
-Integration " + f.getString("integration"))
-                    Text("Observed: " + f.getString("observed") + "
-Diagnostics: " + f.getString("diagnostics") +
-                        "
-Violated: " + f.getString("violated") + "
-Correction: " + f.getString("correction"))
+                        " · prior asset " + f.getString("asset") + "\nIntegration " + f.getString("integration"))
+                    Text("Observed: " + f.getString("observed") + "\nDiagnostics: " + f.getString("diagnostics") +
+                        "\nViolated: " + f.getString("violated") + "\nCorrection: " + f.getString("correction"))
                 }
                 Text("Shot list · appearance recall " + q.getDouble("recall"))
                 request.shots.forEachIndexed { index, shot ->
-                    Text("${index + 1} · ${shot.frames} frames · ${shot.instruction}
-" +
+                    Text("${index + 1} · ${shot.frames} frames · ${shot.instruction}\n" +
                         shot.from.joinToString() + " → " + shot.to.joinToString() + if (shot.ease) " · eased" else " · linear")
                 }
                 for (source in request.sources) Text(source.getString("profile") + " · " + source.getString("namespace") +
-                    "
-" + source.getString("revision") + " · " + source.getString("sha256") +
-                    "
-" + source.getString("license") + " · " + source.getString("provenance"))
+                    "\n" + source.getString("revision") + " · " + source.getString("sha256") +
+                    "\n" + source.getString("license") + " · " + source.getString("provenance"))
                 if (result != null) {
                     Text("Astra project · " + review.local.single().second)
                     Text("${result.codec.w} × ${result.codec.h} · ${result.codec.count} frames · ${result.saved.bytes} bytes" +
-                        "
-" + result.saved.sha + "
-Out-of-view pixels across all frames: " + result.record.getLong("coverageGaps"))
+                        "\n" + result.saved.sha + "\nOut-of-view pixels across all frames: " + result.record.getLong("coverageGaps"))
                     AnimationPlayback(review.edition, result.record.getString("plan"), 0, !busy)
                     Text("Control can read the APNG and signed editable shot list, including this brief, camera, exact dependency IDs and hashes, generation evidence and limitations. No originals, model bytes, write access or permission to train.")
                 } else {
@@ -322,8 +310,7 @@ Out-of-view pixels across all frames: " + result.record.getLong("coverageGaps"))
                 if (confirm) AlertDialog(
                     onDismissRequest = { confirm = false },
                     title = { Text(if (sharing) "Allow these two reads?" else "Save this plan in Astra?") },
-                    text = { Text(request.project + " · " + request.digest.take(12) + "
-" +
+                    text = { Text(request.project + " · " + request.digest.take(12) + "\n" +
                         if (sharing) "Control receives read access to this result and editable timeline for 15 minutes."
                         else "Project: " + review.local.single { it.first == project }.second + ". Open Animation without running it.") },
                     confirmButton = { TextButton(onClick = {

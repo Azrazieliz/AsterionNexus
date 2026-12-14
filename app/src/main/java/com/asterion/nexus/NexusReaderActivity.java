@@ -779,7 +779,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                 if(!indexedPlain){
                     byte[] raw=readBounded(source,24*1024*1024);
                     plainText=NexusOfficeDocuments.text(raw,getIntent().getType(),getIntent().getStringExtra("title"));
-                    count=(plainText.length()+32767)/32768;
+                    count=(plainText.length()+NexusBookIndex.PLAIN_PAGE-1)/NexusBookIndex.PLAIN_PAGE;
                 }
             } else if(mode==3){
                 document=readBounded(source,24*1024*1024);
@@ -1213,8 +1213,10 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                             throw new IOException("The registered original is no longer available offline");
                         page=new NexusBookIndex(this).completedPlainPage(canonicalSha,count,index);
                     }else{
-                        int start=index*32768,end=Math.min(plainText.length(),start+32768);
-                        page=plainText.substring(start,end);
+                        int start=index*NexusBookIndex.PLAIN_PAGE;
+                        int end=Math.min(plainText.length(),start+NexusBookIndex.PLAIN_PAGE);
+                        page=plainText.substring(NexusBookIndex.safePlainBoundary(plainText,start),
+                            NexusBookIndex.safePlainBoundary(plainText,end));
                     }
                     showHtml("<html><meta name='viewport' content='width=device-width, initial-scale=1'><body style='white-space:pre-wrap;overflow-wrap:anywhere;padding:16px;font:18px/1.6 sans-serif'>"+safeHtml(page)+"</body></html>","https://fg-assets.invalid/",index,generation);
                 } else if(mode==3){

@@ -27,10 +27,12 @@ internal object PixivPreviewViewport {
         }
         val onScroll=ViewTreeObserver.OnScrollChangedListener{reconcile()}
         val onLayout=ViewTreeObserver.OnGlobalLayoutListener{reconcile()}
+        val onWindow=ViewTreeObserver.OnWindowVisibilityChangeListener{reconcile()}
         fun detach(){
             observer?.takeIf{it.isAlive}?.let{
                 it.removeOnScrollChangedListener(onScroll)
                 it.removeOnGlobalLayoutListener(onLayout)
+                it.removeOnWindowVisibilityChangeListener(onWindow)
             }
             observer=null;release()
         }
@@ -38,6 +40,7 @@ internal object PixivPreviewViewport {
             if(observer!=null)return
             scope.viewTreeObserver.takeIf{it.isAlive}?.let{
                 observer=it;it.addOnScrollChangedListener(onScroll);it.addOnGlobalLayoutListener(onLayout)
+                it.addOnWindowVisibilityChangeListener(onWindow)
             }
             reconcile()
         }
