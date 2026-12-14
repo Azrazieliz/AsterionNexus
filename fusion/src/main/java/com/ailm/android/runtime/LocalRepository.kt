@@ -1139,7 +1139,7 @@ class LocalRepository(
         val count = database.writableDatabase.update(
             "review_items",
             values,
-            "review_id = ?",
+            "review_id = ? AND status='pending'",
             arrayOf(id.toString()),
         )
         return count > 0
@@ -1153,15 +1153,24 @@ class LocalRepository(
             val condition = if (reviewId == null) "" else " AND review_id=?"
             val args = reviewId?.let { arrayOf(it.toString()) } ?: emptyArray()
             val changed = db.rawQuery(
-                "SELECT review_id,image_id,review_type FROM review_items " +
+                "SELECT review_id,image_id,review_type,correction_json FROM review_items " +
                     "WHERE status IN ('approved','rejected','dismissed','skipped')" + condition +
                     " ORDER BY last_updated_ms DESC, review_id DESC LIMIT 1", args,
             ).use { row ->
                 if (!row.moveToFirst()) return null
-                db.update("review_items", ContentValues().apply {
+                val correction=if(row.getString(2)=="duplicate_candidate") org.json.JSONObject(row.getString(3)) else null
+                val receipt=correction?.optLong("duplicate_receipt",0L) ?: 0L
+                if(receipt>0L){
+                    FusionDuplicateConsolidation(db).undo(row.getLong(0),receipt)
+                    correction?.remove("duplicate_receipt")
+                    correction?.remove("keeper")
+                    correction?.remove("pair_revision")
+                }
+                check(db.update("review_items", ContentValues().apply {
                     put("status", "pending")
+                    if(correction!=null)put("correction_json",correction.toString())
                     put("last_updated_ms", System.currentTimeMillis())
-                }, "review_id=?", arrayOf(row.getLong(0).toString()))
+                }, "review_id=?", arrayOf(row.getLong(0).toString()))==1)
                 row.getInt(1) to row.getString(2).orEmpty()
             }
             db.setTransactionSuccessful()

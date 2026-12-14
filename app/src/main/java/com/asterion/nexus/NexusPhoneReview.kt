@@ -181,7 +181,11 @@ internal object NexusPhoneReview {
                 else require(row.getJSONArray("lineage").strings()==lineage){"The approved holdout lineage changed"}
             }
             val condition=when(profile){
-                "E04"->if(row.optJSONObject("target")?.has("path")==true)"tracked-sequence" else "independent-family"
+                "E04"->if(row.has("direction")){
+                    val label=NexusAnimationReview.condition(row.getJSONObject("direction").getJSONArray("shots").length())
+                    require(label==row.getString("target")&&row.getLong("apngBytes")>0)
+                    label
+                }else if(row.optJSONObject("target")?.has("path")==true)"tracked-sequence" else "independent-family"
                 "E08"->when {
                     row.optJSONObject("target")?.optBoolean("absent")==true->"absent-object"
                     row.optJSONObject("target")?.has("mask")==true->"foreground-mask"
@@ -198,6 +202,9 @@ internal object NexusPhoneReview {
             }
             byCondition.getOrPut(condition){linkedSetOf()}.add(family)
             if(profile=="E09"&&row.getJSONArray("target").rows().any{it.has("related")})relational.add(condition)
+        }
+        if(profile=="E04"&&rows.getJSONObject(0).has("direction"))require(byCondition.keys==NexusAnimationReview.conditions){
+            "Include direct windows, moving shots and multi-shot cuts"
         }
         if(profile=="E05"&&rows.getJSONObject(0).has("schedule"))require(byCondition.keys==NexusSoundReview.conditions){
             "Include windows, developments and reprises"
@@ -260,12 +267,15 @@ internal object NexusPhoneReview {
         protectCases(pin.profile,rows,history,true)
         val pages=rows.rows().count{it.has("media")}
         val pcmBytes=rows.rows().fold(0L){total,row->Math.addExact(total,row.optLong("pcmBytes",0L))}
-        val units=if(whole&&pin.profile=="E05")maxOf(NexusSoundReview.allowance(c,pin,rows,signal),
+        val apngBytes=rows.rows().fold(0L){total,row->Math.addExact(total,row.optLong("apngBytes",0L))}
+        val animation=if(whole&&pin.profile=="E04")NexusAnimationReview.allowance(c,base,pin,rows,signal) else null
+        val units=animation?.passes?:if(whole&&pin.profile=="E05")maxOf(NexusSoundReview.allowance(c,pin,rows,signal),
             NexusSoundReview.allowance(c,base,rows,signal)) else 1L
         val fileReads=Math.multiplyExact(Math.addExact(pin.bytes,base.bytes),Math.multiplyExact(6L,units))
-        val reads=Math.addExact(Math.addExact(128*MIB+pages*2*MIB,Math.multiplyExact(2L,pcmBytes)),fileReads)
+        val mediaReads=Math.addExact(Math.multiplyExact(2L,pcmBytes),Math.multiplyExact(8L,apngBytes))
+        val reads=Math.addExact(Math.addExact(128*MIB+pages*2*MIB,mediaReads),fileReads)
         val work=Math.addExact(Math.addExact(Math.multiplyExact(16_000_000_000L,units),Math.multiplyExact(reads,32L)),Math.multiplyExact(8192L,pcmBytes))
-        val limits=JSONObject().put("work",work).put("read_bytes",reads).put("memory_bytes",memory)
+        val limits=JSONObject().put("work",Math.addExact(work,animation?.observationWork?:0L)).put("read_bytes",reads).put("memory_bytes",memory)
             .put("output_bytes",Math.multiplyExact(16*MIB,units)).put("depth",128).put("branches",Math.multiplyExact(100000L,units))
         q.put("target",target).put("producerTrust",source.admission.trust).put("budget",limits)
             .put("profile",pin.profile).put("operation","phoneReview").put("independentCustody",true)
@@ -594,9 +604,9 @@ internal fun NexusPhoneReviewUi(pin:NexusPrivateReviewSource.Binding,refresh:sus
     val scope=rememberCoroutineScope()
     val profile=pin.profile
     val capability=checkNotNull(NexusIntegratedExecutables.scopedCapability(profile))
-    val media=profile in setOf("E01","E02","E05","E06","E08")
     var background by remember(pin.sha){mutableStateOf(false)}
     var whole by remember(pin.sha){mutableStateOf(false)}
+    val media=profile in setOf("E01","E02","E05","E06","E08")||whole&&profile=="E04"
     var route by remember(pin.sha){mutableStateOf(false)}
     var text by remember(pin.sha){mutableStateOf("")}
     var references by remember(pin.sha){mutableStateOf(emptyList<Uri>())}
@@ -666,19 +676,21 @@ internal fun NexusPhoneReviewUi(pin:NexusPrivateReviewSource.Binding,refresh:sus
     Text("Enroll a separate device signing key. Keep all related works in one family. Only fresh independent references may be used here.")
     OutlinedButton(enabled=active==null,onClick={launch(true)}){Text("Enroll on this phone")}
     if(NexusJointActivation.changesAllowed(profile)){
-        Switch(checked=whole,onCheckedChange={whole=it},enabled=active==null)
+        Switch(checked=whole,onCheckedChange={if(profile=="E04")references=emptyList();whole=it},enabled=active==null)
         Text("Review the complete production edition and its frozen Knowledge. Requires a production workload approved before learning. A changed interpreter or Knowledge set runs four combinations. Each resolver must produce the expected fields from the request alone. Only the original workload authorization can permit activation.")
     }
     Text("Paste or choose one tab-separated row per case. "+
         if(profile=="E07")"Family ⇥ premise ⇥ plan ⇥ statement ⇥ entailed / contradicted / unknown. Include all labels."
         else if(whole&&profile=="E03")"Family ⇥ original request ⇥ expected instruction ⇥ construction ⇥ width height depth cx cy cz area. Subtract the bounding minimum from the vertex centroid and divide by the longest side. Divide surface area by that side squared."
+        else if(whole&&profile=="E04")NexusAnimationReview.guide
         else if(whole&&profile=="E05")NexusSoundReview.guide
         else if(whole&&profile=="E06")"Family ⇥ original request ⇥ expected words ⇥ supplied phone IDs ⇥ notes in Hz/samples ⇥ expected phone IDs ⇥ WAV name. Include automatic speech (blank supplied IDs), corrected speech and singing. Use 8 kHz stereo PCM16."
         else NexusSealedCases.guide(profile))
     Text(when(profile){
         "E01","E02"->"Choose unused references committed in the approved image holdout roster. Checks the 32 × 32 projection and native-resolution contrast, directional edges and chroma throughout the finished PNG."
         "E03"->"Measures mesh proportions, with topology, winding and skinning guards."
-        "E04"->"Use total travel or start with ‘path ’ and supply a cumulative x y offset after each transition, separated by /. Use fractions of the frame from the first position. Each format needs 12 independent families. This measures screen motion."
+        "E04"->if(whole)"Select complete independent APNGs matching the signed frame size, one play at the requested fps. Reviews every frame’s appearance and trajectory, including camera changes. Not identity, contacts or inferred depth."
+            else "Use total travel or start with ‘path ’ and supply a cumulative x y offset after each transition, separated by /. Use fractions of the frame from the first position. Each format needs 12 independent families. This measures screen motion."
         "E05"->"Compares the exported WAV, pitch-class movement, accents and recurrence. Complete review includes the priority arrangement policy at seed 0, not global search or subjective musical intent."
         "E06"->"Include both speech and singing. Acoustic checks do not certify words or speaker identity."
         "E07"->"Requires no loss of a correct answer and compares half Brier loss."
@@ -690,13 +702,14 @@ internal fun NexusPhoneReviewUi(pin:NexusPrivateReviewSource.Binding,refresh:sus
     }
     OutlinedTextField(text,{if(it.length<=1048576)text=it},enabled=active==null,maxLines=6,label={Text("Independent originals")})
     if(media)OutlinedButton(enabled=active==null,onClick={
-        picker.launch(if(profile=="E05"||profile=="E06")arrayOf("audio/*","application/octet-stream")else arrayOf("image/*"))
+        picker.launch(if(profile=="E04")arrayOf("image/*","application/octet-stream")else if(profile=="E05"||profile=="E06")arrayOf("audio/*","application/octet-stream")else arrayOf("image/*"))
     }){Text("Choose matching references · "+references.size+" selected")}
     val projection=remember(text,profile,whole){
         if(text.isBlank())null else{
             val rows=text.lineSequence().filter{it.isNotBlank()}.map{it.split('\t')}.toList()
             val counts=rows.groupBy{parts->when(profile){
-                "E04"->if(parts.getOrNull(3)?.trim()?.startsWith("path ")==true)"tracked-sequence" else "total-travel"
+                "E04"->if(whole)runCatching{NexusAnimationReview.condition(NexusAnimationReview.shots(parts[2].trim(),parts[4].trim()).size)}
+                    .getOrDefault("invalid shot controls") else if(parts.getOrNull(3)?.trim()?.startsWith("path ")==true)"tracked-sequence" else "total-travel"
                 "E08"->when{
                     parts.getOrNull(2)?.trim()=="absent"->"absent-object"
                     parts.getOrNull(2)?.trim()?.startsWith("mask ")==true->"foreground-mask"
@@ -708,6 +721,7 @@ internal fun NexusPhoneReviewUi(pin:NexusPrivateReviewSource.Binding,refresh:sus
                 "E09"->parts.getOrNull(2)?.trim().orEmpty()
                 else->"families"
             }}.mapValues{(_,cases)->cases.map{it.first().trim().lowercase().replace(Regex("\\s+")," ")}.distinct().size}.toMutableMap()
+            if(profile=="E04"&&whole)NexusAnimationReview.conditions.forEach{counts.putIfAbsent(it,0)}
             if(profile=="E05"&&whole)NexusSoundReview.conditions.forEach{counts.putIfAbsent(it,0)}
             if(profile=="E06"){
                 counts.putIfAbsent("speech",0)
@@ -727,6 +741,7 @@ internal fun NexusPhoneReviewUi(pin:NexusPrivateReviewSource.Binding,refresh:sus
     OutlinedTextField(memory,{if(it.length<=7&&it.all(Char::isDigit))memory=it},enabled=active==null,
         label={Text("Memory limit per step · MiB")})
     Text("By approving I confirm these references are permitted for independent review and separate from learning and development. Freeze now, before either arm runs. Cases retire before observation. Two runs per row (four for a changed interpreter or Knowledge set) plus eight ledger or recovery steps. Per step: 16 MiB output, reads up to six times both files plus 128 MiB and 2 MiB per media row plus twice the sealed PCM bytes, 16 billion work units plus 32 per authorized read byte and 8192 per PCM byte.")
+    if(whole&&profile=="E04")Text("For complete Animation, allow eight reads of the sealed APNGs. File reads, work base, branch and internal output allowances scale by the longest shot plan’s generation and projection passes. Motion work is also metered per actual pixel and pyramid level. The memory limit stays fixed.")
     if(whole&&profile=="E05")Text("For complete Sound, the file-read, work base, branch and internal output allowances scale by the longest sequence on either signed layout: one inspection, each alternative, one native pass per minimum output stride and one per section. The memory limit stays fixed.")
     if(!whole){
         Text("Use a qualified result only for "+capability+". Leave off to retain the trial for inspection.")

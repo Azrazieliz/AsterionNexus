@@ -23,7 +23,7 @@ internal object NexusJointActivation {
     private const val FIELD="jointKnowledge"
     private const val SCHEMA="nexus.production-knowledge-pair/1"
     private const val CHANGED="nexus.production-knowledge-pair/2"
-    internal fun changesAllowed(profile:String)=profile=="E03"||profile=="E05"||profile=="E06"
+    internal fun changesAllowed(profile:String)=profile=="E03"||profile=="E04"||profile=="E05"||profile=="E06"
     private fun matched(profile:String,selection:JSONObject?,old:JSONObject,next:JSONObject){
         if(selection?.optString("schema")!=CHANGED)return
         require(changesAllowed(profile))

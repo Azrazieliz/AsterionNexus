@@ -160,6 +160,7 @@ class LocalDatabase @JvmOverloads constructor(
         if(!db.isReadOnly)db.transaction {
             FusionCollectionRevision.install(this)
             FusionSubjectTraits.install(this)
+            FusionDuplicateConsolidation.install(this)
         }
     }
 

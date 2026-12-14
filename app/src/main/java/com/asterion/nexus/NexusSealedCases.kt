@@ -177,12 +177,49 @@ internal object NexusSealedCases {
     fun localizationInput(c: Context, uri: Uri, signal: CancellationSignal): JSONObject =
         NexusProductionComparison.localizationTensor(NexusVisualKnowledge.projection(c, uri, signal))
 
+    /** Preserve complete APNG originals. Decoder, ordered-pixel digest,
+     * public clock and moving support are checked independently at freeze. */
+    private fun animation(c:Context,uri:Uri,signal:CancellationSignal):Pair<String,Long>{
+        val dir=mediaDirectory(c)
+        val tmp=File.createTempFile("sealed-", ".pending",dir)
+        val digest=MessageDigest.getInstance("SHA-256")
+        var count=0L
+        try{
+            FileOutputStream(tmp).use{out->
+                requireNotNull(c.contentResolver.openInputStream(uri)).use{input->
+                    val block=ByteArray(65536)
+                    while(true){
+                        signal.throwIfCanceled()
+                        val n=input.read(block)
+                        if(n<0)break
+                        require(n>0){"No progress reading the animation"}
+                        if(count%(4*MIB)<block.size)require(NexusPhoneBudget.spendable(dir)>=4*MIB){"Preserve room for evaluator media"}
+                        count=Math.addExact(count,n.toLong())
+                        digest.update(block,0,n);out.write(block,0,n)
+                    }
+                }
+                out.fd.sync()
+            }
+            val key=p.hex(digest.digest())
+            val file=File(dir,"$key.apng")
+            signal.throwIfCanceled()
+            synchronized(this){
+                if(!file.exists())require(tmp.renameTo(file))
+                val fd=android.system.Os.open(dir.path,android.system.OsConstants.O_RDONLY,0)
+                try{android.system.Os.fsync(fd)}finally{android.system.Os.close(fd)}
+            }
+            require(file.length()==count&&hash(file,count,signal)==key){"A sealed animation changed"}
+            return key to count
+        }finally{tmp.delete()}
+    }
+
     private data class Case(val row: JSONObject, val filename: String?)
 
     fun originals(c: Context, profile: String, text: String, files: List<Uri>, signal: CancellationSignal, whole: Boolean = false): JSONArray {
         require(p.utf8(text).size <= MIB)
         val filesByName = mutableMapOf<String, Uri>()
-        require(profile in withMedia || files.isEmpty())
+        val needsMedia = profile in withMedia || (whole && profile == "E04")
+        require(needsMedia || files.isEmpty())
         for (uri in files) {
             signal.throwIfCanceled()
             require(filesByName.put(documentName(c, uri), uri) == null) { "Choose references with distinct filenames" }
@@ -200,13 +237,13 @@ internal object NexusSealedCases {
             val f = if(utterance==null)columns else columns.filterIndexed{index,_->index!=1}
             val extent = when (profile) {
                 "E01", "E02" -> 3..3
-                "E03", "E04", "E08" -> 4..4
-                "E05" -> if (whole) 5..5 else 4..4
+                "E03", "E08" -> 4..4
+                "E04", "E05" -> if (whole) 5..5 else 4..4
                 "E06" -> if (whole) 6..6 else 5..5
                 "E09" -> 4..Int.MAX_VALUE
                 else -> error("No sealed input adapter for $profile")
             }
-            require(f.size in extent) { if(whole&&profile=="E05")NexusSoundReview.guide else guide(profile) }
+            require(f.size in extent) { if(whole&&profile=="E05")NexusSoundReview.guide else if(whole&&profile=="E04")NexusAnimationReview.guide else guide(profile) }
             val family = requiredText(f[0], 254)
             require(p.utf8(identity(family)).size <= 256) { "Family label is too long after normalization" }
             families.add(identity(family))
@@ -228,7 +265,11 @@ internal object NexusSealedCases {
                     val rate = f[2].toInt()
                     require(rate in 1..65535)
                     input.put("argument", rate)
-                    if (f[3].startsWith("path ")) {
+                    if (whole) {
+                        val shots=NexusAnimationReview.shots(brief,f[3])
+                        row.put("direction",JSONObject().put("shots",JSONArray(shots.map{it.json()})))
+                        row.put("target",NexusAnimationReview.condition(shots.size))
+                    } else if (f[3].startsWith("path ")) {
                         val samples = JSONArray()
                         f[3].removePrefix("path ").split('/').forEach { samples.put(JSONArray(numbers(it.trim(), 2))) }
                         require(samples.length() >= 2) { "Include one cumulative offset for every frame after the first" }
@@ -298,7 +339,7 @@ internal object NexusSealedCases {
                     row.put("target", facts)
                 }
             }
-            parsed.add(Case(row, if (profile in withMedia) requiredText(f.last(), 254) else null))
+            parsed.add(Case(row, if (needsMedia) requiredText(f.last(), 254) else null))
         }
         require(families.size >= 12) { "Include at least 12 independent families. This is the intake minimum, not a qualification guarantee." }
         require(profile != "E06" || (speech && singing)) { "Include both speech and singing" }
@@ -329,6 +370,10 @@ internal object NexusSealedCases {
                         JSONObject().put("target", JSONObject().put("rgba", rgba).put("detail",view.getJSONObject("detail")))
                     }
                     view.getString("sha256") to projection
+                } else if(profile=="E04"){
+                    val (key,size)=animation(c,uri,signal)
+                    row.put("apngBytes",size)
+                    key to JSONObject().put("target",JSONObject().put("apng",key).put("bytes",size))
                 } else {
                     val (digest, samples) = wave(c, uri, if (profile == "E05") 16000 else 8000, signal)
                     row.put("pcmBytes", samples.getJSONArray("shape").getLong(2)*4L)

@@ -1047,6 +1047,23 @@ object StandaloneRuntime {
         )
     }
 
+    internal fun compareDuplicate(review:Long):FusionDuplicateConsolidation.PairReview {
+        ensureInitialized()
+        return FusionDuplicateConsolidation(database.readableDatabase).preview(review)
+    }
+
+    internal fun consolidateDuplicate(review:FusionDuplicateConsolidation.PairReview,keeper:Int,active:()->Boolean):Long {
+        ensureInitialized()
+        return FusionDuplicateConsolidation(database.writableDatabase).apply(review,keeper,active) { item ->
+            val uri=Uri.parse(item.source.uri)
+            check(uri.scheme=="content") { "Use an authorized Library original." }
+            val scoped=nexusOriginalReader?.invoke(item.id,uri)
+            if(item.source.account!=null || isRemoteAiSource(item.source.uri)) {
+                checkNotNull(scoped) { "A current cloud account and exact source binding are required." }
+            } else scoped ?: checkNotNull(storageProvider.openInputStream(item.source.uri)) { "Original unavailable." }
+        }
+    }
+
     fun getOlderReviewPage(beforeTime: Long, beforeId: Long): List<Map<String, Any>> {
         ensureInitialized()
         return repository.reviewQueue(limit = 250, beforeTime = beforeTime, beforeId = beforeId)
@@ -2760,8 +2777,17 @@ object StandaloneRuntime {
         }
         val duplicate = exact
         if (duplicate != null) {
-            // Q32: even an exact duplicate remains an owner decision. Equal
-            // bytes do not authorize moving either file or changing hierarchy.
+            resolutionStore.upsertImageFingerprint(
+                imageId = imageId, sha256 = fingerprint.sha256,
+                perceptualHash = fingerprint.perceptualHash,
+                width = fingerprint.width, height = fingerprint.height,
+                sizeBytes = fingerprint.sizeBytes,
+            )
+            val first=nexusRatingSource(imageId) ?: return automationFingerprintSourceChanged()
+            val second=nexusRatingSource(duplicate.imageId) ?: return automationFingerprintSourceChanged()
+            val revision=FusionDuplicateConsolidation.revision(imageId,first,duplicate.imageId,second)
+            // Q32: exact bytes require a choice, not a move. Once this exact
+            // comparison is acknowledged, do not report a phantom pending review.
             resolutionStore.queueReview(
                 imageId = imageId, reviewType = "duplicate_candidate",
                 reason = "Exact bytes also exist as image ${duplicate.imageId}; both originals retained for your decision.",
@@ -2769,16 +2795,18 @@ object StandaloneRuntime {
                     "duplicate_kind" to "exact",
                     "duplicate_of_image_id" to duplicate.imageId,
                     "duplicate_of_uri" to duplicate.uri,
+                    "pair_revision" to revision,
                     "action" to "compare_originals",
                     "owner_approval_required" to true,
                 ),
             )
-            resolutionStore.upsertImageFingerprint(
-                imageId = imageId, sha256 = fingerprint.sha256,
-                perceptualHash = fingerprint.perceptualHash,
-                width = fingerprint.width, height = fingerprint.height,
-                sizeBytes = fingerprint.sizeBytes,
-            )
+            val acknowledged=database.readableDatabase.rawQuery(
+                "SELECT status,payload_json FROM review_items WHERE image_id=? AND review_type='duplicate_candidate' AND image_uri=?",
+                arrayOf(imageId.toString(),first.uri)).use { row ->
+                row.moveToFirst() && row.getString(0) !in setOf("pending","auto_resolved") &&
+                    JSONObject(row.getString(1)).optString("pair_revision")==revision
+            }
+            if(acknowledged)return null
             resolutionStore.markAutomationState(
                 imageId = imageId, state = "review_pending",
                 pipelineComplete = false, organizationComplete = false,

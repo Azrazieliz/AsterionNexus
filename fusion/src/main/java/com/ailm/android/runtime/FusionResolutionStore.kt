@@ -217,6 +217,7 @@ internal class FusionResolutionStore(
             FROM ${FusionDatabaseSchema.TABLE_IMAGE_FINGERPRINTS} f
             JOIN images i ON i.image_id = f.image_id
             WHERE f.sha256 = ? AND f.image_id < ? AND i.active = 1
+              AND ${NexusArtworkCatalogStore.ELIGIBLE_SCOPE}
             ORDER BY f.image_id ASC
             LIMIT 1
             """.trimIndent(),
@@ -250,6 +251,7 @@ internal class FusionResolutionStore(
                 FROM ${FusionDatabaseSchema.TABLE_IMAGE_FINGERPRINTS} f
                 JOIN images i ON i.image_id = f.image_id
                 WHERE f.image_id < ? AND i.active = 1
+                  AND ${NexusArtworkCatalogStore.ELIGIBLE_SCOPE}
                   AND f.pixel_width = ? AND f.pixel_height = ?
                   AND f.perceptual_hash != ''
                 ORDER BY f.image_id ASC
@@ -852,7 +854,7 @@ internal class FusionResolutionStore(
             // A move can change the URI. Prefer the stable image identity and
             // adopt a legacy URI-only notice without allocating a second ID.
             db.rawQuery(
-                """SELECT review_id,status,reason,correction_json FROM review_items
+                """SELECT review_id,status,reason,correction_json,payload_json FROM review_items
                     WHERE review_type=? AND (image_id=? OR image_uri=?)
                     ORDER BY CASE WHEN image_id=? THEN 0 ELSE 1 END, review_id DESC LIMIT 1""",
                 arrayOf(reviewType, args[0], uri, args[0]),
@@ -863,6 +865,19 @@ internal class FusionResolutionStore(
                 } else {
                     val id = row.getLong(0)
                     val status = row.getString(1)
+                    if (reviewType=="duplicate_candidate") {
+                        // Unlike a wording change, a byte or source revision is
+                        // a new comparison. Never carry over an old decision.
+                        val prior=runCatching { JSONObject(row.getString(4)).optString("pair_revision") }.getOrNull()
+                        val incoming=payload["pair_revision"]?.toString()
+                        if (!incoming.isNullOrBlank() && prior==incoming) {
+                            if (status !in setOf("pending","auto_resolved")) return@transaction
+                            if (status=="pending") values.remove("last_updated_ms")
+                        } else values.put("correction_json","{}")
+                        values.put("image_uri",uri)
+                        db.update("review_items",values,"review_id=?",arrayOf(id.toString()))
+                        return@transaction
+                    }
                     val previousReason = row.getString(2).orEmpty()
                     val previousKey = ReviewEventPolicy.cause(previousReason)
                     val incomingKey = ReviewEventPolicy.cause(reason)

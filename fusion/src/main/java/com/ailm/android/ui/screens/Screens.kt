@@ -3589,6 +3589,14 @@ private fun ReviewQueueScreen(
                     if (referencedId > 0) TextButton(onClick = {
                         onOpenImageById(referencedId)
                     }) { Text("View referenced image #$referencedId") }
+                    if (reviewType=="duplicate_candidate" && sourceAvailable && referencedId>0) {
+                        id.toLongOrNull()?.let { reviewId ->
+                            DuplicateComparison(reviewId,busy,onOpenImageById){
+                                pageRetry++
+                                onRefreshQueue()
+                            }
+                        }
+                    }
                     if (reviewType == "visual_tag_role" && currentImageId > 0) {
                         val roles = remember(item["payload_json"]) {
                             runCatching { org.json.JSONObject(item["payload_json"].toString())
@@ -4023,6 +4031,7 @@ private fun ReviewQueueScreen(
                                 Text(when (reviewType) {
                                     "junk_candidate" -> "Confirm Junk and move"
                                     "visual_variant" -> "Confirm related variant"
+                                    "duplicate_candidate" -> "Keep both originals"
                                     "visual_observation_review" -> "Finish review"
                                     else -> "Accept"
                                 })
@@ -4040,6 +4049,7 @@ private fun ReviewQueueScreen(
                             Text(when {
                                 reviewType == "junk_candidate" -> "Keep original (not Junk)"
                                 reviewType == "visual_variant" -> "Keep as distinct"
+                                reviewType == "duplicate_candidate" -> "Not a duplicate"
                                 canonicalDecisionPending -> "Complete required tags first"
                                 else -> "Reject"
                             })
