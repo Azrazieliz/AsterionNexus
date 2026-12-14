@@ -50,6 +50,7 @@ internal class NexusNativeSurface(
     private var active:NexusNativeDocumentSession?=null // worker-owned
     private var signal:CancellationSignal?=null
     private var retentionSignal:CancellationSignal?=null
+    private var selectionSignal:CancellationSignal?=null
     private var view:PackageView?=null
     private data class InputChoice(val surface:PackageView,val multiple:Boolean,val selection:PackageView.InputSelection)
     private var inputChoice:InputChoice?=null
@@ -263,6 +264,7 @@ internal class NexusNativeSurface(
 
     private fun releaseView():CountDownLatch{
         retentionSignal?.cancel();retentionSignal=null
+        selectionSignal?.cancel();selectionSignal=null
         recognitionReview?.dismiss();recognitionReview=null
         if(::recognitionAction.isInitialized)recognitionAction.visibility=android.view.View.GONE
         if(::productionAction.isInitialized)productionAction.visibility=android.view.View.GONE
@@ -543,10 +545,22 @@ internal class NexusNativeSurface(
                     // empty selection is custom work without Knowledge.
                     @Volatile private var choice:Pair<List<JSONObject>,String?>?=null
                     override fun select(summary:Button){
+                        selectionSignal?.cancel()
+                        val opening=CancellationSignal().also{selectionSignal=it}
                         io.execute{
-                            val entries=NexusVisualKnowledge.list(applicationContext,pin.profile)
+                            val entries=try{NexusVisualKnowledge.list(applicationContext,pin.profile,opening)}
+                            catch(problem:Exception){
+                                runOnUiThread{
+                                    if(disposed.get()||view!==surface||opening.isCanceled)return@runOnUiThread
+                                    AlertDialog.Builder(activity).setTitle("Knowledge could not be opened")
+                                        .setMessage(problem.message?:"Check the selected revisions. Your previous selection is unchanged.")
+                                        .setNegativeButton("Keep selection",null)
+                                        .setPositiveButton("Try again"){_,_->if(!disposed.get()&&view===surface)select(summary)}.show()
+                                }
+                                return@execute
+                            }
                             runOnUiThread{
-                                if(disposed.get()||view!==surface)return@runOnUiThread
+                                if(disposed.get()||view!==surface||opening.isCanceled)return@runOnUiThread
                                 val checked=BooleanArray(entries.size){i->choice?.first?.any{
                                     it.getString("sha256")==entries[i].getString("sha256")
                                 }?:false}

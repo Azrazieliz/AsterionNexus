@@ -74,7 +74,7 @@ internal fun NexusPortableLearningUi(profile: String) {
     var active by remember(profile) { mutableStateOf<PortableLearningTransfer?>(null) }
     var dialog by remember(profile) { mutableStateOf<PortableLearningAction?>(null) }
     var importDocument by remember(profile) { mutableStateOf<Uri?>(null) }
-    var importMiB by remember(profile) { mutableStateOf("8192") }
+    var importMiB by remember(profile) { mutableStateOf("") }
     var password by remember(profile) { mutableStateOf("") }
     var repeated by remember(profile) { mutableStateOf("") }
     var message by remember(profile) { mutableStateOf("") }
@@ -119,7 +119,7 @@ internal fun NexusPortableLearningUi(profile: String) {
         }
     }
 
-    fun transfer(action: PortableLearningAction, uri: Uri, secret: CharArray) {
+    fun transfer(action: PortableLearningAction, uri: Uri, secret: CharArray, byteLimit: Long? = null) {
         if (active != null || clearing) { secret.fill('\u0000'); return }
         val task = PortableLearningTransfer()
         ++selectionEpoch
@@ -143,7 +143,7 @@ internal fun NexusPortableLearningUi(profile: String) {
                     } else {
                         ParcelFileDescriptor.AutoCloseInputStream(descriptor).use { input ->
                             task.attach(input)
-                            try { NexusPortableLearning.importCheckpoint(c, profile, input, secret, task.signal, requireNotNull(NexusCreatorSpans.fromMiB(importMiB))) }
+                            try { NexusPortableLearning.importCheckpoint(c, profile, input, secret, task.signal, byteLimit) }
                             finally { task.release(input) }
                         }
                     }
@@ -158,6 +158,10 @@ internal fun NexusPortableLearningUi(profile: String) {
             catch (_: LinkageError) {
                 problem = "The native checkpoint runtime could not load."
                 message = if (action == PortableLearningAction.EXPORT) "Treat the destination document as incomplete." else ""
+            } catch (limited: NexusPortableLearning.Capacity) {
+                problem = limited.message.orEmpty()
+                message = if (action == PortableLearningAction.EXPORT) "Treat the destination document as incomplete."
+                    else "The retained selection is shown in this panel."
             } catch (_: Exception) {
                 if (action == PortableLearningAction.EXPORT) {
                     problem = if (task.signal.isCanceled) "Export stopped." else "The checkpoint could not be exported. Check destination access and the retained learned edition."
@@ -253,13 +257,15 @@ internal fun NexusPortableLearningUi(profile: String) {
     val action = dialog
     if (action != null) {
         val exporting = action == PortableLearningAction.EXPORT
-        val valid = (exporting || NexusCreatorSpans.fromMiB(importMiB)!=null) && password.length in 12..1024 && (!exporting || password == repeated)
+        val valid = (exporting || importMiB.isBlank() || NexusCreatorSpans.fromMiB(importMiB)!=null) && password.length in 12..1024 && (!exporting || password == repeated)
         AlertDialog(onDismissRequest = { clearForm(); pendingPassword.clear() },
             title = { Text(if (exporting) "Encrypt learning checkpoint" else "Open encrypted checkpoint") },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(if (exporting) "Choose a password for this export, then choose its destination." else "Enter the checkpoint password to verify it against the matching edition.")
-                    if (!exporting) OutlinedTextField(value=importMiB,onValueChange={importMiB=it.take(10)},label={Text("Private import limit (MiB)")},singleLine=true)
+                    if (!exporting) OutlinedTextField(value=importMiB,onValueChange={importMiB=it.take(10)},
+                        label={Text("Optional checkpoint size limit (MiB)")},singleLine=true,
+                        supportingText={Text("Leave blank to use available phone storage. Nexus keeps the storage reserve and reuses verified spans.")})
                     OutlinedTextField(value = password, onValueChange = { if (it.length <= 1024) password = it },
                         label = { Text("Password") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
                         visualTransformation = PasswordVisualTransformation(),
@@ -282,7 +288,7 @@ internal fun NexusPortableLearningUi(profile: String) {
                         pendingPassword.replace(secret); selecting = true
                         try { exportPicker.launch("Asterion-$profile-learning.checkpoint") }
                         catch (_: Exception) { selecting = false; pendingPassword.clear(); problem = "The document picker is unavailable." }
-                    } else if (source != null) transfer(PortableLearningAction.IMPORT, source, secret)
+                    } else if (source != null) transfer(PortableLearningAction.IMPORT, source, secret, NexusCreatorSpans.fromMiB(importMiB))
                     else { secret.fill('\u0000'); problem = "Choose the checkpoint document again." }
                 }) { Text(if (exporting) "Choose destination" else "Verify and select") }
             },

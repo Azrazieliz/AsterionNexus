@@ -8,7 +8,6 @@ import org.json.JSONObject
 import java.io.File
 import java.io.FileNotFoundException
 import java.io.RandomAccessFile
-import java.security.MessageDigest
 
 /** The sole authority transition is the native signed head switch. This
  * recovery journal reserves the legacy writer before any SQLite DDL; it
@@ -125,24 +124,10 @@ internal object NexusK07Transfer {
     }
     /** The catalog is only an immutable read locator. No key, writable
      * session, source data or migration permission enters the E08 reader. */
-    private fun catalog(file:File,g:NexusNativeMigration.Grant,revision:String,s:CancellationSignal):JSONObject{
-        val md=MessageDigest.getInstance("SHA-256")
-        var count=0L
-        file.inputStream().use{stream->
-            val block=ByteArray(128*1024)
-            while(true){
-                s.throwIfCanceled()
-                val n=stream.read(block)
-                if(n<0)break
-                require(n>0)
-                count=Math.addExact(count,n.toLong());md.update(block,0,n)
-            }
-        }
-        require(count>0&&file.length()==count)
+    private fun catalog(g:NexusNativeMigration.Grant):JSONObject{
         val opening=p.copy(g.trust.trust).put("resources",g.trust.resources).put("maximumStoreBytes",g.trust.maximumStoreBytes)
         return JSONObject().put("workingK07",true).put("profile","K07").put("namespace",g.namespace)
-            .put("title","Signed identification taxonomy").put("revision",revision).put("key",p.digest(g.namespace))
-            .put("bytes",count).put("sha256",p.hex(md.digest())).put("opening",opening)
+            .put("title","Signed identification taxonomy").put("key",p.digest(g.namespace)).put("opening",opening)
     }
     private fun reopen(c:Context,file:File,g:NexusNativeMigration.Grant,key:Uri,s:CancellationSignal,
                        saved:JSONObject,expected:String?):JSONObject{
@@ -153,9 +138,13 @@ internal object NexusK07Transfer {
         require(expected==null||expected==head){"Reopen the newly signed authority before continuing"}
         if(mode=="local-k07"){
             if(!saved.has("activatedRevision"))saved.put("activatedRevision",head)
-            val locator=catalog(file,g,head,s)
+            val recovery=current.getJSONObject("nativeMigration").optJSONObject("lastRecovery")
+            if(recovery==null)saved.remove("reconciliation") else saved.put("reconciliation",recovery.getString("reconciliationReceipt"))
+            val locator=NexusK07Catalog.latest(c,file,saved,catalog(g),s)
+            require(locator.getString("revision")==head)
             val after=native.status(c,file,g,key,s)
             require(after.getString("revision")==head&&matched(saved,after,g)==mode)
+            NexusK07Catalog.remember(c,saved,locator)
             saved.put("catalog",locator)
         }else saved.remove("catalog")
         write(c,saved.put("phase",mode).put("head",head))
@@ -166,19 +155,40 @@ internal object NexusK07Transfer {
             else->"The prior signed view is restored read-only. Neither legacy nor native edits are enabled."
         })
     }
-    /** First editions remain reopenable for an exact historical comparison.
-     * A pending/rolled-back migration cannot silently substitute one for
-     * the owner's current reference. A locator never grants native compute. */
-    fun catalogs(c:Context):List<JSONObject> = exclusive(c){
+    private fun retainedFile(c:Context,state:JSONObject,signal:CancellationSignal):File{
+        val owner=state.getJSONObject("owner")
+        require(state.getString("phase")=="local-k07"&&owner.getString("scope")==p.digest(guard.scope()))
+        val baseline=owner.getString("baseline")
+        val file=File(File(c.filesDir,"asterion-documents").canonicalFile,native.exactWorkingName("K07",baseline))
+        require(NexusNativeWorkingSource.pin(c,file,owner.getString("namespace"),baseline)==owner.getString("workingPin"))
+        guard.verify(c,state.getString("freeze"),signal::throwIfCanceled)
+        return file
+    }
+    /** Discovery refreshes only the current selectable head. An approved
+     * combination continues to resolve the exact signed bytes it qualified. */
+    fun catalogs(c:Context,signal:CancellationSignal=CancellationSignal()):List<JSONObject> = exclusive(c){
         val saved=read(c)
         val reserved=saved?.getJSONObject("owner")?.getString("namespace")
         val first=NexusFirstFiles.entries(c).filter{it.optString("profile")=="K07"&&it.getString("namespace")!=reserved}
-        if(saved?.optString("phase")=="local-k07")first+p.copy(saved.getJSONObject("catalog")) else first
+        if(saved==null||saved.optString("phase")!="local-k07")return@exclusive first
+        val file=retainedFile(c,saved,signal)
+        val prior=saved.getJSONObject("catalog")
+        if(file.length()!=prior.getLong("bytes")){
+            val current=NexusK07Catalog.latest(c,file,saved,prior,signal)
+            NexusK07Catalog.remember(c,saved,prior)
+            NexusK07Catalog.remember(c,saved,current)
+            write(c,saved.put("catalog",current).put("head",current.getString("revision")))
+            NexusPhoneBudget.changed("K07")
+        }
+        first+p.copy(saved.getJSONObject("catalog"))
     }
     internal fun resolve(c:Context,namespace:String,sha:String):JSONObject=exclusive(c){
-        val current=read(c)?.takeIf{it.optString("phase")=="local-k07"}?.optJSONObject("catalog")
-        if(current!=null&&current.optString("namespace")==namespace&&current.optString("sha256")==sha)p.copy(current)
-        else NexusFirstFiles.receipt(c,p.digest(namespace)).also{
+        val saved=read(c)
+        if(saved?.optString("phase")=="local-k07"&&saved.getJSONObject("owner").getString("namespace")==namespace)
+            NexusK07Catalog.selected(c,saved,sha)?.let{return@exclusive it}
+        // An exact historical first edition can still be used as a
+        // read-only comparison. It cannot become the active writer.
+        NexusFirstFiles.receipt(c,p.digest(namespace)).also{
             require(it.getString("profile")=="K07"&&it.getString("namespace")==namespace&&it.getString("sha256")==sha){
                 "That exact signed K07 reference is not available"
             }
@@ -186,16 +196,26 @@ internal object NexusK07Transfer {
     }
     internal fun working(c:Context,row:JSONObject,signal:CancellationSignal):File=exclusive(c){
         val state=requireNotNull(read(c))
-        val owner=state.getJSONObject("owner")
-        require(state.getString("phase")=="local-k07"&&p.same(row,state.getJSONObject("catalog"))&&
-            state.getString("head")==row.getString("revision")&&owner.getString("namespace")==row.getString("namespace")&&
-            owner.getString("scope")==p.digest(guard.scope()))
-        val baseline=owner.getString("baseline")
-        val file=File(File(c.filesDir,"asterion-documents").canonicalFile,native.exactWorkingName("K07",baseline))
-        require(NexusNativeWorkingSource.pin(c,file,row.getString("namespace"),baseline)==owner.getString("workingPin")&&
-            file.length()==row.getLong("bytes"))
-        guard.verify(c,state.getString("freeze"),signal::throwIfCanceled)
+        val file=retainedFile(c,state,signal)
+        val exact=requireNotNull(NexusK07Catalog.selected(c,state,row.getString("sha256")))
+        require(p.same(row,exact)&&file.length()>=row.getLong("bytes"))
+        NexusK07Catalog.remember(c,state,row)
         file
+    }
+    /** No permission is implied by the migration journal. The caller checks
+     * the separate research, submission, admission and private key choices. */
+    internal fun researchScope(c:Context,g:NexusNativeResearch.Grant,target:File):JSONObject?=exclusive(c){
+        val taxonomy=g.research.getJSONObject("taxonomy")
+        val saved=read(c)
+        if(saved==null||saved.getJSONObject("owner").getString("namespace")!=taxonomy.getString("namespace")){
+            require(target.name==native.exactWorkingName("K07",taxonomy.getString("revision"))){
+                "Exact private K07 working revision required"
+            }
+            return@exclusive null
+        }
+        val file=retainedFile(c,saved,CancellationSignal())
+        require(file==target){"Only the original-bound K07 working package may receive this canonical change"}
+        NexusK07Catalog.research(c,saved,g,file)
     }
     fun recover(c:Context,file:File,g:NexusNativeMigration.Grant,key:Uri,s:CancellationSignal,head:String)=exclusive(c){
         reopen(c,file,g,key,s,reservation(c,file,g),head)

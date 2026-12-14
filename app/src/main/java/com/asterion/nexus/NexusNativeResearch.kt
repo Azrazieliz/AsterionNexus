@@ -228,7 +228,7 @@ internal object NexusNativeResearch {
     /** A background write requires an existing owner-configured private
      * K07 working file and stable private signing reference. Never resolve
      * arbitrary external paths or copy signing seeds into a job record. */
-    fun requireCanonicalAdmissionOpening(c:Context,g:Grant){
+    fun requireCanonicalAdmissionOpening(c:Context,g:Grant):JSONObject?{
         require(g.research.optBoolean("ownerSubmissionGrant")&&g.research.optBoolean("canonicalAdmissionGrant")){
             "Separate exact K07 canonical admission grant required"
         }
@@ -236,14 +236,16 @@ internal object NexusNativeResearch {
         val baseline=taxonomy.getString("revision")
         val root=File(c.filesDir,"asterion-documents").canonicalFile
         val target=File(taxonomy.getString("path"))
-        require(target.isAbsolute&&target.canonicalFile==target&&target.parentFile==root&&target.isFile&&
-            target.name==NexusNativeMigration.exactWorkingName("K07",baseline)){"Exact private K07 working revision required"}
+        require(digest.matches(baseline)&&target.isAbsolute&&target.canonicalFile==target&&target.parentFile==root&&target.isFile){
+            "Exact private K07 working revision required"
+        }
         val key=File(taxonomy.getString("signingKeyFile"))
         val privateRoots=listOf(c.filesDir.canonicalFile,c.noBackupFilesDir.canonicalFile)
         require(key.isAbsolute&&key.canonicalFile==key&&privateRoots.any{key.path.startsWith(it.path+File.separator)}&&
             key.isFile&&key.length()==32L){"Existing stable private K07 owner signing reference required"}
         // Only native K07 opening verifies the signing key and actual
         // current revision; the host does not assert successful admission.
+        return NexusK07Transfer.researchScope(c,g,target)
     }
     fun open(c:Context,file:File,g:Grant,packageKey:Uri,hostKey:Uri,dependencies:List<Uri>,
              calibrationRights:JSONArray?,signal:CancellationSignal,
@@ -279,6 +281,8 @@ internal object NexusNativeResearch {
             }
             val task=NexusNativeTaskOptions.durable(c,g.revision,g.trust)
                 .put("taskGrant",false).put("executionAuthorized",false).put("research",config)
+            if(config.optBoolean("canonicalAdmissionGrant"))
+                requireCanonicalAdmissionOpening(c,g)?.let{task.put("canonicalWriteScope",it)}
             val options=P.copy(g.trust.trust).put("compute",true).put("edit",true).put("revision",g.revision)
                 .put("taskRuntime",task)
             if(collection!=null){

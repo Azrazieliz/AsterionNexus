@@ -82,7 +82,20 @@ class NexusRegionComparisonActivity:ComponentActivity(){
         var work by remember{mutableStateOf<CancellationSignal?>(null)}
         val scope=rememberCoroutineScope()
         DisposableEffect(Unit){onDispose{work?.cancel()}}
-        LaunchedEffect(Unit){available=withContext(Dispatchers.IO){NexusVisualKnowledge.list(applicationContext,"E08")}}
+        var reload by remember{mutableIntStateOf(0)}
+        var unavailable by remember{mutableStateOf(false)}
+        LaunchedEffect(reload){
+            val signal=CancellationSignal()
+            work=signal;unavailable=false;status="Opening exact Knowledge revisions"
+            try{
+                available=withContext(Dispatchers.IO){NexusVisualKnowledge.list(applicationContext,"E08",signal)}
+                status=if(available.none{it.optString("profile")=="K01"})"No compatible Characters retained." else ""
+            }catch(e:CancellationException){throw e}
+            catch(e:Exception){
+                unavailable=true
+                status=if(signal.isCanceled)"Opening stopped." else e.message?:"Could not verify retained Knowledge."
+            }finally{if(work===signal)work=null}
+        }
         val picker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
             if(uri!=null){
                 val signal=CancellationSignal()
@@ -108,6 +121,7 @@ class NexusRegionComparisonActivity:ComponentActivity(){
                 TextButton(onClick={finish()}){Text("‹  Workspace")}
                 Text("Regional comparison",style=MaterialTheme.typography.headlineSmall)
                 Text("Choose 1–12 Characters and optionally one taxonomy. Use similar framing. A difference may reflect pose, medium or background. Identity remains unresolved.")
+                if(unavailable&&work==null)TextButton(onClick={reload++}){Text("Reopen Knowledge")}
                 for(r in available)Row{
                     Checkbox(r in selected,{on->result=null;selected=if(on)selected+r else selected-r},enabled=work==null)
                     Text(NexusVisualKnowledge.label(r))

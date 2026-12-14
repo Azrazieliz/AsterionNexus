@@ -36,9 +36,9 @@ internal object NexusVisualKnowledge {
             else->false
         }
     }
-    fun list(c:Context,consumer:String="E09"):List<JSONObject>{
+    fun list(c:Context,consumer:String="E09",signal:CancellationSignal=CancellationSignal()):List<JSONObject>{
         val available=files.entries(c).filter{row->row.optString("profile")!="K07"&&accepts(row,consumer)}
-        return if(consumer=="E08")available+NexusK07Transfer.catalogs(c) else available
+        return if(consumer=="E08")available+NexusK07Transfer.catalogs(c,signal) else available
     }
     fun label(row:JSONObject)=row.getString("profile")+" · "+row.optString("title",row.getString("namespace")).take(80)+" · "+row.getString("revision").take(10)
 
@@ -412,7 +412,9 @@ internal object NexusVisualKnowledge {
             else NexusPrivateReviewSource.file(c,pin)
         val admission=NexusNativeTaskOptions.parse(receipt.getJSONObject("opening").toString())
         val options=p.copy(admission.trust).put("compute",false).put("edit",false).put("revision",pin.revision)
-            .put("preservedBaselineSha256",pin.sha)
+        if(receipt.optBoolean("workingK07"))options.put("canonicalRead",JSONObject().put("mode","prefix")
+            .put("sha256",pin.sha).put("bytes",receipt.getLong("bytes")))
+        else options.put("preservedBaselineSha256",pin.sha)
         NexusNativeTaskOptions.applyOpeningGrant(options,admission)
         NativePackage.openEmbedded(target,options.toString(),NexusNativeHost.workspaceLibrary(c)).use{native->
             signal.setOnCancelListener(native::cancel)
