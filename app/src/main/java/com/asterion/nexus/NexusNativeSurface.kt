@@ -477,6 +477,14 @@ internal class NexusNativeSurface(
                     .setData(NexusPrivateReviewSource.uri(activity,sourcePin)).putExtra("project",productionProject))}
             })
         }
+        if(integratedExecutable&&privateReview?.profile=="E07"){
+            val sourcePin=checkNotNull(privateReview)
+            panel.addView(Button(activity).apply{
+                text="Write or revise a document in sections"
+                setOnClickListener{activity.startActivity(Intent(activity,NexusWritingSequenceActivity::class.java)
+                    .setData(NexusPrivateReviewSource.uri(activity,sourcePin)).putExtra("project",productionProject))}
+            })
+        }
         if(integratedExecutable&&privateReview?.profile in setOf("E05","E06")){
             val sourcePin=checkNotNull(privateReview)
             panel.addView(Button(activity).apply{

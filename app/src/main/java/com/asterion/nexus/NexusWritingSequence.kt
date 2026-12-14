@@ -1,0 +1,167 @@
+package com.asterion.nexus
+
+import android.content.Context
+import android.os.CancellationSignal
+import android.util.AtomicFile
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
+import java.security.MessageDigest
+
+/** Reopen exact literals, never re-generate protected work during a selected
+ * correction. A writing draft is not a review witness or canonical memory. */
+internal object NexusWritingSequence {
+    const val SCHEMA="nexus.writing-sequence/1"
+    private val p=NexusCorpusProtocol
+    private val store=NexusIntegratedExecutables
+    data class Plan(val brief:String,val directions:List<String>,val section:Int?,val correction:String){
+        fun body():JSONObject{
+            require(brief.isNotBlank()&&directions.isNotEmpty()&&directions.none{it.isBlank()}){"Add a brief and at least one continuation"}
+            require(if(section==null)correction.isBlank() else section in 1..directions.size+1&&correction.isNotBlank()){
+                "Provide a valid section number and its correction together"
+            }
+            return JSONObject().put("brief",brief).put("directions",JSONArray(directions))
+                .put("section",section).put("correction",correction)
+        }
+    }
+    private fun location(c:Context,pin:NexusPrivateReviewSource.Binding,project:String):File{
+        require(pin.profile=="E07"&&pin.kind=="integrated")
+        val dir=File(c.noBackupFilesDir.canonicalFile,"writing-"+p.digest(pin.sha+"/"+project))
+        require(dir.canonicalFile==dir&&(dir.isDirectory||dir.mkdir()))
+        return dir
+    }
+    fun latest(c:Context,pin:NexusPrivateReviewSource.Binding,project:String):Plan?{
+        val latest=NexusPhoneReview.load(AtomicFile(File(location(c,pin,project),"latest")))?:return null
+        require(latest.getString("schema")==SCHEMA&&latest.getString("project")==project&&latest.getString("executable")==pin.sha)
+        val values=latest.getJSONArray("directions")
+        return Plan(latest.getString("brief"),List(values.length()){values.getString(it)},
+            if(latest.has("section"))latest.getInt("section")else null,latest.getString("correction")).also{it.body()}
+    }
+    fun run(c:Context,pin:NexusPrivateReviewSource.Binding,project:String,plan:Plan,signal:CancellationSignal,
+            progress:(String)->Unit):String=NexusPhoneBudget.exclusive(c,signal){
+        val base=location(c,pin,project)
+        val selected=store.productionKnowledge(c,pin)
+        val knowledge=if(selected!=null&&selected.length()>0)NexusJointActivation.production(c,pin,selected,signal) else JSONArray()
+        val closure=JSONArray()
+        for(i in 0 until knowledge.length()){
+            val source=knowledge.getJSONObject(i)
+            closure.put(JSONObject().apply{
+                for(k in listOf("profile","namespace","revision","sha256","manifestChunk"))put(k,source.getString(k))
+            })
+        }
+        fun current(){
+            signal.throwIfCanceled()
+            require(p.same(store.productionKnowledge(c,pin)?:JSONObject(),selected?:JSONObject())){
+                "The signed writing dependencies changed. Reopen the workspace."
+            }
+        }
+        val max=minOf(NexusCreatorSpans.STORAGE_LIMIT,
+            NexusNativeTaskOptions.positiveInteger(store.retained(c,pin).admission.resources,"output_bytes"))
+        val owner=plan.body().put("schema",SCHEMA).put("project",project).put("executable",pin.sha)
+            .put("revision",pin.revision).put("knowledge",closure)
+        val id=p.digest(owner)
+        require(p.utf8(owner.toString()).size.toLong()<=minOf(max,8L shl 20)){"Split the section plan before saving"}
+        NexusPhoneReview.save(AtomicFile(File(base,"latest")),owner)
+        val receipt=JSONObject().put("schema",SCHEMA).put("plan",id).put("project",project)
+            .put("executable",pin.sha).put("revision",pin.revision).put("maximumTextBytes",max).put("knowledge",closure)
+            .put("qualityAccepted",false).put("canonicalWrite",false)
+        val original=JSONArray()
+        val vm=Runtime.getRuntime()
+        fun admit(bytes:Long){
+            val free=vm.maxMemory()-(vm.totalMemory()-vm.freeMemory())
+            require(bytes in 1..minOf(max,free/12)){"A section exceeds current working memory or the signed output grant"}
+        }
+        fun literal(row:JSONObject):String{
+            val sha=row.getString("literalSha256")
+            require(p.sha.matches(sha))
+            val file=File(base,"$sha.txt")
+            require(file.isFile&&file.canonicalFile==file&&file.length()==row.getLong("bytes"))
+            admit(file.length())
+            return file.readText(Charsets.UTF_8).also{require(p.digest(it)==sha){"A protected section changed"}}
+        }
+        var revised:JSONObject?=null
+        NexusVisualKnowledge.read(c,pin,signal){native->
+            fun render(mode:String,index:Int,direction:String?,opening:String?,previous:String?,draft:String?):JSONObject{
+                NexusPhoneBudget.ready(c,signal)
+                val request=JSONObject().put("method","nativeWritingSection").put("mode",mode).put("expected",pin.revision)
+                    .put("brief",plan.brief).put("direction",direction).put("opening",opening)
+                    .put("previous",previous).put("draft",draft).put("knowledge",knowledge)
+                val key=p.digest(JSONObject().put("schema",SCHEMA).put("section",index).put("request",request))
+                val grant=AtomicFile(File(base,"$key.signed"))
+                val existing=NexusPhoneReview.load(grant)
+                if(existing!=null){
+                    require(existing.getString("owner")==pin.sha&&existing.getString("sectionKey")==key&&
+                        existing.getString("revision")==pin.revision&&existing.getString("schema")=="asterion.writing-section/1")
+                    literal(existing)
+                    return existing
+                }
+                val wire=request.toString()
+                admit(p.utf8(wire).size.toLong())
+                val observed=JSONObject(native.request(wire))
+                require(observed.getString("schema")=="asterion.writing-section/1"&&observed.getString("namespace")==pin.namespace&&
+                    observed.getString("revision")==pin.revision&&!observed.getBoolean("qualityAccepted")&&!observed.getBoolean("canonicalWrite"))
+                val text=observed.remove("text") as String
+                val bytes=p.utf8(text);val digest=observed.getString("literalSha256")
+                require(p.digest(text)==digest&&text.isNotBlank())
+                admit(bytes.size.toLong())
+                val dest=File(base,"$digest.txt")
+                require(dest.canonicalFile==dest)
+                signal.throwIfCanceled()
+                if(!dest.exists()){
+                    require(NexusPhoneBudget.spendable(base)>=bytes.size){"Free storage and resume the same plan"}
+                    val pending=File.createTempFile("section-",null,base)
+                    try{
+                        FileOutputStream(pending).use{it.write(bytes);it.fd.sync()}
+                        require(pending.renameTo(dest))
+                    }finally{pending.delete()}
+                }
+                observed.put("bytes",bytes.size).put("sectionKey",key).put("owner",pin.sha)
+                literal(observed)
+                NexusPhoneReview.save(grant,observed)
+                return observed
+            }
+            for(i in 0..plan.directions.size){
+                progress("Writing section "+(i+1)+" of "+(plan.directions.size+1))
+                val row=if(i==0)render("open",0,null,null,null,null)
+                else render("continue",i,plan.directions[i-1],literal(original.getJSONObject(0)),literal(original.getJSONObject(i-1)),null)
+                original.put(row)
+            }
+            plan.section?.let{section->
+                progress("Revising section $section and checking the untouched passages")
+                val draft=original.getJSONObject(section-1)
+                val revision=render("revise",section-1,plan.correction,null,null,literal(draft))
+                require(revision.getString("literalSha256")!=draft.getString("literalSha256")){"Writing returned the unchanged section. The draft is preserved."}
+                revised=revision
+                receipt.put("revisedSection",section).put("revisionResult",revision)
+            }
+        }
+        current()
+        receipt.put("sections",original)
+        val output=File.createTempFile("document-",null,base)
+        try{
+            val digest=MessageDigest.getInstance("SHA-256")
+            var extent=0L;var complete=true
+            FileOutputStream(output).use{out->
+                fun emit(bytes:ByteArray){
+                    signal.throwIfCanceled()
+                    extent=Math.addExact(extent,bytes.size.toLong())
+                    require(extent<=max&&NexusPhoneBudget.spendable(base)>=extent+bytes.size){"Preserve space for the ordered document and its retained copy"}
+                    digest.update(bytes);out.write(bytes)
+                }
+                for(i in 0 until original.length()){
+                    val section=if(plan.section==i+1)checkNotNull(revised) else original.getJSONObject(i)
+                    complete=complete&&section.getBoolean("complete")
+                    if(i!=0)emit(p.utf8("\n\n"))
+                    emit(p.utf8(literal(section)))
+                }
+                out.fd.sync()
+            }
+            receipt.put("complete",complete).put("literalSha256",p.hex(digest.digest()))
+            current()
+            NexusIntegratedResults.retainWriting(c,pin,output,receipt,signal)
+            "Saved "+original.length()+" sections in Writing results."+
+                if(complete)" The wording still needs your review." else " This draft came from an incomplete search."
+        }finally{output.delete()}
+    }
+}

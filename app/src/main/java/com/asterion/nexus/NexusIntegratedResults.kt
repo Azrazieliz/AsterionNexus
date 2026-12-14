@@ -299,6 +299,8 @@ internal object NexusIntegratedResults {
             val codec=NexusAnimationFrames(layout.getInt("width"),layout.getInt("height"),record.getInt("frames"),record.getInt("fps"))
             return p.integer(record,"maximumApngBytes",1,minOf(codec.limit,NexusCreatorSpans.STORAGE_LIMIT))
         }
+        if(profile=="E07"&&mime=="text/plain"&&record.optString("schema")==NexusWritingSequence.SCHEMA)
+            return p.integer(record,"maximumTextBytes",1,NexusCreatorSpans.STORAGE_LIMIT)
         val wave=(profile=="E05"&&record.optString("schema")=="nexus.sound-arrangement/3")||
             (profile=="E06"&&record.optString("schema")=="nexus.vocal-phrases/1")
         if(wave&&mime=="audio/wav"&&record.has("maximumWaveBytes"))
@@ -351,7 +353,18 @@ internal object NexusIntegratedResults {
         require(record.getString("revision")==pin.revision&&record.getString("executable")==pin.sha)
         val plan=record.getString("plan")
         require(p.sha.matches(plan)&&record.getLong("maximumApngBytes")<=grant(c,pin))
-        val id=UUID.nameUUIDFromBytes(p.utf8("E04/"+pin.sha+"/"+plan)).toString()
+        return retainOrderedStream(c,pin,source,title,record,signal,"apng","image/apng")
+    }
+    fun retainWriting(c:Context,pin:NexusPrivateReviewSource.Binding,source:File,record:JSONObject,signal:CancellationSignal):String{
+        require(pin.kind=="integrated"&&pin.profile=="E07"&&record.getString("schema")==NexusWritingSequence.SCHEMA)
+        require(record.getString("revision")==pin.revision&&record.getString("executable")==pin.sha&&
+            p.sha.matches(record.getString("plan"))&&record.getLong("maximumTextBytes")<=grant(c,pin))
+        val count=record.getJSONArray("sections").length()
+        return retainOrderedStream(c,pin,source,"Document · $count sections",record,signal,"txt","text/plain")
+    }
+    private fun retainOrderedStream(c:Context,pin:NexusPrivateReviewSource.Binding,source:File,title:String,record:JSONObject,
+                                    signal:CancellationSignal,suffix:String,mime:String):String{
+        val id=UUID.nameUUIDFromBytes(p.utf8(pin.profile+"/"+pin.sha+"/"+record.getString("plan"))).toString()
         // The owner of this deterministic ID is serialized by the phone
         // reservation. Recover a sealed result, or park only its unsealed
         // private copy. Never replace a visible result or another producer.
@@ -368,9 +381,10 @@ internal object NexusIntegratedResults {
             val receipt=JSONObject(meta.readText())
             require(receipt.getString("id")==id&&receipt.getString("namespace")==pin.namespace&&
                 receipt.getString("executableSha256")==pin.sha&&p.same(receipt.getJSONObject("nativeResult"),record))
-            val item=readFiles(receipt,id).single{it.profile=="E04"&&it.mime=="image/apng"}
+            val item=readFiles(receipt,id).single{it.profile==pin.profile&&it.mime==mime}
+            if(pin.profile=="E07")require(item.sha==record.getString("literalSha256"))
             verify(resolve(c,uri(c,item)).second,item,signal)
-        }else retainStream(c,pin,source,record,"apng","image/apng",title,signal,id,project=record.getString("project"))
+        }else retainStream(c,pin,source,record,suffix,mime,title,signal,id,project=record.getString("project"))
         return id
     }
     private fun retainStream(c:Context,pin:NexusPrivateReviewSource.Binding,source:File,record:JSONObject,
@@ -406,6 +420,8 @@ internal object NexusIntegratedResults {
             }
             val sha=p.hex(digest.digest())
             require(target.length()==extent&&source.length()==extent)
+            if(pin.profile=="E07"&&record.optString("schema")==NexusWritingSequence.SCHEMA)
+                require(sha==record.getString("literalSha256")){"A Writing section changed during retention"}
             val asset=JSONObject().put("name",title)
                 .put("mime",mime).put("file",target.name).put("bytes",target.length()).put("sha256",sha)
             val receipt=JSONObject().put("schema","nexus.generated-content/1").put("id",id).put("profile",pin.profile)

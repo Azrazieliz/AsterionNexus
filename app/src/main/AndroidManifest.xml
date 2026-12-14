@@ -43,6 +43,7 @@
             android:exported="false"/>
         <activity android:name="com.asterion.nexus.NexusCanvasActivity" android:exported="false"/>
         <activity android:name="com.asterion.nexus.NexusStereoActivity" android:exported="false"/>
+        <activity android:name="com.asterion.nexus.NexusWritingSequenceActivity" android:exported="false"/>
         <activity android:name="com.asterion.nexus.NexusArrangementActivity" android:exported="false"/>
         <activity android:name="com.asterion.nexus.NexusAnimationSequenceActivity" android:exported="false"/>
         <activity android:name="com.asterion.nexus.NexusRegionComparisonActivity" android:exported="false"/>

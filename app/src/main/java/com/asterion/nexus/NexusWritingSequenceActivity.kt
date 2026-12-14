@@ -1,0 +1,87 @@
+package com.asterion.nexus
+
+import android.os.Bundle
+import android.os.CancellationSignal
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.*
+
+class NexusWritingSequenceActivity:ComponentActivity(){
+    override fun onCreate(savedInstanceState:Bundle?){
+        super.onCreate(savedInstanceState)
+        val pin=runCatching{NexusPrivateReviewSource.parse(this,requireNotNull(intent.data))}.getOrNull()
+        if(pin==null||pin.profile!="E07"||pin.kind!="integrated"){finish();return}
+        setContent{NexusSkin{ComposeDocument(pin,intent.getStringExtra("project").orEmpty())}}
+    }
+    @Composable private fun ComposeDocument(pin:NexusPrivateReviewSource.Binding,project:String){
+        val scope=rememberCoroutineScope()
+        var brief by remember{mutableStateOf("")}
+        var sections by remember{mutableStateOf("")}
+        var revise by remember{mutableStateOf("")}
+        var correction by remember{mutableStateOf("")}
+        var status by remember{mutableStateOf("")}
+        var job by remember{mutableStateOf<CancellationSignal?>(null)}
+        var ready by remember{mutableStateOf(false)}
+        val idle=ready&&job==null
+        DisposableEffect(Unit){onDispose{job?.cancel()}}
+        LaunchedEffect(pin.sha,project){
+            try{
+                val last=withContext(Dispatchers.IO){NexusWritingSequence.latest(applicationContext,pin,project)}
+                if(last!=null){
+                    brief=last.brief;sections=last.directions.joinToString("\n")
+                    revise=last.section?.toString().orEmpty();correction=last.correction
+                    status="Last plan restored. Matching completed sections will be reused."
+                }
+            }catch(cancel:CancellationException){throw cancel}
+            catch(_:Exception){status="The previous writing plan could not be verified."}
+            finally{ready=true}
+        }
+        Surface(Modifier.fillMaxSize()){
+            Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(18.dp),
+                verticalArrangement=Arrangement.spacedBy(12.dp)){
+                TextButton(onClick={finish()}){Text("‹  Workspace")}
+                Text("Write in sections",style=MaterialTheme.typography.headlineSmall)
+                Text("Writing · "+pin.revision.take(12)+" · "+if(project.isBlank())"Independent" else "Selected project",
+                    style=MaterialTheme.typography.labelMedium)
+                Text("The brief produces section 1. Add one direction per line for later sections. Each uses the brief and excerpts from the opening and previous section. Only pinned Knowledge is used.")
+                OutlinedTextField(brief,{brief=it},enabled=idle,label={Text("Opening brief")},minLines=2,modifier=Modifier.fillMaxWidth())
+                OutlinedTextField(sections,{sections=it},enabled=idle,label={Text("Continue the document")},minLines=4,modifier=Modifier.fillMaxWidth())
+                HorizontalDivider()
+                Text("Revise one section",style=MaterialTheme.typography.titleMedium)
+                Text("Optional. The whole chosen section must fit its revision request. Other sections keep their exact text. Clear both fields to save the original draft.")
+                OutlinedTextField(revise,{if(it.all(Char::isDigit))revise=it},enabled=idle,label={Text("Section number")},singleLine=true)
+                OutlinedTextField(correction,{correction=it},enabled=idle,label={Text("What should change?")},modifier=Modifier.fillMaxWidth())
+                if(status.isNotBlank())Text(status,color=MaterialTheme.colorScheme.primary)
+                if(job!=null)TextButton(onClick={job?.cancel()}){Text("Stop and keep sections")}
+                else Button(enabled=idle&&brief.isNotBlank()&&sections.isNotBlank(),onClick={
+                    val signal=CancellationSignal()
+                    val plan=NexusWritingSequence.Plan(brief.trim(),sections.lines().map(String::trim).filter(String::isNotEmpty),
+                        if(revise.isBlank())null else revise.toIntOrNull()?:0,correction.trim())
+                    job=signal
+                    scope.launch{
+                        try{
+                            status=withContext(Dispatchers.IO){
+                                NexusWritingSequence.run(applicationContext,pin,project,plan,signal){progress->
+                                    scope.launch{if(job===signal)status=progress}
+                                }
+                            }
+                        }catch(cancel:CancellationException){throw cancel}
+                        catch(e:Exception){status=if(signal.isCanceled)"Stopped. Resume the same plan to reuse completed sections." else e.message?:"Could not complete the document."}
+                        catch(_:LinkageError){status="The matching native Writing runtime is required."}
+                        finally{job=null}
+                    }
+                }){Text("Write or resume")}
+                TextButton(onClick={startActivity(NexusExecutableResultsActivity.intent(this@NexusWritingSequenceActivity,"E07",project))}){
+                    Text("Writing results and export")
+                }
+            }
+        }
+    }
+}
