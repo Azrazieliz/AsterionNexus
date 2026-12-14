@@ -69,6 +69,25 @@ internal object NexusKnowledgeFiles {
         }
     }.sortedWith(compareBy<JSONObject>{it.getString("namespace")}.thenByDescending{it.getBoolean("selected")}.thenByDescending{it.optLong("created")})
 
+    /** Resolve the current selection separately from an immutable locator.
+     * A damaged head cannot be presented as an empty or available selection. */
+    internal fun reviewRow(c:Context,ref:NexusResultIndex.Ref):JSONObject{
+        require(ref.knowledge)
+        val row=resolve(c,ref.id,ref.sha)
+        require(NexusResultIndex.knowledge(row)==ref)
+        val pin=binding(row)
+        file(c,pin)
+        val head=File(folder(c,ref.id),"head.json")
+        val active=if(head.exists()||File(head.path+".bak").exists()){
+            binding(read(head)).also{
+                require(it.namespace==pin.namespace&&it.profile==pin.profile)
+                metadata(c,it)
+            }
+        }else null
+        row.remove("opening") // UI holds no runtime admission data.
+        return row.put("selected",active==pin).put("activeSha",active?.sha?:"")
+    }
+
     internal fun visitReceipts(c:Context,visit:(String,()->JSONObject)->Unit){
         java.nio.file.Files.newDirectoryStream(root(c).toPath()).use{dirs->
             for(path in dirs){

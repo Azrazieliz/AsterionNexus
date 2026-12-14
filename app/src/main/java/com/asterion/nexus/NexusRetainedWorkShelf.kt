@@ -6,6 +6,8 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -17,6 +19,15 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runInterruptible
 
+@Composable internal fun rememberResultCursor(filter:NexusResultIndex.Filter):MutableState<NexusResultIndex.Cursor?>{
+    val scope=remember(filter){filter.scope()}
+    val saver=remember(scope){Saver<MutableState<NexusResultIndex.Cursor?>,String>(
+        save={state->state.value?.encode(scope)},
+        restore={value->mutableStateOf(NexusResultIndex.Cursor.decode(scope,value))}
+    )}
+    return rememberSaveable(scope,saver=saver){mutableStateOf<NexusResultIndex.Cursor?>(null)}
+}
+
 /** Output membership is independent of evidence, original grants and the
  * source inventory. The same receipt opens from Home, Library and Astra. */
 @Composable
@@ -25,8 +36,8 @@ internal fun NexusRetainedWorkShelf(
 ){
     val host=LocalContext.current
     val app=host.applicationContext
-    val pages=remember(filter,epoch){mutableStateListOf<NexusResultIndex.Cursor>()}
-    val after=pages.lastOrNull()
+    var anchor by rememberResultCursor(filter)
+    val after=anchor
     var retry by remember{mutableIntStateOf(0)}
     var error by remember(filter,after,epoch){mutableStateOf(false)}
     var names by remember{mutableStateOf(emptyMap<String,String>())}
@@ -47,13 +58,14 @@ internal fun NexusRetainedWorkShelf(
     Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(4.dp)){
         Row(verticalAlignment=Alignment.CenterVertically){
             Text(title,Modifier.weight(1f),style=MaterialTheme.typography.titleMedium)
-            if(after!=null)TextButton(onClick={pages.removeAt(pages.lastIndex)}){Text("Previous")}
-            shown?.next?.let{next->TextButton(onClick={pages.add(next)}){Text("Next")}}
+            shown?.previous?.let{prior->TextButton(onClick={anchor=prior}){Text("Previous")}}
+            shown?.next?.let{next->TextButton(onClick={anchor=next}){Text("Next")}}
+            if(after!=null&&shown?.previous==null)TextButton(onClick={anchor=null}){Text("Latest")}
         }
         if(error||shown?.incomplete==true){
             Text(if(error)"Saved work is unavailable." else "Some retained references could not be verified.",
                 style=MaterialTheme.typography.bodySmall,color=NexusVisual.error)
-            TextButton(onClick={pages.clear();retry++}){Text("Check again")}
+            TextButton(onClick={anchor=null;retry++}){Text("Check again")}
         }else if(shown==null)LinearProgressIndicator(Modifier.fillMaxWidth())
         else if(shown.items.isEmpty())Text("No matching retained work.",style=MaterialTheme.typography.bodySmall)
         if(shown!=null)key(filter,after){

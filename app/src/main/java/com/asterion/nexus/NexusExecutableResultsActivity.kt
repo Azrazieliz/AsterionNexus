@@ -47,13 +47,21 @@ class NexusExecutableResultsActivity:ComponentActivity(){
             val openedKnowledge=intent.getBooleanExtra("result.knowledge",false)
             var tab by rememberSaveable{mutableStateOf(if(openedKnowledge)"Knowledge" else "Outputs")}
             val list=androidx.compose.foundation.lazy.rememberLazyListState()
-            val cursors=remember(project){mutableStateListOf<NexusResultIndex.Cursor>()}
-            val after=cursors.lastOrNull()
-            var next by remember(project,after,focus){mutableStateOf<NexusResultIndex.Cursor?>(null)}
-            var incomplete by remember(project,after,focus){mutableStateOf(false)}
+            val viewingKnowledge=tab=="Knowledge"
+            val filter=remember(project,profile,viewingKnowledge){NexusResultIndex.Filter(
+                project=project,profile=if(viewingKnowledge)null else profile,
+                mediaOnly=!viewingKnowledge,knowledgeOnly=viewingKnowledge)}
+            var anchor by rememberResultCursor(filter)
+            val after=anchor
+            val focused=focus.takeIf{viewingKnowledge==openedKnowledge}
+            var page by remember(filter,after,focused,tab){mutableStateOf<NexusResultIndex.Page?>(null)}
+            val next=page?.next
+            val previous=page?.previous
+            val incomplete=page?.incomplete==true
             var projects by remember{mutableStateOf(emptyMap<String,String>())}
             var retry by remember{mutableIntStateOf(0)}
-            var loadError by remember{mutableStateOf("")}
+            var loadError by remember(filter,after,focused,tab){mutableStateOf("")}
+            var projectError by remember{mutableStateOf(false)}
             fun projectTitle(id:String?)=when(id){
                 null->"No recorded project"
                 ""->"Independent work"
@@ -67,57 +75,71 @@ class NexusExecutableResultsActivity:ComponentActivity(){
                 comparison=null
             }
             val scope=rememberCoroutineScope()
-            var files by remember(project,after,focus){mutableStateOf<List<NexusIntegratedResults.Saved>?>(null)}
+            val files=page?.items?.mapNotNull{it.media}
             var candidates by remember{mutableStateOf<List<NexusIntegratedExecutables.Revision>>(emptyList())}
-            var knowledge by remember{mutableStateOf<List<org.json.JSONObject>>(emptyList())}
+            var candidateLoading by remember{mutableStateOf(true)}
+            var visibleKnowledge by remember(filter,after,focused,tab){mutableStateOf<List<org.json.JSONObject>>(emptyList())}
             // The picker can outlive the composition. Persist only an exact
             // reference and identity digest, never large native receipt bytes.
             var pending by rememberSaveable{mutableStateOf<String?>(null)}
-            val visibleKnowledge=remember(knowledge,project,focus){knowledge.filter{
-                (project==null||(it.has("project")&&it.getString("project")==project))&&
-                    (focus==null||!openedKnowledge||(it.getString("namespace")==intent.getStringExtra("result.id")&&
-                        it.getString("sha256")==intent.getStringExtra("result.sha")&&
-                        it.getString("revision")==intent.getStringExtra("result.revision")))
-            }}
             var busy by remember{mutableStateOf(false)}
             var exportSignal by remember{mutableStateOf<android.os.CancellationSignal?>(null)}
-            DisposableEffect(profile){onDispose{exportSignal?.cancel()}}
+            var selectionSignal by remember{mutableStateOf<android.os.CancellationSignal?>(null)}
+            DisposableEffect(profile){onDispose{exportSignal?.cancel();selectionSignal?.cancel()}}
             var message by remember{mutableStateOf("")}
-            LaunchedEffect(profile,project,retry,after,focus){
-                files=null;next=null;incomplete=false;loadError=""
+            LaunchedEffect(filter,retry,after,focused,tab){
+                loadError=""
+                if(tab=="Learning"){
+                    candidateLoading=true
+                    try{
+                        candidates=withContext(Dispatchers.IO){NexusIntegratedExecutables.candidates(applicationContext,profile)}
+                    }catch(cancel:kotlinx.coroutines.CancellationException){throw cancel}
+                    catch(_:Exception){loadError="Some learning history could not be opened."}
+                    catch(_:LinkageError){loadError="Native review is unavailable. Saved media remains separate."}
+                    finally{candidateLoading=false}
+                    return@LaunchedEffect
+                }
+                page=null;visibleKnowledge=emptyList()
                 try{
-                    val page=kotlinx.coroutines.runInterruptible(Dispatchers.IO){
-                        if(focus!=null&&!openedKnowledge){
-                            val uri=android.net.Uri.Builder().scheme("content")
-                                .authority(packageName+".generated-content")
-                                .appendPath(profile).appendPath(intent.getStringExtra("result.id"))
-                                .appendPath(intent.getStringExtra("result.asset")).build()
-                            val file=NexusIntegratedResults.resolve(applicationContext,uri).first
-                            val ref=NexusResultIndex.media(file)
-                            require(ref.key==focus&&ref.sha==intent.getStringExtra("result.sha")&&
+                    val (loaded,rows)=kotlinx.coroutines.runInterruptible(Dispatchers.IO){
+                        val found=if(focused!=null){
+                            val id=requireNotNull(intent.getStringExtra("result.id"))
+                            val asset=requireNotNull(intent.getStringExtra("result.asset"))
+                            val ref=if(viewingKnowledge)NexusResultIndex.knowledge(
+                                NexusKnowledgeFiles.resolve(applicationContext,id,asset))
+                            else{
+                                val uri=android.net.Uri.Builder().scheme("content")
+                                    .authority(packageName+".generated-content")
+                                    .appendPath(profile).appendPath(id).appendPath(asset).build()
+                                NexusResultIndex.media(NexusIntegratedResults.resolve(applicationContext,uri).first)
+                            }
+                            require(ref.key==focused&&ref.sha==intent.getStringExtra("result.sha")&&
                                 ref.revision==intent.getStringExtra("result.revision")&&ref.project==selectedProject)
-                            NexusResultIndex.Page(listOf(NexusResultIndex.Item(ref,file)),null,false)
-                        }else NexusResultIndex.page(applicationContext,NexusResultIndex.Filter(
-                            profile=profile,project=project,mediaOnly=true),after)
+                            NexusResultIndex.Page(listOf(NexusResultIndex.resolve(applicationContext,ref)),null,false)
+                        }else NexusResultIndex.page(applicationContext,filter,after,if(viewingKnowledge)8 else 16)
+                        var partial=found.incomplete
+                        val knowledge=if(viewingKnowledge)found.items.mapNotNull{item->
+                            if(Thread.currentThread().isInterrupted)throw java.io.InterruptedIOException()
+                            try{NexusKnowledgeFiles.reviewRow(applicationContext,item.ref)}
+                            catch(cancel:java.io.InterruptedIOException){throw cancel}
+                            catch(_:Exception){partial=true;null}
+                        }else emptyList()
+                        found.copy(incomplete=partial) to knowledge
                     }
-                    files=page.items.mapNotNull{it.media};next=page.next;incomplete=page.incomplete
+                    page=loaded;visibleKnowledge=rows
                 }catch(cancel:kotlinx.coroutines.CancellationException){throw cancel}
-                catch(_:Exception){loadError="Result references unavailable. Refresh to recheck."}
+                catch(_:Exception){loadError=if(focused==null)"Result references unavailable. Refresh to recheck."
+                    else "The selected revision is unavailable. No other result was opened."}
             }
             LaunchedEffect(profile,retry){
+                projectError=false
                 try{
                     projects=withContext(Dispatchers.IO){
                         com.asterion.art.creation.DurableWorkspace(java.io.File(filesDir,"art-reconstruction-v1"))
                             .projects().associate{it.id to it.name}
                     }
                 }catch(cancel:kotlinx.coroutines.CancellationException){throw cancel}
-                catch(_:Exception){loadError="Result or project references unavailable. Retry to recheck."}
-                try{
-                    if(profile=="E09")knowledge=withContext(Dispatchers.IO){NexusKnowledgeFiles.history(applicationContext)}
-                    candidates=withContext(Dispatchers.IO){NexusIntegratedExecutables.candidates(applicationContext,profile)}
-                }catch(cancel:kotlinx.coroutines.CancellationException){throw cancel}
-                catch(_:Exception){loadError="Some Knowledge or learning history could not be opened."}
-                catch(_:LinkageError){loadError="Native review is unavailable. You can still open saved media."}
+                catch(_:Exception){projectError=true}
             }
             val destination=rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()){result->
                 val selection=pending;pending=null
@@ -177,11 +199,13 @@ class NexusExecutableResultsActivity:ComponentActivity(){
                     TextButton(onClick={finish()}){Text("‹  Back")}
                     Text(NexusInitialBaselines.profiles.getValue(profile),style=MaterialTheme.typography.titleMedium,
                         maxLines=2,overflow=TextOverflow.Ellipsis,modifier=Modifier.weight(1f))
-                    TextButton(enabled=!busy&&pending==null,onClick={retry++}){Text("Refresh")}
+                    TextButton(enabled=!busy&&pending==null,onClick={anchor=null;retry++;scope.launch{list.scrollToItem(0)}}){Text("Refresh")}
                 }
                 if(message.isNotEmpty())Text(message,Modifier.padding(horizontal=16.dp),style=MaterialTheme.typography.bodyMedium)
                 if(loadError.isNotEmpty())Text(loadError,Modifier.padding(horizontal=16.dp),color=NexusVisual.error)
-                if(files==null&&loadError.isEmpty()||busy)LinearProgressIndicator(Modifier.fillMaxWidth())
+                if(busy||loadError.isEmpty()&&(if(tab=="Learning")candidateLoading else page==null))
+                    LinearProgressIndicator(Modifier.fillMaxWidth())
+                selectionSignal?.let{signal->TextButton(onClick={signal.cancel()}){Text("Stop revision check")}}
                 exportSignal?.let{signal->TextButton(onClick={signal.cancel()}){Text("Stop export")}}
                 Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal=12.dp),
                     horizontalArrangement=Arrangement.spacedBy(8.dp)){
@@ -192,11 +216,12 @@ class NexusExecutableResultsActivity:ComponentActivity(){
                 LazyColumn(Modifier.weight(1f).fillMaxWidth(),state=list,contentPadding=PaddingValues(16.dp),
                     verticalArrangement=Arrangement.spacedBy(12.dp)){
                     item(key="scope"){
+                        if(projectError)Text("Project names unavailable. Refresh to recheck.",color=NexusVisual.error)
                         if(tab=="Learning")Text("Revisions of the permanent intelligence, shared across projects.",
                             style=MaterialTheme.typography.bodySmall)
                         else{
                             Text(if(project==null)"All retained projects" else projectTitle(project),style=MaterialTheme.typography.titleLarge)
-                            if(focus!=null)TextButton(enabled=!busy&&pending==null,onClick={focus=null;cursors.clear()}){
+                            if(focus!=null)TextButton(enabled=!busy&&pending==null,onClick={focus=null;anchor=null}){
                                 Text("Browse other results")
                             }
                             if(selectedProject!=null&&focus==null)TextButton(enabled=!busy&&pending==null,onClick={allProjects=!allProjects}){
@@ -207,18 +232,18 @@ class NexusExecutableResultsActivity:ComponentActivity(){
                                     color=NexusVisual.accent)
                                 TextButton(onClick={reference=null;comparison=null}){Text("Clear reference")}
                             }
-                            if(tab=="Outputs"&&incomplete)Text("Some retained references could not be verified.",color=NexusVisual.error)
-                            if(tab=="Outputs"&&after!=null)TextButton(onClick={cursors.removeAt(cursors.lastIndex)}){
+                            if(incomplete)Text("Some retained references could not be verified.",color=NexusVisual.error)
+                            if(previous!=null)TextButton(onClick={anchor=previous;scope.launch{list.scrollToItem(0)}}){
                                 Text("Newer results")
                             }
-                            if(files!=null&&!incomplete&&loadError.isBlank()&&tab=="Outputs"&&files?.isEmpty()==true)
+                            if(files!=null&&!incomplete&&loadError.isBlank()&&tab=="Outputs"&&files.isEmpty())
                                 Text("No retained outputs here yet.")
-                            if(files!=null&&loadError.isBlank()&&tab=="Knowledge"&&visibleKnowledge.isEmpty())
+                            if(page!=null&&!incomplete&&loadError.isBlank()&&tab=="Knowledge"&&visibleKnowledge.isEmpty())
                                 Text(if(focus!=null)"The selected Knowledge revision is unavailable." else "No Knowledge revisions here yet.")
                         }
                     }
-                    if(tab=="Learning"&&candidates.isEmpty())item{NexusEditionHistory(profile,candidates.size)}
-                    if(tab=="Learning")
+                    if(tab=="Learning"&&!candidateLoading&&loadError.isBlank()&&candidates.isEmpty())item{NexusEditionHistory(profile,candidates.size)}
+                    if(tab=="Learning"&&!candidateLoading&&loadError.isBlank())
                     items(candidates,key={it.binding.sha}){candidate->
                         HorizontalDivider()
                         Text("Learned candidate",style=MaterialTheme.typography.titleMedium)
@@ -232,44 +257,44 @@ class NexusExecutableResultsActivity:ComponentActivity(){
                                 .putExtra("title","Trial "+NexusInitialBaselines.profiles.getValue(profile)))
                         }){Text("Try learned candidate")}
                     }
-                    if(tab=="Knowledge")items(visibleKnowledge,key={it.getString("namespace")+it.getString("revision")}){row->
+                    if(tab=="Knowledge")items(visibleKnowledge,key={it.getString("namespace")+it.getString("sha256")}){row->
                         HorizontalDivider()
                         Text(NexusInitialBaselines.profiles.getValue(row.getString("profile"))+" Knowledge",
                             style=MaterialTheme.typography.titleMedium)
                         Text(NexusVisualKnowledge.label(row))
                         Text(projectTitle(row.opt("project") as? String),style=MaterialTheme.typography.bodySmall)
                         val digest=row.getString("sha256")
-                        val pins=row.optJSONArray("pins")
-                        if(pins!=null)for(i in 0 until pins.length()){
-                            val parent=pins.getJSONObject(i)
-                            Text("Uses "+parent.getString("profile")+" · "+parent.getString("revision").take(12))
-                        }
-                        val consumers=knowledge.filter{candidate->
-                            val used=candidate.optJSONArray("pins")
-                            used!=null&&(0 until used.length()).any{used.getJSONObject(it).getString("sha256")==digest}
-                        }
-                        if(consumers.isNotEmpty())Text("Pinned by "+consumers.joinToString{NexusVisualKnowledge.label(it)})
-                        if(row.getBoolean("selected"))Text("Selected · quality pending review")
+                        KnowledgeRevisionLinks(row,enabled=!busy&&pending==null)
+                        if(row.getString("profile")=="K07"){
+                            Text("Retained machine interface · not the active writer selection.",style=MaterialTheme.typography.bodySmall)
+                            TextButton(enabled=!busy&&pending==null,onClick={
+                                startActivity(Intent(this@NexusExecutableResultsActivity,NexusNativeMigrationActivity::class.java))
+                            }){Text("Review K07 authority")}
+                        }else if(row.getBoolean("selected"))Text("Selected · quality pending review")
                         else{
                             val successor=row.optString("previousSha").isNotEmpty()&&row.optString("previousSha")==row.getString("activeSha")
                             Text(if(successor)"Successor awaiting selection" else "Retained revision")
                             Text("Switching preserves other revisions and their exact dependencies.")
                             OutlinedButton(enabled=!busy,onClick={
                                 busy=true
+                                val signal=android.os.CancellationSignal()
+                                selectionSignal=signal
                                 scope.launch{
                                     try{
-                                        knowledge=withContext(Dispatchers.IO){
-                                            NexusKnowledgeFiles.select(applicationContext,row,row.getString("activeSha"),android.os.CancellationSignal())
-                                            NexusKnowledgeFiles.history(applicationContext)
+                                        withContext(Dispatchers.IO){
+                                            NexusKnowledgeFiles.select(applicationContext,row,row.getString("activeSha"),signal)
                                         }
                                         message="Selected revision "+row.getString("revision").take(12)
-                                    }catch(e:Exception){message=e.message?:"Cannot select revision"}
+                                        retry++
+                                    }catch(cancel:kotlinx.coroutines.CancellationException){throw cancel}
+                                    catch(_:Exception){message=if(signal.isCanceled)"Revision check stopped. Refresh to confirm the selected edition."
+                                        else "Could not select this revision. Refresh and inspect its dependencies."}
                                     catch(_:LinkageError){message="Native runtime unavailable"}
-                                    finally{busy=false}
+                                    finally{selectionSignal=null;busy=false}
                                 }
                             }){Text(if(successor)"Use successor" else "Restore this revision")}
                         }
-                        TextButton(enabled=!busy,onClick={
+                        if(row.getString("profile")!="K07")TextButton(enabled=!busy&&pending==null,onClick={
                             busy=true
                             scope.launch{
                                 try{
@@ -334,8 +359,8 @@ class NexusExecutableResultsActivity:ComponentActivity(){
                         }
                     }
                     val further=next
-                    if(tab=="Outputs"&&further!=null)item(key="more-results"){
-                        TextButton(onClick={cursors.add(further);scope.launch{list.scrollToItem(0)}}){Text("Earlier results")}
+                    if(tab!="Learning"&&further!=null)item(key="more-results"){
+                        TextButton(onClick={anchor=further;scope.launch{list.scrollToItem(0)}}){Text("Earlier results")}
                     }
                 }
             }
