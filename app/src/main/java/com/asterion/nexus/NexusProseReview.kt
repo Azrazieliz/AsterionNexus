@@ -149,6 +149,19 @@ internal object NexusProseReview {
             }
         }
 
+        /** Read-only ordered evidence for one reopened book member. No
+         * inference, cache updates or all-book passage materialization. */
+        fun <T> readWording(name:String,inspect:(()->String?)->T):T {
+            current()
+            return db.rawQuery("""SELECT s.english FROM prose_segments s
+                JOIN prose_parts p ON p.run=s.run AND p.part=s.part
+                WHERE s.run=? AND s.member=? ORDER BY s.part,s.sequence""",arrayOf(run,name)).use { row->
+                val evidence=inspect { if(row.moveToNext())row.getString(0) else null }
+                check(!row.moveToNext()){"The chapter readback did not consume all captured wording."}
+                evidence
+            }
+        }
+
         override fun close()=helper.close()
     }
 

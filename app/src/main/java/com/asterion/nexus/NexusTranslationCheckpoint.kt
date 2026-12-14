@@ -125,6 +125,12 @@ internal object NexusTranslationCheckpoint {
         }
         input.use{verifyAndCopy(id.index,it,out,row.getLong("bytes"),row.getString("sha256"),stop)}
     }
+    /** Compare the bytes decoded from a finished container to the same
+     * retained proof used during assembly, not just its ZIP header. */
+    fun readback(work:File,id:Identity,input:InputStream,stop:()->Boolean) {
+        val row=proof(work,id)
+        verifyAndCopy(id.index,input,discard,row.getLong("bytes"),row.getString("sha256"),stop)
+    }
     internal fun verifyAndCopy(index:Int,input:InputStream,out:OutputStream,expected:Long,sha:String,stop:()->Boolean){
         val digest=MessageDigest.getInstance("SHA-256")
         val buffer=ByteArray(65536)

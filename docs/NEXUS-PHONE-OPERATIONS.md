@@ -332,3 +332,23 @@ improvements, restore or revoke the latest while a form is open, remove an
 older Knowledge dependency, interrupt the pointer transaction, submit an
 unsupported edit through every deep link, observe the selected producer
 and compare actual bytes. No runtime result is asserted.
+
+### Guided entry for the independent evaluator
+
+Open **Results → Learning → Independent qualification** on the selected
+trial. Choose the single capability or the listed production conditions.
+Add cases, one family at a time; each form asks only for that condition's
+fields. For media, select each original directly, including both sides of
+a protected edit. Each reference is streamed into a private SHA-256 on
+selection, and its actual bytes and filename are checked again when the
+original sealed parser takes custody. No file grant is persisted for this
+draft. No model answer, placeholder reference, automatic truth or suggested
+relation is used. A private in-memory draft can survive rotation, not process
+death. Existing case sheet import is optional. Review/edit entries before
+freezing. Once approved and signed, resume from the sealed operation only.
+
+Pending checks: all forms including accessibility and camera paging,
+changed provider bytes under the same name, exchanged BEFORE/AFTER, retries
+across rotation and process death before/after signature, and equality of
+the guided and existing sheet path for the same independent inputs. Source
+tests are authored only; no execution or personal material was used.

@@ -9,12 +9,12 @@ import com.azrael.pixivdumpsync.RegistrationMedia
 
 data class Video(val id: Long, val url: String, val title: String, val status: String, val progress: Int, val savedUri: String?, val error: String?, val watchId: Long, val updated: Long = 0L, val lease:Long=0L)
 
-class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", null, 5) {
+class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", null, 6) {
     private val appContext = context.applicationContext
     init { setWriteAheadLoggingEnabled(true) }
     private val staleLeaseMs=90_000L
     override fun onCreate(db: SQLiteDatabase) {
-        db.execSQL("CREATE TABLE watches(id INTEGER PRIMARY KEY, address TEXT UNIQUE NOT NULL, label TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, last_check INTEGER NOT NULL DEFAULT 0, error TEXT, cursor TEXT, backfill_complete INTEGER NOT NULL DEFAULT 0)")
+        db.execSQL("CREATE TABLE watches(id INTEGER PRIMARY KEY, address TEXT UNIQUE NOT NULL, label TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, last_check INTEGER NOT NULL DEFAULT 0, error TEXT, cursor TEXT, backfill_complete INTEGER NOT NULL DEFAULT 0, revision TEXT NOT NULL)")
         db.execSQL("CREATE TABLE videos(id INTEGER PRIMARY KEY, url TEXT UNIQUE NOT NULL, title TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'queued', progress INTEGER NOT NULL DEFAULT 0, saved_uri TEXT, error TEXT, watch_id INTEGER NOT NULL DEFAULT 0, updated INTEGER NOT NULL DEFAULT 0, attempts INTEGER NOT NULL DEFAULT 0, retry_after INTEGER NOT NULL DEFAULT 0, request_origin TEXT NOT NULL DEFAULT 'user', lease INTEGER NOT NULL DEFAULT 0, heartbeat_at INTEGER NOT NULL DEFAULT 0)")
         db.execSQL("CREATE INDEX video_queue ON videos(state, updated)")
     }
@@ -41,12 +41,19 @@ class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", n
             db.execSQL("ALTER TABLE videos ADD COLUMN lease INTEGER NOT NULL DEFAULT 0")
             db.execSQL("ALTER TABLE videos ADD COLUMN heartbeat_at INTEGER NOT NULL DEFAULT 0")
         }
+        if(oldVersion<6){
+            // Preserve saved watches, successful items, pauses and partials.
+            // A deleted/re-added row must never accept a stale page result.
+            db.execSQL("ALTER TABLE watches ADD COLUMN revision TEXT NOT NULL DEFAULT ''")
+            db.execSQL("UPDATE watches SET revision=hex(randomblob(16))")
+        }
     }
     fun addWatch(address: String, label: String = address): Boolean {
         val normalized = address.trim()
         if (!WebDiscovery.isUrl(normalized) || RegistrationMedia.legacyPhotoWatch(normalized)) return false
         val row = ContentValues().apply {
             put("address", normalized); put("label", label.take(120))
+            put("revision",java.util.UUID.randomUUID().toString())
         }
         return writableDatabase.insertWithOnConflict("watches", null, row, SQLiteDatabase.CONFLICT_IGNORE) != -1L
     }
@@ -64,12 +71,12 @@ class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", n
                 val existing=db.rawQuery("SELECT id FROM watches WHERE address=?",
                     arrayOf(newUrl)).use{if(it.moveToFirst())it.getLong(0)else null}
                 if(existing==null){
-                    db.execSQL("UPDATE watches SET address=? WHERE id=?",
+                    db.execSQL("UPDATE watches SET address=?,revision=hex(randomblob(16)) WHERE id=?",
                         arrayOf(newUrl,old))
                 }else{
                     db.execSQL("UPDATE videos SET watch_id=? WHERE watch_id=?",
                         arrayOf(existing,old))
-                    db.execSQL("""UPDATE watches SET
+                    db.execSQL("""UPDATE watches SET revision=hex(randomblob(16)),
                         enabled=MAX(enabled,(SELECT enabled FROM watches WHERE id=?)),
                         last_check=MAX(last_check,(SELECT last_check FROM watches WHERE id=?)),
                         cursor=COALESCE(cursor,(SELECT cursor FROM watches WHERE id=?)),
@@ -84,7 +91,7 @@ class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", n
         }finally{db.endTransaction()}
     }
     fun resetWatchBackfill(id:Long){
-        writableDatabase.execSQL("UPDATE watches SET last_check=0,error=NULL,cursor=NULL,backfill_complete=0 WHERE id=?",arrayOf(id))
+        writableDatabase.execSQL("UPDATE watches SET revision=hex(randomblob(16)),last_check=0,error=NULL,cursor=NULL,backfill_complete=0 WHERE id=?",arrayOf(id))
     }
     fun removeWatch(id: Long) { writableDatabase.delete("watches", "id=?", arrayOf("$id")) }
     /** Preserve video history and completed originals; suspend every pending
@@ -115,18 +122,19 @@ class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", n
         return pending.size
     }
     fun enableWatch(id: Long, enabled: Boolean) {
-        writableDatabase.update("watches", ContentValues().apply { put("enabled", if(enabled) 1 else 0) }, "id=?", arrayOf("$id"))
+        val value=if(enabled)1 else 0
+        writableDatabase.execSQL("UPDATE watches SET enabled=?,revision=hex(randomblob(16)) WHERE id=? AND enabled<>?",
+            arrayOf(value,id,value))
     }
-    /** Bounded, stable page for the monitored-source panel only. Workers
-     * continue to use their complete listWatches contract. */
+    /** Stable monitor and scheduler page, including paused watches. */
     internal fun watchPage(afterId:Long,limit:Int=25):List<Watch> =
         videoWatchPage(afterId,limit){after,count->
             readableDatabase.rawQuery(
-                "SELECT id,address,label,enabled,last_check,error,cursor,backfill_complete FROM watches "+
+                "SELECT id,address,label,enabled,last_check,error,cursor,backfill_complete,revision FROM watches "+
                     "WHERE id>? ORDER BY id LIMIT ?",arrayOf(after.toString(),count.toString())).use{cursor->
                 buildList{
                     while(cursor.moveToNext())add(Watch(cursor.getLong(0),cursor.getString(1),cursor.getString(2),
-                        cursor.getInt(3)==1,cursor.getLong(4),cursor.getString(5),cursor.getString(6),cursor.getInt(7)==1))
+                        cursor.getInt(3)==1,cursor.getLong(4),cursor.getString(5),cursor.getString(6),cursor.getInt(7)==1,cursor.getString(8)))
                 }
             }
         }
@@ -137,8 +145,7 @@ class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", n
         val db=writableDatabase
         db.beginTransactionNonExclusive()
         try{
-            val same=db.rawQuery("SELECT 1 FROM watches WHERE id=? AND address=? AND enabled=?",
-                arrayOf(expected.id.toString(),expected.address,if(expected.enabled)"1" else "0")).use{it.moveToFirst()}
+            val same=watchCurrent(expected)
             if(!same)return false
             change(expected.id)
             db.setTransactionSuccessful()
@@ -147,11 +154,11 @@ class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", n
     }
     fun listWatches(): List<Watch> {
         val out = ArrayList<Watch>()
-        readableDatabase.rawQuery("SELECT id,address,label,enabled,last_check,error,cursor,backfill_complete FROM watches ORDER BY id", null).use { c ->
+        readableDatabase.rawQuery("SELECT id,address,label,enabled,last_check,error,cursor,backfill_complete,revision FROM watches ORDER BY id", null).use { c ->
             while(c.moveToNext()){
                 val address=c.getString(1)
                 if(RegistrationMedia.legacyPhotoWatch(address))continue
-                out += Watch(c.getLong(0), address, c.getString(2), c.getInt(3)==1, c.getLong(4), c.getString(5),c.getString(6),c.getInt(7)==1)
+                out += Watch(c.getLong(0), address, c.getString(2), c.getInt(3)==1, c.getLong(4), c.getString(5),c.getString(6),c.getInt(7)==1,c.getString(8))
             }
         }
         return out
@@ -162,12 +169,24 @@ class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", n
             if(error==null) putNull("error") else put("error", error.take(300))
         }, "id=?", arrayOf("$id"))
     }
-    fun setBackfill(id:Long,cursor:String?,complete:Boolean){
-        val v=ContentValues().apply{
-            if(cursor==null)putNull("cursor") else put("cursor",cursor)
+    private fun watchArgs(expected:Watch)=arrayOf(expected.id.toString(),expected.address,
+        if(expected.enabled)"1" else "0",expected.revision)
+    private val watchWhere="id=? AND address=? AND enabled=? AND revision=?"
+    internal fun watchCurrent(expected:Watch)=readableDatabase.rawQuery(
+        "SELECT 1 FROM watches WHERE "+watchWhere,watchArgs(expected)).use{it.moveToFirst()}
+
+    /** The canonical catalogue transaction owns the cursor. Mirror it only
+     * after the catalogue rows and visited-page receipt have committed. */
+    internal fun projectWatch(expected:Watch,cursor:String?,complete:Boolean,error:String?):Watch?{
+        val next=expected.copy(lastCheck=System.currentTimeMillis(),cursor=cursor,
+            backfillComplete=complete,error=error?.take(300),revision=java.util.UUID.randomUUID().toString())
+        val values=ContentValues().apply{
+            put("revision",next.revision);put("last_check",next.lastCheck)
+            if(next.error==null)putNull("error") else put("error",next.error)
+            if(cursor==null)putNull("cursor")else put("cursor",cursor)
             put("backfill_complete",if(complete)1 else 0)
         }
-        writableDatabase.update("watches",v,"id=?",arrayOf("$id"))
+        return next.takeIf{writableDatabase.update("watches",values,watchWhere,watchArgs(expected))==1}
     }
     fun addVideo(url: String, title: String = url, watchId: Long = 0,
                  origin:String=if(watchId==0L)"user" else "website"): Boolean {

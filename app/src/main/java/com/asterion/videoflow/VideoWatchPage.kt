@@ -2,7 +2,7 @@ package com.asterion.videoflow
 
 import com.azrael.pixivdumpsync.RegistrationMedia
 
-data class Watch(val id: Long, val address: String, val label: String, val enabled: Boolean, val lastCheck: Long, val error: String?, val cursor: String? = null, val backfillComplete:Boolean=false)
+data class Watch(val id: Long, val address: String, val label: String, val enabled: Boolean, val lastCheck: Long, val error: String?, val cursor: String? = null, val backfillComplete:Boolean=false, val revision:String="")
 
 /** Legacy rows are preserved for rollback, including id/last check/cursor and
  * historical video links. Filter while reading, not after truncating: a page

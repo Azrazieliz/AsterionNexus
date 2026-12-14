@@ -887,16 +887,36 @@ class SourceIndexDb(context:Context):
         DownloadStateSignals.catalogChanged(signalContext)
         return 1
     }
-    fun sources():List<IndexedSource>{
+    fun sources():List<IndexedSource> = readSources(null)
+    internal fun exactSource(address:String):IndexedSource?=readSources(address).singleOrNull()
+    private fun readSources(address:String?):List<IndexedSource>{
         val out=ArrayList<IndexedSource>()
         readableDatabase.rawQuery("SELECT url,name,area,enabled,cursor,last_check,error,"+
                 "discovered,adapter,history_complete,history_epoch,"+moduleExpression+
-                " FROM sources ORDER BY name COLLATE NOCASE",null).use{c->
+                " FROM sources "+(if(address==null)"ORDER BY name COLLATE NOCASE" else "WHERE url=?"),
+                address?.let{arrayOf(it)}).use{c->
             while(c.moveToNext())out+=IndexedSource(c.getString(0),c.getString(1),
                 c.getString(2),c.getInt(3)==1,c.getString(4),c.getLong(5),
                 c.getString(6),c.getInt(7),c.getString(8),c.getInt(9)==1,c.getLong(10),c.getString(11))
         }
         return out
+    }
+    internal fun retainVideoWatch(url:String,name:String,area:String,enabled:Boolean):IndexedSource{
+        require(area in setOf("ADULT","HENTAI","VIDEOS","CREATORS") &&
+            SourceIndexParser.safe(url)&&!ProviderRetirement.isRetired(url))
+        writableDatabase.insertWithOnConflict("sources",null,ContentValues().apply{
+            put("url",url);put("name",name);put("area",area);put("adapter","native")
+            put("enabled",if(enabled)1 else 0)
+        },SQLiteDatabase.CONFLICT_IGNORE)
+        return checkNotNull(exactSource(url)){"Video registration could not be retained"}
+    }
+    internal fun videoPageFailure(source:IndexedSource,reason:String){
+        val changed=writableDatabase.update("sources",ContentValues().apply{
+            put("last_check",System.currentTimeMillis());put("error",reason.take(280))
+        },"url=? AND area=? AND adapter=? AND history_epoch=? AND COALESCE(cursor,'')=? AND history_complete=?",
+            arrayOf(source.url,source.area,source.adapter,source.historyEpoch.toString(),
+                source.cursor.orEmpty(),if(source.historyComplete)"1" else "0"))
+        if(changed==1)DownloadStateSignals.catalogChanged(signalContext)
     }
     fun upsert(item:IndexedItem):Boolean {
         val inserted=upsertRow(writableDatabase,item)
@@ -931,6 +951,10 @@ class SourceIndexDb(context:Context):
         return inserted
     }
 
+    internal fun visitedListing(source:String,page:String):Boolean=readableDatabase.rawQuery(
+        "SELECT 1 FROM adaptive_history_pages WHERE source=? AND page=?",arrayOf(source,page)
+    ).use{it.moveToFirst()}
+
     /** Commit catalogue rows and the exact next history cursor together.
      * A stale fetch following a reset or another worker cannot advance it. */
     internal fun commitListingPage(source:IndexedSource,items:List<IndexedItem>,
@@ -962,7 +986,10 @@ class SourceIndexDb(context:Context):
                 }
             }
             var fresh=0
-            for(item in items){if(!active())return false;if(upsertRow(db,item))fresh++}
+            for((position,item) in items.withIndex()){
+                if(position%32==0&&!active())return false
+                if(upsertRow(db,item))fresh++
+            }
             db.execSQL("UPDATE sources SET discovered=discovered+?,last_check=? WHERE url=?",
                 arrayOf(fresh,System.currentTimeMillis(),source.url))
             if(step!=null){

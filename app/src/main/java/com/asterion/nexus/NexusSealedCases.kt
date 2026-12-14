@@ -44,7 +44,7 @@ internal object NexusSealedCases {
         }
     }
 
-    private fun documentName(c: Context, uri: Uri): String {
+    internal fun documentName(c: Context, uri: Uri): String {
         require(uri.scheme == "content") { "Select references with the Android document picker" }
         return c.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null).use { cursor ->
             require(cursor != null && cursor.moveToFirst() && !cursor.isNull(0)) { "Reference has no filename" }
@@ -240,16 +240,17 @@ internal object NexusSealedCases {
 
     private data class Case(val row: JSONObject, val filename: String?, val before:String?=null)
 
-    fun originals(c: Context, profile: String, text: String, files: List<Uri>, signal: CancellationSignal, whole: Boolean = false): JSONArray {
-        require(p.utf8(text).size <= MIB)
-        val filesByName = mutableMapOf<String, Uri>()
-        val canvas = whole && profile in setOf("E01","E02")
-        val needsMedia = profile in withMedia || (whole && profile == "E04")
-        require(needsMedia || files.isEmpty())
-        for (uri in files) {
-            signal.throwIfCanceled()
-            require(filesByName.put(documentName(c, uri), uri) == null) { "Choose references with distinct filenames" }
-        }
+    private data class Sheet(val parsed:List<Case>,val families:Set<String>,val speech:Boolean,val singing:Boolean,val relational:Boolean)
+
+    /** Form feedback uses exactly the same decoder as final intake. This
+     * function alone can neither allocate evidence nor waive group checks. */
+    internal fun validateEntry(profile:String,whole:Boolean,line:String){
+        parse(profile,whole,line,null).parsed.single()
+    }
+
+    private fun parse(profile:String,whole:Boolean,text:String,signal:CancellationSignal?):Sheet{
+        val canvas=whole&&profile in setOf("E01","E02")
+        val needsMedia=profile in withMedia||(whole&&profile=="E04")
         val families = mutableSetOf<String>()
         val instructions = mutableSetOf<String>()
         var speech = false
@@ -257,7 +258,7 @@ internal object NexusSealedCases {
         var relational = false
         val parsed = mutableListOf<Case>()
         for (line in text.lineSequence().filter { it.isNotBlank() }) {
-            signal.throwIfCanceled()
+            signal?.throwIfCanceled()
             val columns = line.split('\t').map(::normalized)
             val utterance = if(whole)requiredText(columns.getOrElse(1){""},MIB.toInt())else null
             val f = if(utterance==null)columns else columns.filterIndexed{index,_->index!=1}
@@ -371,6 +372,21 @@ internal object NexusSealedCases {
             parsed.add(Case(row, if (needsMedia) requiredText(f.last(), 254) else null,
                 if(canvas&&f.size==7)requiredText(f[3],254) else null))
         }
+        return Sheet(parsed,families,speech,singing,relational)
+    }
+
+    fun originals(c: Context, profile: String, text: String, files: List<Uri>, signal: CancellationSignal, whole: Boolean = false,
+                  chosen:Map<String,String>?=null): JSONArray {
+        require(p.utf8(text).size <= MIB)
+        val filesByName = mutableMapOf<String, Uri>()
+        val canvas = whole && profile in setOf("E01","E02")
+        val needsMedia = profile in withMedia || (whole && profile == "E04")
+        require(needsMedia || files.isEmpty())
+        for (uri in files) {
+            signal.throwIfCanceled()
+            require(filesByName.put(documentName(c, uri), uri) == null) { "Choose references with distinct filenames" }
+        }
+        val (parsed,families,speech,singing,relational)=parse(profile,whole,text,signal)
         require(families.size >= 12) { "Include at least 12 independent families. This is the intake minimum, not a qualification guarantee." }
         require(profile != "E06" || (speech && singing)) { "Include both speech and singing" }
         require(profile != "E09" || relational) { "Include a relational assertion" }
@@ -379,6 +395,12 @@ internal object NexusSealedCases {
             "Select each named file once. Edits require both a BEFORE and an AFTER file."
         }
 
+        if(chosen!=null)require(chosen.keys==used.toSet()&&chosen.values.all{p.sha.matches(it)}){
+            "The selected filenames changed. Choose the affected references again."
+        }
+        fun same(name:String,digest:String){
+            require(chosen==null||chosen[name]==digest){"Reference changed since selection: "+name+". Pick it again."}
+        }
         val rows = JSONArray()
         val originalHashes = mutableSetOf<String>()
         val projectionHashes = mutableSetOf<String>()
@@ -393,6 +415,7 @@ internal object NexusSealedCases {
                         val after=canvasOriginal(c,checkNotNull(dir),uri,plan,signal)
                         if(before!=null){
                             val original=canvasOriginal(c,checkNotNull(dir),filesByName.getValue(before),plan,signal)
+                            same(before,original.getString("sha256"))
                             require(originalHashes.add(original.getString("sha256"))&&original.getString("raw")!=after.getString("raw")){
                                 "Use distinct original files with a visible correction"
                             }
@@ -421,6 +444,7 @@ internal object NexusSealedCases {
                     row.put("pcmBytes", samples.getJSONArray("shape").getLong(2)*4L)
                     digest to JSONObject().put("target", samples)
                 }
+                same(filename,source)
                 require(originalHashes.add(source)) { "A reference file is duplicated" }
                 require(projectionHashes.add(p.digest(projection.toString()))) { "Two references have identical observations" }
                 val media = persist(checkNotNull(dir), projection, signal)

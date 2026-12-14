@@ -343,116 +343,18 @@ object VideoEngine {
                 // not block the foreground download queue in this worker.
                 // Independent per-provider discovery agents run concurrently.
                 // Downloads still use their durable shared queue to avoid OOM.
-                val eligible=db.listWatches().filter {
-                    val chosen=targetHost!=null &&
-                        com.azrael.pixivdumpsync.SiteControls.key(it.address)==targetHost
-                    chosen || (targetHost==null && it.enabled &&
-                        com.azrael.pixivdumpsync.SiteControls.sync(context,it.address))
-                }
-                val selectedWatches=if(targetHost!=null || eligible.size<=6)eligible else {
-                    val progress=context.getSharedPreferences("asterion_video_scan_rotation",0)
-                    val index=progress.getInt("cursor",0).coerceAtLeast(0)%eligible.size
-                    progress.edit().putInt("cursor",(index+6)%eligible.size).apply()
-                    (0 until 6).map{eligible[(index+it)%eligible.size]}
-                }
+                val selectedWatches=VideoCatalogScan.batch(context,db,targetHost)
                 selectedWatches.forEach{selected->
                     // Per-provider discovery owns its own DB connection. The
                     // transfer worker no longer waits on slow/blocked sites.
                     com.azrael.pixivdumpsync.BackfillAgents.submit(
                         context,"videoflow:"+selected.address){
-                        VideoDb(context).use{db->
-                        for(watch in listOf(selected)){
-                    if(!com.azrael.pixivdumpsync.AppPower.enabled(context) ||
-                        Thread.currentThread().isInterrupted)break
-                    try {
-                        onStatus("Scanning ${watch.label}")
-                        if(!WebDiscovery.isUrl(watch.address)){
-                            db.checked(watch.id,"Unsupported saved search; remove this source")
-                            continue
+                        try{
+                            VideoCatalogScan.scheduled(context,selected,targetHost)
+                        }catch(stopped:InterruptedException){
+                            // Disabled, interrupted or replaced while a page was in flight.
+                            // Its canonical cursor remains at the last committed page.
                         }
-                        val artistArchive=watch.address.startsWith("https://watchporn.to/models/")
-                        val hits=if(artistArchive){
-                            val latest=WebDiscovery.watchPornArtistPage(
-                                watch.address,watch.address,context)
-                            val collected=linkedMapOf<String,VideoHit>()
-                            for(hit in latest.hits)collected.putIfAbsent(hit.url,hit)
-                            val backfill=!watch.backfillComplete &&
-                                (targetHost!=null ||
-                                    com.azrael.pixivdumpsync.SiteControls.backfill(context,watch.address))
-                            var cursor=if(backfill)watch.cursor?:latest.next else null
-                            val visited=hashSetOf(watch.address)
-                            var pages=0
-                            while(cursor!=null && pages<8 && visited.add(cursor) &&
-                                com.azrael.pixivdumpsync.AppPower.enabled(context) &&
-                                !Thread.currentThread().isInterrupted){
-                                val history=WebDiscovery.watchPornArtistPage(
-                                    watch.address,cursor,context)
-                                for(hit in history.hits)collected.putIfAbsent(hit.url,hit)
-                                cursor=history.next
-                                pages++
-                            }
-                            if(backfill && com.azrael.pixivdumpsync.AppPower.enabled(context))
-                                db.setBackfill(watch.id,cursor,cursor==null)
-                            collected.values.toList()
-                        }else{
-                            val collected=linkedMapOf<String,VideoHit>()
-                            val latest=WebDiscovery.page(watch.address,watch.address,context)
-                            for(hit in latest.hits)collected.putIfAbsent(hit.url,hit)
-                            // Every scan checks latest posts. A durable cursor then resumes
-                            // older pages, instead of always resetting at the homepage.
-                            val backfill=!watch.backfillComplete &&
-                                (targetHost!=null ||
-                                    com.azrael.pixivdumpsync.SiteControls.backfill(context,watch.address))
-                            var cursor=if(backfill)watch.cursor?:latest.next else null
-                            val visited=HashSet<String>()
-                            var pages=0
-                            while(cursor!=null && pages<(if(backfill)8 else 1) &&
-                                collected.size<650 && visited.add(cursor) &&
-                                com.azrael.pixivdumpsync.AppPower.enabled(context) &&
-                                !Thread.currentThread().isInterrupted){
-                                val page=WebDiscovery.page(cursor,watch.address,context)
-                                for(hit in page.hits)collected.putIfAbsent(hit.url,hit)
-                                cursor=page.next
-                                pages++
-                            }
-                            if(backfill && com.azrael.pixivdumpsync.AppPower.enabled(context) &&
-                                (targetHost!=null ||
-                                    com.azrael.pixivdumpsync.SiteControls.backfill(context,watch.address)) &&
-                                !Thread.currentThread().isInterrupted)
-                                db.setBackfill(watch.id,cursor,cursor==null)
-                            collected.values.toList()
-                        }
-                        if(!com.azrael.pixivdumpsync.AppPower.enabled(context) ||
-                            Thread.currentThread().isInterrupted)break
-                        if(targetHost==null &&
-                            !com.azrael.pixivdumpsync.SiteControls.sync(context,watch.address))continue
-                        if(hits.isEmpty())error("No video entries indexed from this provider; a site-specific parser or login may be required")
-                        // Sync and Backfill index metadata; they do not
-                        // authorize downloading every discovered video.
-                        // Explicitly selected videos still use VideoDb.
-                        val foundForReview=hits.filterNot{
-                            FullLengthVideoPolicy.isExplicitPreview(it.title,it.url)
-                        }
-                                                if(foundForReview.isNotEmpty()){
-                            com.azrael.pixivdumpsync.SearchResultsDb(context).use{results->
-                                results.save("WATCH:"+watch.label,foundForReview.map{hit->
-                                    com.azrael.pixivdumpsync.RankedHit(
-                                        hit.title,hit.url,watch.label,
-                                        thumbnail=hit.preview)
-                                })
-                            }
-                        }
-                        db.checked(watch.id,null)
-                    } catch(t:Exception) {
-                        db.checked(watch.id,t.message?: "Discovery failed")
-                    }
-                        }
-                        }
-                        // Discovery and transfer run asynchronously. Enqueued
-                        // originals wake a dedicated transfer pass instead of
-                        // retaining the shared worker until all sites finish.
-                        if(com.azrael.pixivdumpsync.AppPower.enabled(context))
-                            Scheduling.requestImmediate(context,false)
                     }
                 }
             }
@@ -488,88 +390,7 @@ object VideoEngine {
      * unrequested download jobs. Download only when the user selects an item.
      */
     fun scanSite(context:Context,address:String,area:String,stop:()->Boolean){
-        require(!com.azrael.pixivdumpsync.RegistrationMedia.legacyPhotoWatch(address)){
-            "This is an Image registration, not a video watch"
-        }
-        val host=com.azrael.pixivdumpsync.SiteControls.key(address)
-        val db=VideoDb(context)
-        try{
-            var watch=db.listWatches().firstOrNull{
-                com.azrael.pixivdumpsync.SiteControls.key(it.address)==host &&
-                    it.address.trimEnd('/')==address.trimEnd('/')
-            } ?: db.listWatches().firstOrNull{
-                com.azrael.pixivdumpsync.SiteControls.key(it.address)==host
-            }
-            if(watch==null){
-                require(db.addWatch(address,host)){"Source could not be enrolled"}
-                watch=db.listWatches().firstOrNull{
-                    com.azrael.pixivdumpsync.SiteControls.key(it.address)==host
-                }
-            }
-            require(watch!=null){"Source is not recognized"}
-            val selected=watch
-            var cursor=selected.cursor
-            val pages=ArrayList<String>()
-            pages+=selected.address
-            if(!cursor.isNullOrBlank() && !selected.backfillComplete)
-                pages+=cursor
-            val seen=HashSet<String>()
-            var count=0
-            var enqueued=0
-            val existing=com.azrael.pixivdumpsync.SourceIndexDb(context).use{db->
-                db.sources().firstOrNull{it.url==address}
-            }
-            var pageIndex=0
-            while(pageIndex<pages.size && pageIndex<8 && !stop() &&
-                com.azrael.pixivdumpsync.AppPower.enabled(context)){
-                val page=pages[pageIndex++]
-                if(!seen.add(page))continue
-                val response=try { WebDiscovery.page(page,selected.address,context) }
-                    catch(e:Exception){
-                        db.checked(selected.id,e.message?:"Provider discovery failed")
-                        com.azrael.pixivdumpsync.SourceIndexDb(context).use{
-                            it.failure(address,e.message?:"Provider discovery failed")
-                        }
-                        throw e
-                    }
-                if(response.hits.isEmpty() && count==0)
-                    error("No videos found; this provider needs a supported parser or account")
-                val clock=System.currentTimeMillis()
-                com.azrael.pixivdumpsync.SourceIndexDb(context).use{index->
-                    index.add(address,selected.label,area,"native")
-                    for(hit in response.hits){
-                        if(stop())break
-                        val thumb=hit.preview?.takeIf{
-                            com.azrael.pixivdumpsync.SearchRanking.validUrl(it)
-                        }
-                        val genuine=com.azrael.pixivdumpsync.IndexedMediaQuality.isMedia(
-                            hit.url,hit.title,thumb,area) ||
-                            (WebDiscovery.isVideoPage(hit.url) &&
-                                !com.azrael.pixivdumpsync.IndexedMediaQuality.navigationTitle(
-                                    hit.title))
-                        if(!genuine)continue
-                        if(index.upsert(com.azrael.pixivdumpsync.IndexedItem(
-                            hit.url,hit.title,thumb,address,area,"video",clock,false)))
-                            count++
-                        // Historical discovery stores source-owned previews;
-                        // transferring any video requires selecting its card.
-                    }
-                    if(stop())throw InterruptedException("Provider backfill stopped")
-                    // A checked page is discovery evidence, not download success.
-                    index.update(address,response.next,null,
-                        (existing?.discovered?:0)+count,response.next==null)
-                }
-                cursor=response.next
-                db.setBackfill(selected.id,cursor,cursor==null)
-                db.checked(selected.id,null)
-                if(pageIndex==1 && pages.size==1 && cursor!=null && cursor !in seen)
-                    pages+=cursor
-                else if(pageIndex>1 && cursor!=null && cursor !in seen)
-                    pages+=cursor
-            }
-            if(stop())throw InterruptedException("Stopped by user")
-            // No automatic video transfer is triggered by catalog backfill.
-        }finally{db.close()}
+        VideoCatalogScan.manual(context,address,area,stop)
     }
     fun submit(context: Context, scan: Boolean, targetHost:String?=null,
                onStatus: (String)->Unit = {}) =

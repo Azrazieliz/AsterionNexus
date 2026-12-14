@@ -1,0 +1,224 @@
+package com.asterion.nexus
+
+/** Presentation-only lowering to the single existing sealed case parser.
+ * Explicit evidence is compulsory; in particular no selected file, model
+ * response, label suggestion or absent field may manufacture a target. */
+internal class NexusReviewQuestionnaire(val profile:String,val edition:Boolean){
+    data class Field(val key:String,val title:String,val options:List<String> = emptyList(),
+                     val multiline:Boolean=false,val file:Boolean=false)
+    private val relation=listOf("entailed","contradicted","unknown")
+    val variants:List<String> =when(profile){
+        "E01","E02"->if(edition)listOf("Create","Protect a rectangle")else listOf("Image")
+        "E03"->listOf("Geometry")
+        "E04"->if(edition)listOf("Window","Moving camera","Cuts")else listOf("Total travel","Frame path")
+        "E05"->if(edition)listOf("Window","Development","Reprise")else listOf("Sound")
+        "E06"->if(edition)listOf("Automatic speech","Speech","Singing")else listOf("Speech","Singing")
+        "E07"->if(edition)listOf("Ordered report","Selected revision")else listOf("Statement")
+        "E08"->listOf("Rectangle","Mask","Absent")
+        "E09"->listOf("Knowledge facts")
+        else->error("No independent case editor")
+    }
+    fun shotCount(mode:String,data:Map<String,String>)=if(mode=="Cuts")
+        data["brief"].orEmpty().lineSequence().count{it.isNotBlank()}.coerceAtLeast(2)else 1
+    fun fields(mode:String,data:Map<String,String>,shot:Int?=null):List<Field> = buildList{
+        require(mode in variants)
+        fun text(key:String,label:String,lines:Boolean=false){add(Field(key,label,multiline=lines))}
+        fun choice(key:String,label:String,choices:List<String>){add(Field(key,label,choices))}
+        fun media(key:String,title:String){add(Field(key,title,file=true))}
+        text("family","Independent source family")
+        if(edition)text("request","Original user request")
+        if(edition||profile!="E07")text("brief",when{
+            profile=="E08"->"Item to locate"
+            profile=="E06"->"Expected words"
+            profile=="E07"->"Expected opening brief"
+            edition&&profile=="E04"&&mode=="Cuts"->"Expected directions · one per shot"
+            edition->"Expected resolved instruction"
+            else->"Instruction"
+        },edition&&profile=="E04"&&mode=="Cuts")
+        when(profile){
+            "E01","E02"->{
+                if(edition){
+                    text("width","Pixel width");text("height","Pixel height")
+                    if(mode=="Protect a rectangle"){
+                        media("before","Original before editing")
+                        text("region","Region name")
+                        for(k in listOf("left","top","right","bottom"))text(k,k+" · pixels"+if(k=="right"||k=="bottom")" (exclusive)" else "")
+                    }
+                }
+                media("after",if(mode=="Protect a rectangle")"Independent corrected image" else "Reference image")
+            }
+            "E03"->{
+                text("construction","Construction request")
+                for(k in listOf("width","height","depth"))text(k,"Measured "+k)
+                if(edition){
+                    for(k in listOf("x","y","z"))text(k,"Centroid "+k+" · normalized from minimum")
+                    text("area","Surface area / longest side squared")
+                }
+            }
+            "E04"->{
+                text("fps","Frames per second")
+                if(!edition){
+                    if(mode=="Frame path")text("path","Cumulative x y offsets · one pair per transition",true)
+                    else{text("dx","Total x · fraction of width");text("dy","Total y · fraction of height")}
+                }else{
+                    if(mode!="Window"){
+                        val count=shotCount(mode,data)
+                        for(i in if(shot==null)1..count else shot..shot){
+                            text("frames"+i,"Shot "+i+" · frames")
+                            choice("motion"+i,"Interpolation",listOf("linear","ease"))
+                            val controls="eye X Y, distance, aim X Y, roll, vertical FOV"
+                            text("start"+i,"Start · "+controls)
+                            text("end"+i,"End · "+controls)
+                        }
+                    }
+                    media("after","Independent APNG sequence")
+                }
+            }
+            "E05"->{
+                val arranged=edition&&mode!="Window"
+                text("score",if(arranged)"One section per line · separate alternatives with |" else "Score",arranged)
+                if(arranged){text("bpm","Tempo · BPM");text("beats","Beats per bar");text("bars","Bars per section")}
+                media("after","Reference WAV · 16 kHz stereo PCM16")
+            }
+            "E06"->{
+                if(mode!="Automatic speech")text("supply","Supplied phone IDs · separated by spaces")
+                if(mode=="Singing"){
+                    text("pitch","Note frequencies in Hz · in order")
+                    text("samples","Note durations in samples · in order")
+                }
+                if(edition)text("expected","Independently transcribed phone IDs")
+                media("after","Reference WAV · 8 kHz stereo PCM16")
+            }
+            "E07"->{
+                if(edition){
+                    text("directions","Continuations · one per line, including conclusion",true)
+                    text("events","Private ordered event names · one per section",true)
+                    if(mode=="Selected revision"){
+                        text("section","Section to revise · first is 1")
+                        text("change","Revision instruction")
+                        text("added","Private inserted event")
+                        text("keep","Private protected wording")
+                    }
+                }
+                text("premise","Independent premise")
+                text("argument","Plan")
+                text("statement","Statement to evaluate")
+                choice("label","Independent relation",relation)
+            }
+            "E08"->{
+                if(mode=="Rectangle")for(k in listOf("left","top","right","bottom"))text(k,k+" · normalized 0–1")
+                if(mode=="Mask")text("mask","One row per line · 0 background, 1 foreground, ? unsure",true)
+                media("after","Opaque original")
+            }
+            "E09"->{
+                choice("kind","Knowledge kind",(1..7).map{"K0"+it})
+                text("path","Fact path · separate nested names with /")
+                val operations=listOf("literal","same","different","less","sum","product","ratio")
+                choice("operator","Relationship",operations)
+                if(data["operator"]=="literal")text("value","Expected literal")
+                else if(data["operator"] in operations){
+                    text("other","Related fact path")
+                    if(data["operator"] in setOf("sum","product","ratio"))text("operand","Second operand path")
+                }
+            }
+        }
+    }
+
+    /** Original filename, never the content URI or a guessed case label,
+     * crosses this format. It is paired with a separately pinned URI/hash. */
+    fun encode(mode:String,data:Map<String,String>):List<String>{
+        fun v(k:String)=data.getValue(k).trim()
+        fun lines(k:String)=v(k).lines().map(String::trim).also{list->require(list.none{it.isBlank()||'/' in it}){"Use one item per line without /"}}
+        fun words(k:String)=v(k).split(Regex("\\s+"))
+        fun join(vararg keys:String)=keys.joinToString(" "){v(it)}
+        if(mode=="Cuts")require(data.size>=4*shotCount(mode,data)){"Set the camera and frame count for every shot."}
+        for(field in fields(mode,data)){
+            val value=data[field.key].orEmpty()
+            require(value.isNotBlank()&&'\t' !in value&&(field.multiline||('\r' !in value&&'\n' !in value))&&
+                (field.options.isEmpty()||value in field.options)){"Check "+field.title}
+        }
+        val family=v("family")
+        require(NexusCorpusProtocol.utf8(family).size<=254){"Shorten the family name"}
+        val row=mutableListOf(family)
+        if(edition)row+=v("request")
+        if(edition||profile!="E07")row+=if(profile=="E04"&&mode=="Cuts")lines("brief").joinToString(" / ")else v("brief")
+        when(profile){
+            "E01","E02"->{
+                if(edition){
+                    row+=join("width","height")
+                    if(mode=="Protect a rectangle")row+=listOf(v("before"),v("region"),join("left","top","right","bottom"))
+                }
+                row+=v("after")
+                if(edition)NexusVisualReview.controls(row.filterIndexed{i,_->i!=1})
+            }
+            "E03"->{
+                val all=listOf("width","height","depth")+(if(edition)listOf("x","y","z","area")else emptyList())
+                val n=all.map{v(it).toDouble()}
+                require(n.all{it in 0.0..1_000_000.0}&&n.take(3).any{it>0.0}){"Check geometry measurements"}
+                row+=listOf(v("construction"),all.joinToString(" "){v(it)})
+            }
+            "E04"->{
+                row+=v("fps").also{require(it.toInt() in 1..65535)}
+                if(edition){
+                    val controls=if(mode=="Window")"window" else{
+                        val count=if(mode=="Cuts")lines("brief").size.also{require(it>=2){"Give 2 or more shot directions"}}else 1
+                        (1..count).joinToString(";"){i->
+                            join("frames"+i,"motion"+i,"start"+i)+" > "+v("end"+i)
+                        }
+                    }
+                    require(NexusAnimationReview.condition(NexusAnimationReview.shots(row[2],controls).size)==
+                        when(mode){"Window"->"window";"Moving camera"->"camera";else->"cuts"})
+                    row+=listOf(controls,v("after"))
+                }else row+=if(mode=="Frame path")"path "+lines("path").joinToString(" / ")else join("dx","dy")
+            }
+            "E05"->{
+                if(edition){
+                    val score=if(mode=="Window")v("score")else lines("score").joinToString(" / ")
+                    val clock=if(mode=="Window")"window" else listOf("bpm","beats","bars").joinToString("x"){v(it)}
+                    require(NexusSoundReview.plan(score,clock).condition==mode.lowercase()){"Score does not match the selected condition"}
+                    row+=listOf(score,clock)
+                }else row+=v("score")
+                row+=v("after")
+            }
+            "E06"->{
+                val supplied=if(mode=="Automatic speech")"" else v("supply")
+                row+=supplied
+                row+=if(mode!="Singing")"" else{
+                    val hz=words("pitch");val duration=words("samples")
+                    require(hz.size==duration.size&&duration.size==words("supply").size){"Each phone requires one pitch and duration"}
+                    hz.indices.joinToString(" "){hz[it]+"/"+duration[it]}
+                }
+                if(edition)row+=v("expected")
+                row+=v("after")
+            }
+            "E07"->{
+                if(edition){
+                    row+=listOf(lines("directions").joinToString(" / "),lines("events").joinToString(" / "))
+                    row+=if(mode=="Selected revision")listOf(v("section")+":"+v("change"),v("added"),v("keep"))else listOf("keep","-","-")
+                }
+                row+=listOf(v("premise"),v("argument"),v("statement"),v("label"))
+                if(edition)NexusWritingReview.row(row,1024L)
+            }
+            "E08"->{
+                row+=when(mode){
+                    "Rectangle"->join("left","top","right","bottom")
+                    "Mask"->"mask "+lines("mask").joinToString("/")
+                    else->"absent"
+                }
+                row+=v("after")
+            }
+            "E09"->{
+                val op=v("operator")
+                require('=' !in v("path"))
+                val assertion=if(op=="literal")v("value").also{require(!it.startsWith('@')){"Select the relationship explicitly"}}
+                    else "@"+op+" "+v("other")+(if(op in setOf("sum","product","ratio"))" "+v("operand")else "")
+                val encoded=v("path")+"="+assertion
+                NexusProductionComparison.knowledgeAssertions(listOf(encoded))
+                row+=listOf(v("kind"),encoded)
+            }
+        }
+        require(row.none{value->value.any{it=='\t'||it=='\r'||it=='\n'}}){"Only one case per entry"}
+        if(profile!="E07")NexusSealedCases.validateEntry(profile,edition,row.joinToString("\t"))
+        return row
+    }
+}

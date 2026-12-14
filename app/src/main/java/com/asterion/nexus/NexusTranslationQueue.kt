@@ -406,19 +406,20 @@ class NexusTranslationQueue(context:Context){
         // Preserve all elements, attributes, links, images and style.
         // Only actual readable text nodes change; structural ruby annotations remain.
         val extension=path.substringAfterLast('.').lowercase(java.util.Locale.ROOT)
-        val nodes=doc.getAllElements().flatMap{it.textNodes()}.filter{node->
+        val nodes=NexusEpubReadback.inReadingOrder(doc).filter{node->
             val parent=node.parent()
             val local=parent?.nodeName()?.substringAfter(':')?.lowercase(java.util.Locale.ROOT)
             when(extension){
                 "opf"->local in setOf("title","description","subject")
                 "ncx"->local=="text"&&generateSequence(parent){it.parent()}.any{it.nodeName().substringAfter(':').lowercase() in setOf("navlabel","doctitle")}
                 else->generateSequence(parent){it.parent()}.none{ancestor->
-                    ancestor.nodeName().lowercase() in setOf("script","style","code","pre","rt","rp")
+                    NexusEpubReadback.excluded(ancestor)
                 }
             }
         }
         review.begin(i,path)
         var changedReadable=false
+        val languageOwners=java.util.Collections.newSetFromMap(java.util.IdentityHashMap<org.jsoup.nodes.Node,Boolean>())
         for(node in nodes){
             checkStop(stop)
             val value=node.getWholeText()
@@ -433,6 +434,11 @@ class NexusTranslationQueue(context:Context){
             val detected=scriptEvidence(value)
             require(!detected.mixed&&(detected.language==null||detected.language==p.language)){"Conflicting readable source language in "+path+"; review the original language"}
             node.text(translated(value,engine,memory,stop,review))
+            // Update after the pass. Changing an inherited declaration now
+            // would cause a later sibling to be mistaken for an English quote.
+            generateSequence(node.parent()){it.parent()}.filterTo(languageOwners) {
+                it.hasAttr("lang") || it.hasAttr("xml:lang")
+            }
             changedReadable=true
         }
         if(extension=="opf"){
@@ -448,6 +454,12 @@ class NexusTranslationQueue(context:Context){
         }else if(changedReadable&&extension in setOf("xhtml","html","htm")){
             // A declared translation block becomes English. Other
             // explicitly labelled quotations keep their source tag.
+            languageOwners.forEach { owner->
+                for(key in listOf("lang","xml:lang"))if(owner.hasAttr(key)){
+                    val value=owner.attr(key)
+                    if(NexusEpubLanguage.unspecified(value)||NexusEpubLanguage.matches(value,p.language))owner.attr(key,"en")
+                }
+            }
             doc.getAllElements().filter{it.nodeName().equals("html",true)}.forEach{root->
                 if(root.attr("lang").isBlank()||NexusEpubLanguage.matches(root.attr("lang"),p.language))root.attr("lang","en")
                 if(root.hasAttr("xml:lang")&&NexusEpubLanguage.matches(root.attr("xml:lang"),p.language))root.attr("xml:lang","en")
@@ -567,11 +579,16 @@ class NexusTranslationQueue(context:Context){
             require(result.files.map{it.originalPath}.toSet()==plan.files.map{it.originalPath}.toSet()){"EPUB output member mismatch"}
             val originals=plan.files.associateBy{it.path}
             ZipFile(out).use{reopened->
-                for(e in result.files)if(e.path !in translated){
+                for(e in result.files){
                     checkStop(stop)
+                    val asset=reopened.getEntry(e.originalPath)?:throw IOException("Missing translated EPUB resource")
+                    val changed=translated[e.path]
+                    if(changed!=null){
+                        reopened.getInputStream(asset).use{ NexusTranslationCheckpoint.readback(work,changed,it,stop) }
+                        continue
+                    }
                     val old=originals.getValue(e.path)
                     require(e.crc==old.crc&&e.length==old.length){"EPUB resource metadata changed"}
-                    val asset=reopened.getEntry(e.originalPath)?:throw IOException("Missing translated EPUB resource")
                     if(e.path=="mimetype")require(asset.method==ZipEntry.STORED && reopened.getInputStream(asset).use{
                         NexusEpubSourceSlices.markup(asset,e.originalPath,e.length,e.crc,null,it,stop)
                     }.contentEquals("application/epub+zip".toByteArray(Charsets.US_ASCII))){"Invalid EPUB output type"}
@@ -580,6 +597,7 @@ class NexusTranslationQueue(context:Context){
                     }){"EPUB resource bytes changed"}
                 }
             }
+            NexusEpubReadback.verify(app,source,out,review,stop)
             return out
         }
     }
@@ -607,7 +625,7 @@ class NexusTranslationQueue(context:Context){
             NexusCloudRetention.requireProcessingSource(app,item)
             val memory=lore.snapshot(job.sha)
             val comic=if(NexusComicEdition.supports(job.mime))comicCorrections(job.sha) else null
-            val baseRevision=engine.identity+":lore-v1:"+memory.policy+(if(comic!=null)":comic-paragraph-v5:review:"+comic.fingerprint else if(job.mime=="application/epub+zip")":epub-source-language-v5" else ":prose-paragraph-v4")
+            val baseRevision=engine.identity+":lore-v1:"+memory.policy+(if(comic!=null)":comic-paragraph-v5:review:"+comic.fingerprint else if(job.mime=="application/epub+zip")":epub-reading-order-v6" else ":prose-paragraph-v4")
             val revision=if(comic!=null)baseRevision else DB(app).use{h->
                 NexusProseReview.revision(baseRevision,job.language,NexusProseReview.epoch(h.readableDatabase,job.sha,job.language))
             }

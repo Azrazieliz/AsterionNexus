@@ -169,7 +169,7 @@ internal class NexusProseDecisions(context: Context, private val selected: Uri,
                     args.add(page.toString()); "AND s.part=?"
                 }
                 e.mime=="application/epub+zip" && chapter!=null -> {
-                    args.add(chapter); "AND s.member=?"
+                    args.add(NexusEpubReadback.member(chapter)); "AND s.member=?"
                 }
                 else -> return null
             }

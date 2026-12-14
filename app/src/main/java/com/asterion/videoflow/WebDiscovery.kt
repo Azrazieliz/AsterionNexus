@@ -8,7 +8,8 @@ import com.azrael.galleryflow.SiteSession
 import java.net.URI
 
 data class VideoHit(val title:String, val url:String, val preview:String?=null)
-data class VideoPage(val hits:List<VideoHit>,val next:String?)
+data class VideoPage(val hits:List<VideoHit>,val next:String?,
+                     val continuationBlocked:Boolean=false)
 
 /** Exact-page discovery only. No keyword search, indexing, Tor, or source expansion. */
 object WebDiscovery {
@@ -354,7 +355,9 @@ object WebDiscovery {
             if(VideoSiteProfiles.selectedIdentity(address)!=null)return VideoPage(strict,null)
             for(item in strict)found[item.url]=item
         }
-        for(a in if(strict==null)doc.select("a[href]").take(1500) else emptyList()){
+        val anchors=if(strict==null)doc.select("a[href]").toList() else emptyList()
+        require(anchors.size<=10_000){"Large provider page needs pagination. Cursor retained."}
+        for(a in anchors){
             if(!listingAnchorEligible(root,a))continue
             val url=normalize(a.absUrl("href"))?:continue
             val uri=URI(url)
@@ -370,7 +373,7 @@ object WebDiscovery {
             val previous=found[url]
             if(previous==null)found[url]=candidate
             else found[url]=withDiscoveredPreview(previous,candidate)
-            if(found.size>=350)break
+            check(found.size<=5_000){"Large provider page needs pagination. Cursor retained."}
         }
         // Some sites put the accessible video original only in a native HTML
         // <video> element. Preserve the distinct page/source and thumbnail.
@@ -394,22 +397,9 @@ object WebDiscovery {
                 ?: "Video"
             val poster=video.absUrl("poster").takeIf{isUrl(it)}
             found.putIfAbsent(candidate,VideoHit(title.take(180),candidate,poster))
-            if(found.size>=350)break
+            check(found.size<=5_000){"Large provider page needs pagination. Cursor retained."}
         }
-        val rootPath=URI(root).path.trimEnd('/')
-        val explicit=doc.selectFirst("a[rel=next][href],.pagination a.next[href],"+
-            "a.next[href],link[rel=next][href]")?.absUrl("href")
-        val next=(explicit?:VideoSiteProfiles.next(doc,root,address)
-            ?:com.azrael.pixivdumpsync.SourceIndexParser.next(doc,root,address))
-            ?.let(::normalize)?.takeIf{candidate->
-                val u=URI(candidate)
-                VideoSiteProfiles.sameProvider(root,candidate) &&
-                    (rootPath.isEmpty() || u.path.startsWith(rootPath) ||
-                        u.query.orEmpty().contains("page=") ||
-                        u.path.contains("/page/")) &&
-                    candidate!=address && candidate!=root
-            }
-        return VideoPage(found.values.toList(),next)
+        return VideoCatalogContinuation.resolve(doc,root,address,found.values.toList())
     }
 
     /** Extracts only original public-site MP4 links from the source page, not trailers. */
@@ -438,9 +428,9 @@ object WebDiscovery {
             Regex("^/models/[a-zA-Z0-9_-]+/?$").matches(first.path)){
             "Expected a WatchPorn performer URL"
         }
-        val base="https://watchporn.to"+first.path.trimEnd('/')+"/"
         val target=URI(address)
         require(target.scheme=="https" && target.host=="watchporn.to" &&
+            target.userInfo==null&&target.port==-1&&target.rawQuery==null&&target.rawFragment==null&&
             (target.path==first.path.trimEnd('/') ||
              target.path==first.path.trimEnd('/')+"/" ||
              Regex("^"+Regex.escape(first.path.trimEnd('/'))+"/[0-9]+/?$")
@@ -450,11 +440,14 @@ object WebDiscovery {
         val doc=open(address,context)
         val location=URI(doc.location())
         require(location.scheme=="https" && location.host=="watchporn.to" &&
-            location.path.startsWith(base.removePrefix("https://watchporn.to"))) {
+            location.userInfo==null&&location.port==-1&&location.rawQuery==null&&
+            location.rawFragment==null&&location.rawPath.trimEnd('/')==target.rawPath.trimEnd('/')) {
             "Performer page redirected"
         }
         val found=LinkedHashMap<String,VideoHit>()
-        for(a in doc.select("a[href*=/video/]").take(700)){
+        val cards=doc.select("a[href*=/video/]")
+        require(cards.size<=5_000){"Large performer page needs pagination. Cursor retained."}
+        for(a in cards){
             val url=runCatching{location.resolve(a.attr("href")).toString()}
                 .getOrNull()?:continue
             val u=runCatching{URI(url)}.getOrNull()?:continue
@@ -469,16 +462,7 @@ object WebDiscovery {
             }
             found.putIfAbsent(url,VideoHit(title.take(180),url,thumb))
         }
-        val next=doc.selectFirst(".wp-pag__next a[href],"+
-            ".pagination a.next[href],a[rel=next][href]")
-            ?.absUrl("href")
-        val nextUri=next?.let{runCatching{URI(it)}.getOrNull()}
-        val cursor=nextUri?.takeIf{
-            it.scheme=="https" && it.host=="watchporn.to" &&
-            Regex("^"+Regex.escape(first.path.trimEnd('/'))+"/[0-9]+/?$")
-                .matches(it.path) && it.toString()!=address
-        }?.toString()
-        return VideoPage(found.values.toList(),cursor)
+        return VideoCatalogContinuation.resolve(doc,profile,address,found.values.toList())
     }
 
     /** Compatibility API for existing callers; backfill uses watchPornArtistPage

@@ -4,7 +4,6 @@ import android.app.job.JobInfo
 import android.app.job.JobScheduler
 import android.content.ComponentName
 import android.content.Context
-import com.asterion.videoflow.VideoDb
 import com.asterion.videoflow.VideoEngine
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
@@ -179,11 +178,7 @@ object SiteRunControl {
         val generic=source?.adapter=="generic" ||
             (source==null && area !in setOf("ADULT","HENTAI","VIDEOS","CREATORS"))
         val target=source?.url?:address
-        val before=if(generic)source?.cursor else
-            VideoDb(context).use{db->
-                db.listWatches().firstOrNull{key(it.address)==key(target)}
-                    ?.cursor
-            }
+        val before=source?.cursor
         if(generic){
             if(source==null){
                 SourceIndexDb(context).use{it.add(target,
@@ -193,20 +188,9 @@ object SiteRunControl {
             require(source!=null){"Unable to register this provider"}
             SourceIndex.scanSingle(context,source.url,stop)
         }else{
-            if(source==null){
-                SourceIndexDb(context).use{
-                    it.add(target,SiteControls.key(target),area,"native")
-                    // Manual Backfill must not silently subscribe a site to
-                    // automatic Sync; only its explicit Sync switch can do that.
-                    it.enable(target,SiteControls.sync(context,target,false))
-                }
-            }
+            // VideoEngine retains exactly this registration if missing.
+            // A one-shot request must never modify a separate live grant.
             VideoEngine.scanSite(context,target,area,stop)
-            if(!SiteControls.sync(context,target,false))
-                VideoDb(context).use{db->
-                    db.listWatches().filter{key(it.address)==key(target)}
-                        .forEach{db.enableWatch(it.id,false)}
-                }
         }
         if(stop() || !AppPower.enabled(context))return Pass(false)
         val (cursor,complete)=if(generic){
@@ -224,14 +208,10 @@ object SiteRunControl {
             }
             status.cursor to status.historyComplete
         }else{
-            val watches=VideoDb(context).use{it.listWatches()}
-            val watch=watches.firstOrNull{key(it.address)==key(target)}
-                ?:watches.singleOrNull{
-                    SiteControls.key(it.address)==SiteControls.key(target)&&
-                        profile(it.address)==profile(target)
-                }?:error("Video provider did not retain its history state")
-            if(!watch.error.isNullOrBlank())error(watch.error)
-            watch.cursor to watch.backfillComplete
+            val current=SourceIndexDb(context).use{it.exactSource(target)}
+                ?:error("Video provider did not retain its history state")
+            check(current.area==area && current.adapter=="native"){"Video registration changed"}
+            current.cursor to current.historyComplete
         }
         if(complete)return Pass(true)
         require(!cursor.isNullOrBlank() && cursor!=before){
