@@ -357,6 +357,10 @@ internal object NexusKnowledgeFiles {
                         row.put("writingRelations",NexusVisualKnowledge.writingRelations(graph))
                             .put("writtenCount",graph?.optJSONArray("originals")?.length()?:0)
                         if(profile=="K06")row.put("clockHz",comparison.getJSONObject("motion").getInt("clockHz"))
+                        if(profile=="K02")comparison.optJSONObject("proportions")?.let{shape->
+                            row.put("meshPairs",shape.getInt("pairCount"))
+                                .put("meshSelector",shape.getInt("selectorOrdinal"))
+                        }
                     }
                     signal.throwIfCanceled()
                     row.put("created",System.currentTimeMillis()).put("previousSha",old?.getString("sha256")?:"")

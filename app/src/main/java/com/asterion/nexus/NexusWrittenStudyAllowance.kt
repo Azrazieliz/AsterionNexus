@@ -29,30 +29,31 @@ internal class NexusWrittenStudyAllowance private constructor(private var remain
             return NexusWrittenStudyAllowance(total.coerceAtLeast(0),native.coerceAtLeast(0)/1024)
         }
 
-        fun open(c:Context,creator:NexusNativeTaskOptions.Admission,prior:JSONArray,signal:CancellationSignal):NexusWrittenStudyAllowance{
+        fun open(c:Context,creator:NexusNativeTaskOptions.Admission,prior:JSONArray,meshes:JSONArray,
+                 signal:CancellationSignal):NexusWrittenStudyAllowance{
             NexusPhoneBudget.ready(c,signal)
             val rt=Runtime.getRuntime()
             val r=creator.resources
             val grant=budget(rt.maxMemory()-(rt.totalMemory()-rt.freeMemory()),
                 minOf(NexusResidentBudget.unclaimed(c),r.getLong("memory_bytes")),r.getLong("work"),
                 r.getLong("read_bytes"),r.getLong("output_bytes"),NexusPhoneBudget.spendable(c.noBackupFilesDir))
-            for(i in 0 until prior.length()){
+            for(group in listOf(prior,meshes))for(i in 0 until group.length()){
                 signal.throwIfCanceled()
-                val old=prior.getJSONObject(i)
+                val old=group.getJSONObject(i)
                 val text=old.getString("text")
                 val key=old.getString("sha256")
                 require(text.isNotBlank()&&key==NexusCorpusProtocol.digest(text)){"Retained written evidence changed"}
-                grant.record(key,NexusCorpusProtocol.utf8(text).size)
+                grant.record(key,NexusCorpusProtocol.utf8(text).size,group===meshes)
             }
             return grant
         }
 
-        fun read(c:Context,uri:Uri,limit:Int,signal:CancellationSignal,refusal:String):Pair<JSONObject,Int>{
+        private fun read(c:Context,uri:Uri,limit:Int,signal:CancellationSignal,refusal:String):Pair<JSONObject,Int>{
             signal.throwIfCanceled()
             val out=ByteArrayOutputStream()
             checkNotNull(c.contentResolver.openAssetFileDescriptor(uri,"r",signal)){"Selected observation unavailable"}.use{fd->
                 val expected=fd.length
-            require(expected<=limit.toLong()){refusal}
+                require(expected<=limit.toLong()){refusal}
                 fd.createInputStream().use{stream->
                     signal.setOnCancelListener{runCatching{stream.close()}}
                     try{
@@ -76,18 +77,20 @@ internal class NexusWrittenStudyAllowance private constructor(private var remain
         }
     }
 
-    internal fun ceiling()=minOf(single,remaining-ROW).coerceAtLeast(0).toInt()
-    internal fun record(root:String,size:Int){
-        require(size in 1..ceiling()){REFUSAL}
+    // The OBJ parser streams point statistics and incidence, without
+    // constructing a text lexicon or retaining the entire topology twice.
+    internal fun ceiling(mesh:Boolean=false)=minOf(if(mesh)Long.MAX_VALUE else single,remaining-ROW).coerceAtLeast(0).toInt()
+    internal fun record(root:String,size:Int,mesh:Boolean=false){
+        require(size in 1..ceiling(mesh)){REFUSAL}
         require(roots.add(root)){"That exact observation is already in this study"}
         remaining-=size+ROW
     }
 
-    fun append(c:Context,uri:Uri,signal:CancellationSignal):JSONObject{
-        val ceiling=ceiling()
+    fun append(c:Context,uri:Uri,signal:CancellationSignal,mesh:Boolean=false):JSONObject{
+        val ceiling=ceiling(mesh)
         require(ceiling>0){REFUSAL}
         val (row,count)=read(c,uri,ceiling,signal,REFUSAL)
-        record(row.getString("sha256"),count)
+        record(row.getString("sha256"),count,mesh)
         return row
     }
 }

@@ -42,8 +42,8 @@ internal object NexusVisualKnowledge {
     }
     fun label(row:JSONObject)=row.getString("profile")+" · "+row.optString("title",row.getString("namespace")).take(80)+" · "+row.getString("revision").take(10)
 
-    fun projection(c:Context,uri:Uri,signal:CancellationSignal,detail:Boolean=false,review:Boolean=false,sealedPlan:JSONObject?=null,raster:java.io.OutputStream?=null):JSONObject{
-        val tmp=File.createTempFile("study-",null,c.cacheDir)
+    fun projection(c:Context,uri:Uri,signal:CancellationSignal,detail:Boolean=false,review:Boolean=false,sealedPlan:JSONObject?=null,raster:java.io.OutputStream?=null,isolated:Boolean=false):JSONObject{
+        val tmp=File.createTempFile("study-",null,if(isolated)NexusRasterSurvey.isolated(c)else c.cacheDir)
         try{
             val digest=MessageDigest.getInstance("SHA-256")
             tmp.outputStream().use{output->
@@ -571,6 +571,66 @@ internal object NexusVisualKnowledge {
         return JSONObject().put("wave",hex).put("sha256",p.hex(MessageDigest.getInstance("SHA-256").digest(bytes)))
     }
 
+    /** Identical full-resolution raster survey, diversity order, pinned
+     * projection and K03 study source lowering in production and review.
+     * No independent target passes through this function. */
+    internal fun surveyInputs(c:Context,pin:NexusPrivateReviewSource.Binding,type:String,originals:JSONArray,bank:JSONArray,
+                              uris:List<Uri>,signal:CancellationSignal,review:Boolean,progress:(String)->Unit){
+        require(pin.profile=="E09"&&pin.kind=="integrated"&&type in setOf("K01","K02","K03","K04"))
+        if(review)require(type=="K03"&&originals.length()==0&&bank.length()==0&&uris.size>=3)
+        val known=mutableSetOf<String>()
+        for(i in 0 until originals.length())known.add(originals.getJSONObject(i).getString("sha256"))
+        for(i in 0 until bank.length())known.add(bank.getJSONObject(i).getString("sha256"))
+        val fresh=mutableListOf<JSONObject>()
+        read(c,pin,signal){session->
+            for((i,uri) in uris.withIndex()){
+                progress("Preserving original ${i+1} of ${uris.size}")
+                val file=NexusRasterSurvey.capture(c,uri,signal,review=review)
+                require(known.add(file.nameWithoutExtension)){"Repeated original at position ${i+1}"}
+                val survey=NexusRasterSurvey.collect(c,file,session,pin.revision,signal,type=="K01",review){step->
+                    progress("Original ${i+1} of ${uris.size} · $step")
+                }
+                if(type!="K04")survey.remove("lift")
+                bank.put(survey)
+                fresh.add(survey)
+            }
+        }
+        // Immutable legacy exemplars stay pinned. Select diverse whole
+        // views for the small acquired head. Every new work contributes
+        // to the separate original-resolution mechanism.
+        val size=if(type=="K02")2 else 1
+        val groups=fresh.chunked(size)
+        val limit=minOf((16-originals.length())/size,groups.size)
+        val features=groups.map{group->group.flatMap{survey->
+            val grid=survey.getJSONArray("cells")
+            (0..15).flatMap{i->val cell=grid.getJSONArray(i);(1..5).map{cell.getDouble(it)}}
+        }}
+        val order=mutableListOf<Int>()
+        if(limit>0){
+            val nearest=DoubleArray(groups.size){Double.POSITIVE_INFINITY}
+            var current=groups.lastIndex
+            repeat(limit){
+                order.add(current)
+                for(j in groups.indices){
+                    val d=features[j].indices.sumOf{k->
+                        val diff=features[j][k]-features[current][k]
+                        diff*diff
+                    }
+                    nearest[j]=minOf(nearest[j],d)
+                }
+                nearest[current]= -1.0
+                current=nearest.indices.maxByOrNull{nearest[it]}?:0
+            }
+        }
+        for(index in order.reversed())for(survey in groups[index]){
+            val key=survey.getString("sha256")
+            val file=NexusRasterSurvey.original(c,key,signal,review)
+            val view=projection(c,Uri.fromFile(file),signal,true,isolated=review)
+            require(view.getString("sha256")==key)
+            originals.put(view)
+        }
+    }
+
     fun create(c:Context,type:String,brief:String,uris:List<Uri>,prior:JSONObject?,reuse:List<JSONObject>,signal:CancellationSignal,fps:Int,artist:String,documents:List<Uri>,shapes:List<Uri>,project:String?=null,progress:(String)->Unit):JSONObject{
         require(type in roles&&brief.isNotBlank()&&brief.length<=4096&&(uris.isNotEmpty()||(prior!=null&&(documents.isNotEmpty()||shapes.isNotEmpty()||reuse.isNotEmpty()))))
         val creator=checkNotNull(NexusIntegratedExecutables.reconcile(c,"E09",signal)){"File Creator needs a learned revision"}
@@ -612,57 +672,7 @@ internal object NexusVisualKnowledge {
         },signal)
         if(rebind)require(parents.length()==inherited.length()){"The replacement introduces additional dependencies"}
         if(scalable&&uris.isNotEmpty()){
-            val known=mutableSetOf<String>()
-            for(i in 0 until originals.length())known.add(originals.getJSONObject(i).getString("sha256"))
-            for(i in 0 until bank.length())known.add(bank.getJSONObject(i).getString("sha256"))
-            val fresh=mutableListOf<JSONObject>()
-            read(c,creator.binding,signal){session->
-                for((i,uri) in uris.withIndex()){
-                    progress("Preserving original ${i+1} of ${uris.size}")
-                    val file=NexusRasterSurvey.capture(c,uri,signal)
-                    require(known.add(file.nameWithoutExtension)){"Repeated original at position ${i+1}"}
-                    val survey=NexusRasterSurvey.collect(c,file,session,creator.binding.revision,signal,type=="K01"){step->
-                        progress("Original ${i+1} of ${uris.size} · $step")
-                    }
-                    if(type!="K04")survey.remove("lift")
-                    bank.put(survey)
-                    fresh.add(survey)
-                }
-            }
-            // Immutable legacy exemplars stay pinned. Select diverse whole
-            // views for the small acquired head. Every new work contributes
-            // to the separate original-resolution mechanism.
-            val size=if(type=="K02")2 else 1
-            val groups=fresh.chunked(size)
-            val limit=minOf((16-originals.length())/size,groups.size)
-            val features=groups.map{group->group.flatMap{survey->
-                val grid=survey.getJSONArray("cells")
-                (0..15).flatMap{i->val cell=grid.getJSONArray(i);(1..5).map{cell.getDouble(it)}}
-            }}
-            val order=mutableListOf<Int>()
-            if(limit>0){
-                val nearest=DoubleArray(groups.size){Double.POSITIVE_INFINITY}
-                var current=groups.lastIndex
-                repeat(limit){
-                    order.add(current)
-                    for(j in groups.indices){
-                        val d=features[j].indices.sumOf{k->
-                            val diff=features[j][k]-features[current][k]
-                            diff*diff
-                        }
-                        nearest[j]=minOf(nearest[j],d)
-                    }
-                    nearest[current]= -1.0
-                    current=nearest.indices.maxByOrNull{nearest[it]}?:0
-                }
-            }
-            for(index in order.reversed())for(survey in groups[index]){
-                val key=survey.getString("sha256")
-                val file=NexusRasterSurvey.original(c,key,signal)
-                val view=projection(c,Uri.fromFile(file),signal,true)
-                require(view.getString("sha256")==key)
-                originals.put(view)
-            }
+            surveyInputs(c,creator.binding,type,originals,bank,uris,signal,false,progress)
         }else for((i,uri) in uris.withIndex()){
             progress("Reading original ${i+1} of ${uris.size}")
             if(type=="K05")originals.put(recording(c,uri,signal).apply{
@@ -671,21 +681,32 @@ internal object NexusVisualKnowledge {
         }
         progress(if(type=="K05")"Comparing spectral differences against matched controls" else if(type=="K06")"Tracking displacement and estimating action phases" else "Fitting and comparing visual mechanisms")
         val written=previous?.optJSONArray("written")?:JSONArray()
-        if(written.length()>0||documents.isNotEmpty()){
+        val meshes=previous?.optJSONArray("meshes")?:JSONArray()
+        val previousPairs=meshes.length()/2
+        val selector=if(previousPairs>0){
+            val old=checkNotNull(previous).getJSONObject("evaluation").getJSONObject("proportions")
+            require(meshes.length()%2==0&&previousPairs==old.getInt("pairCount"))
+            if(old.has("selectorOrdinal"))old.getInt("selectorOrdinal").also{
+                require(it in 3..previousPairs){"Check the retained comparison pair"}
+            }else previousPairs
+        }else null
+        if(meshes.length()>0||shapes.isNotEmpty()){
+            require(type=="K02"&&shapes.size%2==0&&previousPairs.toLong()+shapes.size/2>=3){
+                "Use at least three complete before and after OBJ pairs"
+            }
+        }
+        if(written.length()>0||documents.isNotEmpty()||meshes.length()>0||shapes.isNotEmpty()){
             require(type in setOf("K01","K02","K03"))
-            val grant=NexusWrittenStudyAllowance.open(c,creator.admission,written,signal)
+            val grant=NexusWrittenStudyAllowance.open(c,creator.admission,written,meshes,signal)
             for((i,uri) in documents.withIndex()){
                 if(i%16==0)NexusPhoneBudget.ready(c,signal)
                 progress("Reading complete observation ${i+1} of ${documents.size}")
                 written.put(grant.append(c,uri,signal))
             }
-        }
-        val meshes=previous?.optJSONArray("meshes")?:JSONArray()
-        if(shapes.isNotEmpty()){
-            require(type=="K02"&&meshes.length()+shapes.size in setOf(6,8,10,12)){"Supply 3–6 paired OBJ examples in total"}
             for((i,uri) in shapes.withIndex()){
+                if(i%16==0)NexusPhoneBudget.ready(c,signal)
                 progress("Reading paired geometry ${i+1} of ${shapes.size}")
-                meshes.put(NexusWrittenStudyAllowance.read(c,uri,32768,signal,"Paired OBJ exceeds 32 KiB").first)
+                meshes.put(grant.append(c,uri,signal,mesh=true))
             }
         }
         val namespace=prior?.getString("namespace")?:UUID.randomUUID().toString()
@@ -694,6 +715,7 @@ internal object NexusVisualKnowledge {
             .put("fps",fps).put("originals",originals).put("parents",parents)
         if(bank.length()>0)request.put("surveys",bank)
         if(meshes.length()>0)request.put("meshes",meshes)
+        if(selector!=null)request.put("meshSelectorOrdinal",selector)
         if(written.length()>0)request.put("written",written)
         if(rebind){
             request.put("previousParents",inherited)

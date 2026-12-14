@@ -52,7 +52,7 @@ internal object NexusSealedCases {
         }
     }
 
-    private fun mediaDirectory(c: Context): File {
+    internal fun mediaDirectory(c: Context): File {
         var dir = c.noBackupFilesDir.canonicalFile
         for (name in listOf("independent-review", "ledger", "media")) {
             dir = File(dir, name)

@@ -18,6 +18,7 @@ import android.widget.Toast
 import com.asterion.videoflow.NetworkRoute
 import com.asterion.videoflow.Scheduling
 import com.asterion.videoflow.VideoDb
+import com.asterion.videoflow.VideoWatchCommands
 import com.asterion.videoflow.VideoDiagnosticsReport
 import com.asterion.videoflow.VideoEngine
 import com.asterion.videoflow.WebDiscovery
@@ -100,7 +101,7 @@ internal object UnifiedVideoFlowFeatures {
         pair(a,card,"Add page","Check enabled",{
             val address=edit(a,"Monitored page URL").apply{setSingleLine(true)}
             val dialog=AlertDialog.Builder(a).setTitle("Monitor a video page")
-                .setMessage("Monitor a listing or channel. For a single video, use the video link action.")
+                .setMessage("Check this exact listing for new video cards. This does not download every video or enable older-page checks.")
                 .setView(address).setNegativeButton("Cancel",null).setPositiveButton("Add",null).create()
             dialog.setOnShowListener{
                 dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener{
@@ -110,9 +111,17 @@ internal object UnifiedVideoFlowFeatures {
                         address.error="Already registered as Image. Open Porn or Manage sources."
                         return@setOnClickListener
                     }
-                    editSource({it.addWatch(url,Uri.parse(url).host?:url)}){added->
-                        if(added){dialog.dismiss();notice(a,"Monitored page added");refresh()}
-                        else address.error="Page already tracked or invalid"
+                    if(!VideoWatchCommands.listing(url)){
+                        address.error="Choose a stable HTTPS listing. Use Add a link for a single video."
+                        return@setOnClickListener
+                    }
+                    editSource({db->
+                        VideoWatchCommands.save(app,db,url,Uri.parse(url).host.orEmpty(),monitor=true)
+                        true
+                    }){
+                        dialog.dismiss()
+                        notice(a,"Monitoring new videos on this page")
+                        refresh()
                     }
                 }
             }
@@ -152,7 +161,14 @@ internal object UnifiedVideoFlowFeatures {
                     info.addView(ui.text(a,title,14f,ui.white,true).apply{
                         maxLines=2;ellipsize=android.text.TextUtils.TruncateAt.END
                     })
-                    val activity=if(watch.enabled)"Enabled" else "Paused"
+                    val live=watch.enabled&&SiteControls.sync(app,watch.address)
+                    val history=watch.enabled&&SiteControls.backfill(app,watch.address)
+                    val activity=when{
+                        live&&history->"New and older videos"
+                        live->"New videos"
+                        history->"Older pages"
+                        else->"Paused"
+                    }
                     val last=if(watch.lastCheck<=0L)"Not checked" else
                         android.text.format.DateUtils.getRelativeTimeSpanString(watch.lastCheck).toString()
                     val issue=!watch.error.isNullOrBlank()
@@ -167,14 +183,9 @@ internal object UnifiedVideoFlowFeatures {
                             .setMessage(watch.address+(if(issue)"\n\nLast check: "+watch.error else ""))
                             .setPositiveButton("Close",null).show()
                     }
-                    fun change(backfill:Boolean=false,edit:VideoDb.(Long)->Unit){
-                        editSource({it.changeWatch(watch,edit)}){changed->
+                    fun change(liveChoice:Boolean?=null,historyChoice:Boolean?=null,remove:Boolean=false){
+                        editSource({db->VideoWatchCommands.update(app,db,watch,liveChoice,historyChoice,remove)}){changed->
                             if(!changed)notice(a,"Source changed · list refreshed")
-                            else if(backfill){
-                                if(!watch.enabled||!AppPower.enabled(a))notice(a,"Backfill reset · resume checks to continue")
-                                else if(!VideoEngine.launch(a,true))notice(a,"Backfill reset · check not started")
-                                else notice(a,"Backfill requested")
-                            }
                             showPage(after,previous)
                         }
                     }
@@ -182,18 +193,23 @@ internal object UnifiedVideoFlowFeatures {
                     more.setOnClickListener{
                         val menu=android.widget.PopupMenu(a,more)
                         menu.menu.add("Page details").setOnMenuItemClickListener{details();true}
-                        menu.menu.add(if(watch.enabled)"Pause source" else "Enable source").setOnMenuItemClickListener{
-                            change{enableWatch(it,!watch.enabled)};true
-                        }
-                        if(watch.address.startsWith("https://watchporn.to/models/"))
-                            menu.menu.add("Backfill all videos").setOnMenuItemClickListener{
-                                change(backfill=true){resetWatchBackfill(it)};true
+                        menu.menu.add(if(live)"Pause new videos" else "Check for new videos automatically")
+                            .setOnMenuItemClickListener{change(liveChoice=!live);true}
+                        menu.menu.add(if(history)"Pause older pages" else "Index older pages automatically")
+                            .setOnMenuItemClickListener{change(historyChoice=!history);true}
+                        menu.menu.add("Index older pages now").setOnMenuItemClickListener{
+                            editSource({db->VideoWatchCommands.backfill(app,db,watch)}){started->
+                                notice(a,if(started)"History scan requested. Select originals to download."
+                                    else "Check the source status or resume Nexus and retry.")
+                                showPage(after,previous)
                             }
+                            true
+                        }
                         menu.menu.add("Remove page").setOnMenuItemClickListener{
                             AlertDialog.Builder(a).setTitle("Remove "+title+"?")
                                 .setMessage("Saved original files and other subscriptions stay intact.")
                                 .setNegativeButton("Cancel",null).setPositiveButton("Remove"){_,_->
-                                    change{removeWatch(it)}
+                                    change(remove=true)
                                 }.show()
                             true
                         }

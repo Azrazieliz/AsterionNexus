@@ -8,7 +8,8 @@ import android.os.Bundle
 class DownloaderHubActivity:Activity() {
     override fun onCreate(savedInstanceState:Bundle?) {
         super.onCreate(savedInstanceState)
-        startActivity(Intent(this,AsterionHomeActivity::class.java)
+        startActivity(Intent(this,com.asterion.nexus.NexusPremiumHomeActivity::class.java)
+            .setAction(com.asterion.nexus.NexusDownloadNotice.ACTION_OPEN)
             .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP))
         finish()
     }

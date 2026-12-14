@@ -48,11 +48,11 @@ class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", n
             db.execSQL("UPDATE watches SET revision=hex(randomblob(16))")
         }
     }
-    fun addWatch(address: String, label: String = address): Boolean {
+    fun addWatch(address:String,label:String=address,enabled:Boolean=true):Boolean {
         val normalized = address.trim()
         if (!WebDiscovery.isUrl(normalized) || RegistrationMedia.legacyPhotoWatch(normalized)) return false
         val row = ContentValues().apply {
-            put("address", normalized); put("label", label.take(120))
+            put("address", normalized); put("label", label.take(120));put("enabled",if(enabled)1 else 0)
             put("revision",java.util.UUID.randomUUID().toString())
         }
         return writableDatabase.insertWithOnConflict("watches", null, row, SQLiteDatabase.CONFLICT_IGNORE) != -1L
@@ -127,6 +127,20 @@ class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", n
             arrayOf(value,id,value))
     }
     /** Stable monitor and scheduler page, including paused watches. */
+    internal fun watchAt(address:String):Watch?=readableDatabase.rawQuery(
+        "SELECT id,address,label,enabled,last_check,error,cursor,backfill_complete,revision "+
+            "FROM watches WHERE address=?",arrayOf(address)).use{row->
+        if(!row.moveToFirst())null else Watch(row.getLong(0),row.getString(1),row.getString(2),
+            row.getInt(3)==1,row.getLong(4),row.getString(5),row.getString(6),row.getInt(7)==1,row.getString(8))
+    }
+
+    /** Even switching between history-only and live-only must invalidate
+     * old menus and in-flight work, though both project to enabled=1. */
+    internal fun reviseGrant(id:Long,enabled:Boolean){
+        writableDatabase.execSQL("UPDATE watches SET enabled=?,revision=hex(randomblob(16)) WHERE id=?",
+            arrayOf(if(enabled)1 else 0,id))
+    }
+
     internal fun watchPage(afterId:Long,limit:Int=25):List<Watch> =
         videoWatchPage(afterId,limit){after,count->
             readableDatabase.rawQuery(

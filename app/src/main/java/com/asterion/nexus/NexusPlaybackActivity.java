@@ -1,33 +1,32 @@
 package com.asterion.nexus;
 
 import android.app.Activity;
-import android.graphics.Color;
+import android.content.Intent;
+import android.net.Uri;
 import android.os.Bundle;
-import android.view.Gravity;
-import android.widget.FrameLayout;
-import android.widget.MediaController;
-import android.widget.TextView;
-import android.widget.VideoView;
+import android.widget.Toast;
 
+/** Compatibility target only. The single player owns queue restoration,
+ * track selection, checkpoints and progress for old as well as new opens. */
 public final class NexusPlaybackActivity extends Activity {
-    private VideoView video;
-    @Override public void onCreate(Bundle saved){
+    @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
-        FrameLayout root=new FrameLayout(this);root.setBackgroundColor(Color.BLACK);
-        video=new VideoView(this);
-        root.addView(video,new FrameLayout.LayoutParams(-1,-1,Gravity.CENTER));
-        setContentView(root);
-        MediaController controls=new MediaController(this);
-        controls.setAnchorView(video);video.setMediaController(controls);
-        if(getIntent().getData()==null){finish();return;}
-        video.setVideoURI(getIntent().getData());
-        video.setOnPreparedListener(player->{player.setLooping(false);video.start();});
-        video.setOnErrorListener((player,what,extra)->{
-            android.widget.Toast.makeText(this,"Playback failed: "+what,
-                android.widget.Toast.LENGTH_LONG).show();return false;
-        });
-        video.requestFocus();
+        try {
+            Intent source=getIntent();
+            Uri selected=source==null?null:source.getData();
+            if(selected==null||!("content".equals(selected.getScheme())||"file".equals(selected.getScheme())))
+                throw new IllegalArgumentException();
+            Intent target=new Intent(this,NexusRounderPlaybackActivity.class)
+                .setDataAndType(selected,source.getType())
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            // Explicit, unexported same-app component. Do not forward a
+            // selector, external destination, launch flags or write grants.
+            if(source.getExtras()!=null)target.putExtras(source.getExtras());
+            startActivity(target);
+        } catch(RuntimeException unavailable) {
+            Toast.makeText(this,"This original could not be opened. Reopen it in Library.",Toast.LENGTH_LONG).show();
+        } finally {
+            finish();
+        }
     }
-    @Override protected void onPause(){if(video!=null)video.pause();super.onPause();}
-    @Override protected void onDestroy(){if(video!=null)video.stopPlayback();super.onDestroy();}
 }

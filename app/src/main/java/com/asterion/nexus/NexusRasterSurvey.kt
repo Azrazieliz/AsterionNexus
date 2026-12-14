@@ -21,7 +21,12 @@ import kotlin.math.*
  * small signed summaries. Never open a path supplied by a Knowledge file. */
 internal object NexusRasterSurvey {
     private val p=NexusCorpusProtocol
-    private fun root(c:Context)=File(c.noBackupFilesDir,"nexus-raster-v1").also{
+    // Keep evaluator-held originals and per-window summaries out of the
+    // ordinary Knowledge and learning source index, even after interruption.
+    internal fun isolated(c:Context)=File(NexusSealedCases.mediaDirectory(c),"composition").also{
+        require((it.isDirectory||it.mkdir()||it.isDirectory)&&it.canonicalFile==it.absoluteFile)
+    }
+    private fun root(c:Context,review:Boolean=false)=if(review)isolated(c)else File(c.noBackupFilesDir,"nexus-raster-v1").also{
         require((it.isDirectory||it.mkdirs()||it.isDirectory)&&it.canonicalFile==it.absoluteFile)
     }
     private fun hash(f:File,signal:CancellationSignal):String{
@@ -37,14 +42,14 @@ internal object NexusRasterSurvey {
         }
         return p.hex(digest.digest())
     }
-    fun original(c:Context,digest:String,signal:CancellationSignal):File{
+    fun original(c:Context,digest:String,signal:CancellationSignal,review:Boolean=false):File{
         require(p.sha.matches(digest))
-        return File(root(c),digest+".source").also{
+        return File(root(c,review),digest+".source").also{
             require(it.isFile&&it.canonicalFile==it.absoluteFile&&hash(it,signal)==digest){"Original is unavailable or changed"}
         }
     }
-    fun capture(c:Context,uri:Uri,signal:CancellationSignal,limit:Long=Long.MAX_VALUE):File{
-        val dir=root(c)
+    fun capture(c:Context,uri:Uri,signal:CancellationSignal,limit:Long=Long.MAX_VALUE,review:Boolean=false):File{
+        val dir=root(c,review)
         val tmp=File.createTempFile("capture-",".partial",dir)
         try{
             val digest=MessageDigest.getInstance("SHA-256")
@@ -57,7 +62,10 @@ internal object NexusRasterSurvey {
                         val n=input.read(bytes)
                         if(n<0)break
                         require(n<=limit-written){"The selected source exceeds the approved original byte limit"}
-                        if(written%(8L shl 20)<bytes.size)require(dir.usableSpace>(64L shl 20)){"Insufficient private storage"}
+                        require(n>0){"The original made no progress"}
+                        if(written%(8L shl 20)<bytes.size)require(NexusPhoneBudget.spendable(dir)>=minOf(limit-written,8L shl 20)){
+                            "Preserve the phone storage reserve"
+                        }
                         digest.update(bytes,0,n)
                         out.write(bytes,0,n)
                         written+=n
@@ -70,8 +78,10 @@ internal object NexusRasterSurvey {
             val target=File(dir,"$key.source")
             synchronized(this){
                 if(!target.exists())require(tmp.renameTo(target))
+                val fd=android.system.Os.open(dir.path,android.system.OsConstants.O_RDONLY,0)
+                try{android.system.Os.fsync(fd)}finally{android.system.Os.close(fd)}
             }
-            return original(c,key,signal)
+            return original(c,key,signal,review)
         }finally{tmp.delete()}
     }
 
@@ -110,10 +120,14 @@ internal object NexusRasterSurvey {
 
     @Suppress("DEPRECATION")
     fun collect(c:Context,file:File,session:NativePackage,revision:String,signal:CancellationSignal,
-                landmarks:Boolean,progress:(String)->Unit):JSONObject{
+                landmarks:Boolean,progress:(String)->Unit):JSONObject=
+        collect(c,file,session,revision,signal,landmarks,false,progress)
+    internal fun collect(c:Context,file:File,session:NativePackage,revision:String,signal:CancellationSignal,
+                landmarks:Boolean,review:Boolean,progress:(String)->Unit):JSONObject{
         val key=file.nameWithoutExtension
-        require(p.sha.matches(key)&&file==File(root(c),"$key.source"))
-        val dir=File(root(c),key).also{require(it.isDirectory||it.mkdirs()||it.isDirectory)}
+        val home=root(c,review)
+        require(p.sha.matches(key)&&file==File(home,"$key.source")&&file.canonicalFile==file.absoluteFile)
+        val dir=File(home,key).also{require((it.isDirectory||it.mkdir()||it.isDirectory)&&it.canonicalFile==it.absoluteFile)}
         RandomAccessFile(File(dir,"survey.lock"),"rw").use{lock->
             (lock.channel.tryLock()?:error("Original already under analysis")).use{
                 val done=File(dir,if(landmarks)"summary-corners" else "summary")
@@ -168,6 +182,7 @@ internal object NexusRasterSurvey {
                             .put("landmarks",landmarks).put("x",t.x).put("y",t.y).put("cw",t.w).put("ch",t.h).put("rgba",bytes)
                         val result=JSONObject(session.request(q.toString()))
                         require(result.getString("sha256")==key&&result.getString("pixelDigest")==p.digest(bytes))
+                        require(NexusPhoneBudget.spendable(dir)>p.utf8(result.toString()).size.toLong()+8192L){"Preserve room for the survey"}
                         save(cache,result)
                         return result
                     }

@@ -733,7 +733,11 @@ class NexusTranslationQueue(context:Context){
                 require(registry.verifyOriginal(edition))
                 registry.linkDerivative(edition.sha256,item.sha256,"translated_from",revision)
                 check(registry.translationSourceMatches(edition.sha256,item.sha256,revision)){"Exact translation source link was not retained"}
-                val review=if(NexusComicEdition.supports(job.mime))ZipFile(output).use{zip->val report=org.json.JSONObject(zip.getInputStream(zip.getEntry("nexus-review.json")).bufferedReader().use{it.readText()});"Lettering draft: "+report.getInt("replaced_bubbles")+" bubbles replaced; "+report.getInt("unresolved")+" unresolved records; visual QA required"} else "English draft; native fidelity and layout QA pending"
+                val review=if(NexusComicEdition.supports(job.mime))ZipFile(output).use{zip->
+                    val report=checkNotNull(NexusComicArchiveReport.read(zip,shouldStop))
+                    check(report.source==job.sha&&report.revision==revision)
+                    "Lettering draft: "+report.replaced+" bubbles replaced; "+report.unresolved+" unresolved records; visual review required"
+                }else "English draft; native fidelity and layout QA pending"
                 checkStop(shouldStop)
                 // A stale invocation must not publish or remove checkpoints
                 // belonging to a newer resume of the same original.

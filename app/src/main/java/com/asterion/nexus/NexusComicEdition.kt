@@ -408,28 +408,15 @@ internal object NexusComicEdition {
                 if(next+1<count)return null
             }
             NexusComicResources.directory(context,count)
-            val reports=JSONArray();var replacements=0;var unresolved=0;var total=0L
-            for(i in 0 until count){
-                if(stop())throw InterruptedException()
-                val page=File(work,"comic-"+i+".png")
-                val proof=retained(i)
-                if(proof==null){checkpoint(i,count);return null}
-                reports.put(JSONObject().put("page",i).put("width",proof.getInt("width")).put("height",proof.getInt("height"))
-                    .put("page_sha256",proof.getString("sha256"))
-                    .put("receipt_sha256",File(work,"comic-"+i+".json").inputStream().use{NexusTranslationCheckpoint.sha(it,stop)}))
-                replacements+=proof.getJSONArray("replaced").length();unresolved+=proof.getJSONArray("unresolved").length()
-                total=Math.addExact(total,Math.addExact(page.length(),File(work,"comic-"+i+".json").length()))
-            }
-            // Even when every region is unresolved, retain a reviewable
-            // independent draft. Never pretend that untouched pages are translated.
-            val summary=JSONObject().put("status","visual_review_required").put("source",item.sha256)
-                .put("revision",revision).put("receipt_format",2).put("page_count",count)
-                .put("replaced_bubbles",replacements).put("unresolved",unresolved).put("pages",reports)
-                .toString().toByteArray(Charsets.UTF_8)
-            require(summary.size<=32*1024*1024){"Comic review summary exceeds reader budget"}
+            // An unchanged page is still a reviewable draft, not a
+            // translated page. Preserve its evidence without accumulating
+            // the complete volume of receipts in memory.
+            val summary=File(work,"comic-summary.json")
+            val total=try{NexusComicArchiveReport.write(summary,item.sha256,revision,count,stop,::retained)}
+            catch(e:NexusTranslationCheckpoint.Invalid){checkpoint(e.index,count);return null}
             // Retained checkpoints already occupy disk. Account separately
             // for the final archive and the independent Library intake.
-            val estimate=Math.addExact(total,summary.size.toLong()+(count*2L+1)*512L+4096L)
+            val estimate=Math.addExact(total,summary.length()+(count*2L+1)*512L+4096L)
             require(estimate<=NexusPhoneBudget.spendable(work)/2){"Insufficient storage for the archive and Library copy"}
             val output=File(work,"edition.cbz")
             ZipOutputStream(BufferedOutputStream(FileOutputStream(output))).use{zip->
@@ -461,31 +448,31 @@ internal object NexusComicEdition {
                     copy(File(work,"comic-"+i+".png"),index+".png")
                     copy(File(work,"comic-"+i+".json"),"nexus-review/pages/"+index+".json")
                 }
-                zip.putNextEntry(ZipEntry("nexus-review.json"))
-                zip.write(summary)
-                zip.closeEntry()
+                copy(summary,"nexus-review.json")
             }
             require(output.length()<=NexusPhoneBudget.spendable(work)){"The storage reserve changed before Library intake"}
             val plan=NexusZipExtraction.open(output){stop()}.use{it.plan}
             require(plan.files.size==count*2+1){"Comic archive incomplete"}
             ZipFile(output).use{zip->
                 val index=zip.getEntry("nexus-review.json")?:error("Comic review summary missing")
-                require(index.size==summary.size.toLong()&&zip.getInputStream(index).use{
+                require(index.size==summary.length()&&zip.getInputStream(index).use{
                     NexusTranslationCheckpoint.sha(it,stop)
                 }==summary.inputStream().use{NexusTranslationCheckpoint.sha(it,stop)}){"Comic review summary mismatch"}
-                for(i in 0 until count){
+                val checked=NexusComicArchiveReport.read(zip,stop){row->
+                    val i=row.number
                     if(stop())throw InterruptedException()
                     val entry=zip.getEntry(String.format(java.util.Locale.ROOT,"%05d.png",i+1))?:error("Comic page missing")
                     val receiptEntry=zip.getEntry("nexus-review/pages/"+String.format(java.util.Locale.ROOT,"%05d.json",i+1))?:error("Comic review evidence missing")
                     val receiptFile=File(work,"comic-"+i+".json")
                     require(receiptEntry.size==receiptFile.length()&&zip.getInputStream(receiptEntry).use{
                         NexusTranslationCheckpoint.sha(it,stop)
-                    }==reports.getJSONObject(i).getString("receipt_sha256")){"Comic review evidence readback mismatch"}
+                    }==row.receipt){"Comic review evidence readback mismatch"}
                     val page=File(work,"comic-"+i+".png")
                     require(entry.size==page.length()&&zip.getInputStream(entry).use{
                         NexusTranslationCheckpoint.sha(it,stop)
-                    }==reports.getJSONObject(i).getString("page_sha256")){"Comic page readback mismatch"}
+                    }==row.image){"Comic page readback mismatch"}
                 }
+                require(checked!=null&&checked.count==count&&checked.revision==revision&&checked.source==item.sha256)
             }
             return output
         }

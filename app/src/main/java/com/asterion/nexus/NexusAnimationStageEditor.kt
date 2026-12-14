@@ -39,9 +39,9 @@ import kotlinx.coroutines.*
     if(!expanded)return
     Text("One observed surface per shot. Animation moves the actual triangles, their baked texture and the camera. The unseen back stays open. This does not rig or relight the subject.")
     if(mesh==null){
-        val earlier=take.shots.take(selected).asReversed().mapNotNull{it.surface}.distinctBy{it.id}
+        val earlier=take.shots.take(selected).asReversed().mapNotNull{it.surface}.filterNot{it.planted}.distinctBy{it.id}
         for(previous in earlier)TextButton(enabled=enabled,onClick={
-            update(shot.copy(surface=previous.copy(from=previous.to)))
+            update(shot.copy(surface=previous.copy(from=previous.to,keys=emptyList())))
         }){Text("Keep ending pose · "+previous.id.take(6))}
         Text("Choose a Stereo surface from this project.",style=MaterialTheme.typography.labelLarge)
         CreativeResultPicker(listOf("E03"),"model/gltf-binary",enabled,take.project){source->
@@ -53,13 +53,52 @@ import kotlinx.coroutines.*
         return
     }
     fun put(next:E04Surface)=update(shot.copy(surface=next))
-    var end by remember(mesh.id,shot.frames){mutableStateOf(false)}
-    val pose=if(end)mesh.to else mesh.from
-    Text("Object "+mesh.id.take(6)+" · retained E03 revision "+mesh.revision.take(10),style=MaterialTheme.typography.titleSmall)
-    if(shot.frames>1)Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
-        FilterChip(selected=!end,enabled=enabled,onClick={end=false},label={Text("Opening")})
-        FilterChip(selected=end,enabled=enabled,onClick={end=true},label={Text("Closing")})
+    var currentFrame by remember(mesh.id,shot.frames){mutableIntStateOf(0)}
+    var keyPicker by remember(mesh.id){mutableStateOf(false)}
+    val pose=mesh.poseAt(currentFrame,shot.frames)
+    fun setPose(next:List<Double>){
+        put(when(currentFrame){
+            0->if(shot.frames==1)mesh.copy(from=next,to=next)else mesh.copy(from=next)
+            shot.frames-1->mesh.copy(to=next)
+            else->mesh.copy(keys=(mesh.keys.filterNot{it.frame==currentFrame}+
+                E04SurfaceKey(currentFrame,next)).sortedBy{it.frame})
+        })
     }
+    Text("Object "+mesh.id.take(6)+" · retained E03 revision "+mesh.revision.take(10),style=MaterialTheme.typography.titleSmall)
+    if(shot.frames>1){
+        Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+            FilterChip(selected=currentFrame==0,enabled=enabled,onClick={currentFrame=0},label={Text("Opening")})
+            FilterChip(selected=currentFrame==shot.frames-1,enabled=enabled,
+                onClick={currentFrame=shot.frames-1},label={Text("Closing")})
+            if(shot.frames>2)TextButton(enabled=enabled,onClick={keyPicker=true}){Text("Object keys")}
+        }
+        if(shot.frames>2){
+            Text("Frame ${currentFrame+1} / ${shot.frames}"+if(mesh.keys.any{it.frame==currentFrame})" · key" else "")
+            Slider(value=currentFrame.toFloat(),onValueChange={currentFrame=it.toInt().coerceIn(0,shot.frames-1)},
+                valueRange=0f..(shot.frames-1).toFloat(),enabled=enabled)
+            if(currentFrame in 1 until shot.frames-1){
+                if(mesh.keys.none{it.frame==currentFrame})TextButton(enabled=enabled,onClick={setPose(pose)}){Text("Key this pose")}
+                else TextButton(enabled=enabled,onClick={put(mesh.copy(keys=mesh.keys.filterNot{it.frame==currentFrame}))}){Text("Remove selected key")}
+            }
+        }
+    }
+    if(mesh.keys.any{it.frame>=shot.frames-1})TextButton(enabled=enabled,onClick={
+        put(mesh.copy(keys=mesh.keys.filter{it.frame<shot.frames-1}))
+    }){Text("Remove keys outside the shortened shot")}
+    if(keyPicker)AlertDialog(onDismissRequest={keyPicker=false},title={Text("Object keys")},
+        text={androidx.compose.foundation.lazy.LazyColumn(Modifier.heightIn(max=330.dp)){
+            items(mesh.keys.size){i->
+                val key=mesh.keys[i]
+                TextButton(enabled=enabled&&key.frame<shot.frames-1,onClick={currentFrame=key.frame;keyPicker=false}){
+                    Text("Frame "+(key.frame+1))
+                }
+            }
+        }},confirmButton={TextButton(onClick={keyPicker=false}){Text("Close")}})
+    Row(verticalAlignment=Alignment.CenterVertically){
+        Checkbox(mesh.planted,{put(mesh.copy(planted=it))},enabled=enabled)
+        Text("Pin the lowest observed mesh point")
+    }
+    if(mesh.planted)Text("The opening pose sets the anchor. Later poses turn or scale around that same point. This does not detect collisions or balance.")
     val labels=listOf("Center X","Center Y · down","Depth · nearer is negative","Diagonal span","Pitch (°)","Yaw (°)","Roll (°)")
     for(i in labels.indices){
         val range=when(i){
@@ -69,17 +108,14 @@ import kotlinx.coroutines.*
             else->-4f..4f
         }
         Text(labels[i]+"   "+String.format("%.3f",pose[i]),style=MaterialTheme.typography.labelLarge)
-        Slider(value=pose[i].toFloat().coerceIn(range),enabled=enabled,valueRange=range,onValueChange={value->
+        Slider(value=pose[i].toFloat().coerceIn(range),enabled=enabled&&(!mesh.planted||currentFrame==0||i>=3),
+            valueRange=range,onValueChange={value->
             val revised=pose.toMutableList().apply{set(i,value.toDouble())}
-            put(when{
-                shot.frames==1->mesh.copy(from=revised,to=revised)
-                end->mesh.copy(to=revised)
-                else->mesh.copy(from=revised)
-            })
+            setPose(revised)
         })
     }
     val ready=try{mesh.check(shot.frames,distance);true}catch(_:IllegalArgumentException){false}
-    if(!ready)Text("The object must fit between the camera and the background at both ends. Adjust depth and span, or reset this pose.",color=MaterialTheme.colorScheme.error)
+    if(!ready)Text("The object must fit between the camera and the background at every key. Check the key depth and span.",color=MaterialTheme.colorScheme.error)
     if(shot.frames>1)Row(verticalAlignment=Alignment.CenterVertically){
         Checkbox(mesh.ease,{put(mesh.copy(ease=it))},enabled=enabled)
         Text("Ease the object’s motion")
@@ -87,13 +123,9 @@ import kotlinx.coroutines.*
     Row(Modifier.horizontalScroll(rememberScrollState())){
         TextButton(enabled=enabled,onClick={
             val neutral=E04Surface.neutral.toMutableList().apply{set(2,-distance/2);set(3,distance*0.65)}
-            put(when{
-                shot.frames==1->mesh.copy(from=neutral,to=neutral)
-                end->mesh.copy(to=neutral)
-                else->mesh.copy(from=neutral)
-            })
+            setPose(neutral)
         }){Text("Reset pose")}
-        TextButton(enabled=enabled,onClick={put(mesh.copy(from=pose,to=pose))}){Text("Hold this pose")}
+        TextButton(enabled=enabled,onClick={put(mesh.copy(from=pose,to=pose,keys=emptyList()))}){Text("Hold this pose")}
         TextButton(enabled=enabled,onClick={update(shot.copy(surface=null))}){Text("Remove surface")}
     }
 }

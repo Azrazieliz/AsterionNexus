@@ -58,4 +58,17 @@ class NexusObservedSourcesTest {
         assertEquals(0,grant(work=0).ceiling())
         assertTrue(grant(native=room/8).ceiling()<grant().ceiling())
     }
+
+    @Test fun shapeAndTextUseOneBudgetRatherThanTwoIndependentAllowances(){
+        val room=512L shl 20
+        val grant=NexusWrittenStudyAllowance.budget(room,room,2_000_000_000L,room,room,room)
+        val before=grant.ceiling(mesh=true)
+        assertTrue(before>grant.ceiling())
+        grant.record("words",16543)
+        val shape=grant.ceiling(mesh=true)
+        assertTrue(shape<before-16543)
+        grant.record("shape",shape,mesh=true)
+        assertEquals(0,grant.ceiling())
+        assertTrue(runCatching{grant.record("overflow",1,mesh=true)}.isFailure)
+    }
 }

@@ -5,7 +5,7 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.Toast
 import com.asterion.videoflow.VideoDb
-import com.asterion.videoflow.VideoEngine
+import com.asterion.videoflow.VideoWatchCommands
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import java.net.URI
@@ -130,21 +130,21 @@ object WatchPornPanel {
                             entry.addView(ui.action(a,"FOLLOW · BACKFILL / SYNC VIDEOS",true){
                                 status.text="Rechecking "+item.name+" before following…"
                                 thread(name="asterion-watchporn-follow-verify"){
-                                    val valid=verify(item.name,item.url)
+                                    val result=runCatching{
+                                        check(verify(item.name,item.url)){"Profile could not be verified. Nothing followed."}
+                                        val app=a.applicationContext
+                                        VideoDb(app).use{db->
+                                            val watch=VideoWatchCommands.save(app,db,item.url,
+                                                item.name+" · WatchPorn",monitor=true)
+                                            if(VideoWatchCommands.backfill(app,db,watch))
+                                                "Following "+item.name+". Older videos are being indexed for review."
+                                            else "Following "+item.name+". Check Downloads to resume the older-page scan."
+                                        }
+                                    }
                                     a.runOnUiThread{
                                         if(a.isFinishing||a.isDestroyed)return@runOnUiThread
-                                        if(!valid){
-                                            status.text="Profile could not be verified; nothing followed"
-                                        }else{
-                                            val saved=VideoDb(a).use{
-                                                it.addWatch(item.url,item.name+" · WatchPorn")
-                                            }
-                                            VideoEngine.launch(a,true)
-                                            Toast.makeText(a,if(saved)
-                                                "Verified performer enrolled; backfill requested"
-                                                else "Verified performer already monitored; checking new videos",
-                                                Toast.LENGTH_LONG).show()
-                                            status.text="Verified "+item.name
+                                        status.text=result.getOrElse{
+                                            "Could not confirm this profile's status. Check monitored pages before retrying."
                                         }
                                     }
                                 }

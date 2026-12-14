@@ -49,23 +49,30 @@ internal object NexusComicReviewDialog{
         val draft=item.sha256
         val evidence=NexusCloudRetention.processingFile(context,item){stop.get()}.use{input->
             ZipFile(input.file).use{zip->
-                val report=JSONObject(String(read(zip,"nexus-review.json",32*1024*1024,stop),Charsets.UTF_8))
-                val source=report.getString("source");val revision=report.getString("revision")
-                require(registry.translationSourceMatches(draft,source,revision)){"Review provenance does not match the retained edition"}
-                val pages=report.getJSONArray("pages")
-                require(page in 0 until pages.length())
-                val row=pages.getJSONObject(page)
-                val proof=if(report.optInt("receipt_format")==2){
+                var selectedRow:NexusComicArchiveReport.Page?=null
+                val report=NexusComicArchiveReport.read(zip,{stop.get()}){ row->
+                    if(row.number==page)selectedRow=row
+                }
+                val source:String
+                val revision:String
+                val proof=if(report!=null){
+                    source=report.source;revision=report.revision
+                    val row=checkNotNull(selectedRow){"The selected page has no review evidence"}
                     val bytes=read(zip,"nexus-review/pages/"+String.format(Locale.ROOT,"%05d.json",page+1),8*1024*1024,stop)
-                    require(digest(bytes)==row.getString("receipt_sha256")){"Review receipt changed"}
+                    require(digest(bytes)==row.receipt){"Review receipt changed"}
                     JSONObject(String(bytes,Charsets.UTF_8)).also{proof->
                         val image=zip.getEntry(String.format(Locale.ROOT,"%05d.png",page+1))?:error("Review image missing")
-                        require(row.getInt("page")==page && proof.getString("sha256")==row.getString("page_sha256") &&
-                            image.size>0 && zip.getInputStream(image).use{
+                        require(proof.getInt("width")==row.width && proof.getInt("height")==row.height &&
+                            proof.getString("sha256")==row.image && image.size>0 && zip.getInputStream(image).use{
                                 NexusTranslationCheckpoint.sha(it){stop.get()}
-                            }==proof.getString("sha256")){"The lettering review no longer matches this page."}
+                            }==row.image){"The lettering review no longer matches this page."}
                     }
-                }else row
+                }else{
+                    val earlier=JSONObject(String(read(zip,"nexus-review.json",32*1024*1024,stop),Charsets.UTF_8))
+                    source=earlier.getString("source");revision=earlier.getString("revision")
+                    earlier.getJSONArray("pages").getJSONObject(page)
+                }
+                require(registry.translationSourceMatches(draft,source,revision)){"Review provenance does not match the retained edition"}
                 require(proof.getString("source")==source&&proof.getString("revision")==revision&&proof.getInt("page")==page)
                 Triple(source,revision,proof)
             }

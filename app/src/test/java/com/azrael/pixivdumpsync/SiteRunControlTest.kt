@@ -41,6 +41,14 @@ class SiteRunControlTest {
         assertNull(SiteRunControl.matchingSource(selected.url,"ADULT",listOf(sibling)))
         assertNull(SiteRunControl.matchingSource("https://example.org/","ADULT",listOf(selected)))
     }
+    @Test fun coexistingPathsWithAndWithoutTerminalSlashKeepIndependentReceipts(){
+        val first=source("https://example.org/creator/A")
+        val second=source(first.url+"/")
+        assertNotEquals(SiteRunControl.key(first.url),SiteRunControl.key(second.url))
+        assertEquals(second,SiteRunControl.matchingSource(second.url,"ADULT",listOf(first,second)))
+        assertEquals(first,SiteRunControl.matchingSource(first.url,"ADULT",listOf(second,first)))
+        assertEquals(SiteRunControl.key("https://example.org/"),SiteRunControl.key("https://example.org"))
+    }
     @Test fun retryDelayIsBoundedAndIncreases(){
         assertEquals(60_000L,SiteRunControl.retryDelay(0))
         assertTrue(SiteRunControl.retryDelay(3)>SiteRunControl.retryDelay(2))

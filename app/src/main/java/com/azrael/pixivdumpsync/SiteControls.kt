@@ -107,6 +107,18 @@ object SiteControls {
         if(android.os.Looper.myLooper()==android.os.Looper.getMainLooper())editor.apply()
         else check(editor.commit()){"Could not retain registration choice"}
     }
+    /** One owner operation, one preference edit. Null keeps the other
+     * independently selected capability unchanged. */
+    @Synchronized internal fun recurring(context:Context,url:String,live:Boolean?,history:Boolean?):Boolean{
+        val id=registrationKey(url)
+        require(id.isNotBlank()&&(live!=null||history!=null))
+        require((live!=true&&history!=true)||eligible(url)){"Automatic access is unavailable for this source"}
+        val edit=prefs(context).edit()
+        if(live!=null)edit.putBoolean("v2:sync:$id",live)
+        if(history!=null)edit.putBoolean("v2:backfill:$id",history)
+        check(edit.commit()){"Could not retain this source choice"}
+        return sync(context,url)||backfill(context,url)
+    }
     fun setSync(context:Context,url:String,enabled:Boolean)=change(context,url,"sync",enabled)
     fun setBackfill(context:Context,url:String,enabled:Boolean)=change(context,url,"backfill",enabled)
     // Manual Backfill is a separate command, not implicit Sync permission.

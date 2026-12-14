@@ -43,7 +43,9 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
         prior=prior?.let{old->available.find{it.getString("sha256")==old.getString("sha256")}?:old}
     }
     val geometry=rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()){more->
-        if(shapes.size+more.size<=12)shapes=shapes+more else message="Choose up to six mesh pairs."
+        val requested=shapes+more
+        if(requested.toSet().size==requested.size)shapes=requested
+        else message="One or more OBJ files were already selected. No pair order was changed."
     }
     val writings=rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()){more->
         val merged=(documents+more).distinct()
@@ -137,10 +139,12 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
                 }
             }
             if(type=="K02"){
-                Text("Optional E03 proportions · add 3–6 before and after OBJ pairs. Use matching vertex order and faces, aligned XYZ axes, up to 32 KiB each. The last pair is for comparison. Local changes in scale require consistent evidence across every pair.")
-                shapes.forEachIndexed{i,uri->
-                    Text("Pair ${1+i/2} · "+(if(i%2==0)"Before" else "After")+" · "+uri.lastPathSegment.orEmpty().takeLast(48))
-                }
+                Text("Optional E03 proportions · add three or more before and after OBJ pairs. Match vertex order, faces and aligned XYZ axes. The final pair in your first set stays outside fitting, even when you add more pairs.")
+                val priorShape=prior?.optJSONObject("comparison")?.optJSONObject("proportions")
+                val oldPairs=prior?.optInt("meshPairs",priorShape?.optInt("pairCount")?:0)?:0
+                val held=prior?.optInt("meshSelector",priorShape?.optInt("selectorOrdinal",oldPairs)?:oldPairs)?:0
+                if(oldPairs>0)Text("$oldPairs retained pairs · comparison pair $held")
+                if(shapes.isNotEmpty())MeshOrder(shapes,oldPairs,enabled){shapes=it}
                 Row{
                     OutlinedButton(enabled=enabled,onClick={geometry.launch(arrayOf("*/*"))}){Text("Add OBJ files")}
                     TextButton(enabled=enabled&&shapes.isNotEmpty(),onClick={shapes=shapes.dropLast(1)}){Text("Remove last")}
@@ -266,6 +270,13 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
                 }
                 report.optJSONObject("proportions")?.let{assessment->
                     Text("E03 rest vertices and joint centres",style=MaterialTheme.typography.titleMedium)
+                    if(assessment.has("selectorOrdinal")){
+                        Text("${assessment.getLong("fitPositions")} matched positions in ${assessment.getInt("fitPairs")} fitting pairs")
+                        Text("Compared on pair ${assessment.getInt("selectorOrdinal")} · ${assessment.getLong("selectorPositions")} positions. This checks selection, not independent qualification.")
+                        assessment.optJSONObject("selectorSources")?.let{refs->
+                            Text("Comparison fingerprints · "+refs.getString("before").take(12)+" → "+refs.getString("after").take(12))
+                        }
+                    }
                     val scale=assessment.getJSONArray("scale")
                     val errors=assessment.getJSONArray("relativeSquaredErrors")
                     val measured=errors.getJSONArray(assessment.getInt("selected"))
@@ -273,8 +284,19 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
                         Text(axis+String.format(" ×%.3f · relative squared error %.4f → %.4f",
                             scale.getDouble(i),errors.getJSONArray(0).getDouble(i),measured.getDouble(i)))
                         val bend=assessment.optJSONArray("bend")?.getDouble(i)?:0.0
-                        if(bend!=0.0)Text(String.format("Local scale %.3f to %.3f along %s",
-                            scale.getDouble(i)-4.0*bend,scale.getDouble(i)+4.0*bend,axis))
+                        val slope=assessment.optJSONArray("taper")?.getDouble(i)?:0.0
+                        if(slope!=0.0){
+                            val driver=listOf("X","Y","Z")[assessment.getInt("driver")]
+                            Text(String.format("%s scale changes with %s · %+.3f at −2σ, %+.3f at +2σ",
+                                axis,driver,-slope,slope))
+                            Text(String.format("Compared without → with this interaction · %.5f → %.5f",
+                                errors.getJSONArray(3).getDouble(i),measured.getDouble(i)))
+                        }
+                        if(bend!=0.0||slope!=0.0){
+                            val spread=4.0*kotlin.math.abs(bend)+kotlin.math.abs(slope)
+                            Text(String.format("Local scale bounds %.3f to %.3f along %s",
+                                scale.getDouble(i)-spread,scale.getDouble(i)+spread,axis))
+                        }
                     }
                     Text("The correction preserves existing face incidence. Joint limits and anatomical correspondence remain unknown.")
                 }
@@ -521,5 +543,33 @@ private fun KnowledgePreview(activity:ComponentActivity,row:JSONObject,enabled:B
             Image(frame.bitmap.asImageBitmap(),frame.label,Modifier.fillMaxWidth().aspectRatio(1f))
             Text(frame.label,style=MaterialTheme.typography.labelMedium)
         }
+    }
+}
+
+@Composable
+private fun MeshOrder(items:List<Uri>,retained:Int,enabled:Boolean,change:(List<Uri>)->Unit){
+    var offset by remember{mutableIntStateOf(0)}
+    val start=minOf(offset,(items.lastIndex/8)*8)
+    val end=minOf(start+8,items.size)
+    Text("${items.size} new files"+if(items.size%2==1)" · missing an after file" else "")
+    for(i in start until end){
+        val role=if(i%2==0)"Before" else "After"
+        val compare=if(retained==0&&items.size%2==0&&i>=items.size-2)" · comparison" else ""
+        Text("Pair ${retained+1+i/2} · $role$compare · "+items[i].lastPathSegment.orEmpty().takeLast(48))
+        Row{
+            fun move(to:Int){
+                val revised=items.toMutableList()
+                revised.add(to,revised.removeAt(i))
+                change(revised)
+                offset=to/8*8
+            }
+            TextButton(enabled=enabled&&i>0,onClick={move(i-1)}){Text("Earlier")}
+            TextButton(enabled=enabled&&i<items.lastIndex,onClick={move(i+1)}){Text("Later")}
+            TextButton(enabled=enabled,onClick={change(items.toMutableList().apply{removeAt(i)})}){Text("Remove")}
+        }
+    }
+    if(items.size>8)Row{
+        TextButton(enabled=start>0,onClick={offset=start-8}){Text("Previous files")}
+        TextButton(enabled=end<items.size,onClick={offset=end}){Text("Next files")}
     }
 }

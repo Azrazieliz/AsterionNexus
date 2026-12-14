@@ -17,30 +17,73 @@ import java.nio.ByteOrder
 import java.security.MessageDigest
 import java.util.UUID
 
+/** A pose at an exact sample on the shot clock. Endpoints remain in the
+ * original wire fields so existing takes keep their exact timing and poses. */
+internal data class E04SurfaceKey(val frame:Int,val pose:List<Double>) {
+    init{require(frame>0&&pose.size==7&&pose.all{it.isFinite()})}
+    fun json()=JSONObject().put("frame",frame).put("pose",JSONArray(pose))
+    companion object{
+        fun read(row:JSONObject):E04SurfaceKey{
+            require(row.keys().asSequence().toSet()==setOf("frame","pose"))
+            val frame=when(val x=row.get("frame")){
+                is Int->x
+                is Long->Math.toIntExact(x)
+                else->error("Expected a whole shot frame")
+            }
+            val coordinates=row.getJSONArray("pose")
+            require(coordinates.length()==7)
+            return E04SurfaceKey(frame,List(7){coordinates.getDouble(it)})
+        }
+    }
+}
+
 /** Immutable E03 observation in an E04 shot, never the other way around.
  * Poses: center XYZ, world-space bounding diagonal, pitch, yaw, roll. */
 internal data class E04Surface(
     val result:String,val file:String,val size:Long,val sha:String,val namespace:String,val producer:String,val revision:String,
-    val id:String=UUID.randomUUID().toString(),val from:List<Double> = neutral,val to:List<Double> = from,val ease:Boolean=true
+    val id:String=UUID.randomUUID().toString(),val from:List<Double> = neutral,val to:List<Double> = from,val ease:Boolean=true,val keys:List<E04SurfaceKey> = emptyList(),val planted:Boolean=false
 ){
     init{
         val p=NexusCorpusProtocol
         require(p.uuid.matches(result)&&p.uuid.matches(namespace)&&p.uuid.matches(id)&&file.matches(Regex("output-[0-9]+\\.glb")))
         require(size in 64..0xffff_ffffL&&listOf(sha,producer,revision).all{p.sha.matches(it)})
+        require(keys.zipWithNext().all{(a,b)->a.frame<b.frame}){"Object keyframes must be unique and ordered"}
     }
-    fun sameSource(other:E04Surface)=copy(from=other.from,to=other.to,ease=other.ease)==other
+    fun sameSource(other:E04Surface)=copy(from=other.from,to=other.to,ease=other.ease,keys=other.keys,planted=other.planted)==other
     fun check(frames:Int,distance:Double){
-        for(key in listOf(from,to)){
+        require(frames>0&&keys.all{it.frame in 1 until frames-1}){"Move or remove object keys outside this shot"}
+        for(key in listOf(from,to)+keys.map{it.pose}){
             require(key.size==7&&key.all{it.isFinite()})
             val center=key[2];val radius=key[3]/2
             require(radius>0&&center+radius<=0&&center-radius> -distance){"Fit the 3D surface between camera and backdrop at both motion keys"}
         }
         require(frames>1||from==to){"A single frame needs a fixed object pose"}
     }
+    fun poseAt(frame:Int,frames:Int):List<Double>{
+        require(frame in 0 until frames)
+        if(frame==0)return from
+        if(frame==frames-1)return to
+        val insertion=keys.binarySearchBy(frame){it.frame}
+        if(insertion>=0)return keys[insertion].pose
+        val right=-insertion-1
+        val left=keys.getOrNull(right-1)
+        val next=keys.getOrNull(right)?.takeIf{it.frame<frames-1}
+        val span=(next?.frame?:frames-1)-(left?.frame?:0)
+        require(span>0)
+        val t=(frame-(left?.frame?:0)).toDouble()/span
+        val phase=if(ease)t*t*(3.0-2.0*t)else t
+        val a=left?.pose?:from
+        val b=next?.pose?:to
+        return List(7){a[it]*(1.0-phase)+b[it]*phase}
+    }
     fun json(publicView:Boolean=false)=JSONObject().put("id",id).put("profile","E03").put("namespace",namespace)
         .put("sha256",sha).put("bytes",size).put("producer",producer).put("revision",revision)
         .put("from",JSONArray(from)).put("to",JSONArray(to)).put("ease",ease)
-        .apply{if(!publicView){put("result",result);put("file",file)}}
+        .apply{
+            if(keys.isNotEmpty())put("keys",JSONArray(keys.map{it.json()}))
+            if(planted)put("plantLowPoint",true)
+            if(!publicView){put("result",result);put("file",file)}
+        }
     companion object{
         val neutral=listOf(0.0,0.0,-0.5,0.65,0.0,0.0,0.0)
         fun read(row:JSONObject):E04Surface{
@@ -51,7 +94,9 @@ internal data class E04Surface(
             require(row.get("profile")=="E03")
             return E04Surface(row.getString("result"),row.getString("file"),row.getLong("bytes"),row.getString("sha256"),
                 row.getString("namespace"),row.getString("producer"),row.getString("revision"),row.getString("id"),
-                pose("from"),pose("to"),row.getBoolean("ease"))
+                pose("from"),pose("to"),row.getBoolean("ease"),
+                row.optJSONArray("keys")?.let{keys->List(keys.length()){E04SurfaceKey.read(keys.getJSONObject(it))}}?:emptyList(),
+                row.opt("plantLowPoint")?.let{value->require(value is Boolean);value}?:false)
         }
         fun select(saved:NexusIntegratedResults.Saved,distance:Double):E04Surface{
             require(saved.profile=="E03"&&saved.mime=="model/gltf-binary")
@@ -81,6 +126,7 @@ internal class NexusAnimationSurface private constructor(
     private var untilFrame=0
     private var covered=0L
     private var visible=0L
+    private var worldAnchor:List<Double>?=null
 
     private fun sourceStillPresent(){
         require(file.canonicalFile==file&&file.isFile&&file.length()==mesh.size&&file.lastModified()==stamp){
@@ -135,6 +181,7 @@ internal class NexusAnimationSurface private constructor(
         fun checked(surface:JSONObject):JSONObject{
             require(surface.getInt("total")==triangles&&surface.getInt("consumed") in 1..triangles)
             require(p.sha.matches(surface.getString("camera"))&&p.sha.matches(surface.getString("geometry")))
+            if(mesh.planted&&surface.getInt("consumed")==triangles)require(surface.getBoolean("anchorObserved"))
             require(frames.sha(frames.unpack(surface.getString("data"),extent))==surface.getString("sha256"))
             return surface
         }
@@ -205,6 +252,16 @@ internal class NexusAnimationSurface private constructor(
         require(projection.getString("projection")==SCHEMA)
         val actual=projection.getJSONObject("surfaceEvidence")
         require(actual.get("sha256")==surface.get("sha256"))
+        if(mesh.planted){
+            require(actual.getBoolean("anchorObserved"))
+            val world=actual.getJSONArray("anchorWorld")
+            require(world.length()==3&&p.canonical(world)==p.canonical(surface.getJSONArray("anchorWorld")))
+            val values=List(3){world.getDouble(it)}
+            require(values.all{it.isFinite()}&&(worldAnchor==null||worldAnchor==values)){
+                "The actual projected point moved between frame windows"
+            }
+            worldAnchor=values
+        }
         val hit=actual.getLong("sampled");val clear=actual.getLong("unblocked")
         require(hit in 0..area*count&&clear in 0..hit)
         covered=Math.addExact(covered,hit);visible=Math.addExact(visible,clear)
@@ -216,6 +273,7 @@ internal class NexusAnimationSurface private constructor(
         return JSONObject().put("id",mesh.id).put("sha256",mesh.sha)
             .put("geometry",facts).put("placement",placement).put("sampled",covered).put("unblocked",visible)
             .put("texturePlate",texture.getString("sha256")).put("depthWindowsDigest",p.hex(digest.digest()))
+            .apply{if(mesh.planted)put("pinnedWorldPoint",JSONArray(checkNotNull(worldAnchor)))}
     }
 
     companion object{
@@ -249,6 +307,51 @@ internal class NexusAnimationSurface private constructor(
                 }finally{target.recycle()}
             }finally{image.recycle()}
         }
+        /** Read the actual GLB position stream (not a projected pixel).
+         * A deterministic lowest point is valid only if a triangle uses it.
+         * The native window also checks its coordinates against actual pages. */
+        private fun lowestVertex(file:File,detail:JSONObject,check:()->Unit):JSONObject{
+            val vertices=detail.getInt("vertices")
+            val triangles=detail.getInt("triangles")
+            val indexed=detail.getLong("pngOffset")-triangles*12L
+            val offset=indexed-vertices*20L
+            require(vertices>=3&&triangles>0&&offset>=0)
+            return RandomAccessFile(file,"r").use{source->
+                source.seek(offset)
+                var index=-1
+                var min=Float.POSITIVE_INFINITY
+                var point=floatArrayOf()
+                val data=ByteArray(20*1024)
+                val buffer=ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN)
+                var first=0
+                while(first<vertices){
+                    check()
+                    val n=minOf(vertices-first,1024)
+                    source.readFully(data,0,n*20)
+                    for(i in 0 until n){
+                        val x=buffer.getFloat(i*20)
+                        val y=buffer.getFloat(i*20+4)
+                        val z=buffer.getFloat(i*20+8)
+                        require(x.isFinite()&&y.isFinite()&&z.isFinite())
+                        if(y<min){min=y;index=first+i;point=floatArrayOf(x,y,z)}
+                    }
+                    first+=n
+                }
+                require(index>=0&&source.filePointer==indexed)
+                var remaining=Math.multiplyExact(triangles.toLong(),3L)
+                var seen=false
+                while(remaining>0&&!seen){
+                    check()
+                    val n=minOf(remaining,data.size/4L).toInt()
+                    source.readFully(data,0,n*4)
+                    seen=(0 until n).any{buffer.getInt(it*4)==index}
+                    remaining-=n
+                }
+                require(seen){"The lowest observed point has no supporting triangle. Use free placement for this surface."}
+                JSONObject().put("vertex",index).put("local",JSONArray(point.map{it.toDouble()}))
+            }
+        }
+
         fun prepare(c:Context,mesh:E04Surface?,project:String,w:Int,h:Int,window:Int,
                     pin:NexusPrivateReviewSource.Binding,signal:CancellationSignal):NexusAnimationSurface?{
             if(mesh==null)return null
@@ -273,6 +376,8 @@ internal class NexusAnimationSurface private constructor(
             require(square>0.0&&square.isFinite())
             val placement=JSONObject().put("center",center).put("diagonal",kotlin.math.sqrt(square))
                 .put("from",JSONArray(mesh.from)).put("to",JSONArray(mesh.to)).put("ease",mesh.ease)
+                .apply{if(mesh.keys.isNotEmpty())put("keys",JSONArray(mesh.keys.map{it.json()}))}
+            if(mesh.planted)placement.put("anchor",lowestVertex(file,view.detail){signal.throwIfCanceled()})
             val grant=NexusIntegratedExecutables.retained(c,pin).admission.resources
             val free=Runtime.getRuntime().let{it.maxMemory()-(it.totalMemory()-it.freeMemory())}
             val reserved=Math.addExact(window*48L,Math.multiplyExact(maxOf(w,h).toLong()*maxOf(w,h),24L))

@@ -28,12 +28,12 @@ object SiteRunControl {
         val scheme=uri.scheme.lowercase(java.util.Locale.ROOT)
         val host=uri.host.lowercase(java.util.Locale.ROOT)
         val port=if(uri.port==-1||scheme=="https"&&uri.port==443||scheme=="http"&&uri.port==80)"" else ":"+uri.port
-        "$scheme://$host$port"+uri.rawPath.orEmpty().trimEnd('/')+
+        "$scheme://$host$port"+uri.rawPath.orEmpty().let{if(it=="/")"" else it}+
             (uri.rawQuery?.let{"?"+it}?:"")
     }.getOrElse{url.trimEnd('/')}
     private fun profile(url:String):Triple<String,String,String>?=runCatching{
         val uri=java.net.URI(key(url))
-        Triple(uri.scheme+":"+uri.port,uri.rawPath.orEmpty(),uri.rawQuery.orEmpty())
+        Triple(uri.scheme+":"+uri.port,uri.rawPath.orEmpty().trimEnd('/'),uri.rawQuery.orEmpty())
     }.getOrNull()
     internal fun retryDelay(failures:Int):Long =
         (60_000L shl failures.coerceIn(0,8)).coerceAtMost(6L*60*60_000L)
@@ -103,8 +103,9 @@ object SiteRunControl {
         address:String,area:String,sources:List<IndexedSource>
     ):IndexedSource? {
         val eligible=sources.filter{it.area==area}
-        val exact=eligible.firstOrNull{key(it.url)==key(address)}
-        if(exact!=null)return exact
+        eligible.singleOrNull{it.url==address}?.let{return it}
+        val exact=eligible.filter{key(it.url)==key(address)}
+        if(exact.isNotEmpty())return exact.singleOrNull()
         val selectedProfile=profile(address)?:return null
         val related=eligible.filter{
             SiteControls.key(it.url)==SiteControls.key(address)&&profile(it.url)==selectedProfile

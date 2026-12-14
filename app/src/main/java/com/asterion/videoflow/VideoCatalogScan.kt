@@ -71,13 +71,9 @@ internal object VideoCatalogScan {
             var watch=registration(db.listWatches(),address)
             if(watch==null){
                 if(stop()||!AppPower.enabled(context))throw InterruptedException()
-                db.addWatch(address,SiteControls.key(address))
-                watch=registration(db.listWatches(),address)?:error(CHANGED)
-                val enabled=SiteControls.sync(context,address)||SiteControls.backfill(context,address)
-                if(watch.enabled!=enabled){
-                    db.changeWatch(watch){enableWatch(it,enabled)}
-                    watch=registration(db.listWatches(),address)?:error(CHANGED)
-                }
+                val active=SiteControls.sync(context,address)||SiteControls.backfill(context,address)
+                db.addWatch(address,SiteControls.key(address),enabled=active)
+                watch=db.watchAt(address)?:error(CHANGED)
             }
             scan(context,db,watch,address,area,manual=true,stop=stop)
         }

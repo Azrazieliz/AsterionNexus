@@ -117,6 +117,21 @@ BepisDB Koikatsu|https://db.bepis.moe/koikatsu|ASSETS""".trimIndent()
             .putExtra(ProviderWebActivity.EXTRA_FOLDER,destination))
     }
 
+    private fun monitorVideo(a:Activity,site:AlohaSite,status:TextView){
+        val app=a.applicationContext
+        thread(name="nexus-selected-video-monitor"){
+            val message=runCatching{
+                val watched=VideoDb(app).use{
+                    com.asterion.videoflow.VideoWatchCommands.save(app,it,site.url,site.name,monitor=true)
+                }
+                if(VideoEngine.launch(app,true,SiteControls.registrationKey(watched.address)))
+                    site.name+" monitored. New video check requested."
+                else site.name+" monitored. Resume checks in Downloads."
+            }.getOrElse{"Could not confirm this listing. Reopen its source settings."}
+            a.runOnUiThread{if(!a.isFinishing&&!a.isDestroyed)status.text=message}
+        }
+    }
+
     private fun monitor(a:Activity,site:AlohaSite,status:TextView){
         when(site.area){
             AlohaArea.COSPLAY,AlohaArea.ARTWORK->{
@@ -144,17 +159,9 @@ BepisDB Koikatsu|https://db.bepis.moe/koikatsu|ASSETS""".trimIndent()
                     status.text=AdultGalleryActions.checkNew(a,site.url)
                     return
                 }
-                val added=VideoDb(a).use{it.addWatch(site.url,site.name)}
-                VideoEngine.launch(a,true)
-                status.text=if(added)site.name+" added to Downloader source watches; scan queued"
-                    else site.name+" already watched; scan requested"
+                monitorVideo(a,site,status)
             }
-            AlohaArea.VIDEOS,AlohaArea.HENTAI->{
-                val added=VideoDb(a).use{it.addWatch(site.url,site.name)}
-                VideoEngine.launch(a,true)
-                status.text=if(added)site.name+" added to Downloader source watches; scan queued"
-                    else site.name+" already watched; scan requested"
-            }
+            AlohaArea.VIDEOS,AlohaArea.HENTAI->monitorVideo(a,site,status)
             AlohaArea.ASSETS->{
                 if(site.host=="db.bepis.moe"){
                     a.startActivity(Intent(a,KoikatsuCardActivity::class.java))

@@ -352,7 +352,7 @@ class MainActivity:Activity() {
         add(content,title("Watched pages","Monitor exact channel, profile or video-list pages"))
         val intro=card()
         intro.addView(text("HOW MONITORING WORKS",12f,primary,true))
-        add(intro,text("Add the exact page URL. VideoFlow checks that page for new video links and queues them. It does not search websites by keywords or performer names.",13f,grey),9)
+        add(intro,text("Add the exact page URL. VideoFlow indexes new video links for review. Select the originals to download. It does not search websites by keywords or performer names.",13f,grey),9)
         add(intro,button("+  ADD PAGE URL"){addSourceDialog()},16)
         add(content,intro,16)
         val options=card()
@@ -372,8 +372,12 @@ class MainActivity:Activity() {
             val c=card()
             val top=row()
             top.addView(text(w.label,15f,white,true),LinearLayout.LayoutParams(0,-2,1f))
-            top.addView(pill(if(w.enabled)"ON" else "OFF",w.enabled){
-                db.enableWatch(w.id,!w.enabled);draw()
+            val active=VideoWatchCommands.active(this,w)
+            top.addView(pill(if(active)"ON" else "OFF",active){
+                editMonitoredPage(if(active)"Source paused" else "New video checks enabled"){store->
+                    VideoWatchCommands.update(applicationContext,store,w,live=!active,
+                        history=if(active)false else null)
+                }
             })
             c.addView(top)
             add(c,text(w.address,12f,grey),8)
@@ -381,22 +385,35 @@ class MainActivity:Activity() {
                 DateFormat.getDateTimeInstance(DateFormat.SHORT,DateFormat.SHORT).format(Date(w.lastCheck)),
                 11f,grey),7)
             if(w.error!=null)add(c,text("Issue: "+w.error,12f,amber),7)
-            if(w.address.startsWith("https://watchporn.to/models/")){
-                add(c,button("BACKFILL ALL PERFORMER VIDEOS",false){
-                    db.resetWatchBackfill(w.id)
-                    requestTransfer(true)
-                    toast("Full performer archive scan requested")
-                },11)
-            }
+            add(c,button("INDEX OLDER PAGES NOW",false){
+                editMonitoredPage("History scan requested. Select originals to download."){store->
+                    VideoWatchCommands.backfill(applicationContext,store,w)
+                }
+            },11)
             add(c,button("REMOVE PAGE",false){
                 AlertDialog.Builder(this).setTitle("Remove page?")
                     .setNegativeButton("Cancel",null)
-                    .setPositiveButton("REMOVE"){_,_->db.removeWatch(w.id);draw()}
+                    .setPositiveButton("REMOVE"){_,_->
+                        editMonitoredPage("Page removed. Saved files retained."){store->
+                            VideoWatchCommands.update(applicationContext,store,w,remove=true)
+                        }
+                    }
                     .show()
             },11)
             add(content,c,9)
         }
         add(content,gap(20))
+    }
+    private fun editMonitoredPage(success:String,edit:(VideoDb)->Boolean){
+        val app=applicationContext
+        kotlin.concurrent.thread(name="nexus-monitor-edit"){
+            val changed=runCatching{VideoDb(app).use(edit)}.getOrDefault(false)
+            runOnUiThread{
+                if(isFinishing||isDestroyed)return@runOnUiThread
+                toast(if(changed)success else "Check the current source and retry.")
+                draw()
+            }
+        }
     }
     private fun addSourceDialog(){
         val box=col().apply{pad(this,17,13)}
@@ -410,8 +427,11 @@ class MainActivity:Activity() {
                 if(!WebDiscovery.isUrl(link))toast("Enter a valid public HTTP(S) URL")
                 else if(com.azrael.pixivdumpsync.RegistrationMedia.legacyPhotoWatch(link))
                     toast("Already registered as Image. Open Porn or Manage sources.")
-                else if(db.addWatch(link,Uri.parse(link).host?:link)){toast("Source added");draw()}
-                else toast("This page is already saved")
+                else if(!VideoWatchCommands.listing(link))toast("Choose an HTTPS listing. For a video, use Add a link.")
+                else editMonitoredPage("New video checks enabled"){store->
+                    VideoWatchCommands.save(applicationContext,store,link,Uri.parse(link).host.orEmpty(),monitor=true)
+                    true
+                }
             }.show()
     }
     private fun settings(){
