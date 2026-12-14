@@ -645,7 +645,7 @@ internal object NexusPhoneReview {
                     p.same(q.getJSONObject("producerTrust"),store.retained(c,base).admission.trust))
                     val review=NexusCompetenceQualification.accept(c,pin,result,signal)
                     val status=if(review.qualification==null)"Diagnosis retained. "+(if(q.has("edition"))"The production edition" else capability)+" remains unqualified."
-                        else if(q.has("edition"))"Signed production qualification retained. Activation still requires the approved workload comparison."
+                        else if(q.has("edition"))"Signed review for these conditions retained. Activation still requires the approved workload comparison."
                         else "Qualified for "+capability+" only. No whole-edition change."
                     state.put("phase","delivered").put("eligible",review.qualification!=null).put("result",status).put("reviewDigest",result.getString("reviewDigest"))
                     save(file,state)
@@ -759,7 +759,7 @@ internal fun NexusPhoneReviewUi(pin:NexusPrivateReviewSource.Binding,refresh:sus
         "E03"->"Measures mesh proportions, with topology, winding and skinning guards."
         "E04"->if(whole)"Select complete independent APNGs matching the signed frame size, one play at the requested fps. Reviews every frame’s appearance and trajectory, including camera changes. Not identity, contacts or inferred depth."
             else "Use total travel or start with ‘path ’ and supply a cumulative x y offset after each transition, separated by /. Use fractions of the frame from the first position. Each format needs 12 independent families. This measures screen motion."
-        "E05"->"Compares the exported WAV, pitch-class movement, accents and recurrence. Complete review includes the priority arrangement policy at seed 0, not global search or subjective musical intent."
+        "E05"->"Compares the exported WAV, pitch-class movement, accents and recurrence. This review includes the priority arrangement policy at seed 0, not global search or subjective musical intent."
         "E06"->"Include both speech and singing. Acoustic checks do not certify words or speaker identity."
         "E07"->if(whole)"Use long reports (at least 1,024 non-repeated prose characters) and protected revisions. Request standalone A < B lines between successive events, with first < last in the conclusion. A revision inserts an event between the chosen pair and keeps an exact clause. Separate controls still need entailed, contradicted and unknown. This checks controlled chronology, not unrestricted literary or semantic quality."
             else "Requires no loss of a correct answer and compares half Brier loss."
@@ -814,8 +814,8 @@ internal fun NexusPhoneReviewUi(pin:NexusPrivateReviewSource.Binding,refresh:sus
     OutlinedTextField(memory,{if(it.length<=7&&it.all(Char::isDigit))memory=it},enabled=active==null,
         label={Text("Memory limit per step · MiB")})
     Text("By approving I confirm these references are permitted for independent review and separate from learning and development. Freeze now, before either arm runs. Cases retire before observation. Two runs per row (four for a changed interpreter or Knowledge set) plus eight ledger or recovery steps. Per step: 16 MiB output, reads up to six times both files plus 128 MiB and 2 MiB per media row plus twice the sealed PCM bytes, 16 billion work units plus 32 per authorized read byte and 8192 per PCM byte.")
-    if(whole&&profile=="E04")Text("For complete Animation, allow eight reads of the sealed APNGs. File reads, work base, branch and internal output allowances scale by the longest shot plan’s generation and projection passes. Motion work is also metered per actual pixel and pyramid level. The memory limit stays fixed.")
-    if(whole&&profile=="E05")Text("For complete Sound, the file-read, work base, branch and internal output allowances scale by the longest sequence on either signed layout: one inspection, each alternative, one native pass per minimum output stride and one per section. The memory limit stays fixed.")
+    if(whole&&profile=="E04")Text("For the silent Animation review, allow eight reads of the sealed APNGs. File reads, work base, branch and internal output allowances scale by the longest shot plan’s generation and projection passes. Motion work is also metered per actual pixel and pyramid level. The memory limit stays fixed.")
+    if(whole&&profile=="E05")Text("For the priority Sound review, the file-read, work base, branch and internal output allowances scale by the longest sequence on either signed layout: one inspection, each alternative, one native pass per minimum output stride and one per section. The memory limit stays fixed.")
     if(!whole){
         Text("Use a qualified result only for "+capability+". Leave off to retain the trial for inspection.")
         Switch(checked=route,onCheckedChange={route=it},enabled=active==null)

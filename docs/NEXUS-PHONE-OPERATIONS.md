@@ -303,3 +303,32 @@ This is a controlled order task, not open-world factual checking, language
 quality, unrestricted writing competence, or proof of file-system delivery.
 Source-only: agreement with Studio output, interruption and rollback, ledger
 compatibility and physical resource behaviour still require execution.
+
+### A measured production revision is not a general replacement
+
+The Android production selector derives two views from **one** signed
+activation chain. The newest accepted full-file comparison remains the
+learning and regression head. When its contract measures only the listed
+technical conditions, the general workspace follows the exact baseline
+links to the prior broader edition, retaining its own approved Knowledge.
+A separate reviewed action selects the new head only in the dedicated
+form. It pins the signed certificate, actual producer and approved
+Knowledge and checks the active mapping again before result retention.
+Neither manual draft consent nor a changed form expands this grant.
+
+* E01/E02: opaque large progressive canvas and partial rectangular protection,
+  seed 0, no layout alternatives, structured markup, irregular repairs,
+  calibrated reconstruction, or clinical/radiometric claims.
+* E04: silent moving camera shots and cuts, default recall and generated
+  anchor, fixed stream; no external frames, layers, protected revisions,
+  alternate memory, audio or muxing.
+* E05: priority development/reprise only, exact seed 0, stereo 16 kHz;
+  not global search or a judgement of musical taste.
+* E07: ordered long-report workspace and optional non-closing revision,
+  not a general editor, factual authority or prose-quality endorsement.
+
+Pending authorized checks: open both sides after two successive measured
+improvements, restore or revoke the latest while a form is open, remove an
+older Knowledge dependency, interrupt the pointer transaction, submit an
+unsupported edit through every deep link, observe the selected producer
+and compare actual bytes. No runtime result is asserted.

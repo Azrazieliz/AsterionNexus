@@ -30,7 +30,9 @@ class NexusAnimationSequenceActivity:ComponentActivity(){
         val scope=rememberCoroutineScope()
         val account=applicationContext
         val store=NexusAnimationTakes
-        var take by remember{mutableStateOf(E04Take(project))}
+        val permit=intent.getStringExtra(NexusMeasuredProduction.EXTRA)
+        fun fresh()=if(permit==null)E04Take(project)else E04Take(project,seed="0")
+        var take by remember{mutableStateOf(fresh())}
         var original by remember{mutableStateOf<String?>(null)}
         var selected by remember{mutableIntStateOf(0)}
         var after by remember{mutableStateOf<NexusAnimationTakes.Cursor?>(null)}
@@ -96,9 +98,10 @@ class NexusAnimationSequenceActivity:ComponentActivity(){
                 Row(verticalAlignment=Alignment.CenterVertically){
                     TextButton(onClick={finish()}){Text("‹  Animation")}
                     Spacer(Modifier.weight(1f))
-                    TextButton(enabled=idle,onClick={selected=0;take=E04Take(project);original=null;ready=false;target=null;status=""}){Text("New sequence")}
+                    TextButton(enabled=idle,onClick={selected=0;take=fresh();original=null;ready=false;target=null;status=""}){Text("New sequence")}
                 }
                 Text("Direct a sequence",style=MaterialTheme.typography.headlineSmall)
+                if(permit!=null)Text("Reviewed route · silent cuts at seed 0. Move the camera in each shot. Only the opening frame, 25% recall and pinned Knowledge are used. Open the general Director for keys, staging, protected edits or sound.")
                 Text("Animation · ${pin.revision.take(10)}   /   "+if(project.isBlank())"Independent" else "Selected project",
                     color=MaterialTheme.colorScheme.onSurfaceVariant)
                 if(history.isNotEmpty()){
@@ -159,7 +162,7 @@ class NexusAnimationSequenceActivity:ComponentActivity(){
                     }){Text("Remove shot")}
                     TextButton(enabled=canChange,onClick={lens=!lens}){Text(if(lens)"Hide camera" else "Camera path")}
                 }
-                key(shot.id,original){
+                if(permit==null)key(shot.id,original){
                     var keyframes by remember{mutableStateOf(false)}
                     TextButton(onClick={keyframes=!keyframes},enabled=canChange){
                         Text(if(keyframes)"Hide artwork" else if(shot.keyIn==null)"Set keyframes" else "Edit keyframes")
@@ -180,7 +183,7 @@ class NexusAnimationSequenceActivity:ComponentActivity(){
                         }
                     }
                 }
-                key(shot.id,original){AnimationStageEditor(take,selected,canChange,::update)}
+                if(permit==null)key(shot.id,original){AnimationStageEditor(take,selected,canChange,::update)}
                 if(lens)key(shot.id){
                     Text("Eye and aim are in half-image heights on the learned 2D plate. Unseen edges are transparent. This does not infer a 3D scene.")
                     var last by remember{mutableStateOf(false)}
@@ -207,6 +210,7 @@ class NexusAnimationSequenceActivity:ComponentActivity(){
                     }
                 }
                 HorizontalDivider()
+                if(permit==null){
                 Text("Continuity",style=MaterialTheme.typography.titleMedium)
                 Text("Choose a shared appearance reference, or let the opening frame anchor later cuts. During each shot the last two frames guide motion. Camera edits keep the original learned frames.")
                 Text("Shared appearance · "+(take.reference?.label()?:"Opening frame"))
@@ -227,6 +231,7 @@ class NexusAnimationSequenceActivity:ComponentActivity(){
                     TextButton(enabled=global,onClick={take=take.copy(knowledge=emptyList())}){Text("Clear Knowledge")}
                 }
                 key(original){AnimationSoundEditor(take,selected,global){take=it}}
+                }
                 if(take.cues.isEmpty())Text("Output: silent APNG at the learned grid.")
                 else Text("Output: silent APNG and a timed QuickTime movie with lossless PNG pictures and stereo 16-bit PCM. The mix is anchored to the picture clock. Engine support needs checking.")
                 Text("Camera and timing checks do not qualify staging, identity, contact, artistic coherence, cue accuracy or lip sync. This draft is not training evidence.")
@@ -237,7 +242,8 @@ class NexusAnimationSequenceActivity:ComponentActivity(){
                 }else take
                 val gate=remember(edit,pin){NexusDirectorReview.gate(pin,edit)}
                 var consent by remember(gate){mutableStateOf<String?>(null)}
-                if(gate!=null)Row(verticalAlignment=Alignment.CenterVertically){
+                if(permit!=null&&gate!=null)Text("For this custom take use the general Director.")
+                if(permit==null&&gate!=null)Row(verticalAlignment=Alignment.CenterVertically){
                     Checkbox(consent==gate,{consent=if(it)gate else null},enabled=idle)
                     Text("Use Animation ${pin.revision.take(10)} for this unqualified draft only. Staged layers, references, Knowledge, protected edits and audio aren't covered by basic camera review.")
                 }
@@ -268,7 +274,7 @@ class NexusAnimationSequenceActivity:ComponentActivity(){
                         try{
                             var gaps=""
                             val key=withContext(Dispatchers.IO){
-                                NexusAnimationSequence.run(account,pin,edit,signal,decision){step->
+                                NexusAnimationSequence.run(account,pin,edit,signal,decision,permit){step->
                                     if(step.contains("transparent"))gaps=" $step"
                                     scope.launch{if(job===signal)status=step}
                                 }

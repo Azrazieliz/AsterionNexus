@@ -60,6 +60,32 @@ internal object NexusK07WriterBoundary {
     internal fun releaseUnpublished(c:Context,freeze:String,checkCanceled:()->Unit)=
         apply(c,freeze,install=false,checkCanceled=checkCanceled)
 
+    /** After initial reconciliation, ratings and other unrelated evidence
+     * may legitimately advance. Protect only the two immutable writer stores
+     * during the native transition, in the original acquisition order. */
+    internal fun <T> whileProtected(c:Context,freeze:String,checkCanceled:()->Unit,block:()->T):T{
+        val sources=NexusLegacyKnowledgeSource.canonicalWriters.keys.toList()
+        check(sources.isNotEmpty())
+        fun acquire(index:Int):T{
+            checkCanceled()
+            if(index==sources.size)return block()
+            val source=sources[index]
+            val path=c.getDatabasePath(NexusLegacyKnowledgeSource.sourceFile(source))
+            require(path.isFile&&path.canonicalFile==java.io.File(checkNotNull(path.parentFile).canonicalFile,path.name)){
+                "Missing installed $source database"
+            }
+            return SQLiteDatabase.openDatabase(path.path,null,
+                SQLiteDatabase.OPEN_READWRITE or SQLiteDatabase.NO_LOCALIZED_COLLATORS).use{db->
+                db.beginTransactionNonExclusive()
+                try{
+                    requireLocked(db,source,freeze)
+                    acquire(index+1).also{db.setTransactionSuccessful()}
+                }finally{db.endTransaction()}
+            }
+        }
+        return acquire(0)
+    }
+
     private fun apply(c:Context,freeze:String,install:Boolean?,checkCanceled:()->Unit){
         for(source in NexusLegacyKnowledgeSource.canonicalWriters.keys){
             checkCanceled()

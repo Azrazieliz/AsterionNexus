@@ -516,7 +516,8 @@ class SourceIndexDb(context:Context):
         allowAdditionalAreas:Boolean=false,allowDisabledHistory:Boolean=false,
         repairExpected:IndexedSource?=null,
         verifiedRoutes:Map<String,com.azrael.galleryflow.AdaptiveRecipe> = emptyMap(),
-        continuationBlocked:Boolean=false,refreshHead:IndexedSource?=null
+        continuationBlocked:Boolean=false,refreshHead:IndexedSource?=null,
+        expected:IndexedSource?=null,active:()->Boolean={true}
     ):Boolean{
         require(area in AdaptiveProviderRouting.areas)
         val byUrl=items.associateBy{it.url}
@@ -554,6 +555,10 @@ class SourceIndexDb(context:Context):
                 if(c.moveToFirst())State(c.getString(0),c.getString(1),c.getString(2),
                     c.getInt(3)==1,c.getLong(4),c.getInt(5)==1)else null
             }?:return false
+            if(!active())return false
+            if(expected!=null && (expected.url!=url || expected.adapter!=state.adapter ||
+                    expected.area!=state.area || expected.historyEpoch!=state.epoch ||
+                    !state.enabled&&!allowDisabledHistory))return false
             if(refreshHead!=null && (!state.complete || state.epoch!=refreshHead.historyEpoch ||
                 state.adapter!=AdaptiveProviderActions.ADAPTER || state.area!=refreshHead.area ||
                 (!state.enabled&&!allowDisabledHistory)))return false
@@ -594,7 +599,8 @@ class SourceIndexDb(context:Context):
             val evidenceEpoch=if(promotedProvider)Math.addExact(state.epoch,1L) else state.epoch
             var fresh=0
             var admittedRepair=0
-            for(item in items){
+            for((position,item) in items.withIndex()){
+                if(position%32==0 && !active())return false
                 val verified=verifiedRoutes[item.url]
                 val row=ContentValues().apply{
                     put("url",item.url);put("source",url);put("title",item.title.take(220))
@@ -678,6 +684,7 @@ class SourceIndexDb(context:Context):
                     else putNull("error")
                 },"url=?",arrayOf(url))
             }else if(refreshHead!=null)db.execSQL("UPDATE sources SET error=NULL WHERE url=?",arrayOf(url))
+            if(!active())return false
             db.setTransactionSuccessful()
         }finally{db.endTransaction()}
         DownloadStateSignals.changed(signalContext)
@@ -1378,6 +1385,9 @@ internal object SourceIndexParser {
      */
     internal fun authenticVideoPreviews(doc:Document,base:String,area:String,stamp:Long):List<IndexedItem>{
         if(area !in setOf("ADULT","HENTAI","VIDEOS"))return emptyList()
+        // The selected-card parser already reconciles title and image anchors
+        // by post ID. A broad cover fallback can reintroduce unrelated cards.
+        if(com.asterion.videoflow.VideoSiteProfiles.selectedPublisher(base)!=null)return emptyList()
         return KyoraCreatorPreviews.parse(doc.outerHtml(),doc.location())
             .asSequence().filter{safe(it.url) && sameSite(base,it.url) &&
                 com.asterion.videoflow.VideoSiteProfiles.isVideoPage(it.url) &&
@@ -1902,12 +1912,13 @@ object SourceIndex {
         // Discovered pages and old outstanding non-user transfers are not
         // permission to reschedule an infinite catch-up loop.
         return SourceIndexDb(context).use{db->
-            val selected=db.sources().filter{it.enabled &&
-                it.adapter=="generic" &&
+            val sources=db.sources()
+            val selected=sources.any{it.enabled && it.adapter=="generic" &&
                     SiteControls.explicitlyEnabled(context,it.url)}
-            selected.any{!it.cursor.isNullOrBlank() &&
-                it.error.isNullOrBlank()} ||
-                (selected.isNotEmpty() &&
+            sources.any{it.enabled&&it.adapter in catalogAdapters &&
+                !it.historyComplete&&!it.cursor.isNullOrBlank() && it.error.isNullOrBlank() &&
+                SiteControls.backfill(context,it.url)} ||
+                (selected &&
                     db.pendingDetails(50).any{item->
                         SiteControls.explicitlyEnabled(context,item.source)
                     }) ||
@@ -1941,7 +1952,7 @@ object SourceIndex {
                 val sites=SourceIndexDb(context).use{db->
                     val all=db.sources().filter{
                         it.area==area && SourceIndexParser.safe(it.url)
-                    }.distinctBy{SiteControls.key(it.url)}
+                    }.distinctBy{SiteControls.registrationKey(it.url)}
                     if(area=="COSPLAY")for(site in all){
                         if(site.adapter=="native" &&
                             KyoraCreatorPreviews.cached(context,site.url)
@@ -1996,8 +2007,9 @@ object SourceIndex {
             if(ProviderRetirement.isRetired(address) || !AppPower.enabled(context)){ finished(false); return@thread }
             ensure(context)
             val source=SourceIndexDb(context).use{db->
-                db.sources().firstOrNull{
-                    it.area==area && SiteControls.key(it.url)==SiteControls.key(address)
+                val candidates=db.sources().filter{it.area==area}
+                candidates.singleOrNull{it.url==address} ?: candidates.singleOrNull{
+                    SiteControls.sameRegistration(it.url,address)
                 }
             }
             if(source?.adapter=="native" &&
@@ -2152,8 +2164,9 @@ object SourceIndex {
                 }
             }
             val all=SourceIndexDb(context).use{it.sourcesForArea(area).filter{source->
-                source.enabled && SiteControls.any(context,source.url) &&
-                    source.adapter in catalogAdapters
+                source.enabled && source.adapter in catalogAdapters &&
+                    (SiteControls.sync(context,source.url) ||
+                        !source.historyComplete&&SiteControls.backfill(context,source.url))
             }}
             // Pending post details and original enqueue retries must keep
             // running even when no listing provider is currently active.
@@ -2502,10 +2515,12 @@ object SourceIndex {
             AdaptiveProviderActions.scan(context,source,stop,manual,previewOnly)
             return
         }
+        val plan=CatalogPass.plan(manual,previewOnly,SiteControls.sync(context,source.url),
+            SiteControls.backfill(context,source.url),source.historyComplete,source.cursor)
+        var history=false
         fun active()=!stop()&&!Thread.currentThread().isInterrupted&&AppPower.enabled(context)&&
-            (manual||previewOnly||SiteControls.sync(context,source.url))
-        if(!active())return
-        val historical=!previewOnly&&!source.historyComplete&&(manual||SiteControls.sync(context,source.url))
+            (manual||previewOnly||if(history)SiteControls.backfill(context,source.url)
+                else SiteControls.sync(context,source.url))
         // Only a positively fetched but unrecognizable generic catalogue
         // triggers structural adaptation. Authentication, connectivity,
         // provider availability, explicit cancellation and native account
@@ -2528,12 +2543,13 @@ object SourceIndex {
         // Live head discovery cannot overwrite the historical cursor.
         // Manual history starts at its retained cursor and, once indexed,
         // retries details/transfers without replaying the whole catalogue.
-        if(previewOnly||!historical&&!manual||historical&&!manual&&source.cursor!=null){
+        if(plan.head&&active()){
             val head=listing(context,source,source.url,::active,false)
             if(repairEmpty(head))return
             commit(head,null)
         }
-        if(!historical)return
+        if(!plan.history)return
+        history=true
         var address=source.cursor?:source.url
         val pageBudget=if(manual)8 else 5
         repeat(pageBudget){

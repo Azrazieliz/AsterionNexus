@@ -1,0 +1,40 @@
+package com.asterion.nexus
+
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+
+class NexusMeasuredProductionTest {
+    private fun contract(profile:String):JSONObject {
+        val domain=requireNotNull(NexusMeasuredProduction.domain(profile))
+        val cap=JSONObject().put("metrics",JSONArray().put(domain.metric))
+            .put("exactChecks",JSONArray().put(domain.check))
+            .put("conditions",JSONArray(domain.conditions))
+        return JSONObject().put("profile",profile).put("activation","whole_revision")
+            .put("capabilities",JSONObject().put(NexusJointActivation.operation(profile),cap))
+    }
+
+    @Test fun wholeRevisionIsNotTheSameAsUnrestrictedUse(){
+        for(profile in listOf("E01","E02","E04","E05","E07")){
+            val c=contract(profile)
+            assertTrue(NexusMeasuredProduction.restricted(profile,c))
+            val op=c.getJSONObject("capabilities").getJSONObject(NexusJointActivation.operation(profile))
+            op.getJSONArray("conditions").put("another")
+            assertTrue(NexusMeasuredProduction.restricted(profile,c))
+            op.getJSONArray("metrics").put("second-measure")
+            assertTrue(NexusMeasuredProduction.restricted(profile,c))
+            op.getJSONArray("exactChecks").put("other-control")
+            assertFalse(NexusMeasuredProduction.restricted(profile,c))
+        }
+    }
+
+    @Test fun noBroadFallbackFromMissingOrSwappedConditions(){
+        val c=contract("E01")
+        assertTrue(runCatching{NexusMeasuredProduction.restricted("E02",c)}.isFailure)
+        c.getJSONObject("capabilities").getJSONObject("produce/image").put("conditions",JSONArray().put("protected-edit"))
+        assertTrue(runCatching{NexusMeasuredProduction.restricted("E01",c)}.isFailure)
+        c.put("activation","scoped_components")
+        assertTrue(runCatching{NexusMeasuredProduction.restricted("E01",c)}.isFailure)
+    }
+}

@@ -367,23 +367,40 @@ internal object AdaptiveProviderActions {
         val step=if(!site.historyComplete&&(site.cursor?:site.url)==address)
             SourceIndexDb.AdaptiveHistoryStep(site.historyEpoch,address,page.next) else null
         val entries = index(context,page,site.area,
-            history=step,allowDisabledHistory=true)
+            history=step,allowDisabledHistory=true,expected=site)
             ?: error("The provider changed during pagination; reopen the catalogue")
         return Enrollment(entries,page.version,page.samples,page.next,site.area,site.url,
             continuationBlocked=page.continuationBlocked)
     }
 
     fun scan(context: Context, source: IndexedSource, stop: () -> Boolean,
-             manual: Boolean, previewOnly: Boolean,maxPages:Int=if(manual)8 else 1) {
+             manual: Boolean, previewOnly: Boolean,maxPages:Int=if(manual)8 else 1,
+             commitAllowed:()->Boolean={!stop()}) {
         val adapter = AdaptiveGalleryAdapter(context.applicationContext)
         val visited = linkedSetOf<String>()
-        // A live refresh must not overwrite an unfinished history scan. An
-        // actual history slice starts at its durable cursor, even when limited to one page.
-        fun active()=!stop()&&!Thread.currentThread().isInterrupted&&AppPower.enabled(context)&&
-            (manual||previewOnly||SiteControls.sync(context,source.url)||SiteControls.backfill(context,source.url))
-        val history = !previewOnly && !source.historyComplete
-        var address: String? = if (history) source.cursor ?: source.url else source.url
-        val scope = if(!history)1 else maxPages.coerceIn(1,8)
+        val plan=CatalogPass.plan(manual,previewOnly,SiteControls.sync(context,source.url),
+            SiteControls.backfill(context,source.url),source.historyComplete,source.cursor)
+        var history=false
+        fun authorized()=!Thread.currentThread().isInterrupted&&AppPower.enabled(context)&&
+            (manual||previewOnly||if(history)SiteControls.backfill(context,source.url)
+                else SiteControls.sync(context,source.url))
+        fun active()=!stop()&&authorized()
+        fun canCommit()=commitAllowed()&&authorized()
+        if(plan.head&&active()){
+            val head=adapter.catalogAuthorized(source.url,source.url,source.area,::active)
+            if(!active())return
+            // Live sync can discover a changed tail after verified exhaustion,
+            // but never consumes an unfinished historical cursor.
+            if(index(context,head,source.area,allowDisabledHistory=previewOnly||manual,
+                refreshHead=source.takeIf{!previewOnly&&it.historyComplete},
+                expected=source,active=::canCommit)==null)return
+            if(head.continuationBlocked&&source.historyComplete&&!previewOnly)
+                throw com.azrael.galleryflow.AdapterException(CONTINUATION_BLOCKED)
+        }
+        if(!plan.history)return
+        history=true
+        var address: String? = source.cursor ?: source.url
+        val scope=maxPages.coerceIn(1,8)
         repeat(scope) {
             val current = address ?: return
             if(!active())return
@@ -395,13 +412,11 @@ internal object AdaptiveProviderActions {
                 check(next !in visited && next != current) { "Provider catalog repeated its pagination cursor" }
                 check(AdaptiveProviderUrl.sameProvider(source.url,next)) { "Provider pagination left its registered origin" }
             }
-            val step = if(history) SourceIndexDb.AdaptiveHistoryStep(source.historyEpoch,current,next) else null
-            if(index(context,page,source.area,history=step,
-                    allowDisabledHistory=manual,refreshHead=source.takeIf{
-                        !previewOnly&&it.historyComplete&&current==it.url
-                    })==null)return
+            val step=SourceIndexDb.AdaptiveHistoryStep(source.historyEpoch,current,next)
+            if(index(context,page,source.area,history=step,allowDisabledHistory=manual,
+                    expected=source,active=::canCommit)==null)return
             if(page.continuationBlocked)throw com.azrael.galleryflow.AdapterException(CONTINUATION_BLOCKED)
-            if (next == null || !history) return
+            if (next == null) return
             address = next
         }
     }
@@ -410,7 +425,8 @@ internal object AdaptiveProviderActions {
                       area: String, register:Boolean=false,
                       history:SourceIndexDb.AdaptiveHistoryStep?=null,
                       allowDisabledHistory:Boolean=false,
-                      repairExpected:IndexedSource?=null,refreshHead:IndexedSource?=null): List<IndexedItem>? {
+                      repairExpected:IndexedSource?=null,refreshHead:IndexedSource?=null,
+                      expected:IndexedSource?=null,active:()->Boolean={true}): List<IndexedItem>? {
         val provider = page.entity.canonicalUrl
         val stamp = System.currentTimeMillis()
         val items=page.entries.map{item->
@@ -425,6 +441,7 @@ internal object AdaptiveProviderActions {
             if(!db.commitAdaptivePage(provider,page.entity.displayName,area,items,register,history,
                     rootObserved=register,firstNext=page.next.takeIf{register||refreshHead!=null},
                     continuationBlocked=page.continuationBlocked,refreshHead=refreshHead,
+                    expected=expected,active=active,
                     allowDisabledHistory=allowDisabledHistory,repairExpected=repairExpected,
                     verifiedRoutes=page.verifiedRoutes.associateWith{page.routes.getValue(it)}))null
             else db.admittedAdaptiveItems(provider,items.map{it.url})

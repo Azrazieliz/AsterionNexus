@@ -34,6 +34,30 @@ root, account, credential, provider URI or query is supplied by the caller.
    different same-looking original, location or account. An inaccessible or
    moved source can fail even though it remains in the approved selection.
 
+### Retained K01 revisions produced by Creator
+
+The same read action offers **Choose a Library revision from Creator**.
+This is owner-side indexed discovery, including retained revisions that
+are no longer active. A caller cannot search, name a revision, or trigger
+preparation from extras. The owner selects a precise K01 and approves a
+temporary local portable projection. Nexus validates the registered E09
+producer, trust, signed manifest, retained bytes, complete closure, actual
+correspondence operation and K01 structural admission. Private drafts,
+voice samples/realization, visual-study extensions, foreign dependencies
+and incomplete provenance are not accepted by this scope.
+
+Files projects only the same signed revision with reachable replay evidence.
+No old physical commits, Library path, signing key or optional source
+selector travels. The portable SHA-256 can differ from the local container
+SHA-256: **use the descriptor's digest**. Both reopenings must agree on
+closure, manifest, namespace, identity and logical revision. A second
+owner approval covers the shown exact projected file, including embedded
+depictions and evidence. No pairing with a registered original is allowed
+on this path. The signed document remains a K01 item. The project, active
+selection, canonical identity, learning and quality status are not changed.
+Revocation and expiry retire the disposable private copy and never delete
+the source. Interrupted preparations are not grants.
+
 Only the owning Nexus UI can enumerate its approvals. In **Asterion data →
 Control Library access**, revoke a scope without losing the underlying files.
 Control can also close its own still-active read token using

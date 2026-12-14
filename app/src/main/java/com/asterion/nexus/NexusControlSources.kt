@@ -40,12 +40,14 @@ internal object NexusControlSources {
      * to every equal-hash copy, collection sibling or identity match. */
     data class Pin(
         val revision: String, val type: String, val bytes: Long, val sha256: String, val mime: String,
-        val label: String, internal val locator: String, internal val anchor: String, val parent: Pin? = null
+        val label: String, internal val locator: String, internal val anchor: String, val parent: Pin? = null,
+        internal val knowledge: NexusControlKnowledge.Origin? = null
     ) {
         init {
             require(P.sha.matches(revision) && P.sha.matches(sha256) && P.sha.matches(anchor))
             require(bytes in 1..MAX_BYTES && mime.length <= 128 && mimePattern.matches(mime))
             require(label.length <= 96 && label.none { it.isISOControl() })
+            require(knowledge == null || (type == "K01" && locator == knowledge.locator))
             when (type) {
                 NexusControlAssets.MANIFEST -> require(parent == null && P.sha.matches(locator) &&
                     sha256 == anchor && mime == "application/json")
@@ -60,7 +62,7 @@ internal object NexusControlSources {
                     mime == NexusAsterionPackage.MIME)
                 "original" -> {
                     val id = requireNotNull(locator.toLongOrNull())
-                    require(parent?.type == "K01" && id > 0 && id.toString() == locator &&
+                    require(parent?.type == "K01" && parent.knowledge == null && id > 0 && id.toString() == locator &&
                         NexusRegisteredSource.revision(id, sha256, bytes) == revision)
                 }
                 else -> throw Failure("OUT_OF_SCOPE")
@@ -75,7 +77,10 @@ internal object NexusControlSources {
 
         /** Private Nexus grant store ONLY. Never return this to a consumer. */
         fun json(): JSONObject = descriptor().put("locator", locator).put("anchor", anchor)
-            .put("label", label).apply { parent?.let { put("parent", it.json()) } }
+            .put("label", label).apply {
+                parent?.let { put("parent", it.json()) }
+                knowledge?.let { put("knowledge", it.json()) }
+            }
             .also { require(P.utf8(it.toString()).size <= 4096) }
     }
 
@@ -87,7 +92,8 @@ internal object NexusControlSources {
             val parent = if (j.has("parent")) decode(j.getJSONObject("parent"), true) else null
             val pin = Pin(j.get("revision") as String, j.get("type") as String, j.getLong("bytes"),
                 j.get("sha256") as String, j.get("mime") as String, j.get("label") as String,
-                j.get("locator") as String, j.get("anchor") as String, parent)
+                j.get("locator") as String, j.get("anchor") as String, parent,
+                j.optJSONObject("knowledge")?.let { NexusControlKnowledge.Origin.read(it) })
             require(P.same(j, pin.json()))
             return pin
         }
@@ -208,7 +214,7 @@ internal object NexusControlSources {
 
     fun related(c: Context, character: Pin, item: NexusRegistry.Item, check: () -> Unit): Pin {
         check()
-        if (character.type != "K01" || item.locationId <= 0) throw Failure("OUT_OF_SCOPE")
+        if (character.type != "K01" || character.knowledge != null || item.locationId <= 0) throw Failure("OUT_OF_SCOPE")
         val observed = location(c, item.locationId)
         val current = observed.item
         if (current.sha256 != item.sha256 || current.accountKey != item.accountKey ||
@@ -229,6 +235,7 @@ internal object NexusControlSources {
 
     fun open(c: Context, pin: Pin, check: () -> Unit): Session {
         check()
+        if (pin.knowledge != null) return source { NexusControlKnowledge.open(c, pin, check) }
         if (pin.type.startsWith("asset.")) return source { NexusControlAssets.open(c, pin, check) }
         if (pin.type == NexusControlCreativeBrief.EDIT || pin.type == NexusControlCreativeBrief.MOVIE)
             return source { NexusControlAnimation.open(c, pin, check) }

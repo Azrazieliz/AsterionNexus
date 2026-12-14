@@ -85,6 +85,7 @@ internal class NexusNativeSurface(
     private val ownedKnowledge get()=privateReview?.kind=="knowledge"
     private var pendingImprovement=false
     @Volatile private var approvedKnowledge:JSONObject?=null
+    @Volatile private var measured:NexusMeasuredProduction.Route?=null
     private var busy=false
     private var compute=false
     private var productionTrust:NexusNativeOpeningSettings.Saved?=null
@@ -299,7 +300,11 @@ internal class NexusNativeSurface(
                 val previous=active;active=null
                 previous?.close()
                 cancellation.throwIfCanceled()
+                measured=null
                 approvedKnowledge=privateReview?.takeIf{it.kind=="integrated"}?.let{pin->
+                    val branch=NexusIntegratedExecutables.measuredRoute(applicationContext,pin.profile)
+                    require(branch?.pin!=pin){"Open the measured route from the main workspace, not as a general edition."}
+                    measured=branch?.takeIf{it.general==pin.sha}
                     NexusIntegratedExecutables.productionKnowledge(applicationContext,pin)
                 }
                 cancellation.throwIfCanceled()
@@ -461,6 +466,25 @@ internal class NexusNativeSurface(
             }
         }
         view=surface
+        measured?.takeIf{it.general==privateReview?.sha}?.let{route->
+            val target=when(route.pin.profile){
+                "E01","E02"->NexusCanvasActivity::class.java
+                "E04"->NexusAnimationSequenceActivity::class.java
+                "E05"->NexusArrangementActivity::class.java
+                "E07"->NexusWritingSequenceActivity::class.java
+                else->error("No independent production form")
+            }
+            panel.addView(Button(activity).apply{
+                text="Reviewed route · "+route.title+" · "+route.pin.revision.take(10)
+                isAllCaps=false
+                setOnClickListener{activity.startActivity(Intent(activity,target)
+                    .setData(NexusPrivateReviewSource.uri(activity,route.pin))
+                    .putExtra("project",productionProject).putExtra(NexusMeasuredProduction.EXTRA,route.certificate))}
+            })
+            panel.addView(android.widget.TextView(activity).apply{
+                text="Other controls keep the general edition. The measured route uses only its reviewed Knowledge and conditions."
+            })
+        }
         if(integratedExecutable&&privateReview?.profile in setOf("E02","E03")){
             val sourcePin=checkNotNull(privateReview)
             panel.addView(Button(activity).apply{

@@ -230,6 +230,38 @@ internal object NexusNativeMigration {
                 .also{require(digest.matches(it)&&it!=expected)}
         }
     }
+    private fun recovering(g:Grant,statement:JSONObject)=JSONObject()
+        .put("reviewAuthority",requireNotNull(g.reviewAuthority)).put("recoveryReview",statement)
+    internal fun checkRecovery(c:Context,file:File,g:Grant,key:Uri,s:CancellationSignal,head:String,statement:JSONObject)=
+        session(c,file,g,key,s,recovering(g,statement)){runtime,status->
+            require(status.getString("revision")==head)
+            FusionArchiveMigration.verifyRecoveryReview(runtime,head,g.source).also{
+                NexusK07Recovery.verifyProof(g,status,it)
+            }
+        }
+    internal fun transition(c:Context,file:File,g:Grant,key:Uri,s:CancellationSignal,expected:String,freeze:String,
+                            receipt:String,approved:NexusK07Recovery.Approval?):String{
+        val permission=if(approved==null)JSONObject() else recovering(g,approved.statement)
+        val operation=approved?.proof?.getString("operation")?:"pause-native"
+        val review=approved?.proof?.getString("reconciliationReceipt")
+        permission.put("recoveryGrant",true).put("legacyWriterFrozen",true).put("freezeReceipt",freeze)
+            .put("recoveryRevision",expected).put("recoveryReceipt",receipt)
+        if(approved!=null)permission.put("resumeGrant",true).put("reconciliationReceipt",review)
+        return session(c,file,g,key,s,permission){runtime,status->
+            require(status.getString("revision")==expected)
+            if(approved==null)require(status.getJSONObject("nativeMigration").getString("mode")=="local-k07")
+            else{
+                val proof=FusionArchiveMigration.verifyRecoveryReview(runtime,expected,g.source)
+                NexusK07Recovery.verifyProof(g,status,proof)
+                require(NexusCorpusProtocol.same(proof,approved.proof)){"The recovery review changed. Confirm it again."}
+            }
+            NexusK07WriterBoundary.whileProtected(c,freeze,s::throwIfCanceled){
+                NexusPhoneBudget.ready(c,s)
+                FusionArchiveMigration.recover(runtime,operation,expected,g.source,receipt,review)
+                    .getString("revision").also{require(digest.matches(it)&&it!=expected)}
+            }
+        }
+    }
     fun begin(c:Context,file:File,g:Grant,key:Uri,s:CancellationSignal)=NexusK07Transfer.beforeTransfer(c){
         session(c,file,g,key,s){runtime,status->
             require(status.isNull("pending")&&status.isNull("nativeMigration")&&status.getString("revision")==g.baseline){

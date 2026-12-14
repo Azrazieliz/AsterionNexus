@@ -1,0 +1,77 @@
+package com.asterion.nexus
+
+import android.content.Context
+import android.os.CancellationSignal
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * A whole_revision review compares two intact executable files. It does
+ * NOT imply that every consumer of the newer file was observed. The route
+ * derives from the signed contract, not a UI flag, file date or profile.
+ * The default workspace stays on the last unrestricted producer.
+ */
+internal object NexusMeasuredProduction {
+    const val EXTRA="nexus.measuredProduction"
+    data class Domain(val title:String,val metric:String,val check:String,val conditions:Set<String>)
+    fun domain(profile:String):Domain?=when(profile){
+        "E01"->Domain("Illustration · large canvas or protected rectangle","illustration-grid-and-frame",
+            "protect-contours-and-unchanged-regions",NexusVisualReview.conditions)
+        "E02"->Domain("Rendering · large canvas or protected rectangle","render-grid-and-frame",
+            "protect-light-and-unchanged-regions",NexusVisualReview.conditions)
+        "E04"->Domain("Animation · silent camera and cuts","displayed-motion-and-continuity",
+            "protect-timing-camera-coverage-and-regional-paths",NexusAnimationReview.conditions)
+        "E05"->Domain("Sound · priority development and reprise","delivered-arrangement-path",
+            "protect-stereo-window-continuation-and-return",NexusSoundReview.conditions)
+        "E07"->Domain("Writing · chronological report and revision","controlled-report-order-and-revision",
+            "protect-chronology-conclusion-correction-and-relation",setOf(NexusWritingReview.report,NexusWritingReview.revision))
+        else->null
+    }
+    private fun values(a:JSONArray)=List(a.length()){a.getString(it)}.toSet().also{require(it.size==a.length())}
+
+    // Only a broader, independently signed inventory may replace additional
+    // routes. A missing role, incomplete inventory or a known metric with the
+    // wrong control never falls through as broad acceptance.
+    fun restricted(profile:String,contract:JSONObject):Boolean {
+        val expected=domain(profile)?:return false
+        val role=NexusJointActivation.operation(profile)
+        require(contract.getString("profile")==profile&&contract.getString("activation")=="whole_revision")
+        val cap=contract.getJSONObject("capabilities").getJSONObject(role)
+        val checks=values(cap.getJSONArray("exactChecks"))
+        val metrics=values(cap.getJSONArray("metrics"))
+        val conditions=values(cap.getJSONArray("conditions"))
+        if(expected.metric !in metrics&&expected.check !in checks&&conditions!=expected.conditions)return false
+        require(expected.metric in metrics&&expected.check in checks&&conditions.containsAll(expected.conditions)){
+            "A partial production contract cannot broaden or substitute a measured operation"
+        }
+        return conditions==expected.conditions||metrics.size==1||checks.size==1
+    }
+
+    data class Route(val pin:NexusPrivateReviewSource.Binding,val certificate:String,val general:String,val pins:JSONObject?){
+        val title get()=checkNotNull(domain(pin.profile)).title
+        fun check(c:Context){
+            val actual=checkNotNull(current(c,pin,certificate))
+            require(actual.general==general&&NexusCorpusProtocol.same(pins?:JSONObject(),actual.pins?:JSONObject())){
+                "The reviewed combination changed. Reopen this workspace."
+            }
+        }
+        fun operators(c:Context,signal:CancellationSignal):JSONArray{
+            check(c)
+            return pins?.let{NexusJointActivation.production(c,pin,it,signal)}?:JSONArray()
+        }
+        fun mark(record:JSONObject){
+            record.put("measuredProduction",JSONObject().put("certificate",certificate)
+                .put("general",general).put("scope",title).put("resultQualified",false))
+        }
+    }
+    fun current(c:Context,pin:NexusPrivateReviewSource.Binding,permit:String?):Route?{
+        val active=NexusIntegratedExecutables.measuredRoute(c,pin.profile)
+        if(permit==null){
+            require(active?.pin!=pin){"Use this edition only through its reviewed production conditions."}
+            return null
+        }
+        return checkNotNull(active?.takeIf{it.certificate==permit&&it.pin==pin}){
+            "This reviewed route is no longer active. Reopen the workspace."
+        }
+    }
+}

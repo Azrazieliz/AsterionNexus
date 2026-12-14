@@ -22,6 +22,7 @@ class NexusWritingSequenceActivity:ComponentActivity(){
     }
     @Composable private fun ComposeDocument(pin:NexusPrivateReviewSource.Binding,project:String){
         val scope=rememberCoroutineScope()
+        val permit=intent.getStringExtra(NexusMeasuredProduction.EXTRA)
         var brief by remember{mutableStateOf("")}
         var sections by remember{mutableStateOf("")}
         var revise by remember{mutableStateOf("")}
@@ -50,6 +51,7 @@ class NexusWritingSequenceActivity:ComponentActivity(){
                 Text("Write in sections",style=MaterialTheme.typography.headlineSmall)
                 Text("Writing · "+pin.revision.take(12)+" · "+if(project.isBlank())"Independent" else "Selected project",
                     style=MaterialTheme.typography.labelMedium)
+                if(permit!=null)Text("Reviewed route · chronological reports only. Ask for one standalone A < B assertion per section, then first < last in the conclusion. Add at least two continuations. Revise a non-closing passage by inserting an event and retaining a specified phrase. Not a factual or literary judgement.")
                 Text("The brief produces section 1. Add one direction per line for later sections. Each uses the brief and excerpts from the opening and previous section. Only pinned Knowledge is used.")
                 OutlinedTextField(brief,{brief=it},enabled=idle,label={Text("Opening brief")},minLines=2,modifier=Modifier.fillMaxWidth())
                 OutlinedTextField(sections,{sections=it},enabled=idle,label={Text("Continue the document")},minLines=4,modifier=Modifier.fillMaxWidth())
@@ -68,7 +70,7 @@ class NexusWritingSequenceActivity:ComponentActivity(){
                     scope.launch{
                         try{
                             status=withContext(Dispatchers.IO){
-                                NexusWritingSequence.run(applicationContext,pin,project,plan,signal){progress->
+                                NexusWritingSequence.run(applicationContext,pin,project,plan,signal,permit){progress->
                                     scope.launch{if(job===signal)status=progress}
                                 }
                             }

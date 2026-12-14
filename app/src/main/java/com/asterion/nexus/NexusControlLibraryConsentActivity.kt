@@ -361,6 +361,20 @@ class NexusControlLibraryConsentActivity : ComponentActivity() {
         var choices by remember { mutableStateOf<List<NexusControlSources.Pin>>(emptyList()) }
         var page by remember { mutableIntStateOf(0) }
         var character by remember { mutableStateOf<NexusControlSources.Pin?>(null) }
+        var prepared by remember { mutableStateOf<NexusControlKnowledge.Offer?>(null) }
+        var preparing by remember { mutableStateOf<CancellationSignal?>(null) }
+        val pending = remember { AtomicReference<NexusControlSources.Pin?>(null) }
+        fun retirePrepared() {
+            pending.getAndSet(null)?.let { NexusControlKnowledge.abandon(noBackupFilesDir, it) }
+            if (prepared != null) character = null
+            prepared = null
+        }
+        DisposableEffect(Unit) {
+            onDispose {
+                preparing?.cancel()
+                pending.getAndSet(null)?.let { NexusControlKnowledge.abandon(noBackupFilesDir, it) }
+            }
+        }
         var original by remember { mutableStateOf<NexusRegistry.Item?>(null) }
         var search by remember { mutableStateOf("") }
         var matches by remember { mutableStateOf<List<NexusRegistry.Item>>(emptyList()) }
@@ -377,7 +391,37 @@ class NexusControlLibraryConsentActivity : ComponentActivity() {
             Text("Control will get only the exact Character revision and any original you explicitly select here. This does not grant Library browsing or permission to write.")
             if (error.isNotEmpty()) Text(error, color = MaterialTheme.colorScheme.error)
             if (busy) Text("Checking Nexus…")
-            if (!busy && choices.isEmpty() && error.isEmpty()) Text("No compatible signed Character file is retained in Nexus.")
+            ControlLibraryKnowledgePicker(!busy) { selected ->
+                retirePrepared()
+                character = null; original = null; matches = emptyList(); error = ""
+                val signal = CancellationSignal()
+                preparing = signal
+                busy = true
+                scope.launch {
+                    val notTransferred = AtomicReference<NexusControlSources.Pin?>(null)
+                    try {
+                        val reviewed = withContext(Dispatchers.IO) {
+                            NexusControlKnowledge.prepare(applicationContext, selected, signal)
+                                .also { notTransferred.set(it.pin) }
+                        }
+                        signal.throwIfCanceled()
+                        pending.set(reviewed.pin)
+                        notTransferred.set(null)
+                        prepared = reviewed
+                        character = reviewed.pin
+                    } catch (e: CancellationException) { throw e }
+                    catch (_: Exception) { error = if (signal.isCanceled) "Preparation stopped. No access granted."
+                        else "This Character could not be verified as a self-contained signed revision within the phone allowance. No access granted." }
+                    catch (_: LinkageError) { error = "This runtime cannot prepare a signed Character. No access granted." }
+                    finally {
+                        notTransferred.getAndSet(null)?.let { NexusControlKnowledge.abandon(noBackupFilesDir, it) }
+                        preparing = null; busy = false
+                    }
+                }
+            }
+            preparing?.let { signal -> TextButton(onClick = { signal.cancel() }) { Text("Stop preparation") } }
+            if (!busy && choices.isEmpty() && error.isEmpty()) Text("No separate first-edition Character files are retained.")
+            if (choices.isNotEmpty()) Text("First editions",style=MaterialTheme.typography.titleSmall)
             if (choices.size > 12) {
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     TextButton(enabled = !busy && page > 0, onClick = { page = (page - 1).coerceAtLeast(0) }) { Text("Previous") }
@@ -389,6 +433,7 @@ class NexusControlLibraryConsentActivity : ComponentActivity() {
             }
             choices.subList(page * 12, minOf(choices.size, (page + 1) * 12)).forEach { pin ->
                 OutlinedButton(enabled = !busy, onClick = {
+                    retirePrepared()
                     character = pin
                     original = null
                     matches = emptyList()
@@ -398,6 +443,16 @@ class NexusControlLibraryConsentActivity : ComponentActivity() {
             }
             character?.let { active ->
                 Text("Selected: " + active.label + " · revision " + active.revision.take(12))
+                if (active.knowledge != null) {
+                    val offer = checkNotNull(prepared)
+                    require(offer.pin == active)
+                    Text(ControlApprovalDetails.label(offer.facts.title) + "\nRevision " + active.revision +
+                        "\nProject " + (offer.project?.let { ControlApprovalDetails.label(it) }?.ifBlank { "Unassigned" } ?: "Not recorded") +
+                        "\nSigned manifest " + offer.facts.manifest + "\nPortable SHA-256 " + active.sha256 +
+                        "\n" + active.bytes + " bytes · " + offer.facts.evidence + " signed evidence roots")
+                    Text("The file includes its signed identity, embedded depictions, studies, mechanisms and evidence. Review your rights to all of it. No extra originals, model access, write authority or permission to learn.")
+                    TextButton(enabled = !busy,onClick = { retirePrepared() }) { Text("Discard prepared file") }
+                } else {
                 Text("Related original (optional)", style = MaterialTheme.typography.titleMedium)
                 OutlinedTextField(search, { search = it.take(100) }, label = { Text("Search registered files by name") },
                     singleLine = true, enabled = !busy, modifier = Modifier.fillMaxWidth())
@@ -424,6 +479,7 @@ class NexusControlLibraryConsentActivity : ComponentActivity() {
                     Text("Related original: " + ControlApprovalDetails.label(row.displayName) + " · location " + row.locationId)
                     TextButton(onClick = { original = null }, enabled = !busy) { Text("Remove original from scope") }
                 }
+                }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Button(enabled = !busy && character != null, onClick = { confirm = true }) { Text("Review read access") }
@@ -434,6 +490,7 @@ class NexusControlLibraryConsentActivity : ComponentActivity() {
             onDismissRequest = { confirm = false },
             title = { Text("Allow these exact files?") },
             text = { Text(checkNotNull(character).let { it.label + "\nRevision " + it.revision.take(12) } +
+                (prepared?.let { "\nPortable SHA-256 " + it.pin.sha256 + "\nIncludes the signed Character and its embedded evidence. Not authorization to train." } ?: "") +
                 (original?.let { "\n\n" + ControlApprovalDetails.label(it.displayName) + "\nLocation " +
                     it.locationId + " · SHA-256 " + it.sha256.take(12) } ?: "") +
                 "\n\nRead access expires in 15 minutes and can be revoked in Nexus. No write permission is granted.",
@@ -457,7 +514,9 @@ class NexusControlLibraryConsentActivity : ComponentActivity() {
                         val items = pins.map { pin ->
                             ControlItem(pin.itemId, pin.revision, pin.sha256, pin.bytes, pin.type, pin.json().toString())
                         }
-                        deliver { expiresAt -> grants.issueRead(principal, items, expiresAt) }
+                        deliver { expiresAt ->
+                            grants.issueRead(principal, items, expiresAt).also { pending.compareAndSet(selected, null) }
+                        }
                     } catch (e: CancellationException) { throw e }
                     catch (_: Exception) { error = "Nexus couldn’t verify the selected revision or original. No access was granted." }
                     finally { busy = false }

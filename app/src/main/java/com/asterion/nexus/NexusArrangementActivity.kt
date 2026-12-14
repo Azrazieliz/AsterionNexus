@@ -30,18 +30,20 @@ class NexusArrangementActivity:ComponentActivity(){
         var tempo by remember{mutableStateOf("120")}
         var beats by remember{mutableStateOf("4")}
         var bars by remember{mutableStateOf("1")}
-        var seed by remember{mutableStateOf("1")}
+        val permit=intent.getStringExtra(NexusMeasuredProduction.EXTRA)
+        var seed by remember{mutableStateOf(if(permit==null)"1" else "0")}
         var status by remember{mutableStateOf("")}
         var chosen by remember{mutableStateOf<JSONObject?>(null)}
         var artists by remember{mutableStateOf(emptyList<JSONObject>())}
         var job by remember{mutableStateOf<CancellationSignal?>(null)}
         DisposableEffect(Unit){onDispose{job?.cancel()}}
-        LaunchedEffect(Unit){artists=withContext(Dispatchers.IO){NexusVisualKnowledge.list(applicationContext,"E05")}}
+        LaunchedEffect(Unit){if(permit==null)artists=withContext(Dispatchers.IO){NexusVisualKnowledge.list(applicationContext,"E05")}}
         Surface(Modifier.fillMaxSize()){
             Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(18.dp),
                 verticalArrangement=Arrangement.spacedBy(10.dp)){
                 TextButton(onClick={finish()}){Text("‹  Workspace")}
                 Text("Arrange a score",style=MaterialTheme.typography.headlineSmall)
+                if(permit!=null)Text("Reviewed route · priority arrangement at seed 0 with pinned Knowledge. Give distinct phrases, fixed ends and at least one middle section with alternatives. The ending may reprise the opening. For global search or custom inputs use the general edition.")
                 Text("Use one section per line. Separate optional alternatives with |. The acquired form and score heads must agree to replace the first choice. Tempo controls section boundaries. Timing inside a phrase depends on learning.")
                 val idle=job==null
                 OutlinedTextField(brief,{brief=it},enabled=idle,label={Text("Sound brief · up to 94 UTF-8 bytes")})
@@ -51,12 +53,12 @@ class NexusArrangementActivity:ComponentActivity(){
                     OutlinedTextField(beats,{beats=it},Modifier.weight(1f),enabled=idle,label={Text("Beats")})
                     OutlinedTextField(bars,{bars=it},Modifier.weight(1f),enabled=idle,label={Text("Bars each")})
                 }
-                OutlinedTextField(seed,{seed=it.take(128)},enabled=idle,label={Text("Seed")})
+                OutlinedTextField(seed,{seed=it.take(128)},enabled=idle&&permit==null,label={Text("Seed")})
                 for(a in artists)Row{
                     Checkbox(chosen===a,{chosen=if(it)a else null},enabled=idle)
                     Text(NexusVisualKnowledge.label(a))
                 }
-                Row{
+                if(permit==null)Row{
                     Checkbox(search,{search=it},enabled=idle)
                     Text("Reconsider earlier sections across the whole score. Keep up to four paths including the original. This can take up to 16 scoring calls per section.")
                 }
@@ -72,7 +74,7 @@ class NexusArrangementActivity:ComponentActivity(){
                             val lines=score.lines().filter{it.isNotBlank()}
                             val options=listOf(tempo,beats,bars).map{it.trim().toInt()}
                             withContext(Dispatchers.IO){
-                                NexusArrangement.run(applicationContext,pin,brief.trim(),lines,options[0],options[1],options[2],seed,chosen,signal,search,requireNotNull(approved) shl 20,project=intent.getStringExtra("project")){step->
+                                NexusArrangement.run(applicationContext,pin,brief.trim(),lines,options[0],options[1],options[2],seed,chosen,signal,search,requireNotNull(approved) shl 20,project=intent.getStringExtra("project"),permit=permit){step->
                                     scope.launch(Dispatchers.Main){if(job===signal)status=step}
                                 }
                             }

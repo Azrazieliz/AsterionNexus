@@ -10,6 +10,7 @@ import org.json.JSONObject
 internal object NexusAnimationReview {
     val conditions=setOf("window","camera","cuts")
     const val guide="Family ⇥ original request ⇥ expected instruction ⇥ fps ⇥ camera ⇥ APNG name. Include 'window', one moving shot, and cuts. Give one direction per shot separated by / in the instruction. Example camera: 48 ease 0 0 1 0 0 0 80 > 0 0 1 0 0 0 60. Separate shots with ;. Use linear or ease. Each shot must exceed one native window."
+    fun identifier(i:Int)="00000000-0000-4000-8000-"+i.toString(16).padStart(12,'0')
     fun shots(brief:String,camera:String):List<E04Shot>{
         if(camera=="window")return emptyList()
         val directions=brief.split('/').map{it.trim()}
@@ -21,7 +22,7 @@ internal object NexusAnimationReview {
             val from=parts.subList(2,9).map(String::toDouble)
             val to=parts.subList(10,17).map(String::toDouble)
             require(from!=to){"Use a moving camera for extended Animation cases"}
-            E04Shot("00000000-0000-4000-8000-"+i.toString(16).padStart(12,'0'),
+            E04Shot(identifier(i),
                 directions[i],parts[0].toInt(),from,to,parts[1]=="ease").also{it.check()}
         }
     }

@@ -29,9 +29,10 @@ class NexusCanvasActivity:ComponentActivity(){
     @Composable private fun CanvasForm(pin:NexusPrivateReviewSource.Binding){
         val scope=rememberCoroutineScope()
         var brief by remember{mutableStateOf("")}
-        var seed by remember{mutableStateOf("1")}
-        var width by remember{mutableStateOf("512")}
-        var height by remember{mutableStateOf("512")}
+        val permit=intent.getStringExtra(NexusMeasuredProduction.EXTRA)
+        var seed by remember{mutableStateOf(if(permit==null)"1" else "0")}
+        var width by remember{mutableStateOf(if(permit==null)"512" else "1536")}
+        var height by remember{mutableStateOf(if(permit==null)"512" else "1024")}
         var source by remember{mutableStateOf<Uri?>(null)}
         var box by remember{mutableStateOf("0 0 0 0")}
         var status by remember{mutableStateOf("")}
@@ -46,7 +47,7 @@ class NexusCanvasActivity:ComponentActivity(){
         }.getOrNull()}else null
         DisposableEffect(Unit){onDispose{job?.cancel()}}
         LaunchedEffect(Unit){
-            available=withContext(Dispatchers.IO){NexusVisualKnowledge.list(applicationContext,pin.profile)}
+            if(permit==null)available=withContext(Dispatchers.IO){NexusVisualKnowledge.list(applicationContext,pin.profile)}
         }
         val pick=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
             if(uri!=null)scope.launch{
@@ -70,12 +71,13 @@ class NexusCanvasActivity:ComponentActivity(){
                 Text("Progressive canvas",style=MaterialTheme.typography.headlineSmall)
                 Text("Each enlargement runs the acquired source encoder, flow and decoder. Large canvases can require thousands of windows. Repeat the same settings to resume.")
                 OutlinedTextField(brief,{brief=it},enabled=idle,label={Text("Visual brief")})
-                Text(NexusSceneGoals.help)
+                if(permit==null)Text(NexusSceneGoals.help)
+                else Text("Reviewed canvas · plain instructions, opaque images of at least one megapixel and partial rectangular edits only. Seed 0 and pinned Knowledge. No scene markup or calibrated reference work.")
                 Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
                     OutlinedTextField(width,{width=it.take(8)},Modifier.weight(1f),enabled=idle&&source==null,label={Text("Width")})
                     OutlinedTextField(height,{height=it.take(8)},Modifier.weight(1f),enabled=idle&&source==null,label={Text("Height")})
                 }
-                OutlinedTextField(seed,{seed=it.take(128)},enabled=idle,label={Text("Seed")})
+                OutlinedTextField(seed,{seed=it.take(128)},enabled=idle&&permit==null,label={Text("Seed")})
                 OutlinedButton(enabled=idle,onClick={pick.launch(arrayOf("image/*"))}){Text("Edit an original at its own dimensions")}
                 if(source!=null){
                     Text("Outside this rectangle, decoded RGBA values remain unchanged. The right and bottom edges are exclusive.")
@@ -126,7 +128,7 @@ class NexusCanvasActivity:ComponentActivity(){
                             val w=width.toInt();val h=height.toInt()
                             NexusCanvasCapacity.pixels(w,h)
                             withContext(Dispatchers.IO){
-                                NexusProgressiveCanvas.run(applicationContext,pin,brief,w,h,seed,selected,uri,rect,signal,review={findings=NexusSceneGoals.summary(it)},approved=plan,project=intent.getStringExtra("project")){step->
+                                NexusProgressiveCanvas.run(applicationContext,pin,brief,w,h,seed,selected,uri,rect,signal,review={findings=NexusSceneGoals.summary(it)},approved=plan,project=intent.getStringExtra("project"),permit=permit){step->
                                     scope.launch(Dispatchers.Main){if(job===signal)status=step}
                                 }
                             }

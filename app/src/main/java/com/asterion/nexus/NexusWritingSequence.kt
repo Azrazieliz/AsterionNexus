@@ -39,7 +39,11 @@ internal object NexusWritingSequence {
             if(latest.has("section"))latest.getInt("section")else null,latest.getString("correction")).also{it.body()}
     }
     fun run(c:Context,pin:NexusPrivateReviewSource.Binding,project:String,plan:Plan,signal:CancellationSignal,
-            progress:(String)->Unit):String=NexusPhoneBudget.exclusive(c,signal){
+            permit:String?=null,progress:(String)->Unit):String=NexusPhoneBudget.exclusive(c,signal){
+        val route=NexusMeasuredProduction.current(c,pin,permit)
+        if(route!=null)require(plan.directions.size>=2&&(plan.section==null||plan.section in 1..plan.directions.size)){
+            "Use at least three chronological sections, and leave the conclusion intact."
+        }
         val base=location(c,pin,project)
         val selected=store.productionKnowledge(c,pin)
         val knowledge=if(selected!=null&&selected.length()>0)NexusJointActivation.production(c,pin,selected,signal) else JSONArray()
@@ -52,6 +56,7 @@ internal object NexusWritingSequence {
         }
         fun current(){
             signal.throwIfCanceled()
+            route?.check(c)
             require(p.same(store.productionKnowledge(c,pin)?:JSONObject(),selected?:JSONObject())){
                 "The signed writing dependencies changed. Reopen the workspace."
             }
@@ -66,6 +71,7 @@ internal object NexusWritingSequence {
         val receipt=JSONObject().put("schema",SCHEMA).put("plan",id).put("project",project)
             .put("executable",pin.sha).put("revision",pin.revision).put("maximumTextBytes",max).put("knowledge",closure)
             .put("qualityAccepted",false).put("canonicalWrite",false)
+        route?.mark(receipt)
         val original=JSONArray()
         val vm=Runtime.getRuntime()
         fun admit(bytes:Long){

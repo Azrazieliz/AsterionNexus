@@ -58,15 +58,19 @@ internal object NexusAnimationSequence {
     }
 
     fun run(c:Context,pin:NexusPrivateReviewSource.Binding,take:E04Take,signal:CancellationSignal,
-            consent:String?=null,report:(String)->Unit):String=NexusPhoneBudget.exclusive(c,signal){
+            consent:String?=null,permit:String?=null,report:(String)->Unit):String=NexusPhoneBudget.exclusive(c,signal){
         val total=take.check()
         require(consent==NexusDirectorReview.gate(pin,take)){"Confirm this edition and the exact unqualified draft before production"}
+        val route=NexusMeasuredProduction.current(c,pin,permit)
+        if(route!=null)require(consent==null&&take.seed=="0"&&take.shots.all{it.from!=it.to&&'/' !in it.instruction}){
+            "Use a moving camera for each shot. For keys, audio, stages, custom inputs or protected revisions use the general Director."
+        }
         val base=store.base(c,pin)
         val key=store.save(base,take)
         val available=NexusVisualKnowledge.list(c,"E04")
         val selected=take.knowledge.map{sha->available.singleOrNull{it.getString("sha256")==sha}
             ?:error("A selected Knowledge revision is no longer available")}
-        val knowledge=NexusVisualKnowledge.production(c,"E04",selected,signal)
+        val knowledge=route?.operators(c,signal)?:NexusVisualKnowledge.production(c,"E04",selected,signal)
         val closure=JSONArray()
         for(i in 0 until knowledge.length()){
             val entry=knowledge.getJSONObject(i)
@@ -87,6 +91,7 @@ internal object NexusAnimationSequence {
             val layout=invoke(JSONObject().put("mode","inspect"))
             val width=layout.getInt("width");val height=layout.getInt("height")
             val window=layout.getInt("frames");require(window>=4)
+            if(route!=null)require(take.shots.all{it.frames>window}){"Each reviewed camera shot must exceed $window frames."}
             val codec=NexusAnimationFrames(width,height,total,take.fps)
             val stride=codec.stride
             val windowBytes=Math.multiplyExact(stride,window)
@@ -97,6 +102,7 @@ internal object NexusAnimationSequence {
                 .put("project",take.project).put("sequence",take.sequence).put("plan",key).put("previous",take.parent)
                 .put("layout",layout).put("frames",total).put("fps",take.fps).put("maximumApngBytes",maximum)
                 .put("knowledge",closure).put("scope","learned-scene-plates").put("qualityAccepted",false)
+            route?.mark(record)
             val work=store.directory(base,"work")
             val animation=File(work,"$key.apng")
             require(animation.canonicalFile==animation)
@@ -164,7 +170,8 @@ internal object NexusAnimationSequence {
                     while(offset<shot.frames){
                         NexusPhoneBudget.ready(c,signal)
                         report("Shot ${i+1} of ${take.shots.size}  ·  $done of $total frames")
-                        val seed=p.digest("${take.seed}/${shot.id}/$offset")
+                        val shotAddress=if(route==null)shot.id else NexusAnimationReview.identifier(i)
+                        val seed=p.digest("${take.seed}/$shotAddress/$offset")
                         val source=JSONObject().put("schema","nexus.e04-plate/1").put("producer",pin.sha)
                             .put("layout",layout).put("mode","generate").put("instruction",shot.instruction)
                             .put("seed",seed).put("knowledge",knowledge)
@@ -222,6 +229,7 @@ internal object NexusAnimationSequence {
                 .put("projection",if(take.shots.any{it.layers.isNotEmpty()})E04Stage.SCHEMA else "perspective-z0-plane/1")
                 .put("identityReference",sha(checkNotNull(identity)))
             signal.throwIfCanceled()
+            route?.check(c)
             val id=NexusIntegratedResults.retainSequence(c,pin,animation,take.name,record,signal)
             store.write(File(store.directory(base,"published"),key),p.utf8(id))
             animation.delete()

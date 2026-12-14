@@ -158,6 +158,11 @@ internal class NexusControlGrants(directory: File, private val now: () -> Long =
     }
 
     private val dir = File(directory, "control-library-grants-v1")
+    private fun release(entry: Entry) {
+        // Dispose only the private, one-grant transport projection, never
+        // the selected Knowledge revision or its source evidence.
+        NexusControlKnowledge.retire(checkNotNull(dir.parentFile), entry.scope.items)
+    }
     private data class Entry(
         val scope: ControlApproval, val issued: Long, val revoked: Boolean = false, val expired: Boolean = false
     )
@@ -194,7 +199,18 @@ internal class NexusControlGrants(directory: File, private val now: () -> Long =
                 hex.matches(it.itemId) && hex.matches(it.revision) && hex.matches(it.sha256) &&
                     it.size in 1..(512L * 1024 * 1024) && validText(it.sourcePin, MAX_PIN_BYTES)
             }) return false
-        if (items.all { it.type == "original" || it.type == "K01" && it.size >= 200 }) return true
+        if (items.all { it.type == "original" || it.type == "K01" && it.size >= 200 }) {
+            // A Creator projection is a self-contained, single-item read.
+            // Never extend it into a parent grant for a registered original.
+            for (item in items) if (item.type == "K01" && item.sourcePin.startsWith("{")) {
+                val learned = try { org.json.JSONObject(item.sourcePin).has("knowledge") }
+                    catch (_: Exception) { false }
+                if (learned) return items.size == 1 && try {
+                    NexusControlLibraryProvider.matched(item).knowledge != null
+                } catch (_: Exception) { false }
+            }
+            return true
+        }
         // Creative deliveries are indivisible and never mixed with Library
         // source reads, a write grant, private models or unrelated projects.
         if (items.size != 2) return false
@@ -240,6 +256,7 @@ internal class NexusControlGrants(directory: File, private val now: () -> Long =
                 if (old != null && old.scope.expiresAt <= time) {
                     check(child(id).delete())
                     ControlReadLease.revoke(id, expired = true)
+                    release(old)
                 } else count++
             }
             if (count >= MAX_RECORDS) deny("GRANT_LIMIT")
@@ -264,6 +281,7 @@ internal class NexusControlGrants(directory: File, private val now: () -> Long =
         // A wall-clock correction or device sleep may overtake the relative
         // deadline. Retire the slots now; close any provider outside this lock.
         ControlReadLease.revoke(entry.scope.id, expired = true)
+        release(entry)
         return true
     }
 
@@ -281,7 +299,10 @@ internal class NexusControlGrants(directory: File, private val now: () -> Long =
         if (!hex.matches(id)) deny("NOT_APPROVED")
         locked {
             val entry = load(id)
-            if (!entry.revoked) save(entry.copy(revoked = true))
+            if (!entry.revoked) {
+                save(entry.copy(revoked = true))
+                release(entry)
+            }
         }
         ControlReadLease.revoke(id)
     }

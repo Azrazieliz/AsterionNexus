@@ -6,7 +6,7 @@ import android.app.AlertDialog
 import android.content.Intent
 import android.net.Uri
 import android.content.pm.PackageManager
-import android.graphics.Color
+import com.asterion.nexus.NexusViewRoles
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -26,20 +26,40 @@ import android.widget.TextView
 import android.widget.Toast
 import android.view.View
 import com.azrael.pixivdumpsync.NocturneDesign
+import com.azrael.pixivdumpsync.SiteControls
 
 class MainActivity : Activity() {
     private var siteFilter: String? = null
-    private val thumbnailPool = Executors.newFixedThreadPool(2)
+    private val thumbnailPool=java.util.concurrent.ThreadPoolExecutor(2,2,0L,java.util.concurrent.TimeUnit.MILLISECONDS,
+        java.util.concurrent.ArrayBlockingQueue<Runnable>(PAGE),java.util.concurrent.ThreadPoolExecutor.DiscardPolicy())
+    private val catalogPool=Executors.newSingleThreadExecutor()
+    private var siteSource:String?=null
+    private var sourcePage=0
+    private var seek:GalleryDb.GallerySeek?=null
+    @Volatile private var revision=0L
+    private var validating=false
+    private var pageOffset=0
+    private var libraryOffset=0
+    private var directoryOffset=0
+    private var draft=""
+    private var entered=false
+    private var pause:TextView?=null
+    private var stop:TextView?=null
     private lateinit var addressInput: EditText
     private var requestedSiteLayout: String = "auto"
     private lateinit var status: TextView
-    private lateinit var entityList: LinearLayout
     private val handler = Handler(Looper.getMainLooper())
 
     private val poll = object : Runnable {
         override fun run() {
             val snapshot = SyncControl.snapshot()
-            if (page == Page.TRANSFERS) status.text = snapshot.message
+            if(page==Page.TRANSFERS){
+                status.text=snapshot.message
+                pause?.text=if(snapshot.paused)"Resume" else "Pause"
+                val visible=if(snapshot.running&&!snapshot.stopping)View.VISIBLE else View.GONE
+                pause?.visibility=visible
+                stop?.visibility=visible
+            }
             handler.postDelayed(this, 500L)
         }
     }
@@ -48,24 +68,44 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         window.statusBarColor = NocturneDesign.background
         window.navigationBarColor = NocturneDesign.background
-        GalleryDb(this).use{it.seedCatalogOnce(this)}
-        siteFilter = intent.getStringExtra(EXTRA_SITE_ID)
-        setContentView(buildUi())
-        if (intent.getBooleanExtra(EXTRA_ADD_SITE, false)) {
-            addressInput.requestFocus()
+        if(savedInstanceState!=null){
+            page=Page.entries.firstOrNull{it.name==savedInstanceState.getString("page")}?:Page.LIBRARY
+            siteFilter=savedInstanceState.getString("site")
+            siteSource=savedInstanceState.getString("provider")
+            requestedSiteLayout=savedInstanceState.getString("layout")?:"auto"
+            sourcePage=savedInstanceState.getInt("sourcePage")
+            pageOffset=savedInstanceState.getInt("scroll")
+            directoryOffset=savedInstanceState.getInt("directory")
+            libraryOffset=savedInstanceState.getInt("library")
+            draft=savedInstanceState.getString("address").orEmpty()
+            savedInstanceState.getString("album")?.let{
+                seek=GalleryDb.GallerySeek(savedInstanceState.getLong("stamp"),it,savedInstanceState.getBoolean("newer"))
+            }
+        }else{
+            siteFilter=intent.getStringExtra(EXTRA_SITE_ID)
+            siteSource=intent.getStringExtra(EXTRA_SITE_SOURCE)
+            if(intent.getBooleanExtra(EXTRA_ADD_SITE,false))page=Page.DISCOVER
         }
+        NexusViewRoles.install(this,buildUi())
+        if(page==Page.DISCOVER&&savedInstanceState==null)addressInput.requestFocus()
         requestNotificationPermission()
         Scheduler.ensure(this)
     }
 
     override fun onResume() {
         super.onResume()
-        renderEntities()
+        if(entered&&page==Page.LIBRARY){
+            pageOffset=scroller.scrollY
+            renderEntities()
+        }
+        entered=true
         handler.removeCallbacks(poll)
         handler.post(poll)
     }
 
     override fun onDestroy() {
+        revision++
+        catalogPool.shutdownNow()
         thumbnailPool.shutdownNow()
         super.onDestroy()
     }
@@ -78,98 +118,115 @@ class MainActivity : Activity() {
     private enum class Page { LIBRARY, DISCOVER, TRANSFERS, SETTINGS }
     private var page = Page.LIBRARY
     private lateinit var panel: LinearLayout
-    private lateinit var bottom: LinearLayout
     private lateinit var scroller: ScrollView
     private val ui get() = NocturneDesign
 
-    private fun buildUi(): LinearLayout {
-        if (intent.getBooleanExtra(EXTRA_ADD_SITE, false)) page = Page.DISCOVER
-        val shell = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(ui.background)
+    override fun onSaveInstanceState(state:Bundle){
+        super.onSaveInstanceState(state)
+        state.putString("page",page.name)
+        state.putString("site",siteFilter)
+        state.putString("provider",siteSource)
+        state.putString("layout",requestedSiteLayout)
+        state.putInt("scroll",scroller.scrollY)
+        state.putInt("directory",directoryOffset)
+        state.putInt("library",libraryOffset)
+        state.putInt("sourcePage",sourcePage)
+        seek?.let{state.putString("album",it.id);state.putLong("stamp",it.stamp);state.putBoolean("newer",it.newer)}
+        val pending=if(page==Page.DISCOVER)addressInput.text.toString() else draft
+        // Signed URLs and account fragments are not retained in Android view state.
+        if(pending.length<=2048&&pending.none{it=='?'||it=='#'||it=='@'})state.putString("address",pending)
+    }
+
+    override fun onBackPressed(){
+        when{
+            page!=Page.LIBRARY->go(Page.LIBRARY)
+            siteFilter!=null->directory()
+            else->super.onBackPressed()
         }
-        val head = ui.row(this@MainActivity).apply {
-            setPadding(dp(15), dp(14), dp(18), dp(14))
-        }
-        head.addView(ui.text(this@MainActivity, "‹", 34f, ui.secondary).apply {
-            gravity = Gravity.CENTER
-            contentDescription = "Back to Asterion Downloader"
-            setOnClickListener { finish() }
-        }, LinearLayout.LayoutParams(dp(35), dp(45)))
-        head.addView(ui.brandMark(this@MainActivity, 43), LinearLayout.LayoutParams(dp(43), dp(43)))
-        val words = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(12), 0, 0, 0)
-        }
-        words.addView(ui.text(this@MainActivity, "ASTERION", 17f, ui.white, true).apply {
-            letterSpacing = .16f
-        })
-        words.addView(ui.text(this@MainActivity, "IMAGES / GALLERIES", 10f, ui.secondary, true).apply {
-            letterSpacing = .12f
-        })
-        head.addView(words, LinearLayout.LayoutParams(0, -2, 1f))
-        head.addView(ui.chip(this@MainActivity, "Hub") { finish() })
-        shell.addView(head)
-        shell.addView(View(this).apply { setBackgroundColor(ui.border) },
-            LinearLayout.LayoutParams(-1, dp(1)))
-        scroller = ScrollView(this).apply { clipToPadding = false; isFillViewport = false }
-        panel = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(18), dp(20), dp(18), dp(35))
+    }
+
+    private fun buildUi():ScrollView {
+        scroller=ScrollView(this).apply {setBackgroundColor(ui.background)}
+        panel=LinearLayout(this).apply {
+            orientation=LinearLayout.VERTICAL
+            setPadding(dp(16),dp(8),dp(16),dp(24))
         }
         scroller.addView(panel)
-        shell.addView(scroller, LinearLayout.LayoutParams(-1, 0, 1f))
-        bottom = ui.row(this@MainActivity).apply {
-            setPadding(dp(11), dp(10), dp(11), dp(10))
-            setBackgroundColor(ui.surface)
-        }
-        shell.addView(bottom)
-        status = ui.text(this@MainActivity, "Idle", 13f, ui.primary)
+        status=ui.text(this,"Idle",13f,ui.primary)
         renderCurrent()
-        return shell
+        return scroller
     }
 
-    private fun go(next: Page) {
-        page = next
+    private fun go(next:Page){
+        if(page==Page.DISCOVER)draft=addressInput.text.toString()
+        if(page==Page.LIBRARY)libraryOffset=scroller.scrollY
+        pageOffset=if(next==Page.LIBRARY)libraryOffset else 0
+        page=next
         renderCurrent()
-        scroller.post { scroller.scrollTo(0, 0) }
     }
 
-    private fun renderCurrent() {
-        if (!::panel.isInitialized) return
+    private fun directory(){
+        siteFilter=null;siteSource=null;seek=null
+        page=Page.LIBRARY;pageOffset=directoryOffset
+        renderCurrent()
+    }
+
+    private fun renderCurrent(){
+        if(!::panel.isInitialized)return
+        revision++
+        thumbnailPool.queue.clear()
+        pause=null;stop=null
         panel.removeAllViews()
-        when (page) {
-            Page.LIBRARY -> renderLibrary()
-            Page.DISCOVER -> renderDiscover()
-            Page.TRANSFERS -> renderTransfers()
-            Page.SETTINGS -> renderSettings()
+        when(page){
+            Page.LIBRARY->renderLibrary()
+            Page.DISCOVER->renderDiscover()
+            Page.TRANSFERS->renderTransfers()
+            Page.SETTINGS->renderSettings()
         }
-        bottom.removeAllViews()
-        listOf(Page.LIBRARY to "Library", Page.DISCOVER to "Add source",
-            Page.TRANSFERS to "Transfers", Page.SETTINGS to "Settings")
-            .forEach { (target, title) ->
-                val active = target == page
-                val tab = ui.text(this@MainActivity, title, 12f,
-                    if (active) ui.primary else ui.secondary, active).apply {
-                    gravity = Gravity.CENTER
-                    minHeight = dp(46)
-                    background = if (active) ui.shape(this@MainActivity,
-                        ui.soft, 13, ui.soft) else null
-                    setOnClickListener { if (page != target) go(target) }
-                    isClickable = true
-                    isFocusable = true
-                }
-                bottom.addView(tab, LinearLayout.LayoutParams(0, dp(46), 1f).apply {
-                    leftMargin = dp(2); rightMargin = dp(2)
-                })
-            }
+        if(page!=Page.LIBRARY)restoreScroll(revision)
     }
 
-    private fun heading(title: String, description: String) {
-        panel.addView(ui.eyebrow(this@MainActivity, "ASTERION / KYORA"))
-        panel.addView(ui.text(this@MainActivity, title, 30f, ui.white, true), ui.lp(this@MainActivity, 5))
-        panel.addView(ui.text(this@MainActivity, description, 13f, ui.secondary),
-            ui.lp(this@MainActivity, 3, 22))
+    private fun restoreScroll(version:Long){
+        val offset=pageOffset
+        scroller.post {if(version==revision)scroller.scrollTo(0,offset)}
+    }
+
+    private fun pageActions(anchor:View){
+        val menu=android.widget.PopupMenu(this,anchor,Gravity.END)
+        for((route,label) in listOf(Page.LIBRARY to (if(siteFilter!=null)"Current website" else "Saved websites"),
+            Page.DISCOVER to "Add a website",Page.TRANSFERS to "Sync and transfers",Page.SETTINGS to "Settings")){
+            if(page!=route)menu.menu.add(label).setOnMenuItemClickListener{go(route);true}
+        }
+        if(siteFilter!=null)menu.menu.add("All websites").setOnMenuItemClickListener{directory();true}
+        else if(page==Page.LIBRARY)for(enable in listOf(true,false)){
+            val label=if(enable)"Enable all sources" else "Disable all sources"
+            menu.menu.add(label).setOnMenuItemClickListener{
+                AlertDialog.Builder(this).setTitle("$label?")
+                    .setMessage("This changes bulk selection and live eligibility for every saved website. Separate website permissions and global scheduling still apply. Existing files are untouched.")
+                    .setNegativeButton("Cancel",null).setPositiveButton(label){_,_->
+                        runCatching{
+                            GalleryDb(this).use{db->
+                                val target=db.writableDatabase
+                                target.beginTransaction()
+                                try{db.setAllSelected(enable);db.setAllLiveEnabled(enable);target.setTransactionSuccessful()}
+                                finally{target.endTransaction()}
+                            }
+                        }.onFailure{Toast.makeText(this,"Could not update all websites",Toast.LENGTH_LONG).show()}
+                        pageOffset=scroller.scrollY;renderCurrent()
+                    }.show()
+                true
+            }
+        }
+        menu.show()
+    }
+
+    /** In-flow section title; no permanent donor header, path or bottom tabs. */
+    private fun heading(title:String,description:String){
+        val row=ui.row(this)
+        row.addView(ui.text(this,title,20f,ui.white,true).apply{isAccessibilityHeading=true},LinearLayout.LayoutParams(0,-2,1f))
+        row.addView(ui.action(this,"More"){pageActions(row)}.apply{contentDescription="Gallery source options"})
+        panel.addView(row)
+        if(description.isNotBlank())panel.addView(ui.text(this,description,13f,ui.secondary),ui.lp(this,0,14))
     }
 
     private fun section(title: String, extra: String = "") {
@@ -197,46 +254,68 @@ class MainActivity : Activity() {
                 LinearLayout.LayoutParams(0, -2, 1f))
             addView(Switch(this@MainActivity).apply {
                 isChecked = initial
+                contentDescription=title
+                minHeight=dp(48);minWidth=dp(48)
                 thumbTintList = android.content.res.ColorStateList.valueOf(ui.primary)
-                setOnCheckedChangeListener { _, value -> onChange(value) }
+                var restoring=false
+                setOnCheckedChangeListener { _, value ->
+                    if(!restoring)try{onChange(value)}catch(_:Exception){
+                        restoring=true;isChecked=!value;restoring=false
+                        Toast.makeText(this@MainActivity,"This selection could not be retained for the source.",Toast.LENGTH_LONG).show()
+                    }
+                }
             })
         }
 
-    private fun renderLibrary() {
-        val entities = GalleryDb(this).use { it.listEntities() }
-        val current = entities.firstOrNull { it.entityId == siteFilter }
-        if (current != null) {
-            renderDetail(current)
+    private data class Snapshot(val rows:List<EntityRecord>,val selected:EntityRecord?,
+        val cards:List<GalleryDb.GalleryCard>,val retries:Int)
+
+    private fun renderLibrary(){
+        val version=revision
+        val chosen=siteFilter;val provider=siteSource;val boundary=seek
+        panel.addView(ui.text(this,"Reading saved websites…",14f,ui.secondary),ui.lp(this,12))
+        catalogPool.execute{
+            if(version!=revision)return@execute
+            val result=runCatching{GalleryDb(applicationContext).use{db->
+                db.seedCatalogOnce(applicationContext)
+                val all=db.listEntities()
+                val exact=chosen?.let{id->all.singleOrNull{it.entityId==id&&(provider==null||provider==it.source.wireName)}}
+                if(exact==null)Snapshot(all,null,emptyList(),0)
+                else Snapshot(emptyList(),exact,db.galleryCards(exact.entityId,PAGE+1,exact.source,boundary),
+                    db.retryCount(exact.source,exact.entityId))
+            }}
+            runOnUiThread{
+                if(isFinishing||isDestroyed||version!=revision)return@runOnUiThread
+                panel.removeAllViews()
+                result.onSuccess { data->
+                    val entity=data.selected
+                    when{
+                        entity!=null->{siteSource=entity.source.wireName;renderDetail(entity,data)}
+                        chosen!=null->{
+                            panel.addView(message("Website unavailable","The original source was removed or cannot be uniquely identified."))
+                            panel.addView(ui.action(this,"All websites"){directory()})
+                        }
+                        else->renderDirectory(data.rows)
+                    }
+                }.onFailure{
+                    panel.addView(message("Saved websites unavailable","Could not read the local archive. No sources were changed."))
+                    panel.addView(ui.action(this,"Retry"){renderCurrent()})
+                }
+                restoreScroll(version)
+            }
+        }
+    }
+
+    private fun renderDirectory(all:List<EntityRecord>){
+        heading("Saved websites",if(all.isEmpty())"" else "${all.size} registered · ${all.count{it.selected}} selected for bulk sync")
+        panel.addView(buttonPair("Add a website","Transfers",{go(Page.DISCOVER)},{go(Page.TRANSFERS)}),ui.lp(this,0,10))
+        if(all.isEmpty()){
+            panel.addView(message("No websites yet","Add a creator page, image site or individual gallery."))
             return
         }
-        siteFilter = null
-        heading("Kyora · Sites & galleries", "Original supported sites and your saved creators, managed together.")
-        val hero = ui.card(this@MainActivity, 21).apply {
-            background = ui.shape(this@MainActivity, ui.soft, 23)
-            addView(ui.eyebrow(this@MainActivity, "CONNECTED SOURCES"))
-            addView(ui.text(this@MainActivity, entities.size.toString(), 42f,
-                ui.primary, true), ui.lp(this@MainActivity, 4))
-            addView(ui.text(this@MainActivity,
-                if (entities.isEmpty()) "Add your first image website."
-                else "Your source catalog is ready.",
-                13f, ui.secondary), ui.lp(this@MainActivity, 3, 17))
-            addView(buttonPair("Add a website", "Transfers",
-                { go(Page.DISCOVER) }, { go(Page.TRANSFERS) }))
-        }
-        panel.addView(hero)
-        panel.addView(buttonPair("Enable all sources","Disable all sources",
-            { GalleryDb(this).use{it.setAllSelected(true);it.setAllLiveEnabled(true)}; renderCurrent() },
-            { GalleryDb(this).use{it.setAllSelected(false);it.setAllLiveEnabled(false)}; renderCurrent() }),
-            ui.lp(this,13))
-        section("Saved websites", entities.size.toString() + " SOURCES")
-        if (entities.isEmpty()) {
-            panel.addView(message("Your library is empty",
-                "Add a cosplay website, creator page or individual gallery URL when you need it."))
-            panel.addView(ui.action(this@MainActivity, "Add a website") {
-                go(Page.DISCOVER)
-            }, ui.lp(this@MainActivity, 13))
-            return
-        }
+        sourcePage=sourcePage.coerceIn(0,all.lastIndex/PAGE)
+        val entities=all.subList(sourcePage*PAGE,minOf(all.size,(sourcePage+1)*PAGE))
+        if(sourcePage>0)panel.addView(ui.action(this,"Previous websites"){sourcePage--;pageOffset=0;renderCurrent()})
         entities.forEach { entity ->
             val domain = runCatching {
                 java.net.URI(entity.canonicalUrl).host.orEmpty().removePrefix("www.")
@@ -246,7 +325,11 @@ class MainActivity : Activity() {
                 background = ui.touch(this@MainActivity, ui.surface, 19)
                 isClickable = true
                 isFocusable = true
-                setOnClickListener { siteFilter = entity.entityId; renderCurrent() }
+                setOnClickListener {
+                    directoryOffset=scroller.scrollY
+                    siteFilter=entity.entityId;siteSource=entity.source.wireName
+                    seek=null;pageOffset=0;renderCurrent()
+                }
             }
             tile.addView(ui.text(this@MainActivity, domain.take(1).uppercase(), 20f, ui.primary, true).apply {
                 gravity = Gravity.CENTER
@@ -262,29 +345,22 @@ class MainActivity : Activity() {
             })
             content.addView(ui.text(this@MainActivity,
                 if (!entity.lastError.isNullOrBlank()) "Check connection"
-                else if (entity.liveEnabled) domain + "  ·  Live enabled"
-                else domain + "  ·  Manual sync",
+                else if (entity.selected&&entity.liveEnabled&&Prefs.autoSync(this@MainActivity)&&
+                    SiteControls.sync(this@MainActivity,entity.canonicalUrl)) domain+" · Automatic checks"
+                else domain+" · Manual checks",
                 12f, if (!entity.lastError.isNullOrBlank()) ui.danger else ui.secondary))
             tile.addView(content, LinearLayout.LayoutParams(0, -2, 1f))
             tile.addView(ui.text(this@MainActivity, "›", 27f, ui.primary))
             panel.addView(tile, ui.lp(this@MainActivity, 0, 10))
         }
+        if((sourcePage+1)*PAGE<all.size)panel.addView(ui.action(this,"Next websites"){sourcePage++;pageOffset=0;renderCurrent()})
     }
 
-    private fun renderDetail(entity: EntityRecord) {
-        panel.addView(ui.chip(this@MainActivity, "‹ All websites") {
-            siteFilter = null
-            renderCurrent()
-        }, ui.lp(this@MainActivity, 0, 16))
+    private fun renderDetail(entity:EntityRecord,data:Snapshot){
         val domain = runCatching { java.net.URI(entity.canonicalUrl).host.orEmpty() }
             .getOrDefault(entity.source.wireName)
         heading(entity.displayName, domain)
         val card = ui.card(this@MainActivity, 21)
-        card.addView(ui.eyebrow(this@MainActivity, "SOURCE CONTROLS"))
-        card.addView(ui.text(this@MainActivity, "Sync this website", 22f, ui.white, true), ui.lp(this@MainActivity, 7))
-        card.addView(ui.text(this@MainActivity,
-            "Get recent posts or download older galleries.", 13f, ui.secondary),
-            ui.lp(this@MainActivity, 5, 16))
         card.addView(buttonPair("Sync now", "Backfill",
             { startSync(SyncMode.LIVE) }, { startSync(SyncMode.BACKFILL) }))
         card.addView(ui.action(this@MainActivity, "Block tags for this website") {
@@ -293,9 +369,23 @@ class MainActivity : Activity() {
         card.addView(switched("Include in bulk sync", entity.selected) {
             GalleryDb(this).use { db -> db.setSelected(entity.source, entity.entityId, it) }
         }, ui.lp(this@MainActivity, 14))
-        card.addView(switched("Check automatically", entity.liveEnabled) {
-            GalleryDb(this).use { db -> db.setLiveEnabled(entity.source, entity.entityId, it) }
-        }, ui.lp(this@MainActivity, 6))
+        card.addView(switched("Check new posts automatically",entity.liveEnabled&&SiteControls.sync(this,entity.canonicalUrl)) { enabled->
+            val before=SiteControls.sync(this,entity.canonicalUrl)
+            SiteControls.setSync(this,entity.canonicalUrl,enabled)
+            try{
+                GalleryDb(this).use { db -> db.setLiveEnabled(entity.source,entity.entityId,enabled) }
+            }catch(failure:Exception){
+                SiteControls.setSync(this,entity.canonicalUrl,before)
+                throw failure
+            }
+        },ui.lp(this,6))
+        card.addView(switched("Include in bulk backfill",SiteControls.backfill(this,entity.canonicalUrl)){ enabled->
+            SiteControls.setBackfill(this,entity.canonicalUrl,enabled)
+        },ui.lp(this,6))
+        card.addView(ui.text(this,
+            if(Prefs.autoSync(this))"Only selected sites take part in bulk checks. Sync now and Backfill above apply to this site only."
+            else "Automatic gallery checks are off in Transfers. You can still sync this website manually.",
+            13f,ui.secondary),ui.lp(this,6))
         if (!entity.lastError.isNullOrBlank())
             card.addView(ui.text(this@MainActivity, "Last issue: " + entity.lastError, 12f, ui.danger),
                 ui.lp(this@MainActivity, 11))
@@ -305,29 +395,30 @@ class MainActivity : Activity() {
                 .setMessage("This stops tracking the website and hides it from Kyora. Existing downloaded files will not be deleted. You can add the URL again later.")
                 .setNegativeButton("Cancel", null)
                 .setPositiveButton("Remove") { _, _ ->
-                    GalleryDb(this).use { db ->
-                        db.archiveEntity(entity.source, entity.entityId)
-                    }
-                    siteFilter = null
-                    renderCurrent()
+                    runCatching{GalleryDb(this).use{it.archiveEntity(entity.source,entity.entityId)}}
+                        .onSuccess{directory()}
+                        .onFailure{Toast.makeText(this,"Could not remove this website",Toast.LENGTH_SHORT).show()}
                 }.show()
         }, ui.lp(this@MainActivity, 12))
         panel.addView(card)
-        val retryCount = GalleryDb(this).use {
-            it.retryCount(entity.source, entity.entityId)
-        }
-        if (retryCount > 0) {
-            panel.addView(message("Incomplete galleries: " + retryCount,
-                "Backfill continues past failed albums. Run Backfill again to retry them."),
-                ui.lp(this@MainActivity, 11))
-        }
-        val galleries = GalleryDb(this).use { it.galleryCards(entity.entityId,source=entity.source) }
-        section("Downloaded galleries", galleries.size.toString() + " RECENT")
-        if (galleries.isEmpty()) {
-            panel.addView(message("No galleries downloaded",
-                "Run Backfill above to discover available images. Results will appear here."))
+        if(data.retries>0)panel.addView(message("Incomplete galleries · "+data.retries,
+            "Backfill retries earlier albums without deleting saved copies."),ui.lp(this,11))
+        val newer=seek?.newer==true
+        val adjacent=data.cards.take(PAGE)
+        val galleries=if(newer)adjacent.asReversed() else adjacent
+        section("Gallery history")
+        if(galleries.isEmpty()){
+            if(seek!=null)panel.addView(ui.action(this,"Return to latest galleries"){seek=null;pageOffset=0;renderCurrent()})
+            else panel.addView(message("No albums recorded","Backfill older posts or check for new galleries."))
             return
         }
+        fun turn(cursor:GalleryDb.GalleryCard,towardsNewer:Boolean){
+            seek=GalleryDb.GallerySeek(cursor.retrievedAt,cursor.galleryId,towardsNewer)
+            pageOffset=card.bottom+panel.paddingTop;renderCurrent()
+        }
+        if((newer&&data.cards.size>PAGE)||(!newer&&seek!=null))
+            panel.addView(ui.action(this,"Newer galleries"){turn(galleries.first(),true)})
+        val hosted=revision
         galleries.forEach { gallery ->
             val tile = ui.row(this@MainActivity).apply {
                 setPadding(dp(10), dp(10), dp(12), dp(10))
@@ -336,7 +427,7 @@ class MainActivity : Activity() {
                 isFocusable = true
             }
             val thumb = ImageView(this).apply {
-                setImageResource(android.R.drawable.ic_menu_gallery)
+                visibility=View.GONE
                 scaleType = ImageView.ScaleType.CENTER_CROP
                 background = ui.shape(this@MainActivity, ui.raised, 12)
             }
@@ -359,17 +450,21 @@ class MainActivity : Activity() {
                     .putExtra(GalleryDetailActivity.EXTRA_TITLE, gallery.title))
             }
             panel.addView(tile, ui.lp(this@MainActivity, 0, 9))
-            gallery.firstUri?.let { url ->
+            gallery.firstUri?.takeIf{ui.showPreviews(this)}?.let { url ->
                 thumbnailPool.execute {
                     val bmp = runCatching {
                         contentResolver.loadThumbnail(Uri.parse(url), Size(220, 220), null)
                     }.getOrNull()
                     if (bmp != null) runOnUiThread {
-                        if (!isFinishing && thumb.parent != null) thumb.setImageBitmap(bmp)
+                        if(!isFinishing&&!isDestroyed&&hosted==revision&&thumb.parent!=null){
+                            thumb.setImageBitmap(bmp);thumb.visibility=View.VISIBLE
+                        }
                     }
                 }
             }
         }
+        if((!newer&&data.cards.size>PAGE)||newer)
+            panel.addView(ui.action(this,"Older galleries"){turn(galleries.last(),false)})
     }
 
     private fun renderDiscover() {
@@ -377,7 +472,9 @@ class MainActivity : Activity() {
         val entry = ui.card(this@MainActivity, 20)
         entry.addView(ui.eyebrow(this@MainActivity, "WEBSITE OR ALBUM URL"))
         addressInput = EditText(this).apply {
-            hint = "https://example.com/album/..."
+            hint="Website or album URL"
+            setText(draft);setSelection(text.length)
+            isSaveEnabled=false
             setSingleLine(true)
             inputType = android.text.InputType.TYPE_CLASS_TEXT or
                 android.text.InputType.TYPE_TEXT_VARIATION_URI
@@ -387,13 +484,15 @@ class MainActivity : Activity() {
             background = ui.shape(this@MainActivity, ui.background, 15)
             setPadding(dp(14), 0, dp(14), 0)
         }
-        entry.addView(addressInput, LinearLayout.LayoutParams(-1, dp(54)).apply {
+        addressInput.minHeight=dp(54)
+        entry.addView(addressInput, LinearLayout.LayoutParams(-1, -2).apply {
             topMargin = dp(14)
         })
         entry.addView(ui.text(this@MainActivity,
             "Website structure", 14f, ui.secondary), ui.lp(this@MainActivity, 12, 7))
         val layoutChoices = android.widget.RadioGroup(this).apply {
-            orientation = LinearLayout.HORIZONTAL
+            val stacked=resources.configuration.fontScale>=1.2f||resources.configuration.screenWidthDp<408
+            orientation=if(stacked)LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
             for ((title, mode) in listOf("Auto" to "auto", "Gallery" to "gallery_only", "Albums" to "site")) {
                 val choice = android.widget.RadioButton(this@MainActivity).apply {
                     id = View.generateViewId()
@@ -404,7 +503,8 @@ class MainActivity : Activity() {
                     isChecked = requestedSiteLayout == mode
                     setOnClickListener { requestedSiteLayout = mode }
                 }
-                addView(choice, LinearLayout.LayoutParams(0, dp(48), 1f))
+                choice.minHeight=dp(48)
+                addView(choice,if(stacked)LinearLayout.LayoutParams(-1,-2) else LinearLayout.LayoutParams(0,-2,1f))
             }
         }
         entry.addView(layoutChoices, ui.lp(this@MainActivity, 5, 2))
@@ -413,15 +513,9 @@ class MainActivity : Activity() {
         }, ui.lp(this@MainActivity, 12))
         panel.addView(entry)
 
-        section("How it works")
-        panel.addView(message("Your sites, your choice",
-            "Select Gallery for a flat image feed, Albums for multi-gallery websites, or Auto to detect the page structure. Each source remembers its mode. Original Kyora adapters are recognized automatically."))
-        panel.addView(ui.text(this@MainActivity,
-            "For example, paste a PornPics gallery URL when you choose to add that site.",
-            12f, ui.subdued), ui.lp(this@MainActivity, 12))
-        panel.addView(ui.text(this@MainActivity,
-            "Kuroha handles Pixiv separately. Kyora preserves your cosplay galleries, tag exclusions, flat image archive and Round Sync settings.",
-            12f, ui.subdued), ui.lp(this@MainActivity, 16))
+        panel.addView(ui.text(this,
+            "Auto detects the page structure. Choose Gallery for a flat image feed or Albums for a site containing multiple galleries.",
+            13f,ui.secondary),ui.lp(this,12))
     }
 
     private fun addSite() {
@@ -431,7 +525,8 @@ class MainActivity : Activity() {
             Toast.makeText(this, "Enter a website or gallery URL.", Toast.LENGTH_SHORT).show()
             return
         }
-        Toast.makeText(this, "Checking source...", Toast.LENGTH_SHORT).show()
+        val version=revision
+        Toast.makeText(this, "Checking source…", Toast.LENGTH_SHORT).show()
         val layout = requestedSiteLayout
         Thread {
             val result = runCatching {
@@ -448,8 +543,10 @@ class MainActivity : Activity() {
                 }
             }
             runOnUiThread {
+                if(isFinishing||isDestroyed||revision!=version)return@runOnUiThread
                 result.onSuccess {
-                    siteFilter = it.stableId
+                    siteFilter=it.stableId;siteSource=it.source.wireName
+                    addressInput.setText("");libraryOffset=0;seek=null
                     go(Page.LIBRARY)
                 }.onFailure {
                     Toast.makeText(this, it.message ?: "Cannot add website",
@@ -462,8 +559,6 @@ class MainActivity : Activity() {
     private fun renderTransfers() {
         heading("Transfers", "Download new galleries and monitor scheduled checks.")
         val hero = ui.card(this@MainActivity, 21)
-        hero.addView(ui.eyebrow(this@MainActivity, "TRANSFER STATUS"))
-        hero.addView(ui.text(this@MainActivity, "Gallery downloader", 22f, ui.white, true), ui.lp(this@MainActivity, 7))
         status = ui.text(this@MainActivity,
             SyncControl.snapshot().message,
             13f, ui.primary)
@@ -474,16 +569,18 @@ class MainActivity : Activity() {
         hero.addView(buttonPair("Sync now", "Backfill",
             { startSync(SyncMode.LIVE) }, { startSync(SyncMode.BACKFILL) }))
         hero.addView(ui.weighted(this@MainActivity,
-            ui.action(this@MainActivity, "Pause / Resume") {
+            ui.action(this@MainActivity, "Pause") {
+                if(!SyncControl.snapshot().running)return@action
                 val action = if (SyncControl.snapshot().paused)
                     SyncForegroundService.ACTION_RESUME else SyncForegroundService.ACTION_PAUSE
                 startService(Intent(this, SyncForegroundService::class.java)
                     .setAction(action))
-            },
-            ui.action(this@MainActivity, "Stop transfer") {
+            }.also{pause=it;it.visibility=View.GONE},
+            ui.action(this@MainActivity, "Stop gallery sync") {
+                if(!SyncControl.snapshot().running)return@action
                 startService(Intent(this, SyncForegroundService::class.java)
                     .setAction(SyncForegroundService.ACTION_STOP))
-            }), ui.lp(this@MainActivity, 10))
+            }.also{stop=it;it.visibility=View.GONE}), ui.lp(this@MainActivity, 10))
         panel.addView(hero)
         panel.addView(message("Sync or backfill?",
             "Sync checks newly available content. Backfill retrieves older albums or posts where the site supports it."),
@@ -522,7 +619,7 @@ class MainActivity : Activity() {
         val cloud = ui.card(this@MainActivity)
         cloud.addView(ui.text(this@MainActivity,"Direct TeraBox upload",18f,ui.white,true))
         cloud.addView(ui.text(this@MainActivity,
-            "Paste your NDUS cookie once. Upload saved cosplay images directly to TeraBox without Round Sync.",
+            "Manage the upload destination for saved images. Pending and existing files are separate choices.",
             13f,ui.secondary),ui.lp(this@MainActivity,7,13))
         cloud.addView(ui.action(this@MainActivity,"Configure TeraBox / NDUS") {
             com.azrael.pixivdumpsync.NduSettingsDialog.show(this)
@@ -597,7 +694,7 @@ class MainActivity : Activity() {
             val result = runCatching { LegacySourceImporter(this).importSites(uri) }
             runOnUiThread {
                 result.onSuccess { count ->
-                    siteFilter = null
+                    siteFilter=null;siteSource=null;seek=null
                     renderEntities()
                     Toast.makeText(this, "Imported $count site entries. Old image records remain in the former app.", Toast.LENGTH_LONG).show()
                 }.onFailure { error ->
@@ -611,22 +708,51 @@ class MainActivity : Activity() {
         if (::panel.isInitialized && page == Page.LIBRARY) renderCurrent()
     }
 
-    private fun startSync(mode: SyncMode) {
-        if (entityCount() == 0) {
-            Toast.makeText(this, "Add an image source before syncing.", Toast.LENGTH_LONG).show()
-            go(Page.DISCOVER)
-            return
+    private fun startSync(mode:SyncMode){
+        if(!com.azrael.pixivdumpsync.AppPower.enabled(this)){
+            Toast.makeText(this,"Resume Nexus before syncing",Toast.LENGTH_LONG).show();return
         }
-        siteFilter?.let{selected->
-            GalleryRequestLedger.remember(this,
-                GalleryRequestLedger.Request(mode,selected))
+        val target=siteFilter
+        if(target!=null&&siteSource==null){
+            Toast.makeText(this,"Reopen the saved website before syncing",Toast.LENGTH_LONG).show();return
         }
-        startForegroundService(
-            Intent(this, SyncForegroundService::class.java)
-                .setAction(SyncForegroundService.ACTION_START)
-                .putExtra(SyncForegroundService.EXTRA_MODE, mode.name)
-                .putExtra(SyncForegroundService.EXTRA_SITE_ID, siteFilter)
-        )
+        if(validating)return
+        val request=GalleryRequestLedger.Request(mode,target,siteSource=if(target==null)null else siteSource)
+        val version=revision
+        validating=true
+        catalogPool.execute{
+            val eligible=runCatching{
+                GalleryDb(applicationContext).use{db->
+                    db.listEntities().any { entity->
+                        if(target!=null)entity.entityId==target&&entity.source.wireName==request.siteSource
+                        else entity.selected&&when(mode){
+                            SyncMode.LIVE->entity.liveEnabled&&SiteControls.sync(applicationContext,entity.canonicalUrl)
+                            SyncMode.BACKFILL->SiteControls.backfill(applicationContext,entity.canonicalUrl)
+                        }
+                    }
+                }
+            }
+            runOnUiThread{
+                validating=false
+                if(isFinishing||isDestroyed||version!=revision)return@runOnUiThread
+                when {
+                    eligible.isFailure->Toast.makeText(this,"Could not check saved websites. Retry when available.",Toast.LENGTH_LONG).show()
+                    eligible.getOrNull()!=true->Toast.makeText(this,
+                        if(target!=null)"This website is no longer available."
+                        else "Select a saved website with the corresponding bulk option first.",Toast.LENGTH_LONG).show()
+                    !com.azrael.pixivdumpsync.AppPower.enabled(this)->Toast.makeText(this,"Resume Nexus first",Toast.LENGTH_SHORT).show()
+                    else->runCatching{
+                        if(request.targeted)GalleryRequestLedger.remember(this,request)
+                        checkNotNull(startForegroundService(Intent(this,SyncForegroundService::class.java)
+                            .setAction(SyncForegroundService.ACTION_START)
+                            .putExtra(SyncForegroundService.EXTRA_MODE,mode.name)
+                            .putExtra(SyncForegroundService.EXTRA_SITE_ID,target)
+                            .putExtra(SyncForegroundService.EXTRA_SITE_SOURCE,request.siteSource)))
+                    }.onSuccess{Toast.makeText(this,"Request sent · follow progress in Transfers",Toast.LENGTH_SHORT).show()}
+                     .onFailure{Toast.makeText(this,"Gallery sync could not start. Check Downloads.",Toast.LENGTH_LONG).show()}
+                }
+            }
+        }
     }
 
     private fun export(json: Boolean) {
@@ -643,9 +769,6 @@ class MainActivity : Activity() {
             }
         }.start()
     }
-
-    private fun entityCount(): Int =
-        runCatching { GalleryDb(this).use { it.listEntities().size } }.getOrDefault(0)
 
     private fun requestNotificationPermission() {
         if (Build.VERSION.SDK_INT >= 33 &&
@@ -664,6 +787,8 @@ class MainActivity : Activity() {
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
     companion object {
+        private const val PAGE=18
+        const val EXTRA_SITE_SOURCE="extra_site_source"
         const val EXTRA_SITE_ID = "extra_site_id"
         const val EXTRA_ADD_SITE = "extra_add_site"
         private val BG = com.azrael.pixivdumpsync.NocturneDesign.background

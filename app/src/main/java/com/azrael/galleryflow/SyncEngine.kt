@@ -512,8 +512,11 @@ class SyncEngine(private val context: Context) {
             val prior=state
             // One provider page per transfer slice; the catalogue cursor
             // advances atomically with the registered URLs.
+            // Wait for pause only outside SQLite. A stop still invalidates
+            // the pending catalogue transaction before it commits.
             com.azrael.pixivdumpsync.AdaptiveProviderActions.scan(context,state,
-                stop={!SyncControl.checkpoint()},manual=targeted,previewOnly=false,maxPages=1)
+                stop={!SyncControl.checkpoint()},manual=targeted,previewOnly=false,maxPages=1,
+                commitAllowed={!SyncControl.isStopping()})
             if(!SyncControl.checkpoint())return
             state=registration()
             progressed=state.historyComplete||state.cursor!=prior.cursor

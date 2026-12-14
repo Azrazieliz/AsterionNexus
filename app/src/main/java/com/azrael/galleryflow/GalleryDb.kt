@@ -303,8 +303,10 @@ class GalleryDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
 
     data class GalleryCard(
         val source: SourceId, val galleryId: String, val title: String,
-        val count: Int, val state: String, val firstUri: String?, val firstUrl:String?=null
+        val count: Int, val state: String, val firstUri: String?, val firstUrl:String?=null,
+        val retrievedAt:Long=0L
     )
+    data class GallerySeek(val stamp:Long,val id:String,val newer:Boolean)
 
     fun latestSelectedGalleries(limit:Int=24):List<Pair<String,GalleryCard>>{
         val cards=ArrayList<Pair<String,GalleryCard>>()
@@ -333,27 +335,36 @@ class GalleryDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
             arrayOf(source.wireName,galleryId)
         ).use{c->if(c.moveToFirst())c.getString(0)else null}
 
+    /** Keyset navigation through the whole signed-in site's archive. A row
+     * limit is only a page boundary. A newer request returns nearest first. */
     fun galleryCards(entityId: String, limit: Int = 80,
-                     source: SourceId): List<GalleryCard> {
-        val result = ArrayList<GalleryCard>()
-        val sql = """
+                     source: SourceId,seek:GallerySeek?=null): List<GalleryCard> {
+        val result=ArrayList<GalleryCard>()
+        val order=if(seek?.newer==true)"ASC" else "DESC"
+        val args=mutableListOf(entityId,source.wireName)
+        val predicate=if(seek==null)"" else {
+            val op=if(seek.newer)">" else "<"
+            args+=seek.stamp.toString();args+=seek.stamp.toString();args+=seek.id
+            " AND (COALESCE(g.retrieved_at,0) $op CAST(? AS INTEGER) "+
+                "OR (COALESCE(g.retrieved_at,0)=CAST(? AS INTEGER) AND g.gallery_id $op ?))"
+        }
+        val sql="""
             SELECT g.source, g.gallery_id, g.title, g.media_count, g.state,
               (SELECT m.content_uri FROM media m WHERE m.source=g.source
                AND m.gallery_id=g.gallery_id AND m.content_uri IS NOT NULL
-               AND m.state='complete' AND m.mime_type LIKE 'image/%' ORDER BY m.media_index LIMIT 1),
-          (SELECT m.url FROM media m WHERE m.source=g.source
-           AND m.gallery_id=g.gallery_id ORDER BY m.media_index LIMIT 1)
-            FROM galleries g WHERE g.entity_id=?
-            AND g.source=?
-            ORDER BY COALESCE(g.retrieved_at, 0) DESC, g.gallery_id DESC
-            LIMIT ?
+               AND m.state='complete' AND m.mime_type LIKE 'image/%' ORDER BY m.media_index,m.media_id LIMIT 1),
+              (SELECT m.url FROM media m WHERE m.source=g.source
+               AND m.gallery_id=g.gallery_id ORDER BY m.media_index,m.media_id LIMIT 1),
+              COALESCE(g.retrieved_at,0)
+            FROM galleries g WHERE g.entity_id=? AND g.source=? $predicate
+            ORDER BY COALESCE(g.retrieved_at,0) $order, g.gallery_id $order LIMIT ?
         """.trimIndent()
-        val args=arrayOf(entityId,source.wireName,limit.coerceIn(1,100).toString())
-        readableDatabase.rawQuery(sql,args).use { cursor ->
+        args+=limit.coerceIn(1,100).toString()
+        readableDatabase.rawQuery(sql,args.toTypedArray()).use { cursor ->
             while (cursor.moveToNext()) result.add(GalleryCard(
                 SourceId.fromWire(cursor.getString(0)), cursor.getString(1),
                 cursor.getString(2), cursor.getInt(3), cursor.getString(4),
-                cursor.getString(5), cursor.getString(6)
+                cursor.getString(5), cursor.getString(6),cursor.getLong(7)
             ))
         }
         return result

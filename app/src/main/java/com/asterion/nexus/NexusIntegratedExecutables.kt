@@ -539,13 +539,91 @@ internal object NexusIntegratedExecutables {
         return pins
     }
 
+    private data class Routing(val general:Revision,val approved:JSONObject?,val limited:NexusMeasuredProduction.Route?)
+
+    // Walk authenticated predecessor links, not the chronological list (which
+    // can include restored or withdrawn revisions). An unavailable ancestor
+    // never makes the limited head the fallback for unrelated operations.
+    private fun routing(dir:File,s:JSONObject,profile:String):Routing?{
+        val list=s.getJSONArray("revisions")
+        if(list.length()==0)return null
+        val accepted=List(list.length()){list.getString(it)}.toSet()
+        val seen=mutableSetOf<String>()
+        val head=revision(dir,list.getString(list.length()-1),profile)
+        var selected=head
+        val link=s.optJSONObject("activation")
+        if(link==null||link.optString("candidate")!=head.binding.sha){
+            require(!read(File(dir,head.binding.sha+".json")).has("baselineSha256")){
+                "The active revision is missing its signed comparison. Restore the prior edition."
+            }
+            return Routing(head,null,null)
+        }
+        var report=activation(dir,s,head.binding.sha)
+        val pins=approvedKnowledge(s,report)
+        var previousPins=pins
+        var limited:NexusMeasuredProduction.Route?=null
+        while(true){
+            val pin=selected.binding
+            require(seen.add(pin.sha)&&pin.sha in accepted&&pin.namespace==head.binding.namespace)
+            val row=read(File(dir,pin.sha+".json"))
+            val qualification=report.optJSONObject("qualification")?:break
+            val check=qualification.getJSONObject("verification")
+            val contract=qualification.getJSONObject("certificate").getJSONObject("body").getJSONObject("contract")
+            require(NexusCompetenceQualification.covers(report)&&report.getString("profile")==profile&&
+                report.getString("candidate")==pin.sha&&report.getString("afterRevision")==pin.revision&&
+                contract.getString("candidateSha256")==pin.sha&&check.getString("candidate")==pin.revision)
+            if(!NexusMeasuredProduction.restricted(profile,contract))break
+            val previous=report.getString("baseline")
+            require(previous==row.getString("baselineSha256")&&contract.getString("baselineSha256")==previous&&
+                previous in accepted&&previous !in seen)
+            if(limited==null){
+                val token=check.getString("certificateDigest")
+                require(p.sha.matches(token)&&token==link.getString("competenceProfile"))
+                limited=NexusMeasuredProduction.Route(head.binding,token,previous,pins)
+            }
+            selected=revision(dir,previous,profile)
+            require(selected.binding.namespace==head.binding.namespace&&selected.binding.revision==check.getString("baseline"))
+            previousPins=null
+            if(!read(File(dir,previous+".json")).has("baselineSha256"))break
+            report=read(File(dir,previous+".comparison.json"))
+            NexusPairedDecision.verify(report)
+            require(report.getString("state")=="beneficial"&&report.getString("candidate")==previous&&
+                report.has("qualification"))
+            previousPins=NexusJointActivation.active(report,s.optJSONObject("competenceAuthorities"))
+        }
+        return Routing(selected,previousPins,limited?.copy(general=selected.binding.sha))
+    }
+
+    fun measuredRoute(c:Context,profile:String):NexusMeasuredProduction.Route?{
+        if(NexusMeasuredProduction.domain(profile)==null)return null
+        return locked(c,profile){dir->routing(dir,state(dir,profile),profile)?.limited}
+    }
+    private fun generalUse(c:Context,head:Revision,signal:CancellationSignal):Revision{
+        val profile=head.binding.profile
+        if(NexusMeasuredProduction.domain(profile)==null)return head
+        return locked(c,profile){dir->
+            val route=checkNotNull(routing(dir,state(dir,profile),profile))
+            require((route.limited?.pin?:route.general.binding)==head.binding){"The active edition changed. Reopen the workspace."}
+            if(route.limited!=null){
+                route.approved?.let{NexusJointActivation.validate(c,profile,it,signal)}
+                inspect(c,File(dir,route.general.binding.sha+".asterion"),route.general,signal)
+            }
+            route.general
+        }
+    }
+
     /** A trial or explicitly reopened historical file is never silently
      * paired with today's Knowledge. Active workspaces get exact pins only. */
     fun productionKnowledge(c:Context,pin:NexusPrivateReviewSource.Binding):JSONObject?=locked(c,pin.profile){dir->
         require(pin.kind=="integrated"&&revision(dir,pin.sha,pin.profile).binding==pin)
         val s=state(dir,pin.profile)
         val list=s.getJSONArray("revisions")
-        if(list.length()==0||list.getString(list.length()-1)!=pin.sha)return@locked null
+        if(list.length()==0)return@locked null
+        if(list.getString(list.length()-1)!=pin.sha){
+            if(NexusMeasuredProduction.domain(pin.profile)==null)return@locked null
+            val split=routing(dir,s,pin.profile)?:return@locked null
+            return@locked if(split.general.binding==pin)split.approved else null
+        }
         val link=s.optJSONObject("activation")?:return@locked null
         if(link.optString("candidate")!=pin.sha)return@locked null
         approvedKnowledge(s,activation(dir,s,pin.sha))
@@ -586,8 +664,9 @@ internal object NexusIntegratedExecutables {
         }
     }
 
-    /** Newest committed valid state, with fallback only among this identity's
-     * retained revisions. An explicit open remains pinned to the returned state. */
+    /** Learning, evaluation and monitoring head, not a general production
+     * grant. Ordinary use must go through reconcile(), which retains the
+     * previous producer for every unmeasured route. */
     fun current(c: Context, profile: String, signal: CancellationSignal): Revision? = locked(c, profile) { directory ->
         val index=state(directory,profile)
         val stored = index.getJSONArray("revisions")
@@ -1166,6 +1245,10 @@ internal object NexusIntegratedExecutables {
             revisions.put(pin.sha)
             candidates.remove(index)
             val pins=NexusJointActivation.active(report,identity.optJSONObject("competenceAuthorities"))
+            // Classify before the single atomic write. Deliberately never
+            // persist a second pointer that can drift across rollbacks.
+            NexusMeasuredProduction.restricted(pin.profile,report.getJSONObject("qualification")
+                .getJSONObject("certificate").getJSONObject("body").getJSONObject("contract"))
             identity.put("learning",JSONObject.NULL).put("activation",activationLink(report,competence,pins))
             NexusJointActivation.preserveForNext(next,pins)
             // Preserve all prior probes as regression cases on the next round.
@@ -1361,16 +1444,17 @@ internal object NexusIntegratedExecutables {
         catch(failure:Exception){acquisition(c,profile)?.let{learning(c,profile,it.getString("job"),"learned",
             "New learned state preparation is pending. The previous usable state is retained.",it)}}
         catch(_:LinkageError){/* A current revision still must pass native admission below. */}
-        try{current(c, profile, signal)?.let { return it }}
+        val head=try{current(c,profile,signal)}
         catch(cancel:android.os.OperationCanceledException){throw cancel}
         catch(pressure:NexusResidentBudget.MemoryPressure){throw pressure}
-        catch(_:Exception){/* Recover through existing authenticated originals below. */}
+        catch(_:Exception){null /* Recover through existing authenticated originals below. */}
+        if(head!=null)return generalUse(c,head,signal)
         for (edition in NexusExecutablePack.installed(c)) {
             signal.throwIfCanceled()
             val entry = edition.files.singleOrNull { it.profile == profile } ?: continue
             val pin = NexusPrivateReviewSource.Binding("pack", edition.id, entry.namespace, profile,
                 entry.revision, entry.sha256, entry.bytes)
-            try { return install(c, profile, NexusPrivateReviewSource.file(c, pin), NexusExecutablePack.admission(c, pin), signal) }
+            try { return generalUse(c,install(c,profile,NexusPrivateReviewSource.file(c,pin),NexusExecutablePack.admission(c,pin),signal),signal) }
             catch (cancel: android.os.OperationCanceledException) { throw cancel }
             catch (pressure:NexusResidentBudget.MemoryPressure) { throw pressure }
             catch (_: Exception) { /* Another independently valid retained edition may recover this role. */ }
@@ -1381,7 +1465,7 @@ internal object NexusIntegratedExecutables {
             val grant = row.optJSONObject("opening") ?: p.copy(row.getJSONObject("trust"))
                 .put("resources", NexusNativeTaskOptions.defaultResources())
                 .put("maximumStoreBytes", maxOf(pin.bytes, 256L shl 20))
-            try { return install(c, profile, NexusPrivateReviewSource.file(c, pin), NexusNativeTaskOptions.parse(grant.toString()), signal) }
+            try { return generalUse(c,install(c,profile,NexusPrivateReviewSource.file(c,pin),NexusNativeTaskOptions.parse(grant.toString()),signal),signal) }
             catch (cancel: android.os.OperationCanceledException) { throw cancel }
             catch (pressure:NexusResidentBudget.MemoryPressure) { throw pressure }
             catch (_: Exception) { }

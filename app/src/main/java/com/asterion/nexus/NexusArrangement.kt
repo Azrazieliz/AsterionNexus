@@ -39,7 +39,7 @@ internal object NexusArrangement {
     }
 
     fun run(c:Context,pin:NexusPrivateReviewSource.Binding,brief:String,lines:List<String>,bpm:Int,beats:Int,bars:Int,
-            seed:String,artist:JSONObject?,signal:CancellationSignal,search:Boolean=false,maximumWave:Long=256L shl 20,project:String?=null,progress:(String)->Unit){
+            seed:String,artist:JSONObject?,signal:CancellationSignal,search:Boolean=false,maximumWave:Long=256L shl 20,project:String?=null,permit:String?=null,progress:(String)->Unit){
         require(pin.profile=="E05"&&pin.kind=="integrated")
         require(brief.isNotBlank()&&seed.isNotBlank())
         require(bpm in 30..300&&beats in 1..16&&bars in 1..128&&lines.size in 1..128)
@@ -49,10 +49,19 @@ internal object NexusArrangement {
             }
         }
         val count=sections.size*bars
-        val knowledge=NexusVisualKnowledge.production(c,"E05",listOfNotNull(artist),signal)
+        val route=NexusMeasuredProduction.current(c,pin,permit)
+        val measured=route?.let{
+            require(artist==null&&!search&&seed=="0"&&lines.none{'/' in it}){
+                "For global search, custom inputs or other seeds, open the general Sound workspace."
+            }
+            NexusSoundReview.plan(lines.joinToString("/"),listOf(bpm,beats,bars).joinToString("x"))
+                .also{require(it.sections==sections)}
+        }
+        val knowledge=route?.operators(c,signal)?:NexusVisualKnowledge.production(c,"E05",listOfNotNull(artist),signal)
         val record=JSONObject().put("schema","nexus.sound-arrangement/3").put("revision",pin.revision).put("executable",pin.sha)
             .put("brief",brief).put("bars",count).put("beats",beats).put("bpm",bpm).put("seed",p.digest(seed))
             .put("choices",JSONArray(lines)).put("rules",knowledge)
+        route?.mark(record)
         NexusVisualKnowledge.read(c,pin,signal){native->
             fun invoke(q:JSONObject):JSONObject{
                 signal.throwIfCanceled()
@@ -76,6 +85,9 @@ internal object NexusArrangement {
             require(ends.length()==sections.size)
             fun end(i:Int)=if(i==0)0L else ends.getLong(i-1)
             val frames=end(sections.size);val stride=Math.multiplyExact(3,channels)
+            if(measured!=null)require(rate==16000&&channels==2&&frames==measured.frames&&frames>window){
+                "Reviewed arrangements require stereo 16 kHz and must extend beyond one native window."
+            }
             require(maximumWave in (1L shl 20)..(1L shl 32))
             require(frames in 1..minOf(Int.MAX_VALUE.toLong(),(0xffff_ffffL-36)/stride)){
                 "The arrangement exceeds this RIFF data field. Shorten it or reduce the channel count."
@@ -116,7 +128,7 @@ internal object NexusArrangement {
             // take-dependent seed. New takes decouple noise from producer
             // identity, form decisions and Knowledge just like sealed review.
             val oldKey=p.digest(record)
-            val legacy=File(c.noBackupFilesDir,"nexus-arrangement/$oldKey/windows").length()>0L
+            val legacy=route==null&&File(c.noBackupFilesDir,"nexus-arrangement/$oldKey/windows").length()>0L
             if(!legacy)record.put("streamPolicy",POLICY)
             val key=if(legacy)oldKey else p.digest(record)
             val dir=File(c.noBackupFilesDir,"nexus-arrangement/$key")
@@ -202,6 +214,7 @@ internal object NexusArrangement {
                         signal.throwIfCanceled()
                         record.put("chain",p.hex(chain)).put("windows",ordinal)
                         require(NexusPhoneBudget.spendable(dir)>=waveBytes+(8L shl 20)){"Keep the completed journal and free space for the retained WAV"}
+                        route?.check(c)
                         NexusIntegratedResults.retainSound(c,pin,wave,record,signal,project)
                         log.setLength(0);log.fd.sync();pcm.setLength(0)
                     }

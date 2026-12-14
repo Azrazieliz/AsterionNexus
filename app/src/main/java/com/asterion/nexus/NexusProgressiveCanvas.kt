@@ -343,7 +343,7 @@ internal object NexusProgressiveCanvas {
     }
 
     @Suppress("DEPRECATION")
-    private fun original(file:File,layer:Layer,signal:CancellationSignal){
+    private fun original(file:File,layer:Layer,signal:CancellationSignal,opaque:Boolean=false){
         val d=checkNotNull(BitmapRegionDecoder.newInstance(file.path,false))
         try{
             require(d.width==layer.w&&d.height==layer.h){"Use the original pixel dimensions for an edit"}
@@ -352,7 +352,13 @@ internal object NexusProgressiveCanvas {
                 for(y in 0 until layer.h step rows){
                     signal.throwIfCanceled()
                     val bitmap=checkNotNull(d.decodeRegion(Rect(0,y,layer.w,min(y+rows,layer.h)),BitmapFactory.Options().apply{inScaled=false}))
-                    try{out.write(rgba(NexusRasterSurvey.hex(bitmap)))}finally{bitmap.recycle()}
+                    try{
+                        val decoded=rgba(NexusRasterSurvey.hex(bitmap))
+                        if(opaque)for(i in 3 until decoded.size step 4)require(decoded[i].toInt()==-1){
+                            "For transparency, open the general canvas instead."
+                        }
+                        out.write(decoded)
+                    }finally{bitmap.recycle()}
                 }
             }
         }finally{d.recycle()}
@@ -398,7 +404,7 @@ internal object NexusProgressiveCanvas {
     }
 
     fun run(c:Context,pin:NexusPrivateReviewSource.Binding,brief:String,width:Int,height:Int,seed:String,
-            selected:List<JSONObject>,uri:Uri?,rect:Rect?,signal:CancellationSignal,measurement:((File,JSONObject)->Unit)?=null,review:((JSONObject)->Unit)?=null,approved:NexusCanvasCapacity.Plan?=null,project:String?=null,progress:(String)->Unit){
+            selected:List<JSONObject>,uri:Uri?,rect:Rect?,signal:CancellationSignal,measurement:((File,JSONObject)->Unit)?=null,review:((JSONObject)->Unit)?=null,approved:NexusCanvasCapacity.Plan?=null,project:String?=null,permit:String?=null,progress:(String)->Unit){
         require(pin.profile in setOf("E01","E02")&&brief.isNotBlank()&&seed.isNotBlank())
         NexusCanvasCapacity.pixels(width,height)
         if(width>4096||height>4096)require(approved!=null&&measurement==null){"Review a large canvas plan before starting"}
@@ -407,11 +413,17 @@ internal object NexusProgressiveCanvas {
             it.admit(c.noBackupFilesDir,it.original)
             NexusPhoneBudget.ready(c,signal)
         }
+        // Development measurements use their own explicitly paired arms.
+        val route=if(measurement==null)NexusMeasuredProduction.current(c,pin,permit)else null
+        if(route!=null)require(seed=="0"&&selected.isEmpty()&&brief.lineSequence().none{it.trimStart().startsWith('@')}&&
+            width.toLong()*height>=1048576L&&(rect==null||rect!=Rect(0,0,width,height))){
+            "Open the general canvas for other dimensions, inputs, scene markup, seeds or whole-image edits."
+        }
         val scene=NexusSceneGoals.parse(brief)
         val source=uri?.let{NexusRasterSurvey.capture(c,it,signal,approved?.original?:Long.MAX_VALUE)}
         require((source==null)==(rect==null))
         if(rect!=null)require(!rect.isEmpty&&Rect(0,0,width,height).contains(rect))
-        val rules=NexusVisualKnowledge.production(c,pin.profile,selected,signal)
+        val rules=route?.operators(c,signal)?:NexusVisualKnowledge.production(c,pin.profile,selected,signal)
         NexusSceneGoals.compose(scene,rules)
         val regional=JSONArray()
         for(i in 0 until rules.length()){
@@ -422,6 +434,7 @@ internal object NexusProgressiveCanvas {
         val record=JSONObject().put("schema","nexus.progressive-canvas/6").put("comparison",measurement!=null).put("revision",pin.revision)
             .put("executable",pin.sha).put("width",width).put("height",height).put("brief",brief).put("scene",scene)
             .put("seed",p.digest(seed)).put("rules",rules).put("edit",rect?.flattenToString()).put("source",source?.nameWithoutExtension)
+        route?.mark(record)
         if(!project.isNullOrBlank())record.put("productionProject",project)
         val dir=File(c.noBackupFilesDir,"nexus-canvas/"+p.digest(record.toString()))
         require(dir.isDirectory||dir.mkdirs()||dir.isDirectory)
@@ -432,6 +445,11 @@ internal object NexusProgressiveCanvas {
                     fun request(mode:String)=JSONObject().put("method","nativeCanvas").put("mode",mode).put("expected",pin.revision)
                     val spec=JSONObject(native.request(request("inspect").toString()))
                     val tw=spec.getInt("width");val th=spec.getInt("height")
+                    val fixed=route?.let{
+                        val canvas=JSONObject().put("width",width).put("height",height)
+                        if(rect!=null)canvas.put("rect",JSONArray(listOf(rect.left,rect.top,rect.right,rect.bottom)))
+                        NexusVisualReview.check(canvas,NexusCanvasCapacity.Grid(spec.getString("revision"),tw,th))
+                    }
                     if(approved!=null){
                         require(approved.grid==NexusCanvasCapacity.Grid(spec.getString("revision"),tw,th))
                         record.put("maximumPngBytes",approved.output).put("plannedWindows",approved.windows)
@@ -485,7 +503,7 @@ internal object NexusProgressiveCanvas {
                         val q=request(mode).put("width",w).put("height",h).put("x",x).put("y",y)
                             .put("seed",layoutSeed).put("instruction",scene.getString("text"))
                             .put("knowledge",if(src==null)rules else regional)
-                        if(approved!=null)q.put("progressiveFrame",approved.wire())
+                        (approved?:fixed)?.let{q.put("progressiveFrame",it.wire())}
                         if(src!=null){
                             q.put("rgba",wire(src))
                             anchor?.let{q.put("composition",it)}
@@ -508,11 +526,11 @@ internal object NexusProgressiveCanvas {
                             progress("Constructing the global composition")
                             base.writeBytes(journal.next{generate("layout",width,height,0,0,null)})
                             Layer(base,tw,th)
-                        }else Layer(base,width,height).also{original(source,it,signal)}
+                        }else Layer(base,width,height).also{original(source,it,signal,route!=null)}
                         var observation=observe(layer)
                         val solutions=JSONArray().put(JSONObject().put("seed",layoutSeed).put("observation",observation))
                         record.put("options",solutions)
-                        if(source==null&&observation.getJSONObject("errors").length()>0){
+                        if(route==null&&source==null&&observation.getJSONObject("errors").length()>0){
                             val alternate=Layer(File(dir,"alternative.rgba"),tw,th)
                             var winner=layoutSeed
                             for(attempt in 1..2){
@@ -536,7 +554,7 @@ internal object NexusProgressiveCanvas {
                             alternate.file.delete()
                         }
                         record.put("selectedSeed",layoutSeed)
-                        anchor=JSONObject().put("parts",observation.getJSONArray("parts"))
+                        if(route==null)anchor=JSONObject().put("parts",observation.getJSONArray("parts"))
                             .put("links",scene.getJSONArray("links")).put("scales",observation.getJSONArray("scales"))
                         val levels=JSONArray()
                         val sizes=mutableListOf(width to height)
@@ -559,7 +577,7 @@ internal object NexusProgressiveCanvas {
                                 .put("windowsThrough",journal.index).put("changes",delta)
                             // One selective repair pass. Revert only damaged supports
                             // to their parent projection and feather inside each box.
-                            if(rect==null&&delta.getJSONArray("losses").length()>0){
+                            if(route==null&&rect==null&&delta.getJSONArray("losses").length()>0){
                                 val repaired=Layer(File(dir,"repair.rgba"),next.w,next.h)
                                 if(repair(layer,next,repaired,observation,delta,signal)){
                                     val trial=observe(repaired)
@@ -588,6 +606,7 @@ internal object NexusProgressiveCanvas {
                             BitmapFactory.decodeFile(target.path,bounds)
                             require(bounds.outWidth==width&&bounds.outHeight==height)
                             signal.throwIfCanceled()
+                            route?.check(c)
                             NexusIntegratedResults.retainCanvas(c,pin,target,record.put("levels",levels).put("window",spec),signal,project)
                         }
                         // Keep incomplete journals for recovery. A retained PNG is independent.
