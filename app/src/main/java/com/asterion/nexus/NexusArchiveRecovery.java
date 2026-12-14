@@ -42,7 +42,7 @@ final class NexusArchiveRecovery {
     private static String memberIdentity(String archive,String path,String format){
         String legacy=memberIdentity(archive,path);
         if("zip".equals(format))return legacy;
-        if(!Set.of("rar4","rar5","rar4-native").contains(format))throw new IllegalArgumentException("Unsupported archive member format");
+        if(!Set.of("rar4","rar5","rar4-native","7z").contains(format))throw new IllegalArgumentException("Unsupported archive member format");
         return "nexus-"+format+"-extraction-v1:"+archive+":"+path;
     }
     private static File memberFile(File stage,int i)throws IOException{

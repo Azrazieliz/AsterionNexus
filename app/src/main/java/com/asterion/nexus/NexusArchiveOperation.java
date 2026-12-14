@@ -25,8 +25,8 @@ public final class NexusArchiveOperation {
         String filename=name==null?"":name.toLowerCase(java.util.Locale.ROOT);
         return java.util.Set.of("application/zip","application/x-zip-compressed","application/vnd.comicbook+zip",
             "application/x-cbz","application/vnd.rar","application/x-rar-compressed","application/x-rar",
-            "application/vnd.comicbook-rar","application/x-cbr").contains(type)||
-            filename.endsWith(".zip")||filename.endsWith(".cbz")||filename.endsWith(".rar")||filename.endsWith(".cbr");
+            "application/vnd.comicbook-rar","application/x-cbr","application/x-7z-compressed").contains(type)||
+            filename.endsWith(".zip")||filename.endsWith(".cbz")||filename.endsWith(".rar")||filename.endsWith(".cbr")||filename.endsWith(".7z");
     }
     public static boolean extractable(Context context,Uri uri){
         return available(context,uri)||uri!=null&&(FgTeraboxDocumentsProvider.AUTHORITY.equals(uri.getAuthority())||

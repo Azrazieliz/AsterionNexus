@@ -672,7 +672,9 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
     private void showIndexedMatch(){
         NexusBookIndex.Anchor anchor=indexedMatch;
         if(anchor==null)return;
-        String description=(anchor.matched().isBlank()?"Indexed title match":"Indexed match: "+anchor.matched())+
+        String description=(anchor.byteOffset()==-1?"Indexed title match":
+            anchor.matched().isBlank()?"Indexed section match":"Indexed match: "+anchor.matched())+
+            (anchor.byteOffset()>=0?"\nIndexed text · UTF-8 byte "+anchor.byteOffset()+" · "+anchor.byteLength()+" bytes":"")+
             "\n\n"+anchor.excerpt()+"\n\nEvidence: "+anchor.method().replace('_',' ')+" · "+anchor.coverage().replace('_',' ')+
             (rasterMode()?"\nThe indexed page is exact; a pixel region has not been verified.":"\nThe private text index records the section and matched text, not a rendered layout coordinate.");
         new android.app.AlertDialog.Builder(this).setTitle("Indexed section "+(indexedChapter+1))

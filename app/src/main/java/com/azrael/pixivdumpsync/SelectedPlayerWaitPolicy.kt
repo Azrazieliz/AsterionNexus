@@ -8,6 +8,24 @@ package com.azrael.pixivdumpsync
  * 45-second browser timeout rather than accepting an advertisement.
  */
 internal object SelectedPlayerWaitPolicy {
+    // Compact snapshots are produced only by the selected publisher branch.
+    // A playable <video> elsewhere on the page cannot end either wait. These
+    // markers control polling only, never admission or original selection.
+    fun selectedXChinaReady(selected:String,html:String):Boolean{
+        if(html.length>32_768 || !html.contains("asterion-selected-xchina-hls"))return false
+        return com.asterion.videoflow.PublisherOriginalExtractors
+            .fromHtml(selected,html).size==1
+    }
+
+    fun selectedPostReady(selected:String,html:String):Boolean{
+        val identity=com.asterion.videoflow.VideoSiteProfiles.selectedIdentity(selected)?:return false
+        if(!identity.startsWith("jav.guru:"))return false
+        val article=identity.substringAfter(':')
+        return html.contains("""<article id="post-$article">""") &&
+            html.contains("""class="wp-btn-iframe__shortcode" data-localize=""") &&
+            html.contains("iframe_url")
+    }
+
     /** The selected NHPlayer /player.php can render unrelated <video>
      * placeholders before its first-party AJAX sets window.videoReady.
      * Only the selected /v/ -> /player.php -> signed CDN source may
@@ -49,6 +67,7 @@ internal object SelectedPlayerWaitPolicy {
         // The publisher's genuine Play action has been observed taking ~27s
         // to attach the active iframe; eleven 1.4s polls stopped too early.
         // Remain inside BrowserPageFetch's existing 45s hard timeout.
+        "jav.guru","xchina.co","en.xchina.co" -> 12
         "javideo.net" -> 21
         "play.javideo.net" -> 15
         // WatchStreamUS selected JWPlayer may populate VK_PLAYBACK HLS

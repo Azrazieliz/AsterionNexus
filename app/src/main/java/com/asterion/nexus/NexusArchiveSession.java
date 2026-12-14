@@ -59,6 +59,10 @@ public final class NexusArchiveSession implements Closeable {
     public static NexusArchiveSession open(File source,BooleanSupplier stop)throws Exception{
         check(stop);byte[] marker=new byte[8];int n=(int)Math.min(source.length(),marker.length);
         try(DataInputStream input=new DataInputStream(new FileInputStream(source))){input.readFully(marker,0,n);}
+        if(NexusSevenZipHeader.marked(marker,n)){
+            NexusSevenZipHeader.verify(source,stop);
+            return openNative(source,7,stop);
+        }
         if(rarMarker(marker,n)){
             int generation=NexusNativeRar.generation(marker,n);
             if(generation==5)return openNative(source,generation,stop);
@@ -95,7 +99,7 @@ public final class NexusArchiveSession implements Closeable {
             for(NexusNativeRar.Entry entry:decoder.entries){
                 check(stop);entries.add(new Member(entry.path,entry.size,NexusNativeRar.NATIVE_CHECKSUM,entry));
             }
-            return new NexusArchiveSession(null,null,decoder,new Plan(generation==5?"rar5":"rar4-native",entries,decoder.directories,decoder.expanded));
+            return new NexusArchiveSession(null,null,decoder,new Plan(generation==7?"7z":generation==5?"rar5":"rar4-native",entries,decoder.directories,decoder.expanded));
         }catch(Exception failure){decoder.close();throw failure;}
     }
     private static Plan rarPlan(Archive archive,BooleanSupplier stop)throws Exception{
@@ -148,11 +152,11 @@ public final class NexusArchiveSession implements Closeable {
             try(FileOutputStream file=new FileOutputStream(target)){
                 OutputStream bounded=new OutputStream(){
                     @Override public void write(int b)throws IOException{
-                        check(stop);require(received[0]<entry.length,"RAR member exceeds declared extent");
+                        check(stop);require(received[0]<entry.length,"Archive member exceeds declared extent");
                         file.write(b);crc.update(b);hash.update((byte)b);received[0]++;
                     }
                     @Override public void write(byte[] b,int offset,int size)throws IOException{
-                        check(stop);require(size>=0&&size<=entry.length-received[0],"RAR member exceeds declared extent");
+                        check(stop);require(size>=0&&size<=entry.length-received[0],"Archive member exceeds declared extent");
                         file.write(b,offset,size);crc.update(b,offset,size);hash.update(b,offset,size);received[0]+=size;
                     }
                 };
@@ -160,10 +164,10 @@ public final class NexusArchiveSession implements Closeable {
                 else rar.extractFile((FileHeader)entry.token,bounded);
                 check(stop);file.flush();file.getFD().sync();
             }
-            require(received[0]==entry.length&&(nativeRar!=null||crc.getValue()==entry.crc),"RAR member CRC or length mismatch");
+            require(received[0]==entry.length&&(nativeRar!=null||crc.getValue()==entry.crc),"Archive member CRC or length mismatch");
             StringBuilder sha=new StringBuilder(64);
             for(byte b:hash.digest())sha.append(String.format(Locale.ROOT,"%02x",b&255));
-            require(NexusZipExtraction.matches(target,entry.length,sha.toString()),"RAR staged member readback failed");
+            require(NexusZipExtraction.matches(target,entry.length,sha.toString()),"Archive staged member readback failed");
             return new Verified(entry,target,sha.toString());
         }catch(Exception e){target.delete();throw e;}
     }

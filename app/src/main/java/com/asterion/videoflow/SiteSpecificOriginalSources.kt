@@ -94,14 +94,17 @@ internal object SiteSpecificOriginalSources {
             ?:node.closest("[data-duration]")?.attr("data-duration")?.toLongOrNull()
 
     private fun mediaElements(doc:Document,referer:String,css:String,
-                              minimumRuntime:Boolean=false):List<Source> {
+                              minimumRuntime:Boolean=false,activeOnly:Boolean=false):List<Source> {
         val found=LinkedHashMap<String,Source>()
-        for(element in doc.select(css).take(30)) {
+        val elements=doc.select(css)
+        for(element in if(activeOnly)elements.asSequence() else elements.asSequence().take(30)) {
             // A publisher player may contain a sidebar/advertisement video.
             // Those are never the selected original, even inside the same
             // .video-player wrapper.
             if(element.closest("aside,.related,.recommendations,.ads,"+
                     ".advertisement,.banner,.sidebar,[data-ad]")!=null)continue
+            if(activeOnly && element.closest(
+                    ".recommended,.d-none,[hidden],[aria-hidden=true]")!=null)continue
             val raw=element.attr("src").ifBlank{element.attr("data-src")}
                 .ifBlank{element.attr("content")}
             val link=https(raw,doc.location())?:continue
@@ -113,6 +116,7 @@ internal object SiteSpecificOriginalSources {
                 (minimumRuntime && seconds!=null && seconds in 1L..89L))
                 continue
             found.putIfAbsent(link,Source(link,referer))
+            if(activeOnly && found.size>1)return emptyList()
         }
         return found.values.toList()
     }
@@ -611,10 +615,13 @@ internal object SiteSpecificOriginalSources {
         val inspectRendered=needsHydration &&
             (BrowserPageFetch.publicEligible(selected) ||
              SiteSession.bound(context,selected))
-        val fromBrowser=if(inspectRendered)runCatching {
-            JavGuruOriginalSource.published(selected,
-                BrowserPageFetch.html(context,selected))
-        }.getOrDefault(emptyList()) else emptyList()
+        val fromBrowser=if(inspectRendered)try {
+            JavGuruOriginalSource.published(selected,BrowserPageFetch.html(context,selected))
+        }catch(error:Exception){
+            if(error is InterruptedException || error is java.util.concurrent.CancellationException ||
+                Thread.currentThread().isInterrupted || initial.isEmpty())throw error
+            emptyList()
+        } else emptyList()
         val streams=(initial+fromBrowser).distinctBy{it.server}
         val found=LinkedHashMap<String,Source>()
         // A native-only secondary is reserved for independent native
@@ -1061,7 +1068,7 @@ internal object SiteSpecificOriginalSources {
         fun selectedDirect(document:Document):List<Source> =
             mediaElements(document,selected,
                 specific+"video[src],"+specific+"video source[src],"+
-                specific+"source[type^=video][src]")
+                specific+"source[type^=video][src]",activeOnly=true)
                 .takeIf{it.size==1}.orEmpty()
         val initial=selectedDirect(doc)
         if(initial.isNotEmpty())return initial
@@ -1072,16 +1079,22 @@ internal object SiteSpecificOriginalSources {
         // browser's STAPE#01 action and returned only unsupported HTML.
         // This is the exact PC-certified alternate selected by the
         // publisher; inspect the SAME article once before giving up.
-        val rendered=if(javideoNeedsRenderedStape(selected,initialFrames))
-            runCatching{BrowserPageFetch.html(context,selected)}
-                .getOrNull()?.let{Jsoup.parse(it,selected)}
-        else null
+        val rendered=if(javideoNeedsRenderedStape(selected,initialFrames))try{
+            Jsoup.parse(BrowserPageFetch.html(context,selected),selected)
+        }catch(error:Exception){
+            if(error is InterruptedException || error is java.util.concurrent.CancellationException ||
+                Thread.currentThread().isInterrupted || initialFrames.isEmpty())throw error
+            null
+        }else null
         if(rendered!=null){
             val direct=selectedDirect(rendered)
             if(direct.isNotEmpty())return direct
         }
         val renderedFrames=rendered?.let{javideoSelected(it,selected)}
             .orEmpty()
+        if(rendered!=null && renderedFrames.isEmpty() &&
+            rendered.select("main .video-player iframe,.embed-responsive.player iframe").isNotEmpty())
+            return emptyList()
         val signedSelection=renderedFrames.filter{
             StreamtapeSelectedOriginal.selectedFrame(selected,it.url)!=null
         }
@@ -1145,15 +1158,17 @@ internal object SiteSpecificOriginalSources {
         if(host(selected)!="javideo.net" ||
             !VideoSiteProfiles.isVideoPage(selected))return emptyList()
         val out=LinkedHashMap<String,Source>()
-        for(frame in doc.select("main .video-player iframe[src],"+
-            ".embed-responsive.player:not(.d-none) iframe[src]").take(20)){
+        for(frame in doc.select("main .video-player iframe,.embed-responsive.player iframe")){
             // A related player can be nested inside main .video-player.
             // Its iframe is never evidence of the selected article.
             if(frame.closest("aside,.related,.recommended,.recommendations,"+
-                    ".ads,.advertisement,.sidebar,[data-ad]")!=null)continue
-            val link=https(frame.attr("src"),selected)?:continue
+                    ".ads,.advertisement,.sidebar,[data-ad],.d-none,[hidden],[aria-hidden=true]")!=null)continue
+            val raw=frame.attr("src").trim().takeUnless{it.isEmpty()||it=="about:blank"}
+                ?:frame.attr("data-src").trim()
+            val link=https(raw,selected)?:continue
             if(!selectedExtractorFrame(selected,link))continue
             out.putIfAbsent(link,Source(link,selected))
+            if(out.size>32)return emptyList()
         }
         // The default play.javideo.net frame can remain visible in DOM
         // after the user-selected STAPE#01 frame is activated. Treating

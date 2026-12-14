@@ -188,7 +188,8 @@ object BrowserPageFetch {
             "bubblecum.lol","cosplaytele.com","pornbuz.com","notfans.com",
             "video.playerrecord.cfd","vidara.to",
             "player.watchstreamus.com","cdn.watchstreamus.com")
-        val selectedPlayerPage=selectedPlayerHost && (
+        val selectedPost=selectedWatch?.startsWith("jav.guru:")==true
+        val selectedPlayerPage=selectedPost || selectedPlayerHost && (
             com.asterion.videoflow.VideoSiteProfiles.isVideoPage(url) ||
             attestedFrame ||
             when(host) {
@@ -991,10 +992,15 @@ object BrowserPageFetch {
                                             ';</script></html>';
                                 }
                             }
-                            const embeds=[...document.querySelectorAll(
-                                'iframe[src]')].filter(el=>{
+                            const frameSource=el=>{
+                                const src=(el.getAttribute('src')||'').trim();
+                                return publisher==='javideo.net' && (!src || src==='about:blank') ?
+                                    (el.getAttribute('data-src')||'').trim() : src;
+                            };
+                            const eligibleFrames=[...document.querySelectorAll(
+                                publisher==='javideo.net'?'iframe[src],iframe[data-src]':'iframe[src]')].filter(el=>{
                                 let u;
-                                try{u=new URL(el.getAttribute('src'),location.href);}
+                                try{u=new URL(frameSource(el),location.href);}
                                 catch(_){return false;}
                                 if(u.protocol!=='https:')return false;
                                 const host=u.hostname.replace(/^www\./,'');
@@ -1027,9 +1033,10 @@ object BrowserPageFetch {
                                             'mixdrop.co','mixdrop.to'].includes(host) &&
                                             /^\/e\/[A-Za-z0-9_-]{5,64}\/?$/.test(u.pathname)));
                                 if(publisher==='javideo.net'){
-                                    const wrapper=el.closest('.embed-responsive.player');
-                                    if(!wrapper || wrapper.classList.contains('d-none'))
-                                        return false;
+                                    const wrapper=el.closest('.embed-responsive.player,main .video-player');
+                                    if(!wrapper || el.closest('aside,.related,.recommended,.recommendations,'+
+                                        '.ads,.advertisement,.sidebar,[data-ad],.d-none,[hidden],[aria-hidden=true]') ||
+                                        u.username || u.password || u.hash || u.port)return false;
                                     const firstParty=host==='play.javideo.net' &&
                                         /^\/(?:embed|player)\/[A-Za-z0-9_-]{5,100}\/?$/
                                             .test(u.pathname) &&
@@ -1075,13 +1082,18 @@ object BrowserPageFetch {
                                     return host===publisher &&
                                         /^\/(?:embed|player|watch|video)\//.test(u.pathname);
                                 return false;
-                            }).slice(0,5).map(el=>
+                            });
+                            // Truncating active frames can turn a genuine
+                            // ambiguity into a false unique selection.
+                            if(publisher==='javideo.net' && eligibleFrames.length>32)
+                                return '<meta name="asterion-selected-frames-ambiguous" content="true">';
+                            const embeds=eligibleFrames.slice(0,publisher==='javideo.net'?32:5).map(el=>
                                 '<iframe '+
                                 (publisher==='livecamrips.to' &&
                                     el.id==='iframe-video'
                                     ?'id="iframe-video" ':'')+
                                 'src="'+esc(new URL(
-                                    el.getAttribute('src'),location.href).href)+
+                                    frameSource(el),location.href).href)+
                                 '" allowfullscreen></iframe>').join('');
                             const chapter=document.querySelector(
                                 '#article,#chapter-content,.chapter-content,'+
@@ -1160,18 +1172,21 @@ object BrowserPageFetch {
                             if(['xchina.co','en.xchina.co'].includes(publisher)){
                                 const match=currentPath.match(
                                     /^\/video\/(?:id-)?([a-f0-9]{10,32})(?:\.html)?\/?$/i);
-                                const nodes=[...document.querySelectorAll(
-                                    '#video-player')].filter(el=>
-                                    !el.closest('aside,.related,.recommended,'+
-                                        '.recommendations,.ads,.advertisement,.sidebar,[data-ad]'));
+                                const skipped='aside,.related,.recommended,.recommendations,.ads,'+
+                                    '.advertisement,.sidebar,[data-ad],[hidden],[aria-hidden=true],.d-none';
+                                const nodes=[...document.querySelectorAll('#video-player')]
+                                    .filter(el=>!el.closest(skipped));
                                 if(match && nodes.length===1){
-                                    const player=nodes[0].querySelector('video');
-                                    const sources=[
-                                        nodes[0].getAttribute('data-src'),
-                                        player?.currentSrc,
-                                        player?.getAttribute('src'),
-                                        player?.querySelector('source[src]')?.getAttribute('src')
-                                    ];
+                                    const players=nodes[0].matches('video') ? nodes :
+                                        [...nodes[0].querySelectorAll('video')].filter(el=>!el.closest(skipped));
+                                    const sources=[];
+                                    for(const player of players){
+                                        sources.push(player.currentSrc,player.getAttribute('src'));
+                                        for(const src of player.querySelectorAll('source[src]'))
+                                            if(!src.closest(skipped))sources.push(src.getAttribute('src'));
+                                        sources.push(player.getAttribute('data-src'));
+                                    }
+                                    sources.push(nodes[0].getAttribute('data-src'));
                                     for(const source of sources.filter(Boolean)){
                                     try{
                                         const link=new URL(source,location.href);
@@ -1185,7 +1200,7 @@ object BrowserPageFetch {
                                             // exact article ID, host and manifest path
                                             // remain mandatory; never drop a valid source
                                             // merely because its signature is in ?query.
-                                            link.search.length<=2048 &&
+                                            link.search.slice(1).length<=2048 &&
                                             link.pathname.toLowerCase()===
                                                 '/hls/'+match[1].toLowerCase()+'/master.m3u8';
                                         if(valid)
@@ -1376,6 +1391,12 @@ object BrowserPageFetch {
                                 latch.countDown()
                                 return@evaluateJavascript
                             }
+                            if(selectedWatch?.startsWith("javideo.net:")==true &&
+                                observedPage?.contains("asterion-selected-frames-ambiguous")==true){
+                                error.set("Too many competing players. Select a single original.")
+                                latch.countDown()
+                                return@evaluateJavascript
+                            }
                             if(selected4khd && (observedPage?.contains("asterion-4khd-link-ambiguous")==true ||
                                     observedPage?.contains("asterion-4khd-article-ambiguous")==true)){
                                 error.set("4KHD published several archives; choose the intended original")
@@ -1484,9 +1505,9 @@ object BrowserPageFetch {
                                     !SelectedPlayerWaitPolicy
                                         .selectedJavideoStapeReady(url,page)
                                 } else if(host in setOf("xchina.co","en.xchina.co")) {
-                                    !page.contains("asterion-selected-xchina-hls") &&
-                                    !Regex("""<video\s+src="https://[^"]+""")
-                                        .containsMatchIn(page)
+                                    !SelectedPlayerWaitPolicy.selectedXChinaReady(url,page)
+                                } else if(selectedPost) {
+                                    !SelectedPlayerWaitPolicy.selectedPostReady(url,page)
                                 } else if(host=="pimpbunny.com") {
                                     !page.contains("id=\"kt_player\"") &&
                                     !Regex("""<video\s+src="https://[^"]+""")

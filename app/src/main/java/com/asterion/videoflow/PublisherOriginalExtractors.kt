@@ -239,33 +239,26 @@ internal object PublisherOriginalExtractors {
             // Publisher observed /video/<hex> -> /hls/<same-hex>/master.m3u8.
             // The identical ID and first-party host are essential: never
             // accept a recommendation, ad iframe or someone else's playlist.
-            val pageId=Regex("""(?i)^/video/(?:id-)?([a-f0-9]{10,32})(?:\.html)?/?$""")
-                .matchEntire(URI(selected).path.orEmpty())?.groupValues?.get(1)
-            val players=doc.select("#video-player").filter{
-                it.closest("aside,.related,.recommended,.recommendations,"+
-                    ".ads,.advertisement,.sidebar,[data-ad]")==null
-            }
-            val main=players.singleOrNull()
-            // The publisher can promote the same selected HLS master
-            // from data-src into HTML5 currentSrc after JS initialization.
-            // Accept that promotion ONLY inside the one selected player.
-            val sources=listOfNotNull(
-                main?.attr("data-src")?.takeIf{it.isNotBlank()},
-                main?.selectFirst("video[src]")?.attr("src")?.takeIf{it.isNotBlank()},
-                main?.selectFirst("video source[src]")?.attr("src")?.takeIf{it.isNotBlank()}
-            )
-            val link=pageId?.let{id->
-                sources.asSequence().mapNotNull{source->
-                    url(selected,source)?.takeIf{published->
-                        val uri=URI(published)
-                        uri.host.orEmpty().lowercase(Locale.ROOT) in
-                            setOf("xchina.co","www.xchina.co","en.xchina.co") &&
-                        uri.rawFragment==null && uri.port==-1 &&
-                        uri.path.orEmpty().equals(
-                            "/hls/$id/master.m3u8",ignoreCase=true)
+            val excluded="aside,.related,.recommended,.recommendations,.ads,"+
+                ".advertisement,.sidebar,[data-ad],[hidden],[aria-hidden=true],.d-none"
+            val main=doc.select("#video-player").filter{it.closest(excluded)==null}
+                .singleOrNull()?:return emptyList()
+            // The active video can BE the player. A poster, teaser or stale
+            // data-src may precede the selected master. Validate every source
+            // in the sole selected player before choosing the freshest one.
+            val active=main.select("video").filter{it.closest(excluded)==null}
+            val sources=sequence{
+                for(player in active){
+                    yield(player.attr("src"))
+                    for(node in player.select("source[src]")){
+                        if(node.closest(excluded)==null)yield(node.attr("src"))
                     }
-                }.firstOrNull()
+                    yield(player.attr("data-src"))
+                }
+                yield(main.attr("data-src"))
             }
+            val link=sources.mapNotNull{url(selected,it)}
+                .firstOrNull{VideoHlsDispatch.isSelectedXChinaHls(selected,it)}
             if(link!=null)return listOf(Candidate(link,selected,host))
             // No broad JavaScript media/related-card fallback may replace
             // this selected original when the exact player lacks a source.
@@ -620,11 +613,13 @@ internal object PublisherOriginalExtractors {
         if(SiteSpecificOriginalSources.owns(selected)){
             val resolved=SiteSpecificOriginalSources.resolve(context,selected,page)
             if(host=="jav.guru" && resolved.isEmpty() &&
-                com.azrael.pixivdumpsync.BrowserPageFetch.publicEligible(selected)){
-                // On Android a publisher can serve HTTP 200 with a thin
-                // JavaScript shell. The static HTML lacks shortcode keys;
-                // retry the SAME selected article through WebView's rendered
-                // shortcode snapshot rather than treating the shell as video.
+                // The exact resolver already hydrated empty shells. Only an
+                // unresolved *populated* static article still needs this read.
+                JavGuruOriginalSource.published(selected,page.outerHtml()).any{
+                    it.server=="LU" || it.server=="SB"
+                } && com.azrael.pixivdumpsync.BrowserPageFetch.publicEligible(selected)){
+                // Retry the SAME selected article through the rendered
+                // snapshot rather than treating an unplayable page as video.
                 val rendered=com.azrael.pixivdumpsync.BrowserPageFetch
                     .html(context,selected)
                 val browser=Jsoup.parse(rendered,selected)

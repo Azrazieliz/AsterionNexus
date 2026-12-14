@@ -105,6 +105,7 @@ class MediaStoreFiles @JvmOverloads constructor(
             ?:throw java.io.IOException("Verified archive temporarily unavailable") }
         val members=when{
             isZip(primary.filename,primary.mimeType)->extractZip(archive,open,primary.sha256)
+            isSevenZip(primary.filename,primary.mimeType)->extractSevenZip(archive,open,primary.sha256)
             isRar(primary.filename,primary.mimeType)->extractRar(archive,open,primary.sha256)
             archive.archiveVideosOnly||archive.expectedArchivePhotos!=null||archive.provider=="4KHD"->
                 throw AdapterException("Saved archive format is unsupported")
@@ -356,6 +357,7 @@ class MediaStoreFiles @JvmOverloads constructor(
                 extracted=when{
                     media.kind!=MediaKind.ARCHIVE->emptyList()
                     isZip(primary.name,primary.mime)->extractZip(media,{file.inputStream()},verifiedFile=file)
+                    isSevenZip(primary.name,primary.mime)->extractSevenZip(media,{file.inputStream()},verifiedFile=file)
                     isRar(primary.name,primary.mime)->extractRar(media,{file.inputStream()},verifiedFile=file)
                     media.archiveVideosOnly||media.expectedArchivePhotos!=null||media.provider=="4KHD"->
                         throw AdapterException("Archive format is not supported: "+primary.name)
@@ -705,6 +707,10 @@ class MediaStoreFiles @JvmOverloads constructor(
         try {
             if(verifiedFile==null)copyArchiveToTemp(open,temp,expectedHash)
 
+            val marker=temp.inputStream().use{it.readNBytes(8)}
+            if(marker.size==8&&marker[6]==1.toByte()&&marker[7]==0.toByte()){
+                return nativeMembers(archive,temp,"rar5")
+            }
             val password = archive.archivePassword?.takeIf { it.isNotBlank() }
             val rar = if (password == null) Archive(temp) else Archive(temp, password)
             rar.use { opened ->
@@ -765,6 +771,79 @@ class MediaStoreFiles @JvmOverloads constructor(
             throw t
         } finally {
             if(verifiedFile==null)runCatching { temp.delete() }
+        }
+    }
+
+    private fun extractSevenZip(
+        archive:MediaRef,open:()->java.io.InputStream,expectedHash:String?=null,verifiedFile:File?=null
+    ):List<StagedMember>{
+        require(verifiedFile==null||expectedHash==null){"Previously saved archives require hash revalidation"}
+        val source=verifiedFile?:File.createTempFile("galleryflow_",".7z",context.cacheDir)
+        try{
+            if(verifiedFile==null)copyArchiveToTemp(open,source,expectedHash)
+            // Keep legacy opaque archive acquisition for eligible selections.
+            // A member-required gallery never reports success without its
+            // member receipts, and failed/cancelled transfers stay failed.
+            com.asterion.nexus.NexusSevenZipHeader.verify(source){!checkpoint()}
+            return try{nativeMembers(archive,source,"7z")}
+            catch(error:java.io.IOException){
+                if(!checkpoint()||Thread.currentThread().isInterrupted||error is java.io.InterruptedIOException||
+                    !opaqueArchiveAllowed(archive)||archive.provider=="4KHD")throw error
+                report("Archive retained as an original. Member decoding is unavailable.")
+                emptyList()
+            }
+        }finally{if(verifiedFile==null)source.delete()}
+    }
+
+    /** Reuse the existing verified archive-session reader, never interpret a
+     * member path as a destination. Encrypted/split originals are retained
+     * only where the same existing opaque archive rules authorize that. */
+    private fun nativeMembers(archive:MediaRef,source:File,format:String):List<StagedMember>{
+        val staged=ArrayList<File>()
+        fun stop()=!checkpoint()||Thread.currentThread().isInterrupted
+        try{
+            com.asterion.nexus.NexusArchiveSession.open(source,::stop).use{session->
+                require(session.plan.format==format){"Archive format no longer matches this selected original"}
+                val out=ArrayList<StagedMember>()
+                for(member in session.plan.files){
+                    if(stop())throw SyncCancelledException()
+                    val name=member.originalPath
+                    val ext=name.substringAfterLast('.', "").lowercase(java.util.Locale.ROOT)
+                    val mime=mimeForExtension(ext)?:continue
+                    val kind=when{
+                        mime.startsWith("video/")->MediaKind.VIDEO
+                        mime.startsWith("image/")->MediaKind.IMAGE
+                        else->continue
+                    }
+                    if(archive.archiveVideosOnly&&kind!=MediaKind.VIDEO)continue
+                    if(member.length>context.cacheDir.usableSpace-512L*1024*1024)
+                        throw AdapterException("Free storage before unpacking this archive; the original is retained")
+                    val proof=session.stageOne(member,context.cacheDir,::stop)
+                    val file=proof.file;staged+=file
+                    val prefix=file.inputStream().use{it.readNBytes(40)}
+                    OriginalPayloadVerifier.verify(kind,member.length,prefix,prefix.size)
+                    val observedMime=OriginalPayloadVerifier.detectedMime(prefix)
+                    require(observedMime==null||observedMime==mime||
+                        mime in setOf("video/mp4","video/quicktime")&&observedMime in setOf("video/mp4","video/quicktime")){
+                        "Indexed archive member content disagrees with its selected file type"
+                    }
+                    val previewName=safeFileName(name.substringAfterLast('/').ifBlank{"file.$ext"})
+                    val filename=archive.source.wireName+"_"+archive.galleryStableId+"_"+archive.stableId+"_"+(out.size+1)+"_"+previewName
+                    val synthetic="archive:"+archive.normalizedUrl+"#"+name
+                    val media=MediaRef(source=archive.source,galleryStableId=archive.galleryStableId,
+                        stableId=sha256Text(archive.stableId+":"+name).take(24),index=100000+archive.index*10000+out.size,
+                        url=synthetic,normalizedUrl=synthetic,referer=archive.url,mimeHint=mime,kind=kind,provider=archive.provider)
+                    out+=StagedMember(media,StagedFile(file,filename,mime,member.length,proof.sha256,
+                        if(kind==MediaKind.IMAGE)averageHash64(file)else null))
+                }
+                verifyArchivePhotos(archive,out)
+                if(out.isEmpty()&&!opaqueArchiveAllowed(archive))
+                    throw AdapterException("Archive has no supported members for the selected media type")
+                return out
+            }
+        }catch(failure:Throwable){
+            staged.forEach{it.delete()}
+            throw failure
         }
     }
 
@@ -885,6 +964,9 @@ class MediaStoreFiles @JvmOverloads constructor(
     private fun isZip(filename: String, mime: String): Boolean =
         filename.endsWith(".zip", true) || mime.equals("application/zip",true) ||
             mime.equals("application/x-zip-compressed",true)
+
+    private fun isSevenZip(filename:String,mime:String):Boolean =
+        filename.endsWith(".7z",true)||mime.equals("application/x-7z-compressed",true)
 
     private fun isRar(filename: String, mime: String): Boolean =
         filename.endsWith(".rar", true) || mime.contains("rar", true)

@@ -626,6 +626,57 @@ public final class NexusBookIndex {
         }
         return null;
     }
+    // The longest supported query has at most 180 tokens. Stop once
+    // the first complete phrase ends, even for overlapping repeated words.
+    // A row that cannot supply a bounded complete span is a section match,
+    // never a fabricated single-token highlight or a title match.
+    private static final int OFFSET_PREFIX=256*1024;
+    static int[] firstPhraseSpan(String offsets){
+        if(offsets==null||offsets.isBlank())return null;
+        boolean truncated=offsets.length()>OFFSET_PREFIX;
+        StringTokenizer tokens=new StringTokenizer(offsets);
+        int first=-1,end=-1,expected=0,position=-1;
+        boolean matchedPosition=false;
+        try{
+            while(tokens.hasMoreTokens()){
+                int column=Integer.parseInt(tokens.nextToken());
+                int term=Integer.parseInt(tokens.nextToken());
+                int start=Integer.parseInt(tokens.nextToken());
+                int length=Integer.parseInt(tokens.nextToken());
+                if(column!=2)continue;
+                if(start<0||length<=0||term<0||start<position)return null;
+                if(start!=position){
+                    if(position>=0&&!matchedPosition)return first<0?null:new int[]{first,end-first};
+                    position=start;matchedPosition=false;
+                }
+                if(!matchedPosition&&term==expected){
+                    if(start<end)return null;
+                    if(first<0)first=start;
+                    end=Math.addExact(start,length);
+                    expected++;matchedPosition=true;
+                }
+            }
+            return first<0||truncated?null:new int[]{first,end-first};
+        }catch(NoSuchElementException|NumberFormatException|ArithmeticException invalid){return null;}
+    }
+    /** Limit MATCH to reader-facing columns. The historic FTS4 schema
+     * includes an indexed numeric ledger key; it is NOT book content.
+     * Compute a preferred column per chapter before offset/limit, keeping
+     * a single hit when both the heading and passage match. */
+    static String matchedColumns(boolean oneChapter){
+        String section=oneChapter?" AND docid=(SELECT rowid FROM chapters WHERE sha=? AND chapter=?)":"";
+        return "WITH text_hits AS (SELECT docid AS chapter_row,2 AS field FROM book_text WHERE body MATCH ?"+section+
+            " UNION ALL SELECT docid AS chapter_row,1 AS field FROM book_text WHERE title MATCH ?"+section+"), "+
+            "preferred AS (SELECT chapter_row,max(field) AS field FROM text_hits GROUP BY chapter_row) ";
+    }
+    // TXT sections, PDF/comic pages and DOCX block ranges have synthetic
+    // labels. They are useful in the reader, but are not original prose.
+    static final String READER_FIELD=" AND (preferred.field=2 OR lower(b.mime)='application/epub+zip')";
+    private static String literalExcerpt(){
+        return "CASE WHEN instr(book_text.body,?)=0 THEN substr(c.title,1,240) ELSE "+
+            "substr(book_text.body,max(1,instr(book_text.body,?)-60),240) END";
+    }
+
     public Anchor resolveHit(String sha,int chapter,String phrase){
         if(sha==null||!sha.matches("[a-f0-9]{64}")||chapter<0)return null;
         String query=phrase==null?"":phrase.trim();
@@ -635,12 +686,12 @@ public final class NexusBookIndex {
         try{
             Anchor result=null;
             if(NexusCjkTerms.contains(query)){
-                String sql="SELECT c.source_method,c.coverage,substr(book_text.body,max(1,instr(book_text.body,?)-60),240),"+
+                String sql="SELECT c.source_method,c.coverage,"+literalExcerpt()+","+
                     "CASE WHEN instr(book_text.body,?)>0 THEN length(CAST(substr(book_text.body,1,instr(book_text.body,?)-1) AS BLOB)) ELSE -1 END "+
                      "FROM book_text JOIN chapters c ON book_text.docid=c.rowid JOIN books b ON c.sha=b.sha "+
                     "WHERE c.sha=? AND c.chapter=? AND (b.chapter_count<=0 OR c.chapter<b.chapter_count) AND "+
                     "(instr(book_text.body,?)>0 OR instr(c.title,?)>0)";
-                try(Cursor c=db.rawQuery(sql,new String[]{query,query,query,sha,Integer.toString(chapter),query,query})){
+                try(Cursor c=db.rawQuery(sql,new String[]{query,query,query,query,sha,Integer.toString(chapter),query,query})){
                     if(c.moveToFirst()){
                         long offset=c.getLong(3);
                         result=new Anchor(offset>=0?query:"",c.getString(2),c.getString(0),c.getString(1),offset,
@@ -649,27 +700,35 @@ public final class NexusBookIndex {
                 }
             }else{
                 String escaped="\""+query.replace("\"","\"\"")+"\"";
-                String sql="SELECT c.rowid,c.source_method,c.coverage,snippet(book_text,'','','…',2,36),substr(offsets(book_text),1,4096) "+
-                     "FROM book_text JOIN chapters c ON book_text.docid=c.rowid JOIN books b ON c.sha=b.sha "+
+                String sql=matchedColumns(true)+
+                    "SELECT c.rowid,c.source_method,c.coverage,substr(snippet(book_text,'','','…',preferred.field,36),1,512),"+
+                    "CASE WHEN preferred.field=2 THEN substr(offsets(book_text),1,"+(OFFSET_PREFIX+1)+") END,preferred.field "+
+                    "FROM book_text JOIN chapters c ON book_text.docid=c.rowid JOIN books b ON c.sha=b.sha "+
+                    "JOIN preferred ON preferred.chapter_row=c.rowid "+
                     "WHERE c.sha=? AND c.chapter=? AND (b.chapter_count<=0 OR c.chapter<b.chapter_count) AND book_text MATCH ?";
-                try(Cursor c=db.rawQuery(sql,new String[]{sha,Integer.toString(chapter),escaped})){
+                sql+=READER_FIELD;
+                String number=Integer.toString(chapter);
+                try(Cursor c=db.rawQuery(sql,new String[]{escaped,sha,number,escaped,sha,number,sha,number,escaped})){
                     if(c.moveToFirst()){
-                        int[] span=firstBodySpan(c.getString(4));
+                        int[] span=firstPhraseSpan(c.getString(4));
                         String matched="";
-                        if(span!=null){
+                        if(span!=null&&span[1]<=4096){
                             try(Cursor bytes=db.rawQuery("SELECT substr(CAST(body AS BLOB),?,?) FROM book_text WHERE docid=?",
                                     new String[]{Long.toString((long)span[0]+1),Integer.toString(span[1]),Long.toString(c.getLong(0))})){
                                 if(bytes.moveToFirst()){
                                     try{
+                                        byte[] original=bytes.getBlob(0);
+                                        if(original.length!=span[1])throw new IllegalStateException("Indexed body span changed");
                                         matched=java.nio.charset.StandardCharsets.UTF_8.newDecoder()
                                             .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
-                                            .decode(java.nio.ByteBuffer.wrap(bytes.getBlob(0))).toString();
+                                            .decode(java.nio.ByteBuffer.wrap(original)).toString();
                                     }catch(java.nio.charset.CharacterCodingException invalid){throw new IllegalStateException("Invalid indexed text span",invalid);}
                                 }
                             }
                             if(matched.isEmpty())throw new IllegalStateException("Indexed body span unavailable");
                         }
-                        result=new Anchor(matched,c.getString(3),c.getString(1),c.getString(2),span==null?-1:span[0],span==null?0:span[1]);
+                        long offset=span==null?(c.getInt(5)==1?-1L:-2L):span[0];
+                        result=new Anchor(matched,c.getString(3),c.getString(1),c.getString(2),offset,span==null?0:span[1]);
                     }
                 }
             }
@@ -702,12 +761,14 @@ public final class NexusBookIndex {
         boolean cjk=NexusCjkTerms.contains(sanitized);
         boolean metadata=!order.equals("Relevance")||!literalName.isEmpty()||minimum!=null||maximum!=null;
         String title=metadata?"l.display_name":"b.title";
-        String sql="SELECT c.sha,"+title+",c.chapter,"+(cjk?"substr(book_text.body,max(1,instr(book_text.body,?)-60),240)":"snippet(book_text,'','','…',2,36)")+
+        String sql=(cjk?"":matchedColumns(false))+"SELECT c.sha,"+title+",c.chapter,"+
+            (cjk?literalExcerpt():"substr(snippet(book_text,'','','…',preferred.field,36),1,512)")+
             " FROM book_text JOIN chapters c ON book_text.docid=c.rowid JOIN books b ON c.sha=b.sha"+
+            (cjk?"":" JOIN preferred ON preferred.chapter_row=c.rowid")+
             (metadata?" JOIN registry.originals o ON o.sha256=c.sha JOIN registry.locations l ON l.sha256=c.sha AND l.id=(SELECT MIN(other.id) FROM registry.locations other WHERE other.sha256=c.sha)":"")+
-            (cjk?" WHERE (c.rowid IN (SELECT docid FROM book_cjk WHERE book_cjk MATCH ?) OR c.cjk_ready=0 OR c.cjk_full=0) AND (instr(book_text.body,?)>0 OR instr(c.title,?)>0)":" WHERE book_text MATCH ?");
+            (cjk?" WHERE (c.rowid IN (SELECT docid FROM book_cjk WHERE book_cjk MATCH ?) OR c.cjk_ready=0 OR c.cjk_full=0) AND (instr(book_text.body,?)>0 OR instr(c.title,?)>0)":" WHERE book_text MATCH ?"+READER_FIELD);
         sql+=" AND c.chapter>=0 AND (b.chapter_count<=0 OR c.chapter<b.chapter_count)";
-        ArrayList<String> args=new ArrayList<>(cjk?Arrays.asList(sanitized,NexusCjkTerms.query(sanitized),sanitized,sanitized):Collections.singletonList(escaped));
+        ArrayList<String> args=new ArrayList<>(cjk?Arrays.asList(sanitized,sanitized,NexusCjkTerms.query(sanitized),sanitized,sanitized):Arrays.asList(escaped,escaped,escaped));
         if(!literalName.isEmpty()){sql+=" AND instr(lower(l.display_name),lower(?))>0";args.add(literalName);}
         if(minimum!=null){sql+=" AND o.byte_length>=CAST(? AS INTEGER)";args.add(minimum.toString());}
         if(maximum!=null){sql+=" AND o.byte_length<=CAST(? AS INTEGER)";args.add(maximum.toString());}

@@ -26,7 +26,9 @@ internal object AdaptiveArchiveIntegrity {
                             throw AdapterException("Invalid ZIP member extent")
                     }
                 }
-                "application/x-7z-compressed" -> verify7z(input)
+                "application/x-7z-compressed" -> com.asterion.nexus.NexusSevenZipHeader.verify(file){
+                    Thread.currentThread().isInterrupted
+                }
                 "application/x-rar-compressed" -> verifyRar(input,prefix)
                 else -> throw AdapterException("Unsupported archive signature")
             }
@@ -36,31 +38,6 @@ internal object AdaptiveArchiveIntegrity {
         var result=0L
         repeat(count){ i -> result=result or ((bytes[offset+i].toLong() and 255L) shl (i*8)) }
         return result
-    }
-    private fun verify7z(input:RandomAccessFile) {
-        if(input.length()<32)throw AdapterException("Incomplete 7z start header")
-        input.seek(0)
-        val header=ByteArray(32)
-        input.readFully(header)
-        val crc=CRC32().apply{update(header,12,20)}.value
-        if(crc!=little(header,8,4))throw AdapterException("Invalid 7z start-header checksum")
-        val offset=little(header,12,8)
-        val size=little(header,20,8)
-        val available=input.length()-32
-        if(offset<0||size<0||offset>available||size>available-offset)
-            throw AdapterException("Incomplete 7z next header")
-        input.seek(32+offset)
-        val nextCrc=CRC32()
-        val buffer=ByteArray(64*1024)
-        var remaining=size
-        while(remaining>0){
-            if(Thread.currentThread().isInterrupted)throw java.io.InterruptedIOException()
-            val n=minOf(remaining,buffer.size.toLong()).toInt()
-            input.readFully(buffer,0,n)
-            nextCrc.update(buffer,0,n)
-            remaining-=n
-        }
-        if(nextCrc.value!=little(header,28,4))throw AdapterException("Invalid 7z next-header checksum")
     }
     private fun verifyRar(input:RandomAccessFile,prefix:ByteArray) {
         // RAR4/5 header encryption and split volumes require their own reader.

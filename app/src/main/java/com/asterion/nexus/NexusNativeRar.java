@@ -11,7 +11,7 @@ import java.nio.charset.CodingErrorAction;
 import java.util.*;
 import java.util.function.BooleanSupplier;
 
-/** Actual libarchive RAR5 decoder, over the same bounded seekable source used
+/** Actual libarchive RAR and 7z decoder, over the same bounded seekable source used
  * by the existing RAR4 reader. No archive path is passed to the OS as an
  * extraction destination; no native extraction-to-directory API is used.
  * Archive CRC validation is performed by libarchive while decoding data.
@@ -74,7 +74,9 @@ final class NexusNativeRar implements Closeable {
             catch(LinkageError failure){throw new IOException("Native RAR decoder is unavailable",failure);}
             try{
                 Archive.readSupportFilterNone(a);
-                if(version==5)Archive.readSupportFormatRar5(a);else Archive.readSupportFormatRar(a);
+                if(version==7)Archive.readSupportFormat7zip(a);
+                else if(version==5)Archive.readSupportFormatRar5(a);
+                else Archive.readSupportFormatRar(a);
                 Archive.readSetCallbackData(a,channel);
                 Archive.<SeekableReadOnlyByteChannel>readSetReadCallback(a,(archive,source)->{
                     try{
@@ -117,14 +119,15 @@ final class NexusNativeRar implements Closeable {
             active(cancelled);
             long value=Archive.readNextHeader(pointer);
             int kind=Archive.format(pointer)&Archive.FORMAT_BASE_MASK;
-            require(kind==(version==5?Archive.FORMAT_RAR_V5:Archive.FORMAT_RAR),"Unexpected archive decoder format");
-            require(Archive.readHasEncryptedEntries(pointer)<=0,"Encrypted RAR requires a compatible authenticated decoder");
+            int expected=version==7?Archive.FORMAT_7ZIP:version==5?Archive.FORMAT_RAR_V5:Archive.FORMAT_RAR;
+            require(kind==expected,"Unexpected archive decoder format");
+            require(Archive.readHasEncryptedEntries(pointer)<=0,"Encrypted archive requires a compatible authenticated decoder");
             return value;
         }
         @Override public void close()throws IOException{Archive.free(pointer);}
     }
     private static Entry entry(long handle,int ordinal)throws IOException{
-        require(!ArchiveEntry.isEncrypted(handle),"Encrypted RAR member");
+        require(!ArchiveEntry.isEncrypted(handle),"Encrypted archive member");
         int kind=ArchiveEntry.filetype(handle);
         require(kind==ArchiveEntry.AE_IFREG||kind==ArchiveEntry.AE_IFDIR,"RAR special or linked member unsupported");
         require(!ArchiveEntry.hardlinkIsSet(handle)&&ArchiveEntry.symlink(handle)==null,"RAR redirected member unsupported");
@@ -218,7 +221,7 @@ final class NexusNativeRar implements Closeable {
                    long maxExpanded,BooleanSupplier stop)throws IOException{
         this.channel=channel;this.length=length;this.version=version;this.stop=stop;
         expansionLimit=expandedLimit(length,maxExpanded);
-        require(version==4||version==5,"Unsupported native RAR generation");
+        require(version==4||version==5||version==7,"Unsupported native archive generation");
         ArrayList<Entry> found=new ArrayList<>();
         Set<String> explicit=new HashSet<>(),leaves=new HashSet<>();
         Map<String,String> dirs=new LinkedHashMap<>();
